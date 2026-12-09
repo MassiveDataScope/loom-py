@@ -28,8 +28,8 @@ the execution it starts.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Awaitable, Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, ClassVar, TypeAlias
 
@@ -38,18 +38,12 @@ from loom.core.engine.observation import StartedExecution
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.engine.post_commit import (
     PostCommitChannel,
-    active_channel,
-    bind_channel,
-    drain_after_failure,
-    reset_channel,
 )
 from loom.core.errors import NestedElevation
-from loom.core.uow.coordinator import Coordinator, OrderedCommits
-from loom.core.uow.scope import (
+from loom.core.stores.uow.coordinator import Coordinator, OrderedCommits
+from loom.core.stores.uow.scope import (
     Frame,
     InvocationScope,
-    invocation,
-    invocation_error,
     unscoped,
 )
 
@@ -75,26 +69,13 @@ class OpensScope:
             JoinedAutocommitStore: When a joined store cannot roll back.
         """
         plan = execution.plan
-        result: Any = None
-        error: BaseException | None = None
-        async with invocation(self.coordinator) as scope:
-            scope.post_commit = active_channel()
-            try:
-                async with scope.frame(plan.frame):
-                    if plan.joined:
-                        plan.refuse_autocommit_joined(scope.participants)
-                    result = await execution.work()
-            except BaseException as exc:
-                error = exc
-            try:
-                outcome = await execution.started.committing(scope, error)
-            finally:
-                execution.settled = PostCommitChannel()
-                scope.settle_post_commit(execution.settled, error)
-        failure = invocation_error(outcome, error or scope.poisoned)
-        if failure is not None:
-            raise failure
-        return result
+        async with InvocationScope.transaction(
+            self.coordinator, plan.frame, finish=execution.started.committing
+        ) as scope:
+            execution.scope = scope
+            if plan.joined:
+                plan.refuse_autocommit_joined(scope.participants)
+            return await execution.work()
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,23 +122,21 @@ class WithoutUnitOfWork:
 class ReadsOnItsOwn:
     """An execution writing to no store, outside a scope this task owns.
 
-    It opens a read-only invocation over ``coordinator``, enlisting no store,
-    hiding the scope of another task when ``hides_scope``.
+    It opens a read-only invocation over ``coordinator``, enlisting no store.
+    The invocation retains the checkpoint for stores held by another task.
     """
 
     coordinator: Coordinator
-    hides_scope: bool
     owns_transaction: ClassVar[bool] = False
     read_only: ClassVar[bool] = True
 
     async def run(self, execution: _Run) -> Any:
         """Run the work under a read-only frame of an invocation of its own."""
-        with unscoped() if self.hides_scope else nullcontext():
-            async with (
-                invocation(self.coordinator, read_only=True) as own,
-                own.frame(_READ_ONLY),
-            ):
-                return await execution.work()
+        async with (
+            InvocationScope.open(self.coordinator, read_only=True) as own,
+            own.frame(_READ_ONLY),
+        ):
+            return await execution.work()
 
 
 Boundary: TypeAlias = OpensScope | JoinsScope | WithoutUnitOfWork | ReadsOnItsOwn
@@ -173,26 +152,27 @@ class Boundaries:
             transaction grants.
     """
 
-    __slots__ = ("_hiding_reads", "_reads", "_sink", "_top_level")
+    __slots__ = ("_reads", "_sink", "_top_level")
 
     def __init__(self, coordinator: Coordinator | None, elevation_sink: ElevationSink | None):
         self._top_level: OpensScope | WithoutUnitOfWork = (
             WithoutUnitOfWork() if coordinator is None else OpensScope(coordinator)
         )
         reads_over = OrderedCommits({}) if coordinator is None else coordinator
-        self._reads = ReadsOnItsOwn(reads_over, hides_scope=False)
-        self._hiding_reads = ReadsOnItsOwn(reads_over, hides_scope=True)
+        self._reads = ReadsOnItsOwn(reads_over)
         self._sink = elevation_sink
 
-    def of(self, scope: InvocationScope | None, plan: ExecutionPlan, read_only: bool) -> Boundary:
+    def boundary_for(
+        self, scope: InvocationScope | None, plan: ExecutionPlan, read_only: bool
+    ) -> Boundary:
         """The boundary of a run of *plan* finding *scope* published, writing unless *read_only*."""
         if scope is None:
             return self._reads if read_only else self._top_level
         if not read_only:
             return JoinsScope(scope, plan.frame, False)
-        if scope.owned_here():
+        if scope.is_owned_here():
             return JoinsScope(scope, _READ_ONLY, True)
-        return self._hiding_reads
+        return self._reads
 
     async def run(
         self, boundary: Boundary, plan: ExecutionPlan, started: StartedExecution, work: Work
@@ -207,7 +187,10 @@ class Boundaries:
             NestedElevation: Inside an execution that elevated a scope.
         """
         execution = _Run(
-            plan, started, work, opens=boundary.owns_transaction or active_channel() is None
+            plan,
+            started,
+            work,
+            opens=not boundary.owns_transaction and PostCommitChannel.active_channel() is None,
         )
         try:
             elevated = elevated_scopes()
@@ -233,31 +216,31 @@ class Boundaries:
 
 
 @contextmanager
-def outside_departed_execution() -> Iterator[None]:
+def outside_departed_execution() -> Generator[None]:
     """Hide the invocation scope and post-commit channel a departed execution left in this task.
 
     For the one execution a task that outlived its execution starts: it
     joins no scope and drains on no channel of the departed one.
     """
-    channel_token = bind_channel(None)
+    channel_token = PostCommitChannel.bind_channel(None)
     try:
         with unscoped():
             yield
     finally:
-        reset_channel(channel_token)
+        PostCommitChannel.reset_channel(channel_token)
 
 
 class _Run:
     """One execution of *plan* running *work* in its boundary, observed by *started*.
 
-    It holds the post-commit channel the execution opened, when *opens*, and
-    the one its outcome settled. ``settled`` is set once the coordinator has
-    ended the invocation scope this execution owns: the actions its stores'
-    outcomes let run, drained even on failure. Without it the opened channel
-    is discarded.
+    It holds the post-commit channel it opened, when *opens* (it opens no
+    transaction and finds no channel bound), and the invocation scope of the
+    transaction it opened, if any: once the
+    coordinator has ended it, its :attr:`~InvocationScope.actions_to_run` are
+    drained, even on failure. Without them the opened channel is discarded.
     """
 
-    __slots__ = ("_token", "opened", "plan", "settled", "started", "work")
+    __slots__ = ("_token", "opened", "plan", "scope", "started", "work")
 
     def __init__(
         self, plan: ExecutionPlan, started: StartedExecution, work: Work, *, opens: bool
@@ -266,22 +249,29 @@ class _Run:
         self.started = started
         self.work = work
         self.opened = PostCommitChannel() if opens else None
-        self._token = None if self.opened is None else bind_channel(self.opened)
-        self.settled: PostCommitChannel | None = None
+        self._token = None if self.opened is None else PostCommitChannel.bind_channel(self.opened)
+        self.scope: InvocationScope | None = None
 
     def unbind(self) -> None:
         if self._token is not None:
-            reset_channel(self._token)
+            PostCommitChannel.reset_channel(self._token)
             self._token = None
 
     async def after_failure(self) -> None:
         self.unbind()
-        if self.settled is not None:
-            await drain_after_failure(self.settled)
+        actions = self._actions_to_run
+        if actions is not None:
+            await actions.drain_after_failure()
         elif self.opened is not None:
             self.opened.discard()
 
     async def after_success(self, *, committed: bool) -> None:
-        settled = self.settled if self.settled is not None else self.opened
-        if settled is not None:
-            await settled.drain(committed=committed)
+        actions = self._actions_to_run
+        if actions is None:
+            actions = self.opened
+        if actions is not None:
+            await actions.drain(committed=committed)
+
+    @property
+    def _actions_to_run(self) -> PostCommitChannel | None:
+        return None if self.scope is None else self.scope.actions_to_run

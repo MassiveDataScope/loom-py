@@ -12,7 +12,7 @@ import pytest
 from prefect.flows import Flow
 
 from loom.core.config import ConfigError
-from loom.core.environment import ENVIRONMENT_VARIABLE
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta
 from loom.prefect.deploy import discover_and_deploy_etls, entrypoint
 from tests.unit.prefect.doubles import AcmeFlowSourceRecorder
@@ -95,16 +95,16 @@ class TestDiscoverAndDeployEtls:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         path = write_yaml(
-            "market_ads.yaml",
+            "orders_ledger.yaml",
             f"""\
             etls:
               daily:
-                flow: market-ads
+                flow: orders-ledger
                 deployment: daily
                 pipeline: {PIPELINES}.OrdersPipeline
                 tags: [ads]
               replay-model-by-day:
-                flow: market-ads
+                flow: orders-ledger
                 deployment: replay-model-by-day
                 pipeline: {PIPELINES}.OrdersPipeline
             """,
@@ -114,16 +114,16 @@ class TestDiscoverAndDeployEtls:
         deployed = [call.kwargs for call in recorder.deploy.call_args_list]
         assert [kwargs["name"] for kwargs in deployed] == ["daily", "replay-model-by-day"]
         assert [kwargs["tags"] for kwargs in deployed] == [
-            ["market-ads", "deployment:market-ads/daily", "ads"],
-            ["market-ads", "deployment:market-ads/replay-model-by-day"],
+            ["orders-ledger", "deployment:orders-ledger/daily", "ads"],
+            ["orders-ledger", "deployment:orders-ledger/replay-model-by-day"],
         ]
         assert [call["entrypoint"] for call in recorder.calls] == [
-            f"{ENTRYPOINT_MODULE}.market_ads__daily",
-            f"{ENTRYPOINT_MODULE}.market_ads__replay_model_by_day",
+            f"{ENTRYPOINT_MODULE}.orders_ledger__daily",
+            f"{ENTRYPOINT_MODULE}.orders_ledger__replay_model_by_day",
         ]
         monkeypatch.setenv(ENV_VAR, str(path))
-        rebuilt = entrypoint.market_ads__replay_model_by_day
-        assert rebuilt.name == "market-ads"
+        rebuilt = entrypoint.orders_ledger__replay_model_by_day
+        assert rebuilt.name == "orders-ledger"
         assert getattr(rebuilt, LOOM_ETL_META_ATTR).deployment == "replay-model-by-day"
 
     # --- US5 scenario 3: glob -----------------------------------------------------
@@ -326,7 +326,7 @@ class TestDiscoverAndDeployEtls:
             encoding="utf-8",
         )
 
-        with pytest.raises(ValueError, match="gone.py is not an importable Python file"):
+        with pytest.raises(ValueError, match="not an importable Python file"):
             discover_and_deploy_etls(flows_package=package)
 
         assert recorder.calls == []

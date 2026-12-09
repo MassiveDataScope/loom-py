@@ -1,16 +1,13 @@
-"""Shared fixtures for the ``loom.core.sql`` unit tests."""
+"""Shared fixtures for the ``loom.core.stores.sql`` unit tests."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 import pytest
 
-from loom.core.sql.config import SqlConnectionConfig
-from loom.core.sql.service import SqlQueryService
-from tests.unit.core.sql._fakes import FakeSqlExecutor, make_sql_config
-
-ServiceFactory = Callable[[FakeSqlExecutor, SqlConnectionConfig], SqlQueryService]
+from loom.core.stores.sql.config import SqlConnectionConfig
+from loom.core.stores.sql.service import SqlQueryService
+from tests.helpers.sql import FakeSqlExecutor, make_sql_config
+from tests.unit.core.sql.doubles import ServiceFactory
 
 
 @pytest.fixture

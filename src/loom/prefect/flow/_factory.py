@@ -11,8 +11,8 @@ from loom.etl.compiler import ETLCompiler
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._config import FlowConfig, _load_flow_config
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
-from loom.prefect.flow._assemble import FlowSettings, assemble_flow, load_flow_settings
-from loom.prefect.flow._body import build_flow_body
+from loom.prefect.flow._assemble import FlowSettings, load_flow_settings
+from loom.prefect.flow._body import EtlFlowBody
 from loom.prefect.flow._signature import synthesise_flow_signature
 from loom.prefect.manifest import ManifestStore
 
@@ -131,7 +131,7 @@ def build_etl_flow(
         flow_config = settings.retry_policy
     identity = FlowIdentity.named(name, deployment)
     plan = ETLCompiler().compile(pipeline)
-    flow_body = build_flow_body(
+    flow_body = EtlFlowBody(
         identity=identity,
         pipeline=pipeline,
         params_type=params_type,
@@ -140,12 +140,11 @@ def build_etl_flow(
         storage_config_path=storage_config_path,
         manifest_store=manifest_store,
     )
-    return assemble_flow(
+    return settings.assemble(
         identity=identity,
-        body=flow_body,
+        body=flow_body.run,
         signature=synthesise_flow_signature(params_type, extra_parameters=_EXTRA_PARAMETERS),
         params_type=params_type,
-        settings=settings,
         config_path=config_path,
         source_file=source_file,
         correlation_field=settings.correlation_field,

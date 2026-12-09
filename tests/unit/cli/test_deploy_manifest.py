@@ -1,4 +1,4 @@
-"""``loom deploy manifest``: what each Lambda of ``lambda.functions`` needs deployed, as JSON."""
+"""``loom deploy``: what each Lambda function needs deployed, and if it composes."""
 
 from __future__ import annotations
 
@@ -14,11 +14,14 @@ import yaml
 from typer.testing import CliRunner
 
 from loom.cli.app import app
-from loom.core.config.secrets import SecretsManagerResolver
-from loom.core.config.ssm import SsmResolver
+from loom.connections.aws.secrets import SecretsManagerResolver
+from loom.connections.aws.ssm import SsmResolver
+from loom.core.discovery.base import AppComponents
+from loom.core.discovery.scanner import PackageScanner
 
 pytestmark = [
     pytest.mark.timeout(30),
+    pytest.mark.usefixtures("clear_builtin_resolvers"),
     pytest.mark.filterwarnings("ignore:Discovery mode 'interfaces' is convenient"),
 ]
 
@@ -71,12 +74,39 @@ class ImportInvoice(Job[None]):
         return None
 """
 
+_OUTSIDE_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+
+
+class Note(BaseModel):
+    __tablename__ = "manifest_notes"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+
+
+class Line(BaseModel):
+    __tablename__ = "manifest_lines"
+    order_id: int = ColumnField(primary_key=True)
+    position: int = ColumnField(primary_key=True)
+"""
+"""Models of a sibling module ``app.packages`` does not scan."""
+
+_UNDISCOVERED_MODEL_SOURCE = """\
+from loom.rest.model import RestInterface
+from PACKAGE_outside import Note
+
+
+class NotesInterface(RestInterface[Note]):
+    prefix = "/notes"
+    auto = True
+"""
+
 _QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-jobs"
 _ALERTS_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-alerts"
 _SENTINEL = "resolved-secret-value"
 
 Project = Callable[..., Path]
 Edit = Callable[[dict[str, Any]], dict[str, Any]]
+Declare = Callable[[str | None, dict[str, Any] | None, str], Edit]
 
 
 def _config(package: str) -> dict[str, Any]:
@@ -91,7 +121,7 @@ def _config(package: str) -> dict[str, Any]:
     return {
         "app": {
             "name": "shop",
-            "discovery": {"mode": "modules", "modules": {"include": [f"{package}.api"]}},
+            "packages": [package],
             "rest": {
                 "docs_url": None,
                 "redoc_url": None,
@@ -101,6 +131,7 @@ def _config(package: str) -> dict[str, Any]:
                         "secret_path": "${secrets:/shop/jwt.path}",
                         "audience": "shop-api",
                         "issuer": "shop-idp",
+                        "algorithms": ["HS256"],
                     }
                 },
                 "disable_routes": [{"method": "DELETE", "path": "/orders"}],
@@ -117,8 +148,9 @@ def _config(package: str) -> dict[str, Any]:
         "stores": {
             "default": {"backend": "sqlalchemy", "url": "${ ssm : '/shop/db-url' }"},
             "reports": {"backend": "none"},
+            "settings": {"cursors": {"signing": "unsigned"}},
         },
-        "sqs": {"queues": {"jobs": _QUEUE_URL, "alerts": _ALERTS_URL}},
+        "sqs": {"queues": {"jobs": {"url": _QUEUE_URL}, "alerts": {"url": _ALERTS_URL}}},
         "checks": {"silenced": ["loom.cursors.E001"]},
         "lambda": {
             "handler": "entry.handler",
@@ -150,6 +182,7 @@ _JOB_SECRETS = {"secrets": ["/shop/jwt"], "ssm_parameters": ["/shop/db-url"]}
 def _expected() -> dict[str, Any]:
     app_auth = {
         "jwt": {
+            "algorithms": ["HS256"],
             "secret_path": "${secrets:/shop/jwt.path}",
             "audience": "shop-api",
             "issuer": "shop-idp",
@@ -164,11 +197,14 @@ def _expected() -> dict[str, Any]:
         }
     }
     return {
-        "manifest_version": 2,
+        "manifest_version": 3,
         "environment": "production",
         "handler": "entry.handler",
         "code_path": "src",
-        "queues": {"alerts": _ALERTS_URL, "jobs": _QUEUE_URL},
+        "queues": {
+            "alerts": {"url": _ALERTS_URL, "abandoned": "dead_letter"},
+            "jobs": {"url": _QUEUE_URL, "abandoned": "dead_letter"},
+        },
         "functions": {
             "admin": {
                 "source": "http",
@@ -269,6 +305,34 @@ def project(tmp_path: Path, package: str) -> Project:
     return write
 
 
+@pytest.fixture
+def declare(project: Project, tmp_path: Path, package: str) -> Declare:
+    """Write *python* into the application package; return the edit adding YAML *interface*.
+
+    ``PACKAGE`` in either names the application package; the sibling module
+    ``PACKAGE_outside``, holding models ``app.packages`` does not scan, is
+    written too.
+    """
+    del project
+    code = tmp_path / "src"
+
+    def write(name: str | None, interface: dict[str, Any] | None, python: str) -> Edit:
+        (code / f"{package}_outside.py").write_text(_OUTSIDE_SOURCE, encoding="utf-8")
+        (code / package / "declared.py").write_text(python.replace("PACKAGE", package))
+        if name is None:
+            return lambda config: config
+        rendered = json.loads(json.dumps(interface).replace("PACKAGE", package))
+        return _set(f"app.rest.interfaces.{name}", rendered)
+
+    return write
+
+
+def _serve_placeholders(monkeypatch: pytest.MonkeyPatch, resolve: Callable[..., str]) -> None:
+    """Serve every ``secrets`` and ``ssm`` placeholder through *resolve*."""
+    monkeypatch.setattr(SecretsManagerResolver, "resolve", resolve)
+    monkeypatch.setattr(SsmResolver, "resolve", resolve)
+
+
 def _manifest(config: Path, *options: str) -> Any:
     return runner.invoke(app, ["deploy", "manifest", "--env", "production", *options, str(config)])
 
@@ -335,8 +399,7 @@ class TestDeployManifest:
             resolved.append(key)
             return _SENTINEL
 
-        monkeypatch.setattr(SecretsManagerResolver, "resolve", record)
-        monkeypatch.setattr(SsmResolver, "resolve", record)
+        _serve_placeholders(monkeypatch, record)
 
         result = _manifest(project())
 
@@ -363,12 +426,21 @@ class TestDeployManifest:
             (_set("lambda.handler", _DELETE), (), "lambda.handler is missing"),
             (_set("lambda.handler", "${oc.env:HANDLER}"), (), "lambda.handler must be written"),
             (_set("lambda.handler", "entry"), (), "must be 'module.attribute'"),
-            (_set("sqs.queues.jobs", "${ssm:/shop/url}"), (), "sqs.queues.jobs must be written"),
+            (
+                _set("sqs.queues.jobs.url", "${ssm:/shop/url}"),
+                (),
+                "sqs.queues.jobs.url must be written",
+            ),
+            (
+                _set("sqs.queues.jobs", _QUEUE_URL),
+                (),
+                "sqs.queues.jobs is a URL; write it as a mapping: {url: ",
+            ),
             (_set("lambda.functions", {}), (), "declares no function to deploy"),
             (
                 _set("lambda.functions.worker.trigger.queue", _DELETE),
                 (),
-                "worker.trigger.queue.name must name the queue",
+                "worker.trigger: a jobs function must declare trigger.queue",
             ),
             (
                 _set("lambda.functions.worker.trigger.queue.name", "unknown"),
@@ -412,11 +484,6 @@ class TestDeployManifest:
                 (),
                 "matches no route declared by a Python interface",
             ),
-            (
-                _set("app.discovery.mode", "interfaces"),
-                _WORKER_ONLY,
-                "'interfaces' is not one a worker scans",
-            ),
             (lambda config: config, ("--function", "billing"), "declares no function 'billing'"),
         ],
         ids=[
@@ -424,6 +491,7 @@ class TestDeployManifest:
             "handler-placeholder",
             "handler-malformed",
             "queue-placeholder",
+            "queue-as-bare-url",
             "no-function",
             "no-queue",
             "unknown-queue",
@@ -436,7 +504,6 @@ class TestDeployManifest:
             "wildcard-secret",
             "wildcard-parameter",
             "unmatched-disabled-route",
-            "non-worker-discovery",
             "unknown-function",
         ],
     )
@@ -448,6 +515,79 @@ class TestDeployManifest:
         assert result.exit_code == 1
         assert result.stdout == ""
         assert message in result.stderr
+
+    @pytest.mark.parametrize(
+        ("name", "interface", "python", "message"),
+        [
+            pytest.param(
+                "tenants",
+                {
+                    "prefix": "/{tenant}",
+                    "routes": [
+                        {"use_case": "PACKAGE.api:ListOrders", "method": "GET", "path": "/"}
+                    ],
+                },
+                "",
+                "'/{tenant}' contains a path placeholder",
+                id="placeholder-prefix",
+            ),
+            pytest.param(
+                None,
+                None,
+                _UNDISCOVERED_MODEL_SOURCE,
+                "NotesInterface generates CRUD routes over Note, which discovery did not find",
+                id="auto-crud-over-undiscovered-model",
+            ),
+            pytest.param(
+                "lines",
+                {
+                    "prefix": "/lines",
+                    "auto": True,
+                    "model": "PACKAGE_outside:Line",
+                    "include": ["get"],
+                },
+                "",
+                "Line has the composite primary key (order_id, position)",
+                id="id-operation-over-composite-key",
+            ),
+        ],
+    )
+    def test_a_broken_declaration_refuses_the_manifest_as_an_app_fault(
+        self,
+        project: Project,
+        declare: Declare,
+        name: str | None,
+        interface: dict[str, Any] | None,
+        python: str,
+        message: str,
+    ) -> None:
+        broken = declare(name, interface, python)
+
+        result = _manifest(project(broken))
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "app.rest declarations cannot be composed" in result.stderr
+        assert message in result.stderr
+
+    @pytest.mark.parametrize("function", ["public", "admin", "worker", "invoices_in", "alerts"])
+    def test_a_broken_declaration_refuses_the_manifest_of_every_function(
+        self, project: Project, declare: Declare, function: str
+    ) -> None:
+        broken = declare(None, None, _UNDISCOVERED_MODEL_SOURCE)
+
+        result = _manifest(project(broken), "--function", function)
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "app.rest declarations cannot be composed" in result.stderr
+
+    def test_no_skip_hides_an_event_trigger_naming_no_job(self, project: Project) -> None:
+        missing = _set("lambda.functions.invoices_in.trigger.job", "MissingJob")
+
+        result = _manifest(project(missing), "--skip", "app.rest")
+
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert "'MissingJob', which is no discovered Job" in result.stderr
 
     @pytest.mark.parametrize(
         ("written", "named"),
@@ -481,7 +621,192 @@ class TestDeployManifest:
         result = _manifest(project(_set("app.rest.docs_url", "/docs")))
 
         assert result.exit_code == 0, result.stderr
-        assert json.loads(result.stdout)["manifest_version"] == 2
+        assert json.loads(result.stdout)["manifest_version"] == 3
         assert "environment: production" in result.stderr
         assert "silenced: loom.cursors.E001" in result.stderr
         assert "WARNING loom.rest.W001" in result.stderr
+
+    def test_the_manifest_scans_the_application_packages_once(
+        self, project: Project, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[int] = []
+        scan = PackageScanner.discover
+
+        def counted(self: PackageScanner, **kwargs: Any) -> AppComponents:
+            calls.append(1)
+            return scan(self, **kwargs)
+
+        monkeypatch.setattr(PackageScanner, "discover", counted)
+
+        result = _manifest(project())
+
+        assert result.exit_code == 0, result.stderr
+        assert len(calls) == 1
+
+
+class TestDefaultConfigDirectory:
+    def test_without_a_path_the_manifest_comes_from_the_default_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        directory = tmp_path / "config"
+        directory.mkdir()
+        (directory / "base.yaml").write_text("app:\n  name: acme\n", encoding="utf-8")
+        monkeypatch.delenv("LOOM_CONFIG_DIR", raising=False)
+        monkeypatch.chdir(tmp_path)
+        roots: list[Path] = []
+
+        def build(cls: type, project: Any, function: Any = None) -> dict[str, Any]:
+            roots.append(project.config_root)
+            return {}
+
+        monkeypatch.setattr("loom.cli.deploy.DeployManifest.from_project", classmethod(build))
+
+        result = runner.invoke(app, ["deploy", "manifest", "--skip", "app.rest"])
+
+        assert result.exit_code == 0, result.output
+        assert roots == [directory.resolve()]
+
+
+_CATALOG_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+from loom.rest.model import RestInterface
+
+
+class Item(BaseModel):
+    __tablename__ = "verify_items"
+    id: int = ColumnField(primary_key=True)
+
+
+class ItemInterface(RestInterface[Item]):
+    prefix = "/items"
+    auto = True
+"""
+
+
+_DYNAMODB = {"backend": "dynamodb", "region": "eu-west-1", "table": "shop"}
+
+
+def _verify(config: Path, *options: str) -> Any:
+    return runner.invoke(app, ["deploy", "verify", "--env", "production", *options, str(config)])
+
+
+@pytest.fixture
+def resolvable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The deployment's secrets and parameters, served locally; the JWT keys are files."""
+    key_file = tmp_path / "jwt.key"
+    key_file.write_text("a-signing-key-of-at-least-thirty-two-bytes", encoding="utf-8")
+    placeholders = {
+        "/shop/db-url": "sqlite+aiosqlite:///:memory:",
+        "/shop/jwt.path": str(key_file),
+        "/shop/admin-key": str(key_file),
+        "/shop/admin-audience": "shop-admin",
+    }
+
+    def resolve(_resolver: object, key: str, _root_: object = None) -> str:
+        return placeholders[key]
+
+    _serve_placeholders(monkeypatch, resolve)
+
+
+class TestDeployVerify:
+    @pytest.mark.parametrize(
+        ("options", "composed"),
+        [
+            ((), ("admin", "alerts", "invoices_in", "public", "worker")),
+            (("--function", "public"), ("public",)),
+        ],
+        ids=("every-function", "one-function"),
+    )
+    def test_each_function_composes_with_its_placeholders_resolved(
+        self,
+        project: Project,
+        resolvable: None,
+        options: tuple[str, ...],
+        composed: tuple[str, ...],
+    ) -> None:
+        result = _verify(project(), *options)
+
+        assert result.exit_code == 0, result.stderr
+        assert result.stdout.splitlines() == [
+            f"lambda.functions.{name} composes" for name in composed
+        ]
+        assert "loom.composition.phase_ms" in result.stderr
+
+    def test_an_unknown_function_is_refused_before_anything_resolves(
+        self, project: Project
+    ) -> None:
+        result = _verify(project(), "--function", "billing")
+
+        assert result.exit_code == 1
+        assert "declares no function 'billing'" in result.stderr
+        assert _JWT_SECRET not in result.stderr
+
+    def test_an_observability_section_start_up_refuses_is_refused(
+        self, project: Project, resolvable: None
+    ) -> None:
+        otel = _set("observability.otel", {"enabled": True, "export_logs": True})
+
+        result = _verify(project(otel))
+
+        assert result.exit_code == 1
+        assert result.stdout.splitlines() == []
+        assert "observability.otel.export_logs requires" in result.stderr
+
+    def test_an_unresolvable_placeholder_is_named_by_its_key(self, project: Project) -> None:
+        result = _verify(project())
+
+        assert result.exit_code == 1
+        assert result.stdout.splitlines() == []
+        assert _JWT_SECRET in result.stderr
+
+    @pytest.mark.parametrize(
+        ("edit", "options", "refusal", "failing", "composed"),
+        [
+            (
+                _set("stores.default", _DYNAMODB),
+                ("--function", "catalog"),
+                "Listable[Item] is not served by the repository of Item",
+                "catalog",
+                (),
+            ),
+            (
+                _set("observability.prometheus.enabled", True),
+                (),
+                "observability.prometheus.enabled",
+                "admin",
+                (),
+            ),
+            (
+                _set("lambda.functions.invoices_in.trigger.job", "MissingJob"),
+                (),
+                "MissingJob",
+                "invoices_in",
+                ("admin", "alerts", "catalog"),
+            ),
+        ],
+        ids=("unserved-contract", "setting-lambda-refuses", "after-three-compose"),
+    )
+    def test_the_first_function_that_does_not_compose_stops_the_run_naming_its_refusal(
+        self,
+        project: Project,
+        resolvable: None,
+        tmp_path: Path,
+        package: str,
+        edit: Edit,
+        options: tuple[str, ...],
+        refusal: str,
+        failing: str,
+        composed: tuple[str, ...],
+    ) -> None:
+        (tmp_path / "src" / package / "catalog.py").write_text(_CATALOG_SOURCE, encoding="utf-8")
+        catalog = _set("lambda.functions.catalog", _trigger("http", interfaces=["ItemInterface"]))
+        config = project(lambda written: catalog(edit(written)))
+
+        result = _verify(config, *options)
+
+        assert result.exit_code == 1
+        assert result.stdout.splitlines() == [
+            f"lambda.functions.{name} composes" for name in composed
+        ]
+        assert f"lambda.functions.{failing} does not compose" in result.stderr
+        assert refusal in result.stderr

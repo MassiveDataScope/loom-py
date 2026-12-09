@@ -7,16 +7,13 @@ from typing import Any
 
 import polars as pl
 
-from loom.etl.backends.polars import PolarsSourceReader, PolarsTargetWriter
-from loom.etl.backends.polars._writer import _last_commit, _open_delta_table
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source import TableSourceSpec
-from loom.etl.declarative.target import SchemaMode, TargetSpec
-from loom.etl.declarative.target._table import ReplaceSpec, UpdateSpec, UpsertSpec
-from loom.etl.storage import MissingTablePolicy, PrefixLocator
+from loom.etl.declarative.target import MergeSpec, ReplaceSpec, SchemaMode, TargetSpec
+from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
+from loom.etl.engines.polars._schema import DeltaCommit, PolarsPhysicalTable
+from loom.etl.storage import MissingTablePolicy, PathLocation, StorageLocator
 from loom.etl.testing._result import MergeMetrics
-
-_MERGE = "MERGE"
 
 
 class _DeltaRoot:
@@ -31,10 +28,11 @@ class _DeltaRoot:
     """
 
     def __init__(self, root: str | Path) -> None:
-        self._root = str(root)
-        self._locator = PrefixLocator(self._root)
-        self.reader = PolarsSourceReader(self._root)
-        self.writer = PolarsTargetWriter(self._root, missing_table_policy=MissingTablePolicy.CREATE)
+        self._locator = StorageLocator(PathLocation(str(root)))
+        self.reader = PolarsSourceReader(self._locator)
+        self.writer = PolarsTargetWriter(
+            self._locator, missing_table_policy=MissingTablePolicy.CREATE
+        )
         self.last_merge: MergeMetrics | None = None
 
     def seed(self, ref: str, frame: pl.LazyFrame) -> None:
@@ -62,25 +60,42 @@ class _DeltaRoot:
         update, or when the table did not exist and this write created it.
         """
         self.last_merge = None
-        table = None
-        if isinstance(spec, (UpsertSpec, UpdateSpec)):
-            table = _open_delta_table(self._locator.locate(spec.table_ref))
-        version_before = None if table is None else table.version()
+        table = self._merged_table(spec)
+        before = table.load_last_commit() if table is not None else None
         self.writer.write(frame, spec, params_instance, streaming=streaming, write_ctx=write_ctx)
-        if table is None:
+        if table is None or before is None:
             return
-        table.update_incremental()
-        version, commit = _last_commit(table)
-        if version == version_before:
-            self.last_merge = MergeMetrics(inserted=0, updated=0, deleted=0)
-        elif commit.get("operation") == _MERGE:
-            self.last_merge = _merge_metrics(commit.get("operationMetrics") or {})
+        table.refresh()
+        self.last_merge = _merge_metrics(before, table.load_last_commit())
+
+    def _merged_table(self, spec: TargetSpec) -> PolarsPhysicalTable | None:
+        """The existing table an upsert or update *spec* merges into, at its current commit.
+
+        Returns:
+            ``None`` when *spec* is not a merge or the table does not exist.
+        """
+        if not isinstance(spec, MergeSpec):
+            return None
+        ref = spec.table_ref
+        table = PolarsPhysicalTable(ref, self._locator.locate_path(ref))
+        return table if table.exists() else None
 
 
-def _merge_metrics(metrics: dict[str, Any]) -> MergeMetrics:
-    """Read delta-rs MERGE ``operationMetrics`` (snake_case keys)."""
+def _merge_metrics(before: DeltaCommit, after: DeltaCommit) -> MergeMetrics | None:
+    """What a MERGE applied between two commits of one table, from delta-rs metrics.
+
+    A MERGE that changes nothing commits nothing, so the same commit before
+    and after reads as zeros.
+
+    Returns:
+        The rows the MERGE applied, or ``None`` when *after* is not a MERGE.
+    """
+    if after.version == before.version:
+        return MergeMetrics(inserted=0, updated=0, deleted=0)
+    if after.operation != "MERGE":
+        return None
     return MergeMetrics(
-        inserted=int(metrics.get("num_target_rows_inserted", 0)),
-        updated=int(metrics.get("num_target_rows_updated", 0)),
-        deleted=int(metrics.get("num_target_rows_deleted", 0)),
+        inserted=int(after.metrics.get("num_target_rows_inserted", 0)),
+        updated=int(after.metrics.get("num_target_rows_updated", 0)),
+        deleted=int(after.metrics.get("num_target_rows_deleted", 0)),
     )

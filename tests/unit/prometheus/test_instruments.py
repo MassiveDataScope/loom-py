@@ -4,71 +4,32 @@ from __future__ import annotations
 
 import gc
 import weakref
-from typing import Any
 
 import pytest
 from prometheus_client import REGISTRY, CollectorRegistry
+from starlette.routing import Route
 
 from loom.core.engine.events import EventKind as UseCaseEventKind
-from loom.core.engine.events import RuntimeEvent
+from loom.core.engine.events import ExecutionEvent
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.prometheus import (
     KafkaPrometheusMetrics,
-    PrometheusLifecycleAdapter,
-    PrometheusMetricsAdapter,
+    PrometheusExecutionObserver,
+    PrometheusLifecycleObserver,
     PrometheusMiddleware,
 )
 from loom.prometheus._instruments import cached_instruments, counter_spec, histogram_spec
-
-
-async def _ok_app(scope: Any, receive: Any, send: Any) -> None:
-    """Minimal ASGI app that answers every request with an empty 200."""
-    await send({"type": "http.response.start", "status": 200, "headers": []})
-    await send({"type": "http.response.body", "body": b""})
-
-
-async def _null_receive() -> dict[str, Any]:
-    return {}
-
-
-async def _discard_send(message: dict[str, Any]) -> None:
-    return None
-
-
-def _http_scope(path_template: str) -> dict[str, Any]:
-    """Build an ASGI HTTP scope whose matched route is *path_template*."""
-
-    class _Route:
-        path = path_template
-
-    return {
-        "type": "http",
-        "method": "GET",
-        "path": path_template,
-        "headers": [],
-        "route": _Route(),
-    }
-
-
-def _instrument_contract(registry: CollectorRegistry) -> set[tuple[str, str, str, tuple[str, ...]]]:
-    """Return ``(name, documentation, type, labelnames)`` for every instrument in *registry*."""
-    labelnames: dict[str, tuple[str, ...]] = {
-        # ``_labelnames`` is the only place prometheus_client keeps the declared
-        # label set of an instrument that has not recorded any sample yet.
-        str(getattr(collector, "_name", "")): tuple(getattr(collector, "_labelnames", ()))
-        for collector in registry._collector_to_names
-    }
-    return {
-        (metric.name, metric.documentation, metric.type, labelnames.get(metric.name, ()))
-        for metric in registry.collect()
-    }
+from tests.helpers.asgi import AsgiRecorder, RecordingApp, http_scope
+from tests.unit.prometheus.doubles import InstrumentContract
 
 
 class TestMetricContract:
-    def test_use_case_adapter_declares_its_instruments(self) -> None:
+    def test_use_case_adapter_declares_its_instruments(
+        self, instrument_contract: InstrumentContract
+    ) -> None:
         registry = CollectorRegistry()
-        PrometheusMetricsAdapter(registry=registry)
-        assert _instrument_contract(registry) == {
+        PrometheusExecutionObserver(registry=registry)
+        assert instrument_contract(registry) == {
             (
                 "loom_usecase_requests",
                 "Total number of use-case executions by outcome.",
@@ -87,12 +48,20 @@ class TestMetricContract:
                 "counter",
                 ("usecase", "error_kind"),
             ),
+            (
+                "loom_job_events",
+                "Total number of job events by kind, job and abandonment reason.",
+                "counter",
+                ("kind", "job", "reason"),
+            ),
         }
 
-    def test_lifecycle_adapter_declares_its_instruments(self) -> None:
+    def test_lifecycle_adapter_declares_its_instruments(
+        self, instrument_contract: InstrumentContract
+    ) -> None:
         registry = CollectorRegistry()
-        PrometheusLifecycleAdapter(registry=registry)
-        assert _instrument_contract(registry) == {
+        PrometheusLifecycleObserver(registry=registry)
+        assert instrument_contract(registry) == {
             (
                 "lifecycle_duration_seconds",
                 "Lifecycle span wall-clock duration in seconds.",
@@ -107,10 +76,12 @@ class TestMetricContract:
             ),
         }
 
-    def test_kafka_recorder_declares_its_instruments(self) -> None:
+    def test_kafka_recorder_declares_its_instruments(
+        self, instrument_contract: InstrumentContract
+    ) -> None:
         registry = CollectorRegistry()
         KafkaPrometheusMetrics(registry=registry)
-        assert _instrument_contract(registry) == {
+        assert instrument_contract(registry) == {
             (
                 "streaming_kafka_produced",
                 "Total Kafka records produced.",
@@ -137,10 +108,12 @@ class TestMetricContract:
             ),
         }
 
-    def test_http_middleware_declares_its_instruments(self) -> None:
+    def test_http_middleware_declares_its_instruments(
+        self, instrument_contract: InstrumentContract
+    ) -> None:
         registry = CollectorRegistry()
-        PrometheusMiddleware(_ok_app, registry=registry)
-        assert _instrument_contract(registry) == {
+        PrometheusMiddleware(RecordingApp(), registry=registry)
+        assert instrument_contract(registry) == {
             (
                 "http_requests",
                 "Total HTTP requests by method, path template, and status code.",
@@ -159,9 +132,9 @@ class TestMetricContract:
 class TestDefaultRegistryCache:
     def test_two_use_case_adapters_share_default_instruments(self) -> None:
         use_case = "UseCaseCacheProbe"
-        for adapter in (PrometheusMetricsAdapter(), PrometheusMetricsAdapter()):
+        for adapter in (PrometheusExecutionObserver(), PrometheusExecutionObserver()):
             adapter.on_event(
-                RuntimeEvent(
+                ExecutionEvent(
                     kind=UseCaseEventKind.EXEC_DONE,
                     use_case_name=use_case,
                     status="success",
@@ -174,9 +147,12 @@ class TestDefaultRegistryCache:
 
     def test_the_default_registry_passed_explicitly_shares_its_instruments(self) -> None:
         use_case = "UseCaseAliasedRegistryProbe"
-        for adapter in (PrometheusMetricsAdapter(), PrometheusMetricsAdapter(registry=REGISTRY)):
+        for adapter in (
+            PrometheusExecutionObserver(),
+            PrometheusExecutionObserver(registry=REGISTRY),
+        ):
             adapter.on_event(
-                RuntimeEvent(
+                ExecutionEvent(
                     kind=UseCaseEventKind.EXEC_DONE,
                     use_case_name=use_case,
                     status="success",
@@ -189,7 +165,7 @@ class TestDefaultRegistryCache:
 
     def test_two_lifecycle_adapters_share_default_instruments(self) -> None:
         span = "LifecycleCacheProbe"
-        for adapter in (PrometheusLifecycleAdapter(), PrometheusLifecycleAdapter()):
+        for adapter in (PrometheusLifecycleObserver(), PrometheusLifecycleObserver()):
             adapter.on_event(LifecycleEvent(scope=Scope.USE_CASE, name=span, kind=EventKind.ERROR))
         assert REGISTRY.get_sample_value(
             "lifecycle_errors_total",
@@ -234,8 +210,12 @@ class TestDefaultRegistryCache:
     @pytest.mark.asyncio
     async def test_two_http_middlewares_share_default_instruments(self) -> None:
         path_template = "/http-cache-probe"
-        for middleware in (PrometheusMiddleware(_ok_app), PrometheusMiddleware(_ok_app)):
-            await middleware(_http_scope(path_template), _null_receive, _discard_send)
+        scope = http_scope(path=path_template, route=Route(path_template, RecordingApp()))
+        for middleware in (
+            PrometheusMiddleware(RecordingApp()),
+            PrometheusMiddleware(RecordingApp()),
+        ):
+            await AsgiRecorder().call(middleware, scope)
         assert REGISTRY.get_sample_value(
             "http_requests_total",
             {"method": "GET", "path_template": path_template, "status_code": "200"},

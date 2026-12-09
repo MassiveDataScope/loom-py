@@ -42,7 +42,7 @@ class StrictB(ETLStep[Params]):
 
 class AppendA(ETLStep[Params]):
     source = FromTable("raw.orders")
-    target = IntoTemp("shared", append=True)
+    target = IntoTemp("shared", is_fan_in=True)
 
     def execute(self, params: Params, *, source: Any) -> Any:
         return source
@@ -50,7 +50,7 @@ class AppendA(ETLStep[Params]):
 
 class AppendB(ETLStep[Params]):
     source = FromTable("raw.orders")
-    target = IntoTemp("shared", append=True)
+    target = IntoTemp("shared", is_fan_in=True)
 
     def execute(self, params: Params, *, source: Any) -> Any:
         return source
@@ -126,7 +126,7 @@ class TestValidationRegressions:
             (NestedProcesses, ETLErrorCode.INVALID_PROCESS_ITEM),
             (NestedSteps, ETLErrorCode.INVALID_STEP_ITEM),
             (ParallelStrict, ETLErrorCode.DUPLICATE_TEMP_NAME),
-            (ParallelMixed, ETLErrorCode.INVALID_TEMP_APPEND_MIX),
+            (ParallelMixed, ETLErrorCode.INVALID_TEMP_FAN_IN_MIX),
             (PriorThenParallelSteps, ETLErrorCode.DUPLICATE_TEMP_NAME),
         ],
     )

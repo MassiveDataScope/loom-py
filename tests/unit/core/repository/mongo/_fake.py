@@ -2,7 +2,7 @@
 
 Scope is deliberately narrow (plan decision 10): the calls the Mongo
 repository and unit of work issue, over the operators
-:class:`~loom.core.repository.mongo.query_compiler.MongoQueryCompiler` emits.
+:class:`~loom.stores.mongo.query_compiler.MongoQueryCompiler` emits.
 Any other query or update operator raises :class:`NotImplementedError` naming
 it, so a drift between compiler and fake is visible instead of silently
 matching nothing.
@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Callable, Iterable, Mapping
+from copy import deepcopy
 from typing import Any
 
 from pymongo.errors import BulkWriteError, DuplicateKeyError
@@ -129,14 +130,18 @@ class FakeCollection:
 
     Documents are keyed by ``_id``; inserting a duplicate raises a real
     :class:`pymongo.errors.DuplicateKeyError` (``insert_one``) or
-    :class:`pymongo.errors.BulkWriteError` (``insert_many``, ordered: earlier
-    documents stay inserted), exactly as the driver does. ``session``
+    :class:`pymongo.errors.BulkWriteError` (``insert_many``: ordered stops at
+    the first duplicate, unordered goes on and lists every duplicate; inserted
+    documents stay), exactly as the driver does, with the same ``keyPattern``
+    and ``keyValue`` details. ``unique`` names fields under a unique index of
+    their own, enforced on inserts and updates as ``_id`` is. ``session``
     arguments are accepted and ignored.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, unique: tuple[str, ...] = ()) -> None:
         self.documents: dict[Any, _Document] = {}
         self.last_session: object | None = None
+        self._unique = unique
 
     async def insert_one(
         self, document: _Document, session: object | None = None
@@ -148,14 +153,17 @@ class FakeCollection:
         self, documents: Iterable[_Document], ordered: bool = True, session: object | None = None
     ) -> InsertManyResult:
         self.last_session = session
-        if not ordered:
-            raise NotImplementedError("fake insert_many supports ordered inserts only")
         inserted: list[Any] = []
+        write_errors: list[dict[str, Any]] = []
         for index, document in enumerate(documents):
             try:
                 inserted.append(self._store(document))
             except DuplicateKeyError as exc:
-                raise self._bulk_error(index, exc, inserted) from exc
+                write_errors.append({"index": index, "errmsg": str(exc), **(exc.details or {})})
+                if ordered:
+                    break
+        if write_errors:
+            raise BulkWriteError({"nInserted": len(inserted), "writeErrors": write_errors})
         return InsertManyResult(inserted, acknowledged=True)
 
     async def find_one(
@@ -197,7 +205,9 @@ class FakeCollection:
         matched = self._select(filter)[:1]
         if not matched:
             return None
-        matched[0].update(update.get("$set", {}))
+        updated = {**matched[0], **update.get("$set", {})}
+        self._refuse_duplicate(updated, (field for field in self._unique if field in updated))
+        matched[0].update(updated)
         return dict(matched[0])
 
     async def delete_one(
@@ -220,16 +230,26 @@ class FakeCollection:
         return [doc for doc in self.documents.values() if _matches(doc, query)]
 
     def _store(self, document: _Document) -> Any:
-        key = document["_id"]
-        if key in self.documents:
-            raise DuplicateKeyError(f"E11000 duplicate key error: _id {key!r}", code=_DUPLICATE_KEY)
-        self.documents[key] = document
-        return key
+        self._refuse_duplicate(document, ("_id", *self._unique))
+        self.documents[document["_id"]] = document
+        return document["_id"]
 
-    @staticmethod
-    def _bulk_error(index: int, exc: DuplicateKeyError, inserted: list[Any]) -> BulkWriteError:
-        write_error = {"index": index, "code": _DUPLICATE_KEY, "errmsg": str(exc)}
-        return BulkWriteError({"nInserted": len(inserted), "writeErrors": [write_error]})
+    def _refuse_duplicate(self, document: _Document, fields: Iterable[str]) -> None:
+        """Raise the driver's duplicate-key error for the first of *fields* another holds."""
+        others = [doc for doc in self.documents.values() if doc["_id"] != document["_id"]]
+        for field in fields:
+            value = document.get(field)
+            taken = field == "_id" and value in self.documents
+            if taken or any(doc.get(field) == value for doc in others):
+                raise DuplicateKeyError(
+                    f"E11000 duplicate key error: {field} {value!r}",
+                    code=_DUPLICATE_KEY,
+                    details={
+                        "code": _DUPLICATE_KEY,
+                        "keyPattern": {field: 1},
+                        "keyValue": {field: value},
+                    },
+                )
 
 
 class FakeSession:
@@ -248,9 +268,11 @@ class FakeSession:
     async def start_transaction(self) -> None:
         if self._client.start_transaction_error is not None:
             raise self._client.start_transaction_error
+        if self._client.start_gate is not None:
+            await self._client.start_gate.wait()
         self.in_transaction = True
         self._snapshot = {
-            name: dict(collection.documents)
+            name: deepcopy(collection.documents)
             for name, collection in self._client.collections.items()
         }
 
@@ -330,6 +352,7 @@ class FakeMongoClient:
         self.closed = False
         self.ping_error: Exception | None = None
         self.start_transaction_error: Exception | None = None
+        self.start_gate: asyncio.Event | None = None
         self.abort_error: Exception | None = None
         self.abort_gate: asyncio.Event | None = None
         self.commit_error: Exception | None = None

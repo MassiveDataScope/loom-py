@@ -14,7 +14,8 @@ from __future__ import annotations
 from typing import Any
 
 from loom.core.config import ConfigError
-from loom.core.environment import ETL_CONFIG_VARIABLE, loom_variable
+from loom.core.environment import loom_variable
+from loom.core.environment_variables import ETL_CONFIG_VARIABLE
 from loom.prefect.deploy._yaml_etls import EtlDeclaration, load_declaration
 from loom.prefect.flow import build_etl_flow
 

@@ -11,6 +11,9 @@ from typing import Any
 import jwt
 import yaml
 
+from loom.core.stores.repository.query import QuerySpec
+from loom.core.use_case.use_case import UseCase
+
 SECRET = "contract-suite-secret-of-at-least-32-bytes"
 AUDIENCE = "loom-api"
 ISSUER = "loom-contract-idp"
@@ -32,7 +35,7 @@ from loom.core.identity import current_identity
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
-from loom.rest.auth import AuthenticationUnavailable
+from loom.http.auth.errors import AuthenticationUnavailable
 from loom.rest.model import RestInterface, RestRoute
 
 SEEN: list[tuple[asyncio.AbstractEventLoop, object]] = []
@@ -127,28 +130,16 @@ class HealthLikeInterface(RestInterface[Item]):
 """
 
 
+class ListItems(UseCase[Any, dict[str, Any]]):
+    """Expose the resolved query settings through either HTTP adapter."""
+
+    async def execute(self, query: QuerySpec, profile: str) -> dict[str, Any]:
+        return {"limit": query.limit, "mode": query.pagination.value, "profile": profile}
+
+
 def _module_of(directory: Path) -> str:
     # One module per project: the interpreter caches imports by name.
     return f"loom_contract_app_{directory.name}"
-
-
-def _discovery(directory: Path, module: str, agents: tuple[str, ...]) -> dict[str, Any]:
-    """Discover *module*'s interfaces, or a manifest of them declaring *agents*."""
-    if not agents:
-        return {
-            "mode": "interfaces",
-            "interfaces": {"modules": [module], "warn_recommended": False},
-        }
-    manifest = f"{module}_manifest"
-    (directory / f"{manifest}.py").write_text(
-        f"from {module} import CreateItem, GetItem, Item, ItemInterface\n\n"
-        "MODELS = [Item]\n"
-        "USE_CASES = [GetItem, CreateItem]\n"
-        "INTERFACES = [ItemInterface]\n"
-        f"AGENTS = {list(agents)!r}\n",
-        encoding="utf-8",
-    )
-    return {"mode": "manifest", "manifest": {"module": manifest}}
 
 
 def write_contract_project(
@@ -166,13 +157,15 @@ def write_contract_project(
         exclude_paths: Paths served without a token; ``None`` leaves the
             default exclusions.
         health_route: Also serve a business route at the literal ``/health``.
-        agents: Agent artifacts a manifest declares; without them, the
-            interfaces are discovered from the module.
+        agents: The ``app.agents`` globs; without them, only the
+            package is scanned.
         **sections: Extra top-level configuration sections.
     """
     module = _module_of(directory)
     source = _APP_SOURCE + (_HEALTH_ROUTE_SOURCE if health_route else "")
-    (directory / f"{module}.py").write_text(source, encoding="utf-8")
+    package = directory / module
+    package.mkdir()
+    (package / "__init__.py").write_text(source, encoding="utf-8")
     secret_path = directory / "jwt.key"
     secret_path.write_text(SECRET, encoding="utf-8")
     exclusions = {} if exclude_paths is None else {"exclude_paths": list(exclude_paths)}
@@ -180,7 +173,8 @@ def write_contract_project(
         "app": {
             "name": "contract",
             "code_path": ".",
-            "discovery": _discovery(directory, module, agents),
+            "packages": [module],
+            "agents": list(agents),
             "rest": {
                 "docs_url": None,
                 "redoc_url": None,
@@ -205,8 +199,10 @@ def write_contract_project(
                 },
             },
         },
-        "stores": {"default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}},
-        "persistence": {"cursors": {"signing": "ephemeral"}},
+        "stores": {
+            "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
+            "settings": {"cursors": {"signing": "ephemeral"}},
+        },
         **sections,
     }
     config_path = directory / "app.yaml"

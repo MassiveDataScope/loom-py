@@ -1,0 +1,168 @@
+"""Discover REST routes and their application components from a project."""
+
+from __future__ import annotations
+
+import functools
+from collections.abc import Callable, Collection, Mapping
+from typing import Any
+
+import msgspec
+
+from loom.composition import Project
+from loom.core.config.loader import convert_section
+from loom.core.discovery.base import AppComponents
+from loom.core.errors import InvalidUse
+from loom.rest.config import (
+    DisableRouteConfig,
+    RestInterfaceConfig,
+    validate_disable_routes_config,
+    validate_interfaces_config,
+)
+from loom.rest.model import RestInterface
+from loom.rest.selection import RouteSelection, RouteSources
+
+_INTERFACES_KEY = "app.rest.interfaces"
+_DISABLE_ROUTES_KEY = "app.rest.disable_routes"
+
+_RawInterfaces = dict[str, Any]
+_RawDisabledRoutes = tuple[Any, ...]
+
+
+class RawRestRouteConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
+    """Recognize route keys during strict decoding of the enclosing REST section.
+
+    Entries stay raw for discovery to validate with entry-specific diagnostics.
+    """
+
+    interfaces: _RawInterfaces = msgspec.field(default_factory=dict)
+    disable_routes: _RawDisabledRoutes = ()
+
+
+InterfaceSelector = Callable[
+    [Mapping[str, tuple[type[RestInterface[Any]], ...]]], Collection[type[RestInterface[Any]]]
+]
+"""Picks the interfaces to serve from every interface by name: a Python one by
+its class name, a YAML one by its ``app.rest.interfaces`` key."""
+
+
+class RestRoutes:
+    """What a project's REST declarations add to the application, and what one composition serves.
+
+    The components are the same in every composition of the application: a
+    FastAPI app, any grouping of Lambda functions, a job function or a worker.
+    A composition only decides which routes it exposes. Route discovery reads
+    no authentication secret and builds no container.
+
+    Attributes:
+        components: The project's discovery plus the use cases of every route
+            every interface declares, disabled ones included. A use case only a
+            YAML route brings also adds its persistible main model.
+    """
+
+    def __init__(self, project: Project) -> None:
+        """Read every declared interface once, the Python and the YAML ones.
+
+        Raises:
+            RestInterfaceConfigError: A YAML interface is malformed.
+            InterfaceCompilationError: As
+                :meth:`~loom.rest.selection.DeclaredInterface.from_interface`.
+            InvalidValue: An interface's ``include`` names a ``/{id}``
+                operation over a composite primary key.
+            InvalidUse: An interface generates CRUD over a model discovery
+                did not find.
+        """
+        self._project = project
+        configured = {
+            name: cfg.build_interface(name) for name, cfg in self._interface_config().items()
+        }
+        discovered = project.discovered
+        python = self._discover_interfaces(discovered)
+        self._sources = RouteSources.from_interfaces(python=python, config=configured.values())
+        self._by_name = self._interfaces_by_name(python, configured)
+        self.components = discovered.with_additional_use_cases(
+            self._sources.python_use_cases
+        ).with_new_use_cases_and_models(self._sources.config_use_cases)
+        self._reject_autocrud_without_model()
+
+    def select_routes(self, select_interfaces: InterfaceSelector | None = None) -> RouteSelection:
+        """Select the routes one composition exposes; ``app.rest.disable_routes`` hides some.
+
+        Args:
+            select_interfaces: Narrows the served interfaces; every one when ``None``.
+
+        Raises:
+            InvalidUse: Nothing is discovered.
+            RestInterfaceConfigError: A disabled route is malformed.
+            InterfaceCompilationError: As
+                :meth:`~loom.rest.selection.RouteSources.select_routes`.
+        """
+        if not self.components.use_cases and not self.components.agent_specs:
+            raise InvalidUse(
+                "Nothing discovered: no UseCase, no RestInterface and no agents. "
+                "Set app.packages or app.agents."
+            )
+        served = None
+        if select_interfaces is not None:
+            served = frozenset(select_interfaces(self._by_name))
+        return self._sources.select_routes(served, self._disabled_routes)
+
+    @staticmethod
+    def _discover_interfaces(discovered: AppComponents) -> tuple[type[RestInterface[Any]], ...]:
+        """Return the scanned REST interface subclasses in scan order."""
+        return tuple(
+            cls
+            for cls in discovered.classes
+            if issubclass(cls, RestInterface) and cls is not RestInterface
+        )
+
+    def _interface_config(self) -> dict[str, RestInterfaceConfig]:
+        """Validate and decode ``app.rest.interfaces`` without resolving REST auth."""
+        raw = convert_section(
+            self._project.config.raw(_INTERFACES_KEY, {}), _INTERFACES_KEY, _RawInterfaces
+        )
+        validate_interfaces_config(raw)
+        return convert_section(raw, _INTERFACES_KEY, dict[str, RestInterfaceConfig])
+
+    @functools.cached_property
+    def _disabled_routes(self) -> tuple[tuple[str, str], ...]:
+        """Validate and decode ``app.rest.disable_routes`` once, as ``(method, path)`` pairs."""
+        raw = convert_section(
+            self._project.config.raw(_DISABLE_ROUTES_KEY, ()),
+            _DISABLE_ROUTES_KEY,
+            _RawDisabledRoutes,
+        )
+        validate_disable_routes_config(raw)
+        decoded = convert_section(raw, _DISABLE_ROUTES_KEY, tuple[DisableRouteConfig, ...])
+        return tuple((entry.method, entry.path) for entry in decoded)
+
+    @staticmethod
+    def _interfaces_by_name(
+        python: tuple[type[RestInterface[Any]], ...],
+        configured: Mapping[str, type[RestInterface[Any]]],
+    ) -> dict[str, tuple[type[RestInterface[Any]], ...]]:
+        """Every interface by the name a selector reads: class name, or YAML key."""
+        named: dict[str, list[type[RestInterface[Any]]]] = {}
+        for interface in python:
+            named.setdefault(interface.__name__, []).append(interface)
+        for key, interface in configured.items():
+            named.setdefault(key, []).append(interface)
+        return {name: tuple(found) for name, found in named.items()}
+
+    def _reject_autocrud_without_model(self) -> None:
+        """Reject generated CRUD routes over a model discovery never found.
+
+        Python auto interfaces use the scanned models. A YAML interface may add
+        its new use cases' persistible main models.
+
+        Raises:
+            InvalidUse: When such an interface exists, naming both classes.
+        """
+        known = set(self.components.models)
+        for declared in (*self._sources.python, *self._sources.config):
+            model = declared.interface.auto_crud_model()
+            if model is not None and model not in known:
+                raise InvalidUse(
+                    f"{declared.interface.__name__} generates CRUD routes over "
+                    f"{model.__name__}, which discovery did not find. Add its package to "
+                    "app.packages so its repository is registered."
+                )

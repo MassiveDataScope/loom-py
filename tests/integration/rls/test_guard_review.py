@@ -6,6 +6,7 @@ import asyncio
 import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,25 +14,24 @@ import asyncpg
 import pytest
 from sqlalchemy import Engine, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
-from loom.core.locator import Application
-from loom.core.repository.sqlalchemy.migrations.runners import LOCK, UNLOCK
-from loom.core.repository.sqlalchemy.rls import (
+from loom.core.model.redaction import Dsn
+from loom.core.schema_names import SchemaNames
+from loom.core.stores.database import DatabaseConfig
+from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
     DatabaseUser,
     apply_bootstrap,
-    create_schema,
-    integrity,
     verify,
 )
-from loom.core.repository.sqlalchemy.rls.bootstrap import QUIET_LOGS
-from loom.core.repository.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
-from loom.core.schema_names import SchemaNames
-from tests.integration.agnosticism import notes
+from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
+from loom.stores.sqlalchemy.scoped_ddl import SESSION_LOCK, SESSION_UNLOCK
+from tests.helpers.persistence import CheckStoreAt
+from tests.integration.agnosticism import bookkeeping, notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
     ScopedDatabase,
@@ -41,8 +41,6 @@ from tests.integration.rls.conftest import (
 )
 
 pytestmark = pytest.mark.integration
-
-_UNRELEASED = GUARD_REVISIONS[-1].number + 1
 
 SCOPES = '[{"col":"org","scope":"org","on":"both"}]'
 PRIVILEGES = "ARRAY['SELECT','INSERT','UPDATE','DELETE']"
@@ -125,30 +123,28 @@ async def _guarded_table(scoped_database: BootstrapFactory) -> ScopedDatabase:
 
 async def _installed(
     scoped_database: BootstrapFactory, tmp_path: Path
-) -> tuple[ScopedDatabase, Application]:
+) -> tuple[ScopedDatabase, StoreSchema]:
     schema = _name()
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     return database, application
 
 
-async def _startup_checks(url: str, application: Application) -> set[str]:
-    bootstrap = application.bootstrap
-    assert bootstrap is not None
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        async with engine.connect() as connection:
-            problems = await integrity.startup_problems(
-                connection, bootstrap.names.guard, application.scoped
-            )
-    finally:
-        await engine.dispose()
+async def _startup_checks(
+    check_store: CheckStoreAt,
+    url: str,
+    schema: StoreSchema,
+    revisions: GuardRevisions = GUARD_REVISIONS,
+) -> set[str]:
+    store = check_store(schema=schema.database.schema, url=url)
+    async with store.session_manager.engine.connect() as connection:
+        problems = await store.startup_problems(connection, schema.scoped, revisions=revisions)
     return {problem.check for problem in problems}
 
 
-async def _verify_checks(url: str, application: Application) -> set[str]:
-    report = await verify(url, application)
+async def _verify_checks(url: str, schema: StoreSchema) -> set[str]:
+    report = await verify(url, schema)
     return {finding.check for finding in report.findings}
 
 
@@ -157,7 +153,7 @@ class TestGuardReview:
     async def test_n1_a_bootstrap_never_adopts_a_role_of_another_schema(
         self,
         scoped_database: BootstrapFactory,
-        module_database_uri: str,
+        database_uri: str,
         created_roles: set[str],
         stolen: str,
     ) -> None:
@@ -177,7 +173,9 @@ class TestGuardReview:
             victim_url = victim.write
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
-            await apply_bootstrap(module_database_uri, config, {foreign: "taken-over"})
+            await apply_bootstrap(
+                DatabaseConfig(url=Dsn(database_uri)), config, {foreign: "taken-over"}
+            )
 
         assert await scalar(victim_url, "SELECT 1") == 1
 
@@ -192,7 +190,7 @@ class TestGuardReview:
             await scoped_database(database.schema)
 
     async def test_n1_a_rerun_never_adopts_a_foreign_existing_role(
-        self, scoped_database: BootstrapFactory, module_database_uri: str, created_roles: set[str]
+        self, scoped_database: BootstrapFactory, database_uri: str, created_roles: set[str]
     ) -> None:
         database = await scoped_database(_name())
         foreign = f"{database.schema}_foreign"
@@ -204,7 +202,7 @@ class TestGuardReview:
         )
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
-            await apply_bootstrap(module_database_uri, config, {})
+            await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), config, {})
 
     async def test_n2_unprotect_and_a_hand_policy_fail_at_commit(
         self,
@@ -225,7 +223,7 @@ class TestGuardReview:
         assert outcome == "LG002"
 
     async def test_n2_verify_and_startup_report_a_deregistered_table_with_a_hand_policy(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, check_store: CheckStoreAt
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
         schema, guard, admin = database.schema, f"loom_guard_{database.schema}", database.superuser
@@ -242,7 +240,7 @@ class TestGuardReview:
         )
         try:
             verified = await _verify_checks(admin, application)
-            started = await _startup_checks(database.write, application)
+            started = await _startup_checks(check_store, database.write, application)
         finally:
             await _drop_event_triggers(admin, schema)
 
@@ -314,19 +312,19 @@ class TestGuardReview:
         self, scoped_database: BootstrapFactory, admin_connection: Any
     ) -> None:
         database = await scoped_database(_name())
-        await admin_connection.execute(text(LOCK), {"schema": database.schema})
+        await admin_connection.execute(text(SESSION_LOCK), {"schema": database.schema})
         rerun = asyncio.create_task(scoped_database(database.schema))
         try:
             await asyncio.sleep(0.5)
             waited = not rerun.done()
         finally:
-            await admin_connection.execute(text(UNLOCK), {"schema": database.schema})
+            await admin_connection.execute(text(SESSION_UNLOCK), {"schema": database.schema})
         await asyncio.wait_for(rerun, timeout=10)
 
         assert waited
 
     async def test_arch4_removing_a_declared_user_revokes_what_it_held(
-        self, module_database_uri: str, created_roles: set[str]
+        self, database_uri: str, created_roles: set[str]
     ) -> None:
         schema = _name()
         writer, bypass = f"{schema}_gone_rw", f"{schema}_gone_ops"
@@ -334,21 +332,23 @@ class TestGuardReview:
         created_roles.update({f"{schema}_{s}" for s in ("readers", "writers", "ro", "rw", "ops")})
         extra = {writer: DatabaseUser(True, "write"), bypass: DatabaseUser(True, "bypass")}
         await apply_bootstrap(
-            module_database_uri, _config(schema, database_users=_users(schema, **extra)), {}
+            DatabaseConfig(url=Dsn(database_uri)),
+            _config(schema, database_users=_users(schema, **extra)),
+            {},
         )
 
-        await apply_bootstrap(module_database_uri, _config(schema), {})
+        await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), _config(schema), {})
 
         held = (
             f"SELECT pg_has_role('{writer}', '{schema}_readers', 'MEMBER') "
             f"OR pg_has_role('{writer}', '{schema}_writers', 'MEMBER') "
             f"OR has_schema_privilege('{bypass}', '{schema}', 'USAGE')"
         )
-        assert await scalar(module_database_uri, held) is False
-        await _drop_event_triggers(module_database_uri, schema)
+        assert await scalar(database_uri, held) is False
+        await _drop_event_triggers(database_uri, schema)
 
     async def test_arch8_startup_refuses_an_owner_trigger_outside_the_guard(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, check_store: CheckStoreAt
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
         schema, guard, admin = database.schema, f"loom_guard_{database.schema}", database.superuser
@@ -366,33 +366,52 @@ class TestGuardReview:
             f"ALTER EVENT TRIGGER {guard}_ddl ENABLE ALWAYS",
         )
         try:
-            started = await _startup_checks(database.write, application)
+            started = await _startup_checks(check_store, database.write, application)
         finally:
             await _drop_event_triggers(admin, schema)
 
         assert "table.owner_trigger" in started
 
-    async def test_arch1_a_guard_below_the_minimum_revision_stops_create_schema(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    async def test_arch1_a_guard_below_the_audit_revision_stops_create_schema(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         schema = _name()
-        database = await scoped_database(schema)
-        application = application_for(notes, database, tmp_path, schema=schema)
-        monkeypatch.setattr(integrity, "MIN_COMPATIBLE_GUARD_REVISION", _UNRELEASED)
+        database = await scoped_database(schema, revisions=GUARD_REVISIONS.as_of(2))
+        application = application_for(bookkeeping, database, tmp_path, schema=schema)
 
         with pytest.raises(ConfigError, match="guard revision pending"):
-            await create_schema(database.migrator, application)
+            await application.create_tables(database.migrator)
 
     async def test_arch1_startup_reports_a_guard_below_the_minimum_revision(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, scoped_database: BootstrapFactory, tmp_path: Path, check_store: CheckStoreAt
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
-        monkeypatch.setattr(integrity, "MIN_COMPATIBLE_GUARD_REVISION", _UNRELEASED)
+        newer_release = replace(
+            GUARD_REVISIONS, minimum_compatible=GUARD_REVISIONS.latest.number + 1
+        )
 
-        assert "guard.revision" in await _startup_checks(database.write, application)
+        started = await _startup_checks(check_store, database.write, application, newer_release)
+
+        assert "guard.revision" in started
+
+    async def test_bootstrap_verifies_the_guard_against_the_revisions_it_was_given(
+        self, database_uri: str, created_roles: set[str]
+    ) -> None:
+        schema = _name()
+        created_roles.update({f"{schema}_{s}" for s in ("owner", "migrator", "readers", "writers")})
+        created_roles.update({f"{schema}_{s}" for s in ("ro", "rw", "ops")})
+        needs_a_newer_guard = replace(GUARD_REVISIONS.as_of(2), minimum_compatible=3)
+
+        with pytest.raises(ConfigError, match="guard.revision"):
+            await apply_bootstrap(
+                DatabaseConfig(url=Dsn(database_uri)),
+                _config(schema),
+                {f"{schema}_ro": secrets.token_urlsafe(12)},
+                revisions=needs_a_newer_guard,
+            )
 
     async def test_n7_scram_iterations_reach_the_stored_verifier(
-        self, module_database_uri: str, created_roles: set[str]
+        self, database_uri: str, created_roles: set[str]
     ) -> None:
         schema = _name()
         created_roles.update({f"{schema}_{s}" for s in ("owner", "migrator", "readers", "writers")})
@@ -400,14 +419,16 @@ class TestGuardReview:
         password = secrets.token_urlsafe(12)
 
         await apply_bootstrap(
-            module_database_uri, _config(schema, scram_iterations=8192), {f"{schema}_ro": password}
+            DatabaseConfig(url=Dsn(database_uri)),
+            _config(schema, scram_iterations=8192),
+            {f"{schema}_ro": password},
         )
 
         stored = f"SELECT rolpassword FROM pg_authid WHERE rolname = '{schema}_ro'"
-        assert str(await scalar(module_database_uri, stored)).startswith("SCRAM-SHA-256$8192:")
-        login = make_url(module_database_uri).set(username=f"{schema}_ro", password=password)
+        assert str(await scalar(database_uri, stored)).startswith("SCRAM-SHA-256$8192:")
+        login = make_url(database_uri).set(username=f"{schema}_ro", password=password)
         assert await scalar(login.render_as_string(hide_password=False), "SELECT 1") == 1
-        await _drop_event_triggers(module_database_uri, schema)
+        await _drop_event_triggers(database_uri, schema)
 
     async def test_n7_the_bootstrap_quiets_logging_before_anything_else(
         self,
@@ -427,7 +448,7 @@ class TestGuardReview:
         assert statements[0] == QUIET_LOGS
 
     async def test_n10_a_rerun_with_another_version_table_is_refused(
-        self, scoped_database: BootstrapFactory, module_database_uri: str
+        self, scoped_database: BootstrapFactory, database_uri: str
     ) -> None:
         database = await scoped_database(_name())
         names = SchemaNames.derived(database.schema)
@@ -443,4 +464,4 @@ class TestGuardReview:
         )
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="configured for another"):
-            await apply_bootstrap(module_database_uri, config, {})
+            await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), config, {})

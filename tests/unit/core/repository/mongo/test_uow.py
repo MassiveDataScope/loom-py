@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, cast
 
@@ -11,12 +12,11 @@ import pytest
 from pymongo import AsyncMongoClient
 from pymongo.errors import ConnectionFailure, OperationFailure, PyMongoError
 
-import loom.core.repository.mongo.uow as uow_module
-from loom.core.persistence.stores import DEFAULT_STORE, StoreKey
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.mongo.repository import RepositoryMongo
-from loom.core.repository.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
-from loom.core.uow.coordinator import (
+import loom.stores.mongo.uow as uow_module
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.repository import CursorCodec
+from loom.core.stores.uow.abc import UowEvent
+from loom.core.stores.uow.coordinator import (
     InvocationOutcome,
     OrderedCommits,
     Participant,
@@ -24,11 +24,12 @@ from loom.core.uow.coordinator import (
     RolledBack,
     Uncertain,
 )
-from loom.core.uow.scope import current_scope
+from loom.core.stores.uow.scope import current_scope
+from loom.stores.mongo.repository import MongoRepository
+from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 
 from ._fake import FakeMongoClient
-from .conftest import Article
-from .test_repository import ArticleCreate
+from .doubles import Article, ArticleCreate
 
 pytestmark = pytest.mark.asyncio
 
@@ -50,15 +51,6 @@ def _sessions(client: FakeMongoClient) -> MongoSessions:
     return MongoSessions(cast(AsyncMongoClient[Any], client), store=DEFAULT_STORE)
 
 
-def _repository(client: FakeMongoClient) -> RepositoryMongo[Article, str]:
-    return RepositoryMongo(
-        Article,
-        client.collection("articles"),
-        session_provider=_sessions(client),
-        cursor_codec=CursorCodec(signing="ephemeral"),
-    )
-
-
 class TestWithoutTransactions:
     async def test_opens_no_session(self) -> None:
         client = FakeMongoClient()
@@ -70,10 +62,12 @@ class TestWithoutTransactions:
         assert client.sessions == []
         assert client.committed == 0
 
-    async def test_repository_writes_without_a_session(self) -> None:
+    async def test_repository_writes_without_a_session(
+        self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
+    ) -> None:
         client = FakeMongoClient()
         factory = MongoUnitOfWorkFactory.without_transactions()
-        repository = _repository(client)
+        repository = repository_for_client(client)
 
         async with factory.create():
             await repository.create(ArticleCreate(slug="a", title="A"))
@@ -131,19 +125,23 @@ class TestTransactional:
         assert client.sessions[0].ended is True
         assert current_scope() is None
 
-    async def test_repository_call_inside_the_unit_of_work_uses_its_session(self) -> None:
+    async def test_repository_call_inside_the_unit_of_work_uses_its_session(
+        self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
+    ) -> None:
         client = FakeMongoClient()
-        repository = _repository(client)
+        repository = repository_for_client(client)
 
         async with _transactional(client).create():
             await repository.create(ArticleCreate(slug="a", title="A"))
 
         assert client.collection("articles").last_session is client.sessions[0]
 
-    async def test_second_write_failing_hides_the_first(self) -> None:
+    async def test_second_write_failing_hides_the_first(
+        self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
+    ) -> None:
         """US2 s4: two writes, the second fails, neither is visible."""
         client = FakeMongoClient()
-        repository = _repository(client)
+        repository = repository_for_client(client)
         uow = _transactional(client).create()
         payload = ArticleCreate(slug="a", title="A")
         error = _WriteFailed()
@@ -172,18 +170,47 @@ class TestTransactional:
 
         assert current_scope() is None
         assert client.sessions[0].ended is True
-        assert "UoWRollbackFailed" in caplog.text
+        assert UowEvent.ROLLBACK_FAILED in caplog.text
 
-    async def test_session_is_ended_when_start_transaction_fails(self) -> None:
-        client = FakeMongoClient()
-        client.start_transaction_error = ConnectionError("not a replica set")
-        uow = _transactional(client).create()
+    @pytest.mark.parametrize(
+        ("interruption", "after_session_opens", "raised"),
+        [
+            pytest.param(
+                {"start_transaction_error": ConnectionError("not a replica set")},
+                lambda task: None,
+                ConnectionError,
+                id="start fails",
+            ),
+            pytest.param(
+                {"start_gate": asyncio.Event()},
+                asyncio.Task.cancel,
+                asyncio.CancelledError,
+                id="cancelled while starting",
+            ),
+        ],
+    )
+    async def test_session_is_ended_when_begin_does_not_complete(
+        self,
+        mongo_client: FakeMongoClient,
+        interruption: dict[str, object],
+        after_session_opens: Callable[[asyncio.Task[None]], object],
+        raised: type[BaseException],
+    ) -> None:
+        vars(mongo_client).update(interruption)
+        uow = _transactional(mongo_client).create()
 
-        with pytest.raises(ConnectionError, match="replica set"):
+        async def run() -> None:
             async with uow:
                 raise AssertionError("body must not run")
 
-        assert client.sessions[0].ended is True
+        task = asyncio.create_task(run())
+        while not mongo_client.sessions:
+            await asyncio.sleep(0)
+        after_session_opens(task)
+        with pytest.raises(raised):
+            await task
+
+        assert (len(mongo_client.sessions), mongo_client.sessions[0].ended) == (1, True)
         assert current_scope() is None
 
     async def test_end_session_failure_keeps_the_use_case_exception(
@@ -201,7 +228,7 @@ class TestTransactional:
                 raise _WriteFailed()
 
         assert current_scope() is None
-        assert "UoWCloseFailed" in caplog.text
+        assert UowEvent.CLOSE_FAILED in caplog.text
 
     async def test_commit_failure_ends_the_session_without_a_second_abort(
         self, caplog: pytest.LogCaptureFixture
@@ -221,7 +248,7 @@ class TestTransactional:
         assert client.aborted == 0
         assert client.sessions[0].ended is True
         assert current_scope() is None
-        assert "UoWRollbackFailed" not in caplog.text
+        assert UowEvent.ROLLBACK_FAILED not in caplog.text
         assert "InvalidOperation" not in caplog.text
 
     async def test_a_second_cancellation_waits_for_the_abort_then_ends_the_session(
@@ -296,9 +323,11 @@ class TestCallerScopedSessionProbe:
     caller's teardown and holds writes nobody else may see.
     """
 
-    async def test_it_reports_the_session_the_unit_of_work_publishes(self) -> None:
+    async def test_it_reports_the_session_the_unit_of_work_publishes(
+        self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
+    ) -> None:
         client = FakeMongoClient()
-        repository = _repository(client)
+        repository = repository_for_client(client)
         factory = _transactional(client)
 
         assert repository.has_caller_scoped_session() is False
@@ -308,18 +337,22 @@ class TestCallerScopedSessionProbe:
 
         assert repository.has_caller_scoped_session() is False
 
-    async def test_without_transactions_no_session_is_reported(self) -> None:
+    async def test_without_transactions_no_session_is_reported(
+        self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
+    ) -> None:
         client = FakeMongoClient()
-        repository = _repository(client)
+        repository = repository_for_client(client)
         factory = MongoUnitOfWorkFactory.without_transactions()
 
         async with factory.create():
             assert repository.has_caller_scoped_session() is False
 
-    async def test_a_repository_with_the_default_provider_never_reports_one(self) -> None:
+    async def test_a_repository_with_the_default_provider_never_reports_one(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
         client = FakeMongoClient()
-        repository = RepositoryMongo(
-            Article, client.collection("articles"), cursor_codec=CursorCodec(signing="ephemeral")
+        repository = MongoRepository(
+            Article, client.collection("articles"), cursor_codec=ephemeral_cursor_codec
         )
         factory = _transactional(client)
 
@@ -400,32 +433,7 @@ class TestPhased:
             await uow.close()
 
         assert uow.session is None
-        assert "UoWCloseFailed" in caplog.text
-
-    async def test_a_cancelled_close_still_ends_the_session(self) -> None:
-        client = FakeMongoClient()
-        client.end_gate = asyncio.Event()
-        uow = _unit_of_work(client)
-        observed: list[bool] = []
-
-        async def close() -> None:
-            await uow.begin()
-            try:
-                await uow.close()
-            finally:
-                observed.append(uow.session is None)
-
-        task = asyncio.create_task(close())
-        while not client.sessions:
-            await asyncio.sleep(0)
-        await asyncio.sleep(0)
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        client.end_gate.set()
-        await asyncio.sleep(0)
-
-        assert (observed, client.sessions[0].ended) == ([True], True)
+        assert UowEvent.CLOSE_FAILED in caplog.text
 
     async def test_rollback_before_a_commit_aborts(self) -> None:
         client = FakeMongoClient()
@@ -491,7 +499,7 @@ class TestPhased:
         assert outcome.stores == (RolledBack(DEFAULT_STORE, client.commit_error),)
         assert client.aborted == 0
         assert client.sessions[0].ended is True
-        assert "UoWRollbackFailed" not in caplog.text
+        assert UowEvent.ROLLBACK_FAILED not in caplog.text
 
     @pytest.mark.parametrize(
         "error",

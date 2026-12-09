@@ -3,9 +3,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from loom.core.repository.abc import Countable, Readable
+from loom.core.stores.repository import Countable, FieldReadable, Readable
 
-from .conftest import SEED, BackendCase, OrderStatus, require
+from ._doubles import SEED, BackendCase, OrderStatus
 
 _FIRST = SEED[0]
 
@@ -14,7 +14,7 @@ class TestContractRead:
     async def test_get_by_id_returns_the_persisted_row(
         self, case: BackendCase, seeded: Any
     ) -> None:
-        require(case, Readable)
+        case.require(Readable)
 
         found = await seeded.get_by_id(_FIRST.id)
 
@@ -30,14 +30,14 @@ class TestContractRead:
         assert found.created_at == _FIRST.created_at
 
     async def test_get_by_id_miss_returns_none(self, case: BackendCase, seeded: Any) -> None:
-        require(case, Readable)
+        case.require(Readable)
 
         assert await seeded.get_by_id(404) is None
 
     async def test_get_by_key_returns_the_persisted_row(
         self, case: BackendCase, seeded: Any
     ) -> None:
-        require(case, Readable)
+        case.require(FieldReadable)
 
         found = await seeded.get_by("id", _FIRST.id)
 
@@ -45,17 +45,17 @@ class TestContractRead:
         assert found.customer == _FIRST.customer
 
     async def test_get_by_key_miss_returns_none(self, case: BackendCase, seeded: Any) -> None:
-        require(case, Readable)
+        case.require(FieldReadable)
 
         assert await seeded.get_by("id", 404) is None
 
     async def test_exists_by_key(self, case: BackendCase, seeded: Any) -> None:
-        require(case, Countable)
+        case.require(Countable)
 
         assert await seeded.exists_by("id", _FIRST.id) is True
         assert await seeded.exists_by("id", 404) is False
 
     async def test_count_matches_seed(self, case: BackendCase, seeded: Any) -> None:
-        require(case, Countable)
+        case.require(Countable)
 
         assert await seeded.count() == len(SEED)

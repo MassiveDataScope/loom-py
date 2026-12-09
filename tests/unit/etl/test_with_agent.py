@@ -31,11 +31,11 @@ from loom.etl import (
 )
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.executor import ETLExecutor
+from loom.etl.ports import AgentIssue, AgentIssueKind
 from loom.etl.runner import ETLRunner
 from loom.etl.runner._wiring import agents_for_engine, make_agent_runner
-from loom.etl.runtime import AgentIssue, AgentIssueKind
-from loom.etl.storage._config import StorageConfig
-from loom.etl.testing import StubSourceReader, StubTargetWriter
+from loom.etl.storage._config import StorageEngine
+from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 from tests.unit.ai.etl._types import Reply as StrictReply
 from tests.unit.etl.doubles import RunDateIgnoredParams
 
@@ -267,8 +267,8 @@ class TestCompileThroughThePort:
 class TestExecutorInjection:
     def test_the_step_receives_a_mapper_bound_to_its_declaration(self) -> None:
         agents = _FakeAgents()
-        writer = StubTargetWriter()
-        executor = ETLExecutor(StubSourceReader({"messages": "frame"}), writer, agents=agents)
+        writer = InMemoryTargetWriter()
+        executor = ETLExecutor(InMemorySourceReader({"messages": "frame"}), writer, agents=agents)
 
         executor.run_step(ETLCompiler().compile_step(LabelStep), _PARAMS)
 
@@ -285,7 +285,7 @@ class TestExecutorInjection:
         ]
 
     def test_without_a_runner_fails_clearly(self) -> None:
-        executor = ETLExecutor(StubSourceReader({"messages": "frame"}), StubTargetWriter())
+        executor = ETLExecutor(InMemorySourceReader({"messages": "frame"}), InMemoryTargetWriter())
         plan = ETLCompiler().compile_step(LabelStep)
 
         with pytest.raises(RuntimeError, match=r"WithAgent.*ai:"):
@@ -445,9 +445,7 @@ class TestSparkEngine:
 
         monkeypatch.setattr("loom.etl.runner._wiring.import_optional", refuse)
 
-        agents = make_agent_runner(
-            self._context(), tmp_path, config=StorageConfig(engine="spark"), spark=None
-        )
+        agents = make_agent_runner(self._context(), tmp_path, engine=StorageEngine.SPARK)
 
         assert agents is not None
         error = _compile_error(LabelStep, agents)
@@ -455,13 +453,12 @@ class TestSparkEngine:
         assert "spark" in str(error)
 
     def test_a_spark_config_wraps_its_runner_once(self, tmp_path: Path) -> None:
-        config = StorageConfig(engine="spark")
-        built = make_agent_runner(self._context(), tmp_path, config=config, spark=None)
+        built = make_agent_runner(self._context(), tmp_path, engine=StorageEngine.SPARK)
 
-        assert agents_for_engine(built, config, spark=None) is built
+        assert agents_for_engine(built, StorageEngine.SPARK) is built
 
     def test_a_runner_given_to_a_spark_config_refuses_every_agent(self) -> None:
-        agents = agents_for_engine(_FakeAgents(), StorageConfig(engine="spark"), spark=None)
+        agents = agents_for_engine(_FakeAgents(), StorageEngine.SPARK)
 
         assert agents is not None
         assert _compile_error(LabelStep, agents).code is ETLErrorCode.AGENT_UNSUPPORTED_ENGINE
@@ -469,10 +466,10 @@ class TestSparkEngine:
     def test_a_polars_config_keeps_its_runner(self) -> None:
         agents = _FakeAgents()
 
-        assert agents_for_engine(agents, StorageConfig(engine="polars"), spark=None) is agents
+        assert agents_for_engine(agents, StorageEngine.POLARS) is agents
 
     def test_the_refusing_runner_cannot_be_run(self) -> None:
-        agents = agents_for_engine(_FakeAgents(), StorageConfig(engine="spark"), spark=None)
+        agents = agents_for_engine(_FakeAgents(), StorageEngine.SPARK)
 
         assert agents is not None
         with pytest.raises(RuntimeError, match="Polars"):

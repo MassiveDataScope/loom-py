@@ -12,7 +12,7 @@ Two properties are load-bearing:
   would be a leak standing next to a guarantee, so neither the capability key,
   its arguments, its correlation id nor the outcome summary is projected.
 
-Like :mod:`loom.ai.fastapi.streaming`, projection is a dispatch map keyed by the
+Like :mod:`loom.http.fastapi.agents.streaming`, projection is a dispatch map keyed by the
 event class: one mapping lookup per event, no reflection on the hottest path of
 the pillar.
 """

@@ -1,6 +1,6 @@
 """Self-description of a live application (US7, T152-T153).
 
-Drives :func:`loom.rest.fastapi.auto.create_app` over a temporary project
+Drives :func:`loom.http.fastapi.app.create_app` over a temporary project
 whose ``ai:`` section declares three agents, then asks the resulting app to
 describe itself through ``describe_fastapi_app``.  Two properties are under
 test:
@@ -28,15 +28,11 @@ import yaml
 from fastapi import FastAPI
 
 from loom.ai.describe import AGENTS_CONTRIBUTOR, AGENTS_SECTION, describe_agents
-from loom.core.plugins import entrypoints as entrypoints_module
-from loom.rest.fastapi.adapter import _AGENTS_CONTRIBUTOR, _AGENTS_SECTION
-from loom.rest.fastapi.auto import create_app, describe_fastapi_app
-from tests.integration.ai._entrypoints import fake_entry_points
-from tests.integration.ai.conftest import CountingEngineProvider
+from loom.http.fastapi.app import create_app, describe_fastapi_app
+from loom.http.fastapi.runtime import _AGENTS_CONTRIBUTOR, _AGENTS_SECTION
+from tests.helpers.agent_entry_points import ENGINE_NAME
 
 _APP_MODULE = "loom_aidescribe_fixture_app"
-_ENGINE_NAME = "aidescribe-fake"
-_GROUP = "loom.ai.engines"
 
 _USECASE_KEY = "describe.ping"
 _MCP_SERVER = "knowledge"
@@ -189,37 +185,10 @@ _PLAIN_POLICIES: Mapping[str, int | str | None] = {
 }
 
 
-class _FakeDist:
-    """Minimal stand-in for ``importlib.metadata.Distribution``."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-
-class _FakeEntryPoint:
-    """Entry point resolving the fake engine provider of these tests."""
-
-    def __init__(self) -> None:
-        self.name = _ENGINE_NAME
-        self.group = _GROUP
-        self.dist = _FakeDist("loom-aidescribe-tests")
-
-    def load(self) -> object:
-        """Return the provider class the registry instantiates."""
-        return CountingEngineProvider
-
-
-@pytest.fixture
-def fake_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register the in-process engine ``ai.engine`` resolves to."""
-    monkeypatch.setattr(
-        entrypoints_module, "entry_points", fake_entry_points(_GROUP, (_FakeEntryPoint(),))
-    )
-
-
 def _write_app_module(tmp_path: Path) -> None:
     """Write the discoverable fixture application module."""
-    (tmp_path / f"{_APP_MODULE}.py").write_text(_APP_SOURCE, encoding="utf-8")
+    (tmp_path / _APP_MODULE).mkdir()
+    (tmp_path / _APP_MODULE / "__init__.py").write_text(_APP_SOURCE, encoding="utf-8")
 
 
 def _base_config(tmp_path: Path) -> dict[str, Any]:
@@ -228,14 +197,13 @@ def _base_config(tmp_path: Path) -> dict[str, Any]:
         "app": {
             "name": _APP_NAME,
             "code_path": str(tmp_path),
-            "discovery": {
-                "mode": "interfaces",
-                "interfaces": {"modules": [_APP_MODULE], "warn_recommended": False},
-            },
+            "packages": [_APP_MODULE],
             "rest": {"version": _APP_VERSION},
         },
-        "stores": {"default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}},
-        "persistence": {"cursors": {"signing": "ephemeral"}},
+        "stores": {
+            "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
+            "settings": {"cursors": {"signing": "ephemeral"}},
+        },
     }
 
 
@@ -255,7 +223,7 @@ def _write_project(tmp_path: Path) -> str:
         (agent_dir / "agent.yaml").write_text(yaml.safe_dump(spec), encoding="utf-8")
     config = _base_config(tmp_path)
     config["ai"] = {
-        "engine": _ENGINE_NAME,
+        "engine": ENGINE_NAME,
         "specs": ["ai/agents/*/agent.yaml"],
         "models": {
             "default": {
@@ -447,20 +415,8 @@ class TestSecretsContainment:
         assert sorted(present & set(_FORBIDDEN_KEYS)) == []
 
 
-class TestWiringIsReachable:
-    """The entry point is reachable from the pillar and works without agents."""
-
-    def test_is_exported_from_the_rest_pillar_when_loom_rest_fastapi_is_imported(self) -> None:
-        """``describe_fastapi_app`` is public API of ``loom.rest.fastapi``."""
-        import loom.rest.fastapi as rest_fastapi
-
-        assert rest_fastapi.describe_fastapi_app is describe_fastapi_app
-
-    def test_is_declared_in_all_when_loom_rest_fastapi_is_imported(self) -> None:
-        """The re-export is declared, not merely reachable."""
-        import loom.rest.fastapi as rest_fastapi
-
-        assert "describe_fastapi_app" in rest_fastapi.__all__
+class TestDescribeWithoutAgents:
+    """The entry point works without agents."""
 
     def test_describes_the_app_when_there_is_no_ai_section(self, tmp_path: Path) -> None:
         """An application without agents still describes its identity."""

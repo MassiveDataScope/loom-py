@@ -13,8 +13,9 @@ import inspect
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
-from typing import Any, ClassVar, cast
+from typing import Any, cast
 
 import pytest
 from celery.concurrency.prefork import TaskPool as PreforkPool
@@ -26,20 +27,22 @@ from celery.signals import (
     worker_shutdown,
 )
 
-import loom.celery.adapter as adapter_module
-from loom.celery.adapter import CeleryAdapter, _connect_lifecycle_signals, _WorkerLifecycle
-from loom.celery.constants import (
-    TASK_CALLBACK_ERROR_PREFIX,
-    TASK_CALLBACK_PREFIX,
-    TASK_JOB_PREFIX,
-)
+import loom.celery.runtime as adapter_module
+from loom.celery.constants import TASK_CALLBACK_ERROR_PREFIX, TASK_CALLBACK_PREFIX
 from loom.celery.errors import WorkerNotOpenError
-from loom.celery.runner import _CeleryAsyncRuntime
-from loom.composition import AppConfig, Application, ApplicationHost, compose_application
-from loom.core.config import ConfigContext
+from loom.celery.event import CeleryEvent
+from loom.celery.runner import _CeleryProcessBridge
+from loom.celery.runtime import CeleryRuntime, _WorkerLifecycle
+from loom.composition import AppConfig, Application, ApplicationHost
+from loom.core.config import ConfigContext, ConfigError
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
+from tests.helpers import acme_callbacks
+from tests.helpers.acme_callbacks import AcmeSyncCallback
 from tests.helpers.celery import WorkerDouble, isolated_signals
-from tests.helpers.composition import TaskAffine, application_of, composition_source
+from tests.helpers.composition import TaskAffine, application_of, composition_project
+from tests.helpers.loggers import CapturedLog
+from tests.helpers.package_writer import ScanPackage
 
 _SIGNALS = (worker_init, worker_process_init, worker_process_shutdown, worker_shutdown)
 
@@ -74,6 +77,12 @@ class _ApplicationSpy:
             self.events.append("close")
             if self.close_error is not None:
                 raise self.close_error
+
+    def connect(self, runtime: Any | None = None) -> Any:
+        """Connect the worker lifecycle signals of this application; return its bridge."""
+        bridge = runtime if runtime is not None else _CeleryProcessBridge()
+        _WorkerLifecycle(cast(Any, self), bridge).connect_signals()
+        return bridge
 
 
 class _RuntimeSpy:
@@ -113,17 +122,50 @@ class _RuntimeSpy:
             self._loop.close()
 
 
-def _connect(application: _ApplicationSpy, runtime: Any | None = None) -> Any:
-    bridge = runtime if runtime is not None else _CeleryAsyncRuntime()
-    _connect_lifecycle_signals(_WorkerLifecycle(cast(Any, application), bridge))
-    return bridge
+pytestmark = pytest.mark.usefixtures("start_methods")
 
 
 class TestPrefork:
+    def test_worker_init_pins_fork_for_the_children(
+        self, start_methods: list[tuple[str, bool]]
+    ) -> None:
+        _ApplicationSpy().connect()
+
+        worker_init.send(sender=WorkerDouble("prefork"))
+
+        assert start_methods == [("fork", True)]
+
+    @pytest.mark.parametrize("start_method", ["spawn", "forkserver"])
+    def test_a_prefork_worker_refuses_a_pool_that_does_not_fork(
+        self, start_method: str, start_methods: list[tuple[str, bool]]
+    ) -> None:
+        application = _ApplicationSpy()
+        application.connect()
+
+        with pytest.raises(WorkerTerminate) as caught:
+            worker_init.send(sender=WorkerDouble("prefork", start_method=start_method))
+
+        cause = caught.value.__cause__
+        assert isinstance(cause, ConfigError)
+        message = str(cause)
+        assert "loom registers tasks in the parent" in message
+        assert "worker_pool_start_method: fork" in message
+        assert start_methods == []
+        assert application.events == []
+
+    def test_a_single_process_pool_changes_no_start_method(
+        self, start_methods: list[tuple[str, bool]]
+    ) -> None:
+        _ApplicationSpy().connect()
+
+        worker_init.send(sender=WorkerDouble("solo"))
+
+        assert start_methods == []
+
     @pytest.mark.parametrize("pool", ["prefork", "processes", PreforkPool])
     def test_worker_init_checks_once_and_opens_nothing(self, pool: object) -> None:
         application = _ApplicationSpy()
-        bridge = _connect(application)
+        bridge = application.connect()
 
         worker_init.send(sender=WorkerDouble(pool))
 
@@ -132,7 +174,7 @@ class TestPrefork:
 
     def test_worker_process_init_starts_the_bridge_and_opens_without_checking(self) -> None:
         application = _ApplicationSpy()
-        bridge = _connect(application)
+        bridge = application.connect()
         worker_init.send(sender=WorkerDouble("prefork"))
 
         worker_process_init.send(sender=None)
@@ -145,7 +187,7 @@ class TestPrefork:
 
     def test_worker_process_shutdown_closes_and_stops_the_bridge(self) -> None:
         application = _ApplicationSpy()
-        bridge = _connect(application)
+        bridge = application.connect()
         worker_process_init.send(sender=None)
 
         worker_process_shutdown.send(sender=None)
@@ -155,7 +197,7 @@ class TestPrefork:
 
     def test_a_failed_check_stops_the_worker(self) -> None:
         application = _ApplicationSpy(check_error=RuntimeError("schema missing"))
-        _connect(application)
+        application.connect()
 
         sender = WorkerDouble("prefork")
         with pytest.raises(WorkerTerminate) as caught:
@@ -166,7 +208,7 @@ class TestPrefork:
     def test_the_parent_closes_nothing_it_never_opened(self) -> None:
         application = _ApplicationSpy()
         runtime = _RuntimeSpy()
-        _connect(application, runtime)
+        application.connect(runtime)
         worker_init.send(sender=WorkerDouble("prefork"))
 
         worker_shutdown.send(sender=None)
@@ -180,7 +222,7 @@ class TestSingleProcessPools:
     @pytest.mark.parametrize("pool", ["solo", "threads"])
     def test_worker_init_checks_and_opens(self, pool: str) -> None:
         application = _ApplicationSpy()
-        bridge = _connect(application)
+        bridge = application.connect()
 
         worker_init.send(sender=WorkerDouble(pool))
         try:
@@ -195,7 +237,7 @@ class TestSingleProcessPools:
 
     def test_a_failed_open_stops_the_worker(self) -> None:
         application = _ApplicationSpy(open_error=RuntimeError("schema missing"))
-        bridge = _connect(application)
+        bridge = application.connect()
 
         sender = WorkerDouble("solo")
         with pytest.raises(WorkerTerminate) as caught:
@@ -206,30 +248,16 @@ class TestSingleProcessPools:
 
 
 class _PingJob(Job[int]):
-    __retries__ = 0
-
     def execute(self) -> int:
         return 1
-
-
-class _SyncCallback:
-    """Sync hooks run in the task thread, not on the bridge: they must still refuse."""
-
-    calls: ClassVar[list[str]] = []
-
-    def on_success(self, job_id: str, result: Any, **context: Any) -> None:
-        self.calls.append("success")
-
-    def on_failure(self, job_id: str, exc_type: str, exc_msg: str, **context: Any) -> None:
-        self.calls.append("failure")
 
 
 class TestFailedChildOpen:
     """Celery swallows a failure in ``worker_process_init``; the child must not serve."""
 
-    def _worker(self, tmp_path: Path) -> Any:
-        adapter = CeleryAdapter(jobs=[_PingJob], callbacks=[_SyncCallback])
-        source = composition_source(
+    def _worker(self, tmp_path: Path, scanned_package: ScanPackage) -> Any:
+        adapter = CeleryRuntime(jobs=[_PingJob])
+        project = composition_project(
             ConfigContext.from_dict(
                 {
                     "celery": {
@@ -239,11 +267,13 @@ class TestFailedChildOpen:
                     }
                 }
             ),
-            app=AppConfig(name="worker"),
+            app=AppConfig(
+                name="worker", packages=[scanned_package(_PingJob), acme_callbacks.MODULE]
+            ),
             code_path=tmp_path,
             config_root=tmp_path,
         )
-        application = compose_application(source, adapter)
+        application = project.compose(adapter)
 
         @asynccontextmanager
         async def _failing(*, check: bool = True) -> AsyncIterator[Application]:
@@ -252,22 +282,23 @@ class TestFailedChildOpen:
             yield application
 
         cast(Any, application).running = _failing
-        return adapter.bind(application)
+        return adapter.mount(application)
 
     def test_every_task_fails_fast_naming_the_failure_to_open(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, scanned_package: ScanPackage, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        task = self._worker(tmp_path).tasks[f"{TASK_JOB_PREFIX}.{_PingJob.__qualname__}"]
+        task = self._worker(tmp_path, scanned_package).tasks[JobEnvelope.wire_name_for(_PingJob)]
 
-        with caplog.at_level(logging.ERROR, logger="loom.celery.adapter"):
+        with caplog.at_level(logging.ERROR, logger="loom.celery.runtime"):
             worker_process_init.send(sender=None)
             failures = [task.apply().result for _ in range(2)]
 
         for failure in failures:
             assert isinstance(failure, WorkerNotOpenError)
             assert isinstance(failure.__cause__, RuntimeError)
-            assert "RuntimeError: clickhouse unreachable" in str(failure)
-        opening = [r for r in caplog.records if "failed to open its application" in r.message]
+            assert "(RuntimeError)" in str(failure)
+            assert "clickhouse unreachable" not in str(failure)
+        opening = [r for r in caplog.records if r.message == CeleryEvent.WORKER_PROCESS_OPEN_FAILED]
         assert len(opening) == 1
 
     @pytest.mark.parametrize(
@@ -279,23 +310,23 @@ class TestFailedChildOpen:
         ids=["on_success", "on_failure"],
     )
     def test_a_sync_callback_task_refuses_too(
-        self, tmp_path: Path, prefix: str, kwargs: dict[str, Any]
+        self, scanned_package: ScanPackage, tmp_path: Path, prefix: str, kwargs: dict[str, Any]
     ) -> None:
-        celery_app = self._worker(tmp_path)
-        task = celery_app.tasks[f"{prefix}.{_SyncCallback.__qualname__}"]
-        _SyncCallback.calls.clear()
+        celery_app = self._worker(tmp_path, scanned_package)
+        task = celery_app.tasks[f"{prefix}.{AcmeSyncCallback.__qualname__}"]
+        AcmeSyncCallback.calls.clear()
 
         worker_process_init.send(sender=None)
         failure = task.apply(**kwargs, kwargs={"job_id": "job-1", "context": {}}).result
 
         assert isinstance(failure, WorkerNotOpenError)
-        assert _SyncCallback.calls == []
+        assert AcmeSyncCallback.calls == []
 
 
 class TestClosing:
     def test_both_shutdown_signals_close_once(self) -> None:
         application = _ApplicationSpy()
-        _connect(application)
+        application.connect()
         worker_process_init.send(sender=None)
 
         worker_process_shutdown.send(sender=None)
@@ -308,19 +339,19 @@ class TestClosing:
     ) -> None:
         application = _ApplicationSpy()
         application.close_error = RuntimeError("pool gone")
-        bridge = _connect(application)
+        bridge = application.connect()
         worker_process_init.send(sender=None)
 
-        with caplog.at_level(logging.WARNING, logger="loom.celery.adapter"):
+        with caplog.at_level(logging.WARNING, logger="loom.celery.runtime"):
             worker_process_shutdown.send(sender=None)
 
-        assert "pool gone" in caplog.text
+        assert "pool gone" in CapturedLog(caplog).exception_text
         assert bridge._bridge is None
 
     def test_a_bridge_that_cannot_run_the_close_still_shuts_down(self) -> None:
         application = _ApplicationSpy()
         runtime = _RuntimeSpy()
-        _connect(application, runtime)
+        application.connect(runtime)
         worker_process_init.send(sender=None)
         runtime.run_error = RuntimeError("loop stopped")
 
@@ -337,8 +368,8 @@ class TestTaskAffineResources:
     @pytest.mark.parametrize(
         ("pool", "opening", "closing"),
         [
-            ("prefork", worker_process_init, worker_process_shutdown),
-            ("solo", worker_init, worker_shutdown),
+            ("prefork", partial(worker_process_init.send, sender=None), worker_process_shutdown),
+            ("solo", lambda: None, worker_shutdown),
         ],
     )
     def test_a_task_affine_resource_closes_cleanly(
@@ -346,17 +377,18 @@ class TestTaskAffineResources:
     ) -> None:
         affine = TaskAffine()
         application = application_of(affine.resource())
-        bridge = _connect(cast(Any, application))
+        bridge = _CeleryProcessBridge()
+        _WorkerLifecycle(application, bridge).connect_signals()
         worker_init.send(sender=WorkerDouble(pool))
 
-        with caplog.at_level(logging.WARNING, logger="loom.celery.adapter"):
-            opening.send(sender=None)
+        with caplog.at_level(logging.WARNING, logger="loom.celery.runtime"):
+            opening()
             assert application.is_open
             closing.send(sender=None)
 
         assert affine.exited_in is not None
         assert not application.is_open
-        assert "failed to close" not in caplog.text
+        assert CeleryEvent.WORKER_CLOSE_FAILED not in caplog.text
         assert bridge._bridge is None
 
 
@@ -375,7 +407,7 @@ class TestBackends:
                 hosts.append(self)
 
         monkeypatch.setattr(adapter_module, "ApplicationHost", _HostSpy)
-        _connect(_ApplicationSpy(), _RuntimeSpy(backend=backend))
+        _ApplicationSpy().connect(_RuntimeSpy(backend=backend))
 
         worker_init.send(sender=WorkerDouble("solo"))
 
@@ -384,7 +416,7 @@ class TestBackends:
     def test_trio_enters_and_exits_the_application_in_two_bridge_calls(self) -> None:
         application = _ApplicationSpy()
         runtime = _RuntimeSpy(backend="trio", execute=True)
-        _connect(application, runtime)
+        application.connect(runtime)
 
         try:
             worker_init.send(sender=WorkerDouble("solo"))
@@ -399,8 +431,8 @@ class TestBackends:
 class TestConnecting:
     def test_a_second_connect_replaces_the_first(self) -> None:
         first, second = _ApplicationSpy(), _ApplicationSpy()
-        _connect(first)
-        _connect(second)
+        first.connect()
+        second.connect()
 
         worker_init.send(sender=WorkerDouble("prefork"))
 

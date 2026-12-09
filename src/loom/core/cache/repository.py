@@ -2,21 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import logging
 import random
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from functools import partial, wraps
+from functools import cache, partial, wraps
 from types import GenericAlias
-from typing import Any, Generic, NamedTuple, cast
+from typing import Any, Generic, NamedTuple, TypeVar, cast
 
 import msgspec
 
 from loom.core.cache._batching import REFILL_BATCH_SIZE, batched
 from loom.core.cache._single_flight import SingleFlight
-from loom.core.cache.abc.backend import CacheBackend
 from loom.core.cache.abc.config import CacheConfig
 from loom.core.cache.abc.dependency import BatchFingerprintResolver, DependencyResolver
+from loom.core.cache.abc.store import CacheStore
 from loom.core.cache.decorators import declares_cache_policy
+from loom.core.cache.event import CacheEvent, CacheKey
 from loom.core.cache.keys import (
     custom_query_key,
     entity_key,
@@ -29,25 +31,25 @@ from loom.core.cache.result_codec import (
     build_result_codec,
     to_payload,
 )
-from loom.core.engine.post_commit import store_channel
-from loom.core.errors import BoundaryValidationError
-from loom.core.logger import get_logger
+from loom.core.errors import BoundaryValidationError, InvalidType, InvalidValue
 from loom.core.model import LoomType, is_pydantic_model, loom_type_of
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import Cardinality
-from loom.core.model.introspection import (
-    get_id_attributes,
-    get_projections,
-    get_relations,
-    list_element_type,
-    resolve_type_hints,
-)
+from loom.core.model.inference import AnnotatedClass, Annotation
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
-from loom.core.persistence.stores import store_of
 from loom.core.projection.loaders import resolve_model_reference
-from loom.core.repository import FilterParams, MutationEvent, PageParams, PageResult, Repository
-from loom.core.repository.abc.query import (
+from loom.core.stores.catalog import store_of
+from loom.core.stores.repository import (
+    FilterParams,
+    MutationEvent,
+    PageParams,
+    PageResult,
+    Repository,
+)
+from loom.core.stores.repository.capabilities import BulkCreatable, OnConflict
+from loom.core.stores.repository.query import (
     CursorResult,
     FilterGroup,
     FilterOp,
@@ -55,53 +57,17 @@ from loom.core.repository.abc.query import (
     PaginationMode,
     QuerySpec,
 )
-from loom.core.repository.abc.repo_for import BulkCreatable
-from loom.core.repository.abc.repository import CreateT, IdT, OutputT, UpdateT
-from loom.core.repository.abc.session_scope import (
+from loom.core.stores.repository.session_scope import (
+    SESSION_INJECTION_MARKER,
     SupportsCacheScope,
     SupportsCallerScopedSession,
 )
+from loom.core.stores.uow.scope import InvocationScope
 
-
-def _infer_otm_cache_dep(model: type, attr_name: str, rel: Relation) -> str | None:
-    """Auto-infer ``entity:fk_col`` cache spec for a ONE_TO_MANY relation.
-
-    Resolves the child model type from the field's type annotation and
-    combines it with the FK column name from ``rel.foreign_key``.
-
-    Returns ``None`` when cardinality is not ONE_TO_MANY, when the child
-    type cannot be resolved, or when it has no ``__tablename__``.
-    """
-    if rel.cardinality is not Cardinality.ONE_TO_MANY:
-        return None
-    hints = resolve_type_hints(model)
-    child_type = list_element_type(hints.get(attr_name))
-    if child_type is None or not hasattr(child_type, "__tablename__"):
-        return None
-    fk_col = rel.foreign_key.rsplit(".", 1)[-1]
-    return f"{child_type.__tablename__}:{fk_col}"
-
-
-def _infer_projection_cache_dep(model: type, proj: Projection) -> str | None:
-    """Auto-infer ``entity:fk_col`` cache spec for a projection loader.
-
-    Looks up the ONE_TO_MANY relation on ``model`` whose child type matches
-    the loader's ``model`` attribute, then reuses that relation's FK column.
-
-    Returns ``None`` when the loader has no ``model``, when no matching
-    ONE_TO_MANY relation is found, or when types are unresolvable.
-    """
-    loader_model = resolve_model_reference(getattr(proj.loader, "model", None))
-    if loader_model is None or not hasattr(loader_model, "__tablename__"):
-        return None
-    hints = resolve_type_hints(model)
-    for attr_name, rel in get_relations(model).items():
-        if rel.cardinality is not Cardinality.ONE_TO_MANY:
-            continue
-        if list_element_type(hints.get(attr_name)) is loader_model:
-            fk_col = rel.foreign_key.rsplit(".", 1)[-1]
-            return f"{loader_model.__tablename__}:{fk_col}"
-    return None
+OutputT = TypeVar("OutputT", bound=msgspec.Struct)
+CreateT = TypeVar("CreateT", bound=msgspec.Struct | Mapping[str, Any])
+UpdateT = TypeVar("UpdateT", bound=msgspec.Struct | Mapping[str, Any])
+IdT = TypeVar("IdT")
 
 
 _UNDECODABLE = object()
@@ -149,24 +115,189 @@ class _PrimaryKey(NamedTuple):
     attributes: tuple[str, ...]
     python_types: tuple[type | None, ...]
 
+    @classmethod
+    def from_model(cls, model: type) -> _PrimaryKey:
+        """Resolve the primary key of the wrapped repository's ``model``.
+
+        Falls back to the attribute ``id`` with no type for a model that
+        declares no primary key; the type of one attribute alone is ``None``
+        when its annotation is not a plain class.
+        """
+        try:
+            attributes = ModelDeclaration(model).id_attributes
+        except (TypeError, ValueError):
+            return _FALLBACK_PRIMARY_KEY
+        hints = AnnotatedClass(model).type_hints()
+        types = tuple(
+            hint if isinstance(hint, type) else None for hint in map(hints.get, attributes)
+        )
+        return cls(attributes, types)
+
 
 _FALLBACK_PRIMARY_KEY = _PrimaryKey(attributes=("id",), python_types=(None,))
 
 
-def _resolve_primary_key(model: type) -> _PrimaryKey:
-    """Resolve the primary key of the wrapped repository's ``model``.
+@dataclass(frozen=True, slots=True)
+class _CacheDependencies:
+    """Explicit and inferred cache dependencies declared on a model."""
 
-    Falls back to the attribute ``id`` with no type for a model that
-    declares no primary key; the type of one attribute alone is ``None``
-    when its annotation is not a plain class.
-    """
-    try:
-        attributes = get_id_attributes(model)
-    except (TypeError, ValueError):
-        return _FALLBACK_PRIMARY_KEY
-    hints = resolve_type_hints(model)
-    types = tuple(hint if isinstance(hint, type) else None for hint in map(hints.get, attributes))
-    return _PrimaryKey(attributes, types)
+    model: type
+
+    def specs(self) -> tuple[str, ...]:
+        """Collect specs from relations, then projections, in declaration order."""
+        specs: list[str] = []
+        for attr_name, rel in ModelDeclaration(self.model).relations.items():
+            if rel.depends_on:
+                specs.extend(rel.depends_on)
+            else:
+                inferred = self._infer_otm_cache_dep(attr_name, rel)
+                if inferred is not None:
+                    specs.append(inferred)
+
+        for proj in ModelDeclaration(self.model).projections.values():
+            if proj.depends_on:
+                specs.extend(proj.depends_on)
+            else:
+                inferred = self._infer_projection_cache_dep(proj)
+                if inferred is not None:
+                    specs.append(inferred)
+
+        return tuple(specs)
+
+    def _infer_otm_cache_dep(self, attr_name: str, rel: Relation) -> str | None:
+        """Auto-infer ``entity:fk_col`` cache spec for a ONE_TO_MANY relation.
+
+        Resolves the child model type from the field's type annotation and
+        combines it with the FK column name from ``rel.foreign_key``.
+
+        Returns ``None`` when cardinality is not ONE_TO_MANY, when the child
+        type cannot be resolved, or when it is not persistible.
+        """
+        if rel.cardinality is not Cardinality.ONE_TO_MANY:
+            return None
+        hints = AnnotatedClass(self.model).type_hints()
+        child_type = Annotation(hints.get(attr_name)).list_element_type()
+        if child_type is None:
+            return None
+        child = ModelDeclaration(child_type)
+        if child.persistible_model is None:
+            return None
+        fk_col = rel.foreign_key.rsplit(".", 1)[-1]
+        return f"{child.table_name}:{fk_col}"
+
+    def _infer_projection_cache_dep(self, proj: Projection) -> str | None:
+        """Auto-infer ``entity:fk_col`` cache spec for a projection loader.
+
+        Looks up the ONE_TO_MANY relation on ``model`` whose child type matches
+        the loader's ``model`` attribute, then reuses that relation's FK column.
+
+        Returns ``None`` when the loader names no persistible model or when
+        no matching ONE_TO_MANY relation can be resolved.
+        """
+        loader_model = resolve_model_reference(getattr(proj.loader, "model", None))
+        if loader_model is None:
+            return None
+        hints = AnnotatedClass(self.model).type_hints()
+        for attr_name, rel in ModelDeclaration(self.model).relations.items():
+            if rel.cardinality is not Cardinality.ONE_TO_MANY:
+                continue
+            if Annotation(hints.get(attr_name)).list_element_type() is loader_model:
+                return self._infer_otm_cache_dep(attr_name, rel)
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class _WrappedRepository:
+    """Construction checks and cached-read codecs for a wrapped repository."""
+
+    repository: object
+
+    def require_full(self, delegated: tuple[str, ...]) -> None:
+        """Check that a ``@cached`` repository provides every delegated method.
+
+        Raises:
+            InvalidType: If the class is marked ``@cached`` and a delegated method
+                is missing.
+        """
+        repository = self.repository
+        if not declares_cache_policy(type(repository)):
+            return
+        missing = [name for name in delegated if not callable(getattr(repository, name, None))]
+        if missing:
+            raise InvalidType(
+                f"{type(repository).__qualname__} cannot be wrapped in CachedRepository: "
+                f"it does not implement {', '.join(missing)}. A @cached repository must "
+                f"implement the full Repository protocol."
+            )
+
+    def require_reported_scope(self) -> None:
+        """Refuse a repository whose sessions carry settings but which reports no cache scope.
+
+        A wrapper exposing neither ``cache_scope`` nor ``session_manager`` is not
+        detected.
+
+        Raises:
+            InvalidType: If the repository's session manager has session settings
+                and the repository does not implement ``cache_scope``.
+        """
+        repository = self.repository
+        if isinstance(repository, SupportsCacheScope):
+            return
+        session_manager = getattr(repository, "session_manager", None)
+        if getattr(session_manager, "has_session_settings", False) is True:
+            raise InvalidType(
+                f"{type(repository).__qualname__} cannot be wrapped in CachedRepository: "
+                "its sessions carry session settings but it does not implement cache_scope(), "
+                "so its cache entries could not be kept apart by scope."
+            )
+
+    def result_codecs(self) -> dict[str, ResultCodec]:
+        """Build one result codec per cached read, at construction time.
+
+        Methods are read from the class dictionaries in MRO order, so no property
+        of the instance but ``model`` is evaluated. The first declaration of a
+        name shadows all later ones, including when it has no cache marker.
+
+        Raises:
+            InvalidType: If a cached read declares a return type no codec can
+                be built from.
+        """
+        model = getattr(self.repository, "model", None)
+        codecs: dict[str, ResultCodec] = {}
+        declared: set[str] = set()
+        for klass in type(self.repository).__mro__:
+            for name, attr in vars(klass).items():
+                if name in declared:
+                    continue
+                declared.add(name)
+                if _is_cached_read(attr):
+                    codecs[name] = self._codec_of(name, attr, model)
+        return codecs
+
+    def _codec_of(
+        self, method_name: str, method: Callable[..., Any], model: object | None
+    ) -> ResultCodec:
+        """Return the codec the return annotation of a cached read declares.
+
+        Args:
+            method_name: Name of the cached read.
+            method: The cached read, taken from the class dictionary.
+            model: Model of the wrapped repository.
+
+        Raises:
+            InvalidType: If the annotation is missing, unresolvable, or outside
+                the supported grammar.
+        """
+        codec = build_result_codec(method, model=model)
+        if codec is None:
+            owner_name = type(self.repository).__qualname__
+            raise InvalidType(
+                f"{owner_name} cannot be wrapped in CachedRepository: {owner_name}.{method_name} "
+                "is decorated with @cache_query but its return annotation is missing, "
+                "unresolvable, or outside the supported grammar. Annotate its return type with "
+                "a struct, a scalar, or a list, tuple or optional of those."
+            )
+        return codec
 
 
 class CachedRepository(
@@ -181,7 +312,7 @@ class CachedRepository(
 
     The cached list path reloads the entities missing from a warm index with a
     single ``<primary key> IN (...)`` query, so the wrapped repository should
-    support :attr:`~loom.core.repository.abc.query.FilterOp.IN` on the primary
+    support :attr:`~loom.core.stores.repository.query.FilterOp.IN` on the primary
     key; a repository whose ``allowed_filter_fields`` excludes the primary key
     is detected and served with per-id reads instead, and so is a model with a
     composite primary key, which a filter on one field cannot match.  The key
@@ -222,7 +353,7 @@ class CachedRepository(
     the backend, so two write calls do not choose the same expiry.  The spread
     is per write call: a batch write (a cached page, an index refill) carries
     one TTL for the whole batch because
-    :class:`~loom.core.cache.abc.backend.CacheBackend` takes one TTL per call,
+    :class:`~loom.core.cache.abc.store.CacheStore` takes one TTL per call,
     so the rows of a single page still expire together.
     """
 
@@ -231,14 +362,15 @@ class CachedRepository(
         repository: Repository[OutputT, CreateT, UpdateT, IdT],
         *,
         config: CacheConfig,
-        cache: CacheBackend,
+        cache: CacheStore,
         dependency_resolver: DependencyResolver,
     ) -> None:
-        _require_full_repository(repository)
-        _require_reported_scope(repository)
+        wrapped = _WrappedRepository(repository)
+        wrapped.require_full(CachedRepository._delegated_methods())
+        wrapped.require_reported_scope()
         model = getattr(repository, "model", None)
         if not isinstance(model, type):
-            raise TypeError(
+            raise InvalidType(
                 f"{type(repository).__qualname__} cannot be wrapped in CachedRepository: "
                 "it has no model, so the store its invalidations depend on is unknown"
             )
@@ -247,16 +379,24 @@ class CachedRepository(
         self._config = config
         self._cache = cache
         self._resolver = dependency_resolver
-        fallback_name = repository.__class__.__name__.lower()
-        self._entity_name = getattr(repository, "entity_name", fallback_name)
+        self._entity_name = getattr(repository, "entity_name", ModelDeclaration(model).entity_name)
         self._depends_on = self._parse_dependency_specs(self._collect_dependency_specs(repository))
-        self._primary_key = _resolve_primary_key(model)
+        self._primary_key = _PrimaryKey.from_model(model)
         self._single_flight = SingleFlight(self._log_abandoned_load)
         self._rng = random.Random()
-        self._log = get_logger(__name__).bind(repository=repository.__class__.__name__)
+        self._log = logging.getLogger(__name__)
         self._cached_method_wrappers: dict[str, Callable[..., Awaitable[Any]]] = {}
-        self._result_codecs = self._build_result_codecs(repository)
+        self._result_codecs = wrapped.result_codecs()
         self._pydantic_output_type: LoomType | None = self._resolve_pydantic_output_type(repository)
+
+    @classmethod
+    @cache
+    def _delegated_methods(cls) -> tuple[str, ...]:
+        """Return the overridden ``Repository`` methods in declaration order."""
+        surface = _protocol_surface(Repository)
+        return tuple(
+            name for name, attr in vars(cls).items() if name in surface and inspect.isfunction(attr)
+        )
 
     @staticmethod
     def _resolve_pydantic_output_type(
@@ -277,7 +417,7 @@ class CachedRepository(
         """The caller's scope every cache key carries; ``""`` when unscoped.
 
         Forwards the wrapped repository's
-        :class:`~loom.core.repository.abc.session_scope.SupportsCacheScope`,
+        :class:`~loom.core.stores.repository.session_scope.SupportsCacheScope`,
         so a wrapper around this one keys its entries by the same scope.  Read
         once per cache operation, and every key of that operation is built
         from the value read.  The scope stays out of the dependency tags: a
@@ -296,7 +436,7 @@ class CachedRepository(
         """Whether the wrapped repository reports a session owned by the caller.
 
         Implements
-        :class:`~loom.core.repository.abc.session_scope.SupportsCallerScopedSession`
+        :class:`~loom.core.stores.repository.session_scope.SupportsCallerScopedSession`
         by forwarding it, so a wrapper around this one stays out of the
         caller's transaction too.  A repository that does not declare the
         capability is taken to own the scope of its own reads.
@@ -317,10 +457,10 @@ class CachedRepository(
 
         cached_payload = await self._cache.get_value(key)
         if cached_payload is not None:
-            self._log.debug("CacheHitEntity", key=key)
+            self._log.debug(CacheEvent.ENTRY_HIT, extra={CacheKey.KEY: key})
             return self._to_output_from_cache(cached_payload)
 
-        self._log.debug("CacheMissEntity", key=key)
+        self._log.debug(CacheEvent.ENTRY_MISSED, extra={CacheKey.KEY: key})
         return await self._single_flight.run(
             key,
             lambda: self._load_and_store_entity(key, obj_id, profile, scope),
@@ -389,16 +529,10 @@ class CachedRepository(
             total_count = cached_index.total_count
             items = await self._load_items_from_index(entity_ids, profile=profile, scope=scope)
             if len(items) == len(entity_ids):
-                self._log.debug("CacheHitList", key=index_key)
-                return PageResult(
-                    items=tuple(items),
-                    total_count=total_count,
-                    page=page_params.page,
-                    limit=page_params.limit,
-                    has_next=(page_params.offset + len(items)) < total_count,
-                )
+                self._log.debug(CacheEvent.ENTRY_HIT, extra={CacheKey.KEY: index_key})
+                return PageResult.from_page(items, total_count, page_params)
 
-        self._log.debug("CacheMissList", key=index_key)
+        self._log.debug(CacheEvent.ENTRY_MISSED, extra={CacheKey.KEY: index_key})
         page = await self._repository.list_paginated(
             page_params,
             filter_params=filter_params,
@@ -444,7 +578,7 @@ class CachedRepository(
         if cached_index is not None and entity_ids is not None:
             items = await self._load_items_from_index(entity_ids, profile=profile, scope=scope)
             if len(items) == len(entity_ids):
-                self._log.debug("CacheHitQuery", key=query_key)
+                self._log.debug(CacheEvent.ENTRY_HIT, extra={CacheKey.KEY: query_key})
                 if is_cursor:
                     return CursorResult(
                         items=tuple(items),
@@ -459,7 +593,7 @@ class CachedRepository(
                     has_next=cached_index.has_next,
                 )
 
-        self._log.debug("CacheMissQuery", key=query_key)
+        self._log.debug(CacheEvent.ENTRY_MISSED, extra={CacheKey.KEY: query_key})
         loaded = await self._repository.list_with_query(query, profile=profile)
         await self._store_query_page(query_key, loaded, profile, scope)
         return loaded
@@ -500,7 +634,6 @@ class CachedRepository(
                 entity=self.entity_name,
                 op="create",
                 ids=() if entity_id is None else (entity_id,),
-                changed_fields=frozenset(self._struct_keys(data)),
             )
         )
         return created
@@ -514,7 +647,6 @@ class CachedRepository(
                 entity=self.entity_name,
                 op="update",
                 ids=(obj_id,),
-                changed_fields=frozenset(self._struct_keys(data)),
             )
         )
         return updated
@@ -576,50 +708,15 @@ class CachedRepository(
             )
         return attr
 
-    def _build_result_codecs(
-        self,
-        repository: Repository[OutputT, CreateT, UpdateT, IdT],
-    ) -> dict[str, ResultCodec]:
-        """Build one result codec per cached read, at construction time.
-
-        The *methods* are collected from the class dictionaries of the wrapped
-        repository's MRO, never by ``getattr`` on the instance: a repository is
-        free to expose a property that opens a connection, and walking the
-        instance would evaluate it while the application boots. Only the model
-        is read off the instance, as the rest of the wrapper already does.
-
-        Shadowing is tracked apart from selection: a subclass that overrides a
-        cached read *without* the marker takes the name out of the cache, so
-        the base class's decorated version must not be registered — the
-        wrapper re-reads the marker on the resolved attribute and would never
-        use that codec, but it would still refuse the base annotation.
-
-        Raises:
-            RuntimeError: If a cached read declares a return type no codec can
-                be built from.
-        """
-        owner = type(repository)
-        model = getattr(repository, "model", None)
-        codecs: dict[str, ResultCodec] = {}
-        declared: set[str] = set()
-        for klass in owner.__mro__:
-            for name, attr in vars(klass).items():
-                if name in declared:
-                    continue
-                declared.add(name)
-                if _is_cached_read(attr):
-                    codecs[name] = _codec_for(owner.__qualname__, name, attr, model)
-        return codecs
-
     def _log_abandoned_load(self, key: str, error: BaseException) -> None:
-        self._log.warning("CacheLoadAbandoned", key=key, error=repr(error))
+        self._log.warning(CacheEvent.LOAD_ABANDONED, extra={CacheKey.KEY: key}, exc_info=error)
 
     async def _publish_invalidation(self, event: MutationEvent) -> None:
         """Defer the bump past the commit of the model's store, or bump right away.
 
         Deferred while the model's store is enlisted in the invocation running
         here and can still roll back, on that store's channel
-        (:func:`~loom.core.engine.post_commit.store_channel`), through
+        (:meth:`~loom.core.stores.uow.scope.InvocationScope.store_channel`), through
         :meth:`~loom.core.engine.post_commit.PostCommitChannel.enqueue_priority`
         so the bump always precedes any job dispatch queued during the same
         pipeline (:mod:`loom.core.job.context`), which might otherwise read
@@ -634,21 +731,19 @@ class CachedRepository(
         DynamoDB, Mongo without transactions): the bump runs now, so a later
         failure of the invocation cannot discard it.
         """
-        channel = store_channel(self._store)
+        channel = InvocationScope.store_channel(self._store)
         if channel is None:
             await self._resolver.bump_from_events((event,))
             return
         channel.enqueue_priority(partial(self._bump_logging_failure, (event,)))
 
     async def _bump_logging_failure(self, events: tuple[MutationEvent, ...]) -> None:
-        """Bump ``events``, logging entity and ids first: the write already committed."""
+        """Bump ``events``, logging the entity first: the write already committed."""
         try:
             await self._resolver.bump_from_events(events)
         except Exception:
             self._log.exception(
-                "CachePostCommitBumpFailed",
-                entity=self.entity_name,
-                ids=tuple(event.ids for event in events),
+                CacheEvent.POST_COMMIT_BUMP_FAILED, extra={CacheKey.ENTITY: self.entity_name}
             )
             raise
 
@@ -700,24 +795,27 @@ class CachedRepository(
             return None
         return values[0] if len(values) == 1 else values
 
-    async def _create_many(self, data: Sequence[msgspec.Struct]) -> tuple[OutputT, ...]:
-        if not data:
-            return ()
+    async def _create_many(
+        self,
+        data: Sequence[msgspec.Struct | Mapping[str, Any]],
+        *,
+        on_conflict: OnConflict = OnConflict.ERROR,
+    ) -> tuple[OutputT, ...]:
         bulk = cast(BulkCreatable[OutputT], self._repository)
-        created = await bulk.create_many(data)
+        created = await bulk.create_many(data, on_conflict=on_conflict)
+        if not created:
+            return created
         ids = tuple(
             entity_id
             for item in created
             for entity_id in [self._extract_entity_id(item)]
             if entity_id is not None
         )
-        changed_fields = frozenset(key for item in data for key in self._struct_keys(item))
         await self._publish_invalidation(
             MutationEvent(
                 entity=self.entity_name,
                 op="create",
                 ids=ids,
-                changed_fields=changed_fields,
             )
         )
         return created
@@ -748,17 +846,23 @@ class CachedRepository(
     ) -> Callable[..., Awaitable[Any]]:
         codec = self._result_codecs.get(method_name)
         if codec is None:
-            raise RuntimeError(
+            raise InvalidType(
                 f"{type(self._repository).__qualname__}.{method_name} is decorated with "
                 "@cache_query but is not defined on the repository class, so CachedRepository "
                 "built no codec for it when the repository was wrapped. Define it as a method "
                 "of the class."
             )
         signature = inspect.signature(method, follow_wrapped=False)
+        injects_session = getattr(method, SESSION_INJECTION_MARKER, False)
 
         @wraps(method)
         async def wrapped(*args: Any, **kwargs: Any) -> Any:
-            if _passes_a_session(signature, args, kwargs) or self.has_caller_scoped_session():
+            if (
+                (injects_session and "session" in kwargs)
+                or _passes_a_session(signature, args, kwargs)
+                or self.has_caller_scoped_session()
+                or InvocationScope.holds_a_session()
+            ):
                 return await method(*args, **kwargs)
             scope = self.cache_scope()
             key, ttl = await self._custom_cache_entry(method_name, metadata, args, kwargs, scope)
@@ -766,10 +870,15 @@ class CachedRepository(
             if cached_payload is not None:
                 decoded = self._decode_cached_result(codec, method_name, key, cached_payload)
                 if decoded is not _UNDECODABLE:
-                    self._log.debug("CacheHitCustomMethod", key=key, method=method_name)
+                    self._log.debug(
+                        CacheEvent.ENTRY_HIT,
+                        extra={CacheKey.KEY: key, CacheKey.FUNCTION: method_name},
+                    )
                     return decoded
 
-            self._log.debug("CacheMissCustomMethod", key=key, method=method_name)
+            self._log.debug(
+                CacheEvent.ENTRY_MISSED, extra={CacheKey.KEY: key, CacheKey.FUNCTION: method_name}
+            )
 
             async def load() -> Any:
                 result = await method(*args, **kwargs)
@@ -811,10 +920,9 @@ class CachedRepository(
             return codec.decode(payload)
         except BoundaryValidationError as error:
             self._log.warning(
-                "CacheCustomPayloadMismatch",
-                key=key,
-                method=method_name,
-                error=repr(error),
+                CacheEvent.PAYLOAD_MISMATCHED,
+                extra={CacheKey.KEY: key, CacheKey.FUNCTION: method_name},
+                exc_info=error,
             )
             return _UNDECODABLE
 
@@ -861,10 +969,10 @@ class CachedRepository(
         ``delete`` are typed ``IdT`` and stay unchecked.
 
         Raises:
-            TypeError: When the key is missing, ``None``, or of another type.
+            InvalidType: When the key is missing, ``None``, or of another type.
         """
         if not args or args[0] is None:
-            raise TypeError(
+            raise InvalidType(
                 f"{method_name}: @cache_query(scope='entity') needs the primary key"
                 " as first positional argument"
             )
@@ -876,7 +984,7 @@ class CachedRepository(
             for value, expected in zip(values, types, strict=True)
         ):
             names = ", ".join("Any" if t is None else t.__name__ for t in types)
-            raise TypeError(
+            raise InvalidType(
                 f"{method_name}: @cache_query(scope='entity') received a"
                 f" {type(args[0]).__name__} as primary key,"
                 f" expected {f'tuple[{names}]' if composite else names}"
@@ -1068,7 +1176,9 @@ class CachedRepository(
         try:
             return [cast(IdT, msgspec.convert(value, id_type)) for value in raw_ids]
         except msgspec.ValidationError:
-            self._log.debug("CacheIndexIdTypeMismatch", entity=self.entity_name)
+            self._log.debug(
+                CacheEvent.INDEX_ID_TYPE_MISMATCHED, extra={CacheKey.ENTITY: self.entity_name}
+            )
             return None
 
     def _list_dependency_tags(self) -> list[str]:
@@ -1084,7 +1194,7 @@ class CachedRepository(
                 (
                     dependency.entity,
                     f"{dependency.entity}:list",
-                    f"{dependency.entity}:{dependency.fk_field}:{obj_id}",
+                    MutationEvent.column_tag(dependency.entity, dependency.fk_field, obj_id),
                 )
             )
         return tags
@@ -1093,13 +1203,13 @@ class CachedRepository(
         deps: list[_DependencySpec] = []
         for spec in specs:
             if ":" not in spec:
-                msg = f"Invalid dependency spec '{spec}'. Expected '<entity>:<fk_field>'"
-                raise ValueError(msg)
+                msg = "A dependency spec must look like '<entity>:<fk_field>'"
+                raise InvalidValue(msg)
             entity_name, fk_field = spec.split(":", 1)
             entity = entity_name.strip()
             field = fk_field.strip()
             if not entity or not field:
-                raise ValueError(f"Invalid dependency spec '{spec}'. Empty entity or fk field")
+                raise InvalidValue("A dependency spec needs an entity and a fk field")
             deps.append(_DependencySpec(entity=entity, fk_field=field))
         return deps
 
@@ -1112,22 +1222,7 @@ class CachedRepository(
         if model is None:
             return tuple(specs)
 
-        for attr_name, rel in get_relations(model).items():
-            if rel.depends_on:
-                specs.extend(rel.depends_on)
-            else:
-                inferred = _infer_otm_cache_dep(model, attr_name, rel)
-                if inferred is not None:
-                    specs.append(inferred)
-
-        for proj in get_projections(model).values():
-            if proj.depends_on:
-                specs.extend(proj.depends_on)
-            else:
-                inferred = _infer_projection_cache_dep(model, proj)
-                if inferred is not None:
-                    specs.append(inferred)
-
+        specs.extend(_CacheDependencies(model).specs())
         return tuple(dict.fromkeys(specs))
 
     def _serialize_filters(self, filter_params: FilterParams | None) -> str:
@@ -1144,7 +1239,9 @@ class CachedRepository(
         """
         if self.cache_scope() == scope:
             return True
-        self._log.warning("CacheScopeChangedWriteSkipped", entity=self.entity_name)
+        self._log.warning(
+            CacheEvent.SCOPE_CHANGED_WRITE_SKIPPED, extra={CacheKey.ENTITY: self.entity_name}
+        )
         return False
 
     def _serialize_query(self, query: QuerySpec) -> dict[str, Any]:
@@ -1173,12 +1270,6 @@ class CachedRepository(
             ],
         }
 
-    def _struct_keys(self, payload: msgspec.Struct) -> list[str]:
-        data = msgspec.to_builtins(payload)
-        if isinstance(data, dict):
-            return list(data.keys())
-        return []
-
 
 def _protocol_surface(protocol: type) -> frozenset[str]:
     """Return the public method names *protocol* and its bases declare."""
@@ -1190,126 +1281,11 @@ def _protocol_surface(protocol: type) -> frozenset[str]:
     )
 
 
-def _derive_delegated_methods() -> tuple[str, ...]:
-    """Return the ``Repository`` methods :class:`CachedRepository` overrides.
-
-    Derived from the class itself rather than transcribed, so an override added
-    later joins the precondition with no list to update.  Declaration order is
-    preserved, so a refusal names the missing methods in the order the wrapper
-    declares them.
-    """
-    surface = _protocol_surface(Repository)
-    return tuple(
-        name
-        for name, attr in vars(CachedRepository).items()
-        if name in surface and inspect.isfunction(attr)
-    )
-
-
-_DELEGATED_METHODS: tuple[str, ...] = _derive_delegated_methods()
-"""Methods the wrapper overrides, and therefore requires of what it wraps."""
-
-
-def _require_full_repository(repository: object) -> None:
-    """Check that a ``@cached`` *repository* provides every delegated method.
-
-    :class:`CachedRepository` satisfies the whole ``Repository`` protocol, so
-    wrapping a read-only object would advertise write methods that fail with an
-    opaque ``AttributeError`` on the first call.  Refusing at construction names
-    the class and what it lacks instead, at boot rather than in traffic.
-
-    Only a class that declared itself cacheable is held to the whole protocol:
-    a partial repository that never asked for the wrapper —
-    :class:`~loom.core.repository.dynamodb.repository.RepositoryDynamoDB`, which
-    serves no list and no count — may still be wrapped by hand for the reads it
-    does support.
-
-    Args:
-        repository: The instance about to be wrapped.
-
-    Raises:
-        RuntimeError: If the class is marked ``@cached`` and a delegated method
-            is missing.
-    """
-    if not declares_cache_policy(type(repository)):
-        return
-    missing = [name for name in _DELEGATED_METHODS if not callable(getattr(repository, name, None))]
-    if missing:
-        raise RuntimeError(
-            f"{type(repository).__qualname__} cannot be wrapped in CachedRepository: "
-            f"it does not implement {', '.join(missing)}. A @cached repository must "
-            f"implement the full Repository protocol."
-        )
-
-
-def _codec_for(
-    owner_name: str,
-    method_name: str,
-    method: Callable[..., Any],
-    model: object | None,
-) -> ResultCodec:
-    """Return the codec the return annotation of a cached read declares.
-
-    Args:
-        owner_name: Qualified name of the wrapped repository class.
-        method_name: Name of the cached read.
-        method: The cached read, taken from the class dictionary.
-        model: Model of the wrapped repository.
-
-    Returns:
-        The codec built from the annotation.
-
-    Raises:
-        RuntimeError: If the annotation is missing, unresolvable, or outside
-            the supported grammar.
-    """
-    codec = build_result_codec(method, model=model)
-    if codec is None:
-        raise RuntimeError(
-            f"{owner_name} cannot be wrapped in CachedRepository: {owner_name}.{method_name} "
-            "is decorated with @cache_query but its return annotation is missing, "
-            "unresolvable, or outside the supported grammar. Annotate its return type with "
-            "a struct, a scalar, or a list, tuple or optional of those."
-        )
-    return codec
-
-
-def _require_reported_scope(repository: object) -> None:
-    """Refuse a repository whose sessions carry settings but which reports no cache scope.
-
-    Every cache key carries the scope the wrapped repository reports through
-    :class:`~loom.core.repository.abc.session_scope.SupportsCacheScope`; a
-    repository whose ``session_manager`` applies session settings but reports
-    none would key every caller under ``""``, so it is refused.  A wrapper
-    exposing neither ``cache_scope`` nor ``session_manager`` is not detected.
-
-    Args:
-        repository: The instance about to be wrapped.
-
-    Raises:
-        RuntimeError: If the repository's session manager has session settings
-            and the repository does not implement ``cache_scope``.
-    """
-    if isinstance(repository, SupportsCacheScope):
-        return
-    session_manager = getattr(repository, "session_manager", None)
-    if getattr(session_manager, "has_session_settings", False) is True:
-        raise RuntimeError(
-            f"{type(repository).__qualname__} cannot be wrapped in CachedRepository: "
-            "its sessions carry session settings but it does not implement cache_scope(), "
-            "so its cache entries could not be kept apart by scope."
-        )
-
-
 def _passes_a_session(signature: inspect.Signature, args: tuple[Any, ...], kwargs: Any) -> bool:
     """Whether a call hands the method a ``session`` that is not ``None``.
 
-    *signature* is the method's own, not the one ``functools.wraps`` exposes,
-    so a method decorated with
-    :func:`~loom.core.repository.sqlalchemy.repository.with_session_scope`
-    is read as it is called: its ``session`` is a keyword-only parameter.
-    A method whose outermost wrapper takes ``(*args, **kwargs)`` exposes no
-    positional ``session``, so only a ``session=`` keyword is seen there.
+    *signature* is the outermost wrapper's signature. A wrapper with only
+    ``(*args, **kwargs)`` exposes a caller-supplied session by keyword only.
     A call the signature cannot bind is passed through, to fail in the method.
     """
     if kwargs.get("session") is not None:

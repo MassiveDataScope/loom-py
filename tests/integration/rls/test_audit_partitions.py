@@ -12,13 +12,10 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.core.repository.sqlalchemy.rls import create_schema, ensure_range_partitions, verify
-from loom.core.repository.sqlalchemy.rls.audit import (
-    AUDIT_HORIZON_MONTHS,
-    drop_expired_audit_partition,
-    ensure_audit_partitions,
-)
-from loom.core.repository.sqlalchemy.rls.integrity import audit_months_covered
+from loom.core.config import ConfigError
+from loom.stores.sqlalchemy.rls import PartitionRun, verify
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
+from loom.stores.sqlalchemy.rls.integrity import AUDIT_HORIZON_MONTHS, AuditLog
 from tests.integration.agnosticism import bookkeeping, journal
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -42,7 +39,7 @@ async def _drop_expired(migrator_url: str) -> str | None:
     engine = create_async_engine(migrator_url, poolclass=NullPool)
     try:
         async with engine.begin() as connection:
-            return await drop_expired_audit_partition(connection)
+            return await AuditLog.on(connection).drop_expired_partition()
     finally:
         await engine.dispose()
 
@@ -52,7 +49,7 @@ async def _ensure(migrator_url: str) -> int:
     engine = create_async_engine(migrator_url, poolclass=NullPool)
     try:
         async with engine.begin() as connection:
-            return await ensure_audit_partitions(connection)
+            return await AuditLog.on(connection).ensure_partitions()
     finally:
         await engine.dispose()
 
@@ -61,7 +58,7 @@ async def _months_covered(database: ScopedDatabase) -> int | None:
     engine = create_async_engine(database.read, poolclass=NullPool)
     try:
         async with engine.connect() as connection:
-            return await audit_months_covered(connection, database.schema)
+            return await AuditLog.on(connection, schema=database.schema).months_covered()
     finally:
         await engine.dispose()
 
@@ -80,8 +77,8 @@ async def _with_old_partitions(
     factory: BootstrapFactory, tmp_path: Path, schema: str, **options: object
 ) -> ScopedDatabase:
     database = await factory(schema, **options)
-    await create_schema(
-        database.migrator, application_for(bookkeeping, database, tmp_path, schema=schema)
+    await application_for(bookkeeping, database, tmp_path, schema=schema).create_tables(
+        database.migrator
     )
     await execute(
         database.migrator,
@@ -139,15 +136,27 @@ class TestAuditPartitions:
                 "'books_detach.audit_log'::regclass, 'audit_log_p202401', true)",
             )
 
+    async def test_a_guard_without_the_audit_log_refuses_partitions_of_an_audited_store(
+        self, scoped_database: BootstrapFactory, tmp_path: Path
+    ) -> None:
+        database = await scoped_database("journal_old", revisions=GUARD_REVISIONS.as_of(2))
+        application = application_for(journal, database, tmp_path, schema="journal_old")
+        january, february = dt.date(2026, 1, 1), dt.date(2026, 2, 1)
+
+        with pytest.raises(ConfigError, match="guard revision pending"):
+            await PartitionRun.ensure_range_partitions(
+                database.migrator, application, journal.Entry, january, february
+            )
+
     async def test_a_partition_of_a_scoped_audited_parent_records_each_change_once(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database(journal.SCHEMA)
         application = application_for(journal, database, tmp_path)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         today = dt.date.today().replace(day=1)
         following = (today + dt.timedelta(days=32)).replace(day=1)
-        await ensure_range_partitions(
+        await PartitionRun.ensure_range_partitions(
             database.migrator, application, journal.Entry, today, following
         )
         partition = f"entries_p{today:%Y%m}"
@@ -181,8 +190,8 @@ class TestAuditPartitions:
     ) -> None:
         schema = "books_horizon"
         database = await scoped_database(schema)
-        await create_schema(
-            database.migrator, application_for(bookkeeping, database, tmp_path, schema=schema)
+        await application_for(bookkeeping, database, tmp_path, schema=schema).create_tables(
+            database.migrator
         )
 
         created_again = await _ensure(database.migrator)
@@ -195,8 +204,8 @@ class TestAuditPartitions:
     ) -> None:
         schema = "books_race"
         database = await scoped_database(schema)
-        await create_schema(
-            database.migrator, application_for(bookkeeping, database, tmp_path, schema=schema)
+        await application_for(bookkeeping, database, tmp_path, schema=schema).create_tables(
+            database.migrator
         )
 
         async def ensure_two_years() -> None:
@@ -211,8 +220,8 @@ class TestAuditPartitions:
     ) -> None:
         schema = "books_utc"
         database = await scoped_database(schema)
-        await create_schema(
-            database.migrator, application_for(bookkeeping, database, tmp_path, schema=schema)
+        await application_for(bookkeeping, database, tmp_path, schema=schema).create_tables(
+            database.migrator
         )
 
         await execute(

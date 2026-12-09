@@ -15,15 +15,16 @@ from pymongo import AsyncMongoClient
 
 from loom.core.command import Command
 from loom.core.errors import UndeclaredStoreWrite
-from loom.core.persistence.stores import DEFAULT_STORE, StoreKey
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.mongo.repository import MongoCollection, RepositoryMongo
-from loom.core.repository.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
-from loom.core.uow.coordinator import OrderedCommits
-from loom.core.uow.scope import Frame, invocation
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.repository import CursorCodec
+from loom.core.stores.uow.coordinator import OrderedCommits
+from loom.core.stores.uow.scope import Frame, InvocationScope
+from loom.stores.mongo.repository import MongoCollection, MongoRepository
+from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
+from loom.testing import make
 
 from ._fake import FakeCollection, FakeMongoClient
-from .conftest import Article
+from .doubles import Article
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -36,12 +37,14 @@ class _RecordedCollection:
     def __init__(self, inner: FakeCollection) -> None:
         self._inner = inner
         self.calls: list[str] = []
+        self.sessions: list[object] = []
 
     def __getattr__(self, name: str) -> Callable[..., Any]:
         method = getattr(self._inner, name)
 
         def recorded(*args: Any, **kwargs: Any) -> Any:
             self.calls.append(name)
+            self.sessions.append(kwargs.get("session"))
             return method(*args, **kwargs)
 
         return recorded
@@ -57,7 +60,7 @@ class _ArticleViews(Command, frozen=True):
     views: int
 
 
-ArticleWrite = Callable[[RepositoryMongo[Article, str]], Awaitable[object]]
+ArticleWrite = Callable[[MongoRepository[Article, str]], Awaitable[object]]
 
 _WRITES: dict[str, ArticleWrite] = {
     "create": lambda repo: repo.create(_NewArticle(slug="b", title="B", views=0)),
@@ -81,7 +84,7 @@ class AcmeUndeclaredWriteStores:
         inner = self.audit.collection("articles")
         inner.documents["a"] = {"_id": "a", "title": "A", "views": 1, "published_at": None}
         self.collection = _RecordedCollection(inner)
-        self.articles = RepositoryMongo(
+        self.articles = MongoRepository(
             Article,
             cast(MongoCollection, self.collection),
             session_provider=MongoSessions(_client(self.audit), AUDIT),
@@ -108,7 +111,10 @@ class TestMongoUndeclaredWrite:
     async def test_an_undeclared_write_is_refused_before_the_driver(
         self, stores: AcmeUndeclaredWriteStores, operation: str
     ) -> None:
-        async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
+        async with (
+            InvocationScope.open(stores.coordinator()) as scope,
+            scope.frame(Frame(DEFAULT_STORE)),
+        ):
             with pytest.raises(UndeclaredStoreWrite, match="store 'audit'"):
                 await _WRITES[operation](stores.articles)
 
@@ -120,16 +126,53 @@ class TestMongoUndeclaredWrite:
     ) -> None:
         joined = Frame(DEFAULT_STORE, frozenset({AUDIT}))
 
-        async with invocation(stores.coordinator()) as scope, scope.frame(joined):
+        async with InvocationScope.open(stores.coordinator()) as scope, scope.frame(joined):
             await _WRITES[operation](stores.articles)
 
         assert stores.collection.calls != []
 
+    @pytest.mark.parametrize(
+        "read",
+        [
+            pytest.param(lambda repo: repo.get_by_id("a"), id="get"),
+            pytest.param(lambda repo: repo.update("a", {}), id="empty-patch"),
+        ],
+    )
     async def test_a_read_of_an_undeclared_store_is_not_refused(
-        self, stores: AcmeUndeclaredWriteStores
+        self, stores: AcmeUndeclaredWriteStores, read: ArticleWrite
     ) -> None:
-        async with invocation(stores.coordinator()) as scope, scope.frame(Frame(DEFAULT_STORE)):
-            found = await stores.articles.get_by_id("a")
+        async with (
+            InvocationScope.open(stores.coordinator()) as scope,
+            scope.frame(Frame(DEFAULT_STORE)),
+        ):
+            found = await read(stores.articles)
 
         assert found is not None
         assert found.title == "A"
+
+    async def test_empty_patch_reads_the_callers_uncommitted_update(
+        self,
+        stores: AcmeUndeclaredWriteStores,
+    ) -> None:
+        coordinator = stores.coordinator()
+        async with InvocationScope.open(coordinator) as scope:
+            async with scope.frame(make(Frame, primary=DEFAULT_STORE, joined=frozenset({AUDIT}))):
+                await stores.articles.update("a", {"views": 9})
+                scope.mutations = []
+
+                row = await stores.articles.update("a", {})
+
+                assert row is not None
+                assert (row.views, stores.collection.calls, scope.mutations) == (
+                    9,
+                    ["find_one_and_update", "find_one"],
+                    [],
+                )
+                handle = scope.participants[AUDIT].handle
+                assert stores.collection.sessions == [handle, handle]
+                assert len(stores.audit.sessions) == int(stores.audit_rolls_back)
+                assert all(
+                    session is handle and not session.ended for session in stores.audit.sessions
+                )
+            await coordinator.finish(scope, None)
+        assert all(session.ended for session in stores.audit.sessions)

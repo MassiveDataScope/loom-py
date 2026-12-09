@@ -20,7 +20,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 
 from loom.ai import AiConfig, InferenceTarget, ModelPrice
-from loom.ai.engines.pydantic_ai import PydanticAIEngineProvider
+from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.etl import PolarsAgentRunner
 from loom.etl import (
     AgentMapper,
@@ -121,14 +121,14 @@ def _runner(tmp_path: Path, models_built: list[Model], *, failing: bool = False)
     )
 
     def build_model(target: InferenceTarget) -> Model:
-        model = _failing_model() if failing else TestModel(custom_output_args={"answer": "acepta"})
+        model = _failing_model() if failing else TestModel(custom_output_args={"answer": "accept"})
         models_built.append(model)
         return model
 
     agents = PolarsAgentRunner(
         ai,
         root=tmp_path,
-        engine_provider=lambda: PydanticAIEngineProvider(model_resolver=build_model),
+        engine_plugin=lambda: PydanticAIEnginePlugin(model_resolver=build_model),
     )
     storage = convert_storage_config(
         normalise_storage_section({"defaults": {"table_path": {"uri": str(tmp_path / "lake")}}})
@@ -159,7 +159,7 @@ class TestWithAgentStep:
         second = _labels(lake).sort("message_id")
 
         assert first["message_id"].to_list() == [1, 2, 3]
-        assert first["answer"].to_list() == ["acepta"] * 3
+        assert first["answer"].to_list() == ["accept"] * 3
         assert first["agent_status"].to_list() == ["ok"] * 3
         assert first["agent_cost_usd"].null_count() == 0
         assert second.equals(first)

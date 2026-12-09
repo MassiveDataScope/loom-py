@@ -1,7 +1,7 @@
 """State reaches the dependency bundle through the pydantic-ai engine (T303).
 
 ``PydanticAIEngine.run``/``run_stream`` receive ``state`` already resolved
-by :class:`~loom.ai.runtime.AgentRuntime` and forward it to
+by :class:`~loom.ai.execution.AgentHost` and forward it to
 :class:`~loom.ai.abc.DepsFactory` unchanged (FR-009). This is the last hop
 before it reaches the composition root's ``AgentDeps.state``
 (``loom/composition/_ai.py``), which T301 already covers untouched.
@@ -45,7 +45,7 @@ class _ForwardedStateBundle:
 
 def _engine(deps: _StateRecordingDeps) -> AgentEngine:
     model = answering_model(encode(_ANSWER))
-    return build_engine(make_plan(), model, deps=deps)  # type: ignore[arg-type]
+    return build_engine(make_plan(), model, deps=deps)
 
 
 class TestStateReachesTheDependencyBundle:
@@ -53,21 +53,21 @@ class TestStateReachesTheDependencyBundle:
         deps = _StateRecordingDeps()
         engine = _engine(deps)
 
-        await engine.run(_PROMPT, identity=_IDENTITY, state={"marca": "civic", "km": 12})
+        await engine.run(_PROMPT, identity=_IDENTITY, state={"brand": "civic", "km": 12})
 
-        assert deps.states == [{"marca": "civic", "km": 12}]
+        assert deps.states == [{"brand": "civic", "km": 12}]
 
     async def test_run_stream_forwards_state_unchanged(self) -> None:
         deps = _StateRecordingDeps()
         engine = _engine(deps)
 
         async with engine.run_stream(
-            _PROMPT, identity=_IDENTITY, state={"marca": "civic", "km": 3}
+            _PROMPT, identity=_IDENTITY, state={"brand": "civic", "km": 3}
         ) as events:
             async for _ in events:
                 pass
 
-        assert deps.states == [{"marca": "civic", "km": 3}]
+        assert deps.states == [{"brand": "civic", "km": 3}]
 
     async def test_a_run_with_no_state_forwards_none(self) -> None:
         deps = _StateRecordingDeps()

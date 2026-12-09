@@ -7,20 +7,20 @@ placeholder appears by the name of the secret or parameter.
 
 from __future__ import annotations
 
+import contextlib
 import re
-from collections.abc import Iterator, Mapping
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final
+from collections.abc import Generator, Iterator, Mapping
+from typing import Any, Final
 
 import msgspec
 
-from loom.composition.source import AppConfig, CompositionSource
-from loom.core.config import ConfigContext, ConfigError, ConfigKey
+from loom.composition.project import Project
+from loom.core.config import ConfigError
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.config.resolver import fetched_name, referenced
-from loom.core.observability.config import ObservabilityConfig
-from loom.core.observability.runtime import ObservabilityRuntime
+from loom.core.errors import InvalidUse, InvalidValue
+from loom.jobs.aws.queue import QueueConfig
 from loom.serverless.aws.lambda_.functions import (
     DEFAULT_MAXIMUM_EVENT_AGE_S,
     DEFAULT_MAXIMUM_RETRY_ATTEMPTS,
@@ -30,15 +30,12 @@ from loom.serverless.aws.lambda_.functions import (
     LambdaFunction,
     SnsTrigger,
     declared_lambda,
-    named_function,
     source_of,
 )
-from loom.serverless.aws.lambda_.interfaces import http_function
+from loom.serverless.aws.lambda_.interfaces import HttpFunction
+from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
 
-if TYPE_CHECKING:
-    from loom.core.environment import Environment
-
-MANIFEST_VERSION: Final = 2
+MANIFEST_VERSION: Final = 3
 """Version of the manifest's schema; a change a consumer must handle bumps it."""
 
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
@@ -64,60 +61,196 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
     environment: str
     handler: str
     code_path: str
-    queues: dict[str, str]
+    queues: dict[str, QueueConfig]
     functions: dict[str, FunctionManifest]
 
+    @classmethod
+    def from_project(cls, project: Project, function: str | None = None) -> DeployManifest:
+        """The manifest of every function of ``lambda.functions``, or of *function* alone.
 
-def build_manifest(
-    ctx: ConfigContext,
-    environment: Environment,
-    function: str | None = None,
-    *,
-    config_root: Path,
-    code_path: Path,
-) -> DeployManifest:
-    """The manifest of every function of ``lambda.functions``, or of *function* alone.
+        The application's REST declarations are read once, before any
+        function, as every function reads them when it starts; HTTP functions
+        list the routes their trigger and ``app.rest.disable_routes`` select.
+        Repository contracts are checked when the function starts.
 
-    HTTP functions discover the application's code and list their routes as
-    startup composes them.
+        Args:
+            project: The configuration as written, from ``CheckedProject.project``;
+                its scan of ``app.packages`` is the only one.
+            function: The one function to describe; every function by default.
+
+        Raises:
+            ConfigError: When ``lambda.handler`` is missing or malformed, no
+                function is declared, a function or a placeholder cannot be
+                named, a section the functions read is misdeclared, an event
+                trigger names a job startup would refuse, a REST declaration
+                is invalid (reported against ``app.rest``), or an HTTP route
+                selection is invalid (reported against its function).
+        """
+        ctx = project.config
+        declared = declared_lambda(ctx)
+        handler = _literal("lambda.handler", declared.handler)
+        if not _HANDLER.fullmatch(handler):
+            raise ConfigError(f"lambda.handler {handler!r} must be 'module.attribute'")
+        deployed = declared.deployed_functions(function)
+        written = ctx.raw("sqs.queues", {})
+        QueueConfig.check_written_shape(written, "sqs.queues")
+        queues = convert_section(written, "sqs.queues", dict[str, QueueConfig])
+        for queue, config in queues.items():
+            _literal(f"sqs.queues.{queue}.url", config.url)
+        check_triggers(project)
+        builder = _ManifestBuilder(project, declared.functions, queues)
+        return cls(
+            manifest_version=MANIFEST_VERSION,
+            environment=str(project.environment),
+            handler=handler,
+            code_path=project.app.code_path,
+            queues=queues,
+            functions={name: builder.function(name, found) for name, found in deployed.items()},
+        )
+
+
+class _ManifestBuilder:
+    """Describe functions from one validated project and deployment configuration.
+
+    The application's REST declarations are read once, when the builder is
+    made, as every function reads them when it starts.
 
     Raises:
-        ConfigError: When ``lambda.handler`` is missing or malformed, no
-            function is declared, a function or a placeholder cannot be
-            named, a section the functions read is misdeclared, or an HTTP
-            function would not compose at startup.
+        ConfigError: A REST declaration is invalid, reported against
+            ``app.rest declarations``.
     """
-    declared = declared_lambda(ctx)
-    handler = _literal("lambda.handler", declared.handler)
-    if not _HANDLER.fullmatch(handler):
-        raise ConfigError(f"lambda.handler {handler!r} must be 'module.attribute'")
-    if not declared.functions:
-        raise ConfigError("lambda.functions declares no function to deploy")
-    queues = convert_section(ctx.raw("sqs.queues", {}), "sqs.queues", dict[str, str])
-    for queue, url in queues.items():
-        _literal(f"sqs.queues.{queue}", url)
-    app = convert_section(ctx.raw(ConfigKey.APP), ConfigKey.APP, AppConfig)
-    source = CompositionSource(
-        config=ctx,
-        environment=environment,
-        code_path=code_path,
-        config_root=config_root,
-        app=app,
-        observability=ObservabilityRuntime.noop(),
-        observability_config=ObservabilityConfig(),
-    )
-    document = ctx.document()
-    names = sorted(declared.functions) if function is None else [function]
-    return DeployManifest(
-        manifest_version=MANIFEST_VERSION,
-        environment=str(environment),
-        handler=handler,
-        code_path=app.code_path,
-        queues=queues,
-        functions={
-            name: _function(source, document, declared.functions, name, queues) for name in names
-        },
-    )
+
+    def __init__(
+        self,
+        project: Project,
+        functions: Mapping[str, LambdaFunction],
+        queues: Mapping[str, QueueConfig],
+    ) -> None:
+        from loom.rest.discovery import RestRoutes
+
+        self._project = project
+        self._functions = functions
+        self._document = project.config.document()
+        self._queues = queues
+        with self._composed("app.rest declarations"):
+            self._routes = RestRoutes(project)
+
+    def function(self, name: str, function: LambdaFunction) -> FunctionManifest:
+        """Describe the function *name* and the resources its trigger uses."""
+        if not _FUNCTION.fullmatch(name):
+            raise ConfigError(f"lambda.functions.{name} must be named by a Python identifier")
+        trigger = function.trigger
+        event: dict[str, Any]
+        if isinstance(trigger, HttpTrigger):
+            with self._composed(f"lambda.functions.{name}"):
+                event = self._http_event(name)
+        elif isinstance(trigger, EventTrigger) and not trigger.is_queued:
+            event = self._direct_event(trigger)
+        else:
+            event = self._queue_event(name, trigger)
+        secrets, parameters = self._references(name)
+        return FunctionManifest(
+            source=source_of(trigger),
+            via=trigger.via if isinstance(trigger, EventTrigger) else None,
+            event=event,
+            secrets=secrets,
+            ssm_parameters=parameters,
+        )
+
+    def _queue_event(self, name: str, trigger: JobsTrigger | EventTrigger) -> dict[str, Any]:
+        """The key of ``sqs.queues`` the function consumes and its event source mapping.
+
+        The queue needs a dead-letter queue, where failed messages end. A queued
+        event trigger adds its ``job`` and ``identity``; an sns one,
+        ``raw_message_delivery: false``, which its subscription must keep.
+        """
+        queue = trigger.queue
+        assert queue is not None
+        if queue.name not in self._queues:
+            declared = ", ".join(sorted(self._queues)) or "none"
+            raise ConfigError(
+                f"lambda.functions.{name}.trigger.queue.name must name the queue it consumes, "
+                f"a key of sqs.queues (declared: {declared})"
+            )
+        event: dict[str, Any] = {"queue": queue.name}
+        event.update({key: getattr(queue, key) for key in _MAPPING_KEYS})
+        event["report_batch_item_failures"] = True
+        event["dead_letter_required"] = True
+        if isinstance(trigger, EventTrigger):
+            written = msgspec.to_builtins(trigger)
+            event["job"] = written["job"]
+            event["identity"] = written["identity"]
+        if isinstance(trigger, SnsTrigger):
+            event["raw_message_delivery"] = False
+        return event
+
+    @staticmethod
+    def _direct_event(trigger: EventTrigger) -> dict[str, Any]:
+        """The job a direct trigger runs for each event, the identity it runs as, its retries.
+
+        The asynchronous invocation requires an on-failure destination.
+        """
+        written = msgspec.to_builtins(trigger)
+        retries = trigger.maximum_retry_attempts
+        age = trigger.maximum_event_age_s
+        return {
+            "job": written["job"],
+            "identity": written["identity"],
+            "on_failure": {
+                "maximum_retry_attempts": DEFAULT_MAXIMUM_RETRY_ATTEMPTS
+                if retries is None
+                else retries,
+                "maximum_event_age_s": DEFAULT_MAXIMUM_EVENT_AGE_S if age is None else age,
+            },
+        }
+
+    @contextlib.contextmanager
+    def _composed(self, where: str) -> Generator[None]:
+        """Report what startup would refuse as a ``ConfigError`` naming *where*."""
+        from loom.rest.selection import InterfaceCompilationError
+
+        try:
+            yield
+        except (InterfaceCompilationError, InvalidUse, InvalidValue) as exc:
+            raise ConfigError(f"{where} cannot be composed: {exc}") from exc
+
+    def _http_event(self, name: str) -> dict[str, Any]:
+        """Publish the routes and authentication the HTTP function serves."""
+        served = HttpFunction.from_config(self._project.config, name, self._functions)
+        published = self._routes.select_routes(served.select).published_keys
+        routes = sorted(published, key=lambda route: (route.full_path, route.method))
+        return {
+            "routes": [{"method": route.method, "path": route.full_path} for route in routes],
+            "auth": self._project.config.raw(served.auth_section or "app.rest.auth"),
+        }
+
+    def _references(self, name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """The secret and parameter names function *name* resolves, the other functions' left out.
+
+        Raises:
+            ConfigError: When a placeholder nests another, or names a wildcard.
+        """
+        found: dict[str, set[str]] = {resolver: set() for resolver in _RESOLVERS}
+        for path, text in self._function_strings(name):
+            try:
+                references = referenced(text, _RESOLVERS)
+            except ConfigError as exc:
+                raise ConfigError(f"{'.'.join(path)} {exc}") from exc
+            for resolver, keys in references.items():
+                found[resolver].update(fetched_name(key) for key in keys)
+        for reference in sorted(found["secrets"] | found["ssm"]):
+            if "*" in reference or "?" in reference:
+                raise ConfigError(
+                    f"the secret or parameter {reference!r} holds a wildcard, '*' or '?'"
+                )
+        return tuple(sorted(found["secrets"])), tuple(sorted(found["ssm"]))
+
+    def _function_strings(self, name: str) -> Iterator[tuple[tuple[str, ...], str]]:
+        """Yield project strings and paths visible to the named function."""
+        for path, text in config_strings(self._document):
+            if path[:2] == ("lambda", "functions") and path[2:3] != (name,):
+                continue
+            yield path, text
 
 
 def _literal(key: str, value: str | None) -> str:
@@ -128,129 +261,4 @@ def _literal(key: str, value: str | None) -> str:
     return value
 
 
-def _function(
-    source: CompositionSource,
-    document: dict[str, Any],
-    functions: Mapping[str, LambdaFunction],
-    name: str,
-    queues: Mapping[str, str],
-) -> FunctionManifest:
-    function = named_function(functions, name)
-    if not _FUNCTION.fullmatch(name):
-        raise ConfigError(f"lambda.functions.{name} must be named by a Python identifier")
-    trigger = function.trigger
-    event: dict[str, Any]
-    if isinstance(trigger, HttpTrigger):
-        event = _http_event(source, functions, name)
-    elif isinstance(trigger, EventTrigger) and not trigger.queued:
-        event = _direct_event(trigger)
-    else:
-        event = _queue_event(name, trigger, queues)
-    secrets, parameters = _references(document, name)
-    return FunctionManifest(
-        source=source_of(trigger),
-        via=trigger.via if isinstance(trigger, EventTrigger) else None,
-        event=event,
-        secrets=secrets,
-        ssm_parameters=parameters,
-    )
-
-
-def _queue_event(
-    name: str, trigger: JobsTrigger | EventTrigger, queues: Mapping[str, str]
-) -> dict[str, Any]:
-    """The key of ``sqs.queues`` the function consumes and its event source mapping.
-
-    The queue needs a dead-letter queue, where failed messages end. A queued
-    event trigger adds its ``job`` and ``identity``; an sns one,
-    ``raw_message_delivery: false``, which its subscription must keep.
-    """
-    queue = trigger.queue
-    if queue is None or queue.name not in queues:
-        declared = ", ".join(sorted(queues)) or "none"
-        raise ConfigError(
-            f"lambda.functions.{name}.trigger.queue.name must name the queue it consumes, a key "
-            f"of sqs.queues (declared: {declared})"
-        )
-    event: dict[str, Any] = {"queue": queue.name}
-    event.update({key: getattr(queue, key) for key in _MAPPING_KEYS})
-    event["report_batch_item_failures"] = queue.reports_batch_item_failures
-    event["dead_letter_required"] = True
-    if isinstance(trigger, EventTrigger):
-        written = msgspec.to_builtins(trigger)
-        event["job"] = written["job"]
-        event["identity"] = written["identity"]
-    if isinstance(trigger, SnsTrigger):
-        event["raw_message_delivery"] = False
-    return event
-
-
-def _direct_event(trigger: EventTrigger) -> dict[str, Any]:
-    """The job a direct trigger runs for each event, the identity it runs as, its retries.
-
-    The asynchronous invocation requires an on-failure destination.
-    """
-    written = msgspec.to_builtins(trigger)
-    retries = trigger.maximum_retry_attempts
-    age = trigger.maximum_event_age_s
-    return {
-        "job": written["job"],
-        "identity": written["identity"],
-        "on_failure": {
-            "maximum_retry_attempts": DEFAULT_MAXIMUM_RETRY_ATTEMPTS
-            if retries is None
-            else retries,
-            "maximum_event_age_s": DEFAULT_MAXIMUM_EVENT_AGE_S if age is None else age,
-        },
-    }
-
-
-def _http_event(
-    source: CompositionSource, functions: Mapping[str, LambdaFunction], name: str
-) -> dict[str, Any]:
-    """The routes of the function's interfaces, as published, and the authentication it verifies."""
-    from loom.rest.compiler import InterfaceCompilationError, published_routes
-    from loom.rest.fastapi.adapter import served_routes
-
-    served = http_function(source.config, name, functions)
-    try:
-        _, sources = served_routes(source, served.select)
-        published = published_routes(sources)
-    except (InterfaceCompilationError, RuntimeError) as exc:
-        raise ConfigError(f"lambda.functions.{name} cannot be composed: {exc}") from exc
-    routes = sorted(published, key=lambda route: (route[1], route[0]))
-    return {
-        "routes": [{"method": method, "path": path} for method, path in routes],
-        "auth": source.config.raw(served.auth_section or "app.rest.auth"),
-    }
-
-
-def _references(document: dict[str, Any], name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """The secret and parameter names function *name* resolves, the other functions' left out.
-
-    Raises:
-        ConfigError: When a placeholder nests another, or names a wildcard.
-    """
-    found: dict[str, set[str]] = {resolver: set() for resolver in _RESOLVERS}
-    for path, text in _function_strings(document, name):
-        try:
-            references = referenced(text, _RESOLVERS)
-        except ConfigError as exc:
-            raise ConfigError(f"{'.'.join(path)} {exc}") from exc
-        for resolver, keys in references.items():
-            found[resolver].update(fetched_name(key) for key in keys)
-    for reference in sorted(found["secrets"] | found["ssm"]):
-        if "*" in reference or "?" in reference:
-            raise ConfigError(f"the secret or parameter {reference!r} holds a wildcard, '*' or '?'")
-    return tuple(sorted(found["secrets"])), tuple(sorted(found["ssm"]))
-
-
-def _function_strings(document: dict[str, Any], name: str) -> Iterator[tuple[tuple[str, ...], str]]:
-    """Every string of *document* with its path, the other functions' sections left out."""
-    for path, text in config_strings(document):
-        if path[:2] == ("lambda", "functions") and path[2:3] != (name,):
-            continue
-        yield path, text
-
-
-__all__ = ["MANIFEST_VERSION", "DeployManifest", "FunctionManifest", "build_manifest"]
+__all__ = ["MANIFEST_VERSION", "DeployManifest", "FunctionManifest"]

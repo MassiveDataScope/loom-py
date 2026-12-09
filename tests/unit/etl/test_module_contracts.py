@@ -7,7 +7,6 @@ import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
-from typing import Any, cast
 
 import pytest
 
@@ -81,7 +80,7 @@ class TestModuleReloadContracts:
             ("loom.core.observability.protocol", "LifecycleObserver"),
             ("loom.etl.lineage.sinks._protocol", "LineageStore"),
             ("loom.etl.pipeline._params", "ETLParams"),
-            ("loom.etl.runtime.contracts", "TableDiscovery"),
+            ("loom.etl.ports.contracts", "TableDiscovery"),
             ("loom.etl.lineage._config", "ETLObservabilityConfig"),
         ],
     )
@@ -104,14 +103,14 @@ class TestReloadedModuleUsage:
             "loom.etl.declarative.target",
             "loom.etl.declarative.expr._predicate",
             "loom.etl.declarative.expr._predicate_dialect",
-            "loom.etl.backends._predicate",
+            "loom.etl.engines._predicate",
         )
 
         compiler_errors = modules["loom.etl.compiler._errors"]
         target_variants = modules["loom.etl.declarative.target"]
         predicate_nodes = modules["loom.etl.declarative.expr._predicate"]
         predicate_dialect = modules["loom.etl.declarative.expr._predicate_dialect"]
-        predicate_utils = modules["loom.etl.backends._predicate"]
+        predicate_utils = modules["loom.etl.engines._predicate"]
 
         class _Step:
             __qualname__ = "ReloadStep"
@@ -205,23 +204,25 @@ class TestReloadedModuleUsage:
         assert file_spec.columns == ("id",)
         assert file_spec.json_columns[0].column == "body"
 
-        target = target_mod.IntoTable("staging.orders").replace_partition(year=params.run_date.year)
+        target = target_mod.IntoTable("staging.orders").replace_partitions(
+            values={"year": params.run_date.year}
+        )
         compiled_target = target._to_spec()
         assert compiled_target.table_ref.ref == "staging.orders"
-        assert compiled_target.replace_predicate is not None
+        assert compiled_target.physical_partitions == ("year",)
 
         file_target = target_mod.IntoFile(
             "/var/lib/loom/out.csv", format=target_mod.Format.CSV
         )._to_spec()
         assert file_target.path == "/var/lib/loom/out.csv"
 
-        temp_target = target_mod.IntoTemp("parts", append=True)._to_spec()
+        temp_target = target_mod.IntoTemp("parts", is_fan_in=True)._to_spec()
         assert temp_target.temp_name == "parts"
 
     def test_reload_checkpoint_store_module_and_helpers(self) -> None:
         _reload_module("loom.etl.checkpoint._store")
-        polars_temp_mod = _reload_module("loom.etl.checkpoint._backends._polars")
-        spark_temp_mod = _reload_module("loom.etl.checkpoint._backends._spark")
+        polars_temp_mod = _reload_module("loom.etl.checkpoint._io._polars")
+        spark_temp_mod = _reload_module("loom.etl.checkpoint._io._spark")
 
         import polars as pl
 
@@ -253,11 +254,6 @@ class TestReloadedModuleUsage:
 
         assert spark_temp_mod._probe_spark(_Spark(), "/var/lib/loom/missing") is None
 
-        # Verify _join_path lives in _paths for shared path construction
-        paths_mod = _reload_module("loom.etl.checkpoint._paths")
-        join_path = cast(Any, vars(paths_mod)["_join_path"])
-        assert join_path("/var/lib/loom", "runs", "abc") == "/var/lib/loom/runs/abc"
-
         class _ReaderUnexpected:
             def parquet(self, _path: str) -> object:
                 raise RuntimeError("boom")
@@ -274,10 +270,10 @@ class TestReloadedModuleUsage:
         [
             ("loom.etl.declarative.target._history", "IntoHistory"),
             ("loom.etl.runner.core", "ETLRunner"),
-            ("loom.etl.runner._providers", "load_backend_provider"),
+            ("loom.etl.runner._engines", "load_etl_engine"),
             ("loom.etl.runner._wiring", "make_backends"),
             ("loom.etl.runner.config_loader", "_load_yaml"),
-            ("loom.etl.storage.routing", "RoutedCatalog"),
+            ("loom.etl.storage._locator", "StorageLocator"),
             ("loom.etl.storage._file_locator", "MappingFileLocator"),
         ],
     )
@@ -299,7 +295,7 @@ class TestStableRuntimeContracts:
         assert ETLProcess is not None
 
     def test_lazy_sql_exports_resolve(self) -> None:
-        from loom.etl.backends._predicate import sql_literal
+        from loom.etl.engines._predicate import sql_literal
         from loom.etl.pipeline import StepSQL
         from loom.etl.pipeline._sql import resolve_sql
 
@@ -351,7 +347,6 @@ class TestStableRuntimeContracts:
             started_at=now,
             status=RunStatus.SUCCESS,
             duration_ms=100,
-            error=None,
         )
         process = ProcessRunRecord(
             event=EventName.PROCESS_END,
@@ -363,7 +358,6 @@ class TestStableRuntimeContracts:
             started_at=now,
             status=RunStatus.SUCCESS,
             duration_ms=50,
-            error=None,
         )
         step = StepRunRecord(
             event=EventName.STEP_END,
@@ -375,7 +369,6 @@ class TestStableRuntimeContracts:
             started_at=now,
             status=RunStatus.SUCCESS,
             duration_ms=10,
-            error=None,
         )
         assert pipeline.pipeline == "MyPipeline"
         assert process.process_run_id == "proc-1"
@@ -383,7 +376,7 @@ class TestStableRuntimeContracts:
 
     def test_storage_protocols_runtime_checkable_contracts(self) -> None:
         from loom.etl.declarative.expr._refs import TableRef
-        from loom.etl.runtime.contracts import (
+        from loom.etl.ports.contracts import (
             SourceReader,
             SQLExecutor,
             TableDiscovery,

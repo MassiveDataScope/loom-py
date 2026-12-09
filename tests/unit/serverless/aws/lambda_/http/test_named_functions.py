@@ -2,396 +2,287 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from pathlib import Path
-from typing import Any
+from collections.abc import Mapping
+from copy import deepcopy
+from typing import cast
 
 import pytest
-import yaml
 from fastapi import FastAPI
 
-from loom.composition import create_app
+from loom.core.bootstrap import BootstrapError
 from loom.core.checks import DeployCheckError
 from loom.core.config import ConfigError
-from loom.core.identity import Identity
-from loom.rest.auth import RequestCredentials
-from loom.rest.compiler import InterfaceCompilationError
-from loom.rest.fastapi import FastAPIAdapter
-from loom.serverless.aws.lambda_ import LambdaAdapter
+from loom.http.auth.abc import Authenticator
+from loom.http.fastapi.runtime import FastAPIRuntime
+from loom.rest.selection import InterfaceCompilationError
+from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
+from loom.serverless.aws.lambda_.triggers.sqs import SQSBatch
+from tests.helpers.authenticators import HeaderAuthenticator
+from tests.helpers.aws_island import FakeAwsIsland
+from tests.helpers.lambda_jobs import jobs_trigger
 from tests.unit.serverless.aws.lambda_.http._clients import lambda_client
 from tests.unit.serverless.aws.lambda_.http._contract_app import bearer
+from tests.unit.serverless.aws.lambda_.http.doubles import (
+    ITEM_HTTP,
+    ITEM_ONLY,
+    OK_HEADERS,
+    PUBLIC_AND_ADMIN,
+    ContractProject,
+    FunctionSecrets,
+    NamedProject,
+    OpenNamedProject,
+    Serve,
+)
 
 pytestmark = pytest.mark.filterwarnings("ignore:No function of lambda.functions serves")
 
-_TEST = "test"
-
-
-def _http(*interfaces: str, **options: Any) -> dict[str, Any]:
-    return {"trigger": {"source": "http", "interfaces": list(interfaces), **options}}
-
-
-_PUBLIC_AND_ADMIN = {"public_api": _http("ItemInterface"), "admin_api": _http("OpsInterface")}
-
-Edit = Callable[[dict[str, Any], Path], None]
-
-
-@pytest.fixture
-def project(contract_project: Callable[..., str]) -> Callable[..., str]:
-    """Write the contract project with *entry*, *functions* and any further edits."""
-
-    def write(entry: str, functions: dict[str, Any], *edits: Edit) -> str:
-        path = Path(contract_project())
-        config = yaml.safe_load(path.read_text(encoding="utf-8"))
-        config["app"]["entry"] = entry
-        config["lambda"] = {"functions": functions}
-        for edit in edits:
-            edit(config, path.parent)
-        path.write_text(yaml.safe_dump(config), encoding="utf-8")
-        return str(path)
-
-    return write
-
-
-@pytest.fixture
-def serve() -> Iterator[Callable[..., Any]]:
-    """Compose from configuration alone; close every handler after the test."""
-    closes: list[Callable[[], None]] = []
-
-    def compose(path: str, **options: Any) -> Any:
-        handler = create_app(path, **{"environment": _TEST, **options})
-        close = getattr(handler, "close", None)
-        if close is not None:
-            closes.append(close)
-        return handler
-
-    yield compose
-    for close in closes:
-        close()
-
-
-def _module_of(config: dict[str, Any]) -> str:
-    return str(config["app"]["discovery"]["interfaces"]["modules"][0])
-
-
-def _yaml_catalog(config: dict[str, Any], _root: Path) -> None:
-    route = {"use_case": f"{_module_of(config)}:GetItem", "method": "GET", "path": "/{item_id}"}
-    config["app"]["rest"]["interfaces"] = {"catalog": {"prefix": "/yaml", "routes": [route]}}
-
-
-class _HeaderAuthenticator:
-    """Authenticates exactly the requests carrying ``x-test: ok``."""
-
-    name = "test"
-    provides_roles = True
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        if credentials.headers.get("x-test") != "ok":
-            return None
-        return Identity(subject="tester", mechanism=self.name)
-
-
-_OK = {"x-test": "ok"}
-
-
-def _disable(method: str, route: str) -> Edit:
-    def edit(config: dict[str, Any], _root: Path) -> None:
-        config["app"]["rest"]["disable_routes"] = [{"method": method, "path": route}]
-
-    return edit
-
-
-def _manifest_discovery(config: dict[str, Any], root: Path) -> None:
-    root.joinpath("lambda_manifest.py").write_text(
-        f"from {_module_of(config)} import Item, ItemInterface\n"
-        "MODELS = [Item]\nINTERFACES = [ItemInterface]\nJOBS = []\n",
-        encoding="utf-8",
-    )
-    config["app"]["discovery"] = {"mode": "manifest", "manifest": {"module": "lambda_manifest"}}
-
-
-def _second_item_interface(config: dict[str, Any], root: Path) -> None:
-    root.joinpath("other_contract.py").write_text(
-        "from loom.rest.model import RestInterface\n"
-        "class ItemInterface(RestInterface[object]):\n"
-        "    prefix = '/other'\n"
-        "    routes = ()\n",
-        encoding="utf-8",
-    )
-    config["app"]["discovery"]["interfaces"]["modules"].append("other_contract")
-
-
-_ITEM_ONLY = {"public_api": _http("ItemInterface")}
-
-
-class _Secrets:
-    """Serves ``${secret:<function>}`` as the contract key's path, recording each lookup."""
-
-    name = "secret"
-
-    def __init__(self) -> None:
-        self.read: list[str] = []
-        self.path = ""
-
-    def resolve(self, key: str) -> object:
-        self.read.append(key)
-        return self.path
-
-
-def _auth_through_secret(function: str) -> Edit:
-    def edit(config: dict[str, Any], root: Path) -> None:
-        jwt_auth = dict(config["app"]["rest"]["auth"]["jwt"], secret_path=f"${{secret:{function}}}")
-        config["lambda"]["functions"][function]["trigger"]["auth"] = {"jwt": jwt_auth}
-
-    return edit
+_UNAUTHENTICATED_ITEM = NamedProject.http("ItemInterface", auth={})
+_CUSTOM_AUTH_ITEM = NamedProject.http("ItemInterface", auth={"custom": True})
 
 
 class TestNamedFunctions:
-    def test_an_http_function_serves_only_its_interfaces(
-        self, project: Callable[..., str], serve: Callable[..., Any]
+    def test_a_dynamodb_function_refuses_what_a_sibling_interface_lists(
+        self, dynamodb_sibling_project: str, serve: Serve
     ) -> None:
-        call = lambda_client(serve(project("public_api", _PUBLIC_AND_ADMIN)))
+        with pytest.raises(
+            BootstrapError,
+            match=r"main_repo: Listable\[Record\] is not served by the repository of Record",
+        ):
+            serve(dynamodb_sibling_project)
+
+    def test_an_http_function_serves_only_its_interfaces(
+        self, project: OpenNamedProject, serve: Serve
+    ) -> None:
+        call = lambda_client(
+            cast(LambdaHTTPHandler, serve(project("public_api", PUBLIC_AND_ADMIN).save()))
+        )
 
         assert call("GET", "/items/12", headers=bearer("alice")).status == 200
         assert call("GET", "/ops/admin", headers=bearer("alice", "admin")).status == 404
 
     def test_a_yaml_interface_is_named_by_its_key(
-        self, project: Callable[..., str], serve: Callable[..., Any]
+        self, project: OpenNamedProject, serve: Serve
     ) -> None:
-        path = project("public_api", {"public_api": _http("catalog")}, _yaml_catalog)
+        named = project("public_api", {"public_api": NamedProject.http("catalog")})
+        path = named.yaml_catalog().save()
 
-        call = lambda_client(serve(path))
+        call = lambda_client(cast(LambdaHTTPHandler, serve(path)))
 
         assert call("GET", "/yaml/12", headers=bearer("alice")).status == 200
         assert call("GET", "/items/12", headers=bearer("alice")).status == 404
 
     def test_the_entry_variable_selects_the_function_in_production(
-        self,
-        project: Callable[..., str],
-        serve: Callable[..., Any],
-        monkeypatch: pytest.MonkeyPatch,
+        self, project: OpenNamedProject, serve: Serve, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        def silence_cursor_check(config: dict[str, Any], _root: Path) -> None:
-            config["checks"] = {"silenced": ["loom.cursors.E001"]}
-
-        path = project("public_api", _PUBLIC_AND_ADMIN, silence_cursor_check)
+        path = project("public_api", PUBLIC_AND_ADMIN).silence_cursor_check().save()
         monkeypatch.setenv("LOOM__APP__ENTRY", "admin_api")
 
-        call = lambda_client(serve(path, environment="production"))
+        call = lambda_client(cast(LambdaHTTPHandler, serve(path, environment="production")))
 
         assert call("GET", "/items/12", headers=bearer("alice")).status == 404
         assert call("GET", "/ops/admin", headers=bearer("alice", "admin")).status == 200
 
     def test_a_function_authenticating_no_caller_stops_startup_in_production(
-        self, project: Callable[..., str], serve: Callable[..., Any]
+        self, project: OpenNamedProject, serve: Serve
     ) -> None:
-        def silence_cursor_check(config: dict[str, Any], _root: Path) -> None:
-            config["checks"] = {"silenced": ["loom.cursors.E001"]}
-
-        functions = {"public_api": _http("ItemInterface", auth={})}
-        path = project("public_api", functions, silence_cursor_check)
+        functions = {"public_api": _UNAUTHENTICATED_ITEM}
+        path = project("public_api", functions).silence_cursor_check().save()
 
         with pytest.raises(DeployCheckError, match="lambda.functions.public_api.trigger.auth"):
             serve(path, environment="production")
 
     @pytest.mark.parametrize(
-        ("auth", "in_code", "headers", "status"),
+        ("function", "authenticator", "headers", "status"),
         [
-            pytest.param(None, False, {}, 401, id="application-jwt-applies"),
-            pytest.param({}, False, {}, 200, id="function-without-authentication"),
-            pytest.param({"custom": True}, True, _OK, 200, id="code-authenticates"),
-            pytest.param({"custom": True}, True, {}, 401, id="code-refuses"),
+            (ITEM_HTTP, None, {}, 401),
+            (_UNAUTHENTICATED_ITEM, None, {}, 200),
+            (_CUSTOM_AUTH_ITEM, HeaderAuthenticator(), OK_HEADERS, 200),
+            (_CUSTOM_AUTH_ITEM, HeaderAuthenticator(), {}, 401),
+        ],
+        ids=[
+            "application-jwt-applies",
+            "function-without-authentication",
+            "code-authenticates",
+            "code-refuses",
         ],
     )
     def test_a_function_auth_replaces_the_application_auth(
         self,
-        project: Callable[..., str],
-        serve: Callable[..., Any],
-        auth: dict[str, Any] | None,
-        in_code: bool,
+        project: OpenNamedProject,
+        serve: Serve,
+        function: Mapping[str, object],
+        authenticator: Authenticator | None,
         headers: dict[str, str],
         status: int,
     ) -> None:
-        function = _http("ItemInterface") if auth is None else _http("ItemInterface", auth=auth)
-        path = project("public_api", {"public_api": function})
-        authenticator = _HeaderAuthenticator() if in_code else None
-        adapter = LambdaAdapter(function="public_api", authenticator=authenticator)
+        path = project("public_api", {"public_api": function}).save()
+        adapter = LambdaRuntime(function="public_api", authenticator=authenticator)
 
-        reply = lambda_client(serve(path, adapter=adapter))("GET", "/items/12", headers=headers)
+        reply = lambda_client(cast(LambdaHTTPHandler, serve(path, runtime=adapter)))(
+            "GET", "/items/12", headers=headers
+        )
 
         assert reply.status == status
 
-    def test_the_entry_selects_the_function_of_an_adapter_built_in_code(
-        self,
-        project: Callable[..., str],
-        serve: Callable[..., Any],
-        monkeypatch: pytest.MonkeyPatch,
+    def test_the_entry_selects_the_function_of_a_runtime_built_in_code(
+        self, project: OpenNamedProject, serve: Serve, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        functions = {
-            "public_api": _http("ItemInterface", auth={"custom": True}),
-            "admin_api": _http("OpsInterface"),
-        }
-        path = project("admin_api", functions)
+        functions = PUBLIC_AND_ADMIN | {"public_api": _CUSTOM_AUTH_ITEM}
+        path = project("admin_api", functions).save()
         monkeypatch.setenv("LOOM__APP__ENTRY", "public_api")
-        adapter = LambdaAdapter(authenticator=_HeaderAuthenticator())
+        adapter = LambdaRuntime(authenticator=HeaderAuthenticator())
 
-        call = lambda_client(serve(path, adapter=adapter))
+        call = lambda_client(cast(LambdaHTTPHandler, serve(path, runtime=adapter)))
 
-        assert call("GET", "/items/12", headers=_OK).status == 200
-        assert call("GET", "/ops/admin", headers=_OK).status == 404
+        assert call("GET", "/items/12", headers=OK_HEADERS).status == 200
+        assert call("GET", "/ops/admin", headers=OK_HEADERS).status == 404
 
     def test_a_route_disabled_in_another_function_still_composes(
-        self, project: Callable[..., str], serve: Callable[..., Any]
+        self, project: OpenNamedProject, serve: Serve
     ) -> None:
-        path = project("public_api", _PUBLIC_AND_ADMIN, _disable("GET", "/ops/explode"))
+        path = project("public_api", PUBLIC_AND_ADMIN).disable("GET", "/ops/explode").save()
 
-        call = lambda_client(serve(path))
+        call = lambda_client(cast(LambdaHTTPHandler, serve(path)))
 
         assert call("GET", "/items/12", headers=bearer("alice")).status == 200
 
     def test_a_disabled_route_no_function_declares_is_refused(
-        self, project: Callable[..., str], serve: Callable[..., Any]
+        self, project: OpenNamedProject, serve: Serve
     ) -> None:
-        path = project("public_api", _PUBLIC_AND_ADMIN, _disable("GET", "/ops/nowhere"))
+        path = project("public_api", PUBLIC_AND_ADMIN).disable("GET", "/ops/nowhere").save()
 
         with pytest.raises(InterfaceCompilationError, match="matches no route"):
             serve(path)
 
-    def test_an_explicit_adapter_wins_over_the_entry(
-        self, project: Callable[..., str], serve: Callable[..., Any]
+    def test_an_explicit_runtime_wins_over_the_entry(
+        self, project: OpenNamedProject, serve: Serve
     ) -> None:
-        path = project("no_such_function", {})
+        path = project("no_such_function", {}).save()
 
-        assert isinstance(serve(path, adapter=FastAPIAdapter()), FastAPI)
+        assert isinstance(serve(path, runtime=FastAPIRuntime()), FastAPI)
 
     @pytest.mark.parametrize(
-        ("entry", "built"), [("fastapi", FastAPI), ("lambda", LambdaHTTPHandler)]
+        ("entry", "built"),
+        [("fastapi", FastAPI), ("lambda", LambdaHTTPHandler)],
+        ids=["fastapi-FastAPI", "lambda-LambdaHTTPHandler"],
     )
-    def test_a_built_in_http_entry_selects_its_adapter(
-        self, project: Callable[..., str], serve: Callable[..., Any], entry: str, built: type
+    def test_a_built_in_http_entry_selects_its_runtime(
+        self,
+        project: OpenNamedProject,
+        serve: Serve,
+        entry: str,
+        built: type[FastAPI] | type[LambdaHTTPHandler],
     ) -> None:
-        assert isinstance(serve(project(entry, {})), built)
+        assert isinstance(serve(project(entry, {}).save()), built)
 
     def test_an_sqs_entry_serves_the_jobs(
-        self, project: Callable[..., str], serve: Callable[..., Any]
+        self, project: OpenNamedProject, serve: Serve, island: FakeAwsIsland
     ) -> None:
-        worker = {"trigger": {"source": "jobs"}}
-        handler = serve(project("worker", {"worker": worker}, _manifest_discovery))
+        worker = {"trigger": jobs_trigger()}
+        path = project("worker", {"worker": worker}).manifest_discovery().jobs_queue().save()
+
+        handler = cast(SQSBatch, serve(path))
 
         assert handler({"Records": []}, None) == {"batchItemFailures": []}
 
     def test_an_interface_no_function_serves_is_warned_about(
-        self, project: Callable[..., str], serve: Callable[..., Any]
+        self, project: OpenNamedProject, serve: Serve
     ) -> None:
-        path = project("public_api", {"public_api": _http("ItemInterface")})
+        path = project("public_api", ITEM_ONLY).save()
 
         with pytest.warns(UserWarning, match="serves OpsInterface"):
             serve(path)
 
     @pytest.mark.parametrize(
-        ("entry", "functions", "edits", "function", "message"),
+        ("entry", "functions", "message"),
         [
-            pytest.param(
+            (
                 "public_api",
-                {"public_api": _http("MissingInterface")},
-                (),
-                None,
+                {"public_api": NamedProject.http("MissingInterface")},
                 "'MissingInterface': no discovered RestInterface",
-                id="unknown-interface",
             ),
-            pytest.param(
+            (
                 "public_api",
-                _ITEM_ONLY,
-                (_second_item_interface,),
-                None,
-                "'ItemInterface', which is ambiguous",
-                id="ambiguous-interface",
-            ),
-            pytest.param(
-                "public_api",
-                {"public_api": _http("ItemInterface"), "other": _http("ItemInterface")},
-                (),
-                None,
+                {"public_api": ITEM_HTTP, "other": deepcopy(ITEM_HTTP)},
                 r"'ItemInterface' is served by both lambda\.functions\.(other|public_api) and",
-                id="interface-in-two-functions",
             ),
-            pytest.param(
+            (
                 "public_api",
-                {"public_api": _http("ItemInterface", queue="orders")},
-                (),
-                None,
+                {
+                    "public_api": {
+                        "trigger": {
+                            "source": "http",
+                            "interfaces": ["ItemInterface"],
+                            "queue": "orders",
+                        }
+                    }
+                },
                 "unknown field `queue`",
-                id="http-with-a-queue",
             ),
-            pytest.param(
-                "public_api",
-                {"public_api": {}},
-                (),
-                None,
-                "missing required field `trigger`",
-                id="neither",
-            ),
-            pytest.param(
+            ("public_api", {"public_api": {}}, "missing required field `trigger`"),
+            (
                 "worker",
                 {"worker": {"trigger": {"source": "jobs", "auth": {}}}},
-                (),
-                None,
                 "unknown field `auth`",
-                id="auth-on-jobs",
             ),
-            pytest.param(
-                "missing",
-                _ITEM_ONLY,
-                (),
-                None,
-                r"declares no function 'missing' \(declared: public_api\)",
-                id="undeclared-entry",
-            ),
-            pytest.param(
-                "lambda",
-                _ITEM_ONLY,
-                (),
-                "typo",
-                r"declares no function 'typo'",
-                id="http-adapter-on-undeclared-function",
-            ),
+            ("missing", ITEM_ONLY, r"declares no function 'missing' \(declared: public_api\)"),
+        ],
+        ids=[
+            "unknown-interface",
+            "interface-in-two-functions",
+            "http-with-a-queue",
+            "neither",
+            "auth-on-jobs",
+            "undeclared-entry",
         ],
     )
     def test_a_misdeclared_function_fails_at_startup(
         self,
-        project: Callable[..., str],
-        serve: Callable[..., Any],
+        project: OpenNamedProject,
+        serve: Serve,
         entry: str,
-        functions: dict[str, Any],
-        edits: tuple[Edit, ...],
-        function: str | None,
+        functions: Mapping[str, object],
         message: str,
     ) -> None:
-        path = project(entry, functions, *edits)
-        options = {} if function is None else {"adapter": LambdaAdapter(function=function)}
-
+        path = project(entry, functions).save()
         with pytest.raises(ConfigError, match=message):
-            serve(path, **options)
+            serve(path)
 
-    def test_without_an_entry_create_app_needs_an_adapter(
-        self, contract_project: Callable[..., str], serve: Callable[..., Any]
+    def test_an_ambiguous_interface_fails_at_startup(
+        self, project: OpenNamedProject, serve: Serve
+    ) -> None:
+        path = project("public_api", ITEM_ONLY).second_item_interface().save()
+        with pytest.raises(ConfigError, match="'ItemInterface', which is ambiguous"):
+            serve(path)
+
+    def test_an_explicit_undeclared_function_fails_at_startup(
+        self, project: OpenNamedProject, serve: Serve
+    ) -> None:
+        path = project("lambda", ITEM_ONLY).save()
+        with pytest.raises(ConfigError, match=r"declares no function 'typo'"):
+            serve(path, runtime=LambdaRuntime(function="typo"))
+
+    def test_without_an_entry_create_app_needs_a_runtime(
+        self, contract_project: ContractProject, serve: Serve
     ) -> None:
         path = contract_project()
 
-        with pytest.raises(ConfigError, match="adapter= or app.entry"):
+        with pytest.raises(ConfigError, match="runtime= or app.entry"):
             serve(path)
 
     @pytest.mark.parametrize(
         ("entry", "read"),
-        [pytest.param("public_api", [], id="another-function"), ("admin_api", ["admin_api"])],
+        [("public_api", []), ("admin_api", ["admin_api"])],
+        ids=["another-function", "admin_api-read1"],
     )
     def test_a_function_resolves_only_its_own_secrets(
-        self, project: Callable[..., str], serve: Callable[..., Any], entry: str, read: list[str]
+        self, project: OpenNamedProject, serve: Serve, entry: str, read: list[str]
     ) -> None:
-        secrets = _Secrets()
-        path = project(entry, _PUBLIC_AND_ADMIN, _auth_through_secret("admin_api"))
-        secrets.path = str(Path(path).parent / "jwt.key")
+        secrets = FunctionSecrets()
+        named = project(entry, PUBLIC_AND_ADMIN).auth_through_secret("admin_api")
+        secrets.path = str(named.path.parent / "jwt.key")
 
-        serve(path, resolvers=[secrets])
+        serve(named.save(), resolvers=[secrets])
 
         assert secrets.read == read

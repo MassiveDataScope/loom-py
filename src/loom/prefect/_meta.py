@@ -13,6 +13,7 @@ import re
 from typing import Any
 
 from loom.core.environment import Environment
+from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 
 LOOM_ETL_META_ATTR = "__loom_etl_meta__"
@@ -38,8 +39,8 @@ def flow_attribute_name(name: str) -> str:
 class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
     """The Prefect flow a deployment belongs to, and the deployment's name.
 
-    Several deployments may group under one flow, e.g. ``market-ads/daily``
-    and ``market-ads/replay-model-by-day``. A deployment that shares its
+    Several deployments may group under one flow, e.g. ``orders-ledger/daily``
+    and ``orders-ledger/replay-model-by-day``. A deployment that shares its
     flow's name is the classic loom ETL, and every name derived from it is
     the flow name alone, as before deployments could differ.
 
@@ -69,7 +70,7 @@ class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
     def __post_init__(self) -> None:
         for role, value in (("flow", self.flow), ("deployment", self.deployment)):
             if not value or "/" in value:
-                raise ValueError(f"{role} name must be non-empty and free of '/', got {value!r}")
+                raise InvalidValue(f"{role} name must be non-empty and free of '/', got {value!r}")
 
     @classmethod
     def named(cls, flow: str, deployment: str | None = None) -> FlowIdentity:
@@ -86,12 +87,12 @@ class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
             return identity
         for role, value in (("flow", identity.flow), ("deployment", identity.deployment)):
             if not _GROUPED_NAME.fullmatch(value):
-                raise ValueError(
+                raise InvalidValue(
                     f"{role} name {value!r} of the grouped deployment {identity.label!r} must "
                     "be words of letters and digits joined by single hyphens"
                 )
         if not identity.attribute.isidentifier():
-            raise ValueError(
+            raise InvalidValue(
                 f"grouped deployment {identity.label!r} maps to attribute "
                 f"{identity.attribute!r}, which is not a Python identifier; start the flow "
                 "name with a letter"
@@ -109,9 +110,9 @@ class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
             ValueError: When *text* has surrounding spaces, or a name is
                 empty or holds a second ``/``.
         """
-        if text != text.strip():
-            raise ValueError(f"surrounding spaces in {text!r}")
         flow, separator, deployment = text.partition("/")
+        if flow != flow.strip() or deployment != deployment.strip():
+            raise InvalidValue(f"surrounding spaces in {text!r}")
         return cls(flow=flow, deployment=deployment if separator else flow)
 
     @property
@@ -129,7 +130,7 @@ class FlowIdentity(LoomFrozenStruct, frozen=True, kw_only=True):
         ``__`` separator; a classic key is the flow name as given.
 
         Trap: a classic name containing ``__`` is not refused, so classic
-        ``market-ads__daily`` and grouped ``market-ads``/``daily`` share this
+        ``orders-ledger__daily`` and grouped ``orders-ledger``/``daily`` share this
         key and the attribute, and with them the manifests. YAML declarations
         refuse the pair by attribute; ``flows_package=`` and ``deploy_flow``
         do not. Keep ``_`` out of classic names to rule it out.
@@ -173,7 +174,7 @@ class FlowTrigger(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
 
     Raises:
         ValueError: When ``after`` breaks a rule of
-            :meth:`FlowIdentity.of_upstream`, e.g. ``market-ads/``, ``a/b/c``
+            :meth:`FlowIdentity.of_upstream`, e.g. ``orders-ledger/``, ``a/b/c``
             or `` x``.
     """
 
@@ -182,9 +183,9 @@ class FlowTrigger(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
 
     def __post_init__(self) -> None:
         try:
-            self.upstream  # noqa: B018 - building the identity is the validation
+            FlowIdentity.of_upstream(self.after)
         except ValueError as exc:
-            raise ValueError(
+            raise InvalidValue(
                 f"trigger.after: expected '<flow>/<deployment>' or a deployment name, "
                 f"got {self.after!r}: {exc}"
             ) from exc

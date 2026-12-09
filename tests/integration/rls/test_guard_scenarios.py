@@ -19,7 +19,9 @@ import pytest
 from asyncpg.transaction import Transaction
 from sqlalchemy.engine import make_url
 
-from loom.core.repository.sqlalchemy.rls import (
+from loom.core.model.redaction import Dsn
+from loom.core.stores.database import DatabaseConfig
+from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
     DatabaseUser,
@@ -80,12 +82,16 @@ async def _seed(dsn: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def guarded(module_database_uri: str, created_roles: set[str]) -> Guarded:
+def guarded(module_database_uri: str, module_created_roles: set[str]) -> Guarded:
     suffixes = ("owner", "migrator", "readers", "writers", "ro", "rw", "ops")
     for schema in SCHEMAS:
-        created_roles.update(f"{schema}_{suffix}" for suffix in suffixes)
-        asyncio.run(apply_bootstrap(module_database_uri, _config(schema), passwords={}))
-    created_roles.add("notes_new")
+        module_created_roles.update(f"{schema}_{suffix}" for suffix in suffixes)
+        asyncio.run(
+            apply_bootstrap(
+                DatabaseConfig(url=Dsn(module_database_uri)), _config(schema), passwords={}
+            )
+        )
+    module_created_roles.add("notes_new")
     url = make_url(module_database_uri).set(drivername="postgresql")
     dsn = url.render_as_string(hide_password=False)
     asyncio.run(_seed(dsn))
@@ -268,6 +274,17 @@ class TestCombinationAndElevation:
     ) -> None:
         got = await _run(guarded, role="notes_rw", prelude=[_keys(U1, "ana")], statement=statement)
         assert got == "42501", label
+
+    async def test_A13_refused_insert_leaves_no_row(self, guarded: Guarded) -> None:
+        statement = _note(U2, "ana", "outside-write-contract")
+        status = await _run(
+            guarded, role="notes_rw", prelude=[_keys(U1, "ana")], statement=statement, commit=True
+        )
+        async with guarded.connection() as connection:
+            count = await connection.fetchval(
+                "SELECT count(*) FROM notes.notes WHERE body = 'outside-write-contract'"
+            )
+        assert (status, count) == ("42501", 0)
 
     async def test_g1_5_own_upsert_works_with_the_serial_sequence_granted(
         self, guarded: Guarded

@@ -1,0 +1,73 @@
+"""The MERGE clauses both writers share.
+
+With partition values, the MERGE ON predicate starts with a literal partition filter, and
+partition columns join null-safely so a null partition matches itself::
+
+    ((t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month IS NULL))
+    AND (t.id = s.id AND t.year IS NOT DISTINCT FROM s.year
+         AND t.month IS NOT DISTINCT FROM s.month)
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from loom.etl.declarative.target import MergeSpec
+from loom.etl.engines._predicate import partition_predicate
+
+TARGET_ALIAS = "t"
+SOURCE_ALIAS = "s"
+
+
+@dataclass(frozen=True, slots=True)
+class MergePlan:
+    """The clauses of one Delta MERGE, shared by the Polars and Spark writers.
+
+    The three action predicates are ``None`` when the spec has no
+    ``delete_flag``. A null flag is false: the delete predicate is
+    ``coalesce(s.flag, false)`` and the update and insert predicates are its
+    negation.
+    """
+
+    predicate: str
+    update_set: dict[str, str]
+    insert_values: dict[str, str]
+    matched_delete_predicate: str | None = None
+    matched_update_predicate: str | None = None
+    not_matched_insert_predicate: str | None = None
+
+    @classmethod
+    def from_spec(
+        cls, spec: MergeSpec, combos: list[dict[str, Any]], df_columns: tuple[str, ...]
+    ) -> MergePlan:
+        """The MERGE of *spec* for a frame of *df_columns* holding the partition *combos*.
+
+        Args:
+            spec: The upsert or update spec.
+            combos: The distinct partition values of the frame; empty without partitions.
+            df_columns: The columns of the source frame, in order.
+        """
+        columns = spec.written_columns(df_columns)
+        predicate = cls._predicate(spec, combos)
+        update_set = {
+            column: f"{SOURCE_ALIAS}.{column}" for column in spec.update_columns(df_columns)
+        }
+        insert_values = {column: f"{SOURCE_ALIAS}.{column}" for column in columns}
+        if spec.delete_flag is None:
+            return cls(predicate, update_set, insert_values)
+        delete = f"coalesce({SOURCE_ALIAS}.{spec.delete_flag}, false)"
+        keep = f"NOT {delete}"
+        return cls(predicate, update_set, insert_values, delete, keep, keep)
+
+    @staticmethod
+    def _predicate(spec: MergeSpec, combos: list[dict[str, Any]]) -> str:
+        keys = (f"{TARGET_ALIAS}.{column} = {SOURCE_ALIAS}.{column}" for column in spec.keys)
+        partitions = (
+            f"{TARGET_ALIAS}.{column} IS NOT DISTINCT FROM {SOURCE_ALIAS}.{column}"
+            for column in spec.partitions
+        )
+        join = " AND ".join((*keys, *partitions))
+        if not combos or not spec.partitions:
+            return join
+        return f"({partition_predicate(combos, spec.partitions, alias=TARGET_ALIAS)}) AND ({join})"

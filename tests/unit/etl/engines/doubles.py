@@ -1,0 +1,333 @@
+"""Shared doubles for backend tests."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+from typing import Any, Protocol
+
+import polars as pl
+from deltalake import DeltaTable, write_deltalake
+
+from loom.etl import ETLParams, FromTable, TableRef
+from loom.etl.declarative.target import MergeSpec, SchemaMode
+from loom.etl.declarative.target._history import HistorifySpec
+from loom.etl.engines._write_policy import _PreparedWrite, _WritePolicy
+from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter, polars_to_frame_type
+from loom.etl.engines.polars._dtype import loom_to_polars
+from loom.etl.ports.contracts import SourceReader, TargetWriter
+from loom.etl.schema import FrameType, LoomDtype, StructType
+from loom.etl.storage._config import AuditConfig, MissingTablePolicy
+from tests.unit.etl.doubles import lake
+
+
+@dataclass
+class RunDateParams:
+    run_date: date
+
+
+class NoParams(ETLParams):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class PassthroughSchema:
+    """A physical schema that leaves every frame as it is."""
+
+    def align(self, frame: Any, mode: SchemaMode) -> Any:
+        """Return *frame* untouched."""
+        return frame
+
+
+@dataclass(frozen=True, slots=True)
+class PassthroughTable:
+    """A physical table that is present or absent, whose schema aligns nothing.
+
+    A refresh raises *refresh_error* when one is given.
+    """
+
+    ref: TableRef
+    present: bool = True
+    stored_schema: PassthroughSchema = field(default_factory=PassthroughSchema)
+    stored_partitions: tuple[str, ...] = ()
+    refresh_error: Exception | None = None
+
+    def exists(self) -> bool:
+        """Whether the table is present."""
+        return self.present
+
+    def schema(self) -> PassthroughSchema:
+        """The schema the table was built with."""
+        return self.stored_schema
+
+    def partition_columns(self) -> tuple[str, ...]:
+        """The partition columns the table was built with."""
+        return self.stored_partitions
+
+    def refresh(self) -> None:
+        """Raise the refresh error, if any; the table holds no handle to refresh."""
+        if self.refresh_error is not None:
+            raise self.refresh_error
+
+
+class RecordingWritePolicy(_WritePolicy[list[int], list[int], PassthroughTable]):
+    """A write policy over lists of ints that records each write it would make.
+
+    Every write lands in :attr:`writes` as a tuple led by the hook's name, and
+    every frame whose pinned rows were released in :attr:`released`.
+
+    Args:
+        exists:               Whether the written table is present.
+        schema:               The schema of the present table.
+        partition_columns:    The partition columns of the present table.
+        missing_table_policy: How a missing table is handled.
+        historify_ops:        What :meth:`_historify_ops` returns.
+        refresh_error:        What a refresh of the present table raises.
+    """
+
+    def __init__(
+        self,
+        *,
+        exists: bool = True,
+        schema: PassthroughSchema | None = None,
+        partition_columns: tuple[str, ...] = ("season",),
+        missing_table_policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
+        historify_ops: Any = None,
+        refresh_error: Exception | None = None,
+    ) -> None:
+        super().__init__(
+            locator=lake("memory://lake"),
+            missing_table_policy=missing_table_policy,
+        )
+        self._exists = exists
+        self._schema = schema or PassthroughSchema()
+        self._partition_columns = partition_columns
+        self.historify_ops = historify_ops
+        self._refresh_error = refresh_error
+        self.writes: list[tuple[Any, ...]] = []
+        self.released: list[list[int]] = []
+
+    def table_of(self, ref: TableRef) -> PassthroughTable:
+        """The physical table a write to *ref* reaches."""
+        return self._physical_table(ref)
+
+    def _physical_table(self, ref: TableRef) -> PassthroughTable:
+        return PassthroughTable(
+            ref,
+            self._exists,
+            self._schema,
+            self._partition_columns,
+            self._refresh_error,
+        )
+
+    def _physical_of(self, schema: StructType) -> PassthroughSchema:
+        return PassthroughSchema()
+
+    def _distinct_rows(self, frame: list[int], columns: tuple[str, ...]) -> list[dict[str, Any]]:
+        return [dict.fromkeys(columns, value) for value in dict.fromkeys(frame)]
+
+    def _equals_null_safe(self, column: str, value: Any) -> tuple[str, Any]:
+        return column, value
+
+    def _lineage_frame(self, rows: list[dict[str, Any]], columns: tuple[Any, ...]) -> Any:
+        return rows
+
+    def _materialize_for_write(self, frame: list[int], streaming: bool) -> list[int]:
+        return list(frame)
+
+    def _pin_rows(self, frame: list[int]) -> tuple[list[int], bool]:
+        return frame, not frame
+
+    def _release_pinned(self, frame: list[int]) -> None:
+        self.released.append(frame)
+
+    def _create(
+        self, frame: list[int], table: PassthroughTable, *, partitions: tuple[str, ...] = ()
+    ) -> None:
+        self.writes.append(("create", frame, partitions))
+
+    def _append(self, prepared: _PreparedWrite[list[int], PassthroughTable]) -> None:
+        self.writes.append(("append", prepared.frame))
+
+    def _replace(self, prepared: _PreparedWrite[list[int], PassthroughTable]) -> None:
+        self.writes.append(("replace", prepared.frame, prepared.schema_mode))
+
+    def _replace_where(
+        self, prepared: _PreparedWrite[list[int], PassthroughTable], *, predicate: str, mode: str
+    ) -> None:
+        self.writes.append(("replace_where", prepared.frame, predicate, mode))
+
+    def _merge(
+        self, prepared: _PreparedWrite[list[int], PassthroughTable], spec: MergeSpec
+    ) -> None:
+        self.writes.append(("merge", prepared.frame, spec.method))
+
+    def _read_existing_data(
+        self, table: PassthroughTable, frame: list[int], spec: HistorifySpec
+    ) -> list[int]:
+        return [0]
+
+    def _historify_ops(self) -> Any:
+        return self.historify_ops
+
+    def _write_file(
+        self, frame: list[int], spec: Any, params_instance: Any, /, *, streaming: bool
+    ) -> None:
+        self.writes.append(("file", frame))
+
+
+class ModelEngine(Protocol):
+    """What a test needs of a backend: a reader, a writer, frames, and what a table stores."""
+
+    reader: SourceReader
+    writer: TargetWriter
+
+    def frame(
+        self, columns: dict[str, list[Any]], schema: Mapping[str, LoomDtype] | None = None
+    ) -> Any: ...
+
+    def seed(
+        self,
+        ref: str,
+        columns: dict[str, list[Any]],
+        schema: Mapping[str, LoomDtype],
+        partition_by: tuple[str, ...] = (),
+    ) -> None: ...
+
+    def partition_columns(self, ref: str) -> list[str]: ...
+
+    def rows(self, frame: Any) -> list[dict[str, Any]]: ...
+
+    def stored(self, ref: str) -> list[dict[str, Any]]: ...
+
+    def stored_types(self, ref: str) -> dict[str, FrameType]: ...
+
+    def read_columns(self, source: FromTable) -> list[str]: ...
+
+
+def table_path(root: Path, ref: TableRef) -> Path:
+    """The Delta path of table *ref* under *root*: ``raw.orders`` is ``root/raw/orders``."""
+    return root.joinpath(*ref.ref.split("."))
+
+
+class PolarsEngine:
+    """A Polars reader and writer on one Delta root, with the helpers a model test reads it by."""
+
+    def __init__(self, root: Path, audit: AuditConfig | None = None) -> None:
+        self._root = root
+        self.reader = PolarsSourceReader(lake(root))
+        self.writer = PolarsTargetWriter(
+            lake(root), missing_table_policy=MissingTablePolicy.CREATE, audit_config=audit
+        )
+
+    def frame(
+        self, columns: dict[str, list[Any]], schema: Mapping[str, LoomDtype] | None = None
+    ) -> pl.LazyFrame:
+        """A lazy frame of *columns*, typed by *schema* when given."""
+        if schema is None:
+            return pl.LazyFrame(columns)
+        return pl.LazyFrame(columns, {name: loom_to_polars(schema[name]) for name in columns})
+
+    def seed(
+        self,
+        ref: str,
+        columns: dict[str, list[Any]],
+        schema: Mapping[str, LoomDtype],
+        partition_by: tuple[str, ...] = (),
+    ) -> None:
+        """Write *columns* as Delta table *ref*, partitioned by *partition_by*."""
+        path = table_path(self._root, TableRef(ref))
+        path.mkdir(parents=True)
+        rows = self.frame(columns, schema).collect()
+        write_deltalake(str(path), rows, partition_by=list(partition_by) or None)
+
+    def partition_columns(self, ref: str) -> list[str]:
+        """The physical partition columns of table *ref*."""
+        return DeltaTable(str(table_path(self._root, TableRef(ref)))).metadata().partition_columns
+
+    def rows(self, frame: pl.LazyFrame) -> list[dict[str, Any]]:
+        """The rows of *frame*."""
+        return frame.collect().to_dicts()
+
+    def stored(self, ref: str) -> list[dict[str, Any]]:
+        """The rows of table *ref*."""
+        return pl.read_delta(table_path(self._root, TableRef(ref))).to_dicts()
+
+    def read_columns(self, source: FromTable) -> list[str]:
+        """The column names *source* reads."""
+        return self.reader.read(source._to_spec("orders"), None).collect_schema().names()
+
+    def stored_types(self, ref: str) -> dict[str, FrameType]:
+        """The lake type of each column of table *ref*."""
+        schema = pl.scan_delta(table_path(self._root, TableRef(ref))).collect_schema()
+        return {name: polars_to_frame_type(dtype) for name, dtype in schema.items()}
+
+
+class SparkEngine:
+    """A Spark reader and writer on one Delta root, with the helpers a model test reads it by."""
+
+    def __init__(self, spark: Any, root: Path) -> None:
+        from loom.etl.engines.spark import SparkSourceReader, SparkTargetWriter
+
+        self._spark = spark
+        self._root = root
+        self.reader = SparkSourceReader(spark, lake(root))
+        self.writer = SparkTargetWriter(
+            spark, lake(root), missing_table_policy=MissingTablePolicy.CREATE
+        )
+
+    def frame(
+        self, columns: dict[str, list[Any]], schema: Mapping[str, LoomDtype] | None = None
+    ) -> Any:
+        """A DataFrame of *columns*, typed by *schema* when given."""
+        rows = list(zip(*columns.values(), strict=True))
+        if schema is None:
+            return self._spark.createDataFrame(rows, list(columns))
+        from pyspark.sql import types as T
+
+        from loom.etl.engines.spark._dtype import loom_to_spark
+
+        fields = [T.StructField(name, loom_to_spark(schema[name])) for name in columns]
+        return self._spark.createDataFrame(rows, T.StructType(fields))
+
+    def seed(
+        self,
+        ref: str,
+        columns: dict[str, list[Any]],
+        schema: Mapping[str, LoomDtype],
+        partition_by: tuple[str, ...] = (),
+    ) -> None:
+        """Write *columns* as Delta table *ref*, partitioned by *partition_by*."""
+        path = str(table_path(self._root, TableRef(ref)))
+        self.frame(columns, schema).write.format("delta").partitionBy(*partition_by).save(path)
+
+    def partition_columns(self, ref: str) -> list[str]:
+        """The physical partition columns of table *ref*."""
+        path = table_path(self._root, TableRef(ref))
+        return list(self._spark.sql(f"DESCRIBE DETAIL delta.`{path}`").first()["partitionColumns"])
+
+    def rows(self, frame: Any) -> list[dict[str, Any]]:
+        """The rows of *frame*, every ``timestamp`` in them a UTC instant."""
+        from loom.etl.testing.spark import _UtcInstants
+
+        return _UtcInstants.rows_of(frame)
+
+    def stored(self, ref: str) -> list[dict[str, Any]]:
+        """The rows of table *ref*."""
+        return self.rows(self._stored(ref))
+
+    def read_columns(self, source: FromTable) -> list[str]:
+        """The column names *source* reads."""
+        return self.reader.read(source._to_spec("orders"), None).columns
+
+    def stored_types(self, ref: str) -> dict[str, FrameType]:
+        """The lake type of each column of table *ref*."""
+        from loom.etl.engines.spark._dtype import spark_to_frame_type
+
+        return {f.name: spark_to_frame_type(f.dataType) for f in self._stored(ref).schema.fields}
+
+    def _stored(self, ref: str) -> Any:
+        """The Delta table *ref* as a DataFrame."""
+        return self._spark.read.format("delta").load(str(table_path(self._root, TableRef(ref))))

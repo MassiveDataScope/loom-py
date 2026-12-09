@@ -21,6 +21,7 @@ Swagger UI is available at `http://localhost:8000/docs`.
 ```python
 from loom.core.model import ColumnField, TimestampedModel
 
+
 class User(TimestampedModel):
     __tablename__ = "users"
 
@@ -35,6 +36,7 @@ class User(TimestampedModel):
 
 ```python
 from loom.core.model import BaseModel, ColumnField, OnDelete
+
 
 class Address(BaseModel):
     __tablename__ = "addresses"
@@ -69,10 +71,11 @@ class Product(TimestampedModel):
 ## 2. Commands
 
 Commands are immutable `msgspec.Struct` instances that carry request data.
-`Patch[T]` marks a field as optional for partial updates.
+`Patch[T]` defaults to `UNSET` for omission. An explicit `None` clears a nullable column.
 
 ```python
 from loom.core.command import Command, Patch
+
 
 class CreateUserAddress(Command, frozen=True):
     label: str
@@ -81,12 +84,13 @@ class CreateUserAddress(Command, frozen=True):
     country: str
     zip_code: str
 
+
 class UpdateAddress(Command, frozen=True):
-    label: Patch[str] = None
-    street: Patch[str] = None
-    city: Patch[str] = None
-    country: Patch[str] = None
-    zip_code: Patch[str] = None
+    label: Patch[str]
+    street: Patch[str]
+    city: Patch[str]
+    country: Patch[str]
+    zip_code: Patch[str]
 ```
 
 ---
@@ -102,12 +106,15 @@ class UpdateAddress(Command, frozen=True):
 from loom.core.use_case import Exists, Input, OnMissing
 from loom.core.use_case.use_case import UseCase
 
+
 class CreateAddressUseCase(UseCase[Address, Address]):
     async def execute(
         self,
         user_id: int,
         cmd: CreateUserAddress = Input(),
-        _user_exists: bool = Exists(User, from_param="user_id", against="id", on_missing=OnMissing.RAISE),
+        _user_exists: bool = Exists(
+            User, from_param="user_id", against="id", on_missing=OnMissing.RAISE
+        ),
     ) -> Address:
         payload = CreateAddressRecord(user_id=user_id, **cmd.__dict__)
         return await self.main_repo.create(payload)
@@ -144,9 +151,7 @@ class ListAddressesUseCase(UseCase[Address, PageResult[Address] | CursorResult[A
 class ListLowStockProductsUseCase(UseCase[Product, PageResult[Product]]):
     async def execute(self, profile: str = "default") -> PageResult[Product]:
         query = QuerySpec(
-            filters=FilterGroup(
-                filters=(FilterSpec(field="stock", op=FilterOp.LTE, value=5),)
-            ),
+            filters=FilterGroup(filters=(FilterSpec(field="stock", op=FilterOp.LTE, value=5),)),
             sort=(
                 SortSpec(field="stock", direction="ASC"),
                 SortSpec(field="id", direction="ASC"),
@@ -171,18 +176,17 @@ from typing import Protocol
 
 import msgspec
 
-from loom.core.repository import repository_for
-from loom.core.repository.abc import RepoFor
-from loom.core.repository.sqlalchemy import RepositorySQLAlchemy
+from loom.core.stores.repository import repository_for
+from loom.core.stores.repository import RepoFor
+from loom.stores.sqlalchemy import SQLAlchemyRepository
 
 
 class ProductRepo(RepoFor[Product], Protocol):
-    async def get_by_slug(self, slug: str) -> Product | None:
-        ...
+    async def get_by_slug(self, slug: str) -> Product | None: ...
 
 
 @repository_for(Product)
-class ProductRepository(RepositorySQLAlchemy[Product, int], ProductRepo):
+class ProductRepository(SQLAlchemyRepository[Product, int], ProductRepo):
     async def create(self, data: msgspec.Struct) -> Product:
         payload = msgspec.to_builtins(data)
         payload["name"] = str(payload["name"]).strip()
@@ -204,7 +208,7 @@ want the usual REST `camelCase` output.
 ```python
 from typing import Protocol
 
-from loom.core.repository import repository_for
+from loom.core.stores.repository import repository_for
 from loom.core.response import Response
 from loom.core.use_case.use_case import UseCase
 
@@ -215,8 +219,7 @@ class TaskView(Response):
 
 
 class TaskViewRepo(Protocol):
-    async def get_by_id(self, obj_id: str, profile: str = "default") -> TaskView | None:
-        ...
+    async def get_by_id(self, obj_id: str, profile: str = "default") -> TaskView | None: ...
 
 
 @repository_for(TaskView)
@@ -236,80 +239,94 @@ class GetTaskViewUseCase(UseCase[TaskView, TaskView | None, TaskViewRepo]):
 Use `LoomStruct` instead of `Response` when you want a logical type without
 REST-specific `camelCase` serialization.
 
-### Default repository builder and explicit builder override
+### Store repository builder and explicit builder override
 
-The framework now resolves the default repository through the
-`DefaultRepositoryBuilder` dependency. In the current SQLAlchemy stack, the
-bootstrap registers `SQLAlchemyDefaultRepositoryBuilder` as that default, and
-that builder keeps `SessionManager` inside the SQLAlchemy adapter layer.
+Every repository is built by one call, `builder(context)`. A model without
+`repository_for(...)` is built by its store's `RepositoryBuilder`, with
+`context.repository_type` set to the store's repository class. In the
+SQLAlchemy stack, the store module registers `SQLAlchemyRepositoryBuilder`
+as that builder, and that builder keeps `SessionManager` inside the
+SQLAlchemy adapter layer.
 
 This means:
 
 - the core registry no longer depends on SQLAlchemy constructor details
 - SQLAlchemy keeps `SessionManager` as an infrastructure concern
-- applications can replace the default builder without changing `UseCase`
+- applications can replace the store's builder without changing `UseCase`
 
-Conceptually, the current SQLAlchemy fallback is:
+Conceptually, the SQLAlchemy builder is:
 
 ```python
 from dataclasses import dataclass
 
-from loom.core.repository import DefaultRepositoryBuilder, RepositoryBuildContext
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.sqlalchemy import RepositorySQLAlchemy
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.core.stores.repository import CursorCodec, RepositoryBuildContext
+from loom.stores.sqlalchemy.session_manager import SessionManager
 
 
 @dataclass(frozen=True)
-class SQLAlchemyDefaultRepositoryBuilder:
+class SQLAlchemyRepositoryBuilder:
     session_manager: SessionManager
     cursor_codec: CursorCodec
 
-    def __call__(self, context: RepositoryBuildContext) -> object:
-        return RepositorySQLAlchemy(
+    def __call__(self, context: RepositoryBuildContext, /) -> object:
+        return context.repository_type(
             session_manager=self.session_manager,
             model=context.model,
             cursor_codec=self.cursor_codec,
         )
 ```
 
-A builder that constructs a `RepositorySQLAlchemy` or a `RepositoryMongo`
+`context.repository_type` is `SQLAlchemyRepository` for a model without a
+registration, and the registered class for a model registered with a
+subclass of it and no `builder=`: the same builder builds both.
+
+A builder that constructs a `SQLAlchemyRepository` or a `MongoRepository`
 itself passes the shared `CursorCodec`: resolve it from
 `context.container`, where the backend registers the one it built from
-`persistence.cursors`.
+`stores.settings.cursors`.
 
-An application that wants a different project-wide base repository can
-register another `DefaultRepositoryBuilder` implementation in the container.
+An application that wants to build the repositories of a store differently
+can register another `RepositoryBuilder` implementation in the container,
+before the store's module runs.
 
-That is the extension point for replacing the default backend globally. For
-example, an application can swap the SQLAlchemy fallback for its own base
-repository while keeping `UseCase[Model, Result]` unchanged:
+That is the extension point for replacing how a store builds its
+repositories. Building `context.repository_type` preserves methods on registered subclasses.
 
 ```python
 from dataclasses import dataclass
 
-from loom.core.repository import DefaultRepositoryBuilder, RepositoryBuildContext
+from loom.core.di.scope import Scope
+from loom.core.stores.repository import CursorCodec, RepositoryBuildContext, RepositoryBuilder
+from loom.stores.sqlalchemy.session_manager import SessionManager
 
 
 @dataclass(frozen=True)
 class MyBaseRepositoryBuilder:
-    settings: AppSettings
+    session_manager: SessionManager
+    cursor_codec: CursorCodec
 
-    def __call__(self, context: RepositoryBuildContext) -> object:
-        return MyBaseRepository(model=context.model, settings=self.settings)
+    def __call__(self, context: RepositoryBuildContext, /) -> object:
+        return context.repository_type(
+            model=context.model,
+            session_manager=self.session_manager,
+            cursor_codec=self.cursor_codec,
+        )
 
 
-container.register_instance(
-    DefaultRepositoryBuilder,
-    MyBaseRepositoryBuilder(settings=settings),
-)
+container.register(RepositoryBuilder, MyBaseRepositoryBuilder, scope=Scope.APPLICATION)
 ```
 
-After that registration:
+A store other than `default` keys its builder
+`store_binding(RepositoryBuilder, store)`. For a named SQLAlchemy store, resolve
+its session manager under `store_binding(SessionManager, store)`. The container
+resolves the store builder when the repositories are built at seal, so the builder's
+dependencies can be registered after the store module. With the override in place:
 
-- every model without an explicit `repository_for(...)` uses `MyBaseRepository`
+- every model of the store without an explicit `repository_for(...)`, and
+  every registered subclass of the store's repository class without
+  `builder=`, is built by `MyBaseRepositoryBuilder`
 - `UseCase[Model, Result]` keeps working through `self.main_repo`
-- model-specific overrides still win when needed
+- a registration with `builder=` still wins
 
 For per-model overrides that need extra dependencies, use `builder=` on
 `repository_for(...)`:
@@ -318,7 +335,7 @@ For per-model overrides that need extra dependencies, use `builder=` on
 from dataclasses import dataclass
 
 from loom.core.di.scope import Scope
-from loom.core.repository import RepositoryBuildContext, repository_for
+from loom.core.stores.repository import RepositoryBuildContext, repository_for
 from loom.core.response import Response
 
 
@@ -328,8 +345,7 @@ class TaskSnapshot(Response):
 
 
 class TaskSnapshotRepo(Protocol):
-    async def get_by_id(self, obj_id: str, profile: str = "default") -> TaskSnapshot | None:
-        ...
+    async def get_by_id(self, obj_id: str, profile: str = "default") -> TaskSnapshot | None: ...
 
 
 @dataclass(frozen=True)
@@ -361,14 +377,18 @@ container.register(
 )
 ```
 
-Resolution order is:
+Each binding's builder is chosen once, in this order:
 
-1. explicit `repository_for(..., builder=...)`
-2. explicit `repository_for(...)` by class
-3. `DefaultRepositoryBuilder`
+1. explicit `repository_for(..., builder=...)`: that builder
+2. explicit `repository_for(...)` of a subclass of the store's repository
+   class: the store's `RepositoryBuilder`
+3. explicit `repository_for(...)` of any other class: the class called with
+   no arguments, so a class that needs arguments declares `builder=`
+4. no registration: the store's `RepositoryBuilder`, building the store's
+   repository class
 
-Use the first two for per-model customization; use `DefaultRepositoryBuilder`
-to replace the project-wide backend.
+Use the first three for per-model customization; register a
+`RepositoryBuilder` to replace how a store builds its repositories.
 
 ---
 
@@ -379,6 +399,7 @@ Jobs run in a Celery queue. `LoadById` fetches the entity automatically:
 ```python
 from loom.core.job.job import Job
 from loom.core.use_case import Input, LoadById
+
 
 class SendRestockEmailJob(Job[bool]):
     __queue__ = "notifications"
@@ -416,6 +437,7 @@ class BuildProductSummaryJob(Job[str]):
 ```python
 from loom.core.job.service import JobService
 
+
 class DispatchRestockEmailUseCase(UseCase[Product, DispatchRestockEmailResponse]):
     def __init__(self, job_service: JobService) -> None:
         self._jobs = job_service
@@ -425,7 +447,7 @@ class DispatchRestockEmailUseCase(UseCase[Product, DispatchRestockEmailResponse]
         product_id: str,
         cmd: DispatchRestockEmailCommand = Input(),
     ) -> DispatchRestockEmailResponse:
-        handle = self._jobs.dispatch(
+        handle = self._jobs.dispatch_after_commit(
             SendRestockEmailJob,
             params={"product_id": int(product_id)},
             payload={
@@ -447,9 +469,11 @@ Callbacks receive the job result and a context dict. They can call back into the
 application via `ApplicationInvoker` without tight coupling:
 
 ```python
+from loom.core.job.callback import JobCallback
 from loom.core.use_case.invoker import ApplicationInvoker
 
-class RestockEmailSuccessCallback:
+
+class RestockEmailSuccessCallback(JobCallback):
     def __init__(self, app: ApplicationInvoker) -> None:
         self._app = app
 
@@ -488,7 +512,7 @@ class RestockWorkflowUseCase(UseCase[Product, RestockWorkflowResponse]):
             BuildProductSummaryUseCase,
             params={"product_id": int(product_id)},
         )
-        handle = self._jobs.dispatch(
+        handle = self._jobs.dispatch_after_commit(
             SendRestockEmailJob,
             params={"product_id": int(product_id)},
             payload={"product_id": int(product_id), "recipient_email": cmd.recipient_email},
@@ -509,8 +533,9 @@ class RestockWorkflowUseCase(UseCase[Product, RestockWorkflowResponse]):
 Mix auto-CRUD with explicit custom routes in a single declaration:
 
 ```python
-from loom.rest.autocrud import build_auto_routes
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.model import PaginationMode, RestInterface, RestRoute
+
 
 class ProductRestInterface(RestInterface[Product]):
     prefix = "/products"
@@ -537,7 +562,7 @@ class ProductRestInterface(RestInterface[Product]):
             summary="Run restock workflow",
             status_code=202,
         ),
-        *build_auto_routes(Product, ()),   # GET, GET/:id, POST, PATCH/:id, DELETE/:id
+        *GeneratedCrud(Product).routes(()),  # GET, GET/:id, POST, PATCH/:id, DELETE/:id
     )
 ```
 
@@ -548,11 +573,22 @@ class AddressRestInterface(RestInterface[Address]):
     prefix = "/users"
     tags = ("UserAddresses",)
     routes = (
-        RestRoute(use_case=CreateAddressUseCase,  method="POST",   path="/{user_id}/addresses/",            status_code=201),
-        RestRoute(use_case=ListAddressesUseCase,  method="GET",    path="/{user_id}/addresses/"),
-        RestRoute(use_case=GetAddressUseCase,     method="GET",    path="/{user_id}/addresses/{address_id}"),
-        RestRoute(use_case=UpdateAddressUseCase,  method="PATCH",  path="/{user_id}/addresses/{address_id}"),
-        RestRoute(use_case=DeleteAddressUseCase,  method="DELETE", path="/{user_id}/addresses/{address_id}"),
+        RestRoute(
+            use_case=CreateAddressUseCase,
+            method="POST",
+            path="/{user_id}/addresses/",
+            status_code=201,
+        ),
+        RestRoute(use_case=ListAddressesUseCase, method="GET", path="/{user_id}/addresses/"),
+        RestRoute(
+            use_case=GetAddressUseCase, method="GET", path="/{user_id}/addresses/{address_id}"
+        ),
+        RestRoute(
+            use_case=UpdateAddressUseCase, method="PATCH", path="/{user_id}/addresses/{address_id}"
+        ),
+        RestRoute(
+            use_case=DeleteAddressUseCase, method="DELETE", path="/{user_id}/addresses/{address_id}"
+        ),
     )
 ```
 
@@ -568,16 +604,7 @@ In `config/api.yaml`:
 app:
   name: dummy_store
   code_path: src
-  discovery:
-    mode: modules
-    modules:
-      include:
-        - app.user.model
-        - app.user.interface
-        - app.product.model
-        - app.product.jobs
-        - app.product.use_cases
-        - app.product.interface
+  packages: [app]
   rest:
     backend: fastapi
     title: Dummy Store API
@@ -600,38 +627,24 @@ observability:
       path: /metrics
 ```
 
-### Manifest mode (explicit registry)
+### Package discovery
 
-Larger projects list every component explicitly in a manifest module:
-
-```python
-# app/manifest.py
-from app.product.model import Product
-from app.product.jobs import SendRestockEmailJob, BuildProductSummaryJob
-from app.product.use_cases import DispatchRestockEmailUseCase, ListLowStockProductsUseCase
-from app.product.interface import ProductRestInterface
-
-MODELS = [Product, ...]
-USE_CASES = [DispatchRestockEmailUseCase, ListLowStockProductsUseCase, ...]
-JOBS = [SendRestockEmailJob, BuildProductSummaryJob]
-INTERFACES = [ProductRestInterface, ...]
-```
-
-In `config/api.yaml`:
+List each application package in `config/api.yaml`:
 
 ```yaml
 app:
-  discovery:
-    mode: manifest
-    manifest:
-      module: app.manifest
+  packages: [acme]
 ```
+
+The scanner imports every subpackage and discovers models, use cases, jobs,
+REST interfaces, and installers declared there. Re-exported classes are
+collected from their defining module once.
 
 ### Entry point
 
 ```python
 # src/app/main.py
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 app = create_app("config/api.yaml")
 ```
@@ -658,5 +671,5 @@ All examples above map directly to files in
 | `product/jobs.py` | `SendRestockEmailJob`, `BuildProductSummaryJob`, `SyncProductToErpJob` |
 | `product/callbacks.py` | `RestockEmailSuccessCallback` + `RestockEmailFailureCallback` |
 | `product/interface.py` | Mixed auto-CRUD + custom routes |
-| `manifest.py` | Full manifest for all models, use cases, jobs, interfaces |
+| `acme/` | Package containing models, use cases, jobs, interfaces, and installers |
 | `main.py` | `create_app()` bootstrap |

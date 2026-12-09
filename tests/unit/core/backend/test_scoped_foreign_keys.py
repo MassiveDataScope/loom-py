@@ -3,9 +3,9 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import MetaData
 
-from loom.core.backend.sqlalchemy import compile_all
 from loom.core.model import BaseModel, ColumnField, OnDelete, Privilege, RowScoped, ScopedField
 from loom.core.model.types import Integer, String, Text
+from loom.stores.sqlalchemy.schema import compile_all
 from tests.unit.core.doubles import Catalog
 
 
@@ -46,14 +46,21 @@ def _fk_pairs(metadata: MetaData, table: str) -> list[tuple[list[str], list[str]
 
 
 class TestScopedForeignKeys:
-    def test_c6_a_fk_between_scoped_tables_is_compiled_with_the_boundary_first(self) -> None:
-        metadata = MetaData()
+    @pytest.mark.parametrize(
+        ("schema", "table"),
+        [
+            pytest.param(None, "items", id="unqualified"),
+            pytest.param("warehouse", "warehouse.items", id="default-schema"),
+        ],
+    )
+    def test_c6_a_fk_between_scoped_tables_is_compiled_with_the_boundary_first(
+        self, schema: str | None, table: str
+    ) -> None:
+        metadata = MetaData(schema=schema)
 
-        compile_all(Holder, AcmeScopedItem, metadata=metadata)
+        compile_all(AcmeScopedItem, Holder, metadata=metadata)
 
-        assert _fk_pairs(metadata, "items") == [
-            (["key", "holder_id"], ["holders.key", "holders.id"])
-        ]
+        assert _fk_pairs(metadata, table) == [(["key", "holder_id"], ["holders.key", "holders.id"])]
 
     def test_c6_the_compiled_fk_keeps_the_declared_cascade(self) -> None:
         metadata = MetaData()

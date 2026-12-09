@@ -9,8 +9,7 @@ from aiocache import caches
 
 from loom.core.cache import CacheConfig, CacheGateway, CacheWriteError
 from loom.core.model.redaction import RedactedMap
-
-from ._doubles import MEMORY_BACKEND, SERIALIZED_BACKEND
+from tests.helpers.composition import MEMORY_BACKEND, SERIALIZED_BACKEND
 
 
 def _gateway(alias: str, backend: dict[str, Any]) -> CacheGateway:

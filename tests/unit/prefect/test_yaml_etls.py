@@ -307,6 +307,13 @@ class TestDeclarationYamlAndTrigger:
         with pytest.raises(ConfigError, match=rf"{path}.*'run_day'.*OrdersParams"):
             read_declarations(str(path))
 
+    def test_a_negative_retry_delay_is_a_config_error_naming_the_file(
+        self, write_yaml: Callable[[str, str], Path]
+    ) -> None:
+        path = _single(write_yaml, "orders", retry="{flow_retry_delay_seconds: -1}")
+        with pytest.raises(ConfigError, match=rf"{path}.*'orders'.*negative"):
+            read_declarations(str(path))
+
     def test_trigger_inheriting_a_declared_parameter_is_accepted(
         self, write_yaml: Callable[[str, str], Path], tmp_path: Path
     ) -> None:
@@ -332,12 +339,12 @@ class TestFlowAndDeploymentKeys:
         self, write_yaml: Callable[[str, str], Path]
     ) -> None:
         path = write_yaml(
-            "market_ads_daily.yaml",
-            f"flow: market-ads\ndeployment: daily\npipeline: {PIPELINES}.OrdersPipeline\n",
+            "orders_ledger_daily.yaml",
+            f"flow: orders-ledger\ndeployment: daily\npipeline: {PIPELINES}.OrdersPipeline\n",
         )
         (declaration,) = read_declarations(str(path))
-        assert declaration.identity == FlowIdentity.named("market-ads", "daily")
-        assert declaration.attribute == "market_ads__daily"
+        assert declaration.identity == FlowIdentity.named("orders-ledger", "daily")
+        assert declaration.attribute == "orders_ledger__daily"
 
     def test_flow_alone_names_both_like_etl(self, write_yaml: Callable[[str, str], Path]) -> None:
         path = write_yaml(
@@ -351,32 +358,32 @@ class TestFlowAndDeploymentKeys:
         self, write_yaml: Callable[[str, str], Path]
     ) -> None:
         path = write_yaml(
-            "market_ads.yaml",
+            "orders_ledger.yaml",
             f"""\
             etls:
               daily:
-                flow: market-ads
+                flow: orders-ledger
                 deployment: daily
                 pipeline: {PIPELINES}.OrdersPipeline
-              market-ads/replay-model-by-day:
-                flow: market-ads
+              orders-ledger/replay-model-by-day:
+                flow: orders-ledger
                 deployment: replay-model-by-day
                 pipeline: {PIPELINES}.OrdersChildPipeline
             """,
         )
         declarations = _by_name(read_declarations(str(path)))
-        assert set(declarations) == {"market-ads/daily", "market-ads/replay-model-by-day"}
-        replay = load_declaration(str(path), "market_ads__replay_model_by_day")
+        assert set(declarations) == {"orders-ledger/daily", "orders-ledger/replay-model-by-day"}
+        replay = load_declaration(str(path), "orders_ledger__replay_model_by_day")
         assert replay.pipeline is OrdersChildPipeline
 
     @pytest.mark.parametrize(
         ("keys", "match"),
         [
             pytest.param(
-                "etl: market-ads\nflow: market-ads\n", "'etl' names both", id="etl_and_flow"
+                "etl: orders-ledger\nflow: orders-ledger\n", "'etl' names both", id="etl_and_flow"
             ),
             pytest.param(
-                "etl: market-ads\ndeployment: daily\n",
+                "etl: orders-ledger\ndeployment: daily\n",
                 "'etl' names both",
                 id="etl_and_deployment",
             ),
@@ -385,7 +392,7 @@ class TestFlowAndDeploymentKeys:
             ),
             pytest.param("flow: 2024\n", "'flow' must be a non-empty string", id="non_string_flow"),
             pytest.param(
-                "flow: market-ads\ndeployment: daily/replay\n",
+                "flow: orders-ledger\ndeployment: daily/replay\n",
                 "free of '/'",
                 id="slash_in_deployment",
             ),
@@ -401,17 +408,17 @@ class TestFlowAndDeploymentKeys:
     def test_the_same_flow_and_deployment_in_two_files_is_rejected(
         self, write_yaml: Callable[[str, str], Path], tmp_path: Path
     ) -> None:
-        body = f"flow: market-ads\ndeployment: daily\npipeline: {PIPELINES}.OrdersPipeline\n"
+        body = f"flow: orders-ledger\ndeployment: daily\npipeline: {PIPELINES}.OrdersPipeline\n"
         first = write_yaml("a.yaml", body)
         second = write_yaml("b.yaml", body)
-        with pytest.raises(ConfigError, match="'market-ads/daily'") as excinfo:
+        with pytest.raises(ConfigError, match="'orders-ledger/daily'") as excinfo:
             read_declarations(str(tmp_path / "*.yaml"))
         assert str(first) in str(excinfo.value)
         assert str(second) in str(excinfo.value)
 
     @pytest.mark.parametrize(
         ("flow", "deployment"),
-        [("market ads", "daily"), ("market.ads", "daily"), ("market-ads", "back fill")],
+        [("market ads", "daily"), ("market.ads", "daily"), ("orders-ledger", "back fill")],
     )
     def test_malformed_grouped_names_are_config_errors(
         self, write_yaml: Callable[[str, str], Path], flow: str, deployment: str
@@ -430,12 +437,14 @@ class TestFlowAndDeploymentKeys:
             "ads.yaml",
             f"""\
             etls:
-              market-ads-daily:
-                flow: market-ads
+              orders-ledger-daily:
+                flow: orders-ledger
                 pipeline: {PIPELINES}.OrdersPipeline
             """,
         )
-        with pytest.raises(ConfigError, match=r"'market-ads-daily' names flow.*set 'deployment:'"):
+        with pytest.raises(
+            ConfigError, match=r"'orders-ledger-daily' names flow.*set 'deployment:'"
+        ):
             read_declarations(str(path))
 
     def test_an_etls_entry_keyed_by_its_flow_may_omit_deployment(
@@ -445,13 +454,13 @@ class TestFlowAndDeploymentKeys:
             "ads.yaml",
             f"""\
             etls:
-              market-ads:
-                flow: market-ads
+              orders-ledger:
+                flow: orders-ledger
                 pipeline: {PIPELINES}.OrdersPipeline
             """,
         )
         (declaration,) = read_declarations(str(path))
-        assert declaration.identity == FlowIdentity.named("market-ads")
+        assert declaration.identity == FlowIdentity.named("orders-ledger")
 
     def test_a_document_whose_flow_alone_differs_from_its_file_name_must_name_its_deployment(
         self, write_yaml: Callable[[str, str], Path]
@@ -469,24 +478,24 @@ class TestFlowAndDeploymentKeys:
             "ads.yaml",
             f"""\
             etls:
-              market-ads-daily:
-                flow: market-ads
+              orders-ledger-daily:
+                flow: orders-ledger
                 deployment: daily
                 pipeline: {PIPELINES}.OrdersPipeline
             """,
         )
-        with pytest.raises(ConfigError, match=r"'market-ads-daily'.*key it 'daily'"):
+        with pytest.raises(ConfigError, match=r"'orders-ledger-daily'.*key it 'daily'"):
             read_declarations(str(path))
 
     def test_a_null_etl_key_next_to_flow_falls_back_to_the_file_name(
         self, write_yaml: Callable[[str, str], Path]
     ) -> None:
         path = write_yaml(
-            "market-ads.yaml",
-            f"etl: null\nflow: market-ads\npipeline: {PIPELINES}.OrdersPipeline\n",
+            "orders-ledger.yaml",
+            f"etl: null\nflow: orders-ledger\npipeline: {PIPELINES}.OrdersPipeline\n",
         )
         (declaration,) = read_declarations(str(path))
-        assert declaration.identity == FlowIdentity.named("market-ads")
+        assert declaration.identity == FlowIdentity.named("orders-ledger")
 
     def test_an_etls_key_lost_behind_a_shared_flow_and_deployment_is_refused(
         self, write_yaml: Callable[[str, str], Path]

@@ -29,10 +29,10 @@ import msgspec
 
 @unique
 class ErrorCode(StrEnum):
-    """Canonical error discriminators used by :class:`~loom.core.errors.LoomError` subclasses.
+    """Canonical error discriminators used by :class:`~loom.core.errors.CodedError` subclasses.
 
     The REST adapter maps these to HTTP status codes via
-    :class:`~loom.rest.errors.HttpErrorMapper`.
+    :class:`~loom.http.errors.HttpErrorMapper`.
     """
 
     NOT_FOUND = "not_found"
@@ -62,7 +62,6 @@ class ErrorCode(StrEnum):
     UNKNOWN_JOB = "unknown_job"
     JOB_TIMEOUT = "job_timeout"
     JOB_FAILED = "job_failed"
-    JOB_BACKENDS_MIXED = "job_backends_mixed"
     BOUNDARY_TYPE_UNSUPPORTED = "boundary_type_unsupported"
 
 

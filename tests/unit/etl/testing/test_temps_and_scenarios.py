@@ -56,7 +56,7 @@ class EagerIntoTemp(ETLStep[MinAmountParams]):
 
 class PartA(ETLStep[MinAmountParams]):
     sources = Sources(raw=FromTable("raw.a"))
-    target = IntoTemp("parts", append=True)
+    target = IntoTemp("parts", is_fan_in=True)
 
     def execute(self, params: MinAmountParams, *, raw: Any) -> Any:  # type: ignore[override]
         return raw
@@ -64,7 +64,7 @@ class PartA(ETLStep[MinAmountParams]):
 
 class PartB(ETLStep[MinAmountParams]):
     sources = Sources(raw=FromTable("raw.b"))
-    target = IntoTemp("parts", append=True)
+    target = IntoTemp("parts", is_fan_in=True)
 
     def execute(self, params: MinAmountParams, *, raw: Any) -> Any:  # type: ignore[override]
         return raw

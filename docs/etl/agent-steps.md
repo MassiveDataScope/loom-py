@@ -24,9 +24,9 @@ import msgspec
 
 
 class SellerReply(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    respuesta: Literal["acepta", "contraoferta", "evalua", "rechaza", "otro"]
-    motivo: Literal["ya_vendida", "precio", "competencia", "sin_motivo"] | None
-    confianza: Annotated[float, msgspec.Meta(ge=0, le=1)]
+    answer: Literal["accept", "counteroffer", "evaluating", "reject", "other"]
+    reason: Literal["already_sold", "price", "competition", "no_reason"] | None
+    confidence: Annotated[float, msgspec.Meta(ge=0, le=1)]
 ```
 
 The artifact, reviewed in pull requests like any other code.
@@ -41,8 +41,8 @@ model_role: classifier
 instructions:
   - name: guide
     text: |
-      Classify the seller's message as one of acepta, contraoferta, evalua,
-      rechaza or otro. Give a reason only when the answer is rechaza.
+      Classify the seller's message as one of accept, counteroffer, evaluating,
+      reject or other. Give a reason only when the answer is reject.
 output: {kind: type_ref, ref: "pipelines.respondio.agents.seller_reply:SellerReply"}
 policies: {retries: 2, run_timeout_ms: 60000, max_requests: 3, max_usd: 0.01, on_unpriced_spend: refuse}
 ```
@@ -286,21 +286,21 @@ name shared with a source or `client` (`CONFIG_ALIAS_CONFLICT`), and no
 ## Without `from_yaml`
 
 `ETLRunner`, `ETLRunner.from_config`, `ETLCompiler` and `ETLExecutor` take
-`agents=`, any implementation of `loom.etl.runtime.AgentBatchRunner`.
+`agents=`, any implementation of `loom.etl.ports.AgentBatchRunner`.
 `loom.ai.etl.PolarsAgentRunner(ai_config, root=...)` is the one loom ships;
-its `engine_provider=` lets a test serve the agent from a pydantic-ai
+its `engine_plugin=` lets a test serve the agent from a pydantic-ai
 `TestModel` or `FunctionModel`:
 
 ```python
 from pydantic_ai.models.test import TestModel
 
-from loom.ai.engines.pydantic_ai import PydanticAIEngineProvider
+from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.etl import PolarsAgentRunner
 
 agents = PolarsAgentRunner(
     ai_config,
     root=repo_root,
-    engine_provider=lambda: PydanticAIEngineProvider(model_resolver=lambda _: TestModel()),
+    engine_plugin=lambda: PydanticAIEnginePlugin(model_resolver=lambda _: TestModel()),
 )
 runner = ETLRunner.from_config(storage_config, agents=agents)
 ```

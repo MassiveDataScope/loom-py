@@ -12,17 +12,16 @@ from uuid import uuid4
 
 import msgspec
 
-from loom.core.environment import (
-    STORAGE_CONFIG_VARIABLE,
-    Environment,
-    confirm_environment,
-    loom_variable,
-)
+from loom.core.environment import Environment, confirm_environment, loom_variable
+from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
+from loom.core.errors import InvalidValue
+from loom.core.log_names import LogField
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
 from loom.prefect._meta import FlowIdentity
 from loom.prefect._placeholders import resolve_placeholder
 from loom.prefect._summary import set_run_summary
+from loom.prefect.event import PrefectEvent, PrefectKey
 from loom.prefect.flow._common import prefect_flow_run_id, prefect_run_anchor
 from loom.prefect.flow._params import record_run_params, resolve_run_params
 from loom.prefect.flow._runtime import (
@@ -32,7 +31,6 @@ from loom.prefect.flow._runtime import (
 )
 from loom.prefect.flow._signature import ENV_SOURCE, coerce_to_utc
 from loom.prefect.manifest import ManifestStore
-from loom.prefect.observer._logging_bridge import install_log_bridge, uninstall_log_bridge
 
 _log = logging.getLogger(__name__)
 
@@ -91,140 +89,118 @@ _CHUNK_ALGEBRA: dict[BackfillChunk, _ChunkAlgebra] = {
 }
 
 
-def build_backfill_body(
-    *,
-    identity: FlowIdentity,
-    pipeline: type[ETLPipeline[Any]],
-    params_type: type[msgspec.Struct],
-    per_chunk_processes: list[str],
-    finalize_processes: list[str],
-    chunk: BackfillChunk,
-    window_start_field: str,
-    window_end_field: str,
-    storage_config_path: str,
-    manifest_store: ManifestStore | None,
-) -> Callable[..., None]:
-    """Return the ``_flow_body(**kwargs)`` callable bound to the factory state.
+@dataclass(frozen=True, slots=True, kw_only=True)
+class BackfillBody:
+    """Runtime inputs and execution of a deployment's backfill slices."""
 
-    Args:
-        identity: Flow and deployment; :attr:`FlowIdentity.key` prefixes the
-            correlation and run ids, :attr:`FlowIdentity.label` the logs.
-        pipeline: ``ETLPipeline`` subclass to execute.
-        params_type: Struct used to decode the bound parameters.
-        per_chunk_processes: Stage names run once per chunk window.
-        finalize_processes: Stage names run once after all chunks.
-        chunk: Partition granularity used to slice the window.
-        window_start_field: Datetime field holding the window start.
-        window_end_field: Datetime field holding the (exclusive) window end.
-        storage_config_path: Loom storage YAML path. Overridable at runtime
-            via ``LOOM_STORAGE_CONFIG_PATH``.
-        manifest_store: Per-slice observability manifest backend, or ``None``.
+    identity: FlowIdentity
+    pipeline: type[ETLPipeline[Any]]
+    params_type: type[msgspec.Struct]
+    per_chunk_processes: list[str]
+    finalize_processes: list[str]
+    chunk: BackfillChunk
+    window_start_field: str
+    window_end_field: str
+    storage_config_path: str
+    manifest_store: ManifestStore | None
 
-    Returns:
-        The flow body callable. Returns ``None`` on success, raises on
-        runner failure.
-    """
-
-    def _flow_body(**kwargs: Any) -> None:
+    def run(self, **kwargs: Any) -> None:
+        """Execute the chunk windows followed by the finalize pass."""
         flow_run_id = prefect_flow_run_id()
-        install_log_bridge(flow_run_id)
-        try:
-            _run(flow_run_id, kwargs)
-        finally:
-            uninstall_log_bridge()
-
-    def _run(flow_run_id: uuid.UUID | None, kwargs: dict[str, Any]) -> None:
         anchor = prefect_run_anchor()
         environment = confirm_environment(kwargs.pop("env", None), source=ENV_SOURCE)
         start_from = _resolve_start_from(kwargs.pop("start_from", None), anchor)
-        params = resolve_run_params(kwargs, params_type, anchor=anchor)
+        params = resolve_run_params(kwargs, self.params_type, anchor=anchor)
         record_run_params({**msgspec.structs.asdict(params), "start_from": start_from})
 
-        window_start = getattr(params, window_start_field)
-        window_end = getattr(params, window_end_field)
-        windows = _chunk_windows(window_start, window_end, chunk, start_from)
+        window_start = getattr(params, self.window_start_field)
+        window_end = getattr(params, self.window_end_field)
+        windows = _chunk_windows(window_start, window_end, self.chunk, start_from)
 
-        actual_path = loom_variable(STORAGE_CONFIG_VARIABLE) or storage_config_path
-        run_id_base = f"{identity.key}-{uuid4().hex[:8]}"
+        actual_path = loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
+        run_id_base = f"{self.identity.key}-{uuid4().hex[:8]}"
         for index, (chunk_start, chunk_end) in enumerate(windows, start=1):
             chunk_params = msgspec.structs.replace(
-                params, **{window_start_field: chunk_start, window_end_field: chunk_end}
+                params, **{self.window_start_field: chunk_start, self.window_end_field: chunk_end}
             )
-            label = format(chunk_start, _CHUNK_ALGEBRA[chunk].label)
+            label = format(chunk_start, _CHUNK_ALGEBRA[self.chunk].label)
             _log.info(
-                "backfill %s env=%s chunk %d/%d window=[%s, %s)",
-                identity.label,
-                environment,
-                index,
-                len(windows),
-                chunk_start.isoformat(),
-                chunk_end.isoformat(),
+                PrefectEvent.BACKFILL_CHUNK_STARTED,
+                extra={
+                    PrefectKey.FLOW: self.identity.flow,
+                    PrefectKey.DEPLOYMENT: self.identity.deployment,
+                    LogField.ENVIRONMENT: environment.value,
+                    PrefectKey.CHUNK_INDEX: index,
+                    PrefectKey.CHUNK_COUNT: len(windows),
+                    PrefectKey.WINDOW: f"{chunk_start.isoformat()}/{chunk_end.isoformat()}",
+                },
             )
-            _run_slice(
+            self._run_slice(
                 actual_path,
-                pipeline,
                 chunk_params,
-                per_chunk_processes,
-                correlation_id=f"{identity.key}-{label}",
+                self.per_chunk_processes,
+                correlation_id=f"{self.identity.key}-{label}",
                 run_id=f"{run_id_base}-{label}",
                 flow_run_id=flow_run_id,
-                manifest_store=manifest_store,
                 environment=environment,
             )
 
         finalize_params = msgspec.structs.replace(
-            params, **{window_end_field: _floor_chunk(_now_utc(), chunk)}
+            params, **{self.window_end_field: _floor_chunk(_now_utc(), self.chunk)}
         )
         _log.info(
-            "backfill %s env=%s finalize include=%s",
-            identity.label,
-            environment,
-            finalize_processes,
+            PrefectEvent.BACKFILL_FINALIZE_STARTED,
+            extra={
+                PrefectKey.FLOW: self.identity.flow,
+                PrefectKey.DEPLOYMENT: self.identity.deployment,
+                LogField.ENVIRONMENT: environment.value,
+                PrefectKey.FINALIZE_PROCESSES: ", ".join(self.finalize_processes),
+            },
         )
-        _run_slice(
+        self._run_slice(
             actual_path,
-            pipeline,
             finalize_params,
-            finalize_processes,
-            correlation_id=f"{identity.key}-finalize",
+            self.finalize_processes,
+            correlation_id=f"{self.identity.key}-finalize",
             run_id=f"{run_id_base}-finalize",
             flow_run_id=flow_run_id,
-            manifest_store=manifest_store,
             environment=environment,
         )
-        set_run_summary(_backfill_summary(identity.label, len(windows), chunk, finalize_processes))
+        set_run_summary(
+            _backfill_summary(
+                self.identity.label, len(windows), self.chunk, self.finalize_processes
+            )
+        )
 
-    return _flow_body
+    def _run_slice(
+        self,
+        config_path: str,
+        params: Any,
+        include: list[str],
+        *,
+        correlation_id: str,
+        run_id: str,
+        flow_run_id: uuid.UUID | None,
+        environment: Environment,
+    ) -> None:
+        """Run one backfill slice (a chunk or the finalize pass) as an isolated unit.
 
-
-def _run_slice(
-    config_path: str,
-    pipeline: type[ETLPipeline[Any]],
-    params: Any,
-    include: list[str],
-    *,
-    correlation_id: str,
-    run_id: str,
-    flow_run_id: uuid.UUID | None,
-    manifest_store: ManifestStore | None,
-    environment: Environment,
-) -> None:
-    """Run one backfill slice (a chunk or the finalize pass) as an isolated unit.
-
-    Each slice loads its own manifest under ``correlation_id`` — for
-    observability only — so manifests never leak across chunks.
-    """
-    manifest = load_or_init_manifest(manifest_store, correlation_id)
-    observers = build_observers(flow_run_id, manifest_store, manifest)
-    runner = ETLRunner.from_yaml(config_path, extra_observers=observers, environment=environment)
-    runner.run(
-        pipeline,
-        params,
-        include=include,
-        correlation_id=correlation_id,
-        run_id=run_id,
-    )
-    maybe_delete_manifest(manifest_store, correlation_id)
+        Each slice loads its own manifest under ``correlation_id`` — for
+        observability only — so manifests never leak across chunks.
+        """
+        manifest = load_or_init_manifest(self.manifest_store, correlation_id)
+        observers = build_observers(flow_run_id, self.manifest_store, manifest)
+        runner = ETLRunner.from_yaml(
+            config_path, extra_observers=observers, environment=environment
+        )
+        runner.run(
+            self.pipeline,
+            params,
+            include=include,
+            correlation_id=correlation_id,
+            run_id=run_id,
+        )
+        maybe_delete_manifest(self.manifest_store, correlation_id)
 
 
 def _chunk_windows(
@@ -271,12 +247,11 @@ def _resolve_start_from(value: Any, anchor: datetime | None) -> datetime | None:
     try:
         resolved = resolve_placeholder(value, anchor=anchor)
     except ValueError as exc:
-        raise ValueError(f"start_from: {exc}") from exc
+        raise InvalidValue(f"start_from: {exc}") from exc
     coerced = coerce_to_utc(resolved)
     if not isinstance(coerced, datetime):
-        raise ValueError(
-            "start_from: expected a datetime, a date, an ISO string or a placeholder, "
-            f"got {value!r}"
+        raise InvalidValue(
+            "start_from: expected a datetime, a date, an ISO string or a placeholder"
         )
     return coerced
 
@@ -303,4 +278,4 @@ def _backfill_summary(
     )
 
 
-__all__ = ["BackfillChunk", "build_backfill_body"]
+__all__ = ["BackfillChunk", "BackfillBody"]

@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-
 import pytest
 
-from loom.core.backend.sqlalchemy import compile_all, get_compiled
 from loom.core.command import Command
 from loom.core.model import BaseModel, ColumnField
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.core.stores.repository import CursorCodec
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from tests.unit.core.conftest import SessionManagerFactory
 
 
 class _Gauge(BaseModel):
@@ -29,34 +26,20 @@ class _CreateGauge(Command, frozen=True):
 
 
 @pytest.fixture
-async def session_manager() -> AsyncIterator[SessionManager]:
-    compile_all(_Gauge)
-    manager = SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        connect_args={},
-        store=DEFAULT_STORE,
-    )
-    compiled = get_compiled(_Gauge)
-    assert compiled is not None
-    async with manager.engine.begin() as connection:
-        await connection.run_sync(compiled.metadata.create_all)
-    yield manager
-    await manager.dispose()
+async def session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
+    return await sqlite_manager_for(_Gauge)
 
 
 class TestNullableColumns:
     async def test_an_optional_field_left_as_none_is_stored_and_read_back(
         self,
         session_manager: SessionManager,
+        ephemeral_cursor_codec: CursorCodec,
     ) -> None:
-        repo: RepositorySQLAlchemy[_Gauge, int] = RepositorySQLAlchemy(
+        repo: SQLAlchemyRepository[_Gauge, int] = SQLAlchemyRepository(
             session_manager=session_manager,
             model=_Gauge,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
 
         created = await repo.create(_CreateGauge(label="idle"))

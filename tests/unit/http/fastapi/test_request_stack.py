@@ -1,0 +1,93 @@
+"""The FastAPI request stack: trace, metrics and CORS middleware, logging left alone."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from prometheus_client import CollectorRegistry
+from starlette.middleware.cors import CORSMiddleware
+
+from loom.core.observability.config import PrometheusObservabilityConfig
+from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
+from loom.http.cors import CorsConfig
+from loom.http.fastapi.app import create_app
+from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi.runtime import (
+    PrometheusMetrics,
+    RestConfig,
+    RestDeclaration,
+)
+from loom.prometheus.middleware import PrometheusMiddleware
+from loom.rest.selection import RouteSelection
+from loom.testing import make
+from tests.helpers.composition import ProjectFactory
+
+
+class TestRequestObservabilityStack:
+    @staticmethod
+    def _declaration(cors: CorsConfig | None = None) -> RestDeclaration:
+        return make(
+            RestDeclaration,
+            rest=make(RestConfig, cors=cors),
+            auth=make(ResolvedAuth, authenticator=None, exclude_paths=(), jwt_config=None),
+            metrics=PrometheusMetrics(
+                make(PrometheusObservabilityConfig, enabled=True), CollectorRegistry()
+            ),
+            routes=make(RouteSelection),
+        )
+
+    def test_the_request_stack_always_mounts_the_trace_middleware(self) -> None:
+        app = FastAPI()
+
+        self._declaration().mount_request_stack(app)
+
+        assert TraceIdMiddleware in [m.cls for m in app.user_middleware]
+
+    def test_the_request_stack_mounts_metrics_between_cors_and_tracing(self) -> None:
+        app = FastAPI()
+        declared = self._declaration(make(CorsConfig, allow_origins=("https://app.example",)))
+
+        declared.mount_request_stack(app, scrape_app=app)
+
+        outer_to_inner: list[Any] = [m.cls for m in app.user_middleware]
+        assert outer_to_inner == [
+            CORSMiddleware,
+            PrometheusMiddleware,
+            TraceIdMiddleware,
+            BodySizeLimitMiddleware,
+        ]
+
+    def test_log_disabled_leaves_the_root_handlers_alone(
+        self, fixture_project: ProjectFactory
+    ) -> None:
+        config_path = fixture_project(observability={"log": {"enabled": False}})
+        root_handlers = list(logging.getLogger().handlers)
+
+        create_app(config_path, environment="development")
+
+        assert logging.getLogger().handlers == root_handlers
+
+    def test_metrics_publish_the_declared_route_template(
+        self, fixture_project: ProjectFactory
+    ) -> None:
+        config_path = fixture_project(
+            observability={"log": {"enabled": False}, "prometheus": {"enabled": True}},
+            prefix="/records",
+            route_path="/{record_id}",
+        )
+        app = create_app(
+            config_path, metrics_registry=CollectorRegistry(), environment="development"
+        )
+
+        with TestClient(app) as client:
+            response = client.get("/records/42")
+            metrics = client.get("/metrics").text
+
+        assert response.status_code == 200
+        assert (
+            'http_requests_total{method="GET",path_template="/records/{record_id}",'
+            'status_code="200"} 1.0'
+        ) in metrics

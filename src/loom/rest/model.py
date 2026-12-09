@@ -3,7 +3,7 @@
 Defines the data structures that describe how UseCases are exposed over HTTP.
 No FastAPI or transport-specific code lives here — this module is the
 declaration layer; :mod:`loom.rest.compiler` validates and compiles it at
-startup and :mod:`loom.rest.router_runtime` binds it to FastAPI.
+startup and :mod:`loom.http.fastapi.rest.router` binds it to FastAPI.
 
 Usage::
 
@@ -27,11 +27,13 @@ Usage::
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, ClassVar, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
+from typing import Any, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
 
-from loom.core.repository.abc.query import PaginationMode
+from loom.core.model.struct import StrictStruct
+from loom.core.model.types import PositiveInt
+from loom.core.stores.repository.query import PaginationMode
 from loom.core.use_case.field_ref import FieldRef
 from loom.core.use_case.use_case import UseCase
 
@@ -140,29 +142,6 @@ class RestRoute:
     sortable: DeclaredFields | None = None
 
 
-def _extract_model_type(cls: type[Any]) -> type[Any] | None:
-    """Return the concrete model type from ``RestInterface[Model]``.
-
-    Walks ``__orig_bases__`` to find the parameterised ``RestInterface``
-    and extracts its first type argument.  Returns ``None`` when the class
-    does not carry a concrete type parameter (e.g. intermediate abstract
-    bases).
-
-    Args:
-        cls: ``RestInterface`` subclass to inspect.
-
-    Returns:
-        Concrete model type, or ``None`` if not resolvable.
-    """
-    for base in getattr(cls, "__orig_bases__", ()):
-        if get_origin(base) is not RestInterface:
-            continue
-        args = get_args(base)
-        if args and isinstance(args[0], type):
-            return args[0]
-    return None
-
-
 class RestInterface(Generic[T]):
     """Base class for declarative REST interface definitions.
 
@@ -178,10 +157,8 @@ class RestInterface(Generic[T]):
         include: Whitelist of CRUD operation names to expose when ``auto=True``.
             Accepted values: ``"create"``, ``"get"``, ``"list"``, ``"update"``,
             ``"delete"``.  Empty tuple means all operations are allowed.
-        auto_crud_model: Model whose repository the generated CRUD routes need;
-            set only when routes were actually generated.
-        routes: Explicit route declarations.  Custom routes always override
-            auto-CRUD routes with the same ``(method, path)``.
+        routes: The routes the author wrote; loom never assigns it.  When
+            set, no CRUD route is generated (see :meth:`declared_routes`).
         pagination_mode: Default pagination strategy for list endpoints in this
             interface.  Overridden per-route by :attr:`RestRoute.pagination_mode`.
         profile_default: Default query profile for routes in this interface.
@@ -217,7 +194,6 @@ class RestInterface(Generic[T]):
     prefix: str = ""
     tags: tuple[str, ...] = ()
     auto: bool = False
-    auto_crud_model: ClassVar[type[Any] | None] = None
     include: tuple[str, ...] = ()
     routes: tuple[RestRoute, ...] = ()
     pagination_mode: PaginationMode | None = None
@@ -229,31 +205,59 @@ class RestInterface(Generic[T]):
     filterable: DeclaredFields | None = None
     sortable: DeclaredFields | None = None
 
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Auto-populate routes when ``auto=True`` and no routes are declared.
+    @classmethod
+    def model(cls) -> type[Any] | None:
+        """The concrete model this interface is declared over.
 
-        Fires whenever a subclass of ``RestInterface`` is defined.  Calls
-        :func:`~loom.rest.autocrud.build_auto_routes` only when:
-
-        - ``cls.auto`` is ``True``
-        - ``cls.routes`` is empty (user-declared routes take precedence)
-        - The class carries a concrete model type parameter
+        Returns:
+            The class given as ``RestInterface[Model]``; ``None`` when the
+            interface names no model or its model is still a type variable.
         """
-        super().__init_subclass__(**kwargs)
+        for base in getattr(cls, "__orig_bases__", ()):
+            if get_origin(base) is not RestInterface:
+                continue
+            args = get_args(base)
+            if args and isinstance(args[0], type):
+                return args[0]
+        return None
+
+    @classmethod
+    def auto_crud_model(cls) -> type[Any] | None:
+        """The model whose CRUD routes this declaration generates.
+
+        Returns:
+            :meth:`model` when ``auto`` is set and the class writes no route;
+            ``None`` otherwise.
+        """
         if not cls.auto or cls.routes:
-            return
-        model_type = _extract_model_type(cls)
-        if model_type is None:
-            return
-        from loom.rest.autocrud import build_auto_routes
+            return None
+        return cls.model()
 
-        cls.routes = build_auto_routes(model_type, cls.include)
-        cls.auto_crud_model = model_type
+    @classmethod
+    def declared_routes(cls) -> tuple[RestRoute, ...]:
+        """The routes this interface declares: the written ones, else its generated CRUD.
+
+        Reads the class and stores nothing on it. The generated use-case
+        classes are the same objects on every call.
+
+        Raises:
+            InvalidValue: ``include`` names a ``/{id}`` operation over a
+                composite primary key.
+        """
+        model = cls.auto_crud_model()
+        if model is None:
+            return cls.routes
+        from loom.rest.autocrud import GeneratedCrud
+
+        return GeneratedCrud(model).routes(cls.include)
 
 
-@dataclass(frozen=True)
-class RestApiDefaults:
+class RestApiDefaults(StrictStruct):
     """Global REST API defaults applied when interface or route level is unset.
+
+    Configuration decoding validates the fields and requires a positive
+    ``max_limit``. Direct construction requires keywords and does not
+    validate field values.
 
     Args:
         pagination_mode: Default pagination strategy.  Defaults to
@@ -279,5 +283,5 @@ class RestApiDefaults:
     pagination_mode: PaginationMode = PaginationMode.OFFSET
     allow_pagination_override: bool = True
     profile_default: str = "default"
-    allowed_profiles: tuple[str, ...] = field(default_factory=tuple)
-    max_limit: int = 1000
+    allowed_profiles: tuple[str, ...] = ()
+    max_limit: PositiveInt = 1000

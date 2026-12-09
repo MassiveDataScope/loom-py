@@ -15,7 +15,7 @@ under test and no socket is.
 
 Sharing the toolset must not serialise the worker: the concurrency test is the
 regression guard against ever routing runs through
-:class:`~loom.ai.runtime.SharedMcpSession`, whose lock would queue every
+:class:`~loom.ai.execution.SharedMcpSession`, whose lock would queue every
 agent's tool call behind every other agent's.
 """
 
@@ -26,25 +26,26 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import msgspec
 import pytest
 
 from loom.ai.compiler import AgentPlan, CompiledMcpCapability
 from loom.ai.config import AiConfig
-from loom.ai.engines.pydantic_ai import PydanticAIEngineProvider, create_mcp_client
+from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin, create_mcp_client
 from loom.ai.engines.pydantic_ai import _mcp as engine_mcp
 from loom.ai.errors import AgentCompilationError, AgentRunError, AgentRunErrorCode
-from loom.ai.runtime import AgentRuntime
+from loom.ai.execution import AgentHost
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
-from tests.integration.ai.conftest import (
+from tests.helpers.agents import (
+    TEST_POLICIES,
     CapabilityDepsFactory,
     ScriptedToolModel,
-    make_ai_config,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    make_policies,
+    scripted_plan,
 )
+from tests.helpers.ai import make_ai_config
 
 pytest.importorskip("fastmcp", reason="fastmcp is not installed: uv sync --group mcp-tests")
 
@@ -134,7 +135,7 @@ def connections(server: _Server, monkeypatch: pytest.MonkeyPatch) -> Iterator[_C
 
     monkeypatch.setattr(engine_mcp, "_mcp_client", _client)
     yield counted
-    assert counted.live == 0, "a session outlived the runtime that opened it"
+    assert counted.live == 0, "a session outlived the host that opened it"
 
 
 def _config(**overrides: Any) -> AiConfig:
@@ -146,14 +147,14 @@ def _config(**overrides: Any) -> AiConfig:
     )
 
 
-def _runtime(plans: list[AgentPlan], model: ScriptedToolModel, **overrides: Any) -> AgentRuntime:
-    """Build the runtime the composition root builds, MCP factory included."""
-    provider = PydanticAIEngineProvider(model_resolver=lambda target: model.as_model())
-    return AgentRuntime(
+def _host(plans: list[AgentPlan], model: ScriptedToolModel, **overrides: Any) -> AgentHost:
+    """Build the host the composition root builds, MCP factory included."""
+    provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
+    return AgentHost(
         plans=plans,
         config=_config(**overrides),
-        engine_provider=provider,
-        deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+        engine_plugin=provider,
+        deps=CapabilityDepsFactory(),
         container=LoomContainer(),
         mcp_client_factory=provider.mcp_client_factory,
     )
@@ -168,13 +169,13 @@ class TestOneConnectionPerServer:
         """Every agent granted the server works over the start-up connection."""
         model = ScriptedToolModel(calls=(("read_orders", {"customer": "acme"}),))
         plans = [
-            make_plan(name, capabilities=(make_mcp_capability(_SERVER),))
+            scripted_plan(name, capabilities=(make_mcp_capability(_SERVER),))
             for name in ("clerk", "auditor", "analyst")
         ]
 
-        async with _runtime(plans, model) as runtime:
+        async with _host(plans, model) as host:
             for plan in plans:
-                await runtime.run(plan.name, "what has acme ordered?", identity=caller)
+                await host.run(plan.name, "what has acme ordered?", identity=caller)
 
         assert connections.opened == 1
 
@@ -184,13 +185,13 @@ class TestOneConnectionPerServer:
         """Sharing is per server: a second name is a second connection."""
         model = ScriptedToolModel(calls=(("read_orders", {"customer": "acme"}),))
         plans = [
-            make_plan("clerk", capabilities=(make_mcp_capability(_SERVER),)),
-            make_plan("biller", capabilities=(make_mcp_capability(_OTHER_SERVER),)),
+            scripted_plan("clerk", capabilities=(make_mcp_capability(_SERVER),)),
+            scripted_plan("biller", capabilities=(make_mcp_capability(_OTHER_SERVER),)),
         ]
 
-        async with _runtime(plans, model) as runtime:
+        async with _host(plans, model) as host:
             for plan in plans:
-                await runtime.run(plan.name, "what has acme ordered?", identity=caller)
+                await host.run(plan.name, "what has acme ordered?", identity=caller)
 
         assert connections.opened == 2
 
@@ -204,16 +205,20 @@ class TestPerAgentViewsOverOneConnection:
         """The filters are wrappers over one toolset, so neither mutates it."""
         model = ScriptedToolModel(calls=(("read_orders", {"customer": "acme"}),))
         plans = [
-            make_plan("reader", capabilities=(make_mcp_capability(_SERVER, include=("read_*",)),)),
-            make_plan("writer", capabilities=(make_mcp_capability(_SERVER, exclude=("read_*",)),)),
+            scripted_plan(
+                "reader", capabilities=(make_mcp_capability(_SERVER, include=("read_*",)),)
+            ),
+            scripted_plan(
+                "writer", capabilities=(make_mcp_capability(_SERVER, exclude=("read_*",)),)
+            ),
         ]
 
-        async with _runtime(plans, model) as runtime:
-            await runtime.run("reader", "read", identity=caller)
+        async with _host(plans, model) as host:
+            await host.run("reader", "read", identity=caller)
             reader_first = model.offered_tools
-            await runtime.run("writer", "write", identity=caller)
+            await host.run("writer", "write", identity=caller)
             writer_tools = model.offered_tools
-            await runtime.run("reader", "read again", identity=caller)
+            await host.run("reader", "read again", identity=caller)
             reader_again = model.offered_tools
 
         assert reader_first == ("read_orders",)
@@ -236,26 +241,26 @@ class TestConcurrentCallsOverTheSharedToolset:
         blocked_model = ScriptedToolModel(calls=(("blocking_read", {"customer": "acme"}),))
         quick_model = ScriptedToolModel(calls=(("read_orders", {"customer": "beta"}),))
         plans = [
-            make_plan("blocked", capabilities=(make_mcp_capability(_SERVER),)),
-            make_plan("quick", capabilities=(make_mcp_capability(_SERVER),)),
+            scripted_plan("blocked", capabilities=(make_mcp_capability(_SERVER),)),
+            scripted_plan("quick", capabilities=(make_mcp_capability(_SERVER),)),
         ]
         # One engine is built per plan, in plan order, so the models line up
         # with ``plans`` and each agent drives its own script.
         models = iter((blocked_model, quick_model))
-        provider = PydanticAIEngineProvider(model_resolver=lambda target: next(models).as_model())
-        runtime = AgentRuntime(
+        provider = PydanticAIEnginePlugin(model_resolver=lambda target: next(models).as_model())
+        host = AgentHost(
             plans=plans,
             config=_config(),
-            engine_provider=provider,
-            deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+            engine_plugin=provider,
+            deps=CapabilityDepsFactory(),
             container=LoomContainer(),
             mcp_client_factory=provider.mcp_client_factory,
         )
 
-        async with runtime:
-            blocked = asyncio.create_task(runtime.run("blocked", "slow", identity=caller))
+        async with host:
+            blocked = asyncio.create_task(host.run("blocked", "slow", identity=caller))
             await asyncio.wait_for(server.entered.wait(), timeout=5)
-            await asyncio.wait_for(runtime.run("quick", "fast", identity=caller), timeout=5)
+            await asyncio.wait_for(host.run("quick", "fast", identity=caller), timeout=5)
             assert not blocked.done()
             server.released.set()
             await asyncio.wait_for(blocked, timeout=5)
@@ -268,15 +273,15 @@ class TestConcurrentCallsOverTheSharedToolset:
     ) -> None:
         """``tool_timeout_ms`` cancels the call it belongs to, shared toolset or not."""
         model = ScriptedToolModel(calls=(("blocking_read", {"customer": "acme"}),))
-        plan = make_plan(
+        plan = scripted_plan(
             "impatient",
             capabilities=(make_mcp_capability(_SERVER),),
-            policies=make_policies(tool_timeout_ms=100),
+            policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=100),
         )
 
-        async with _runtime([plan], model) as runtime:
+        async with _host([plan], model) as host:
             with pytest.raises(AgentRunError) as failure:
-                await runtime.run("impatient", "slow", identity=caller)
+                await host.run("impatient", "slow", identity=caller)
             server.released.set()
 
         assert failure.value.code is AgentRunErrorCode.TOOL_TIMEOUT
@@ -291,25 +296,25 @@ class TestTheWiringIsChecked:
     ) -> None:
         """A foreign client factory is a boot failure, not 1 + N connections.
 
-        ``create_mcp_client`` opens a toolset of its own, so the runtime would
+        ``create_mcp_client`` opens a toolset of its own, so the host would
         validate one connection's tool filters and every agent would then run
         over another. Engines are built after the clients open, so a grant the
         shared store was never asked to open can only mean this.
         """
         model = ScriptedToolModel()
-        plan = make_plan("clerk", capabilities=(make_mcp_capability(_SERVER),))
-        provider = PydanticAIEngineProvider(model_resolver=lambda target: model.as_model())
-        runtime = AgentRuntime(
+        plan = scripted_plan("clerk", capabilities=(make_mcp_capability(_SERVER),))
+        provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
+        host = AgentHost(
             plans=[plan],
             config=_config(),
-            engine_provider=provider,
-            deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+            engine_plugin=provider,
+            deps=CapabilityDepsFactory(),
             container=LoomContainer(),
             mcp_client_factory=create_mcp_client,
         )
 
         with pytest.raises(AgentCompilationError) as failure:
-            await runtime.__aenter__()
+            await host.__aenter__()
 
         message = str(failure.value)
         assert _SERVER in message
@@ -320,17 +325,17 @@ class TestTheWiringIsChecked:
     ) -> None:
         """Resolving the provider twice is the same hole with a friendlier face."""
         model = ScriptedToolModel()
-        plan = make_plan("clerk", capabilities=(make_mcp_capability(_SERVER),))
-        opener = PydanticAIEngineProvider(model_resolver=lambda target: model.as_model())
-        builder = PydanticAIEngineProvider(model_resolver=lambda target: model.as_model())
-        runtime = AgentRuntime(
+        plan = scripted_plan("clerk", capabilities=(make_mcp_capability(_SERVER),))
+        opener = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
+        builder = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
+        host = AgentHost(
             plans=[plan],
             config=_config(),
-            engine_provider=builder,
-            deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+            engine_plugin=builder,
+            deps=CapabilityDepsFactory(),
             container=LoomContainer(),
             mcp_client_factory=opener.mcp_client_factory,
         )
 
         with pytest.raises(AgentCompilationError):
-            await runtime.__aenter__()
+            await host.__aenter__()

@@ -23,7 +23,7 @@ class Product(TimestampedModel):
 class ProductInterface(RestInterface[Product]):
     prefix = "/products"
     tags = ("Products",)
-    auto = True                                  # ← one flag, full CRUD
+    auto = True  # ← one flag, full CRUD
     pagination_mode = PaginationMode.CURSOR
 ```
 
@@ -48,7 +48,7 @@ class ProductInterface(RestInterface[Product]):
     prefix = "/products"
     tags = ("Products",)
     auto = True
-    include = ("get", "list", "update")   # skips create and delete
+    include = ("get", "list", "update")  # skips create and delete
     pagination_mode = PaginationMode.CURSOR
 ```
 
@@ -73,10 +73,10 @@ A `?profile=with_details` query parameter is accepted on `GET` and list routes.
 
 ## Mix auto-CRUD with custom routes
 
-Use `build_auto_routes()` to inject auto-generated routes alongside explicit ones:
+Use `GeneratedCrud(model).routes(include)` to inject auto-generated routes alongside explicit ones:
 
 ```python
-from loom.rest.autocrud import build_auto_routes
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.model import PaginationMode, RestInterface, RestRoute
 
 from app.product.model import Product
@@ -101,11 +101,11 @@ class ProductInterface(RestInterface[Product]):
             summary="Dispatch restock email job",
             status_code=202,
         ),
-        *build_auto_routes(Product, ()),   # ← full CRUD appended
+        *GeneratedCrud(Product).routes(()),  # ← full CRUD appended
     )
 ```
 
-`build_auto_routes(model, include)` accepts an `include` tuple to restrict generated
+`GeneratedCrud(model).routes(include)` accepts an `include` tuple to restrict generated
 routes — pass `()` for all five.
 
 ## Bootstrap
@@ -118,22 +118,16 @@ In `config/api.yaml`:
 app:
   name: my_store
   code_path: src
-  discovery:
-    mode: modules
-    modules:
-      include:
-        - app.product.model
-        - app.product.interface
+  packages: [app]
   rest:
     backend: fastapi
     title: My Store API
     version: 0.1.0
 
-persistence:
-  cursors:
-    signing: ephemeral
-
 stores:
+  settings:
+    cursors:
+      signing: ephemeral
   default:
     backend: sqlalchemy
     url: ${oc.env:DATABASE_URL,sqlite+aiosqlite:///store.db}
@@ -143,7 +137,7 @@ stores:
 
 ```python
 # main.py
-from loom.rest.fastapi.auto import create_app
+from loom.http.fastapi.app import create_app
 
 app = create_app("config/api.yaml")
 ```

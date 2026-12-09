@@ -3,23 +3,22 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Any
 
 from loom.ai.etl._batch import Batch
 from loom.ai.etl._ledger import SpendLedger
 from loom.core.execution import current_execution
 from loom.core.identity import Identity
 
-from .doubles import AGENT, AcmeActingEngine
+from .doubles import AGENT, AcmeActingEngine, MakeRuntime
 
 
 class TestAnEtlBatch:
     async def test_each_row_runs_as_the_batch_identity_in_an_execution_of_its_own(
-        self, make_runtime: Any
+        self, make_runtime: MakeRuntime
     ) -> None:
         engine = AcmeActingEngine()
         batch = Batch(
-            runtime=make_runtime(engine),
+            host=make_runtime(engine),
             name=AGENT,
             limit=2,
             ledger=SpendLedger(None),

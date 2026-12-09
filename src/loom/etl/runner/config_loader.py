@@ -8,17 +8,17 @@ from typing import Any
 
 import msgspec
 
+from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config import (
     ConfigContext,
     ConfigError,
-    ConfigKey,
     ConfigResolver,
-    with_default_resolvers,
+    ConfigSection,
 )
-from loom.core.config.aws import inherit_aws, written_aws
+from loom.core.config.application import LoadedConfig
 from loom.core.config.convert import convert_config
-from loom.core.config.overrides import load_application_config
-from loom.core.environment import Environment, config_source_paths, resolve_environment
+from loom.core.connections.aws import AwsClientConfig
+from loom.core.environment import Environment
 from loom.etl._uri import is_cloud_path
 from loom.etl.lineage._config import ETLObservabilityConfig
 from loom.etl.storage._config import (
@@ -55,11 +55,11 @@ def _load_yaml(
     Raises:
         loom.core.config.ConfigError: When the file cannot be read or parsed,
             the ``storage:`` key is absent, a keyed collection holds a
-            duplicate key or mixes list and mapping forms, or the config
-            shape is invalid, including a profile with an unknown field.
-        ValueError: When a mapping entry carries a ``name`` different from
-            its key, a ``path.profile`` is not declared in ``storage.profiles``,
-            or a profile carries ``uri``.
+            duplicate key or mixes list and mapping forms, the config
+            shape is invalid, including a profile with an unknown field, a
+            mapping entry carries a ``name`` different from its key, a
+            ``path.profile`` is not declared in ``storage.profiles``, or a
+            profile carries ``uri``.
     """
     return _parse_sections(_load_context(path, resolvers=resolvers))
 
@@ -93,13 +93,12 @@ def _load_context(
             or a keyed collection holds a duplicate key or mixes list and
             mapping forms.
     """
-    resolved = resolve_environment(environment)
-    return load_application_config(
-        *config_source_paths(path, resolved),
-        resolvers=with_default_resolvers(resolvers),
-        keyed=STORAGE_KEYED_COLLECTIONS,
-        environment=resolved,
-    )
+    return LoadedConfig.from_sources(
+        path,
+        environment=environment,
+        resolvers=with_built_in_resolvers(resolvers),
+        keyed_collections=STORAGE_KEYED_COLLECTIONS,
+    ).config
 
 
 def config_dir(path: str) -> Path:
@@ -125,17 +124,17 @@ def _parse_sections(ctx: ConfigContext) -> tuple[StorageConfig, ETLObservability
     A declared ``storage.dynamodb`` takes every key it does not set from ``aws:``.
 
     Raises:
-        loom.core.config.ConfigError: When the ``storage:`` key is absent or
-            a section shape, ``aws:`` included, is invalid.
-        ValueError: When a keyed entry or a ``path.profile`` is invalid.
+        loom.core.config.ConfigError: When the ``storage:`` key is absent, a
+            section shape, ``aws:`` included, is invalid, or a keyed entry or a
+            ``path.profile`` is invalid.
     """
-    raw = ctx.section(ConfigKey.STORAGE, dict)
+    raw = ctx.section(ConfigSection.STORAGE, dict)
     dynamodb = raw.get("dynamodb")
     if isinstance(dynamodb, Mapping):
-        raw["dynamodb"] = inherit_aws(written_aws(ctx), dynamodb, "storage.dynamodb")
+        raw["dynamodb"] = AwsClientConfig.inherit(ctx, dynamodb, "storage.dynamodb")
     storage_config = _convert_storage(normalise_storage_section(raw))
     obs_config = ctx.section_or_default(
-        ConfigKey.OBSERVABILITY,
+        ConfigSection.OBSERVABILITY,
         ETLObservabilityConfig,
         ETLObservabilityConfig(),
     )
@@ -159,6 +158,6 @@ def _convert_storage(raw: dict[str, Any]) -> StorageConfig:
         return convert_config(raw, StorageConfig, strict=False)
     except msgspec.ValidationError as exc:
         raise ConfigError(
-            f"Config section {ConfigKey.STORAGE.value!r} failed validation as "
+            f"Config section {ConfigSection.STORAGE.value!r} failed validation as "
             f"{StorageConfig.__name__!r}: {exc}"
         ) from exc

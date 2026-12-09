@@ -6,11 +6,9 @@ from typing import Any, Protocol, TypeGuard, TypeVar
 
 import msgspec
 
-from loom.core.model.introspection import (
-    extract_model_from_hint,
-    get_relations,
-    resolve_type_hints,
-)
+from loom.core.errors import InvalidType
+from loom.core.model.inference import AnnotatedClass, Annotation
+from loom.core.model.introspection import ModelDeclaration
 
 _MISSING = object()
 
@@ -18,9 +16,7 @@ _MISSING = object()
 def _related_values(obj: Any, relation: str) -> list[Any]:
     related = getattr(obj, relation, _MISSING)
     if related is _MISSING:
-        raise RuntimeError(
-            f"Relation loader requires relation '{relation}' on {type(obj).__name__}"
-        )
+        raise InvalidType(f"Relation loader requires relation '{relation}' on {type(obj).__name__}")
     if related is msgspec.UNSET:
         return []
     if related is None:
@@ -268,7 +264,7 @@ class _MemoryJoinFieldsLoader:
         ]
 
 
-def make_memory_loader(loader: Any, rel_name: str) -> Any:
+def build_memory_loader(loader: Any, rel_name: str) -> Any:
     """Convert a public loader descriptor to its memory-path counterpart.
 
     Args:
@@ -303,15 +299,15 @@ def find_relation_name_for_loader(loader: Any, parent_model: type) -> str | None
     if loader.via is not None:
         return loader.via
 
-    hints = resolve_type_hints(parent_model)
+    hints = AnnotatedClass(parent_model).type_hints()
     if not hints:
         return None
 
     target_model = loader.model
-    for rel_name in get_relations(parent_model):
+    for rel_name in ModelDeclaration(parent_model).relations:
         hint = hints.get(rel_name)
         if hint is None:
             continue
-        if extract_model_from_hint(hint) is target_model:
+        if Annotation(hint).model_type() is target_model:
             return rel_name
     return None

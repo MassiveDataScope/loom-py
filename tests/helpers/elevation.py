@@ -6,10 +6,10 @@ from dataclasses import dataclass, field
 
 from loom.core.authz import Permission, RoleCatalog
 from loom.core.model.privilege import READ_WRITE
-from loom.core.model.scoped import ScopeColumn, ScopedTable
-from loom.core.persistence.elevation import ScopedElevationSink, ScopedTables
-from loom.core.repository.sqlalchemy.rls import SQLAlchemyStoreElevation
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
+from loom.core.stores.elevation import ScopedElevationSink
+from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
+from loom.stores.sqlalchemy.session_manager import SessionManager
 
 MANAGE = Permission("members.manage")
 
@@ -29,7 +29,7 @@ class _Declaring(SQLAlchemyStoreElevation):
     def __init__(self, manager: SessionManager, elevable: tuple[str, ...]) -> None:
         super().__init__(manager)
         columns = tuple(ScopeColumn(scope, scope, "write", elevable=True) for scope in elevable)
-        self._tables = {(None, "elevable"): ScopedTable(None, "elevable", columns, READ_WRITE)}
+        self._tables = ScopedTables((ScopedTable(None, "elevable", columns, READ_WRITE),))
 
     def scoped_tables(self) -> ScopedTables:
         return self._tables

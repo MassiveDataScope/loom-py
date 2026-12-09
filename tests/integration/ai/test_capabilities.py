@@ -43,7 +43,7 @@ from pydantic_ai.tools import Tool
 from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 
 from loom.ai.abc import AgentEngine, ToolResultEvent, ToolsetContext
-from loom.ai.compiler._plan import (
+from loom.ai.compiler import (
     CompiledMcpCapability,
     CompiledNativeCapability,
     CompiledPythonCapability,
@@ -52,7 +52,7 @@ from loom.ai.compiler._plan import (
     CompiledUsecaseCapability,
 )
 from loom.ai.declarative import PolicySpec
-from loom.ai.engines.pydantic_ai import PydanticAIEngineProvider, _capabilities
+from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin, _capabilities
 from loom.ai.engines.pydantic_ai._events import translate
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.errors import (
@@ -62,7 +62,7 @@ from loom.ai.errors import (
     AgentRunErrorCode,
     run_error_class,
 )
-from loom.ai.runtime import AgentRunError, AgentRuntime
+from loom.ai.execution import AgentHost, AgentRunError
 from loom.composition._ai import AgentDepsFactory
 from loom.core.bootstrap import create_kernel
 from loom.core.command import Command
@@ -73,15 +73,15 @@ from loom.core.errors import Forbidden
 from loom.core.execution import ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity, current_identity
 from loom.core.model.redaction import Dsn
-from loom.core.sql.abc import SqlColumn, SqlQueryResult
-from loom.core.sql.config import SqlConfig, SqlConnectionConfig
-from loom.core.sql.service import SqlQueryService
+from loom.core.stores.sql.abc import SqlColumn, SqlQueryResult
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.core.stores.sql.service import SqlQueryService
 from loom.core.use_case import Caller
 from loom.core.use_case.invoker import ApplicationInvoker, EntityInvoker
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
+from tests.helpers.agents import TEST_POLICIES, scripted_plan
 from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
-from tests.integration.ai.conftest import make_plan, make_policies
 
 _HARNESS_MISSING = pytest.mark.skipif(
     importlib.util.find_spec("pydantic_ai_harness") is None,
@@ -505,8 +505,8 @@ def build_engine(
     policies: PolicySpec | None = None,
 ) -> AgentEngine:
     """Build the real adapter for a plan carrying ``capabilities``."""
-    provider = PydanticAIEngineProvider(model_resolver=lambda target: model.as_model())
-    plan = make_plan("analyst", capabilities=tuple(capabilities), policies=policies)
+    provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
+    plan = scripted_plan("analyst", capabilities=tuple(capabilities), policies=policies)
     return provider.create_engine(plan, deps=deps, container=container)  # type: ignore[arg-type]
 
 
@@ -709,7 +709,7 @@ class TestInvocation:
 
     def test_refuses_the_build_when_the_container_holds_a_bound_invoker(self) -> None:
         kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
-        kernel.container.register_instance(ApplicationInvoker, kernel.app.for_identity(ANALYST))
+        kernel.container.register_instance(ApplicationInvoker, kernel.invoker.for_identity(ANALYST))
         capabilities = (usecase_capability(),)
         model = ScriptedToolModel(calls=())
         deps = CapabilityDepsFactory()
@@ -873,7 +873,7 @@ class TestSupportedCapabilityKinds:
         self,
     ) -> None:
         """Every kind the adapter can serve is announced, ``a2a`` included."""
-        kinds = PydanticAIEngineProvider().supported_capability_kinds()
+        kinds = PydanticAIEnginePlugin().supported_capability_kinds()
 
         assert kinds == frozenset({"usecase", "sql", "mcp", "skills", "python", "a2a", "native"})
 
@@ -973,7 +973,7 @@ class TestSkillsCapability:
         from pydantic_ai_harness import Skills
 
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing", "forecast"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing", "forecast"),))
 
         capabilities = _capabilities.build_capabilities(plan)
 
@@ -987,7 +987,7 @@ class TestSkillsCapability:
         from pydantic_ai_harness import Skills
 
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing"),))
 
         skills = _capabilities.build_capabilities(plan)[0]
 
@@ -1001,7 +1001,7 @@ class TestSkillsCapability:
         from pydantic_ai.workspaces.readonly import ReadOnlyWorkspace
 
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing"),))
 
         skills = _capabilities.build_capabilities(plan)[0]
 
@@ -1023,7 +1023,7 @@ class TestSkillsCapability:
             deps=CapabilityDepsFactory(),
         )
 
-        with pytest.raises(AgentRunError, match="invented"), ExecutionScope(ANALYST):
+        with pytest.raises(AgentRunError, match="ValueError"), ExecutionScope(ANALYST):
             await engine.run("hello", identity=ANALYST)
 
     def test_builds_no_toolset_when_the_capability_is_skills(
@@ -1031,7 +1031,7 @@ class TestSkillsCapability:
     ) -> None:
         """A skill is prompt material: it publishes no tool to guard."""
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing"),))
 
         assert _capabilities.build_toolsets(plan, app_container, mcp=SharedMcpToolsets()) == ()
 
@@ -1039,7 +1039,7 @@ class TestSkillsCapability:
         self,
     ) -> None:
         """A plan without a library asks nothing of the optional harness."""
-        plan = make_plan(capabilities=(sql_capability(),))
+        plan = scripted_plan(capabilities=(sql_capability(),))
 
         assert _capabilities.build_capabilities(plan) == ()
 
@@ -1070,7 +1070,7 @@ class TestSkillsCapability:
 BACKEND_CANARY = "clickhouse://reports.internal:8123 relation public.salaries missing"
 """Backend detail planted in a failure; no byte of it may reach the model."""
 
-REPLAYING_POLICIES = make_policies(retries=2)
+REPLAYING_POLICIES = msgspec.structs.replace(TEST_POLICIES, retries=2)
 """The real default: a retriable failure replays the whole run twice more."""
 
 
@@ -1394,7 +1394,7 @@ class TestEngineSignalsSurviveTheGuard:
             model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
-            policies=make_policies(retries=2),
+            policies=msgspec.structs.replace(TEST_POLICIES, retries=2),
         )
 
         with ExecutionScope(ANALYST):
@@ -1425,7 +1425,7 @@ class TestEngineSignalsSurviveTheGuard:
         with pytest.raises(AgentRunError) as failure, ExecutionScope(ANALYST):
             await engine.run("hello", identity=ANALYST)
 
-        assert "deferred" in str(failure.value).lower()
+        assert str(failure.value) == "UserError"
         assert "refused" not in model.shown
 
 
@@ -1845,7 +1845,7 @@ class TestIdentityReachesTheExecutor:
             capabilities=(whoami_capability(),),
             model=model,
             container=kernel.container,
-            deps=AgentDepsFactory(kernel.app),
+            deps=AgentDepsFactory(kernel.invoker),
         )
         return engine, model
 
@@ -1882,22 +1882,22 @@ class TestIdentityReachesTheExecutor:
 
 class TestTheRuntimeStartChecksTheInvoker:
     @staticmethod
-    def _runtime(container: LoomContainer, provider: CountingEngineProvider) -> AgentRuntime:
-        return AgentRuntime(
-            plans=[make_plan("analyst", capabilities=(whoami_capability(),))],
+    def _host(container: LoomContainer, provider: CountingEngineProvider) -> AgentHost:
+        return AgentHost(
+            plans=[scripted_plan("analyst", capabilities=(whoami_capability(),))],
             config=make_ai_config(),
-            engine_provider=provider,  # type: ignore[arg-type]
+            engine_plugin=provider,
             deps=StubDepsFactory(),
             container=container,
         )
 
     async def test_refuses_an_invoker_bound_after_the_kernel_was_created(self) -> None:
         kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
-        kernel.container.register_instance(ApplicationInvoker, kernel.app.for_identity(ANALYST))
+        kernel.container.register_instance(ApplicationInvoker, kernel.invoker.for_identity(ANALYST))
         provider = CountingEngineProvider()
 
         with pytest.raises(AgentCompilationError) as failure:
-            async with self._runtime(kernel.container, provider):
+            async with self._host(kernel.container, provider):
                 pass
 
         assert [issue.code for issue in failure.value.issues] == [AgentErrorCode.INVOKER_BOUND]
@@ -1909,7 +1909,7 @@ class TestTheRuntimeStartChecksTheInvoker:
         provider = CountingEngineProvider()
 
         with pytest.raises(AgentCompilationError) as failure:
-            async with self._runtime(LoomContainer(), provider):
+            async with self._host(LoomContainer(), provider):
                 pass
 
         issues = failure.value.issues
@@ -1921,7 +1921,7 @@ class TestTheRuntimeStartChecksTheInvoker:
         kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
         provider = CountingEngineProvider()
 
-        async with self._runtime(kernel.container, provider):
+        async with self._host(kernel.container, provider):
             pass
 
         assert provider.calls == ["analyst"]

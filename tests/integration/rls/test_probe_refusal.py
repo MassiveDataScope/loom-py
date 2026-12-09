@@ -17,8 +17,8 @@ from sqlalchemy.engine import make_url
 
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.model import BaseModel, ColumnField
-from loom.core.persistence.profile import WORKER_PROFILE
-from loom.core.repository.sqlalchemy.backend import SQLAlchemyBackend
+from loom.core.stores.profile import WORKER_PROFILE
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from tests.helpers.persistence import build_backend
 from tests.integration.rls.conftest import execute, scalar
 
@@ -28,7 +28,7 @@ _Schema = Callable[..., Awaitable[str]]
 
 
 @pytest.fixture
-def probe_schema(module_database_uri: str, created_roles: set[str]) -> _Schema:
+def probe_schema(database_uri: str, created_roles: set[str]) -> _Schema:
     """Create a schema, run *statements* in it as the superuser, return a plain user's URL.
 
     The user is neither superuser nor bypass, and its search path is that schema alone.
@@ -39,14 +39,14 @@ def probe_schema(module_database_uri: str, created_roles: set[str]) -> _Schema:
         password = secrets.token_urlsafe(12)
         created_roles.add(name)
         await execute(
-            module_database_uri,
+            database_uri,
             f"CREATE ROLE {name} LOGIN PASSWORD '{password}'",
             f"CREATE SCHEMA {name}",
             f"GRANT USAGE ON SCHEMA {name} TO {name}",
             f"ALTER ROLE {name} SET search_path = {name}",
             *(statement.format(schema=name) for statement in statements),
         )
-        url = make_url(module_database_uri).set(username=name, password=password)
+        url = make_url(database_uri).set(username=name, password=password)
         return url.render_as_string(hide_password=False)
 
     return create
@@ -54,7 +54,7 @@ def probe_schema(module_database_uri: str, created_roles: set[str]) -> _Schema:
 
 async def _probe(url: str) -> None:
     ctx = ConfigContext.from_dict({"stores": {"default": {"backend": "sqlalchemy", "url": url}}})
-    wiring = build_backend(SQLAlchemyBackend(), ctx, (), WORKER_PROFILE, connection_only=True)
+    wiring = build_backend(SQLAlchemyStorePlugin(), ctx, (), WORKER_PROFILE, connection_only=True)
     wiring.prepare_models(())
     await wiring.startup_checks()
 
@@ -104,22 +104,25 @@ class TestProbeRefusal:
 
     async def test_create_all_as_a_superuser_is_refused_before_creating_anything(
         self,
-        module_database_uri: str,
+        database_uri: str,
     ) -> None:
         store = {
             "backend": "sqlalchemy",
-            "url": module_database_uri,
+            "url": database_uri,
             "schema": {"mode": "create_all"},
         }
         cursors = {"cursors": {"signing": "ephemeral"}}
-        ctx = ConfigContext.from_dict({"stores": {"default": store}, "persistence": cursors})
-        wiring = build_backend(SQLAlchemyBackend(), ctx, (_Plain,), WORKER_PROFILE)
+        ctx = ConfigContext.from_dict(
+            {
+                "stores": {"default": store, "settings": cursors},
+            }
+        )
+        wiring = build_backend(SQLAlchemyStorePlugin(), ctx, (_Plain,), WORKER_PROFILE)
         wiring.prepare_models((_Plain,))
 
         with pytest.raises(ConfigError, match=r"stores\.default\.url connects as a superuser"):
             await wiring.startup_checks()
 
         assert (
-            await scalar(module_database_uri, "SELECT to_regclass('privileged_create_all_rows')")
-            is None
+            await scalar(database_uri, "SELECT to_regclass('privileged_create_all_rows')") is None
         )

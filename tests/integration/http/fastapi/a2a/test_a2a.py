@@ -1,0 +1,1104 @@
+"""Inbound A2A surface: card, JSON-RPC methods and streaming parity (T135, T136).
+
+Drives ``mount_a2a_endpoints`` over a live :class:`AgentHost` backed by
+scripted engines, asserting ``specs/001-ai-agent-layer/contracts/a2a.md``:
+the published card validates against the A2A SDK, the streamed events are the
+same union the HTTP surface projects (FR-039a), the capability wiring never
+reaches the wire (FR-030a), unsupported methods answer a named JSON-RPC error,
+and only the card is anonymous (FR-041b).
+
+The application is wired with the real
+:class:`~loom.http.auth.middleware.AuthenticationMiddleware`, so the exclusion
+``mount_a2a_endpoints`` registers is exercised end to end instead of simulated.
+Nothing here touches the network: engines replay a script and every request
+goes through an in-process ASGI transport.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import AsyncIterator, Callable, Mapping
+from typing import Any, cast
+
+import msgspec
+import pytest
+from a2a.compat.v0_3.types import AgentCard
+from fastapi import FastAPI
+from starlette.types import ASGIApp
+
+from loom.ai.a2a.card import card_path
+from loom.ai.abc import (
+    AgentEvent,
+    Conversation,
+    ErrorEvent,
+    FinalEvent,
+    HealthState,
+    HealthStatus,
+    TextDeltaEvent,
+    ToolCallEvent,
+    ToolResultEvent,
+)
+from loom.ai.config import A2AConfig
+from loom.ai.errors import (
+    AgentCompilationError,
+    AgentErrorCode,
+    AgentRunError,
+    AgentRunErrorCode,
+)
+from loom.ai.event import AiEvent, AiKey
+from loom.ai.transport import TransportError
+from loom.core.config.errors import ConfigError
+from loom.core.identity import Identity
+from loom.core.log_names import LogField
+from loom.core.model import loom_type
+from loom.core.model.redaction import Dsn
+from loom.core.observability.event import Scope
+from loom.core.observability.observability import Observability
+from loom.http.asgi import BodyTooLarge
+from loom.http.fastapi.a2a.server import mount_a2a_endpoints
+from loom.testing import make
+from tests.helpers.agent_apps import (
+    A2A_BASE_URL,
+    A2A_PREFIX,
+    AGENTS_PREFIX,
+    A2AMessage,
+    A2ASurface,
+    AgentAppFactory,
+    AgentHostFactory,
+    AgentsSurface,
+    AuthenticationExcluding,
+)
+from tests.helpers.agents import (
+    ACTIVE_ENDPOINT,
+    AGENT,
+    OPEN_STATE_SHAPE,
+    OUTPUT_TWINS,
+    ConversationRecorder,
+    RecordingDepsFactory,
+    conversational_plan,
+    plan_with_output,
+    scripted_plan,
+)
+from tests.helpers.ai import (
+    DEFAULT_OUTPUT,
+    DEFAULT_USAGE,
+    ScriptedEngine,
+    StubDepsFactory,
+    make_ai_config,
+)
+from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
+from tests.helpers.lifecycle import EventCollector
+from tests.helpers.loggers import CapturedLog
+from tests.helpers.openapi import AppSurface
+from tests.helpers.sse import SseBody
+
+# Distinctive strings the redaction assertions look for: none of them may ever
+# reach an external caller (FR-030a).
+_SECRET_TOOL = "reporting_warehouse_query"
+_SECRET_ARGUMENT = "SELECT margin FROM internal_pricing"
+_SECRET_SUMMARY = "17 rows from internal_pricing"
+
+# Failure texts an external caller must never see: the first is the shape
+# ``AgentRunError`` carries (capability key plus budget), the second the shape
+# an unhandled exception carries (file path and DSN).
+_FAILING_CODE = AgentRunErrorCode.TOOL_TIMEOUT
+_RUN_CANARY = "tool 'usecase_pricing.recalculate' exceeded tool_timeout_ms (5000)"
+_FAILING_SCRIPT = (make(ErrorEvent, code=_FAILING_CODE, message=_RUN_CANARY),)
+"""A run that fails with the timeout code, its message carrying the canary."""
+_TOOL_SCRIPT = (
+    TextDeltaEvent(text="Demand rose "),
+    ToolCallEvent(tool=_SECRET_TOOL, call_id="call-1", arguments={"query": _SECRET_ARGUMENT}),
+    ToolResultEvent(call_id="call-1", ok=True, summary=_SECRET_SUMMARY),
+    FinalEvent(output=DEFAULT_OUTPUT, usage=DEFAULT_USAGE),
+)
+"""A run exercising every member of the event union."""
+_CATCH_ALL_CANARY = "/srv/loom/secrets.yaml: clickhouse://root:hunter2@analytics.internal"
+
+
+class ExplodingEngine:
+    """Engine double whose stream fails with an exception nothing anticipates.
+
+    Its message carries the shapes an unhandled exception typically leaks, so
+    the catch-all's redaction is observable end to end rather than asserted on
+    a stub error string.
+    """
+
+    def run_stream(
+        self,
+        prompt: str,
+        *,
+        identity: Identity,
+        conversation: Conversation | None = None,
+        state: object | None = None,
+    ) -> Any:
+        """Return a stream whose entry raises before any event exists."""
+        del prompt, identity, conversation, state
+        return _FailingStream()
+
+    async def run(
+        self,
+        prompt: str,
+        *,
+        identity: Identity,
+        conversation: Conversation | None = None,
+        state: object | None = None,
+    ) -> object:
+        """Fail the same way the stream does; the host drives the stream."""
+        del prompt, identity, conversation, state
+        raise RuntimeError(_CATCH_ALL_CANARY)
+
+    async def health(self) -> HealthStatus:
+        """Report a healthy engine: the failure is per run, not per probe."""
+        return HealthStatus(status=HealthState.OK)
+
+
+class _FailingStream:
+    """Engine session whose entry raises, like a broken provider connection."""
+
+    async def __aenter__(self) -> AsyncIterator[AgentEvent]:
+        raise RuntimeError(_CATCH_ALL_CANARY)
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        return None
+
+
+class TestCard:
+    """The published card is a valid A2A card and says nothing about the wiring."""
+
+    async def test_validates_against_the_sdk_when_it_publishes_the_card(
+        self, agent_app: AgentAppFactory
+    ) -> None:
+        """T135: the served card validates against the A2A SDK's own model.
+
+        ``a2a.compat.v0_3.types.AgentCard`` is the pydantic model of the SDK's
+        JSON representation, validating the exact camelCase document served on
+        the wire.  ``a2a.utils.parse_agent_card`` is deliberately not used: it
+        goes through protobuf and rewrites legacy 0.3 fields, so a card could
+        "pass" only because the parser edited it first.
+        """
+        async with agent_app() as served:
+            response = await served.client.get(card_path(AGENT, prefix=A2A_PREFIX))
+
+        card = AgentCard.model_validate(response.json())
+        assert card.name == AGENT
+        assert card.url == f"{A2A_BASE_URL}{A2A_PREFIX}/{AGENT}"
+        assert card.capabilities.streaming is True
+
+    async def test_does_not_publish_the_wiring_when_it_publishes_the_card(
+        self, agent_app: AgentAppFactory
+    ) -> None:
+        """Instructions and capability wiring never appear in the card."""
+        async with agent_app() as served:
+            response = await served.client.get(card_path(AGENT, prefix=A2A_PREFIX))
+
+        assert "answer" not in response.text
+        assert "fake-model" not in response.text
+
+    async def test_serves_the_card_without_credentials_when_authentication_is_enabled(
+        self, agent_app: AgentAppFactory
+    ) -> None:
+        """The card path is the sole authentication exclusion (FR-041b)."""
+        async with agent_app() as served:
+            response = await served.client.get(card_path(AGENT, prefix=A2A_PREFIX))
+
+        assert response.status_code == 200
+
+
+class TestOptionality:
+    """With no ``ai.a2a`` section nothing at all is published (T149, FR-041)."""
+
+    async def test_mounts_no_routes_when_there_is_no_a2a_section(
+        self, agent_host: AgentHostFactory
+    ) -> None:
+        """No section means no card route and no invocation route."""
+        config = make_ai_config(endpoints={AGENT: ACTIVE_ENDPOINT})
+        plans = [scripted_plan(AGENT)]
+        host = agent_host(config=config, plans=plans)
+
+        async with host:
+            app = FastAPI()
+            mount_a2a_endpoints(app, host=host, config=config, plans=plans)
+
+        assert not AppSurface(app).paths_under(A2A_PREFIX)
+
+    async def test_does_not_publish_an_agent_without_a_compiled_plan(
+        self, agent_app: AgentAppFactory
+    ) -> None:
+        """A name in ``expose`` with no compiled agent is not published."""
+        a2a = A2AConfig(base_url=Dsn(A2A_BASE_URL), expose=(AGENT, "ghost"))
+        async with agent_app(a2a=a2a) as served:
+            paths = AppSurface(served.app).paths()
+
+        assert f"{A2A_PREFIX}/ghost" not in paths
+        assert f"{A2A_PREFIX}/{AGENT}" in paths
+
+
+class TestStateSurfaceRefusal:
+    """A stateful artifact and A2A exposure are refused together (T306, FR-014, AC-012)."""
+
+    async def test_fails_to_start_when_a_stateful_artifact_is_exposed_over_a2a(
+        self, agent_app: AgentAppFactory
+    ) -> None:
+        """Both halves of the conflict are named: the artifact and the surface."""
+        plans = [scripted_plan(AGENT, state=OPEN_STATE_SHAPE)]
+        with pytest.raises(AgentCompilationError) as raised:
+            async with agent_app(plans=plans):
+                pass  # pragma: no cover - binding fails before the body runs
+
+        issue = raised.value.issues[0]
+        assert issue.code is AgentErrorCode.STATE_SURFACE_UNSUPPORTED
+        assert AGENT in issue.message
+        assert "a2a" in issue.message
+
+    async def test_starts_when_a_stateful_artifact_is_not_exposed_over_a2a(
+        self, agent_app: AgentAppFactory
+    ) -> None:
+        """The same declared state boots when ``ai.a2a.expose`` does not name it."""
+        plans = [scripted_plan(AGENT, state=OPEN_STATE_SHAPE)]
+        a2a = A2AConfig(base_url=Dsn(A2A_BASE_URL), expose=("other",))
+        async with agent_app(plans=plans, a2a=a2a) as served:
+            paths = AppSurface(served.app).paths()
+
+        assert f"{A2A_PREFIX}/{AGENT}" not in paths
+
+    async def test_starts_when_a_stateless_artifact_is_exposed_over_a2a(
+        self, agent_app: AgentAppFactory
+    ) -> None:
+        """An artifact declaring no state is published over A2A normally."""
+        plans = [scripted_plan(AGENT)]
+        async with agent_app(plans=plans) as served:
+            paths = AppSurface(served.app).paths()
+
+        assert f"{A2A_PREFIX}/{AGENT}" in paths
+
+
+class TestMethods:
+    """``message/send`` runs the agent; every other method answers explicitly."""
+
+    async def test_returns_a_terminal_task_when_it_sends_a_message(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        """``message/send`` answers a task already in a terminal state."""
+        async with agent_app() as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/send").body(),
+                headers=caller_headers,
+            )
+
+        body = response.json()
+        assert body["id"] == 7
+        assert body["result"]["status"]["state"] == "completed"
+        assert body["result"]["artifacts"][0]["parts"][0]["data"] == DEFAULT_OUTPUT
+
+    @pytest.mark.parametrize(
+        "method",
+        [
+            "tasks/get",
+            "tasks/list",
+            "tasks/cancel",
+            "tasks/resubscribe",
+            "tasks/pushNotificationConfig/set",
+        ],
+    )
+    async def test_responds_an_explicit_error_when_the_method_is_unsupported(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str], method: str
+    ) -> None:
+        """Unsupported methods are HTTP 200 with a ``-32004`` naming the method."""
+        async with agent_app() as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", json=A2AMessage(method).body(), headers=caller_headers
+            )
+
+        body = response.json()
+        assert response.status_code == 200
+        assert body["error"]["code"] == -32004
+        assert body["error"]["data"]["method"] == method
+        assert body["id"] == 7
+
+
+@pytest.mark.parametrize(("library", "cls", "answer"), OUTPUT_TWINS)
+class TestOutputProjection:
+    """Both A2A paths carry the answer as builtins (SC-001)."""
+
+    async def test_send_message_body_carries_the_hook_payload(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        library: str,
+        cls: type[Any],
+        answer: object,
+    ) -> None:
+        """``message/send``'s data part is a JSON object equal to the hook payload."""
+        del library
+        plan = plan_with_output(cls, name=AGENT)
+        engines = {AGENT: ScriptedEngine(script=(FinalEvent(output=answer, usage=DEFAULT_USAGE),))}
+        async with agent_app(plans=(plan,), engines=engines) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/send").body(),
+                headers=caller_headers,
+            )
+
+        body = response.json()
+        assert body["result"]["artifacts"][0]["parts"][0]["data"] == loom_type(cls).to_builtins(
+            answer
+        )
+
+    async def test_stream_output_artifact_carries_the_hook_payload(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        library: str,
+        cls: type[Any],
+        answer: object,
+    ) -> None:
+        """``message/stream``'s output artifact is a JSON object equal to the hook payload."""
+        del library
+        plan = plan_with_output(cls, name=AGENT)
+        engines = {AGENT: ScriptedEngine(script=(FinalEvent(output=answer, usage=DEFAULT_USAGE),))}
+        async with agent_app(plans=(plan,), engines=engines) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/stream").body(),
+                headers=caller_headers,
+            )
+
+        assert SseBody(response.text).output_artifact() == loom_type(cls).to_builtins(answer)
+
+
+class TestStreaming:
+    """``message/stream`` projects the same union the HTTP surface projects."""
+
+    async def test_emits_the_initial_task_and_the_projected_events(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        """The stream opens with the task and closes on a final status update."""
+        engines = {AGENT: ScriptedEngine(script=_TOOL_SCRIPT)}
+        async with agent_app(engines=engines) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/stream").body(),
+                headers=caller_headers,
+            )
+
+        results = SseBody(response.text).rpc_results()
+        assert [result["kind"] for result in results] == [
+            "task",
+            "artifact-update",
+            "status-update",
+            "status-update",
+            "artifact-update",
+            "status-update",
+        ]
+        assert results[-1]["final"] is True
+
+    async def test_does_not_publish_the_capability_when_the_run_uses_a_tool(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        """Neither the capability key, its arguments nor the summary reach the wire."""
+        engines = {AGENT: ScriptedEngine(script=_TOOL_SCRIPT)}
+        async with agent_app(engines=engines) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/stream").body(),
+                headers=caller_headers,
+            )
+
+        assert _SECRET_TOOL not in response.text
+        assert _SECRET_ARGUMENT not in response.text
+        assert _SECRET_SUMMARY not in response.text
+        assert "call-1" not in response.text
+
+    async def test_publishes_only_the_opaque_ordinal_when_the_run_uses_a_tool(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        """A tool call publishes ``step n/m`` and nothing else."""
+        engines = {AGENT: ScriptedEngine(script=_TOOL_SCRIPT)}
+        async with agent_app(engines=engines) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/stream").body(),
+                headers=caller_headers,
+            )
+
+        working = SseBody(response.text).rpc_results()[2]
+        assert working["status"]["message"]["parts"] == [{"kind": "text", "text": "step 1/8"}]
+
+    async def test_projects_the_same_events_as_the_http_surface(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        """T136: both surfaces are projections of one union (FR-039a).
+
+        The same scripted run is served over ``/agents/{name}/stream`` and over
+        ``message/stream``; the events correspond one for one, with the single
+        documented difference that ``final`` projects to two A2A events. The
+        leading A2A frame is the task envelope, which has no HTTP twin.
+        """
+        engines = {AGENT: ScriptedEngine(script=_TOOL_SCRIPT)}
+        async with agent_app(engines=engines, surfaces=(A2ASurface(), AgentsSurface())) as served:
+            http = await served.client.post(
+                f"{AGENTS_PREFIX}/{AGENT}/stream", json={"prompt": "hello"}, headers=caller_headers
+            )
+            a2a = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/stream").body(),
+                headers=caller_headers,
+            )
+
+        projected = [result["kind"] for result in SseBody(a2a.text).rpc_results()[1:]]
+        assert SseBody(http.text).names() == ["text_delta", "tool_call", "tool_result", "final"]
+        assert projected == [
+            "artifact-update",
+            "status-update",
+            "status-update",
+            "artifact-update",
+            "status-update",
+        ]
+
+
+class TestUsageOnTheAgentSpan:
+    """A2A publishes what a run spent, exactly as the HTTP surface does.
+
+    Both surfaces close a ``Scope.AGENT`` span named ``agent_run``, so an
+    operator querying the cost across agent spans must not get an answer that
+    depends on which surface the caller happened to use.
+    """
+
+    @staticmethod
+    async def _closing_meta(
+        agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> Mapping[str, object]:
+        recorder = EventCollector()
+        async with agent_app(observability=Observability([recorder])) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/send").body(),
+                headers=caller_headers,
+            )
+            assert response.status_code == 200
+        return recorder.closing(Scope.AGENT).meta
+
+    async def test_publishes_the_run_cost_when_it_sends_a_message(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        """``message/send`` closes its span with the counters of the run."""
+        meta = await self._closing_meta(agent_app, caller_headers)
+
+        assert meta["gen_ai.usage.requests"] == DEFAULT_USAGE.requests
+        assert meta["gen_ai.usage.tool_calls"] == DEFAULT_USAGE.tool_calls
+        assert meta["gen_ai.usage.cost"] == pytest.approx(0.0021)
+        assert meta["gen_ai.usage.cost_known"] is True
+
+
+class TestFailureRedaction:
+    """A failed run publishes its stable code and nothing else (T151 B1, B2)."""
+
+    async def test_does_not_return_the_failure_message_when_the_run_fails(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        """``message/send`` never echoes ``AgentRunError.message``.
+
+        The failure text names the capability key and its budget — the very
+        wiring the card and the stream redact — so publishing it on the other
+        method of the same endpoint would be a leak beside a guarantee.
+        """
+        engines = {AGENT: ScriptedEngine(script=_FAILING_SCRIPT)}
+        async with agent_app(engines=engines) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/send").body(),
+                headers=caller_headers,
+            )
+
+        assert _RUN_CANARY not in response.text
+        assert "usecase_pricing" not in response.text
+
+    async def test_returns_the_stable_code_when_the_run_fails(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The caller still gets the code, plus a fixed catalogue detail."""
+        engines = {AGENT: ScriptedEngine(script=_FAILING_SCRIPT)}
+        async with agent_app(engines=engines) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/send").body(),
+                headers=caller_headers,
+            )
+
+        error = response.json()["error"]
+        assert error["code"] == -32603
+        assert error["data"] == {
+            "code": str(_FAILING_CODE),
+            "detail": "a capability call exceeded its time limit",
+        }
+        assert CapturedLog(caplog).exception_types(AiEvent.RUN_FAILED) == [AgentRunError]
+
+    async def test_does_not_return_the_exception_text_when_the_failure_is_unexpected(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        """The catch-all answers a fixed message, like the HTTP surface does.
+
+        An unanticipated exception carries file paths, DSNs and credential
+        references in its text; none of it may reach an external caller.
+        """
+        engines = cast("Mapping[str, ScriptedEngine]", {AGENT: ExplodingEngine()})
+        async with agent_app(engines=engines) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/send").body(),
+                headers=caller_headers,
+            )
+
+        assert _CATCH_ALL_CANARY not in response.text
+        assert response.json()["error"]["data"]["detail"] == "An unexpected error occurred"
+
+    async def test_logs_a_stream_that_fails_with_its_exception(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        engines = cast("Mapping[str, ScriptedEngine]", {AGENT: ExplodingEngine()})
+        async with agent_app(engines=engines) as served:
+            await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/stream").body(),
+                headers=caller_headers,
+            )
+
+        assert CapturedLog(caplog).exception_types(AiEvent.STREAM_FAILED) == [RuntimeError]
+
+
+class TestConversations:
+    """``contextId`` is the ``conversation_id``, on both methods (008 AC1-AC5, AC9)."""
+
+    async def test_delivers_the_context_id_to_the_hook_when_the_client_sends_it(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        conversation_deps: RecordingDepsFactory,
+        conversation_recorder: ConversationRecorder,
+    ) -> None:
+        """AC1: the sent ``contextId`` is echoed on the task and reaches the hook."""
+        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/send", context_id="c-42").body(),
+                headers=caller_headers,
+            )
+
+        assert response.json()["result"]["contextId"] == "c-42"
+        assert [cmd.conversation_id for cmd in conversation_recorder.commands] == ["c-42"]
+
+    @pytest.mark.parametrize("context_id", [None, ""])
+    async def test_mints_a_context_id_when_the_client_does_not_send_one(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        conversation_deps: RecordingDepsFactory,
+        conversation_recorder: ConversationRecorder,
+        context_id: str | None,
+    ) -> None:
+        """AC2: absent or empty, loom mints one and the hook gets the same id, never ``None``."""
+        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/send", context_id=context_id).body(),
+                headers=caller_headers,
+            )
+
+        minted = response.json()["result"]["contextId"]
+        assert re.fullmatch(r"[0-9a-f]{32}", minted)
+        assert [cmd.conversation_id for cmd in conversation_recorder.commands] == [minted]
+
+    async def test_stamps_the_context_id_on_every_frame_when_it_streams(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        conversation_deps: RecordingDepsFactory,
+        conversation_recorder: ConversationRecorder,
+    ) -> None:
+        """AC3: every frame, the initial ``submitted`` task included, carries the sent id."""
+        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/stream", context_id="c-42").body(),
+                headers=caller_headers,
+            )
+
+        results = SseBody(response.text).rpc_results()
+        assert results[0]["kind"] == "task"
+        assert results[0]["status"]["state"] == "submitted"
+        assert [result["contextId"] for result in results] == ["c-42"] * len(results)
+        assert [cmd.conversation_id for cmd in conversation_recorder.commands] == ["c-42"]
+
+    async def test_delivers_the_context_id_to_the_loader_and_the_engine_over_a_conversational_plan(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        conversation_deps: RecordingDepsFactory,
+        conversation_recorder: ConversationRecorder,
+    ) -> None:
+        """AC3: over a conversational plan, the loader and the engine see the sent id."""
+        engine = ScriptedEngine()
+        async with agent_app(
+            deps=conversation_deps,
+            plans=(conversational_plan(AGENT, loader=True),),
+            engines={AGENT: engine},
+        ) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/stream", context_id="c-42").body(),
+                headers=caller_headers,
+            )
+
+        assert {result["contextId"] for result in SseBody(response.text).rpc_results()} == {"c-42"}
+        assert [cmd.conversation_id for cmd in conversation_recorder.load_commands] == ["c-42"]
+        assert engine.conversations == [Conversation(conversation_id="c-42")]
+
+    @pytest.mark.parametrize("method", ["message/send", "message/stream"])
+    @pytest.mark.parametrize("context_id", ["x" * 129, 7])
+    async def test_refuses_with_32602_when_the_context_id_is_malformed(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        conversation_deps: RecordingDepsFactory,
+        conversation_recorder: ConversationRecorder,
+        method: str,
+        context_id: str | int,
+    ) -> None:
+        """AC4, AC9: a malformed ``contextId`` is refused before any run or span, unechoed."""
+        engine = ScriptedEngine()
+        observer = EventCollector()
+        async with agent_app(
+            deps=conversation_deps,
+            plans=(conversational_plan(AGENT),),
+            engines={AGENT: engine},
+            observability=Observability([observer]),
+        ) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage(method, context_id=context_id).body(),
+                headers=caller_headers,
+            )
+
+        error = response.json()["error"]
+        assert error["code"] == -32602
+        assert "contextId" in error["data"]["reason"]
+        assert "x" * 129 not in response.text
+        assert conversation_recorder.commands == []
+        assert engine.stream_count == 0
+        assert observer.scoped(Scope.AGENT) == []
+
+    @pytest.mark.parametrize("method", ["message/send", "message/stream"])
+    async def test_refuses_with_32001_when_the_message_continues_a_task(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        conversation_deps: RecordingDepsFactory,
+        conversation_recorder: ConversationRecorder,
+        method: str,
+    ) -> None:
+        """AC5: loom retains no task, so a non-empty ``taskId`` names one that does not exist."""
+        engine = ScriptedEngine()
+        observer = EventCollector()
+        async with agent_app(
+            deps=conversation_deps,
+            plans=(conversational_plan(AGENT),),
+            engines={AGENT: engine},
+            observability=Observability([observer]),
+        ) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage(method, task_id="t-1").body(),
+                headers=caller_headers,
+            )
+
+        error = response.json()["error"]
+        assert error["code"] == -32001
+        assert "taskId" in error["data"]["reason"]
+        assert conversation_recorder.commands == []
+        assert engine.stream_count == 0
+        assert observer.scoped(Scope.AGENT) == []
+
+    async def test_refuses_with_32602_when_the_task_id_is_not_a_string(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        conversation_deps: RecordingDepsFactory,
+    ) -> None:
+        """A malformed ``taskId`` is a shape error, like a malformed ``contextId``."""
+        engine = ScriptedEngine()
+        async with agent_app(
+            deps=conversation_deps, plans=(conversational_plan(AGENT),), engines={AGENT: engine}
+        ) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/send", task_id=7).body(),
+                headers=caller_headers,
+            )
+
+        error = response.json()["error"]
+        assert error["code"] == -32602
+        assert "taskId" in error["data"]["reason"]
+        assert engine.stream_count == 0
+
+    async def test_refuses_with_32001_before_reading_the_parts_when_continuing_a_task(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        conversation_deps: RecordingDepsFactory,
+    ) -> None:
+        """A message continuing a task is refused on that ground even without a text part."""
+        engine = ScriptedEngine()
+        async with agent_app(
+            deps=conversation_deps, plans=(conversational_plan(AGENT),), engines={AGENT: engine}
+        ) as served:
+            body = A2AMessage("message/send", task_id="t-1").body()
+            body["params"]["message"]["parts"] = []
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", json=body, headers=caller_headers
+            )
+
+        error = response.json()["error"]
+        assert error["code"] == -32001
+        assert "taskId" in error["data"]["reason"]
+        assert engine.stream_count == 0
+
+    async def test_ignores_the_task_id_when_it_is_empty(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        """AC5: an empty ``taskId`` counts as absent and the run proceeds."""
+        engine = ScriptedEngine()
+        async with agent_app(engines={AGENT: engine}) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}",
+                json=A2AMessage("message/send", task_id="").body(),
+                headers=caller_headers,
+            )
+
+        assert response.json()["result"]["status"] == {"state": "completed"}
+        assert engine.stream_count == 1
+
+
+class TestEffectiveExclusions:
+    """The FR-041b guard reads the exclusions actually mounted (T151 B3, M1)."""
+
+    async def test_fails_to_start_when_the_mounted_exclusion_opens_the_invocation(
+        self, agent_app: AgentAppFactory, authentication_excluding: AuthenticationExcluding
+    ) -> None:
+        """A mounted exclusion aborts start-up even if the caller never declares it.
+
+        ``exclude_paths`` defaults to empty, so validating only the argument
+        would let a deployment open the invocation path by simply not repeating
+        it here.
+        """
+        excluded = f"{A2A_PREFIX}/{AGENT}"
+        with pytest.raises(AgentCompilationError) as raised:
+            async with agent_app(middleware=authentication_excluding(excluded)):
+                pass  # pragma: no cover - binding fails before the body runs
+
+        issue = raised.value.issues[0]
+        assert issue.code is AgentErrorCode.AUTH_EXCLUSION_OVERLAPS_AGENTS
+        assert excluded in issue.message
+
+    async def test_fails_to_start_when_the_exclusion_covers_another_agents_prefix(
+        self, agent_app: AgentAppFactory, authentication_excluding: AuthenticationExcluding
+    ) -> None:
+        """The HTTP prefix under guard is the one the deployment really mounts."""
+        excluded = "/bots/analyst/run"
+        with pytest.raises(AgentCompilationError):
+            async with agent_app(
+                middleware=authentication_excluding(excluded),
+                surfaces=(A2ASurface(agents_prefix="/bots"),),
+            ):
+                pass  # pragma: no cover - binding fails before the body runs
+
+    async def test_starts_when_the_exclusion_covers_the_unused_default_prefix(
+        self, agent_app: AgentAppFactory, authentication_excluding: AuthenticationExcluding
+    ) -> None:
+        """With the agents mounted elsewhere, ``/agents`` is nobody's invocation path."""
+        async with agent_app(
+            middleware=authentication_excluding("/agents/analyst/run"),
+            surfaces=(A2ASurface(agents_prefix="/bots"),),
+        ):
+            pass
+
+
+class TestAnonymousOptOut:
+    """Anonymity is granted by an active stanza only (T151 I1, I2)."""
+
+    async def test_invokes_without_credentials_when_the_active_stanza_allows_it(
+        self, anonymous_app: AgentAppFactory
+    ) -> None:
+        """An active stanza with ``allow_anonymous`` serves an unauthenticated caller."""
+        endpoints = {AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=True)}
+        async with anonymous_app(endpoints=endpoints) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", json=A2AMessage("message/send").body()
+            )
+
+        assert response.json()["result"]["status"]["state"] == "completed"
+
+    async def test_fails_to_start_when_a_disabled_stanza_declares_anonymous(
+        self, anonymous_app: AgentAppFactory
+    ) -> None:
+        """A disabled HTTP stanza grants nothing, so its opt-out is not inherited.
+
+        Otherwise switching the HTTP surface off while leaving
+        ``allow_anonymous: true`` behind would keep anonymous invocation alive
+        on the one surface published to the internet.
+        """
+        endpoints = {
+            AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, enabled=False, allow_anonymous=True)
+        }
+        with pytest.raises(ConfigError):
+            async with anonymous_app(endpoints=endpoints):
+                pass  # pragma: no cover - binding fails before the body runs
+
+    async def test_fails_to_start_when_publishing_without_a_usable_authenticator(
+        self, anonymous_app: AgentAppFactory
+    ) -> None:
+        """Publishing with no authenticator and no opt-out is a dead route, not a posture."""
+        endpoints = {AGENT: ACTIVE_ENDPOINT}
+        with pytest.raises(ConfigError) as raised:
+            async with anonymous_app(endpoints=endpoints):
+                pass  # pragma: no cover - binding fails before the body runs
+
+        assert AGENT in str(raised.value)
+
+
+class TestPublicationAnnouncement:
+    """Start-up says exactly which agents are reachable from outside."""
+
+    @pytest.mark.parametrize(
+        ("anonymous", "enabled", "conversational", "admitted_anonymously"),
+        [
+            (False, True, False, False),
+            (False, True, True, False),
+            (True, True, False, True),
+            (True, True, True, True),
+            (True, False, False, False),
+        ],
+        ids=["authenticated", "authenticated-conv", "anonymous", "anonymous-conv", "disabled"],
+    )
+    async def test_the_one_event_names_the_route_and_how_callers_are_admitted(
+        self,
+        agent_app: AgentAppFactory,
+        deps: StubDepsFactory,
+        caplog: pytest.LogCaptureFixture,
+        request: pytest.FixtureRequest,
+        anonymous: bool,
+        enabled: bool,
+        conversational: bool,
+        admitted_anonymously: bool,
+    ) -> None:
+        """A disabled stanza is not anonymous; a conversation makes the id the credential."""
+        endpoints = {
+            AGENT: msgspec.structs.replace(
+                ACTIVE_ENDPOINT, enabled=enabled, allow_anonymous=anonymous
+            )
+        }
+        plans = (
+            (conversational_plan(AGENT, loader=True),)
+            if conversational
+            else (scripted_plan(AGENT),)
+        )
+        serving_deps = request.getfixturevalue("conversation_deps" if conversational else "deps")
+        with caplog.at_level(logging.WARNING):
+            async with agent_app(deps=serving_deps, endpoints=endpoints, plans=plans):
+                pass
+
+        assert CapturedLog(caplog).named(AiEvent.A2A_AGENT_PUBLISHED) == [
+            {
+                AiKey.AGENT: AGENT,
+                LogField.HTTP_ROUTE: f"{A2A_PREFIX}/{AGENT}",
+                AiKey.ANONYMOUS: admitted_anonymously,
+                AiKey.CONVERSATIONAL: conversational,
+            }
+        ]
+
+
+class TestBodyLimit:
+    """The prompt cap applies to the JSON-RPC route too (FR-033a)."""
+
+    async def test_refuses_the_prompt_when_it_exceeds_the_maximum(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        """A prompt over ``ai.max_prompt_bytes`` is ``-32602``, never a run."""
+        request = A2AMessage("message/send", prompt="x" * 2048).body()
+        async with agent_app(max_prompt_bytes=1024) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", json=request, headers=caller_headers
+            )
+
+        assert response.json()["error"]["code"] == -32602
+
+    @pytest.mark.parametrize(
+        ("wrapper", "options", "expected"),
+        [
+            (
+                RaisingReceive,
+                {"error": TransportError(400, "REFUSED", "refused by the transport")},
+                (-32602, 0),
+            ),
+            (RaisingReceive, {"error": BodyTooLarge(7)}, (-32603, 1)),
+            (AnotherRequestsRefusal, {}, (-32603, 1)),
+        ],
+        ids=[
+            "transport-error",
+            "body-too-large-from-the-transport",
+            "another-requests-refusal",
+        ],
+    )
+    async def test_a_failure_while_the_body_is_read_answers_by_its_kind(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        caplog: pytest.LogCaptureFixture,
+        wrapper: Callable[..., ASGIApp],
+        options: dict[str, Any],
+        expected: tuple[int, int],
+    ) -> None:
+        """A ``TransportError`` is ``-32602``; a refusal the agent's limit did not make fails."""
+        async with agent_app() as served:
+            served.app.add_middleware(wrapper, **options)
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", content=b"{}", headers=caller_headers
+            )
+
+        failures = CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED)
+        assert (response.json()["error"]["code"], len(failures)) == expected
+
+
+class TestResponseProtocol:
+    """Where the protocol boundary sits: authentication outside, the rest inside.
+
+    ``require_caller`` runs before JSON-RPC exists for this request, so an
+    unverified caller is refused at the transport (HTTP 401, flat body).
+    Everything after it — body read, envelope decode, method dispatch, the run
+    itself — is inside the protocol and answers HTTP 200 with a JSON-RPC error
+    object, whatever the failure.
+    """
+
+    async def test_responds_a_flat_401_when_the_verified_caller_is_missing(
+        self, agent_app: AgentAppFactory
+    ) -> None:
+        """Authentication precedes the protocol, so it answers outside it.
+
+        In this wiring the mounted middleware refuses first; ``require_caller``
+        is the same refusal one layer in, for the deployments that mount none.
+        Either way the answer is an HTTP status, never a JSON-RPC envelope.
+        """
+        async with agent_app() as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", json=A2AMessage("message/send").body()
+            )
+
+        assert response.status_code == 401
+        assert "jsonrpc" not in response.text
+
+    @pytest.mark.parametrize(
+        ("body", "expected_code", "expected_id"),
+        [
+            pytest.param(b"not json at all", -32700, None, id="non-json-body"),
+            pytest.param(b'{"jsonrpc":"2.0","id":3}', -32600, 3, id="no-method"),
+            pytest.param(
+                b'{"jsonrpc":"2.0","id":7,"method":"message/unknown","params":{}}',
+                -32601,
+                7,
+                id="unknown-method",
+            ),
+            pytest.param(
+                b'{"jsonrpc":"2.0","id":7,"method":"message/send","params":{}}',
+                -32602,
+                7,
+                id="no-params-message",
+            ),
+            pytest.param(
+                b'{"jsonrpc":"2.0","id":7,"method":"message/send","params":{"message":'
+                b'{"role":"user","kind":"message","messageId":"m-1",'
+                b'"parts":[{"kind":"data","data":{"a":1}}]}}}',
+                -32602,
+                7,
+                id="data-part-only",
+            ),
+            pytest.param(
+                b'{"jsonrpc":"2.0","id":7,"method":"message/send","padding":"' + b"x" * 200_000,
+                -32602,
+                None,
+                id="oversized-body",
+            ),
+        ],
+    )
+    async def test_responds_json_rpc_when_the_failure_happens_after_require_caller(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        body: bytes,
+        expected_code: int,
+        expected_id: int | None,
+    ) -> None:
+        async with agent_app(max_prompt_bytes=1024) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", content=body, headers=caller_headers
+            )
+
+        payload = response.json()
+        assert (
+            response.status_code,
+            payload["jsonrpc"],
+            payload["error"]["code"],
+            payload["id"],
+        ) == (200, "2.0", expected_code, expected_id)
+        assert "code" not in payload
+
+
+class TestAuthenticationExclusions:
+    """Only the card may be excluded from authentication (T141, FR-041b)."""
+
+    @pytest.mark.parametrize(
+        "excluded",
+        [A2A_PREFIX, f"{A2A_PREFIX}/{AGENT}", AGENTS_PREFIX, f"{AGENTS_PREFIX}/{AGENT}/run"],
+    )
+    async def test_fails_to_start_when_the_exclusion_covers_an_invocation(
+        self,
+        agent_app: AgentAppFactory,
+        authentication_excluding: AuthenticationExcluding,
+        excluded: str,
+    ) -> None:
+        """Any exclusion under the A2A or agents prefix other than a card aborts start-up."""
+        with pytest.raises(AgentCompilationError) as raised:
+            async with agent_app(
+                middleware=authentication_excluding(excluded),
+                surfaces=(A2ASurface(exclusions=(excluded,)),),
+            ):
+                pass  # pragma: no cover - binding fails before the body runs
+
+        assert raised.value.issues[0].code is AgentErrorCode.AUTH_EXCLUSION_OVERLAPS_AGENTS
+        assert excluded in raised.value.issues[0].message
+
+    async def test_starts_when_the_only_exclusion_is_the_card(
+        self, agent_app: AgentAppFactory, authentication_excluding: AuthenticationExcluding
+    ) -> None:
+        """The card path is the one exclusion this surface accepts."""
+        card = card_path(AGENT, prefix=A2A_PREFIX)
+        async with agent_app(
+            middleware=authentication_excluding(card), surfaces=(A2ASurface(exclusions=(card,)),)
+        ):
+            pass
+
+    async def test_starts_when_the_exclusion_does_not_touch_the_agents(
+        self, agent_app: AgentAppFactory, authentication_excluding: AuthenticationExcluding
+    ) -> None:
+        """Exclusions outside both prefixes are none of this surface's business."""
+        async with agent_app(
+            middleware=authentication_excluding("/health", "/docs"),
+            surfaces=(A2ASurface(exclusions=("/health", "/docs")),),
+        ):
+            pass

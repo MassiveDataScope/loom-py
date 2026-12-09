@@ -11,8 +11,8 @@ import msgspec
 from loom.etl.compiler import ETLCompiler
 from loom.etl.pipeline import ETLPipeline
 from loom.prefect._meta import FlowIdentity
-from loom.prefect.flow._assemble import assemble_flow, load_flow_settings
-from loom.prefect.flow._backfill_body import BackfillChunk, build_backfill_body
+from loom.prefect.flow._assemble import load_flow_settings
+from loom.prefect.flow._backfill_body import BackfillBody, BackfillChunk
 from loom.prefect.flow._signature import synthesise_flow_signature
 from loom.prefect.flow._stages import known_stage_names, validate_stage_names
 from loom.prefect.manifest import ManifestStore
@@ -103,7 +103,7 @@ def backfill_flow(
     validate_stage_names(per_chunk_processes, known, field="per_chunk_processes")
     validate_stage_names(finalize_processes, known, field="finalize_processes")
 
-    flow_body = build_backfill_body(
+    flow_body = BackfillBody(
         identity=identity,
         pipeline=pipeline,
         params_type=params_type,
@@ -126,12 +126,11 @@ def backfill_flow(
             ),
         ],
     )
-    return assemble_flow(
+    return settings.assemble(
         identity=identity,
-        body=flow_body,
+        body=flow_body.run,
         signature=signature,
         params_type=params_type,
-        settings=settings,
         config_path=config_path,
         source_file=source_file,
     )

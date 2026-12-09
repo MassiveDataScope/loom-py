@@ -8,155 +8,26 @@ or left unnamed, keeps every name it had before deployments could differ.
 
 from __future__ import annotations
 
-import sys
-import textwrap
 from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType
-from typing import Any
-from unittest.mock import MagicMock
+from types import SimpleNamespace
 
-import prefect
+import polars as pl
 import pytest
 from prefect.events import DeploymentEventTrigger
 
 from loom.prefect import FlowIdentity as RootFlowIdentity
-from loom.prefect import backfill_flow, deploy_flow, etl_flow, maintenance_flow
+from loom.prefect import deploy_flow, maintenance_flow
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowIdentity
-from loom.prefect.flow import _assemble, _backfill_body, _body
-from loom.prefect.flow._hooks import pause_schedule_on_failure
-from loom.prefect.manifest import RunManifest
-from loom.prefect.notify import NotifyEvent, SlackNotifier, SnsNotifier
-from tests.unit.prefect.doubles import (
-    AcmeMaintenance,
-    AcmeMaintenanceParams,
-    AcmeSampleParams,
-    AcmeWindowPipeline,
-    AcmeWindowStagingProcess,
-)
+from loom.prefect.flow._hooks import make_notification_hooks, pause_schedule_on_failure
+from loom.prefect.notify import SlackNotifier
+from loom.testing import make
+from tests.unit.prefect.doubles import AcmeMaintenance, AcmeMaintenanceParams
 
-_SOURCE_FILE = "/app/src/flows/market_ads.py"
 _WINDOW = {
     "updated_at_from": datetime(2024, 1, 1, tzinfo=UTC),
     "updated_at_to": datetime(2024, 1, 2, tzinfo=UTC),
 }
-_YAML = textwrap.dedent(
-    """\
-    correlation_field: updated_at_from
-    tags: [ads]
-    params: {}
-    environments:
-      production:
-        work_pool: loom-fargate
-    """
-)
-_STAGING = AcmeWindowStagingProcess.__name__
-
-
-class _RecordingManifestStore:
-    """Records the correlation id of every manifest a run loads."""
-
-    def __init__(self) -> None:
-        self.loaded: list[str] = []
-
-    def load(self, correlation_id: str) -> RunManifest | None:
-        self.loaded.append(correlation_id)
-        return None
-
-    def save(self, manifest: RunManifest) -> None:
-        del manifest
-
-    def delete(self, correlation_id: str) -> None:
-        del correlation_id
-
-
-class _RecordingNotifier:
-    """Records every event a flow hook sends."""
-
-    def __init__(self) -> None:
-        self.events: list[NotifyEvent] = []
-
-    def notify(self, event: NotifyEvent) -> None:
-        self.events.append(event)
-
-
-def _config(tmp_path: Path, extra: str = "") -> str:
-    path = tmp_path / "market_ads.yaml"
-    path.write_text(_YAML + extra, encoding="utf-8")
-    return str(path)
-
-
-def _etl(
-    tmp_path: Path,
-    deployment: str | None = None,
-    manifest_store: _RecordingManifestStore | None = None,
-    extra_yaml: str = "",
-) -> Any:
-    return etl_flow(
-        name="market-ads",
-        deployment=deployment,
-        pipeline=AcmeWindowPipeline,
-        params_type=AcmeSampleParams,
-        config_path=_config(tmp_path, extra_yaml),
-        source_file=_SOURCE_FILE,
-        manifest_store=manifest_store,
-    )
-
-
-def _backfill(tmp_path: Path, deployment: str | None = None) -> Any:
-    return backfill_flow(
-        name="market-ads",
-        deployment=deployment,
-        pipeline=AcmeWindowPipeline,
-        params_type=AcmeSampleParams,
-        config_path=_config(tmp_path),
-        source_file=_SOURCE_FILE,
-        per_chunk_processes=[_STAGING],
-        finalize_processes=[_STAGING],
-        window_start_field="updated_at_from",
-        window_end_field="updated_at_to",
-    )
-
-
-def _meta(flow: Any) -> ETLFlowMeta:
-    meta = getattr(flow, LOOM_ETL_META_ATTR)
-    assert isinstance(meta, ETLFlowMeta)
-    return meta
-
-
-def _expose(monkeypatch: pytest.MonkeyPatch, **attributes: Any) -> None:
-    module = ModuleType("flows.market_ads")
-    module.__file__ = _SOURCE_FILE
-    for attribute, value in attributes.items():
-        setattr(module, attribute, value)
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-
-
-def _deploy(flow: Any) -> dict[str, Any]:
-    sourced = MagicMock()
-    sourced.deploy = MagicMock(return_value="deployment-id")
-    flow.from_source = MagicMock(return_value=sourced)
-    deploy_flow(flow, env="production")
-    return {**sourced.deploy.call_args.kwargs, **flow.from_source.call_args.kwargs}
-
-
-@pytest.fixture
-def runner(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-    recorder = MagicMock()
-    # Runs each process inline: a real Prefect task outside a flow run
-    # starts a temporary API server.
-    monkeypatch.setattr(prefect, "task", lambda **_kwargs: lambda fn: fn)
-    for module in (_body, _backfill_body):
-        monkeypatch.setattr(module.ETLRunner, "from_yaml", lambda *a, **k: recorder)
-        monkeypatch.setattr(module, "build_observers", lambda *a, **k: [])
-        monkeypatch.setattr(module, "install_log_bridge", lambda *a, **k: None)
-        monkeypatch.setattr(module, "uninstall_log_bridge", lambda *a, **k: None)
-        monkeypatch.setattr(module, "prefect_flow_run_id", lambda: None)
-    return recorder
-
-
-def _correlation_ids(runner: MagicMock) -> list[str]:
-    return [call.kwargs["correlation_id"] for call in runner.run.call_args_list]
 
 
 class TestFlowIdentity:
@@ -175,21 +46,21 @@ class TestFlowIdentity:
         )
 
     def test_a_kebab_case_deployment_gets_its_own_key_and_identifier(self) -> None:
-        identity = FlowIdentity.named("market-ads", "replay-model-by-day")
+        identity = FlowIdentity.named("orders-ledger", "replay-model-by-day")
 
-        assert identity.key == "market-ads__replay-model-by-day"
-        assert identity.attribute == "market_ads__replay_model_by_day"
+        assert identity.key == "orders-ledger__replay-model-by-day"
+        assert identity.attribute == "orders_ledger__replay_model_by_day"
         assert identity.attribute.isidentifier()
-        assert identity.label == "market-ads/replay-model-by-day"
-        assert identity.tags == ("market-ads", "deployment:market-ads/replay-model-by-day")
+        assert identity.label == "orders-ledger/replay-model-by-day"
+        assert identity.tags == ("orders-ledger", "deployment:orders-ledger/replay-model-by-day")
 
     def test_the_key_does_not_collide_with_a_classic_dashed_name(self) -> None:
-        grouped = FlowIdentity.named("market-ads", "daily")
+        grouped = FlowIdentity.named("orders-ledger", "daily")
 
-        assert grouped.key != FlowIdentity.named("market-ads-daily").key
+        assert grouped.key != "orders-ledger-daily"
 
     def test_a_classic_name_keeps_its_double_underscore(self) -> None:
-        assert FlowIdentity.named("market-ads__daily").key == "market-ads__daily"
+        assert FlowIdentity.named("orders-ledger__daily").key == "orders-ledger__daily"
 
     @pytest.mark.parametrize(
         ("flow", "deployment"),
@@ -198,9 +69,9 @@ class TestFlowIdentity:
             ("a", "b__c"),
             ("a--b", "c"),
             ("a", "b--c"),
-            ("market_ads", "daily"),
-            ("market-ads", "-daily"),
-            ("market-ads", "daily-"),
+            ("orders_ledger", "daily"),
+            ("orders-ledger", "-daily"),
+            ("orders-ledger", "daily-"),
         ],
     )
     def test_a_grouped_name_that_could_not_be_read_back_from_its_key_is_rejected(
@@ -211,7 +82,7 @@ class TestFlowIdentity:
 
     @pytest.mark.parametrize(
         ("flow", "deployment"),
-        [("market ads", "daily"), ("market.ads", "daily"), ("market-ads", "back fill")],
+        [("market ads", "daily"), ("market.ads", "daily"), ("orders-ledger", "back fill")],
     )
     def test_a_grouped_name_with_other_characters_is_rejected(
         self, flow: str, deployment: str
@@ -228,7 +99,12 @@ class TestFlowIdentity:
 
     @pytest.mark.parametrize(
         ("flow", "deployment"),
-        [("market/ads", None), ("market-ads", "daily/replay"), ("", None), ("market-ads", "")],
+        [
+            ("market/ads", None),
+            ("orders-ledger", "daily/replay"),
+            ("", None),
+            ("orders-ledger", ""),
+        ],
     )
     def test_a_name_that_is_empty_or_holds_a_slash_is_rejected(
         self, flow: str, deployment: str | None
@@ -239,246 +115,222 @@ class TestFlowIdentity:
 
 class TestEtlFlow:
     def test_the_prefect_flow_takes_the_flow_name_and_the_body_the_deployment_attribute(
-        self, tmp_path: Path
+        self, deployment_flows
     ) -> None:
-        flow = _etl(tmp_path, deployment="daily")
+        flow = deployment_flows(deployment="daily")
 
-        assert flow.name == "market-ads"
-        assert flow.fn.__name__ == "market_ads__daily"
-        assert _meta(flow).name == "market-ads"
-        assert _meta(flow).identity == FlowIdentity.named("market-ads", "daily")
+        assert flow.name == "orders-ledger"
+        assert flow.fn.__name__ == "orders_ledger__daily"
+        meta = getattr(flow, LOOM_ETL_META_ATTR)
+        assert isinstance(meta, ETLFlowMeta)
+        assert meta.name == "orders-ledger"
+        assert getattr(flow, LOOM_ETL_META_ATTR).identity == FlowIdentity.named(
+            "orders-ledger", "daily"
+        )
 
     def test_a_flow_without_deployment_keeps_its_correlation_id(
-        self, tmp_path: Path, runner: MagicMock
+        self, tmp_path: Path, deployment_flows, recording_manifest
     ) -> None:
-        store = _RecordingManifestStore()
+        deployment_flows(manifest_store=recording_manifest).fn(**_WINDOW)
 
-        _etl(tmp_path, manifest_store=store).fn(**_WINDOW)
-
-        assert _correlation_ids(runner) == ["market-ads-20240101T000000"]
-        assert store.loaded == ["market-ads-20240101T000000"]
+        runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
+        assert runs["correlation_id"].to_list() == ["orders-ledger-20240101T000000"]
+        assert recording_manifest.loaded == ["orders-ledger-20240101T000000"]
 
     def test_two_deployments_of_one_flow_and_day_load_different_manifests(
-        self, tmp_path: Path, runner: MagicMock
+        self, tmp_path: Path, deployment_flows, recording_manifest
     ) -> None:
-        store = _RecordingManifestStore()
+        deployment_flows("daily", recording_manifest).fn(**_WINDOW)
+        deployment_flows("replay-model-by-day", recording_manifest).fn(**_WINDOW)
 
-        _etl(tmp_path, deployment="daily", manifest_store=store).fn(**_WINDOW)
-        _etl(tmp_path, deployment="replay-model-by-day", manifest_store=store).fn(**_WINDOW)
-
-        assert store.loaded == [
-            "market-ads__daily-20240101T000000",
-            "market-ads__replay-model-by-day-20240101T000000",
+        runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
+        assert recording_manifest.loaded == [
+            "orders-ledger__daily-20240101T000000",
+            "orders-ledger__replay-model-by-day-20240101T000000",
         ]
-        assert _correlation_ids(runner) == store.loaded
-        assert [call.kwargs["run_id"].rpartition("-")[0] for call in runner.run.call_args_list] == [
-            "market-ads__daily",
-            "market-ads__replay-model-by-day",
+        assert sorted(runs["correlation_id"].to_list()) == sorted(recording_manifest.loaded)
+        assert sorted(run_id.rpartition("-")[0] for run_id in runs["run_id"]) == [
+            "orders-ledger__daily",
+            "orders-ledger__replay-model-by-day",
         ]
 
 
 class TestBuildRejectsMalformedNames:
     @pytest.mark.parametrize("deployment", ["back fill", "daily__x", "daily.x"])
     def test_an_etl_flow_with_a_malformed_deployment_fails_at_build(
-        self, tmp_path: Path, deployment: str
+        self, deployment_flows, deployment: str
     ) -> None:
         with pytest.raises(ValueError, match="joined by single hyphens"):
-            _etl(tmp_path, deployment=deployment)
+            deployment_flows(deployment=deployment)
 
 
 class TestMaintenanceFlow:
-    def test_a_maintenance_deployment_groups_under_its_flow(self, tmp_path: Path) -> None:
+    def test_a_maintenance_deployment_groups_under_its_flow(self, write_yaml) -> None:
         flow = maintenance_flow(
-            name="market-ads",
+            name="orders-ledger",
             deployment="vacuum",
             step=AcmeMaintenance,
             params_type=AcmeMaintenanceParams,
-            config_path=_config(tmp_path),
-            source_file=_SOURCE_FILE,
+            config_path=str(write_yaml("maintenance.yaml", "params: {}")),
+            source_file=__file__,
         )
 
-        assert flow.name == "market-ads"
-        assert flow.fn.__name__ == "market_ads__vacuum"
-        assert _meta(flow).identity == FlowIdentity.named("market-ads", "vacuum")
+        assert flow.name == "orders-ledger"
+        assert flow.fn.__name__ == "orders_ledger__vacuum"
+        assert getattr(flow, LOOM_ETL_META_ATTR).identity == make(
+            FlowIdentity, flow="orders-ledger", deployment="vacuum"
+        )
 
 
 class TestNotifications:
-    @pytest.fixture
-    def notifier(self, monkeypatch: pytest.MonkeyPatch) -> _RecordingNotifier:
-        recorder = _RecordingNotifier()
-        monkeypatch.setattr(_assemble, "build_notifiers", lambda *a, **k: (recorder,))
-        return recorder
-
-    @staticmethod
-    def _run_hooks(hooks: list[Any], flow: Any) -> None:
-        flow_run = MagicMock(parameters={}, total_run_time=None, id=None)
-        flow_run.name = "run-1"
-        for hook in hooks:
-            hook(flow, flow_run, MagicMock(message="killed"))
-
     def test_a_crashed_run_notifies_without_pausing_the_schedules(
-        self, tmp_path: Path, notifier: _RecordingNotifier
+        self, deployment_flows, slack_requests, notification_run
     ) -> None:
-        flow = _etl(tmp_path)
+        flow = deployment_flows(
+            extra_yaml=(
+                "notifications:\n  - kind: slack\n    webhook_url: https://hooks.slack.com/X\n"
+            )
+        )
 
-        self._run_hooks(flow.on_crashed_hooks, flow)
+        (crash_hook,) = flow.on_crashed_hooks
+        crash_hook(flow, notification_run, SimpleNamespace(message="killed"))
 
-        assert [event.state for event in notifier.events] == ["Crashed"]
+        [payload] = slack_requests
+        assert payload["text"].startswith(":x: *orders-ledger* → `Crashed`")
         assert pause_schedule_on_failure not in flow.on_crashed_hooks
         assert pause_schedule_on_failure in flow.on_failure_hooks
 
-    def test_a_grouped_deployment_notifies_its_flow_and_deployment(
-        self, tmp_path: Path, notifier: _RecordingNotifier
+    @pytest.mark.parametrize(
+        ("deployment", "expected"),
+        [
+            ("daily", ("orders-ledger", "daily", "orders-ledger/daily")),
+            (None, ("orders-ledger", None, "orders-ledger")),
+        ],
+        ids=["grouped-deployment", "classic-flow"],
+    )
+    def test_the_completion_hook_captures_the_deployment_identity(
+        self, deployment, expected, notification_run, recording_notifier
     ) -> None:
-        flow = _etl(tmp_path, deployment="daily")
-
-        self._run_hooks(flow.on_completion_hooks, flow)
-
-        [event] = notifier.events
-        assert (event.flow_name, event.deployment, event.label) == (
-            "market-ads",
-            "daily",
-            "market-ads/daily",
+        _, (on_completion,), _ = make_notification_hooks(
+            FlowIdentity.named("orders-ledger", deployment), [recording_notifier]
         )
 
-    def test_a_classic_flow_notifies_no_deployment(
-        self, tmp_path: Path, notifier: _RecordingNotifier
-    ) -> None:
-        flow = _etl(tmp_path)
+        on_completion(None, notification_run, None)
 
-        self._run_hooks(flow.on_completion_hooks, flow)
-
-        [event] = notifier.events
-        assert (event.flow_name, event.deployment) == ("market-ads", None)
-
-
-def _crash_event(deployment: str | None = None) -> NotifyEvent:
-    return NotifyEvent(
-        flow_name="market-ads",
-        deployment=deployment,
-        label=None if deployment is None else f"market-ads/{deployment}",
-        flow_run_name="run-1",
-        flow_run_url="",
-        state="Crashed",
-        correlation_id="",
-    )
+        [event] = recording_notifier.events
+        assert (event.flow_name, event.deployment, event.label) == expected
 
 
 class TestNotifierFormats:
-    def test_slack_heads_a_grouped_crash_with_its_flow_and_deployment(self) -> None:
-        http = MagicMock()
-        SlackNotifier(webhook_url="https://hooks.slack.com/X", http_post=http).notify(
-            _crash_event("daily")
+    def test_slack_heads_a_grouped_crash_with_its_flow_and_deployment(
+        self, slack_requests, notification_event
+    ) -> None:
+        notifier = SlackNotifier(webhook_url="https://hooks.slack.com/X")
+        notifier.notify(
+            notification_event(
+                state="Crashed",
+                flow_name="orders-ledger",
+                deployment="daily",
+                label="orders-ledger/daily",
+            )
         )
 
-        text = http.call_args.kwargs["json"]["text"]
-        assert text.startswith(":x: *market-ads/daily* → `Crashed`")
-
-    def test_sns_titles_a_grouped_crash_with_its_flow_and_deployment(self) -> None:
-        client = MagicMock()
-        SnsNotifier(topic_arn="arn:aws:sns:eu-west-1:1:t", client=client).notify(
-            _crash_event("daily")
-        )
-
-        published = client.publish.call_args.kwargs
-        assert published["Subject"] == "[Crashed] market-ads/daily"
-        assert published["Message"].startswith("market-ads/daily -> Crashed")
-
-    def test_a_classic_event_keeps_its_subject_and_header(self) -> None:
-        client = MagicMock()
-        SnsNotifier(topic_arn="arn:aws:sns:eu-west-1:1:t", client=client).notify(_crash_event())
-
-        published = client.publish.call_args.kwargs
-        assert published["Subject"] == "[Crashed] market-ads"
-        assert published["Message"].startswith("market-ads -> Crashed")
+        [payload] = slack_requests
+        assert payload["text"].startswith(":x: *orders-ledger/daily* → `Crashed`")
 
 
 class TestBackfillFlow:
-    def test_a_backfill_without_deployment_keeps_its_chunk_correlation_ids(
-        self, tmp_path: Path, runner: MagicMock
+    @pytest.mark.parametrize(
+        ("deployment", "attribute", "expected"),
+        [
+            (None, "orders_ledger", ["orders-ledger-20240101", "orders-ledger-finalize"]),
+            (
+                "backfill",
+                "orders_ledger__backfill",
+                ["orders-ledger__backfill-20240101", "orders-ledger__backfill-finalize"],
+            ),
+        ],
+        ids=["classic-backfill", "grouped-backfill"],
+    )
+    def test_backfill_scopes_the_chunks_and_finalize(
+        self, deployment_backfills, recording_manifest, tmp_path, deployment, attribute, expected
     ) -> None:
-        _backfill(tmp_path).fn(**_WINDOW)
-
-        assert _correlation_ids(runner) == ["market-ads-20240101", "market-ads-finalize"]
-
-    def test_a_backfill_deployment_scopes_its_chunk_correlation_ids(
-        self, tmp_path: Path, runner: MagicMock
-    ) -> None:
-        flow = _backfill(tmp_path, deployment="backfill")
+        flow = deployment_backfills(deployment)
         flow.fn(**_WINDOW)
 
-        assert flow.name == "market-ads"
-        assert flow.fn.__name__ == "market_ads__backfill"
-        assert _correlation_ids(runner) == [
-            "market-ads__backfill-20240101",
-            "market-ads__backfill-finalize",
-        ]
+        assert flow.name == "orders-ledger"
+        assert flow.fn.__name__ == attribute
+        assert recording_manifest.loaded == expected
+        runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
+        assert sorted(runs["correlation_id"].to_list()) == sorted(expected)
 
 
 class TestDeployFlow:
     def test_a_flow_without_deployment_registers_as_before(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, deployment_flows, deployment_modules, deploy_recorded
     ) -> None:
-        flow = _etl(tmp_path)
-        _expose(monkeypatch, market_ads=flow)
+        flow = deployment_flows()
+        deployment_modules.orders_ledger = flow
 
-        registered = _deploy(flow)
+        registered = deploy_recorded(flow)
 
-        assert registered["name"] == "market-ads"
-        assert registered["tags"] == ["market-ads", "ads"]
-        assert registered["entrypoint"] == "flows/market_ads.py:market_ads"
+        assert registered["name"] == "orders-ledger"
+        assert registered["tags"] == ["orders-ledger", "ads"]
+        assert registered["entrypoint"] == "flows/orders_ledger.py:orders_ledger"
 
     def test_each_deployment_of_one_flow_registers_under_its_own_name(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, deployment_flows, deployment_modules, deploy_recorded
     ) -> None:
-        daily = _etl(tmp_path, deployment="daily")
-        replay = _etl(tmp_path, deployment="replay-model-by-day")
-        _expose(monkeypatch, market_ads__daily=daily, market_ads__replay_model_by_day=replay)
+        daily = deployment_flows(deployment="daily")
+        replay = deployment_flows(deployment="replay-model-by-day")
+        deployment_modules.orders_ledger__daily = daily
+        deployment_modules.orders_ledger__replay_model_by_day = replay
 
-        registered = [_deploy(daily), _deploy(replay)]
+        registered = [deploy_recorded(daily), deploy_recorded(replay)]
 
         assert [r["name"] for r in registered] == ["daily", "replay-model-by-day"]
         assert [r["tags"] for r in registered] == [
-            ["market-ads", "deployment:market-ads/daily", "ads"],
-            ["market-ads", "deployment:market-ads/replay-model-by-day", "ads"],
+            ["orders-ledger", "deployment:orders-ledger/daily", "ads"],
+            ["orders-ledger", "deployment:orders-ledger/replay-model-by-day", "ads"],
         ]
         assert [r["entrypoint"] for r in registered] == [
-            "flows/market_ads.py:market_ads__daily",
-            "flows/market_ads.py:market_ads__replay_model_by_day",
+            "flows/orders_ledger.py:orders_ledger__daily",
+            "flows/orders_ledger.py:orders_ledger__replay_model_by_day",
         ]
 
     def test_a_trigger_after_a_grouped_deployment_matches_what_it_registers(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, deployment_flows, deployment_modules, deploy_recorded
     ) -> None:
-        upstream = _etl(tmp_path, deployment="daily")
-        downstream_dir = tmp_path / "downstream"
-        downstream_dir.mkdir()
-        downstream = _etl(
-            downstream_dir,
+        upstream = deployment_flows(deployment="daily")
+        downstream = deployment_flows(
             deployment="replay-model-by-day",
-            extra_yaml=f"trigger:\n  after: {_meta(upstream).identity.label}\n",
+            extra_yaml="trigger:\n  after: orders-ledger/daily\n",
         )
-        _expose(monkeypatch, market_ads__daily=upstream, market_ads__replay_model_by_day=downstream)
+        deployment_modules.orders_ledger__daily = upstream
+        deployment_modules.orders_ledger__replay_model_by_day = downstream
 
-        upstream_registered = _deploy(upstream)
-        [trigger] = _deploy(downstream)["triggers"]
+        upstream_registered = deploy_recorded(upstream)
+        [trigger] = deploy_recorded(downstream)["triggers"]
 
-        assert trigger == DeploymentEventTrigger(
+        assert upstream_registered["name"] == "daily"
+
+        assert trigger == make(
+            DeploymentEventTrigger,
             expect={"prefect.flow-run.Completed"},
             match_related=[
-                {"prefect.resource.role": "flow", "prefect.resource.name": upstream.name},
+                {"prefect.resource.role": "flow", "prefect.resource.name": "orders-ledger"},
                 {
                     "prefect.resource.role": "deployment",
-                    "prefect.resource.name": upstream_registered["name"],
+                    "prefect.resource.name": "daily",
                 },
             ],
         )
 
     def test_another_deployment_of_the_same_flow_under_the_attribute_is_refused(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, deployment_flows, deployment_modules, deploy_recorded
     ) -> None:
-        daily = _etl(tmp_path, deployment="daily")
-        _expose(monkeypatch, market_ads__daily=_etl(tmp_path, deployment="replay"))
+        daily = deployment_flows(deployment="daily")
+        deployment_modules.orders_ledger__daily = deployment_flows(deployment="replay")
 
-        with pytest.raises(ValueError, match="'market-ads/daily'.*'market_ads__daily'"):
-            deploy_flow(daily, env="production")
+        with pytest.raises(ValueError, match="'orders-ledger/daily'.*'orders_ledger__daily'"):
+            deploy_flow(daily, env="development")

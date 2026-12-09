@@ -17,8 +17,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.core.locator import Application
-from loom.core.repository.sqlalchemy.rls import create_schema, verify
+from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.rls import verify
 from tests.integration.agnosticism import ledger, notes
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
 
@@ -51,18 +51,18 @@ def tmp_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
 @pytest.fixture
 async def products(
     scoped_database: BootstrapFactory, tmp_dir: Path
-) -> dict[str, tuple[ScopedDatabase, Application]]:
-    built: dict[str, tuple[ScopedDatabase, Application]] = {}
+) -> dict[str, tuple[ScopedDatabase, StoreSchema]]:
+    built: dict[str, tuple[ScopedDatabase, StoreSchema]] = {}
     for product in (notes, ledger):
         database = await scoped_database(product.SCHEMA)
         application = application_for(product, database, tmp_dir)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         built[product.SCHEMA] = (database, application)
     return built
 
 
-async def _checks(url: str, application: Application) -> set[str]:
-    report = await verify(url, application)
+async def _checks(url: str, schema: StoreSchema) -> set[str]:
+    report = await verify(url, schema)
     return {finding.check for finding in report.findings}
 
 

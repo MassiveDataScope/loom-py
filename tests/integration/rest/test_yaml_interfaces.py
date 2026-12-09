@@ -1,6 +1,6 @@
 """Integration suite for ``app.rest.interfaces`` (spec 014, T501-T504).
 
-Drives :func:`loom.rest.fastapi.auto.create_app` over a real, temporary
+Drives :func:`loom.http.fastapi.app.create_app` over a real, temporary
 project. One class per property under test, following the AI integration
 suite's layout.
 
@@ -21,10 +21,10 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from loom.core.identity import Identity, reset_identity, set_identity
-from loom.rest.autocrud import build_auto_routes
-from loom.rest.compiler import InterfaceCompilationError
+from loom.http.fastapi.app import create_app
+from loom.rest.autocrud import GeneratedCrud
 from loom.rest.config import RestInterfaceConfigError
-from loom.rest.fastapi.auto import create_app
+from loom.rest.selection import InterfaceCompilationError
 
 from .conftest import module_name, write_project
 
@@ -94,7 +94,7 @@ class TestPythonAndYamlProduceTheSamePublishedApi:
 class TestYamlAutoCrudMatchesTheGenerator:
     """An ``auto: true`` YAML interface mounts exactly the generated CRUD routes."""
 
-    def test_generated_routes_match_build_auto_routes(self, tmp_path: Path) -> None:
+    def test_generated_routes_match_direct_generation(self, tmp_path: Path) -> None:
         module = module_name(tmp_path)
         config_path, _module = write_project(
             tmp_path,
@@ -110,7 +110,7 @@ class TestYamlAutoCrudMatchesTheGenerator:
         mounted = {key: value[0] for key, value in _routes_under(app, "/gadgets").items()}
         expected = {
             (route.method.upper(), route.path): route.status_code
-            for route in build_auto_routes(gadget, ())
+            for route in GeneratedCrud(gadget).routes(())
         }
         assert mounted == expected
 

@@ -1,68 +1,1488 @@
 # Unreleased
 
+## 💥 Breaking
+
+- **plugins:** `check_api_version(obj, requirement)` is now the method
+  `ApiVersionRequirement.check(obj)`, with the same contract.
+  **Migration:** call `requirement.check(plugin)`.
+- **rest:** A use case whose `execute` annotations cannot be resolved is refused
+  when the application is composed, in every composition, instead of falling back
+  to the raw annotation text. The typical case is a name that ruff's `TC` rules
+  moved under `if TYPE_CHECKING:`:
+  ```python
+  from __future__ import annotations
+
+  from typing import TYPE_CHECKING
+
+  if TYPE_CHECKING:
+      from uuid import UUID
+
+  class GetOrder(UseCase[Order, Order]):
+      async def execute(self, order_id: UUID) -> Order: ...
+  ```
+  Composition now raises `InterfaceCompilationError: GetOrder.execute annotations
+  cannot be resolved; import the names they use at runtime, not only under
+  TYPE_CHECKING`.
+  **Migration:** move the import out of the `TYPE_CHECKING` block. To keep ruff
+  from moving it back, list the module under
+  `[tool.ruff.lint.flake8-type-checking] exempt-modules`, or add
+  `# noqa: TC003` (`TC001`/`TC002` for first-party and third-party imports) on the
+  import. `runtime-evaluated-base-classes` and `runtime-evaluated-decorators` do not
+  help here: they only cover class-level annotations, not the parameters of
+  `execute`.
+- **http:** One encoder, `loom.http.json.ENCODER`, serves the SQL and agent
+  surfaces; values `msgspec` does not encode natively are written as their `str()`.
+  Responses are byte-identical.
+  **Migration:** `loom.http.fastapi.agents.response.encode_exotic` and `ENCODER`
+  are gone; import `ENCODER` from `loom.http.json`.
+- **http:** The events of the HTTP layer are named `loom.http.*`. Every `HttpEvent`
+  and `HttpKey` value changes from `loom.rest.<name>` to `loom.http.<name>`, and
+  the SQL endpoint events (`SQL_ENDPOINT_MOUNTED`, `SQL_ENDPOINT_FAILED`,
+  `SQL_ENDPOINT_UNHANDLED`) and the `ROLES_BOUND` key move from `RestEvent` and
+  `RestKey` to `HttpEvent` and `HttpKey`. Only `COLUMNS_ALL_EXPOSED` stays in
+  `RestEvent`; `RestKey` is gone.
+  **Migration:** search logs and alerts for `loom.rest.<name>` and use
+  `loom.http.<name>` for the names in `docs/reference/log-contract.txt`; import the
+  SQL events and `ROLES_BOUND` from `loom.http.event`.
+- **http:** The FastAPI adapter for REST, SQL, agents and A2A moves to
+  `loom.http.fastapi`, one folder per surface. Behaviour, responses, log event
+  values and config keys are unchanged. `loom.rest.fastapi` and `loom.ai.fastapi`
+  are gone, `loom.ai.fastapi` re-exports included.
+  **Migration:** change the import paths:
+  - `loom.rest.fastapi.auto` → `loom.http.fastapi.app` (`create_app`,
+    `describe_fastapi_app`);
+  - `loom.rest.fastapi.app.CompiledApi` → `loom.http.fastapi.runtime.CompiledApi`;
+  - `loom.rest.fastapi.runtime` → `loom.http.fastapi.runtime`;
+  - `loom.rest.fastapi.response` → `loom.http.fastapi.response`;
+  - `loom.rest.fastapi._errors` → `loom.http.fastapi.error_handlers`;
+  - `loom.rest.fastapi.health` → `loom.http.fastapi.health`;
+  - `loom.rest.fastapi._auto_auth` → `loom.http.fastapi.auth.wiring`;
+  - `loom.rest.fastapi._exclusions` → `loom.http.fastapi.auth.exclusions`;
+  - `loom.rest.fastapi.router` → `loom.http.fastapi.rest.router`;
+  - `loom.rest.fastapi.openapi` → `loom.http.fastapi.rest.openapi`;
+  - `loom.rest.fastapi.sql` → `loom.http.fastapi.sql.endpoints`;
+  - `loom.rest.fastapi._auto_sql` → `loom.http.fastapi.sql.exposure`;
+  - `loom.rest.fastapi._auto_ai` → `loom.http.fastapi.agents.publication`;
+  - `loom.ai.fastapi.{endpoints,response,streaming}` →
+    `loom.http.fastapi.agents.{endpoints,response,streaming}`; the names
+    `loom.ai.fastapi` re-exported (`mount_agent_endpoints`, `AgentJSONResponse`,
+    `encode_sse_event`, `stream_sse`) are imported from those modules, and
+    `HEARTBEAT_FRAME` from `loom.ai.transport`, which defines it;
+  - `loom.ai.a2a.server` → `loom.http.fastapi.a2a.server`;
+  - `loom.ai.a2a._binding`, `._handlers`, `._rpc` →
+    `loom.http.fastapi.a2a.binding`, `.handlers`, `.rpc`.
+  `loom.ai.a2a.card` and `loom.ai.a2a.events` stay. The loggers of the moved
+  modules take their new module names, e.g. `loom.http.fastapi.runtime` instead
+  of `loom.rest.fastapi.runtime` and `loom.http.fastapi.agents.streaming`
+  instead of `loom.ai.fastapi.streaming`; a per-logger level set under an old
+  name no longer matches.
+- **http:** Authentication, the HTTP error mapper, CORS, the trace id middleware
+  and the HTTP header names move to the framework-free `loom.http` package.
+  Log event values, config keys (`app.rest.auth` stays), responses, statuses and
+  messages are unchanged.
+  **Migration:** change the import paths:
+  - `loom.rest.auth.*` → `loom.http.auth.*` (`abc`, `config`, `errors`, `issuer`,
+    `jwt`, `keys`, `middleware`);
+  - `loom.rest.errors` → `loom.http.errors`;
+  - `loom.rest.cors` → `loom.http.cors`;
+  - `loom.rest.middleware.TraceIdMiddleware` → `loom.http.asgi.TraceIdMiddleware`;
+  - `WWW_AUTHENTICATE_HEADER`, `RETRY_AFTER_HEADER`, `LOCATION_HEADER` and
+    `BEARER_CHALLENGE`: `loom.rest.constants` → `loom.http.asgi`;
+  - the authentication and HTTP error events (`TOKEN_*`, `AUTHENTICATION_*`,
+    `AUTHORIZATION_DENIED`, `REQUEST_UNHANDLED`, `HTTP_ERROR_*`) and the
+    `ERROR_CLASS` key: `RestEvent`/`RestKey` in `loom.rest.event` →
+    `HttpEvent`/`HttpKey` in `loom.http.event`, with the same values;
+  - `loom.ai._transport` → `loom.ai.transport`.
+  The loggers of the moved modules take their new module names, e.g.
+  `loom.http.auth.jwt` instead of `loom.rest.auth.jwt`.
+- **rest:** `loom.rest`, `loom.rest.auth` and `loom.rest.fastapi` no longer
+  re-export names; each package holds only its docstring, so
+  `import loom.rest.discovery` loads no web framework and no route compiler.
+  **Migration:** import each name from the module that defines it, e.g.
+  `from loom.rest.model import RestInterface`,
+  `from loom.http.auth.abc import Authenticator`,
+  `from loom.rest.fastapi.auto import create_app`.
+- `single_store` and `loom.core.stores.uow.alone` are removed. Enter the unit of
+  work by hand (`async with uow:`), or run a block as an invocation with
+  `InvocationScope.transaction(coordinator, frame)`, the same one the executor
+  opens for a top-level writer. It refuses to open inside an open scope, binds a
+  post-commit channel of its own, and leaves the actions the outcome lets run in
+  `scope.actions_to_run` for the caller to drain. SQLAlchemy and Mongo units of
+  work derive from `TransactionalUnitOfWork` and declare `store`;
+  `OrderedCommits.from_unit_of_work(store, uow)` builds the one-store coordinator.
+- A task that outlives its use case and dispatches a job inside its own
+  read-only decorated method now raises `UndeclaredStoreWrite`, as during the use case. Outside that
+  method its dispatch still goes out detached.
+- `invocation(coordinator, read_only=...)` is now `InvocationScope.open(coordinator, read_only=...)`.
+- **REST:** Import `RestRoutes` and `InterfaceSelector` from `loom.rest.discovery`.
+  HTTP deployment manifests can build their route keys without FastAPI.
+  Use `HttpFunction.from_config` to read a Lambda HTTP function's configuration.
+- **Generated CRUD:** Strict startup refuses an operation its model's own
+  repository cannot serve and names the missing contract, in every composition.
+  Use an explicit `include` or provide a repository that serves the contract;
+  disabling the route only hides it. This also applies to routes written with
+  `GeneratedCrud.routes()`.
+  `RouteSources.select_routes()` refuses a disable target that names no declared
+  Python route, before store composition. A disabled route is still checked
+  as a declaration (method, duplicate, status 201 with `Created`) but is not
+  compiled, so its plan-dependent options are no longer checked.
+  The Lambda deploy manifest lists declared routes without checking repository
+  capabilities. Compose the selected function to verify that its store serves them.
+  `GeneratedCrud.use_cases()` returns a read-only mapping. Use the use-case key
+  when inspecting a generated operation. The backend pruning helpers were removed.
+- **Composition:** Every composition of one application holds the same use-case
+  registry: FastAPI serving all or some interfaces, every Lambda function (HTTP,
+  `jobs`, schedule, event), the Celery worker. It holds the use cases
+  `app.packages` scans, every discovered job and the generated CRUD of every
+  declared interface (Python and `app.rest.interfaces`, disabled routes
+  included). A composition only chooses what it exposes. A broken declaration
+  anywhere now stops every function. A job that does not compile, or reads an
+  undeclared or unservable model, now stops FastAPI and HTTP Lambda functions
+  too. A job with `@use_case_key` is in every registry, so a key it shares with
+  a use case is refused in HTTP applications that used to boot.
+- **REST:** `RestInterface.routes` holds only written routes; read
+  `declared_routes()`. `auto_crud_model()` and `model()` are classmethods.
+  Nothing is written on the class when it is defined: generation errors (a
+  composite key with an `/{id}` operation) are raised when the application is
+  composed, and a subclass reads `auto`, `include` and the model itself instead
+  of inheriting its parent's generated routes.
+- **REST:** `RestInterfaceCompiler.compile` and `compile_sources` are replaced by
+  `RouteSources.from_interfaces(...).select_routes()` and `compile_selection`.
+  `RestRoutes(project)` takes no selector; call `select_routes(selector)`.
+  Import `RouteKey`, `RouteSources`, `RouteSelection` and
+  `InterfaceCompilationError` from `loom.rest.selection`.
+  `CompiledApi.from_kernel` takes a `RouteSelection`; its diagnostic is now
+  `REST routes must be a RouteSelection instance, got <type>. Pass RouteSources.from_interfaces(python=[...]).select_routes().`
+- **Celery:** `CeleryRuntime(interfaces=)` and `bootstrap_worker(interfaces=)`
+  are removed: the worker serves the generated keys of every declared
+  interface, such as `order:list`. `jobs=` marks only the jobs this worker
+  consumes; every discovered job stays executable by key. Use the interface's
+  `include` to leave an operation out.
+- **Jobs:** `use_cases=` is removed from `bootstrap_worker`, `CeleryRuntime` and
+  `LambdaRuntime`: list the package of those use cases in `app.packages`. A job
+  named in `jobs=` must be one `app.packages` discovers; otherwise the
+  composition raises `UndiscoveredJob`, naming the job. Two jobs sharing a
+  qualname are refused when `app.packages` is scanned, in every composition.
+  Import `DuplicateJobName`, `UndiscoveredJob` and `DiscoveryEvent` from
+  `loom.core.discovery.base`; `loom.core.discovery.worker` and
+  `WorkerComponents` are removed. The `loom.discovery.no_jobs_discovered`
+  warning is logged by the `loom.core.discovery.base` logger.
+- **Lambda:** A `jobs`, schedule or event function compiles the generated CRUD
+  of every declared interface; the `loom.serverless.autocrud_ignored` warning
+  is removed. The deploy manifest reports a broken REST declaration as
+  `app.rest declarations cannot be composed: ...` for every function.
+- **REST:** A route with status 201 whose use case returns `Created` is refused
+  when its interface's declarations are read, disabled or not.
+  `RouteSources.from_interfaces` no longer takes `disabled`; pass it to
+  `select_routes(served, disabled)`. An application declaring only
+  `app.rest.interfaces` in YAML is served instead of refused as "Nothing
+  discovered".
+- **Hand-wired repositories:** Generated CRUD requires capability aliases.
+  Migrate from `container.register_repo` alone to
+  `RepositoryBindingSpec.serving(RepositoryRegistration(model=M, repository_type=R)).bind(container, provider)`.
+- **Dependency injection:** A standard main-repository contract must be an alias
+  of the model's mapped repository. Strict startup and `UseCaseFactory.verify()`
+  refuse missing or independently bound capabilities with
+  `main_repo: Listable[Order] is not served by the repository of Order`.
+  An unmapped model is reported by `UnservedModelError`, including for typed use cases.
+  Bind hand-wired repositories that serve contracts through
+  `RepositoryBindingSpec.serving(...).bind(...)`.
+
+- **REST:** Build FastAPI applications from configuration with `create_app`.
+  The `create_fastapi_app` factory and export are removed. Tests can pass explicit
+  interfaces to `HttpTestHarness`.
+
+- **Composition:** `Recipe.log_runtime` requires a concrete `LogRuntime`. Read
+  `Observability.log_runtime` to carry the current runtime into a recipe.
+
+- **REST:** Explicit middleware passed to `create_fastapi_app` now runs
+  first-outermost. Reverse lists that relied on the previous order.
+- Every `module:symbol` reference (REST middleware, job transports, execution
+  observers) refuses a relative module name such as `.audit:Layer` as an
+  invalid reference instead of failing inside `importlib` with `TypeError`.
+
+- SQLAlchemy repository methods decorated with `@with_session_scope` take
+  their store's session from the current task. Passing `session=` raises
+  `TypeError` before opening a session or accessing the cache. Introspection
+  shows the method as declared, including the injected session parameter.
+  A standalone writer owns a unit of work. An uncertain commit raises
+  `StoresNotCommittedError` and a failed
+  post-commit action raises `PostCommitError`. Writes to another store require
+  an execution that declared it,
+  and repository calls from a child task, including `asyncio.gather`, cannot
+  join a session the parent task holds. This applies even when the child
+  opens its own decorated read on a different store. A child running a
+  read-only use case now raises `ScopeOwnershipError` before checkout when
+  it reads a store its parent holds. It can still read other stores independently.
+- A decorated read that opens its own session refuses repository writes and
+  post-commit job dispatch. The existing detached dispatch path still applies
+  to tasks whose inherited execution has already ended. Entering a unit of work
+  by hand inside an open invocation raises `UnitOfWorkInsideScope`.
+- Custom cached queries run inline without cache lookup, storage, or miss
+  coalescing while their task holds a session, including inside a decorated
+  read. In the two-store PostgreSQL probe, each bypass cost two application
+  SELECTs compared with a warm hit.
+
+- **REST and Lambda ownership:** Use `RestInterfaceConfig.build_interface(name)` on each decoded entry,
+  `FastAPIRouter(app, factory, executor, observability).mount(routes)`, and
+  `DeployManifest.from_project` in place of `build_interfaces_from_config`,
+  `mount_interfaces`, and `build_manifest`. OpenAPI fragments come from
+  `RouteOpenAPI` via `request_body`, `success_responses`, and
+  `query_parameters`. The standalone `build_success_response_schema` entry
+  point was removed.
+- **REST:** construct `RestApiDefaults` with keywords. It is a frozen Loom
+  struct that rejects unknown fields on decode. Decoded `max_limit` must be
+  positive. Direct construction skips field validation.
+- **REST compilation:** A directly constructed `CompiledApi` requires its
+  resolved `defaults`, and `CompiledRoute` requires `effective_max_limit`.
+  Invalid route-source types now report that REST compilation requires
+  `RouteSources`.
+- **REST composition:** Use `CompiledApi.from_kernel` in place of
+  `loom.rest.fastapi.app.compile_api`. The request stack is mounted with
+  `RestDeclaration.mount_request_stack(app, scrape_app=...)`.
+  `RestDeclaration.metrics` replaces its `metrics_cfg` constructor argument
+  and attribute. Use `RestDeclaration.build_introspection` to build the
+  introspection result.
+- **REST composition:** Use `RestRoutes(project, selector)` for the
+  `components` and `sources` previously returned by `served_routes`.
+  `RestDeclaration.compose` and `LambdaHTTPHandler.compose` replace the
+  module functions `compose_rest` and `compose_http`.
+
+- SQLAlchemy, MongoDB, DynamoDB, and InMemory share their create, bulk create,
+  and update operations. An empty patch uses the normal read path and no longer
+  raises `UndeclaredStoreWrite`. Missing rows still return `None`.
+- Repository create and update events report model column names, including
+  store-filled fields. MongoDB, DynamoDB, and InMemory also record events when
+  an invocation collects them. Cache wrapper invalidations carry entity and
+  IDs without inspecting the command. Repositories without their own entity
+  name use the model declaration's namespace. `InvocationScope.collect_mutation`
+  accepts an event builder and runs it only for an active collector.
+- SQLAlchemy singleton creates use the bulk INSERT and readback strategy.
+- SQLAlchemy propagates ordered INSERT sentinel mismatches. Declare primary-key
+  column types that preserve their bound values on readback.
+- Mutation dependency tags use enum values for both scalar fields and
+  identities. JSON, array, and text-search columns produce no column tags.
+  InMemory refuses writes during a read-only invocation or from a task that
+  does not own the active invocation. MongoDB `IGNORE` propagates a write-concern failure even
+  when its write errors are duplicate identities.
+- MongoDB singleton creates use the ordered bulk insert path. DynamoDB
+  singleton batches use conditional `PutItem`.
+- InMemory no longer accepts a `creator` constructor argument. To translate a
+  custom command, override `create` and delegate to `super().create()`.
+- Build standalone SQLAlchemy Core tables with
+  `SqlCompilation.sa_table_for(model, name)`. Each call uses fresh metadata.
+- Use `SqlCompilation.for_metadata(metadata)` to retrieve the compilation shared
+  by the SQLAlchemy module registry. `SqlCompilation(metadata)` creates an
+  independent compilation without attaching it to metadata.
+
+- Inject client fill generators through the repository's `generators` mapping.
+  Repository construction checks a generated sample for type and width and
+  refuses client-generated UUID4 and ObjectId fills on pattern-constrained
+  fields with `InvalidUse`.
+- MongoDB reports unsupported BSON write values through PyMongo's serialization
+  error. Query validation continues to report `InvalidValue`.
+- MongoDB builds create and bulk-create results from the BSON-decoded
+  document and stores bytes as BSON binary. Filters use the same BSON conversion and accept
+  `bson.datetime_ms.DatetimeMS` values. Generated ObjectIds reach BSON encoding
+  in native form.
+- Patch validation checks a typed primary-key echo before other patch values
+  and raises `InvalidUse` when the echo changes the key.
+- InMemory builds written entities using model conversion. An invariant
+  failure during readback raises `msgspec.ValidationError`.
+- SQLAlchemy mapped tables no longer attach model defaults as client-side
+  column defaults. Repository writes supply defaults from the model.
+
+- SQLAlchemy, MongoDB, DynamoDB, and InMemory validate
+  create and patch commands before I/O, including every member of a bulk insert.
+  Unknown field names, encoded mapping keys, populated read-only fields,
+  and changed primary keys are refused with `InvalidUse`. A patch that writes a
+  derived-key field or component now raises `InvalidUse` in place of
+  `BoundaryValidationError`. Invalid or missing required values raise
+  `InvalidValue` before I/O. Invalid UTC offsets on date-time and time columns
+  raise one `InvalidValue` listing all affected fields in name order. Generated
+  REST writes report `InvalidValue` as HTTP 422 with code `boundary_validation`
+  and the repository's message. Missing required columns use one diagnostic,
+  regardless of how the field was declared. A patch may echo a primary key in
+  a form that converts to the same declared key value. Model defaults are
+  physically persisted.
+- A struct field equal to its default is written. `Patch[T]` defaults to `UNSET` when no default is declared. Remove explicit
+  `= None` defaults to preserve omission. Explicit `None` writes NULL on nullable
+  fields, including SQL JSON columns. Empty patches read the existing row
+  without stamping it.
+  DynamoDB uses a conditional attribute update and preserves attributes outside
+  the Loom model.
+- Build dynamic `Command` subclasses with `Command.define`. The command
+  metaclass supplies implicit patch defaults. An unresolved annotation on a
+  command field raises `InvalidType` when the class is defined, including fields
+  with defaults and native deferred annotations. Define referenced types
+  before the command.
+- The store supplies NOW on insert, including when a
+  command supplies a timestamp. Fill declarations that require generation on
+  create must default to `UNSET`, including autoincrement keys. A contradictory
+  nullability declaration on ordinary columns or a `server_onupdate` other
+  than NOW raises `InvalidType`. A nullable primary key, autoincrement on a
+  non-key column, or OBJECT_ID on a field other than the sole string primary key
+  raises `InvalidType` at declaration. For forward annotations, model column
+  introspection completes declaration validation when the types resolve.
+  A column may declare only one creation producer among derived values,
+  autoincrement and server defaults. A primary-key or derived column cannot have
+  an update fill. A primary-key column cannot declare a NOW creation fill.
+  NOW requires a date, time or datetime field. UUID4 is generated by Loom on
+  the client for keys and ordinary columns in every repository. Repositories
+  raise `InvalidUse` at construction if UUID4 or OBJECT_ID generation cannot
+  satisfy a field's constraints. Client-side NOW also checks that the column's
+  timezone matches its field annotation. Generated string fields require
+  constraints that guarantee every generated value fits.
+  MongoDB requires declared ID generation and a compatible policy.
+  MongoDB and DynamoDB refuse integer autoincrement at repository construction.
+  When a MongoDB application eagerly constructs those repositories, the refusal
+  surfaces as a bootstrap error.
+- Relation and projection values of `UNSET`, `None` and `[]` are omitted on create
+  and patch. Other values raise `InvalidUse`. Generated REST create commands
+  expose caller-assigned keys, update-only stamps and optional overrides for
+  non-key UUID4 defaults.
+  Generated REST update commands exclude fixed business-key
+  fields and every column the store stamps with NOW (on create or update);
+  like `@CreationTimestamp(updatable=false)`, a patch never writes them. Standalone SQL row and query bindings use the model's UTC-offset rule
+  when available and share the repository's offset refusal wording.
+- Client-generated NOW values follow the column's declared timezone. MongoDB
+  treats a datetime type with no timezone option as naive and reports
+  incompatible key fills with the same error as other unsupported store fills.
+  Custom MongoDB ID policies declare their supported key fills via `fills`.
+  InMemory reserves one sequence value per custom creator invocation and reuses
+  it for a generated identity. Explicit ids without a creator leave the sequence
+  alone. InMemory rejects plain objects and scalars as write commands with
+  `InvalidUse`. Custom creators retain their own input contract.
+- DynamoDB validates low-level serialization of every bulk item before the first
+  request. Unrepresentable values, including non-finite numbers, raise
+  `InvalidValue`. Null errors name all
+  affected columns, and write validation uses the tag to select a tagged union arm.
+- MongoDB time filters use the same encoding as writes, including the `Z` suffix
+  stored for UTC times. MongoDB applies ordinary BSON encoding to primary keys,
+  reflects BSON millisecond precision for nested timestamps in write results,
+  and accepts BSON-native values in payloads. Unsupported BSON values raise
+  `InvalidValue`. SQLite returns naive datetimes without a UTC offset,
+  including for columns declared with `DateTime(tz=True)`.
+- The create, bulk create and update capabilities accept named structs and
+  mappings. The cached repository supports both input forms.
+- Bulk insert with `IGNORE` skips an existing primary key. Other unique
+  violations raise `Conflict` where the destination enforces them. InMemory
+  also refuses updates that collide with an existing business key. PostgreSQL
+  applies the primary-key conflict target to all-default rows. SQLite does
+  not support `DEFAULT VALUES` with that conflict clause.
+- SQLAlchemy `create_object` keeps explicit `None` on transient objects.
+  At flush an explicit `None` binds SQL NULL even when the column has a
+  default. Direct repository DML binds ordinary NULL values as parameters.
+- Patch validation checks column values. Cross-field invariants
+  in `__post_init__` run on construction, including readback. A failure during
+  readback rolls back a SQLAlchemy-owned write session. SQLAlchemy refreshes
+  rows already loaded in a joined session from UPDATE RETURNING. The caller
+  controls a joined SQL session or MongoDB transaction. An acknowledged MongoDB autocommit
+  or DynamoDB write can survive readback failure. SQL foreign keys and CHECK
+  constraints are enforced by the destination.
+
+- **model:** `ModelDeclaration.table_name` requires a string `__tablename__` in the
+  class's own body and raises `InvalidType` when it is missing or invalid.
+  `loom_model` identifies Loom models and `persistible_model` identifies those with
+  their own table. Classes without their own table are excluded from persistent
+  model discovery, SQLAlchemy table compilation and model lists folded from REST
+  config routes. Explicit SQLAlchemy compilation raises `InvalidType`. Repository
+  registration refuses those classes when selecting a store-family builder and
+  still gives an explicit builder precedence. Cache dependency inference requires
+  a Loom model with its own string table name. A non-Loom class or a
+  `LoomStruct` child declaring `__tablename__` no longer yields a tag.
+  Duplicate-table checks use each model's own table name and refuse any model
+  without one.
+  **Migration:** Declare `__tablename__` on any subclass that must be a table.
+  Declare `depends_on` explicitly for a non-Loom child.
+
+- **SQLAlchemy:** Store preparation and Alembic schema loading raise
+  `InvalidType` for relation or projection dependencies assigned to another store.
+  Before registering tables, a managed batch checks roots, discovered models,
+  staged models and their projection targets against the supplied store key.
+  A mismatch reads `<Model> belongs to store '<actual>', but compilation is for
+  store '<supplied>'`. Direct compilation checks store declarations on typed
+  relations and then projections for each discovered model, before resolving
+  untyped relations. For managed compilation, use one batch per metadata.
+  A direct relation without a model annotation always needs `table.column`.
+  Typed relations accept a bare column. For many-to-one it names a column on
+  the owner and that column's `ColumnField` foreign key supplies the target.
+  It raises `InvalidType` if the owner column is absent or has no foreign key to
+  the annotated table. A qualified name must agree with the annotated table.
+  Schema-qualified names match the table's full name.
+  A relation raises `InvalidType` when its target has no table of its own or its
+  join cannot resolve in the compilation. Failed `compile_all` and `compile_model`
+  calls roll back the batch, leaving the previous compilation available. A
+  surviving SQLAlchemy foreign key can refer to a removed table until the
+  corrected batch is retried. Reentrant compilation or reset on the same metadata
+  raises `InvalidUse`. Tables and Core plans are validated before ORM mapping.
+  Each batch owns its SQLAlchemy registry and disposes failed mappings through
+  the registry's public API. ORM mapping errors surface during compilation.
+  When `compile_all` adds relationships to a
+  columns-only `compile_model` mapping, it publishes a new mapper for that table.
+  An unrelated batch keeps a columns-only mapping staged when it has no
+  relationships. An explicit `compile_all(Model)` publishes its Core plan.
+  Many-to-one relations declared with a qualified destination raise `InvalidType`
+  when multiple owner columns declare the referenced foreign key. The error names
+  the candidate columns and suggests declaring the owner column directly.
+  ORM, Core and SQL projection loaders use every resolved join column, including
+  the tenant column on scoped relations. Core follows the referenced unique owner column
+  for one-to-one, one-to-many and many-to-many reads. SQL projections follow the
+  same alternate keys, association links and named owner foreign keys.
+  Self-referential many-to-one relationships load the parent, and self-referential
+  many-to-many relationships use both directed joins through the association table.
+  One-to-one and one-to-many relations raise `InvalidType` when the named target
+  column does not reference the owner. Many-to-many relations require the
+  association model among the roots, and their `foreign_key` names the association
+  column that points at the owner. A link table with two target tables is refused
+  independently of which target models have been compiled. Multiple target
+  foreign-key columns on a link table also raise `InvalidType`. A missing target
+  foreign key, an uncompiled target table, and a missing target column report
+  distinct errors. Reset disposes dependent mappings before their target mappings.
+  **Migration:** Keep related models in one store. Point a relation at the model
+  with the table and build the event from the row. Type a direct relation or
+  write `table.column`. When several owner columns reference the same destination,
+  set `foreign_key` to the bare owner column on each many-to-one relation.
+  Pass association models to compilation and name the
+  owner-link column, either bare or qualified with the association table. Use
+  a separate association table for each owner-to-target pair. After correcting a
+  failed declaration, retry the batch with the same metadata. Use
+  `get_compiled` after `compile_all` to obtain the mapping with relationships.
+
+- **SQLAlchemy:** Generated ORM relationships ignore assignments at flush and
+  `Session.merge()` does not traverse them. When a foreign key still references
+  a parent, the database refuses its deletion unless the constraint declares an
+  applicable delete action. SQLAlchemy previously cleared nullable child foreign keys.
+  **Migration:** Write foreign-key columns, association rows and child rows
+  through their repositories. Set the row's scope when creating it to establish a
+  scope-only relationship. Before deleting a parent, remove its children or
+  clear nullable foreign keys explicitly, or configure a database `ON DELETE`
+  action that matches the intended child lifecycle.
+
+- **repositories:** SQLAlchemy, MongoDB, DynamoDB and the in-memory repository
+  drop relation fields with `UNSET`, `None` or an empty list during `create`,
+  `create_many` and `update`. Any other relation value raises `InvalidUse`
+  naming the offending field and the write route before encoding. The
+  many-to-one diagnostic names the local column for a bare key, or the
+  foreign-key column that references a qualified key.
+  Struct updates use the fields msgspec sends, honoring renamed fields and its
+  default omission rules while preserving the original field values. Array-like
+  structs raise `InvalidUse` on all three operations, including `create` and
+  `create_many`. Writes use declared fields exclusively, with wire tags omitted
+  even if a model uses the same name for a field. In-memory default creation
+  ignores encoded and unknown keys and leaves relations unset. In-memory mapping
+  creates use the supplied id or the repository counter. In-memory updates apply
+  the accepted fields directly and preserve the other stored values. In-memory
+  creators receive the original command after relation validation, and their
+  returned entities follow the same relation policy. A bulk write validates all
+  commands before invoking any creator and stores rows only after the entire
+  batch has been prepared.
+  **Migration:** Send only column values in write commands. Set the owner's
+  foreign-key column, write children directly, or write association rows to
+  change membership.
+
+- **model:** Frozen struct subclasses with no `__post_init__` declaration inherit the
+  hook Python lookup selects when it is a Loom hook.
+  When lookup selects a foreign hook or finds no hook, Loom uses its redaction-only
+  fallback. Inherited Loom hooks check redaction on the concrete subclass. Constructors
+  and decoders can now reject previously accepted input through an ancestor's validator.
+  **Migration:** Supply values that satisfy inherited validators when constructing or decoding a subclass.
+
+- **stores:** Registered bindings follow explicit model order, followed by any remaining
+  registered models in the store's model order.
+  **Migration:** Replace `build_repository_registration_module` with
+  `RepositoryRegistrationModule.for_store(...)`, which returns a callable module.
+  Replace `capabilities_of(T)` with `RepositoryCapabilities(T).standard_protocols()`
+  and `capability_keys(T, model)` with `RepositoryCapabilities(T).keys_for(model)`.
+  Create `registration = RepositoryRegistration(model=model, repository_type=repository_type)`
+  and replace `register_repository_binding(...)` with
+  `RepositoryBindingSpec.serving(registration).bind(container, provider)`.
+  If you supplied your own `capability_keys`, use
+  `RepositoryBindingSpec(binding_key=RepositoryToken(model), capability_keys=keys, registration=registration).bind(container, provider)`.
+  Import `RepositoryBindingSpec` from `loom.core.stores.repository.registration` and
+  `RepositoryRegistration` from `loom.core.stores.repository.registry`.
+  If you supplied a custom primary `binding_key`, move primary registrations,
+  overrides, and lookups to `RepositoryToken(model)`, imported from
+  `loom.core.stores.repository.registry`. To keep the old key for lookups,
+  register it as an alias of the token after binding.
+- **repository:** every repository, default or registered, is built by one call,
+  `builder(context)`. `RepositoryBuilder` (`loom.core.stores.repository`) is one
+  `Protocol`, `__call__(self, context, /)`, replacing both `DefaultRepositoryBuilder` and
+  the `Callable` alias of the same name, with no alias. The store builders are renamed
+  `SQLAlchemyRepositoryBuilder`, `DynamoDBRepositoryBuilder` and `MongoRepositoryBuilder`
+  (from `SQLAlchemyDefaultRepositoryBuilder`, `DynamoDBDefaultRepositoryBuilder` and
+  `MongoDefaultRepositoryBuilder`); each builds `context.repository_type`.
+  `MongoDefaultRepositoryBuilder.build` and `loom.stores.mongo.registry.collection_name`
+  are removed. `RepositoryBuildContext` takes a required keyword-only `repository_type`:
+  the store's repository class for a default model, the registered class otherwise.
+  `RepositoryRegistrationModule.for_store(*, models, explicit_models=(), builder,
+  repository_type, store)` replaces `build_registered_repository=`, `default_builder=`
+  and the optional `default_repository_type=`. The replacement `repository_type=`
+  is required by `for_store` and the three store module factories. Pass
+  `SQLAlchemyRepository` for SQLAlchemy, `DynamoDBRepository` for DynamoDB, or
+  `MongoRepository` for Mongo. Use your own repository base for a custom store.
+  A registered class must subclass that base to use the store builder.
+  `RepositoryRegistration.builder_for(store_builder, store_repository_type)` chooses a
+  registration's builder: its own `builder`, else the store's for a subclass of the
+  store's repository class, else the class called with no arguments.
+  A builder registered under `store_binding(RepositoryBuilder, store)` now builds the
+  registered repositories of its family as well as the default ones.
+  When `RepositoryRegistration.builder_for` selects the store builder for a
+  non-persistible model, it raises `InvalidType` with
+  `<StoreRepository> cannot serve non-persistible type <Model>`.
+  This happens during module installation, before `seal()`, and applies to
+  default bindings and registered classes using the store builder, including
+  DynamoDB and Mongo subclasses.
+  If builder selection raises `InvalidType`, the installation leaves the
+  container unchanged: selection runs before the store's own dependencies
+  (session manager, cursor codec) are registered, so with both faults present
+  the `InvalidType` is raised, not the codec `ConfigError`.
+  `build_repository_harness` raises the same `InvalidType` for non-persistible
+  models that select the SQLAlchemy builder. Supply a repository instance or a
+  declared builder to serve such a model. The harness calls a registered class
+  outside the SQLAlchemy family with no arguments when it has no declared builder.
+  It previously passed the SQLAlchemy keywords.
+  **Migration:** rename the imports; import `RepositoryBuilder` where you imported
+  `DefaultRepositoryBuilder` and key a swapped builder
+  `store_binding(RepositoryBuilder, store)`. A swapped builder builds
+  `context.repository_type`, not a class of its own, or a registered subclass loses its
+  methods. Pass `repository_type=` to the registration module builders and to
+  `RepositoryBuildContext`. Pass a store backend's builder as `builder=` and its
+  repository class as `repository_type=` to `for_store`. A registered class outside the
+  store's family whose constructor takes arguments declares
+  `repository_for(..., builder=...)`. Direct calls to
+  `SQLAlchemyRepositoryBuilder`, `DynamoDBRepositoryBuilder` or
+  `MongoRepositoryBuilder` assume a context already validated by
+  `RepositoryRegistration.builder_for` because those builders no longer check
+  whether the model is persistible.
+- **repository:** `get_repository_registration(Sub)` returns `None` if only a
+  parent model is registered. A store serving only the subclass no longer binds
+  the parent's repository keys.
+  **Migration:** Decorate the subclass's repository with `@repository_for(Sub)`
+  when the subclass needs its own registration.
+- **rest:** The FastAPI CRUD gate reads the backend's `repository_type` even for models with
+  `repository_for`. A missing attribute raises `AttributeError`.
+  **Migration:** Replace `GeneratedCrud(model).registered_repository_type()`
+  with `RepositoryRegistration.repository_type_for(model, None)`. Store plugins
+  must declare `repository_type`, using `None` when they serve no repositories.
+- **rest:** `full_path` and `published_routes` (`loom.rest.compiler`) are removed, with no alias.
+  **Migration:** `full_path(interface, route)` is `RouteKey.from_route(interface, route).full_path`;
+  `published_routes(sources)` is `sources.select_routes().published_keys`, a tuple of `RouteKey`,
+  which unpacks and compares as the `(method, full_path)` tuple did.
+
+- **discovery:** `DiscoveryResult` is now `AppComponents` (`loom.core.discovery`), with no alias.
+  **Migration:** replace every use of `DiscoveryResult` with `AppComponents`, including imports,
+  annotations and constructors; its fields, `with_changes` and `project.discovered` do not change.
+
+- **discovery:** when distinct classes compare equal through a metaclass, which of them the package
+  scan keeps, and in which group, may change.
+
+- **cache:** the type parameters of `CachedRepository` are invariant; a type checker may reject an
+  annotation that relied on their variance.
+  **Migration:** annotate with the concrete type arguments of the wrapper, or with `Repository`, whose
+  variance does not change.
+
+- **use case:** `UseCase.describe_main_repo()` is removed, with no alias.
+  **Migration:** `describe_main_repo()[0]` is `main_repo_model()`; the repository contract is no
+  longer public.
+
+- **rest:** `app.rest.interfaces` composes the model the use case holds (`main_repo_model()`), where
+  it used to read the generic base again. The result changes when a class of the hierarchy
+  overrides `__init_subclass__` without calling `super()` (no model, or the model of its parent), or
+  when a use case already defines a `main_repo_model` of its own.
+
+- **stores (sqlalchemy):** one rule for the scope sources, on `DeferredScopedSettings`, on both schema load and startup. A store with scoped tables and no `schema.scopes` is ``<path>.schema.scopes is required when a model is RowScoped: run `loom schema init <schema>` to write the derived names``, the schema-load message. A declared scope with no binding is `<path>.schema.scopes is missing a source for: <scopes>`, every missing scope, sorted.
+
+  Removed, with no alias:
+  - `rls_session_settings(schema, product=None)` is `DeferredScopedSettings.from_schema(schema).provider(schema.scoped, product)`. It does not move onto `StoreSchema`: the schema changes with the declaration and the migration entry, and the provider changes with scope keys, elevation, actor claims and the product merge.
+  - `scoped_session_settings(...)` is `DeferredScopedSettings(sources, path=path).provider(scoped, product)`.
+  - `privilege_names` and `group_privilege_names` are `GuardProtection.privilege_names` and `GuardProtection.group_privilege_names`.
+  - `actor_settings()` (`loom.stores.sqlalchemy.rls.provider`) is gone. Its four keys, `loom.actor.subject`, `loom.actor.mechanism`, `loom.actor.on_behalf_of` and `loom.trace_id`, are in every result of the provider, `DeferredScopedSettings(...).provider(scoped)()`.
+  - `check_dialect(dialect, scoped, ...)` takes the table names: `check_dialect(dialect, names, ...)`.
+  - `GuardCatalog.table_problems` is an instance method of the catalogue that was read; `verify` reads the catalogue once for the guard review and the table protection.
+  - `AuditLog.on` takes the connection and an optional schema. `startup_problems(*, audited, guard)` requires the guard schema the revision check reads; it and `trigger_problems` raise `InvalidUse` on a log built without `schema`, as `audit_problems` required one.
+  - `build_session_manager(...)` is `SessionManager.build(...)`.
+  - `register_listeners(...)` is `GuardTable.listen(...)`.
+  - `canonical_policies(privileges)` (`loom.stores.sqlalchemy.rls.integrity`) is `expected_policies(privilege.value for privilege in privileges)` (`loom.stores.sqlalchemy.scoped_ddl`), which takes the privilege names. It returns a `frozenset`; the old function returned a `set`.
+  - `PartitionRun` holds the store's `SchemaGuard`: it is `PartitionRun(guard, table, lock_timeout)`, built by `PartitionRun.from_store(store, table, lock_timeout)`. Its `store`, `bootstrap` and `path` are `run.guard.store`, `run.guard.bootstrap` and `run.guard.path`. The migrator is admitted by `SchemaGuard.admit`.
+  - `startup_checks(...)` in `loom.stores.sqlalchemy.plugin` is a method of the store that plugin builds; the store's startup check reads the guard name from its own `schema.guard`. `check_time_zone_columns(dialect, metadata)` stays a function.
+
+  What changes:
+  - The missing-source message, as above. A schema that misses two scopes names both; schema load used to name only the first (`<path>.schema.scopes.<scope> is missing`), and startup used to say `<path>.schema.scopes is missing bindings for <list>`.
+  - Startup of a store with scoped tables and no `schema.scopes` gives the schema-load message above; it said `<path>.schema.scopes is missing bindings for <list>`.
+
+- **stores (sqlalchemy):** a module-level function that reads or threads a loom object is a method of that object. Removed, with no alias:
+  - `check(config, schema)` (`loom.stores.sqlalchemy.migrations`) is `schema.check(config)` (`StoreSchema.check`).
+  - `run_alembic_env(*, kind)` is `RevisionLine.run_alembic_env(*, kind)`. The shipped `env.py` calls that. A guard operation outside it raises `ConfigError` (`guard operations run only through loom's RevisionLine.run_alembic_env`).
+  - `create_schema(migrator_url, schema, *, lock_timeout=...)` (`loom.stores.sqlalchemy.rls`) is `schema.create_tables(migrator_url, *, lock_timeout=...)`. `rls/schema.py` is gone. The refusal prefix stays `create_schema:`, and startup still names `create_schema(migrator_url, schema)`.
+  - `ensure_audit_partitions(connection)` and `drop_expired_audit_partition(connection)` are `AuditLog.on(connection).ensure_partitions()` and `AuditLog.on(connection).drop_expired_partition()`. `rls/audit.py` is gone. The SQL routines keep those names.
+  - `audit_problems(...)` is `AuditLog.on(connection, schema=schema).startup_problems(audited=..., guard=guard)`. `audit_months_covered(connection, schema)` is `AuditLog.on(connection, schema=schema).months_covered()`.
+  - `guard_problems`, `catalog_problems`, `owner_problems` and `access_problems` are `GuardCatalog.read` and `GuardCatalog.problems`. Startup reads the landing schema, the catalogue, the scoped tables and the audit log, and reads recording triggers only when the rest is clean; that order lives in the SQLAlchemy plugin's startup check, not on `GuardCatalog`. `startup_problems(...)` (`loom.stores.sqlalchemy.rls.integrity`) is that check, a method of the store the plugin builds, with no public replacement; it reads the guard name from the store's `schema.guard` before any statement.
+  - `table_problems(...)` is `catalog.table_problems(connection, schema=schema, scoped=scoped)` on the `GuardCatalog` that was read. The expected policy names (`loom_select`, `loom_<write>`) are `expected_policies(privilege_names)` (`loom.stores.sqlalchemy.scoped_ddl`), a function of the privilege names alone.
+  - `require_installed_revision(connection, guard, *, minimum=None, revisions=GUARD_REVISIONS)` (`loom.stores.sqlalchemy.rls.integrity`) has no single replacement; read the guard's function catalogue and hand it to the revisions, keeping your `minimum`:
+    `rows = connection.execute(CATALOG, catalog_parameters(guard, (FUNCTIONS,)))`, then
+    `revisions.require_functions(catalog_lines(rows)[FUNCTIONS], guard, minimum=minimum)`.
+    `CATALOG`, `catalog_parameters` and `catalog_lines` are in `loom.stores.sqlalchemy.rls.catalog`; `FUNCTIONS` and `GUARD_REVISIONS` are in `loom.stores.sqlalchemy.rls.guard_manifest`. `SchemaGuard.require_migrator` runs the same sequence.
+
+  `alembic_config(script_location, url)` stays a function. `audit_shape_problems(lines)` stays a function. `Problem` and `AsyncConnection` stay as they are.
+
+- **core:** these public names moved to their owners with no alias.
+  - `merge_extra(built, extra, connection, ...)` → `connection.merge_extra(built, extra, ...)`. Remove the `case_insensitive=` keyword. The shared merge compares names exactly and now rejects a `str, Enum` key whose value is a reserved name such as `"password"`. The Mongo builders still reject reserved option names regardless of case.
+  - `drain_after_failure(channel)` → `channel.drain_after_failure()`.
+  - `bind_channel`, `reset_channel` and `active_channel` are methods on `PostCommitChannel`. `store_channel` moved to `InvocationScope.store_channel`.
+  - `require_text(value, field)` → `connection.require_text(field)`.
+  - A connection config subclass can no longer declare a field named `merge_extra`, `require_text`, `reserved_option_names` or `reserved_context_names`: such a field now hides the config method that builds or checks the connection. Rename the field.
+  - `build_tracer(config, service_name=...)` and `build_log_export(config, identity, service_name=..., exporter=...)` moved to `OtelExport(config, service_name=...)`. Pass `identity` and the optional `exporter` to `build_log_export`.
+  - The RLS partition entry points moved to `PartitionRun.ensure_range_partitions` and `PartitionRun.detach_range_partitions`. Alembic revision calls keep their existing names.
+  - `loom.core.engine.post_commit.log_never_ran` → `PostCommitChannel.log_never_ran(action)`.
+  - `ContributorRef.contributor_callable()` → `ContributorRef.resolve()`.
+  - `describe_app(introspection)` → `introspection.describe()`. The module `loom.core.introspection.describe` is gone; `AppIntrospection` and the rest import from `loom.core.introspection` as before.
+  - `get_command_fields(cls)`, `get_input_fields(cls)`, `get_calculated_fields(cls)`, `get_internal_fields(cls)`, `get_patch_fields(cls)` and `is_patch_command(cls)` → `CommandFields.of(cls).by_name`, `.input`, `.calculated`, `.internal`, `.patch` and `.is_patch`, respectively. Pass the class positionally. The old accessors also accepted `cls=`. Use `dict(fields.by_name)` for a mutable copy.
+  - `Command.from_payload` resolves field names per command class, including when a parent skips `super().__init_subclass__()` and its payload cache is already populated. Child fields supplied by either their Python or encoded names are accepted and recorded by their Python names in `fields_set`.
+  - `Interval` → `PartitionInterval`. `validate_interval(interval=...)` → `PartitionInterval.parse(text=...)`. Passing an unhashable interval such as `[]` to `PartitionInterval.parse`, `PartitionRange.from_date_range`, `EnsureRangePartitionsOp` or `DetachRangePartitionsOp` now raises `InvalidValue` instead of `TypeError`. The exported RLS methods `PartitionRun.ensure_range_partitions` and `PartitionRun.detach_range_partitions` also raise `InvalidValue` before connecting when given an unhashable interval.
+  - `EnsureRangePartitionsOp.interval` and `DetachRangePartitionsOp.interval` now hold a `PartitionInterval`. Its repr is, for example, `<PartitionInterval.DAY: 'day'>`. String equality and rendered migration code are unchanged.
+  - `range_partitions(...)` → `PartitionRange.from_date_range(...)`. `partition_name(...)` → `PartitionRange.name_for(...)`. Pass a `PartitionInterval` to `name_for`. Direct strings raise `AttributeError`. Parse interval text at the caller with `PartitionInterval.parse(text)`.
+  - `audited_table(model, ...)` → `AuditedTable.from_model(model, ...)`.
+  - `is_audited(model)` → `ModelDeclaration(model).is_audited`.
+- **rest:** `loom.rest` imports no web framework and no extra, so `import loom.rest`, `loom.rest.errors` and every `loom.celery` module load with FastAPI and Starlette absent. `HttpErrorMapper.to_http(error)` is `HttpErrorMapper.response_for(error)`, which returns the framework-neutral `HttpErrorResponse` instead of an `HTTPException`; the reply gains `fields`, the typed and public detail fields as ordered `(key, value)` pairs, a shallow snapshot of field bindings taken when the error is mapped, and one `detail()` builds every error detail; `HttpErrorResponse` raises `ValueError` on construction when a field uses a reserved detail key. The mapper logs a conflicting `public_detail()` declaration and returns a fixed 500. `HttpErrorMapper.http_exception_of(response)` is `response.to_exception(HTTPException)`, the only conversion to `HTTPException`. Removed with no alias or replacement: `loom.rest.dispatcher` with `RestUseCaseDispatcher` and its `error_mapper=` hook (a custom mapper is no longer pluggable; the generated routes are the REST entry point), and `loom.core.transport` with `UseCaseDispatcher` and `ExecutionRequest`. `PydanticCommandParser` is no longer re-exported from `loom.rest`; import it from `loom.rest.parser`. `loom.rest.fastapi.response.created_response(created)` is `MsgspecJSONResponse.from_created(created)`. The private `loom.rest.fastapi._errors.internal_error_response()` is now the public `MsgspecJSONResponse.internal_error()`. Public detail fields are materialized before the mapper computes headers. The status, headers, detail key order and key objects, causes and wire bytes of every error are unchanged; the one disclosed difference is trace timing: the active trace id is now read when the detail is built, after `public_detail()` runs, so an application `public_detail()` that changes the trace id is seen in the reply (it was read before). The `app.rest` deploy checks (`loom check --deploy`) no longer need FastAPI installed: a declared `app.rest` is checked instead of failing on a missing `loom-kernel[rest]`.
+
+- **model:** Read `ModelDeclaration` metadata as properties by dropping the call parentheses.
+  The examples below show the property names and replacements for the removed
+  `loom.core.model` exports.
+  - `business_key_of` → `ModelKeys.business_key(model)`
+  - `declared_checks` → `ModelConstraints(model).checks()`
+  - `declared_indexes` → `ModelConstraints(model).indexes()`
+  - `declared_partial_indexes` → `ModelConstraints(model).partial_indexes()`
+  - `declared_partial_unique` → `ModelConstraints(model).partial_unique()`
+  - `declared_partition` → `ModelConstraints(model).partition()`
+  - `declared_privileges` → `ModelDeclaration(model).privileges`
+  - `declared_unique` → `ModelConstraints(model).unique()`
+  - `derived_key_of` → `ModelKeys.derived_key(model)`
+  - `get_column_fields` → `ModelDeclaration(model).column_fields`
+  - `get_id_attribute` → `ModelDeclaration(model).id_attribute`
+  - `get_id_attributes` → `ModelDeclaration(model).id_attributes`
+  - `get_projections` → `ModelDeclaration(model).projections`
+  - `get_relations` → `ModelDeclaration(model).relations`
+  - `get_table_name` → `ModelDeclaration(model).table_name`
+  - `is_row_scoped` → `ModelDeclaration(model).is_row_scoped`
+  - `scope_columns` → `RowScope(model).columns()`
+  - `verify_keys` → `ModelKeys.verify(model, rows)`
+- **model (fields):** Replace `loom.core.model.field.column_field` with `ColumnField`.
+- **REST:** Replace `loom.rest.autocrud.build_auto_routes(model, include)` with `GeneratedCrud(model).routes(include)`.
+  - `supported_crud_ops(repository_type)` → `GeneratedCrud.supported_crud_ops(repository_type)`
+  - `registered_repository_type(model)` → `GeneratedCrud(model).registered_repository_type()`
+  - `crud_op_of(use_case_type)` → `GeneratedCrud.crud_op_of(use_case_type)`
+- **model:** Replace these removed names from `loom.core.model.introspection`:
+  - `resolve_type_hints` → `loom.core.model.inference.resolve_type_hints`
+  - `extract_model_from_hint(hint)` → `Annotation(hint).model_type()`
+  - `list_element_type(hint)` → `Annotation(hint).list_element_type()`
+  - `generic_type_arg(hint, origin)` → `Annotation(hint).generic_type_arg(origin)`
+  - `column_annotations(model)` → `ModelDeclaration(model).column_annotations()`
+  - `scalar_column_annotations(model)` → `ModelDeclaration(model).scalar_column_annotations()`
+  - Import `Annotation` from `loom.core.model.inference` and `ModelDeclaration` from `loom.core.model`.
+
+- **model (keys):** A derived companion field cannot declare `server_onupdate`. Derived-key validation raises `InvalidValue` with "`<Model>.<field>: a derived field cannot declare server_onupdate`".
+
+- **model (keys):** an empty business-key part counts as no value on a model with a derived key, as `None` does: `""`, or an `Enum` whose value is `""` (one wrapping such an `Enum` included). `Model.key_for`, `ModelKeys.verify` and every repository `create` and `create_many` given a struct (the model or a command) refuse it with `BoundaryValidationError` "`<Model>: the business key field '<name>' has no value`", and a model built with it leaves its derived id unset. Two rows that left a key part empty derived the same id and merged under `ON CONFLICT`. The refusal names the first business-key field, in key order, without a value or a canonical form, so a row with an empty part before a naive `datetime` now names the empty part. A plain `dict` given to the SQLAlchemy repository's `create` or `create_many` is not checked yet. Whitespace is text and still hashed as given; `canonical_form("")` is unchanged. A model whose primary key does not derive is unchanged.
+
+- **model (keys):** a derived field is declared with `ColumnField(derived=...)` only. A field whose `Annotated` metadata carries `Field(derived=...)` is refused at first use (`key_for`, `ModelKeys.verify`, `ModelKeys.derived_key`, a repository) with `InvalidValue` "`<Model>.<field>: declare a derived field with ColumnField(derived=...)`", also when the field is declared with `ColumnField` too. On its own it was derived by `key_for` but left `UNSET` by the constructor; beside a `ColumnField` it was ignored. `Annotated` without `derived=` is unchanged.
+
+- **model (keys):** `KeyMismatch` gains `field`, the derived field that does not hold its value, as its third field: `KeyMismatch(row, expected, field)`. `ModelKeys.verify` reports one per drifted derived field of a row.
+
+- **rest:** the request body limit, the standard error reply and the HTTP error conversion each have one owner. `loom.rest._body` is the public `loom.http.asgi`, in a new framework-neutral `loom.http` package that imports neither FastAPI, Starlette, `loom.rest` nor `loom.ai` (so `loom.ai._transport` no longer needs FastAPI through it): `RequestBodyLimit(max_bytes)` reads a request body (`await limit.read(request)`, any object with `headers` and `stream()` such as Starlette's `Request`; `None` when the body is over this limit, while whatever the stream raises, the application limit's `BodyTooLarge` included, propagates) and judges a declared `Content-Length` (`is_exceeded_by_content_length(raw)`, the raw `bytes` or `str` value); `HttpErrorResponse(status, code, message, headers)` is the standard `{"detail": {code, message, trace_id}}` reply, with `payload_too_large(max_bytes)`, `malformed_body()`, `detail()` and `send(send)`. `HttpErrorMapper.http_exception_of(response)` turns it into the `HTTPException` a FastAPI handler raises, and `HttpErrorMapper.public_message(status, message, reveal=)` and `loom.rest.errors.INTERNAL_ERROR_MESSAGE` are public. `ErrorField` moved from `loom.rest.errors` to `loom.http.asgi`; `from loom.rest.errors import ErrorField` fails. Removed with no alias: `loom.rest.auth.middleware.send_unauthorized(send)`, `loom.ai._transport.read_body_capped(request, max_bytes=)` (the agent and A2A endpoints read through `RequestBodyLimit` and keep answering `PROMPT_TOO_LARGE` and `-32602`; `TransportError.prompt_too_large(max_bytes)` builds that 413), and the private `send_payload_too_large`, `payload_too_large_message`, `payload_too_large_detail`, `malformed_body_detail`, `malformed_body_error` and `_public_message`. Same status codes, headers and body bytes on every refusal; `HttpErrorMapper.to_http` details keep their `ErrorField` keys. One builder now makes every detail, so the `HTTPException` the SQL endpoint raises for a `413` or malformed JSON, and the router for malformed JSON, carries a detail keyed by `ErrorField` (it was plain `str` keys): a custom FastAPI exception handler reading `type(key)` sees the enum, while equality, lookups by text and the JSON body are unchanged. The SQL `413` keeps no cause, as before.
+
+- **jobs:** the job envelope owns its JSON wire form. Removed from `loom.core.job.envelope`, with no alias: `wire_job_name(qualname)` is `JobEnvelope.wire_name_for(job_type)`; `encode_job_message(job_type, payload=, params=, identity=, trace_id=, task_id=)` is `JobEnvelope.for_job(job_type, delegation=, payload=, params=, trace_id=, task_id=).encode()` (pass `Delegation(identity, None)` for a bare identity); `decode_job_envelope(body)` is `JobEnvelope.from_json(body)`, which also takes bytes; `job_context(trace_id, identity)` is `envelope.act_as_caller()`, and `resumed_delegation` now yields the caller. `loom.celery.constants.TASK_JOB_PREFIX` is gone: import it from `loom.core.job.envelope`. `JobEnvelope` is a `LoomFrozenStruct`. The Celery worker still rebuilds the envelope from its task kwargs in `loom.celery.runner`. Same wire bytes and field names.
+
+- **sql:** the SQL connection rules and role resolution have one owner, `SqlConnectionConfig` (`loom.core.stores.sql.config`). Removed with no alias:
+  - `resolve_query_roles(identity, *, connection, roles_bound, allowed_roles, requested_roles)` (`loom.core.stores.sql`) is `SqlConnectionConfig.roles_for_identity(connection, identity, requested)` for a caller whose roles a mechanism binds; work with no binding takes `roles_for_system(connection, requested)`. There is no `roles_bound` switch.
+  - `roles_need_identity_binding(allowed_roles, *, mechanism_binds_roles)` is `SqlConnectionConfig.needs_identity_binding(*, mechanism_binds_roles)`; `require_identity_binding(connection, mechanism)` raises the refusal, given the authentication mechanism or `None`.
+  - `mounted_sql_endpoints(config)` (`loom.rest.fastapi.sql`) is `SqlConfig.mounted_endpoints()`.
+  - `SqlExecutionOptions.limit` is required and is an `int`: the service sends the limit it bounded (`SqlConnectionConfig.effective_limit`), and `ClickHouseSqlExecutor` runs that limit as given. It applied `default_limit` to a missing limit and clamped to `max_limit` again; the `max_result_rows` backstop at `max_limit + 1` stays.
+
+  New: `AuthenticationMechanism` (`loom.core.identity`), the `name` and `provides_roles` of a mechanism; `loom.rest.auth.Authenticator` extends it. On the config: `SqlConnectionConfig.bound_mechanism(mechanism)`, `.effective_limit(requested)`, `.admits_statement(sql)` and `SqlEndpointConfig.is_mounted`.
+
+  What changes:
+  - A role requested twice runs once on the path with no caller: `SqlQueryService.execute(..., roles=["a", "a"])` reaches the executor as `("a",)`; it reached it as `("a", "a")`. The identity-bound path already removed repeats.
+  - The SQL endpoint resolves the roles before it opens the request's span, so a request it refuses for its roles opens no span. On a single-role connection (empty `allowed_roles`), a body role was refused inside the span, which was recorded with the error.
+  - A multi-role connection that no authentication mechanism binds to the caller identity is refused with one `ConfigError` template, `SQL connection '<name>': 'allowed_roles' is not empty but no role is bound to the caller identity (<reason>). Without that binding any authenticated caller could pick any allowlisted role. Either configure a mechanism that provides roles (for JWT: 'app.rest.auth.jwt.roles_claim'), or leave 'allowed_roles' empty and pin a single 'default_role'.`:
+    - When a mechanism is configured but provides no roles, `create_app` and `mount_sql_endpoints` both raise it with `<reason>` = `the '<mechanism>' authentication mechanism provides none`. Each had its own text, and `mount_sql_endpoints` never named the mechanism.
+    - When no mechanism is configured, `mount_sql_endpoints` raises it with `<reason>` = `no authentication mechanism is configured`. `create_app` does not reach it: its earlier, unchanged refusal of an identity-bound endpoint without authentication comes first (`<subject>: the endpoint requires a verified caller but the application configures no authentication. ...`).
+    - Both refusals stay where they were.
+  - The role-denial record (`loom.stores.role_authorization_denied`) is logged by the `loom.core.stores.sql.config` logger; it was `loom.core.stores.sql.roles`, a module that no longer exists.
+
+- **stores (sqlalchemy):** a URL that does not fit the store section is a `ConfigError` naming its source in every place loom takes one: `ensure_range_partitions` and `detach_range_partitions` (`target`), `verify` (`url`) and `create_schema` (`migrator_url`) raised the `InvalidValue` of `DatabaseConfig.with_url`. `create_schema` reads the dialect from `DatabaseConfig.backend_name` before connecting, so a URL that is not one (`garbage`) on a store with scoped tables is the dialect `ConfigError` where SQLAlchemy's URL parse error came first. The section at another login's URL is built by one constructor, `StoreSchema.database_at(url, source=...)`, which `StoreSchema.migration_database` and the `loom schema` commands use; `apply_bootstrap`, the partition operations, `verify`, `create_schema` and `loom schema` connect through `connect_store`, as the shipped `env.py` does.
+
+- **stores (sqlalchemy):** the released guard revisions are one object, `GuardRevisions` (`loom.stores.sqlalchemy.rls.guard_manifest`), and `GUARD_REVISIONS` is one of them, not a tuple: iterate `GUARD_REVISIONS.released`, take `GUARD_REVISIONS.latest` instead of `GUARD_REVISIONS[-1]`. The revision check has one synchronous owner, `loom.stores.sqlalchemy.rls.integrity.require_installed_revision(connection, guard, *, minimum=None, revisions=GUARD_REVISIONS)`; async callers enter through `AsyncConnection.run_sync`. The catalogue's read side is a new module, `loom.stores.sqlalchemy.rls.catalog`, so the manifest holds data only. Same statements, messages and error types. Removed or moved, with no alias:
+  - `MIN_COMPATIBLE_GUARD_REVISION`, `PARTITION_GUARD_REVISION` and `AUDIT_GUARD_REVISION` are the fields `GUARD_REVISIONS.minimum_compatible`, `.partition_revision` and `.audit_revision`.
+  - `pending_revisions(applied)` is `GUARD_REVISIONS.pending(applied)`.
+  - `required_guard_revision(audited)` is `GUARD_REVISIONS.required_for(audited)`.
+  - `revision_of(functions_digest)` (`rls.integrity`) is `GUARD_REVISIONS.identify(functions_digest)`.
+  - `require_revision`, `require_guard_revision` (async) and `require_guard_revision_sync` are `require_installed_revision`; the decision on the catalogue lines is `GuardRevisions.require_functions(lines, guard, *, minimum=None)`.
+  - `FUNCTIONS` and `CATALOG_CHECKS` move from `rls.integrity` to `rls.guard_manifest`, with `digest` and `catalog_digest`; the catalogue query `_CATALOG_SQL` is `rls.catalog.CATALOG`, with `catalog_parameters`, `guard_parameters` and `catalog_lines`. `SyncExecutor` lives in `loom.stores.sqlalchemy.scoped_ddl`, beside the guard calls that take it.
+
+  New: `apply_bootstrap(..., revisions=GUARD_REVISIONS)` installs only the revisions given (`GUARD_REVISIONS.as_of(n)` installs an older guard, lowers `minimum_compatible` to `n` when it was above, and raises `InvalidValue` for `n` below 1), and `startup_problems` and `guard_problems` take `revisions=`, and `catalog_problems(lines, guard, revisions=GUARD_REVISIONS)` judges against them.
+
+- **stores (sqlalchemy):** the scoped-table calls to the guard go through two objects of `loom.stores.sqlalchemy.scoped_ddl`: `GuardSearchPath(schema, guard)` puts the guard first (`put_guard_first`, `put_application_first`, the `guard_first(connection)` bracket that restores the application-first path unless a `DBAPIError` aborted the transaction), opens the hatch, prepares the version tables and runs the schema assertion; `GuardTable(schema, name)`, which validates both names when built, protects a table (with a `GuardProtection`, the scope documents and privilege names in the guard's wire format, built and validated by `GuardProtection.from_scoped(scoped)`), unprotects and grants it, and creates, detaches and lists its partitions. Two calls stay direct: the DDL listener opens the hatch with the statement itself when no `GuardSearchPath` is on the connection (outside `create_schema` the guard's name is unknown), and the audit and bootstrap calls (`rls.audit`, `rls.bootstrap`) are not part of this change. Each Alembic guard operation is a `GuardOperation`: it makes its own call (`call_guard(connection, path)`), declares the guard revision it needs (`minimum_revision`), runs with `op.run(operations)`, and registers itself with Alembic when its class is defined. Same statements, transactions, messages and error types. Removed, with no alias:
+  - `scope_documents(scoped)` is `GuardProtection.from_scoped(scoped).scopes`.
+  - `protect_parameters`, `grant_parameters`, `table_parameters`, `create_partition_parameters`, `detach_partition_parameters`, `create_partition_calls` and `detach_partition_calls` are the methods of `GuardTable`; the readers' and writers' privilege names of an unscoped table are `GuardProtection.group_privilege_names(privileges)`.
+  - `run_guard_operation(operations, op)` is `op.run(operations)`.
+  - The type aliases `Parameters`, `GuardCall` and `PartitionCall` are gone.
+
+- **stores (sqlalchemy):** the migrator has one rule, `SchemaGuard.require_migrator(connection, *, minimum=None)`, which migrations, `ensure_range_partitions`, `detach_range_partitions` and `create_schema` all apply: the connection acts as the owner inside the application schema, the guard is at a compatible revision (`minimum`, raised to the audit log's revision when the store audits), and both guard event triggers exist and are enabled. `SchemaGuard` moves from `loom.stores.sqlalchemy.migrations.guard` to `loom.stores.sqlalchemy.rls.schema_guard`, with `GUARD_SQLSTATE`, and knows nothing of Alembic. `SchemaGuard.from_store(store, *, purpose)` takes a `GuardPurpose` (`MIGRATIONS`, `PARTITIONS`, `CREATE_SCHEMA`), which its refusal names; `SchemaGuard` also owns "lock the schema, then apply the rule" (`admit(connection, lock_timeout, *, minimum=None)`), the guarded `create_all` (`create_tables(connection, lock_timeout)`) and the audit reconciliation (`reconcile_audited(connection, declared)`, `reconcile_present(connection)`). `GuardRevisions.required_for(*, audited, minimum=None)` is keyword-only and takes the call's own minimum. Removed, with no alias:
+  - `reconcile_audited(connection, *, schema, guard, declared)` (`rls.audit`) is `SchemaGuard.reconcile_audited(connection, declared)`. `present_audited(connection, schema, declared)` (`rls.audit`), which returned the declared tables that exist, has no public replacement: `SchemaGuard.reconcile_present(connection)` reads the store's present audited tables and reconciles them in one call. Their statements (`PREPARE_AUDIT_LOG`, `PROTECT_AUDITED`, `UNPROTECT_AUDITED`, `REGISTERED_AUDITED`, `PRESENT_TABLES`, `AUDIT_LOG_EXISTS`) move to `rls.schema_guard`.
+  - `PROTECT_SIGNATURE`, `CURRENT_SCHEMA` and `GUARD_FUNCTION` (`rls.schema`) are gone with the check they served.
+  - `SchemaGuard.require_matching_registry(connection)` is synchronous; `SchemaGuard.require_matching_registry_at(database)` runs it on a connection of its own, which `check` uses.
+  - `SchemaGuard.read_only`, `.alembic_options`, `.guarded_run(session)` and `.close_revision(...)` leave the guard for the Alembic adapter: `RevisionLine.from_store(store, kind, *, read_only)` holds `read_only` (`run_online(database)` no longer takes it), and `StructureLine.guarded_run(guard, session)` and `StructureLine.close_revision(guard, ctx, step, heads, run_args)` replace them; `StructureLine` sets `process_revision_directives`, `on_version_apply` and the guard option itself.
+
+  What changes:
+  - One refusal text for a connection that does not land as the owner inside the schema, from all four commands: `the migrator must act as '<owner>' inside schema '<schema>', found '<user>' in '<landed>': run apply_bootstrap`. The partition commands said `partitions are managed by the migrator acting as ...`, and `create_schema` said `the migrator lands in schema ...`.
+  - `create_schema` refuses a login that lands in the schema but is not the owner; it checked the schema only, so such a login was refused only when `protect_scoped_table` did not resolve to the guard on its path, and otherwise failed later with a database error.
+  - `create_schema` no longer checks that `protect_scoped_table` resolves to the guard on the migrator's own search path: every guard call it makes puts the guard first, so a migrator whose path omits the guard creates the schema. A guarded `create_schema` reads the catalogue three times before creating tables (landing, guard revision, event triggers) where it read four.
+  - Migrations and the partition commands refuse a guard whose event triggers are missing or misconfigured (absent, not enabled `ALWAYS`, filtered by tag, or with another owner or handler): `the guard of schema '<schema>' has missing or misconfigured event triggers [...]: run apply_bootstrap again`, as `create_schema` did. One more catalogue query per run.
+  - One wording for that problem, `missing or misconfigured`, in the migrator's refusal (`create_schema` said `missing or disabled`) and in the `guard.event_triggers` finding of `verify`, the startup refusal and the bootstrap's final verification (which said `missing or changed`).
+  - `create_schema` checks the guard's revision before its event triggers, as migrations and the partition commands do: a guard that is unknown or below the revision the store needs and also misses an event trigger is refused with the revision error; the trigger error came first.
+  - An audited structural revision puts the guard first once before its closing assertion: the audit reconciliation already does, so the second `set_config` call is gone. A listener on the migration connection sees one statement fewer per revision; the search path and the transaction are the same.
+  - `check` and `create_schema` run their guard statements synchronously inside `run_sync`, so a connection with `stream_results=True` (set, for example, by an `engine_connect` listener) gets their own refusals: `check` the `registry drift ... unexpected [...]` one, `create_schema` the lock, the landing check and the rest of the migrator rule (a login that is not the owner is refused with `the migrator must act as ...`). Both raised `AsyncMethodRequired` from `AsyncConnection.execute()`.
+  - The partition commands on a store that audits need the audit log's guard revision: a guard at the partition revision, below the audit revision, is refused with `guard revision pending`; it was admitted and the partition then failed with a database error (`... is not in schema ...`).
+  - `create_schema` and the partition commands validate the store's bootstrap declaration as migrations do, so a hand-built `StoreSchema` whose bootstrap names are invalid (for example a role named twice) is refused with `ConfigError` naming `<store path>.schema`. The partition commands validate the whole bootstrap, names and settings (`audit_retention_months`, `scram_iterations`, the version tables), before they read `lock_timeout`: a store with an invalid setting and an invalid `lock_timeout` is refused for the setting, where the timeout was reported. A `StoreSchema` from `StoreSchema.from_config` was already validated.
+
+- **stores:** `build_page_result` is no longer exported from `loom.core.stores.repository` (nor `loom.core.stores.repository.query`), with no alias left behind. Build a page with the named constructor `PageResult.from_page(items, total_count, page_params)`.
+
+- **identity:** `encode_identity` and `decode_identity` (`loom.core.identity.wire`) are gone, with no alias: use `Delegation(identity, None).encoded()` and `Delegation.decoded(payload).caller`.
+
+- **introspection:** a `describe` contributor reference that is malformed, names a module that does not import, or names a missing attribute is refused with one message, `contributor '<ref>' of section '<section>' cannot be resolved: <cause>`; each had its own message. An `AttributeError` raised while the contributor's module imports is now reported the same way, with the cause chained, where it escaped unwrapped. A reference whose target is not callable keeps its own message. The reference is imported by the new `ContributorRef.contributor_callable()`.
+
+- **config:** loom loads an application's configuration in one place, `LoadedConfig.from_sources(*sources, environment=None, resolvers=(), keyed_collections=())`, which `AppConfig` joins in `loom.core.config.application` (both leave `loom.composition.project`; `loom.composition` still exports `AppConfig`). Each source is a file, a cloud URI or a directory standing for its `base.yaml` and the `LOOM_ENV` overlay; sources merge left to right, and no source loads the default config directory. Resolvers are registered as given, so the core imports no AWS code; `create_app`, `bootstrap_worker`, `Project.load`, `loom check`, `ETLRunner`, `StreamingRunner`, `load_kafka_settings` and `StoreSchema.from_config` pass the built-in ones. Renamed or removed, with no alias:
+  - `LoadedConfig.from_paths` is gone.
+  - `select_config_paths(config_paths, config_dir, environment, caller=...)` is now `select_config_sources(config_paths, config_dir, caller=...)`, which keeps the factories' "config files or config_dir, not both" refusal and returns the sources.
+  - `environment_config_paths` is gone: `config_source_paths(source, environment)` is the one path rule.
+  - `keyed=` is now `keyed_collections=` on `load_config`, `ConfigContext.from_yaml` and `load_application_config`.
+  - `StoreSchema.is_guarded` is gone: `StoreSchema.bootstrap` is set exactly when the store needs the guard.
+
+  What changes:
+  - `loom check --deploy` and `loom deploy manifest` take several directories and mix them with files, merged in order; they refused "pass one config directory or YAML files, not both".
+  - A directory among the files of `create_app`, `bootstrap_worker` or `Project.load` loads its `base.yaml` and overlay.
+  - A `config_dir` that is not an existing directory is refused with `<caller>: config_dir '<path>' is not a directory`; it was `config directory '<path>' has no base.yaml`.
+  - `load_kafka_settings` takes config directories, reads the default config directory with no file, and resolves `${secrets:...}`, `${ssm:...}` and `${file:...}` through the built-in resolvers, which it did not register.
+  - `StoreSchema.from_config` reads `app` as start-up does (`AppConfig.from_config`), so a missing `app.name` or a declared `app.discovery` is refused with start-up's message.
+  - The shipped Alembic `env.py` loads the default config directory only and no longer reads `config.attributes["config_path"]`; pass the loaded schema in `config.attributes[AlembicAttribute.STORE_SCHEMA]` or the files with `-x config=` instead (see the Alembic environment entry below).
+
+- **stores (sqlalchemy):** `load_store_schema(config_path=None, *, store=...)` is replaced by `StoreSchema.from_config(*paths, store=...)` (`loom.stores.sqlalchemy.alembic`), with no alias left behind. It loads the configuration as the application's runtime does: the files or directories given merge left to right, a later one winning (a directory stands for `base.yaml` and the `LOOM_ENV` overlay, as before), and `${secrets:...}`, `${ssm:...}` and `${file:...}` values resolve through the built-in resolvers, which `load_store_schema` did not register. A store declared with `backend: none` in a base file and with `sqlalchemy` in a later overlay now loads. `loom schema bootstrap`, `verify`, `audit drop-expired` and `audit ensure-partitions` take `--config` repeatedly, in merge order; `loom schema init` still takes one file. Replace `load_store_schema(path, store="audit")` with `StoreSchema.from_config(path, store="audit")`, and `load_store_schema()` with `StoreSchema.from_config()`.
+
+- **stores (sqlalchemy):** the shipped Alembic `env.py` is one call, `run_alembic_env(kind=RevisionKind.STRUCTURE)`, and the data directory's `env.py` is `run_alembic_env(kind=RevisionKind.DATA)`; both names import from `loom.stores.sqlalchemy.migrations` (`RevisionKind` lives in `loom.core.stores.migrations`), and `kind` is required. `RevisionLine.from_store(store, kind)` (`loom.stores.sqlalchemy.migrations`) is a store's default line of one kind, a `StructureLine` or a `DataLine`; `run_online(database, *, read_only=False)` runs it through the store's guard with the locks, commits, checks and messages of the old runners. `loom.stores.sqlalchemy.migrations.runners` is deleted, with no alias:
+  - `run_migrations` and `run_data_migrations` are gone: `run_alembic_env` runs the lines from `env.py`.
+  - `migration_database(config, schema)` is now `StoreSchema.migration_database(config)` (`loom.stores.sqlalchemy.alembic`), same rule and errors; it reads `sqlalchemy.url` once, so a `%%` the URL holds after Alembic's own unescaping is no longer turned into `%`.
+  - `include_object_for(names)` is now the method `RevisionLine.include_object`.
+  - `DATA_TREE`, `STRUCTURAL_TREE`, `SCRIPT_LOCATION` and `config.attributes["tree"]` are gone: `alembic_config(script_location, url)` no longer infers the kind from a trailing `data`; each `env.py` declares its kind.
+  - `READ_ONLY` and `GUARD_SQLSTATE` leave the runners: the `config.attributes` keys are `AlembicAttribute.STORE_SCHEMA` and `AlembicAttribute.READ_ONLY` (`loom.stores.sqlalchemy.alembic`), and `GUARD_SQLSTATE` is in `loom.stores.sqlalchemy.rls.schema_guard`.
+  - `config.attributes["application"]` is now `config.attributes[AlembicAttribute.STORE_SCHEMA]`. Without it the environment loads the files named with `-x config=<path>`, repeatable and merged in the order given (`StoreSchema.from_alembic_config(config)`), else the default config directory.
+  - The guard operations' refusal now reads `guard operations run only through loom's RevisionLine.run_alembic_env`.
+
+  What changes: a data `env.py` run by the `alembic` command line runs the data line; before, without `alembic_config`'s `tree` attribute, it ran the structural runner and refused every data revision. `check(config, schema)` records *schema* in the configuration, replacing any schema recorded there, so Alembic's comparison, the guard and the registry check all use the caller's schema and its `env.py` no longer reloads the configuration and rescans packages. Offline mode is refused before the configuration loads. A store with no scoped or audited table is refused before connecting. A data run under `check`'s read-only flag takes no lock, as the structure run does. Write `alembic/data/env.py` as the two lines above, and replace `migration_database(config, schema)` with `schema.migration_database(config)`.
+
+- **stores (sqlalchemy):** `create_store_engine` and `SessionManager` refuse an `isolation_level` keyword, and an `execution_options` that sets `isolation_level`, with a `TypeError`; they used to accept them. A store section whose `connect_args` sets `isolation_level` or `autocommit` is refused, as `user` and `password` are. These are the places loom checks; a driver option in the URL query (psycopg's `?autocommit=true`) is outside them. Set the level in the section, `stores.<name>.isolation_level`. An `AUTOCOMMIT` engine is no longer possible through them, so the session manager's `session_settings` check for it is gone.
+
+- **model (scoped tables):** `ScopedTables` (`loom.core.model.scoped`) is a frozen, read-only mapping built from its tables, `ScopedTables(tables)`, still keyed by `(schema, name)` and equal to a plain mapping with the same items; it was an alias of `Mapping[tuple[str | None, str], ScopedTable]`, so code that passed a `dict` where loom takes scoped tables (`DeferredScopedSettings.provider`, the store's `startup_checks`, `startup_problems`, `StoreSchema(scoped=...)`) passes `ScopedTables(...)`. Two tables that share a name are refused with `InvalidValue`, since the guard registers tables by name. It answers what the loose functions answered, which are gone with no alias:
+  - `declared_scopes(scoped)` is now the property `scoped.declared_scopes`, and `elevable_scopes(scoped)` (`loom.core.stores.elevation`) the property `scoped.elevable_scopes`.
+  - `scoped.names`, `scoped.by_name`, `scoped.names_granting(privilege)` and `scoped.partitioned(name)` replace the name sets and indexes each caller built; `StoreSchema.require_partitioned(model)` is the partition operations' refusal, with the same message.
+  - `registered_model_tables(registered, scoped)` is gone: the registry rule belongs to the guard's adapter, `GuardRegistry.drift(scoped) -> RegistryDrift(expected, registered)` (`loom.stores.sqlalchemy.rls.registry`), with `missing` and `extra` and falsy when the two agree. `GuardRegistry.read(connection, *, schema)` is the one reader of a guard's registry; it is synchronous (async callers use `AsyncConnection.run_sync`) and the caller puts the guard first on the search path. `verify` and the migrations' registry check both use them.
+  - `loom.core.stores.elevation` no longer re-exports `ScopedTables`; import it from `loom.core.model.scoped`.
+  - `loom.stores.sqlalchemy.rls.verify.REGISTERED` moves to `loom.stores.sqlalchemy.rls.registry`.
+
+  What changes: the migrations' registry check (`check`) reads the registry with `verify`'s statement, which joins the guard's `scoped_table` to the catalogue by oid, instead of matching the names the guard's `registered_tables()` returns against partitions found by name; and both checks now count a registered table as a partition only when its parent is in the application schema. So a registered table whose parent lives in another schema is reported by `verify` as `registry` drift (an unexpected table) instead of `partition.registration`, as `check` already did. Messages and findings are otherwise unchanged.
+
+- **testing:** installing loom turns on the `loom_isolation` pytest plugin in every project that runs pytest: test runs drop inherited `AWS_*` variables, `LOOM__*` overrides and the environment and config selectors (`LOOM_ENV`, `LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`) and `LOOM_DB_PASSWORD_*` passwords, and use fake AWS credentials with no region: a suite that relied on an inherited `AWS_DEFAULT_REGION` gets `NoRegionError` until it declares one with pytest-env. Extend it with the `loom_isolation_prefixes` ini option or pytest-env; turn it off with `-p no:loom_isolation`.
+
+- **testing:** `make` keeps declared defaults; only fields without a default are generated. A field the caller leaves out keeps the model's `default` or `default_factory` (`None` included) on every dataclass, msgspec Struct and `BaseModel`, so `make(PolicySpec, retries=0)` keeps `max_usd=None` and `make(PoolConfig)` keeps every key undeclared; both were generated. On a `BaseModel`, a column left `UNSET` is still generated unless loom or the store fills it: an autoincrement key, a derived key (now derived from the business key), a server default or an on-update value keeps the model's value, and relations and projections stay `UNSET`. A field a registered `SampleFactory` declares still wins over the default. A test that asserted on a generated value of a defaulted field gets the default: pass the value it asserts on. Also:
+  - A non-empty mapping passed for a field with a default, when the field is typed as a dataclass or Struct (or an `Optional` of one), builds that field from its values, as a non-empty list of mappings does for a list of them: `make(SqlConnectionConfig, sql_endpoint={"path": "/reports"})` builds the endpoint, where it raised `AttributeError`. For an `Optional` of more than one type (`Node | Leaf | None`), Polyfactory chooses which member the mapping builds, as before. Other mappings, `{}` or one for a type wrapped in `Annotated` included, are not supported.
+  - A `BaseModel` column typed `X | UnsetType` with no default is generated as polyfactory generates it, as before: it may come out `UNSET`. Pass the value, or type the column `X`, when a test needs one.
+  - A `ClassVar` re-annotation of a column with a default gives the constructor's value, where `make` raised polyfactory's `ParameterException`.
+  - A `PostGenerated` callback no longer sees a defaulted field the caller did not give: the model's constructor fills it after the callback runs.
+  - `make` is deterministic for every value except one drawn up to the current time and one the model's own `default_factory` produces: a generated `datetime` or `date` can change as the clock advances (a `date` across days, a `datetime` across seconds), as before, and a `default_factory=uuid4` field now gets a new value on each call, where it was generated from the seed; the docs no longer promise identical instances.
+  - Values generated after a field that now keeps its default can change: that field no longer draws from the seeded sequence, so later fields draw different values (an `UNSET` column after a defaulted one gets another string). Pass every value a test asserts on.
+  - Not supported: column metadata that contradicts across the branches of a `BaseModel` diamond (bare against autoincrement, column against relation); a stateful `default_factory`, which polyfactory calls while reading the fields and the constructor calls again; a constrained bare `list` column (`Annotated[list, msgspec.Meta(min_length=1)]`), which raises under `build` and `coverage()` as before; and a `SampleFactory` subclass that caches `get_model_fields`.
+
+- **environment:** the names of the variables loom reads from the host (`ENVIRONMENT_VARIABLE`, `OVERRIDE_PREFIX`, `CONFIG_DIR_VARIABLE`, `DB_PASSWORD_PREFIX` and the other `*_VARIABLE` constants) move from `loom.core.environment` to `loom.core.environment_variables`, a module that imports nothing outside `typing`, with no alias left behind. Import them from there.
+
+- **rest, prefect (type hints):** `names_query_spec` (`loom.rest.compiler`) and `is_datetime_annotation` (`loom.prefect.flow._signature`) are gone, with no alias: ask the annotation, `Annotation(hint).admits(QuerySpec)` and `Annotation(hint).admits(datetime)` (`loom.core.model.inference`), which also gains `alternatives`, `without(absent)` and `mentions(predicate)`; `admits` looks through `Annotated`, qualifiers and unions, as `admits_none` does.
+
+  What changes: a path parameter whose `execute` annotation is `int | UnsetType` validates as `int`; it validated as `str`. A field typed `AwsClientConfig` inherits from `aws:` now also when its annotation carries `UnsetType` or a `Required`, `NotRequired`, `ReadOnly` or `Final` qualifier (only `None` and `Annotated` were looked through before). A config field typed `UnsetType | list[Dsn | None] | None` now blanks an empty address inside its list; the union's first member that is neither `None` nor `UnsetType` is the one read, where `UnsetType` used to be read and hid the list.
+
+- **use cases (field references):** `FieldRef.resolve(command)` and `FieldRef.is_present(command, fields_set)` replace the private `_predicates` helpers, and a command field is read by `loom.core.expr.eval.resolve_path`, the walk the expression evaluator uses; one operator table evaluates the six comparisons. What changes:
+  - A dict-valued command field is read by key, where it raised `AttributeError`: `F(Cmd).meta.items` reads the key `"items"`, and a missing key raises `KeyError`.
+  - `resolve` and `is_present` are reserved after a path segment: `F(Cmd).addr.resolve` is the method, while `F(Cmd).resolve` still reaches a top-level field.
+
+- **core (model):** the repr of every Loom struct masks secret-named entries of mapping fields as `***`. `LoomStruct`, `LoomFrozenStruct` and `StrictStruct` share one display, used by `repr` and by rich's `__rich_repr__`: each field goes through `mask_structure`, so a plain `dict` field such as a job payload no longer prints a password, token or API key, at any depth of mappings, lists, tuples and nested Loom structs; a struct outside the Loom family shows its own repr. A container that holds itself shows the cycle as builtins do (`{...}`, `[...]`, `(...)`), and a struct met again inside its own fields as `...`, as msgspec does. A struct with nothing to mask shows exactly as msgspec shows it, and a `Secret`, `Dsn` or `RedactedMap` field as before. What changes for a test that pins a repr: a `Secret` or `Dsn` inside a mapping, list or tuple field shows as the quoted string `'***'` or the quoted masked address. `mask_structure` keeps keys as written and returns a value with nothing to mask as it is, so `repr`, `str` and `format` of a `RedactedMap` and `dump_config` keep a non-string key such as `{1: 'http'}`, where they showed `{'1': 'http'}`.
+
 ## ✨ Features
 
-### prefect
+- **plugins:** `InstalledEntryPoints` (`loom.core.plugins.entrypoints`) holds a
+  set of entry points grouped once and resolves plugins from it with the loader's
+  policy: `select`, `load`, `names` and `in_group`. `InstalledEntryPoints.read()`
+  reads the installed distributions; `with_entries(...)` returns a copy where an
+  entry with the same group and name replaces the held one in its place. An
+  object built by hand is the whole set. `select_entry_point`, `load_entry_point`
+  and `registered_names` delegate to it and behave as before.
 
-- **prefect:** several deployments may group under one flow, e.g.
-  `market-ads/daily` and `market-ads/replay-model-by-day`. `etl_flow`,
-  `build_etl_flow`, `backfill_flow` and `maintenance_flow` take `deployment=`;
-  a YAML declaration sets `flow:` and `deployment:`. `etl:` with either is a
-  `ConfigError`, and so are `deployment:` without `flow:` and `flow:` alone
-  differing from the file name or the `etls:` key. The deployer registers the
-  deployment under its own name, tagged with the flow and
-  `deployment:<flow>/<deployment>`. Its entrypoint attribute is
-  `<flow>__<deployment>` with `-` replaced, and its correlation ids, manifests
-  and backfill chunk ids start with `<flow>__<deployment>`, so two deployments
-  of one flow never resume each other's steps. Grouped names are words of
-  letters and digits joined by single hyphens, so no two grouped keys collide;
-  anything else raises `ValueError` when the flow is built (a `ConfigError` in
-  YAML). An `etls:` entry next to `flow:` and `deployment:` is keyed by the
-  deployment or `<flow>/<deployment>`. `trigger.after` is checked when read,
-  by Prefect's rules only, so it may still name a deployment loom did not
-  build. A classic name containing `__` still shares its key with the matching
-  grouped pair; keep `_` out of classic names. `FlowIdentity`, exported from
-  `loom.prefect`, holds both names and the names derived from them;
-  `ETLFlowMeta` gains `deployment` and `identity`, and `NotifyEvent` gains
-  `deployment` and `label`, which the hooks fill and which heads Slack posts
-  and SNS subjects. `NotifyFilter`, exported from
-  `loom.prefect.notify`, holds a notifier's state flags; Slack and SNS take one
-  as `notify_filter`. A flow without `deployment`, or with one
-  named after the flow, keeps every name, tag, notification text and
-  correlation id it had.
-- **prefect:** a `notifications` entry takes `on_crashed` (`SlackNotifier`
-  and `SnsNotifier` too); unset, it follows `on_failure`, and `false` leaves
-  crashes to a Prefect server automation. `on_failure`, `on_completion` and
-  `on_crashed` accept a boolean written as text (`"false"`), as an
-  `${oc.env:...}` value arrives; any other value is a `ValueError`.
+- **ai:** `await AgentHost.probe_health()` probes every agent once and records the
+  answers that `health(name)` returns, as one pass of the background probe does;
+  an agent whose probe raises is recorded as `unavailable`. The background probe
+  now runs it every `health_cache_ttl_ms`, and `health` still only reads what was
+  recorded. On a host that was not entered it raises `InvalidUse`.
+- `loom deploy verify [--function NAME]` loads the project as a function does and
+  composes each function of `lambda.functions`, resolving the placeholders it reads,
+  and serves nothing; it exits 1 naming the first function that does not compose.
+- **REST:** `app.rest.middleware` declares ordered ASGI middleware classes
+  for FastAPI and Lambda HTTP. The first entry wraps the others, inside
+  authentication. Invalid references fail at composition.
 
-## ⚠ Behaviour changes
+- **REST:** FastAPI and Lambda read `app.rest.defaults` for pagination mode,
+  pagination override, default profile, allowed profiles and maximum page size.
+  Route settings take precedence over interface settings and then global
+  defaults. Both adapters clamp omitted and excessive limits to the configured
+  ceiling, and FastAPI advertises the same limit and effective default in
+  OpenAPI. Startup rejects any effective cursor route without a configured
+  codec. A route declaring offset can serve without a codec.
+- **model:** `Real` (`loom.core.model`, `ColumnKind.REAL`) declares a single-precision floating column, portable across SQL dialects (SQL `REAL`) and stored in the lake as Float32. It also serves as an array item: `Postgres.ARRAY(Real)` compiles to `real[]`.
+- **model (keys):** a `str` field other than the primary key may declare `derived=KeyHash...` beside a derived single primary key: it is filled from the same `__business_key__` with its own formula, by the model when it is built and by every repository at create given a struct (a plain `dict` given to the SQLAlchemy repository's `create` or `create_many` is written as given); a supplied value that does not match is refused ("`<Model>.<field> is derived from (<fields>) with <formula>; the value given does not match the derived one`", violation "`does not match the derived value`"), an update that writes it is refused (violation "`is derived from the business key`"), and `ModelKeys.verify` reports it when it drifted. `DerivedKey.companions` lists those fields as `DerivedField(name, key_hash)` (`loom.core.model`). A derived field beside it follows the id's rules: `str`, outside its own business key. The auto-CRUD create and update inputs leave it out, as they leave out the id.
+- **stores (sqlalchemy):** `stores.<name>.isolation_level` pins the transaction isolation of every connection of a relational store: one of `SERIALIZABLE`, `REPEATABLE READ`, `READ COMMITTED` or `READ UNCOMMITTED` (`IsolationLevel`, `loom.core.stores.database`), spelt as SQLAlchemy spells them; any other value, `AUTOCOMMIT` included since a store session is transactional, is a `ConfigError` naming the key, and an `InvalidValue` when `DatabaseConfig` is built directly. `create_store_engine` passes it to the engine. `with_url` keeps it, so migrations and admin tools connect at the section's level. A dialect may support fewer levels (SQLite: `READ UNCOMMITTED` and `SERIALIZABLE` only); another one fails at the first connection. The Postgres store-section integration tests (`test_store_section.py`) are now marked `integration`, so CI's Postgres lane runs the `read_timeout` test too.
+- **stores (sqlalchemy):** `create_store_engine(config, **engine_kwargs)` (`loom.stores.sqlalchemy`) creates the async engine of a relational store section, as SQLAlchemy's `engine_from_config` does for a mapping: `username` and `password` win over the URL's credentials, the driver's `connect()` takes `config.client_options()` (`connect_args` plus the standard timeouts) and the engine takes `echo` and `hide_parameters`; a caller's `connect_args` is refused with a `TypeError`. It is the one place loom creates an async engine and reveals a store's secrets: the session manager, the shipped `env.py`, `check`, `create_schema`, `verify`, `apply_bootstrap`, the partition operations and `loom schema` all go through it. `DatabaseConfig.with_url(url)` is the same section at another database login's URL, its `username` and `password` cleared, for the migrator, the verifier or the superuser. `StoreSchema.migration_database(config)` (`loom.stores.sqlalchemy.alembic`) is the section at the Alembic configuration's `sqlalchemy.url`, a `ConfigError` naming the option when it is missing; the shipped `env.py` and `check` connect through it, and an `env.py` of your own can too. An invalid `LOOM_MIGRATOR_URL`, `LOOM_SUPERUSER_URL` or `LOOM_VERIFY_URL` is a `ConfigError` naming the variable. `connect_store(config)` (`loom.stores.sqlalchemy.engine`) opens one connection through an engine of its own, with a `NullPool`, and disposes of it on exit, and `sqlstate_of(exc)` (`loom.stores.sqlalchemy.integrity`) reads the SQLSTATE a driver error reports.
+- **model (indexes):** a model declares partial non-unique indexes with `__partial_indexes__ = {rule: (columns, where)}`, the shape of `__partial_unique__`: one `CREATE INDEX ix_<table>_<rule> ON <table> (columns) WHERE <where>` per rule, which Alembic's autogenerate creates and `check` then reports as no drift. The rule, the columns and the predicate are checked as in `__partial_unique__`; the predicate is literal SQL from the model, and loom checks only that it is non-empty. Alembic does not compare the `WHERE` of an existing index, so changing a predicate takes a hand-written revision. `declared_partial_indexes(cls)` (`loom.core.model`) reads the declaration.
 
-### prefect
+- **logging (names):** the log names loom declares are published in `docs/reference/log-contract.txt`, one `event` or `key` (with its `ValueKind`) per line, generated by `uv run poe log-contract`; from 12.0 they only grow, and a test fails when a listed name is no longer declared or a declared one is not listed.
 
-- **prefect:** a crashed run now notifies. Before: Prefect 3 runs
-  `on_crashed`, not `on_failure`, for a crash, so an entry with
-  `on_failure: true` never reported one. Now: each flow registers its
-  notifiers on `on_crashed` too, and every entry with `on_failure: true` and
-  no `on_crashed` reports crashes. A crash does not pause the deployment's
-  schedules. The hooks run in the flow process: a crash that kills it (OOM,
-  an ECS `SIGKILL`) or happens before the flow loads still notifies nothing
-  and needs a Prefect server automation. **Migration:** set
-  `on_crashed: false` on an entry whose crashes another channel reports.
-- **prefect:** a flow or deployment name that is empty or contains `/`
-  raises `ValueError` when the flow is built; Prefect already refused a flow
-  name with `/`. A notifications flag that is neither a boolean nor its text
-  (for example `""`) is a `ValueError` instead of reading as `false`. In a
-  YAML declaration, an `etl:` that is not a non-empty string (a number, `""`)
-  is a `ConfigError` instead of being converted or replaced by the file name.
+- **testing:** `RecordingRepository(inner, fails_with=None)` (`loom.testing`) wraps any repository and records each call of the repository port in order as a `RepositoryCall(method, arguments)`, the arguments by parameter name with defaults included and the rows of `create_many` copied into a tuple at the call. With `fails_with` every call raises that error after it is recorded and is not forwarded, so a test asserts that nothing was sent, which rows were sent in which order, or how many times its caller retried, and drives a `Conflict`, an `UnsupportedQuery` or a store outage without a repository double of its own. It declares every capability of `RepoFor` and forwards each call to the wrapped repository's method of the same name.
 
-# 🚀 Releases 9.1.0 to 11.0.0
+- **observability:** an application declares its own execution observers in `observability.execution_observers`, a list of `module:Class` references per environment. Each class has `on_event(event: ExecutionEvent)`, is built with no arguments and receives every execution event after the observers loom builds, including `JOB_FAILED` and `JOB_ABANDONED` with its `AbandonReason`, on every transport. One fan-out delivers to all of them and logs and skips an observer that raises. A malformed entry, an unimportable module or class, or a class without `on_event` is a `ConfigError` naming the entry, at start-up and in `loom check --deploy`. See "React to job outcomes in your application" in the Celery guide.
 
-Entries from 9.1.0 to 11.0.0 were kept under one heading and are not split
-by version; each release's own list is in its GitHub Release notes.
+- **jobs:** a delayed inline job that is lost reaches the execution observers as `JOB_ABANDONED`. `AbandonReason` gains `SHUTDOWN` (cancelled when the process stopped, in `cancel` mode or when the `wait` timeout expired) and `STEP_CRASHED` (a delayed step raised outside the settle path). `AsyncioJobTimer` and `ManualTimer` take an optional `execution_observer`; composition passes the kernel's, and the `JobTimer` protocol is unchanged. Each lost job is one `ERROR` record `Job abandoned` with `loom.reason` (new `LogField.REASON`), replacing the `Delayed jobs lost at shutdown` warning and the `Delayed job step failed` record. `loom_job_events_total` counts the new reasons.
+
+- **discovery:** a group of `app.entry_points` can be declared optional: each item is a string (required, as before) or `{group: <name>, optional: true}`. An empty optional group gives no `loom.discovery.W001`, so silencing it no longer hides a typo in another group; an empty required group still warns, and an optional group with installed entry points is scanned. The item is decoded once into `EntryPointGroup` (`loom.core.config.entry_points`), which `AppConfig.entry_points`, `PackageScanner(entry_points=...)`, the W001 check and `loom check` share; a key other than `group` and `optional` is a `ConfigError` naming it. `PackageScanner` takes `EntryPointGroup` items instead of strings.
+
+## Changed
+
+- **http:** The names that cross modules in `loom.http.fastapi` and
+  `loom.http.auth` are public and say what they hold. Behaviour and config keys
+  are unchanged; the Prometheus scrape path still comes from
+  `observability.prometheus.config.path`.
+  - `_AuthWiring` → `ResolvedAuth` (`loom.http.fastapi.auth.wiring`);
+  - `_RestConfig` → `RestConfig` and `_RestMetrics` → `PrometheusMetrics`
+    (`loom.http.fastapi.runtime`), with `PrometheusMetrics.path` →
+    `scrape_path`, `build_execution_observer` → `execution_observer` and
+    `build_pool_metrics` → `pool_metrics`;
+  - `_RestAuthConfig` → `RestAuthConfig` (`loom.http.auth.config`);
+  - `_ResolvedRoute` → `RouteBinding` and `_RouteHandler` → `RouteHandler`
+    (`loom.http.fastapi.rest.router`);
+  - `RestConfig.documentation_paths` → `default_auth_exclusions`.
+
+- **REST:** Route compilation resolves pagination, profiles, roles, and query
+  fields in one place. Route keys own the labels used in compiler diagnostics.
+
+- SQLAlchemy orders supported bulk creates with ordered insertmanyvalues.
+  Supplied-key conflict skipping correlates returned keys within each VALUES
+  chunk. SQLite is intended for development and tests. SQLAlchemy may issue
+  one INSERT per row on SQLite autoincrement tables, even with supplied IDs.
+
+- **rest:** a Lambda function no longer reports REST compilation errors at startup for an
+  interface it does not serve. The function serving that interface reports its compilation errors;
+  an interface no function serves is not compiled. `RouteSources.python` leaves out the interfaces
+  also given in `unserved`.
+
+## 🐛 Fixes
+
+- **REST testing:** Building an app with `HttpTestHarness` preserves the log
+  runtime on the supplied `Observability` instance.
+
+- **FastAPI:** The OpenAPI `pagination` query parameter lists only the
+  effective mode when a route disallows pagination overrides.
+
+- A DynamoDB write interrupted by caller cancellation settles as `Uncertain`.
+  The original cancellation explains that the write may still land.
+
+- SQL bulk returns follow input order and omit skipped rows. A fallback SELECT refreshes values already in the identity map.
+  SQL RETURNING reflects the insert statement's result. Changes made by
+  AFTER INSERT triggers are outside that readback contract.
+- SQL and Mongo session teardown waits through repeated cancellation within
+  one deadline. A close timeout is attached to an existing body error.
+- Repositories assemble mutation events only when their invocation collects them.
+
+- **Mongo:** A transactional unit of work cancelled while its transaction starts
+  ends its session. The unit of work holds the session before
+  `start_transaction`, so the close the coordinator runs on a failed or
+  cancelled `begin` ends it; before, a `CancelledError` there left the session
+  open with no owner.
+
+- **rest:** a Lambda function serving generated CRUD routes on DynamoDB can start when another
+  function serves a sibling interface over the same model, including a hand-declared generated list route.
+
+- **prometheus:** `http_requests_total` and `http_request_duration_seconds` carry the path the matched
+  route declares, instead of `path_template="__unmatched__"` on every series; a request that reaches no
+  route, or a plain Starlette one such as `/docs`, keeps `__unmatched__`. Dashboards and alerts that
+  use it to select all traffic must change. The prefix of a mounted application or of
+  `include_router(prefix=...)` may be missing (#617).
+- **logger:** a record logged with `exc_info=False` is written; every format raised `TypeError` and
+  lost it.
+- **command:** `CommandFields` takes a read-only snapshot even when constructed directly.
+- **stores (record):** a struct field typed `list[int | UnsetType]` is no longer treated as able to hold `UNSET`: only a field whose own annotation, through `Annotated` and unions, admits `UnsetType` has its `UNSET` value left out of a created row.
+- **stores (errors):** a store that translates a driver error raises loom's error without chaining it (`from None`), so no traceback, OpenTelemetry `exception.stacktrace` or log stack repeats the statement, the bound parameters or Postgres' `DETAIL` with the failing row: the SQLAlchemy integrity translation, the Mongo and DynamoDB duplicate-key `Conflict` and ClickHouse's `SqlExecutionError`. Only those are unchained: a connectivity failure (ClickHouse's transport `SystemError`, a `CommitUncertain`) keeps its cause. The SQLAlchemy `Conflict` names the constraint (or, for a not-null violation, the column) for asyncpg as for psycopg, and nothing when the driver names none: `A referenced entity does not exist (<name>).`, `A record with these values already exists (<name>).`, `A required field is missing (<column>).` (it was `Field '<column>' is required.`, and `Field 'unknown' is required.` without one) and `Value violates check constraint (<name>).`. A foreign-key `Conflict` no longer appends Postgres' `DETAIL` (it named the missing key's value). SQLite violations are read from `sqlite3`'s result code (`sqlite_errorname`), not from its message, so a SQLite `Conflict` names no column or constraint (a rowid clash is a unique violation). An unclassified violation is a `SystemError` naming its SQLSTATE, table, column, constraint, driver class and SQLite result code. A Mongo and DynamoDB duplicate names the fields, not their values: the id field for a repeated key (`Article with the same id already exists.`, it was `with id=7`), the index fields for a Mongo secondary unique index (`Article with the same title already exists.`), on `create`, `create_many` and `update`. Mongo reads the fields from the server's `keyPattern`, else the names of its `keyValue`; a duplicate it cannot name is `<Model> with the same values already exists.`, and `create_many(on_conflict=IGNORE)` skips only a duplicate the server reports on the id, raising that `Conflict` for any other. Mongo `update` raised the driver's `DuplicateKeyError`, with the duplicate value, for a secondary unique index; it raises that `Conflict` now. Code that read `__cause__` of these errors finds `None`.
+- **stores (sqlalchemy):** an `IntegrityError` is translated where a session's statements run, not per repository method: in `SessionManager.operation_session` (the session of every repository operation, `@with_session_scope` method and raw-SQL block, joined or of its own), before its `OPERATION_SESSION_ROLLED_BACK` record is logged, and in `SQLAlchemyUnitOfWork.flush` and `commit`. So a custom write (`@with_session_scope(write=True)` or `session.execute(insert(...))`) and a constraint refused at flush or commit (a deferred one) is a `Conflict` (or the integrity `SystemError`) instead of SQLAlchemy's `IntegrityError`, and loom's rollback record carries that error, not the driver's statement, parameters or `DETAIL`. A session handed in with `session=` is translated the same way, so a repository method raises the same error whoever opened its session. `handle_integrity_errors` is now `translate_integrity_errors()`, a context manager that also decorates an async function, and `classify_integrity_error` is gone: it is the only entry point. A commit whose connection was invalidated is a `CommitUncertain` even when the driver reported it as an `IntegrityError`. Any other driver error is raised as before.
+- **model (keys):** a supplied id that does not match the one a business key derives is refused without repeating either id: the violation reads `does not match the derived id`.
+- **prefect (logs):** the log bridge is a subclass of Prefect's `APILogHandler`, attached to the `loom` logger for the whole flow body by `assemble_flow` (`log_bridge`), so only loom's records reach the Prefect UI. It gives each record its flow run (held by the handler) and the active task run, and writes the event, its logfmt fields and the stack (`RecordFields.body`, shared with the text format): Prefect batches, sizes and sends it. Loom's own queue, worker thread, retries and `dropped_logs` are gone, so a failed batch is not retried (as Prefect's own logs). Records are shipped from every thread and a record with no flow run is not sent.
+- **logging (render at write):** nothing writes loom's context on a `LogRecord` any more (the Lambda formatter still sets the runtime's `_frame_type`): `ContextFilter`, its stamp marker and `configure_logging`'s filter loop are gone, and each output derives the code origin, the service identity, the `log_context` fields, the trace ids, the `extra` fields and the failure when it writes the record, in the thread that emitted it (`RecordFields(record, identity)`). The failure is read from `exc_info` by the JSON, text, Lambda and OpenTelemetry outputs themselves, so a `JsonFormatter` used alone on a plain handler keeps `exception.type`, `loom.error.code` and the stack, and a handler of yours without loom's formatter sees the record as it was logged. `configure_logging(settings, identity, extra_handlers=...)` takes the `LogIdentity` (now mutable, shared by reference with the formats; `run_as(runtime)` replaces `with_runtime`) and returns nothing; `JsonFormatter`, `TextFormatter` and `LambdaFormatter` take `identity=`. The OpenTelemetry log export emits through `LoggerProvider.get_logger(...).emit(...)` instead of the SDK's deprecated `LoggingHandler` and a record copy: its attributes leave out the fields the Resource carries and, inside a recording span, the trace and span ids that the emitting context gives. `OtelConfig.service_name` is optional and the Resource's `service.name`, for logs and traces, is the configured one, else `app.name`, else `loom` (it was always `loom`). The Prefect log bridge no longer writes the service identity. `loom.core.logger.stamp` is now `loom.core.logger.identity`.
+- **logging (perf):** a record costs loom about 1.5–1.8× a stdlib JSON formatter instead of 2–3.9×: `RecordFields` renders the fields in one pass (`fields()` for the OTel export and the JSON formats, which write a field named like one of Lambda's keys under `loom.extra.`, `logfmt()` and `body()` for the text format, and `stack`, in place of `raw`, `rendered` and `laid_out`) and `render_value` checks the common scalar types before the redaction types. JSON, one handler: 9.0 µs on 3.14 and 9.4 µs on 3.12; two handlers: 15.8 and 16.4 µs. The OTel export carries no private attribute of the record (`_frame_type` under Lambda).
+- **logging (names):** a log event out of the `<area>.<subject>_<fact>` form, or whose value another class or member already declared, and a log key out of dotted lowercase `snake_case`, or a `loom.` key declared outside the `loom` package, raise `ValueError` when the class is declared, in production too (re-declaring the same class, as `importlib.reload` does, is accepted). The log contract reads each record alone: a key passed as plain text, even a declared key's value, is undeclared. `FailureForm`, `LogEvent.failure_form`, `EVENT_FORM`, `LogEvent.is_well_formed` and `ValueKind.of` are gone, and `ErrorSummary.fields()` returns `LogField` keys. A loom record whose fields hold `exception.type` breaks the contract, since only loom's formats write it, from `exc_info`, and the contract also reads the keys of the enclosing `log_context`.
+- **jobs (inline):** `InlineJobTransport` runs each dispatch in a context of its own, detached from the sender: a job sent with `dispatch_now` from a writer no longer joins the sender's still-open invocation scope (`ScopeOwnershipError` on its first write) nor carries the sender's log fields, and it acts as the dispatch's delegation and in its trace whatever execution drains it (`Acting.resumed` is gone). A `JobTimer` runs each step in an empty context (`AsyncioJobTimer` and `ManualTimer` do), and its `Step` returns a coroutine; `resumed_delegation` (`loom.core.job.envelope`) is the one way a consumer acts as a dispatch's caller and trace.
+- **logging (keys):** every log key has one meaning and declares its kind (`ValueKind`: text by default, or `NUMBER`, `BOOLEAN`, `ARRAY`, `OBJECT` for a bag) where it is defined, and declaring a key that clashes with another (a second kind, or a value that is also the prefix of other keys) raises `ValueError`; renamed `loom.job` → `loom.job.name`, `loom.use_case` → `loom.use_case.name`, `loom.rest.route`/`loom.ai.route` → `http.route`, `loom.rest.subject`/`loom.stores.subject` → `loom.identity.subject`, `loom.rest.connection`/`loom.clickhouse.connection` → `loom.stores.connection`, `loom.sqlalchemy.store` → `loom.stores.store`, and `loom.etl.duration_s` → `loom.duration_ms` (milliseconds); `LogField.BOOTSTRAP_MODULE` and `LogField.EVENT_ID` move to `BootstrapKey.MODULE` and `LifecycleKey.EVENT_ID` (`loom.lifecycle.event_id`).
+- **logging (debug):** the log contract checks every `loom.*` record at DEBUG too.
+- **logging (debug):** a cache entity key holds the SHA-256 digest of the entity id instead of the id, so `loom.cache.key` never writes it; existing cache entries miss once after upgrading.
+- **logging (debug):** the ClickHouse query record writes `loom.etl.predicates` (a count) instead of `loom.etl.sql`, and `etl.delta_write_predicate` with `loom.etl.predicate` is gone.
+- **logging (debug):** the `subject` span attribute (`loom.meta.subject`) is gone from the SQL, agent, tool and AI endpoint spans, and `params` (`loom.meta.params`) from the pipeline span; security events (`rest.token_issued`, `rest.authorization_denied`, `stores.role_authorization_denied`, `identity.caller_switched`) name the caller by its keyed `user.hash`, per OWASP.
+- **logging (contract):** a bag key (`loom.lifecycle.meta.<name>`) must hang from an `OBJECT` key and follows the value rules too.
+- **logging (exceptions):** loom's formats are the one writer of `exception.type`, `loom.error.code` and the stack: the 27 records that wrote the exception type by hand (25 spreading the error summary, including the invalid conversation history, and the two elevation records) pass the exception as `exc_info` instead, so every ERROR record about a caught exception carries the standard Python stack, messages included, foreign ones too (driver and library text is the developer's; set SQLAlchemy `hide_parameters=True` to keep bound parameters out). Loom's fields never carry exception text, and the log contract fails a record with `exc_info` whose field holds that text. The JWT verification and signing failures still log the type only, since their frames hold the token and the key; a job signal's record keeps `loom.reason` and no longer carries `exception.type`.
+- **stores (sqlalchemy):** a relational store section accepts `hide_parameters` (default `false`), passed to SQLAlchemy's engine so bound parameters stay out of its error messages, and therefore out of loom's ERROR stacks; the driver's own text, such as a Postgres `DETAIL:` line, is not affected.
+
+- **logging (contract):** the log contract is strict for every `loom.*` record: the test fixture fails on a text message, a `%` argument, an undeclared key, an opaque value or a retyped key, an architecture test rejects a literal as the first argument of a logging call in `src/loom`, the Prefect run logger local is named `run_logger`, and `docs/guides/logging.md` says what loom guarantees and what stays the developer's.
+
+- **logging (etl):** every record of the checkpoint store, compiler, executor, runner, engines, sources, targets and maintenance became an event of one `EtlEvent` (70 events named `etl.<subject>_<fact>`; the sources share `etl.source_query_started`, `etl.source_read_completed`, `etl.source_schema_inferred`, `etl.source_batch_read` and `etl.source_read_degraded`) with `EtlKey` (24 keys `loom.etl.<name>`, one value kind each) in `loom.etl.event`; the correlation id uses `loom.correlation_id`. About 90 text messages and the old ad hoc keys (`table`, `uri`, `rows`...) are gone: constants moved into the event name, the exception text into `exception.type`/`loom.error.code`, and values that only repeated configuration or another record were dropped.
+
+- **logging (authz, plugins):** the elevation records and the duplicate entry-point warning became events: `ElevationEvent` (`elevation.flags_clear_failed`, `elevation.invalidation_failed`) with `ElevationKey` (`loom.elevation.scopes`) and the exception type in `exception.type`, and `PluginsEvent` (`plugins.entry_point_duplicated`) with `PluginsKey` (`loom.plugins.group`, `loom.plugins.entry_point`, `loom.plugins.distributions`). Three text messages became events; both packages import `loom.core.log_names` and nothing else from loom.
+
+- **logging (post-commit):** the three action records became `PostCommitEvent` members: `engine.post_commit_action_failed` (with `loom.post_commit.interrupted`) and `engine.post_commit_shielded_action_never_ran`, naming the job and task it sends by `loom.post_commit.sent_job` and `loom.post_commit.sent_task_id` (new `PostCommitKey`s, replacing `job_name` and `task_id`, omitted when the action names none), so `loom.job` and `loom.task_id` stay those of the running job. `LoggedAction.log_fields()` returned a dict; it is now `subjects()` returning `ActionSubject(job, task_id)`, implemented by the Celery send and the SQS send and batch. Three text messages became events.
+
+- **logging (stores):** the store records became events with declared keys: `SqlalchemyEvent` (16 events, `sqlalchemy.<subject>_<fact>`) with `SqlalchemyKey` (11 keys, `loom.sqlalchemy.*`), `MongoEvent` (`mongo.unit_of_work_chosen`, `mongo.readiness_probe_failed`, `mongo.bulk_undo_failed`) with `MongoKey` (`transactions`, `document_count`), `ClickhouseEvent` and `DynamodbEvent` with one key each. Text messages and `%` arguments are gone: the constant pool-sizing reason is in the event name, the audit-partition remedy text was dropped, an operation-session or bulk-undo failure carries `exception.type` instead of the error text, the session manager logs through the module logger, and the instrumented pool class takes its base pool's module so SQLAlchemy's own pool records leave the `loom.*` logger namespace.
+
+- **logging:** a list of scalars longer than 20 items keeps its first 20 instead of being written as the type name `list`, so a long column or date list stays readable in every output.
+
+- **logging (ai):** the records of `loom.ai` became events of one area: `AiEvent` (32 events, `ai.<subject>_<fact>`, in `loom.ai.event`) with `AiKey` (8 keys, `loom.ai.*`: agent, config_path, engine, route, model, tool, step, interaction), reusing `loom.error.code` and the `exception.type` of loom's formats. The REST and A2A transports share `ai.run_failed`, `ai.stream_failed` and `ai.endpoint_failed`. 31 text messages and every `%` argument are gone: the plaintext reason became `ai.remote_plaintext_accepted` with `loom.ai.plaintext_host`, and the mount and A2A publication notices became `ai.endpoint_mounted` and `ai.a2a_agent_published`, carrying the agent, its route, `loom.ai.anonymous` and `loom.ai.conversational` (both together say the conversation id is the only credential); the identity sentences, `allow_anonymous`, the auth mechanism, capability lists, the unpriced-spend policy and the history bound were dropped. Run failures keep their `AgentRunErrorCode` in `loom.error.code`: loom's formats now keep an explicit `loom.error.code` from `extra` when the exception carries no code of its own (a loom error's code still wins). A history that fails validation logs `exception.type` instead of the validation error, and the debug record of a skipped optional remote client (its reason text) is gone. `AgentHost.capability_kinds` was removed (unused).
+
+- **logging (prefect, jobs, celery, composition):** the records of these packages became events of four areas: `PrefectEvent` (11 events, `prefect.<subject>_<fact>`) with `PrefectKey` (4 keys: flow, run, deployment, window), reusing `loom.name`, `loom.status`, `loom.event_kind` and `loom.correlation_id`; `JobsEvent` (5 events, `jobs.<subject>_<fact>`, shared by the inline and SQS transports) with `JobsKey` (`loom.jobs.failed_entries`); `CeleryEvent` (5 events, no keys of its own); `CompositionEvent` (3 events) with `CompositionKey` (`loom.composition.phase_ms.<phase>`). The retry-policy line is now the core `job.retry_policies_described` with `loom.job.retry_policies`, and `JobSettings.describe_retries` returns `Job: policy` strings; the transport is the logger name (`loom.composition._jobs`, `loom.celery.runtime`) instead of a `transport` field. The inline timer logs `job.delivery_abandoned`, and the SQS send failure names job and task by `loom.post_commit.sent_*`. Text messages became events; the composed record keeps the use-case count, the duration and one `phase_ms` value per phase and drops the other counts; the failure-callback record no longer carries the callback task name; outside a Prefect run `PrefectObserver` writes the core lifecycle events.
+
+- **logging (rest, serverless):** the records of `loom.rest` and `loom.serverless` became events of one area each: `RestEvent` (17 events, `rest.<subject>_<fact>`, in `loom.rest.event`) with `RestKey` (4 keys, `loom.rest.*`: route template, subject, connection, error class) and `ServerlessEvent` (7 events, `serverless.<subject>_<fact>`, in `loom.serverless.event`) with `ServerlessKey` (3 keys, `loom.serverless.*`), reusing `loom.job`, `loom.attempt`, `loom.reason`, `loom.use_case`, `loom.job.queue`, `JobEvent.RETRY_POLICIES_DESCRIBED` (the SQS retry policies) and `exception.type`, and adding the OpenTelemetry names `http.request.method` and `http.response.status_code` to `LogField`. All 25 text messages became events; the JWT verification failures share `rest.token_invalid` and carry the exception type, never its text, the SQL endpoint mount notice became `rest.sql_endpoint_mounted` with `loom.rest.roles_bound`, and the token issue record no longer carries audience, key id, roles or expiry.
+
+- **logging (streaming):** the records of `loom.streaming` became events of one area: `StreamingEvent` (20 events, `streaming.<subject>_<fact>`, in `loom.streaming.event`) with `StreamingKey` (11 keys, `loom.streaming.*`), reusing `trace_id`, `loom.correlation_id`, `loom.duration_ms`, `loom.attempt` and `loom.error.code`. Every text message and `%` argument is gone. The ClickHouse, Delta and SQLAlchemy sinks share `streaming.sink_flushed` and `streaming.sink_flush_failed`; an unknown message or payload type is `streaming.record_type_unknown` with its type, other undecodable records are `streaming.record_undecodable`, with `exception.type` when a codec failed. Dropped: the Delta debug records (staging stream, mini batch, write start), the three Kafka dispatch debug records (the probe record carries the message type), config values (staging limit, compression, restart limit, timeout), payload-derived values (message id, resume token, the wire-decode reason, the bad close count) and the target type names. An asynchronous offset-commit failure carries the Kafka error code in `loom.error.code` instead of the broker's message, and a Mongo CDC skip carries `exception.type` instead of the described error.
+
+- **logging (render):** each of loom's outputs renders its own copy of the fields and none writes context onto the record or changes a value: the JSON, Lambda and text formatters and the OpenTelemetry log export write the same rendered values (an object is its type name, a long string is cut, a `Secret` or `RedactedMap` is masked, where the export used to receive the raw value and a `RedactedMap`'s contents unmasked), a `JsonFormatter` on a handler without `configure_logging` writes no `repr` and no secret, and any handler you add sees the raw record whether it runs before or after loom's. The `text` format quotes a value holding a space, `=` or `"` (logfmt) and writes UTC ISO 8601 timestamps like `json`; JSON and Lambda output are unchanged.
+
+
+- **testing:** `InMemoryRepository` stamps the fields the store stamps, as the SQLAlchemy store's server defaults do. A model whose `CreatedAtField` or `UpdatedAtField` is left `UNSET` is stored instead of raising `msgspec.ValidationError`: `create` and `create_many` leave out every `UNSET` value the command holds and give each `ServerDefault.NOW` field it leaves unset or `None` one current UTC time, keeping a value the command supplies; `update` ignores the `UNSET` fields of the command and stamps every `ServerOnUpdate.NOW` field with the current UTC time, whatever the command sends for it. The entity a `creator` callable builds is stamped the same way. Stamping has one owner: `ServerStamps` (`loom.core.stores.repository.record`) gains `with_create_stamps(values, now)`, which fills the empty `NOW` fields, and `with_update_stamps(changes, now)`, which overwrites the on-update ones, each with one shared instant the store passes in its storage form; the in-memory, DynamoDB and MongoDB stores share them, and `ServerStamps.missing_in` is removed.
+
+- **testing:** `InMemoryRepository` behaves like the SQLAlchemy store on two points. `create_many(IGNORE)` skips only the rows that collide on the IGNORE target, the business key when the model declares one and the primary key otherwise; a collision on any other unique key, a primary key that differs from the business key included, raises `Conflict` and stores nothing, where it used to overwrite the stored row and report both rows as inserted. `create` and `create_many` also refuse a repeated or stored business key, as its UNIQUE constraint does. A model with a composite primary key is accepted instead of raising `ConfigError`: rows are keyed by the tuple of key values, and `get_by_id`, `update` and `delete` take that tuple in key order, as `SQLAlchemyRepository` does. The id form is one `PrimaryKey` value (`loom.core.stores.repository.record`) the SQLAlchemy mixin now shares.
 
 ## 💥 Breaking
 
+- **stores (sqlalchemy):** a store's migrations and schema tools connect with its `connect_args`, `connect_timeout` and `read_timeout`, as its runtime engine does: the shipped `env.py`, `check`, `create_schema`, `verify`, `ensure_range_partitions`, `detach_range_partitions`, `apply_bootstrap` and the `loom schema` commands. Before, they connected with the URL alone, so SSL, `server_settings` or `search_path` reached the application and not the migration, and a migration statement ran without the store's `read_timeout`. `SessionManager(url, *, echo=..., hide_parameters=..., connect_args=..., ...)` becomes `SessionManager(config: DatabaseConfig, ...)`, which takes those three from the section; `apply_bootstrap(superuser_url, ...)` takes the section at the superuser's URL; `loom schema audit drop-expired` and `ensure-partitions` read the configuration (`--config`, else `LOOM_CONFIG_DIR` or `./config`). A store section whose `connect_args` sets `user` or `password` is refused: the login is the URL's, or `username` and `password`.
+  **Migration:** write `SessionManager(DatabaseConfig(url=Dsn(url)), ...)`, or pass the store's own section; move a login from `connect_args` into the URL or `username`/`password`; `apply_bootstrap(schema.database.with_url(superuser_url), schema.bootstrap, passwords)`; run the audit commands where the configuration is. A migration whose statements outlast the store's `read_timeout` runs from a configuration whose `read_timeout` is raised or unset, the one key that bounds it on the client.
+- **etl (storage):** `StorageLocator` (`loom.etl.storage`) is the one reader of the table storage config: `StorageLocator.from_config(config, engine)` for the engine that reads the tables (each engine passes its own, so a Spark engine never builds `uc://` paths), and `StorageLocator(root: PathLocation)` for one root (`PolarsStepRunner(delta_root=...)`); `LineageConfig.locator(storage, engine)` places the lineage tables, by catalog name with `database:` (refused by Polars) and under `root:` otherwise. `Catalogs` and `UnplacedTableError` are exported from `loom.etl.storage`. `locate_table(ref)` returns a `TableLocation`, now `CatalogLocation(name) | PathLocation(uri, storage_options, write_options)`; `locate_path(ref)` returns the `PathLocation` a delta-rs reader opens and raises `InvalidUse` for a catalog table. `PathLocation.storage_options` is a `RedactedMap`, masked in `repr` by the shared secret-name rule and revealed for delta-rs by `driver_storage_options()`; `DeltaWriteOptions(writer, commit, table_properties, target_file_size)` holds read-only copies all the way down and gives every delta-rs write its arguments through `delta_rs_kwargs()`. Each `storage.tables` entry builds its own location (`TableRoute.to_location`, `TablePathConfig.to_location`); a table goes to its entry, else under `defaults.table_path`, else to its catalog table. The Polars `uc://` mapping and its workspace and token options moved from the Polars engine into `Catalogs`. `StorageConfig.validate(engine=None)` builds every table location for the engine of the run, the declared `storage.engine` when none is given; `ETLRunner.from_yaml`, `from_dict` and `from_config` validate for Spark when given a Spark session. `PolarsSourceReader`, `PolarsTargetWriter`, `SparkSourceReader` and `SparkTargetWriter` take a `StorageLocator` (no root string, no `None` catalog mode, no `route_resolver=`); `PolarsPhysicalTable(ref, location: PathLocation)` and `SparkPhysicalTable(spark, ref, location)` replace the target they held, and the `_WritePolicy._physical_table(ref)` hook locates the table itself. `MaintenanceRunner(maintainer, config)` locates tables itself (no `locator` argument); `OpSpec.execute(maintainer, location)` and the `DeltaTableMaintainer` methods `vacuum/compact/z_order(location, spec)` receive a `PathLocation` instead of `uri` plus `TableLocation`. Removed, without aliases: `ResolvedTarget`, `CatalogTarget`, `PathTarget`, `TableRouteResolver`, `CatalogRouteResolver`, `PathRouteResolver`, `FixedCatalogRouteResolver`, `FixedPathRouteResolver`, `CompositeRouteResolver`, `RoutedCatalog`, `build_table_resolver` (the `loom.etl.storage.routing` module), the `TableLocator` protocol, `PrefixLocator`, `MappingLocator`, `StorageConfig.to_path_locator`, `has_path_routes`, `has_catalog_routes`, `LineageConfig.to_table_path` and `TableRef.qualify`.
+- **etl (storage):** a catalog ref is named by the engine that reads it. Spark reads a 3-part ref as is, puts a 2-part ref under its route's `catalog`, and reads any other name as written in its session's current catalog; an unrouted 2-part table with no `defaults.table_path` was read as `default.<schema>.<table>` when `storage.catalogs` declared `default`, and is now read as `<schema>.<table>`. Polars opens a 3-part ref at `uc://<name>` with the credentials of its first part, where a route's `catalog` used to supply them, and a 2-part ref under the route's `catalog`, else `default`. An unrouted Polars table with no root raised `UnknownKey`; it is now opened in its declared catalog (`uc://default.<schema>.<table>` for a 2-part ref under a declared `default`, `uc://<name>` for a 3-part ref whose catalog is declared) and otherwise raises `UnplacedTableError`, a `ConfigError`. A route whose `catalog` differs from the first part of its 3-part ref, and a ref with an empty or padded part (`.raw.orders`, `a..b`, ` raw.orders `), are refused with `ConfigError` at load; empty parts used to be dropped.
+- **etl (maintenance):** a `ref:` route is no longer vacuumed or optimised at a made-up path under `defaults.table_path`: under `engine: spark` it is a catalog table that maintenance skips (`missing_table_policy="skip"`, logged as `loom.etl.maintenance_table_skipped`) or refuses with `InvalidUse` (`"error"`); under `engine: polars` it is maintained at its `uc://` location. `MaintenanceRunner.from_config` no longer raises when the config has no path route. Under `missing_table_policy="skip"` only a table nothing places (`UnplacedTableError`) or a catalog table (`InvalidUse`) is skipped; a catalog without credentials raises `ConfigError` under either policy, where any error used to be skipped.
+- **etl (storage):** `defaults.table_path.target_file_size` reaches every Polars write under the default root; it was dropped unless the config also declared a table route.
+- **model:** `PartialUnique` (`loom.core.model`) is renamed `PartialIndex` and gains `kind: PartialKind`, a new `StrEnum` valued by the declaring attribute (`UNIQUE = "__partial_unique__"`, `NON_UNIQUE = "__partial_indexes__"`); `declared_partial_unique` returns `PartialIndex` items, and `PartialIndex.name_in(table)` gives the index name.
+- **stores (sqlalchemy):** two constraints or indexes of one table that resolve to the same name raise `ValueError` reading `has two constraints or indexes named '<name>'` (it read `has two constraints named`); when both come from model declarations it adds `, from <A> and <B>` (`__indexes__ (tenant_id, active)`, `__partial_indexes__ rule 'active'`), and the hint on the `fk` naming convention is added only when a foreign key is one of the two; the name-length refusal names an `__indexes__` entry the same way (`__indexes__ (a, b)`, it read `__indexes__ rule 'a, b'`).
+
+- **config:** `ConfigKey`, the enum of YAML section names in `loom.core.config.keys`, is renamed `ConfigSection` (values unchanged), and the log-key class `ConfigLogKey` of `loom.core.config.event` takes the free name `ConfigKey`, as every area names its log keys; a reference to the old `ConfigKey` now resolves to the log keys and fails on its first section name.
+
+- **logging (record fields):** `RecordFields.raw` and `RecordFields.rendered` are removed (#575): read the rendered fields with `fields()` (or `logfmt()` and `body()` for the text forms), the record's own `extra` values with `extras()` and the stack with `stack`. A test that captures log records reads what it passed with `RecordFields(record).extras()`.
+
+- **model:** `ColumnFieldInfo.name` is removed (#582): the column name is the key of the `get_column_fields(cls)` mapping.
+
+- **etl (spark):** a `parse_json` contract that is a scalar type, rather than a struct, a list or an array, raises loom's `InvalidType` when the Spark reader builds the read, instead of Spark's analysis error.
+
+- **logging:** every log event of loom now starts with `loom.`, as its field keys do (`cache.entry_hit` is `loom.cache.entry_hit`); `LogEvent` refuses a loom event without the prefix and a `loom.` event declared outside the `loom` package. Collector filters on event names must add the prefix.
+
+- **logging (security events):** `rest.token_issued`, `rest.authorization_denied`, `stores.role_authorization_denied` and `identity.caller_switched` no longer write the subject: they write `user.hash`, the HMAC-SHA256 of the subject under the new `observability.log.subject_key` (32 hex characters), and a switch names the previous caller in `loom.identity.previous_user.hash` instead of `loom.identity.switched_from`/`switched_to`; without a key no caller is written and startup logs `logging.subject_hash_disabled` once, even with `observability.log.enabled: false`. The span of a switch no longer carries `loom.identity.switched_from`/`switched_to`; `IdentityKey.SUBJECT`, `SWITCHED_FROM`, `SWITCHED_TO` and `annotate_current_span` are gone.
+
+- **logging (events):** loom's events state a fact that happened, and a variant is a field instead of a second event (255 events become 241). Renamed: `bootstrap.container_initialising` → `bootstrap.container_build_started`; `bootstrap.module_registering`, `bootstrap.use_cases_compiling`, `bootstrap.container_validating`, `config.resolver_fetching`, `etl.pipeline_compiling`, `etl.step_compiling`, `etl.yaml_loading` and `streaming.runner_shutting_down` → `bootstrap.module_registered`, `bootstrap.use_cases_compiled`, `bootstrap.container_validated`, `config.resolver_fetched`, `etl.pipeline_compiled`, `etl.step_compiled`, `etl.yaml_loaded` and `streaming.runner_shut_down`, logged after the work they name, as `sqlalchemy.session_opened` now is (a module that raises during bootstrap is named in its `BootstrapError` instead: `Bootstrap failed in <module>: <type>`); `sqlalchemy.audit_partitions_running_out` → `sqlalchemy.audit_partitions_nearly_exhausted`, `stores.uow_invocation_outcome` → `stores.uow_invocation_settled`, `etl.merge_full_scan` → `etl.merge_partitions_undeclared`, `etl.source_risky_row` → `etl.source_row_flagged`, `elevation.flags_may_remain` → `elevation.flags_clear_failed`, `observability.host_provider_random_trace_ids` → `observability.host_id_generator_kept` and `composition.inline_jobs_wait_in_memory` → `composition.inline_jobs_held_in_memory`. Merged: `ai.a2a_agent_published` and `ai.endpoint_mounted` lose their `_anonymous` and `_anonymous_conversational` variants and carry `loom.ai.anonymous` and `loom.ai.conversational` (booleans); `ai.remote_plaintext_loopback`/`_private` → `ai.remote_plaintext_accepted` with `loom.ai.plaintext_host`; `rest.sql_endpoint_mounted_shared_role`/`_roles_bound` → `rest.sql_endpoint_mounted` with `loom.rest.roles_bound`; `stores.cursor_signing_ephemeral`/`_unsigned` → `stores.cursor_signing_weakened` with `loom.stores.cursor_signing`; `engine.post_commit_action_failed_after_interruption` → `engine.post_commit_action_failed` with `loom.post_commit.interrupted`; `cache.calls_already_registered`/`cache.decorator_already_registered` → `cache.binding_kept` with `loom.cache.slot`; `etl.source_schema_fields_appeared`, `_absent`, `_dropped`, `etl.source_undeclared_fields_dropped`, `etl.source_types_conflicted` and `etl.source_nested_types_conflicted` → `etl.source_schema_drifted` with `loom.etl.drift` (a `SchemaDrift`). A job's `meta` bag moves from `loom.meta.<key>` to `loom.lifecycle.meta.<key>`. Classes: `BootEvent`/`BootKey` → `BootstrapEvent`/`BootstrapKey`, `EntryPointEvent`/`EntryPointKey` → `PluginsEvent`/`PluginsKey`, `LifecycleLog` folds into `ObservabilityEvent` (`LIFECYCLE_STARTED`, `LIFECYCLE_ENDED`, `LIFECYCLE_FAILED`), and `UowEvent.BEGIN`/`COMMIT`/`ROLLBACK` → `TRANSACTION_BEGAN`/`TRANSACTION_COMMITTED`/`TRANSACTION_ROLLED_BACK`.
+
+- **logging (levels):** `observability.log.level` and `named_levels` values are a `LogLevel` (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`), in capitals only: `info` is refused when the configuration is read, and `loom.logger.E002` names every unknown level in one finding.
+
+- **logging (install):** `configure_logging` loses `filters=`; a new call replaces the `loom` handler of the previous one. `LogIdentity.environment` is an `Environment`.
+
+- **logging (error type):** `exception.type`, `error.type`, span status and events, ETL lineage `error_type` and the `exc_type` a failure callback receives name the fully qualified class (`loom.core.job.outcome.JobAbandonment`), a builtin bare (`ValueError`), as OpenTelemetry names it. Text that can reach a client (`ErrorSummary.message_for`: agent errors, Kafka error envelopes, streaming failure reasons) keeps the bare class name.
+
+- **logging (libraries):** `configure_logging` sets `asyncio`, `botocore`, `boto3`, `s3transfer`, `urllib3`, `httpx`, `httpcore` and `sqlalchemy.engine` to `WARNING` (`QUIET_LIBRARIES`); a `named_levels` entry of the same logger name overrides one.
+
+- **prefect:** `PrefectObserver` writes loom's lifecycle records (`observability.lifecycle_*` with fields) instead of `[scope] START name` lines on the Prefect run logger; the log bridge sends each record as its event followed by its fields in logfmt.
+
+- **logging (error type):** a failure with no exception to carry writes `error.type` (the OpenTelemetry name) instead of `exception.type`, with `loom.error.code`: `ErrorSummary.fields()`, and so the records `rest.token_invalid`, `rest.token_signing_failed` and `observability.lifecycle_failed`. `exception.type` is written only by loom's formats, from the record's `exc_info`; the `exception` event of a span keeps it. The streaming node log context is written under `loom.streaming.flow`, `loom.streaming.node_index` and `loom.streaming.node_type` instead of `flow_name`, `node_idx`, `node_type` and `method`, and a lifecycle event's `meta` key `node_idx` is now `node_index`.
+
+- **logging (core):** the records of `loom.core` name their fields with area keys and, where they were text, log events. New events: `cache.*` (18, one `cache.entry_hit` and `cache.entry_missed` for every cached read), `config.*` (3), `checks.*` (3), `discovery.no_jobs_discovered`, `execution.context_closed`, `identity.*` (2), `job.delivery_abandoned`, `engine.use_case_*` (3), `engine.post_commit_plain_actions_dropped` and `engine.post_commit_drain_failed_during_teardown`, `observability.*` (3), `runner.*` (2), `bridge.shutdown_timed_out` and `stores.*` (3, plus the seven `UowEvent` names, now `stores.uow_*`). New keys: `loom.cache.*`, `loom.config.*`, `loom.checks.*`, `loom.identity.*`, `loom.job.*`, `loom.use_case.*`, `loom.post_commit.count`, `loom.observability.provider`, `loom.execution.read`, `loom.runner.type`, `loom.bridge.timeout_ms`, `loom.stores.*`. A constant moved into the event name (the use case's `[DONE]` status, the guidance and setting of the OTel provider and identity records, the cursor signing text), a failure is its `exception.type` and `loom.error.code` instead of `str(error)`, the broken rules of a use case are `rule:field` strings, a coordinator outcome is one `store:outcome:backend` string per store, and the post-commit bump failure no longer logs entity ids. The post-commit action failure records keep their text until their fields move to a value object.
+
+- **logging:** `LogEvent` and `LogField` move to `loom.core.log_names`, a stdlib-only leaf (`loom.core.logger.event` and `loom.core.logger.field` are gone, and `loom.core.logger` no longer exports the names: import them from `loom.core.log_names`). It adds `LogKey`, the base of an area's field keys declared next to its `LogEvent`, and `SubKey`, the key `LogKey.of(name)` makes for an open bag (`loom.lifecycle.meta.<name>`). The compiler record's `detected`, `computes`, `rules` and `steps` fields become `loom.compiler.*` keys. The test contract fails a record whose message is a `LogEvent` for `%` arguments, an undeclared key, an opaque value or a key whose kind of value changes.
+
+- **errors:** `LoomError` is now an empty marker base for loom's own errors, with no code and no transport meaning; packages move their errors under it one by one, after which `except LoomError` catches anything from loom. The old `LoomError` (code, `http_status`, `is_retryable`, `public_*`) is renamed `CodedError`; `DomainError` and `SystemError` derive from it, and REST, the job runner and `ErrorSummary` treat only `CodedError` as a translated failure. An application error that declares its HTTP answer now subclasses `CodedError`. `ConfigError` and `BootstrapError` derive from `LoomError`. New `InvalidValue(LoomError, ValueError)`, `InvalidType(LoomError, TypeError)`, `InvalidUse(LoomError, RuntimeError)`, `InternalError(LoomError, RuntimeError)` (a broken loom invariant) and `UnknownKey(LoomError, KeyError)` (read without the quotes `KeyError` adds) replace loom's plain `raise ValueError/TypeError/RuntimeError/KeyError`, package by package.
+
+- **errors (core):** the misuse raises in `loom.core` are now `InvalidValue`, `InvalidType`, `InvalidUse`, `InternalError` and `UnknownKey`, each still the same built-in (`ValueError`, `TypeError`, `RuntimeError`, `KeyError`), so `except ValueError` keeps working, except the sites that changed family: configuration checks raise `ConfigError` (`OtelConfig.validate()` and the `observability.otel.export_logs` checks); a missing OTLP exporter raises `MissingExtraError` (an `ImportError`) naming the `etl-otel` extra; a wrong type now raises `InvalidType` (a `TypeError`) where it was a `ValueError` or `RuntimeError` (entry-point group items, business-key and `__partial_unique__`, `__partition_by__`, `__checks__` declarations, a model that derives no key, a projection relation or repository that lacks what a plan needs, the cache wrapper's repository and `@cache_query` checks); a missing runtime-context key in `Compute` and `Rule` raises `UnknownKey` (a `KeyError`) where it was a `ValueError`; a call made in the wrong state raises `InvalidUse` (a `RuntimeError`) where it was a `TypeError` or `ValueError` (`UseCaseExecutor.run()` without `factory=`, a container that already reads constructors another way, `Compute` and `Rule` `from_params` without runtime context), and a repository registered twice raises `InvalidValue` where it was a `RuntimeError`. `StrictStruct` with `frozen=False` raises `InvalidValue` where it was a `TypeError`; `Forbidden` and `InsufficientAuthentication` arguments of the wrong type raise `InvalidType` where they were a `ValueError`; `Mcp(include=<str>)` raises `InvalidType` where it was a `ValueError`. `loom.core.authz` keeps its built-ins because it imports only the standard library, and `ErrorCode.issue()` keeps `TypeError` because `loom.core.errors.base` imports `loom.core.errors.codes`. Messages no longer carry the received value: they name the parameter and the rule, never a role, key, column, table, reference, URL or payload that was passed in.
+  **Migration:** catch the new class where a site changed family, for example `except ConfigError` around `OtelConfig.validate()` and `except InvalidType` where a declaration of the wrong type was caught as `ValueError`; match on the class, not on a message that quoted a value.
+- **errors (etl):** the misuse raises in `loom.etl` are now `InvalidValue`, `InvalidType`, `InvalidUse`, `InternalError` and `UnknownKey`, each still the same built-in (`ValueError`, `TypeError`, `RuntimeError`, `KeyError`), except the sites that changed family: `TypeError` to `InternalError` (a spec that should never reach a write policy or the ClickHouse reader and writer: 6 sites) and to `InvalidUse` (a reader or executor not configured with what the step needs: 5 sites, now a `RuntimeError`); an empty Delta field name, `TypeError` to `InvalidValue` (a `ValueError`); the writer and commit "Invalid key" sites of the storage config, `TypeError` to `ConfigError`; the Spark reader's XLSX refusal, `TypeError` to `UnsupportedFormatError`; a missing `boto3`, `RuntimeError` to `MissingExtraError` (an `ImportError`); an unresolved `SourceRef` in a Mongo predicate, `ValueError` to `UnknownKey`; and storage, engine, lineage and maintenance configuration errors, `ValueError` to `ConfigError`. `ConfigError` is not a `ValueError`: a caller that caught `ValueError` around ETL config loading (`ETLRunner.from_yaml`, `StorageConfig` validation) must now catch `ConfigError`. Messages no longer carry the received value (the offending number, name read from data, path, row or payload).
+- **errors (streaming):** the misuse raises in `loom.streaming` are now `InvalidValue`, `InvalidType`, `InvalidUse`, `InternalError` and `UnknownKey`, each still the same built-in (`ValueError`, `TypeError`, `RuntimeError`, `KeyError`), except the sites that changed family: `TypeError` to `InternalError` (a source, record or decode result that should never reach the Bytewax adapter, the Kafka consumer or the plan builder, and a Mongo change event whose resume token or nested document stops being a mapping after normalisation: 11 sites) and `RuntimeError` to `InternalError` (a missing Bytewax source, an output compiled but never written, an `IntoSink` with no compiled sink: 4 sites, still a `RuntimeError`); `RuntimeError` to `MissingSinkError` (a missing Bytewax sink: 3 sites) and to `MissingBridgeError` (a missing async bridge: 2 sites) and `ValueError` to `MissingBridgeError` (`WithAsync` without a bridge), and `TypeError` to `UnsupportedNodeError` (a router branch node the adapter does not support); these three streaming classes now derive from `LoomError` through `LoomStreamingError`, not from a built-in, so `except RuntimeError`, `except ValueError` and `except TypeError` no longer catch them; `ValueError` to `ConfigError` (the `IntoTable` sink config resolution: a missing section, a missing or retired `store` key, a non-ClickHouse connection: 7 sites; `ConfigError` is not a `ValueError`, so a caller that caught `ValueError` around `IntoTable` config resolution must catch `ConfigError`); `ValueError` to `InvalidType` (a non-mapping Delta sink config key, a `TypeError`); `TypeError` to `InvalidValue` (a batch-expand result whose length differs from the batch, a partition count outside the pending items, an empty Mongo change event field: `except TypeError` must become `except ValueError`); `RuntimeError` to `InvalidValue` (a batch task output whose length differs from its input, a `ValueError`); and `KeyError` to `UnknownKey` (an unknown Mongo CDC partition, still a `KeyError`). Stream compilation catches the new `InvalidType` of a non-mapping Delta sink key (`staging`, `writer_properties`) and reports it as a `SINK_CONFIG_INVALID` issue. Messages no longer carry the received value (the offending partition key, count, compression, write mode, url scheme or output length).
+
+- **errors (stores):** the misuse raises in `loom.stores` are now `InvalidValue`, `InvalidType`, `InvalidUse`, `InternalError` and `UnknownKey`, each still the same built-in (`ValueError`, `TypeError`, `RuntimeError`, `KeyError`), except the sites that changed family: a repository builder that is given a non-persistible model, or a registration that is not a class or not `BaseModel`-compatible (DynamoDB, MongoDB and SQLAlchemy: 7 sites), `RuntimeError` to `InvalidType` (a `TypeError`); a `Postgres.ARRAY` whose inner type is not a `ColumnType`, and a session setting key that is not a `str`, `ValueError` to `InvalidType` (a `TypeError`); a struct that does not serialize to a mapping (DynamoDB, MongoDB and SQLAlchemy: 3 sites), `TypeError` to `InternalError` (a `RuntimeError`); a projection descriptor with no SQL-path loader factory, `ValueError` to `InternalError` (a `RuntimeError`); and a SQLAlchemy lookup by a field that is not a mapped column, `ValueError` to `UnknownKey` (a `KeyError`). A caller that caught the old built-in around these sites must now catch `TypeError`, `RuntimeError` or `KeyError` respectively, or the new class. Messages no longer carry the received value (the profile, field, scope source, table, backend, timeout or setting that was passed in).
+
+- **errors (ai, prefect, rest, testing, cli, jobs, celery):** the remaining packages' misuse raises (`loom.ai`, `loom.prefect`, `loom.rest`, `loom.testing`, `loom.cli`, `loom.jobs`, `loom.celery`, `loom.prometheus` and `loom.composition`) are now `InvalidValue`, `InvalidType`, `InvalidUse`, `InternalError` and `UnknownKey`, each still the same built-in (`ValueError`, `TypeError`, `RuntimeError`, `KeyError`), except the sites that changed family: `ValueError` to `ConfigError` (a non-mapping top-level YAML in a flow file, a negative `flow_retry_delay_seconds`, and the `loom schema init` config checks: 8 sites; `ConfigError` is not a `ValueError`, so a caller that caught `ValueError` around `read_yaml`, the flow `retry` section or `loom schema init` must catch `ConfigError`); `ValueError` to `InvalidType` (a test agent script that does not end in a terminal event, a `TypeError`); `TypeError` to `InvalidValue` (`deploy_flow()` on a flow built from a YAML declaration, `jwt_test_auth()` overriding its own key, `LambdaTestClient` options without a configuration path, `LambdaEvent.http()` given both `json_body` and `body`: `except TypeError` must become `except ValueError`); `ValueError` to `UnknownKey` (a `trigger.inherit_params` entry that is not a field of the params type, and a scenario entity not registered in `RepositoryIntegrationHarness`: now a `KeyError`); `ValueError` to `InternalError` (an identity with no roles reaching `JwtIssuer.issue()`, now a `RuntimeError`); and `LookupError` to `InvalidUse` (a container with no `ApplicationInvoker`, now a `RuntimeError`). Declaring a YAML ETL now wraps every `ConfigError` and the new `UnknownKey` from its flow settings in one `ConfigError` naming the file, so an unknown `environments` key also names the file; a plain `KeyError` from user code still propagates as before. Messages no longer carry the received value (the spec version, conversation id, queue ARN, correlation id, TTL, metrics path, agent name looked up, file path or identity attribute name that was passed in).
+
+- **errors:** loom's own messages and log fields no longer copy a foreign exception's text, which can carry data values. `ErrorSummary` (`loom.core.errors.summary`) is the one owner: a log field takes `ErrorSummary.of(exc).fields()` (`exception.type`, `loom.error.code`), and a loom error that wraps a cause names it with `ErrorSummary.message_for(exc)`, the cause's message when its class is loom's and only its type otherwise; the cause stays on `__cause__`, so the traceback still shows it. `BootstrapError`, the container's `ResolutionError` and `WorkerNotOpenError` name their cause that way; `JobFailedError` says `Job '<id>' failed`; the cache, post-commit, job-abandonment and `[FAIL]` records drop `error`/`error_message`/`error_type` for `exception.type` and `loom.error.code`; a ClickHouse `SqlExecutionError` says `ClickHouse error <code>` only. A job failure callback's `on_failure(job_id, exc_type, exc_msg, ...)` becomes `on_failure(job_id, exc_type, exc_code, ...)`: `exc_code` is the `CodedError` code, `None` for any other error, never its message.
+- **streaming:** the Kafka and Bytewax layers name a foreign failure the same way. `KafkaDeserializationError`, `KafkaDeliveryError`, `KafkaPollError` and `KafkaCommitError` name their cause with `ErrorSummary.message_for`, or name a confluent `KafkaError` by `name()` only (`_MSG_TIMED_OUT`), never its text; an `ErrorEnvelope.reason` (step, batch and scope failures, wire decode errors) and the DLQ header `x-dlq-error` follow the same rule. The `managed_boundary_error` record trades `reason` for `exception.type` and `loom.error.code`; `unhandled_boundary_error` drops `reason`; the Mongo CDC skip records drop `reason` from their text and keep `error_type`.
+- **ai, rest, prefect, etl:** the AI pillar, the REST and A2A request edges and Prefect notifications name a foreign failure the same way. `AgentRunError` (and so the SSE `ErrorEvent`) carries `ErrorSummary.message_for` of a provider or tool exception, not `<Type>: <text>`; the schema-breaking cause is logged as `exception.type`, not the model's answer; MCP/A2A unreachable issues and streaming step/binding issues name their cause's type; a msgspec 422/`-32600` body drops echoed values; a Prefect `NotifyEvent.message` is loom's run summary only, never Prefect's state message; `HistorifyKeyConflictError` and `HistorifyDateCollisionError` name the key columns, not the colliding rows.
+- **logging:** under the `lambda` format the runtime's handlers write loom's JSON line, so a record keeps its fields, masking and exception fields on Lambda as on stdout; before, loom left the runtime's layout, which dropped every field under the `Text` log format and wrote `errorMessage` (the exception's message) and unrendered extras under `JSON`. Under the function's `JSON` log format each record also states the runtime's JSON frame type (awslambdaric 4.2.3). The root level is now `observability.log.level` on Lambda too, where loom used to leave the runtime's. The Lambda variables are read in `loom.core.environment` alone (`is_inside_lambda`, `lambda_writes_json_logs`).
+
+- **logging:** a record never carries an exception's message as a field. loom's formats are the one owner of the exception fields on every output loom owns, the OTEL log export included: `exception.type`, the new `loom.error.code` (`LogField.ERROR_CODE`) for a `CodedError`, and from ERROR up `exception.stacktrace`, the standard traceback keeping its last 16 384 characters after a marker (it was cut to its first 2 048), formatted once per record into `record.exc_text` and reused by every handler. An `extra` of one of those names is replaced, and an `extra` stack is never written. The formatters only render fields. `exception.message`, `LogField.EXCEPTION_MESSAGE` and `LogField.EXCEPTION_MESSAGE_SAFE` are removed. A stack is written once per record: pass `exc_info` where the exception is stopped.
+
+- **testing:** `InMemoryRepository` takes its key from the model alone. The `id_field` argument is removed: the store key is the primary key the model declares, single or composite, read as every other repository reads it, so a single key not named `id` is stored, numbered by `create` and advanced by `seed` under its own name. A type that declares no primary key, a plain `msgspec.Struct` or `LoomStruct` included, raises `ValueError` at construction, naming the type, where it used to be keyed by an `id` attribute.
+  **Migration:** drop `id_field=`; a model with no declared key declares it, as a `BaseModel` with its `__tablename__` and `ColumnField(primary_key=True)` on the key field.
+
+- **jobs:** the inline transport enqueues like SQS. Every dispatch, `dispatch_now()`, a post-commit flush, with a countdown or with none, is handed to its `JobTimer` and runs once the sending call has returned, whatever the caller does next; it no longer runs inside the caller's await. A job that dispatches another enqueues it, so a chain runs one job after another instead of nesting, with the outer job's timeout and leases no longer running meanwhile. `InlineJobTransport` requires `timer=` (one owner of scheduling) and takes `can_wait_in_process` (default `True`; without it a countdown is refused, a postponement abandoned and a failure not retried, as before without a timer). Composition now gives a Lambda function an `AsyncioJobTimer` too, and `LoopHost` (so each Lambda invocation, HTTP or jobs) returns once the jobs it dispatched have run. New `await application.jobs.wait_until_idle()` (`Application.jobs` is the `JobService`) returns once no inline job is running or waiting, chained and delayed ones included; it is `JobService.wait_until_idle()`, a new member of the `JobTransport` and `JobTimer` protocols. `AsyncioJobTimer.wait_until_idle()` waits for its steps; `ManualTimer.wait_until_idle()` runs the steps already due without moving its clock; the Celery, SQS and recording transports return at once, their jobs running elsewhere. `HttpTestHarness` waits after each request, so a test asserts a job's effects right after the call.
+  **Migration:**
+  - Code that read a job's effect, or `handle.wait()`, right after `dispatch_now()` or a flush awaits `application.jobs.wait_until_idle()` (or `service.wait_until_idle()`) first. A runner or CLI that counts outcomes waits inside `running()` before it exits: otherwise `jobs.shutdown` applies to what is still enqueued, and under `cancel` those jobs are lost and reported with reason `shutdown`.
+  - `InlineJobTransport(factory, executor)` → `InlineJobTransport(factory, executor, timer=AsyncioJobTimer())`; pass `can_wait_in_process=False` for the former timer-less behaviour. A custom `JobTransport` or `JobTimer` adds `async def wait_until_idle(self) -> None`.
+  - An identity refusal at an inline job's start (an expired delegation, a fixed identity) no longer raises `PostCommitError` from the flush: the step is abandoned, reported as `JOB_ABANDONED` with reason `step_crashed` and logged as `Job abandoned`.
+
+- **engine:** the port that receives execution events is named for what it does. `MetricsRecorder` is `ExecutionObserver` (`loom.core.engine.execution_observer`, was `loom.core.engine.metrics`), `NoMetrics` is `NullExecutionObserver`, and `PrometheusMetricsRecorder` is `PrometheusExecutionObserver` (`loom.prometheus.execution_observer`). Every `metrics=` parameter that carried it is `execution_observer=` (`create_kernel`, `Kernel`, `UseCaseExecutor`, `UseCaseCompiler`, `JobRunner`, `InlineJobTransport`, `CeleryJobTransport`, `SQSJobTransport`, `CeleryRuntime`, the Lambda handler and `Recipe`), and `Kernel.metrics` and `Recipe.metrics` are `execution_observer`.
+  **Migration:** rename the import and the keyword; the protocol itself is unchanged. Loom's log observer, `LifecycleObserver`, is a different port and keeps its name.
+- **logging:** loom logs with the standard library and structlog leaves the core. `loom.core.log_names` holds `LogEvent` (a closed vocabulary of `<area>.<subject>_<fact>` events) and `LogField` (the field keys: OpenTelemetry semantic conventions where one exists, `loom.*` otherwise); `loom.core.logger` holds `log_context`. Each of loom's outputs writes on every record, loom's, the application's and a library's, with `service.name`, `service.version`, `deployment.environment.name`, `loom.runtime`, `trace_id`, `span_id` inside a recording OpenTelemetry span, `loom.use_case`, `loom.job`, `loom.task_id`, `loom.attempt` and `code.function.name`, `code.line.number`, `code.file.path`. `observability.log` is `{enabled, format, level, named_levels}`: `format` is `lambda` (loom's JSON line on the Lambda runtime's handlers only, or JSON on stdout when the runtime has none), `json` (one JSON object per line on stdout) or `text`, chosen from the environment when omitted; any other value is refused when the configuration is read. The formatters write a field as a scalar or a short list of them (any other object as its type name), mask a `Secret`, cut a value at 2048 characters, escape line breaks in the text format and prefix every row of its traceback, write `exception.type` alone below ERROR (the message and stack trace from ERROR up, or the message below it when the call sets `LogField.EXCEPTION_MESSAGE_SAFE`), and write an `extra` key named like a field of the record (`level`, `timestamp`, `logger`, `exception.*`) as `loom.extra.<key>`. Every output loom owns, the OTEL log export included, holds one `LogIdentity`. The OTEL log export hands the Logs API no exception, so it carries loom's `exception.type`, `loom.error.code` and stack, and never the SDK's `exception.message`. A failing scope no longer carries its exception's message anywhere: `LifecycleEvent.error` becomes `failure: ErrorSummary` (`loom.core.errors.summary.ErrorSummary`: the type and, for a `CodedError`, the code; `ErrorSummary.of(exc)` is the one place that reads them, and `LifecycleEvent.exception` now takes the exception itself), the lifecycle record writes `exception.type` and `loom.error.code` instead of `error.message`, a span's status describes the failure as `loom.core.errors.base.DomainError (not_found)` and its `exception` event carries the type and code only, the Kafka transport events and the Prefect observer follow, and the ETL lineage tables replace `error` and `error_message` with `error_code` and drop the never-filled `failed_step_run_id` and `failed_step`. `app.version` is a new optional key. The `loom.logger.W001` check is replaced by `loom.logger.E001` (unknown format) and `loom.logger.E002` (unknown level). Importing the logging module no longer loads structlog, rich or the configuration; the Lambda handler drops structlog and rich too.
+  **Migration:**
+  - `get_logger(name)` → `logging.getLogger(name)`; `log.info("event", key=value)` → `log.info("event", extra={"key": value})`. `LoggerPort`, `StructLogger`, `configure_logger_factory`, `reset_logger_factory`, `configure_logging` and `configure_logging_from_values` are removed; the `logger=` argument of `create_kernel`, `KernelRecipe`, `UseCaseCompiler`, `UseCaseExecutor` and of the streaming table partitions is removed, and `Step.log`, `ContextSupplier.log` and the repository `log` attribute with it: log with `logging.getLogger(__name__)` in your module.
+  - `observability.log.config.{renderer, colors, name, handlers, fields}` are removed. `observability.log.config.level` is `observability.log.level`, `named_levels` moves up the same way, and `renderer: console | json` becomes `format: text | json`. The variable `LOOM__OBSERVABILITY__LOG__CONFIG__LEVEL` is `LOOM__OBSERVABILITY__LOG__LEVEL`.
+  - `StructlogLifecycleObserver` is `LogLifecycleObserver`; its records are `observability.lifecycle_started`, `observability.lifecycle_ended` and `observability.lifecycle_failed`, and the `meta` of an event is written under `loom.lifecycle.meta.<key>`. `build_log_correlation_processor` is gone: loom's formats write `span_id`, and the OTEL log export takes the span from the context.
+  - `TraceIdMiddleware` no longer calls `log_context(trace_id=...)`: loom's formats write the active trace id.
+  - The executor, the compiler and the kernel log `bootstrap.*`, `compiler.use_case_compiled` and the `loom.use_case` field in place of `[BOOT]` lines and the `usecase` field of compilation; the job runner's abandonment record carries `loom.job`, `loom.attempt` and `loom.task_id`. The other event names and fields change with the migration of each package.
+  - Install `structlog` yourself if you still import it: loom no longer depends on it.
+
+- **discovery:** an `app.entry_points` group with no installed entry point is no
+  longer a `ConfigError`: it is a valid, empty state. The deploy checks at
+  start-up and `loom check` report the warning `loom.discovery.W001` (silence it in `checks.silenced`).
+  **Migration:** a consumer that built its own discovery to get past the error
+  declares the group in `app.entry_points` and `app.packages` instead, so
+  `loom check` finds its installers. `AppConfig.reject_misdeclared` no longer
+  reads the installed entry points.
+- **composition:** `AwsClients` is a reserved key with one owner: the recipe.
+  The stores, the job transports and the container's `AwsClients` binding are
+  one object, seeded before any installer runs, no longer registered after the
+  modules. An installer or an override binding `AwsClients` fails with
+  `ReservedBindingError` (`CompositionErrorCode.RESERVED_AWS_CLIENTS`).
+  **Migration:** drop the binding. A test supplies a recording or fake
+  `AwsClients` with the `aws=` parameter of `HttpTestHarness`,
+  `LambdaTestClient` or `OverrideRuntime` instead of
+  `Override.instance(AwsClients, double)` or a monkeypatch of
+  `AwsClients.client`. `phases.build_stores` and `phases.register` no longer
+  take `aws`: it is `Recipe.aws`.
+- **composition:** `loom.composition.resources` is `loom.core.resources`, so an
+  `Installer` in the core can name `Resource`. **Migration:** import `Resource`,
+  `ResourceKind` and `closing` from `loom.core.resources`.
+- **names:** Runtime runs the application. Plugin is what an entry point registers. Store, Engine, Ops and IO name the role. `close` ends a session and `shutdown` ends the application. `from_<source>` builds from an origin. `is_` and `has_` name booleans. Exceptions end in `Error`.
+  **Migration:**
+  - **Modules:** `loom.ai.runtime` → `loom.ai.execution`; `loom.etl.runtime` → `loom.etl.ports`; `loom.rest.fastapi.adapter` → `loom.rest.fastapi.runtime`; `loom.celery.adapter` → `loom.celery.runtime`; `loom.prometheus.adapter` → `loom.prometheus.recorder`; `loom.core.transport.adapter` → `loom.core.transport.dispatcher`; `loom.core.command.adapter` → `loom.core.command.parser`; `loom.rest.adapter` → `loom.rest.parser`; `loom.rest.rest_adapter` → `loom.rest.dispatcher`; `loom.core.cache.abc.backend` → `loom.core.cache.abc.store`; `loom.core.stores.backend` → `loom.core.stores.plugin`; `loom.stores.sqlalchemy.backend` → `loom.stores.sqlalchemy.plugin`; `loom.stores.dynamodb.backend` → `loom.stores.dynamodb.plugin`; `loom.stores.mongo.backend` → `loom.stores.mongo.plugin`; `loom.ai.engines.pydantic_ai.provider` → `loom.ai.engines.pydantic_ai.plugin`; `loom.etl.backends.polars.provider` → `loom.etl.engines.polars.engine`; `loom.etl.backends.spark.provider` → `loom.etl.engines.spark.engine`; `loom.etl.runner._providers` → `loom.etl.runner._engines`; `loom.core.observability.runtime` → `loom.core.observability.observability`; `loom.core.projection.runtime` → `loom.core.projection.plan`; `loom.rest.fastapi.router_runtime` → `loom.rest.fastapi.router`; `loom.etl.backends` → `loom.etl.engines`; `loom.etl.checkpoint._backends` → `loom.etl.checkpoint._io`.
+  - **Runtimes and composition:** `Adapter` → `Runtime`; `FastAPIAdapter` → `FastAPIRuntime`; `CeleryAdapter` → `CeleryRuntime`; `LambdaAdapter` → `LambdaRuntime`; `OverrideAdapter` → `OverrideRuntime`; `_HarnessAdapter` → `_HarnessRuntime`; `ObservabilityRuntime` → `Observability`; `RuntimeExecutor` → `UseCaseExecutor`; `RuntimeEvent` → `ExecutionEvent`; `_CeleryAsyncRuntime` → `_CeleryProcessBridge`; `_AsyncRuntimeProtocol` → `_ProcessBridgeProtocol`; `_build_async_runtime` → `_build_process_bridge`; `async_runtime` (Celery only) → `process_bridge`; `_RouteRuntime` → `RouteBinding`; `build_agent_runtime` → `build_agent_host`; `AiWiring.runtime` → `agent_host`; the composed log field `adapter` → `runtime`.
+  - **Ports and implementations:** `LoomAdapter` → `UseCaseDispatcher`; `LoomRestAdapter` → `RestUseCaseDispatcher`; `AdapterRequest` → `ExecutionRequest`; `CommandAdapter` → `CommandParser`; `PydanticAdapter` → `PydanticCommandParser`; `MetricsAdapter` → `MetricsRecorder`; `PrometheusMetricsAdapter` → `PrometheusMetricsRecorder`; `PrometheusLifecycleAdapter` → `PrometheusLifecycleObserver`; `CacheBackend` → `CacheStore`; `cache_backend` → `cache_store`; `ContextFactory` → `ContextSupplier`; `ResourceManager` and `resource_manager_for` are removed from `loom.streaming.bytewax._operators` (callers use `ResourceLifecycle`; the class `ResourceManager` in `_resource_manager.py` stays); `StubCatalog` → `InMemoryCatalog`; `StubSourceReader` → `InMemorySourceReader`; `StubTargetWriter` → `InMemoryTargetWriter`; `StubRunObserver` → `RecordingRunObserver`.
+  - **Stores and plugins:** `StoreBackend` → `StorePlugin`; `NoneBackend` → `NullStorePlugin`; `SQLAlchemyBackend` → `SQLAlchemyStorePlugin`; `DynamoDBBackend` → `DynamoDBStorePlugin`; `MongoBackend` → `MongoStorePlugin`; `StoreRuntime` → `StorePluginContext`; `BACKEND_ENTRY_POINT_GROUP` → `PLUGIN_ENTRY_POINT_GROUP`; `resolve_store_backend` → `resolve_store_plugin`; `Recipe.default_store_backend` → `default_store_plugin`; `StoreSpec.resolve_backend` → `resolve_plugin`; `store_backends` → `store_plugins`; the composed log field `backends` → `store_plugins`.
+  - **ETL:** `BackendProvider` → `EtlEngine`; `PolarsProvider` → `PolarsEtlEngine`; `SparkProvider` → `SparkEtlEngine`; `load_backend_provider` → `load_etl_engine`; `_BACKEND_EP_GROUP` → `_ENGINE_ENTRY_POINT_GROUP`; pyproject targets `loom.etl.engines.polars.engine:PolarsEtlEngine` and `loom.etl.engines.spark.engine:SparkEtlEngine`; `HistorifyBackend` → `HistorifyOps`; `PolarsHistorifyBackend` → `PolarsHistorifyOps`; `SparkHistorifyBackend` → `SparkHistorifyOps`; `_CheckpointBackend` → `_CheckpointIO`; `_PolarsCheckpointBackend` → `_PolarsCheckpointIO`; `_SparkCheckpointBackend` → `_SparkCheckpointIO`; `_InMemoryCheckpointBackend` → `_InMemoryCheckpointIO`; `BackendProjectionLoader` → `BatchProjectionLoader`; `make_memory_loader` → `build_memory_loader` (the function only; the descriptor method stays); `make_sql_loader` → `build_sql_loader`; `FromDynamoDb` → `FromDynamoDB`; `DynamoDbSourceSpec` → `DynamoDBSourceSpec`; `DynamoDbSourceReader` → `DynamoDBSourceReader`.
+  - **Streaming:** enum `Backend` → `TableEngine`; `IntoTable(backend=)` → `IntoTable(engine=)`. The YAML `backend:` key is unchanged.
+  - **AI:** `AgentRuntime` → `AgentHost`; `AgentEngineProvider` → `AgentEnginePlugin`; `PydanticAIEngineProvider` → `PydanticAIEnginePlugin`; `engine_provider` → `engine_plugin`; `ProviderIsland` → `ModelBuilder`.
+  - **Exceptions:** `RuleViolation` → `RuleViolationError`; `RuleViolations` → `RuleViolationsError`; `StoresNotCommitted` → `StoresNotCommittedError`; `UnknownRole` → `UnknownRoleError`; `UnknownPermission` → `UnknownPermissionError`; `JobDelayRefused` → `JobDelayRefusedError`.
+  - **Methods:** `Runtime.bind` → `mount`; `bind_interfaces` → `mount_interfaces`; `bind_sql_endpoints` → `mount_sql_endpoints`; `bind_agent_endpoints` → `mount_agent_endpoints`; `bind_a2a_endpoints` → `mount_a2a_endpoints`; `StructBinder.bind` and `ConfigContext.bind` → `convert`; `ExecutionKinds.bind` → `register`; `DeferredScopedSettings.bind` → `attach`; `CachedCalls.bind` → `wrap_methods`; `SessionManager.dispose` → `close`; log event `SessionManagerDisposed` → `SessionManagerClosed`; `ApplicationHost.stop` → `shutdown`; `Outcome.of` → `from_exception`; `BuildContext.of` → `from_plan`; `Scope.of` → `from_segments`; `CommandStep.of` → `from_callable`; `StoresNotCommittedError.of` → `from_outcome`; `Delegation.of` → `from_caller`; `MissingDependency.of` → `from_import_error`; `JobSettings.of` → `options_for`; `_OpenToolset.of` → `from_toolset`; `MarkerDeclarations.of` → `from_analysis`; `_ResolvedRoute.of` → `RouteBinding.from_compiled_route`; `QueueConsumer.bind` → `from_application`; `Boundaries.of` → `boundary_for`.
+  - **Booleans:** `InvocationOutcome.succeeded` → `has_succeeded`; the `phased` marker → `is_phased`; `InvocationScope.owned_here` → `is_owned_here`; `DependencyPath.revisits` → `has_revisit`; `Scope.per_execution` → `is_per_execution`; `SqlEndpointConfig.binds_identity` → `is_identity_bound`.
+  - **Entry points:** group `loom.stores.backends` → `loom.stores.plugins`; group `loom.etl.backends` → `loom.etl.engines`. Third-party packages re-register. The YAML `backend:` key and the entry names (`sqlalchemy`, `dynamodb`, `mongo`, `none`, `polars`, `spark`, `pydantic-ai`) are unchanged.
+  - **Error codes:** `ADAPTER_ALREADY_COMPOSED` → `RUNTIME_ALREADY_COMPOSED`; `ADAPTER_RECIPE_MISSING` → `RUNTIME_RECIPE_MISSING`; `HOST_STOPPED_WHILE_OPENING` → `HOST_SHUT_DOWN_WHILE_OPENING`.
+  - **Parameters:** `create_app` / `compose` `adapter=` → `runtime=`; `IntoTable(backend=)` → `IntoTable(engine=)`; `observability_runtime=` → `observability=`; `engine_provider=` → `engine_plugin=`; `context_factories` → `context_suppliers`; Celery `async_runtime` → `process_bridge`; `mount_agent_endpoints` and `mount_a2a_endpoints` `runtime=` → `host=`; `StorePlugin.build` `runtime` → `context`.
+
+- **core:** `create_kernel(...)` is the only way to build the application core.
+  `bootstrap_app` and `BootstrapResult` are removed, and `KernelRuntime` is
+  `Kernel`: its own frozen dataclass (no longer a subclass of the bootstrap
+  result) holding `container`, `compiler`, `factory`, `executor`, `registry`,
+  `invoker` and an optional `metrics`. `create_fastapi_app` takes a `Kernel`
+  and no longer checks at run time for a registered executor.
+  **Migration:** `bootstrap_app(config, use_cases=...)` becomes
+  `create_kernel(config=config, use_cases=...)` (it also verifies the use cases'
+  dependencies), `KernelRuntime` becomes `Kernel`, and `kernel.app` becomes
+  `kernel.invoker`.
+- **jobs:** group callbacks are removed: `dispatch_parallel(jobs)` takes no
+  `on_all_success` or `on_any_failure` (the inline and recording transports
+  accepted them and never called them, Celery refused them), `JobGroup.then()`
+  (it always raised), `JobTransport.check_parallel_callbacks`,
+  `MixedJobTransportsError` and `ErrorCode.JOB_BACKENDS_MIXED` are gone.
+  `dispatch_parallel` still sends a group of jobs and returns their handles.
+- **jobs:** `InlineJobTransport` and `AsyncioJobTimer` are adapters, imported
+  from `loom.jobs.inline`; `loom.core.job` exports only the ports (`JobTransport`,
+  `JobTimer`), `JobService` and the job values.
+- **jobs:** `Backoff.delay(attempt, rng)` takes the `random.Random` that draws the
+  jitter, and `JobRunner(rng=...)` supplies it once; a runner built without one
+  draws from its own.
+- **jobs:** abandonment is observable. `Abandoned.reason` is an `AbandonReason`
+  (`attempts_exhausted`, `not_retryable`, `job_asked`, `cannot_wait`; the class and
+  message of the error stay on `Abandoned.error`), `JobDelivery` carries the
+  `queue` the job is configured for, and `ExecutionEvent.reason` carries the reason on
+  `JOB_ABANDONED`. The runner logs one WARNING `Job abandoned` for every message it
+  abandons, on every transport, with `job`, `queue`, `attempt`, `postponements`,
+  `reason`, `error_type`, `error_message` and `task_id`; the Lambda SQS trigger no
+  longer logs its own `SQS job failed finally`. `PrometheusMetricsRecorder` counts
+  job events in `loom_job_events_total{kind, job, reason}`. The dead-letter
+  attribute `loom.abandonment_reason` keeps its text.
+- **jobs:** `EventTrigger.queued` is `is_queued`.
+- **testing:** `LambdaWorker` closes through the function only: it owns the moto
+  mock and its own setup client, and the function owns the application and its
+  clients. A closed worker no longer raises `the worker is closed`.
+
+- **model:** `ColumnType.kwargs` is a tuple of `(name, value)` pairs, so a column type is
+  hashable as `Annotated` metadata must be; read one option with `ColumnType.option(name)`.
+  **Migration:** `ColumnType("Time", kwargs={"timezone": True})` becomes
+  `ColumnType("Time", kwargs=(("timezone", True),))`.
+- **testing:** `make` builds the same values on every call, registered factories included.
+- **testing:** a field a registered `SampleFactory` declares wins over the model's default, even
+  with `__use_defaults__ = True`.
+- **config:** the `ssm` and `secrets` resolvers leave the core. `SsmResolver`
+  and `SecretsManagerResolver` are in `loom.connections.aws` (no longer
+  exported by `loom.core.config`), and `loom.core.config.default_resolvers()`
+  and `with_default_resolvers()` hold only the technology-free `file` resolver.
+  The composition, the ETL runner and the Bytewax runner register all three
+  through `loom.connections.resolvers.built_in_resolvers()` and
+  `with_built_in_resolvers()`; `loom check` still calls no resolver. Nothing
+  under `loom.core` imports `loom.connections` now.
+  **Migration:** `from loom.core.config import SsmResolver` becomes
+  `from loom.connections.aws import SsmResolver`; a loader that relied on
+  `default_resolvers()` for `ssm` and `secrets` uses `built_in_resolvers()`.
+- **testing:** `InMemoryRepository` declares the key capabilities (`Readable`,
+  `Creatable`, `Updatable`, `Deletable`), so a harness that injects it binds
+  those DI keys, and it behaves like a real repository on the contract the
+  adapters share: `create` keeps the id the command carries, a duplicate id
+  raises `Conflict`, and `update` leaves the fields a command did not send.
+  `loom.testing.make` also builds `PageParams`, `FilterParams` and `QuerySpec`
+  with their declared defaults.
+- **stores:** the repositories are named technology first, then port:
+  `RepositorySQLAlchemy` is `SQLAlchemyRepository`, `RepositoryMongo` is
+  `MongoRepository` and `RepositoryDynamoDB` is `DynamoDBRepository`;
+  `DynamoUnitOfWork` and `DynamoUnitOfWorkFactory` are `DynamoDBUnitOfWork` and
+  `DynamoDBUnitOfWorkFactory`.
+- **stores:** the duplicate (store, table) refusal moves from
+  `PackageScanner.discover` to `StoreCatalog.models_by_store`, the one place
+  that groups models by store, so the composition refuses them and `discover`
+  only lists the models. `RepositoryCatalog` applies the same check
+  (`refuse_duplicate_tables`) and raises `ConfigError`, not `ValueError`.
+  The single primary-key rule of the DynamoDB, Mongo and in-memory
+  repositories is `single_id_attribute` in `loom.core.stores.repository.record`.
+- **stores:** a repository no longer promises a lookup it cannot serve.
+  `Readable` is now the lookup by primary key (`get_by_id`) and the new
+  `FieldReadable` (`get_by`) is the lookup by any field; `RepoFor` composes
+  both, and the SQLAlchemy and Mongo repositories declare both. The DynamoDB
+  repository declares `Readable` only and drops `get_by` and `exists_by`: it
+  reached nothing but the key and refused every other field at call time.
+  Mongo `create_many(on_conflict=OnConflict.IGNORE)` no longer raises
+  `UnsupportedQuery` inside a transaction: it reads the stored keys in the
+  transaction first and inserts only the missing documents.
+  **Migration:** a use case that injects `Readable[Model]` for `get_by`
+  injects `FieldReadable[Model]`; on DynamoDB read by key with `get_by_id`.
+- **connections:** the SDK client builders leave the core. `AwsClients`,
+  `aws_island`, `AwsIsland`, `mongo_island`, `MongoIsland`, `clickhouse_island`,
+  `ClickHouseIsland` and the `client` modules are now in `loom.connections.aws`,
+  `loom.connections.mongo` and `loom.connections.clickhouse`;
+  `loom.core.connections` keeps the settings, the value types and the new
+  `AwsClientSource` port that `RuntimeProfile.aws` and the config resolvers
+  accept. Nothing under `loom.core` imports an SDK.
+  **Migration:** `from loom.core.connections.aws import AwsClients` becomes
+  `from loom.connections.aws import AwsClients`; likewise for the islands and
+  `loom.core.connections.<engine>.client`.
+- **jobs:** `JobService` is the one public job API, and it is a class, not a
+  protocol: it holds `run`, `dispatch_after_commit`, `dispatch_now` and
+  `dispatch_parallel` once, builds a validated `JobDispatch` (options, countdown,
+  envelope, callbacks, reserved payload keys) and sends it through the
+  `JobTransport` of the effective queue. `JobTransport` is the port a transport
+  implements (`send_after_commit`, `send` and `check_callbacks`); the
+  transports are `InlineJobTransport` (`loom.jobs.inline`),
+  `CeleryJobTransport` and `SQSJobTransport`. `JobRouter`, `InlineJobService`,
+  `CeleryJobService` and `SQSJobService` are removed, and "backend" leaves the
+  jobs vocabulary: `JobBackendContext`, `JobBackendError` and
+  `MixedJobBackendsError` are `JobTransportContext` and `JobTransportError`
+  (the mixed-transports error is gone with the group callbacks). `JobService(default, *, factory=None, executor=None,
+  routes=None, settings=None, callbacks=...)` takes the transport first;
+  `default_transport` and `transport_for(queue)` return the transport that
+  serves a queue. `JobOptions.delivery_for` is the only builder of a
+  `JobDelivery`, whose `task_id` reads `envelope.task_id`.
+  **Migration:** inject `JobService`; rename the error and context types;
+  `app.job_service: module:Class` now names a `JobTransport` built as
+  `Class(context)`; a custom service that implemented the old protocol
+  becomes a `JobTransport`.
+- **jobs:** `RecordingJobService` is `RecordingJobTransport`
+  (`app.job_service: loom.testing:RecordingJobTransport`). It records the same
+  `DispatchedJob`s in `dispatched`, once the execution commits, but it is the
+  transport, not the service: read it with
+  `service.default_transport.dispatched`, and build a unit-test service as
+  `JobService(RecordingJobTransport())`. A composed service still validates
+  dispatches and runs jobs in process; one built without a factory and executor
+  raises `NotImplementedError` from `run()` instead of `RuntimeError`.
+  `loom.testing` also exports `JobTestData` and `NoopJob` to build valid
+  envelopes, deliveries and dispatches through `make`, and a `DispatchedJob`
+  carries the `task_id` and `trace_id` of its dispatch.
+- **errors:** `CodedError.retryable` is `CodedError.is_retryable`, in every
+  subclass (`PostCommitError` included). **Behaviour change:** the job runner
+  asks only loom errors whether a failure is retryable, and every foreign
+  exception is retried; a foreign exception that carries a `retryable = False`
+  attribute used to be abandoned and is now retried until its attempts run out.
+  Raise a loom error with `is_retryable = False`, or `JobAbandonment`, to give
+  up.
+- **jobs:** one word per concept: *postpone* is a job asking to run later,
+  without failing and without spending an attempt; *retry* is running again
+  after a failure, spending an attempt; *abandon* is giving up for good (the
+  job asks, its error is not retryable, or its attempts ran out; on SQS the
+  message goes to the dead-letter queue). Renamed, none aliased or re-exported:
+  `JobRetry` is `JobPostponement`, `JobRejection` is `JobAbandonment`,
+  `Deferred` is `Postponed`, `Rejected` is `Abandoned`,
+  `EventKind.JOB_DEFERRED` and `JOB_REJECTED` are `JOB_POSTPONED` and
+  `JOB_ABANDONED` (wire values `job_postponed` and `job_abandoned`),
+  `Status.DEFERRED` and `REJECTED` are `POSTPONED` and `ABANDONED`,
+  `Redelivery.defers` is `Redelivery.can_postpone` and `Redelivery.retries` is
+  `Redelivery.can_retry`, `RetryPolicy.allows_attempt_after` is `can_retry_after`,
+  `JobDelivery.deferrals` is `postponements`, and the `deferrals` keyword of a
+  Celery job task is `postponements`. The SQS message attributes
+  `loom.deferrals` and `loom.rejection_reason` are `loom.postponements` and
+  `loom.abandonment_reason`; `DEFERRALS_ATTRIBUTE` and
+  `REJECTION_REASON_ATTRIBUTE` are `POSTPONEMENTS_ATTRIBUTE` and
+  `ABANDONMENT_REASON_ATTRIBUTE`; `SQSQueue.defer_batch` and `reject_batch` are
+  `postpone_batch` and `abandon_batch`. `failure()` on a job outcome is
+  `as_exception()`, defined only on `Failed` and `Abandoned`: match
+  `Succeeded` and `Postponed` before asking. **Migration:** rename every use;
+  a Celery message already in flight with `deferrals` must be drained first,
+  and a dead-letter consumer reads `loom.abandonment_reason`.
+- **jobs:** `SqsQueue`, `SqsQueues`, `SqsRecord` and `SqsSettlement` are
+  `SQSQueue`, `SQSQueues`, `SQSRecord` and `SQSJobSettlement`;
+  `AsyncioTimer` is `AsyncioJobTimer`; `SQSRecord.unreadable` (a string, empty
+  when readable) is `unreadable_reason` (`None` when readable) with an
+  `is_readable` property; `QueueConfig.refuse_misshapen` is
+  `check_written_shape`, `SQSQueue.consumed_retries` is `retries_for`,
+  `SQSQueue.unserved_policy` is `unknown_job_policy`, `QueueConsumer.unserved`
+  is `unknown_job_policy`, `JobRunner.unrunnable` is `decide_unrunnable`,
+  `BatchResult.merged` is `merge`, and `SQSRecord.resent` and `rejected` are
+  `as_postponement` and `as_abandonment`. `RuntimeProfile.waits_in_process` is
+  `can_wait_in_process` (and the `configure_job_service` parameter likewise).
+  **Migration:** rename every use; there is no alias.
+- **discovery:** the `app.discovery` block is removed, with its modes
+  `interfaces`, `modules` and `manifest` and every key under them
+  (`interfaces.modules`, `interfaces.warn_recommended`, `modules.include`,
+  `manifest.module`); a configuration that still has
+  `app.discovery` is refused at load. The manifest module attributes `MODELS`,
+  `USE_CASES`, `INTERFACES`, `REPOSITORIES`, `JOBS` and `AGENTS` are gone.
+  Removed paths, none re-exported: `loom.core.discovery.config`
+  (`DiscoveryConfig`, `decode_discovery`, `discover`), `loom.core.discovery.interfaces`,
+  `loom.core.discovery.manifest`, `loom.core.discovery.worker_manifest`
+  (`WorkerManifestAttr`), `loom.core.contracts.manifest` (`AppManifestAttr`),
+  `loom.celery.bootstrap.WorkerManifest`, `DiscoveryEngine` and its three
+  engines. `loom.core.discovery.modules.ModulesDiscoveryEngine` is now
+  `loom.core.discovery.scanner.PackageScanner`. **Migration:** declare
+  `app.packages: [acme]`; every model, use case, job, REST interface and
+  `Installer` defined in those packages and their subpackages is found, in
+  module then qualified-name order. An entry may also be a single module,
+  which is scanned on its own; a package is walked recursively, and a
+  directory inside it that holds `.py` files but no `__init__.py` is refused
+  with a `ConfigError` naming it. Replace a manifest `AGENTS` list with
+  `app.agents: [globs]`.
+- **jobs:** `JobService.dispatch` is renamed to `dispatch_after_commit`.
+  **Migration:** rename every call; there is no alias.
+- **jobs:** the `eta` parameter is removed from every dispatch API.
+  **Migration:** pass `countdown` in seconds (0 through 900).
+- **jobs:** `countdown` is bounded to 0 to 900 s on every backend. A countdown
+  outside that bound, including negatives, raises `ValueError` on SQS, Celery,
+  inline and `dispatch_now`, not `SQSDispatchError`. `SQSErrorCode.DELAY_TOO_LONG`
+  is removed.
+- **jobs:** each `sqs.queues.<name>` is a mapping `{url, abandoned}`, not a
+  URL string; a string entry, or a `sqs.queues` that is no mapping, is refused
+  at load, naming the mapping. `abandoned` is `dead_letter` (default) or
+  `discard`. On a `dead_letter` queue the attempt limit is the `maxReceiveCount` of
+  the queue's `RedrivePolicy`, and a job it serves may not declare
+  `jobs.<Job>.retry.max_attempts` (start-up fails naming the rule;
+  `jobs.defaults.retry.max_attempts` gives way to `maxReceiveCount`); on a
+  `discard` queue `max_attempts` decides (default 3). A Lambda function
+  consuming a queue fails start-up when `sqs.queues` does not map it, or when
+  an `abandoned: dead_letter` queue has no `RedrivePolicy`, and logs the effective policy of
+  its jobs; an application that only dispatches makes no `GetQueueAttributes`
+  or `GetQueueUrl` call. `SQSQueueConfigError` is no longer importable from
+  `loom.jobs.aws.sqs`: import it from `loom.jobs.aws.errors`. The deploy
+  manifest is `manifest_version: 3`, its `queues` mapping each name to
+  `{url, abandoned}`. **Migration:** write
+  `<name>: {url: https://..., abandoned: dead_letter}` for each queue (`dead_letter`,
+  the default, sends an abandoned message to the queue's dead-letter queue; `discard`
+  deletes it), and give every `dead_letter` queue a dead-letter queue.
+- **jobs:** the role of a function consuming an SQS queue needs
+  `sqs:SendMessage`, `sqs:ChangeMessageVisibility` and `sqs:GetQueueAttributes`
+  on the queue, and `sqs:SendMessage` and `sqs:GetQueueUrl` on its dead-letter
+  queue (`docs/rest/celery.md`, "Dead letters and attempts"). A message sent
+  to a dead-letter queue directly is moved back with `StartMessageMoveTask`
+  and a `DestinationArn` set to the source queue ("Redrive to custom
+  destination").
+- **jobs:** the runner knows what its transport can do with a job that must run
+  again, so each transport no longer corrects its decision afterwards.
+  `JobRunner(invocation, *, redelivery, metrics=None)` takes a
+  `loom.core.job.policy.Redelivery`: `DELAYED` (Celery, SQS standard queue,
+  inline with a timer), `SAME` (an SQS FIFO queue: the same message comes back,
+  with no per-message delay) or `NONE` (inline without a timer, as in a Lambda
+  function). A `JobRetry` where the transport cannot wait is `Rejected` with the
+  reason `cannot wait: <reason>`, and a failure is retried only where the
+  transport redelivers it; `JOB_REJECTED` is emitted by the runner, and
+  `JOB_DEFERRED` only for a job that really waits. The static `JobRunner.decide`
+  is the instance method `runner.unrunnable(error, attempt, policy)`, which
+  also emits its event; `JobSettings.without_waiting`, `JobSettings.one_attempt`,
+  `RetrySource.NO_TIMER`, `ResolvedRetry.single_attempt` and
+  `InlineJobService.settings` are removed, and
+  `JobSettings.describe_retries(redelivery)` is the one owner of the policy
+  line, which shows `max_attempts=1 (no redelivery)` for `NONE`. The inline
+  service gets the application's metrics, as Celery and Lambda do. A Lambda
+  direct trigger (`Redelivery.SAME`) rejects a `JobRetry` and fails a failure
+  for Lambda to retry the event, but neither the Lambda context nor an
+  asynchronous event carries the retry number: every run is attempt 1,
+  `JOB_FAILED` and `JOB_REJECTED` are per invocation, and the trigger's
+  `maximum_retry_attempts` governs the retries. A countdown
+  above zero with no timer is still refused at dispatch with `JobDelayRefusedError`.
+  **Migration:** pass `redelivery=` to a `JobRunner` built by hand and call
+  `runner.unrunnable` where `JobRunner.decide` was called.
+- **jobs:** a Lambda function consuming an SQS queue settles each message by
+  what its job came to, through the `JobSettlement` port
+  (`loom.core.job.settlement`) and `loom.jobs.aws.settlement.SqsSettlement`; the
+  trigger only builds each delivery, runs it and hands the outcomes over. The
+  attempt is the record's `ApproximateReceiveCount` and the deferrals its
+  `loom.deferrals` attribute (a Lambda job always ran as attempt 1 before), and
+  the envelope's `task_id`, which SQS dispatch now fills, is the delivery's
+  `task_id`. A success makes no call to SQS and no message is ever deleted by
+  loom: Lambda deletes every record not in `batchItemFailures`.
+
+  | Outcome | Action | In `batchItemFailures` |
+  |---|---|---|
+  | Succeeded | none | no |
+  | Rejected, `dead_letter` | sent to the dead-letter queue with the reason | only if its send failed |
+  | Rejected, `discard` | none: an ERROR log with `outcome=discarded` | no |
+  | Deferred, standard queue | sent again with `DelaySeconds` and one deferral more | only if its send failed |
+  | `JobRetry`, FIFO queue | Rejected, reason `cannot wait: <reason>`: a FIFO queue takes no per-message delay | as Rejected |
+  | Failed | `ChangeMessageVisibility` to the backoff delay | yes |
+  | Attempts exhausted | Rejected | as Rejected |
+
+  A final failure is rejected at once, so it goes to the dead-letter queue
+  instead of burning `maxReceiveCount` or, with `retry_final` unset, being
+  lost: `retry_final` is removed from `QueueSource`. API calls are grouped by
+  action and queue, at most ten entries each; a failed entry lists only its own
+  message, and a failed visibility change is logged and never aborts the batch.
+  Each settlement call is bounded: an SQS client with a 1 s connect timeout, a
+  1 s read timeout and one attempt. A timeout in the middle of a settlement
+  redelivers the batch: messages may run twice, none is lost. A record never
+  run (out of time, or behind a failed message on a FIFO queue) stays in
+  `batchItemFailures` without a settlement and is not an attempt of the job,
+  though SQS counts its delivery in `ApproximateReceiveCount`. A malformed
+  message (`MalformedJobMessage` is no longer retryable) is rejected at once,
+  with the error class as reason; a message naming an unknown job stays
+  retryable, for a deploy that rolls out, but is bounded by the queue's limit
+  (the `RedrivePolicy` `maxReceiveCount` on `dead_letter`, the default
+  `max_attempts` on `discard`) and then rejected. The queue is read once, at
+  Init: the settlement shares the consumer's queue, so settling a batch makes
+  no metadata call. A function holds the retry policies its queue implies and
+  no longer rewrites `application.job_settings`; a Lambda jobs function logs
+  the one `Job retry policies` line of its consumed jobs, with
+  `transport=sqs` and the queue. `loom.testing.TEST_QUEUE` is the
+  `sqs.queues` entry that the default queue ARN of a `LambdaEvent` record
+  names (`loom-jobs`, never the FIFO `loom-jobs.fifo` of a record built with
+  `group_id`: pass `queue_arn=` for that): declare it in the test configuration,
+  and a failed record of a test settles instead of logging that no queue
+  matches. `loom.testing.LambdaWorker` composes and binds a jobs function over
+  moto's AWS mock (the new `testing-aws` extra, `moto[sqs]`): it enters
+  `mock_aws()` itself, creates the queue the function consumes where the
+  configuration says (the URL's region, account and name) and, for a `dead_letter`
+  queue, a dead-letter queue with a real `RedrivePolicy`, and exposes `sqs` (a
+  boto3 client of the mock), `queue_url` and `dead_letter_url`. It sets no
+  environment and creates the queue through the application's own `sqs` client:
+  the region resolves as for the application (`aws.region`, a profile,
+  `AWS_DEFAULT_REGION`) and moto's account is `MOTO_ACCOUNT_ID`, else
+  `123456789012`; when the queue moto makes is of another region or account
+  than the configured URL, a `ConfigError` names the URL it made, what differs
+  and the way out. The application's `sqs` client carries a last `before-send`
+  handler that refuses any request moto did not answer (`aws.url`,
+  `AWS_ENDPOINT_URL*`, a profile `endpoint_url`, a dualstack endpoint), so
+  nothing reaches the network and a live endpoint such as LocalStack is never
+  touched. `QueueConfig` gives the `region`, `account_id` and `queue_name` of
+  its URL. `worker.deliver(job, payload)` sends the job with
+  the envelope and the queue placement `SQSJobService` uses, receives it (a real
+  receipt handle and `ApproximateReceiveCount`) and invokes the function;
+  `worker.redeliver()` does so for what the queue shows, up to the trigger's
+  `batch_size`, so a failure comes back and is counted
+  (`docs/rest/testing.md`). The account of the SQS ARN of test records and of
+  `TEST_QUEUE` is now `123456789012`, the one moto answers for (the other test
+  events keep `000000000000`). A record whose `ApproximateReceiveCount` is not a
+  positive integer or whose `loom.deferrals` is not a non-negative one is
+  malformed, and only it is rejected. The dead-letter policy of the consumed
+  queue is read at Init, never during an invocation, with the application's own
+  SQS client and its retries: `GetQueueAttributes` and `GetQueueUrl`, once per
+  cold start; a botocore error, or a `RedrivePolicy` that is missing or
+  unreadable, names the queue and stops start-up. A record settles only if its
+  event source ARN is the consumed queue; any other is logged and listed until
+  the queue's own `RedrivePolicy` dead-letters it.
+- **jobs:** a rejected or exhausted Celery job is acknowledged and not
+  retried: the worker stores it as `FAILURE` with the job's own error and sends
+  its failure callback task once, and an eager `.get()` raises that error. Loom does no
+  RabbitMQ dead-lettering on Celery. A deferral (`JobRetry`) now carries its
+  `JobRetry` as the retry reason.
+- **jobs:** `loom.core.job.JobCallback` is a base class, not a `Protocol`, and
+  its `on_success` and `on_failure` do nothing until overridden (each may be
+  `def` or `async def`); `loom.core.job.NullJobCallback` and a worker
+  manifest's `CALLBACKS` are removed. The package scan finds every concrete
+  `JobCallback` subclass defined in `app.packages` as it finds a `Job`; an
+  abstract intermediate inherits `JobCallback` and `ABC` and is skipped when it
+  declares an abstract method. Discovered callbacks
+  are dependency-graph roots in every adapter, like jobs, so one injecting an
+  unbound service is refused at start-up. `loom.celery` registers a success and
+  a failure task for each; the `callbacks=` parameter is removed from
+  `CeleryRuntime`, `loom.celery.bootstrap.bootstrap_worker` and
+  `loom.celery.auto.create_app`. Every job service the composition builds
+  (inline, Celery, recording, and custom backends using `context.callbacks`)
+  refuses, with a `ValueError`, a dispatch naming a callback class the scan did
+  not find; a service built by hand accepts any class.
+  **Migration:** inherit from `JobCallback` in a package listed in
+  `app.packages` and drop `callbacks=`; replace `NullJobCallback()` with
+  `JobCallback()`; a class that only implemented the hooks is neither found nor
+  registered.
+- **composition:** the `modules=` parameter is removed from
+  `compose_application`, `build_application`, `loom.composition.create_app`,
+  `loom.rest.fastapi.auto.create_app`, `loom.celery.auto.create_app`,
+  `loom.celery.bootstrap.bootstrap_worker` and the `LambdaTestClient`
+  options. **Migration:** subclass `loom.core.di.Installer`, implement
+  `install(self, container)` and define it in an `app.packages` package;
+  installers run in module then qualified-name order, before the framework
+  registers its own bindings. Substitutions in tests use
+  `loom.testing.Override` (see Features, testing).
+- **composition:** every adapter derives its recipe from the project's scan, so
+  the `Installer` classes and agents found in `app.packages` run in every entry
+  point, Celery and Lambda jobs workers included (they were dropped there).
+- **composition:** the composition now scans `app.packages` before the adapter
+  plans, so an unimportable package is refused before a configuration the
+  adapter would refuse (for instance a Lambda function serving an SQL
+  endpoint).
+- **stores:** a model's repository has one binding, `RepositoryToken(Model)`,
+  an `APPLICATION` singleton built once as before. `RepoFor[Model]` and every
+  other capability key are aliases of it (`LoomContainer.register_alias`), so
+  all of them, `catalog[Model]` and injection return the same object, with no
+  extra work per request. Binding a double to a capability key alone is
+  refused with a `ConfigError` naming `Override.repository`.
+
+- **serverless:** the module `loom.serverless.aws.lambda_.checks` is now
+  `loom.serverless.aws.lambda_.trigger_jobs` (`trigger_job`, `check_triggers`).
+  `check_triggers` now takes a `Project` or the `CheckedProject` of
+  `Project.check` instead of a `ConfigContext`, and reads the jobs from the
+  scan that object holds, so `loom check --deploy` and the manifest scan
+  `app.packages` once; `loom deploy manifest` now reports handler and function
+  errors before trigger errors. **Migration:** import them from the new path and pass
+  the project; nothing is re-exported.
+- **core:** `DeployCheckRegistry` is now `CheckSet`, and `DeployCheckRegistry.load_installed`,
+  `REST_CHECKS`, `Recipe.skip_checks`, `CheckedProject.skipped` and the
+  `skip=` parameters of `run_deploy_checks`, `enforce_deploy_checks` and
+  `Project.check` are removed: `Recipe.check_scope` (a `CheckScope`),
+  `scope=` and `excluded=` replace them, and `build_manifest` takes the
+  `Project` of a `CheckedProject`. Each `loom.deploy_checks` entry point is
+  named by a configuration path and targets a `CHECKS` set (`logger`,
+  `repository`, `audit` and `rest` are now `observability.log`,
+  `stores.settings.cursors`, `stores` and `app.rest`). A third-party module a
+  used set needs that is not installed is a `ConfigError` naming the path,
+  the module and the extras, no longer a silent omission. **Migration:**
+  register your own checks with `CheckSet.register` and point your entry
+  point at the set; reinstall loom so the new entry-point names exist.
+- **cli:** `loom check --skip` and `loom deploy manifest --skip` take
+  configuration paths (`app.rest`), no longer ids or areas (`loom.rest`);
+  `loom.rest.E001` and `loom.rest.W001` no longer fire for a configuration
+  that declares no `app.rest`, except for one that serves HTTP (`app.entry:
+  fastapi`, or a `lambda.functions` entry with an `http` trigger), which
+  requires it as start-up does; a `--skip` path that matches no check set and
+  no declared key is a usage error (exit 2). **Migration:** replace
+  `--skip loom.rest` with `--skip app.rest`.
 - **core:** `create_kernel` now runs `kernel.factory.verify()` before returning.
   Before: a use case with a missing binding, a dependency cycle or a main
   model with no repository failed at its first invocation. Now: it fails at
@@ -70,13 +1490,113 @@ by version; each release's own list is in its GitHub Release notes.
   path) or `UnservedModelError`. **Migration:** register
   required ports in a module passed to `create_kernel`; handle start-up failure
   where the kernel is created rather than waiting for the first invocation.
-- **core:** `RuntimeExecutor.bind_agent_resolver`, `bind_mcp_resolver`, their
+- **core:** `UseCaseExecutor.bind_agent_resolver`, `bind_mcp_resolver`, their
   constructor arguments, and `create_kernel(agent_resolver=, mcp_resolver=)`
   require an `ExecutionResolver` with `resolve(declaration, annotation)`.
   Before: positional `(name, identity)` or `(server, include, identity)`
   callables emitted `DeprecationWarning`. Now: they raise `TypeError`.
   **Migration:** wrap the resolver in an object implementing `resolve` and
   read the execution identity when the returned handle is called.
+- **aws:** AWS clients are built from `AwsClientConfig`, and `loom.core.config.aws`
+  is removed. Before: `decode_aws(written_aws(ctx), own, path, Target)` decoded
+  a product section and `build_aws_client("dynamodb", config)` (or
+  `aws_island(extra=...).build_aws_client`) built the client. Now:
+  `Target.from_config(ctx, path, own=section, **over)` decodes it,
+  `AwsClients(config).client("dynamodb")` builds the client with boto3's
+  service name, and `AwsClientConfig.inherit(ctx, own, path)` returns the
+  merged mapping. `AwsClients` opens one boto3 session per profile and builds one client
+  per service and distinct client settings (region, endpoint, profile, pool,
+  timeouts, retries), taking a lock only on the first creation of a client;
+  the composition registers one as an `APPLICATION` singleton shared by the
+  stores and the job backends and releases its connections when the application closes, while the
+  config resolvers, the Prefect notifier and the ETL construct their own.
+  `aws_island()` takes no argument and names the `aws` extra.
+  `written_aws`, `inherit_aws` and `decode_aws` no longer exist and nothing is
+  re-exported. **Migration:** replace those calls with the methods above;
+  `loom.core.connections.aws.client.build_aws_client(session, service, config)`
+  is the island's builder, called only by `AwsClients`, and its `**extra`
+  options are gone.
+- **aws:** the `dynamodb` and `sqs` extras are replaced by one `aws` extra
+  that installs boto3 for every AWS service; `config-ssm` and `prefect` keep
+  their own boto3 requirement. **Migration:** install `loom-kernel[aws]`
+  instead of `loom-kernel[dynamodb]` or `loom-kernel[sqs]`. pip only warns
+  about an unknown extra, so an un-migrated `loom-kernel[dynamodb]` installs
+  without boto3 and fails at the first client build with an error naming the
+  `aws` extra.
+- **stores:** the `persistence:` YAML section is removed and `stores.settings`
+  replaces it. Before: `persistence.cursors` and `persistence.rollback_timeout`
+  configured cursor signing and the rollback budget. Now: `stores.settings` is
+  a reserved name holding the settings every store shares (`cursors`,
+  `rollback_timeout`); a store named `settings`, a `settings` key that holds
+  `backend`, an unknown key under `stores.settings` and any `persistence` key
+  (empty or not) raise `ConfigError` naming the replacement. A store takes no
+  `settings` of its own: `cursors` and `rollback_timeout` are global.
+  `StoreSpec.settings()` is renamed `StoreSpec.section()`. `ConfigKey.PERSISTENCE` and `ConfigKey.PERSISTENCE_CURSORS`
+  are removed and `ConfigKey.STORES_SETTINGS` is added.
+  `LOOM__PERSISTENCE__CURSORS__*` is now `LOOM__STORES__SETTINGS__CURSORS__*`,
+  protected from `config.overridable` as before, and
+  `LOOM__STORES__SETTINGS__POOL__SIZE` and its siblings are refused in
+  production and staging: `stores.settings` is no store, so no `stores.*`
+  entry opens it. **Migration:**
+
+  | Old key | New key |
+  |---|---|
+  | `persistence.cursors.*` | `stores.settings.cursors.*` |
+  | `persistence.rollback_timeout` | `stores.settings.rollback_timeout` |
+  | `persistence:` | removed; loading it is a `ConfigError` naming `stores.settings` |
+  | `LOOM__PERSISTENCE__CURSORS__*` | `LOOM__STORES__SETTINGS__CURSORS__*` (still refused outside development and test) |
+  | `spec.settings()` | `spec.section()` |
+  | (new) `stores.settings` | reserved; a store named `settings` is a `ConfigError` |
+- **stores:** cursor paging is on only when `stores.settings.cursors` is
+  configured, and a store takes no `settings` of its own. Before: a
+  `sqlalchemy` or `mongo` store forced a signing key (`signed` by default), so
+  an application that never pages by cursor needed unused keys or a permanent
+  `loom.cursors.E001`; `stores.<name>.settings` accepted an empty mapping. Now:
+  without `stores.settings.cursors` the composition builds and registers
+  `CursorCodec.disabled()`, the application starts and `loom.cursors.E001`
+  checks nothing; a route that
+  declares `pagination: cursor` fails at start-up naming the route and the
+  missing section (`InterfaceCompilationError`); a request for cursor mode on a
+  route that allows the override answers `400 unsupported_query`; a repository
+  call with `PaginationMode.CURSOR` raises `UnsupportedQuery`. Offset paging is
+  unchanged. Configuring the section without a key still fails at start-up.
+  `stores.<name>.settings` is a `ConfigError` pointing to `stores.settings`.
+  `CursorCodec.from_context` and `Recipe.build_cursor_codec(ctx)` return
+  `CursorCodec.disabled()` without the section (its `encode` and `decode`
+  raise `UnsupportedQuery`, and `is_enabled` is `False`), where
+  `Recipe.cursor_codec(ctx)` returned `None`; the repositories, compiler and
+  registration modules always take and register a codec,
+  `StorePluginContext.cursor_codec` is required, a cursor page is refused when the
+  query starts (`CursorCodec.require_enabled()`), not only when a next page
+  needs a token,
+  and `StoreCapabilities.pages_with_cursors` is removed (nothing reads it). **Migration:** an
+  application that pages by cursor keeps its `stores.settings.cursors`
+  section; one that does not can delete it (and its unused keys); a custom
+  backend's `capabilities()` drops the `pages_with_cursors` argument; code
+  building a `StorePluginContext` passes `cursor_codec=` (`CursorCodec.disabled()`
+  for none), and code testing a codec for `None` tests `is_enabled`.
+- **discovery:** `DiscoveryResult.interfaces` is removed and
+  `AppComponents.classes` is added: every concrete class the scan found. Core
+  discovery no longer knows `RestInterface`; the REST adapter recognises its
+  interfaces (`loom.rest.discovery.interfaces_in`) and folds the use cases their
+  routes reference. **Behaviour change:** only the REST adapter folds route use
+  cases into the discovered ones, so a Celery worker compiles the use cases of
+  an interface only when it is passed to `CeleryRuntime(interfaces=...)`.
+  `collect_use_cases_from_interfaces` is removed.
+- **composition:** `Project.check` is `CheckedProject.load`
+  (`loom.composition.checked`), with the same arguments and behaviour;
+  `CheckedProject` is no longer in `loom.composition.project`.
+- **streaming:** `DispatchTable` moved to `loom.streaming.core`; it is no longer
+  exported by `loom.streaming.kafka`.
+- **config:** `config.overridable` cannot open `app.entry_points` or
+  `app.agents`, as it already could not open `app.packages`: loading refuses an
+  entry that names them.
+- **di:** `loom check` validates every literal and nested struct of a
+  `ConfiguredInstaller` section that also holds placeholders; a nested keys
+  error now names the key path (`acme.vault.pool: unknown keys [...]`).
+- **testing:** a lazy `loom.testing` export names its extra only when the
+  missing module is one of that export's dependencies; any other
+  `ImportError` surfaces as it is.
 
 ### security
 
@@ -129,29 +1649,30 @@ by version; each release's own list is in its GitHub Release notes.
   grammar (`loom.core.config.resolver.referenced`; an escaped `\${secrets:...}`
   is no longer listed, `${secrets:a,b}` names `a`), the resolvers' `.reference()`
   methods are gone and `FunctionManifest.event` is a `dict` with the same keys
-  the removed `Route`, `HttpEvent`, `QueueEvent`, `OnFailure` and `DirectEvent`
+  the removed `Route`, `HttpEvent` and `SqsEvent`
   structs encoded. The JSON does not change. `omegaconf` is bound to `<2.4`:
   the manifest reads its generated grammar (`loom.core.config._interpolations`).
   **Migration:** call `served_routes(source)` without building the interface
   list first, and read `FunctionManifest.event` as a `dict` with the keys of
   the removed structs.
 
-- **lambda:** one adapter, `LambdaAdapter`, serves every Lambda function: it
+- **lambda:** one runtime, `LambdaRuntime`, serves every Lambda function: it
   binds the handler of the trigger the deployed function declares. Nothing
   of the previous surface remains:
 
   | Before | Now |
   |---|---|
-  | `LambdaHTTPAdapter()` | `LambdaAdapter()` |
-  | `LambdaSQSAdapter(jobs=...)` | `LambdaAdapter(jobs=...)` on a function with `trigger: {source: jobs}` |
+  | `LambdaHTTPAdapter()` | `LambdaRuntime()` |
+  | `LambdaSQSAdapter(jobs=...)` | `LambdaRuntime(jobs=...)` on a function with `trigger: {source: jobs, queue: {name: ...}}` |
   | `app.entry: lambda_http` | `app.entry: lambda` |
-  | `app.entry: lambda_sqs` | `app.entry: <function>` with `trigger: {source: jobs}` |
+  | `app.entry: lambda_sqs` | `app.entry: <function>` with `trigger: {source: jobs, queue: {name: ...}}` |
   | `lambda.functions.<f>.http: [...]` | `lambda.functions.<f>.trigger: {source: http, interfaces: [...]}` |
   | `lambda.functions.<f>.auth` | `lambda.functions.<f>.trigger.auth` |
   | `lambda.functions.<f>.sqs: true` | `lambda.functions.<f>.trigger: {source: jobs, queue: {name: ...}}` |
-  | `lambda.functions.<f>.queue`, `batch_size`, `batching_window_s`, `max_concurrency`, `report_batch_item_failures` | The same keys under `trigger.queue` (`queue` becomes `queue.name`) |
+  | `lambda.functions.<f>.queue`, `batch_size`, `batching_window_s`, `max_concurrency` | The same keys under `trigger.queue` (`queue` becomes `queue.name`) |
+  | `lambda.functions.<f>.report_batch_item_failures` | Removed: `ReportBatchItemFailures` is always on |
   | `loom.serverless.aws.lambda_.http` | `loom.serverless.aws.lambda_.triggers.http` |
-  | `loom.serverless.aws.lambda_.sqs.SQSBatchFailedError` | `loom.serverless.aws.lambda_.SQSBatchFailedError` |
+  | `loom.serverless.aws.lambda_.sqs.SQSBatchFailedError` | Removed: the batch always reports its failures |
   | `loom.serverless.aws.lambda_.sqs.SQSHandler` | `loom.serverless.aws.lambda_.LambdaHandler` |
   | `loom.serverless.aws.lambda_.LambdaHTTPHandler` | `LambdaHandler`; the class is internal |
   | `loom.serverless.aws.lambda_.sqs.DuplicateJobName` | `loom.core.discovery.worker.DuplicateJobName` |
@@ -160,8 +1681,21 @@ by version; each release's own list is in its GitHub Release notes.
   | `loom.testing.sqs_raw_record(body, ...)` | `loom.testing.LambdaEvent.sqs_record(body, ...)["Records"][0]` |
   | Deploy manifest `manifest_version: 1`, event `type` (`http`, `sqs`) | `manifest_version: 2`: each function's `source` and `via` |
 
-  `loom.serverless.aws.lambda_` exports `LambdaAdapter`, `LambdaHandler`,
-  `LambdaUnservedConfigError`, `S3Object` and `SQSBatchFailedError` only.
+  `loom.serverless.aws.lambda_` exports `LambdaRuntime`, `LambdaHandler`,
+  `LambdaUnservedConfigError` and `S3Object` only.
+
+- **lambda:** a `jobs` trigger must declare `trigger.queue`, naming the
+  `sqs.queues` entry it consumes: without it the configuration is refused at
+  load, naming the function, and `loom deploy manifest` refuses it too.
+  **Migration:** add `queue: {name: <queue>}` to the trigger.
+- **lambda:** `ReportBatchItemFailures` is mandatory: the deploy manifest always
+  declares `report_batch_item_failures: true`, and the key is removed from
+  `trigger.queue` (it fails to load as an unknown field), with
+  `QueueMapping.reports_batch_item_failures`, `JobsTrigger.reports_batch_item_failures`,
+  `EventTrigger.reports_batch_item_failures`
+  and `loom.serverless.aws.lambda_.SQSBatchFailedError` (with
+  `SQSErrorCode.BATCH_FAILED`). **Migration:** drop the key and enable
+  `ReportBatchItemFailures` on the event source mapping.
 
 ### config
 
@@ -170,9 +1704,40 @@ by version; each release's own list is in its GitHub Release notes.
   reaching `aws` or `sqs.queues` does; `app.*` is such an entry.
   **Migration:** remove such an entry from `config.overridable` and set the
   key in the deployed configuration.
+- **config:** `LOOM_CONFIG` is renamed `LOOM_CONFIG_DIR` and `CONFIG_VARIABLE`
+  is renamed `CONFIG_DIR_VARIABLE`. Before: `LOOM_CONFIG` named a file, a
+  directory or a cloud URI and only `load_store_schema` read it. Now:
+  `LOOM_CONFIG_DIR` names a directory only, and every entry point loads it
+  when no path is given. `loom schema bootstrap` and `verify` take `--config`
+  as an option that may be omitted, and the `loom schema bootstrap` success
+  line is now `guard is installed and configured` (it named the config path).
+  **Migration:** a directory: set `LOOM_CONFIG_DIR` to it. A file or a cloud
+  URI: pass the path explicitly (`load_store_schema(path)`, `--config PATH`).
 
 ### errors
 
+- **core:** `on_failure` receives the class and message of the error that
+  failed a Celery job, whatever `result_serializer` (`json`, the loom default,
+  or `pickle`) and whatever result backend. The dispatch carries the failure
+  callback task name in the job's keyword arguments, not a Celery `link_error`,
+  and the worker sends that task itself, whenever the job task ends with an
+  error (a rejection, a worker that could not open its application, a soft time
+  limit; not a retried failure), with `exc_type` and
+  `exc_msg` taken from the error it raised: nothing is read back from the
+  result backend, so an error whose `__init__` takes other arguments, such as
+  `PostCommitError(committed=, failures=)`, arrives with its own class and its
+  own message. Success keeps the native `link`. The failure callback is
+  delivered at least once: a worker that dies between the send and the
+  acknowledgement of the job repeats it, and a hard kill (hard time limit,
+  out of memory, `SIGKILL`) cannot notify. A send that fails (broker down) is
+  logged and the job still stores its own error. Deploy workers before
+  dispatchers: a worker older than the dispatcher refuses the new
+  `failure_callback` argument. A failure callback task now takes
+  `exc_type` and `exc_msg` as arguments, so a dispatch made by an older version
+  that still holds a `link_error` calls it with the class `Unknown` until it
+  drains. `CodedError` also pickles and copies with its own class, `args` and
+  attributes, slots included, without calling `__init__`; a `failures` entry
+  that cannot be pickled still makes the whole error unpicklable.
 - **errors:** `loom.core.errors` is a package split by area (`base`, `domain`,
   `auth`, `model`, `jobs`, `stores`, `codes`) and re-exports every error, so
   `from loom.core.errors import X` is unchanged. The errors below are
@@ -182,7 +1747,7 @@ by version; each release's own list is in its GitHub Release notes.
   | Old path | New path |
   |---|---|
   | every class of the removed `errors` submodule of `loom.core.errors` | `loom.core.errors` |
-  | `loom.core.uow.scope.ScopeOwnershipError`, `UnitOfWorkInsideScope`, `UndeclaredStoreWrite`, `NestedIdentityMismatch`, `NestedElevation`, `StoresNotCommitted` (also `loom.core.uow.*`) | `loom.core.errors` |
+  | `loom.core.uow.scope.ScopeOwnershipError`, `UnitOfWorkInsideScope`, `UndeclaredStoreWrite`, `NestedIdentityMismatch`, `NestedElevation`, `StoresNotCommittedError` (also `loom.core.uow.*`) | `loom.core.errors` |
   | `loom.core.uow.coordinator.UncomposedStore` | `loom.core.errors` |
   | `loom.core.job.handle.JobTimeoutError`, `JobFailedError` (also `loom.core.job.*`) | `loom.core.errors` |
   | `loom.core.job.router.MixedJobBackendsError` (also `loom.core.job.*`) | `loom.core.errors` |
@@ -190,12 +1755,11 @@ by version; each release's own list is in its GitHub Release notes.
   | `loom.core.model._loom_type.BoundaryValidationError`, `UnsupportedBoundaryType` (also `loom.core.model.*`) | `loom.core.errors` |
   | `loom.core.repository.abc.errors.UnsupportedQuery` (also `loom.core.repository.abc.*`; the module is removed) | `loom.core.errors` |
   | `loom.jobs.aws.sqs.SQSDispatchError` | `loom.jobs.aws.errors` |
-  | `loom.serverless.aws.lambda_.triggers.sqs.SQSBatchFailedError` | `loom.serverless.aws.lambda_.errors` (also `loom.serverless.aws.lambda_`) |
   | `loom.rest.auth.abc.AuthenticationUnavailable` | `loom.rest.auth.errors` (also `loom.rest.auth`) |
   | `loom.etl.backends._format_registry.UnsupportedFormatError` | `loom.etl.runner.errors` (also `loom.etl`) |
 
-- **errors:** a `LoomError` code is a catalogue member, never a literal
-  string: `LoomError(message, code=)` is typed `StrEnum`, `ErrorCode` gains
+- **errors:** a `CodedError` code is a catalogue member, never a literal
+  string: `CodedError(message, code=)` is typed `StrEnum`, `ErrorCode` gains
   `JOB_TIMEOUT`, `JOB_FAILED`, `JOB_BACKENDS_MIXED` and
   `BOUNDARY_TYPE_UNSUPPORTED` (same string values, mapped to 500 explicitly),
   and the SQS adapters' `sqs_*` codes are the members of
@@ -203,15 +1767,15 @@ by version; each release's own list is in its GitHub Release notes.
   now requires. An application catalogue is its own `StrEnum`.
   `AuthenticationUnavailable` is a `SystemError`, so the generic retry and
   circuit-breaker handlers see the outage it reports.
-  **Migration:** `LoomError(message, code="my_code")` →
-  `LoomError(message, code=MyCodes.MY_CODE)` with `class MyCodes(StrEnum)`;
+  **Migration:** `CodedError(message, code="my_code")` →
+  `CodedError(message, code=MyCodes.MY_CODE)` with `class MyCodes(StrEnum)`;
   `SQSDispatchError(message)` takes `code=SQSErrorCode.<member>`.
 
 - **errors:** every error belongs to a family. `BoundaryValidationError` and
   `UnsupportedFormatError` are `DomainError`s (still `ValueError`s);
   `JobTimeoutError`, `JobFailedError`, `MixedJobBackendsError`,
-  `PostCommitError`, `UnsupportedBoundaryType`, `SQSDispatchError` and
-  `SQSBatchFailedError` are `SystemError`s. HTTP statuses do not change. A
+  `PostCommitError`, `UnsupportedBoundaryType` and `SQSDispatchError` are
+  `SystemError`s. HTTP statuses do not change. A
   `DomainError` is never retryable: Celery and the SQS consumers consume a
   job that raises one instead of requeuing it, and the streaming boundary
   files a `BoundaryValidationError` as a business error. `UnsupportedQuery`
@@ -220,21 +1784,21 @@ by version; each release's own list is in its GitHub Release notes.
 
 ### rest
 
-- **rest:** `LoomRestAdapter.handle(use_case, request)` and the
-  `loom.core.transport.LoomAdapter` protocol take the use case **class** and
+- **rest:** `RestUseCaseDispatcher.handle(use_case, request)` and the
+  `loom.core.transport.UseCaseDispatcher` protocol take the use case **class** and
   build it inside its execution, as every other entry point does:
-  `LoomRestAdapter(executor, *, factory, error_mapper=None)` runs
+  `RestUseCaseDispatcher(executor, *, factory, error_mapper=None)` runs
   `executor.run(use_case, factory=factory, params=..., payload=...,
   identity=current_identity())`, so constructor ports, `Caller()` and
   per-execution adapters are injected by the container, as the request's
-  caller. `AdapterRequest.dependencies` is removed: repositories for
+  caller. `ExecutionRequest.dependencies` is removed: repositories for
   `LoadById` / `Load` / `Exists` come from the executor's repository resolver
   (the kernel's executor resolves them from the container). **Migration**, one
-  line per route: `LoomRestAdapter(executor)` →
-  `LoomRestAdapter(kernel.executor, factory=kernel.factory)`, and
-  `await adapter.handle(CreateUser(repo=users), AdapterRequest(params=p,
+  line per route: `RestUseCaseDispatcher(executor)` →
+  `RestUseCaseDispatcher(kernel.executor, factory=kernel.factory)`, and
+  `await adapter.handle(CreateUser(repo=users), ExecutionRequest(params=p,
   dependencies={User: users}))` → `await adapter.handle(CreateUser,
-  AdapterRequest(params=p))`, with `users` bound in the container.
+  ExecutionRequest(params=p))`, with `users` bound in the container.
 
 ### di
 
@@ -249,15 +1813,14 @@ by version; each release's own list is in its GitHub Release notes.
   already bound, and its check and binding are now one locked step.
   **Migration:** move a `register*` made after start-up
   (`application.kernel.container.register(Port, Impl)`,
-  `worker.container.register(...)`) into a module passed to the application
-  (`create_app(..., modules=[...])`, `compose_application(...,
-  modules=...)`); to reconfigure, build a new container (in tests, a new
-  application).
+  `worker.container.register(...)`) into an `Installer` in a package listed in
+  `app.packages`; to reconfigure, build a new container (in tests, a new
+  application, or `Override` on a composed one).
 - **di:** sealing a container freezes its execution kinds. Before: a resolver
   could be bound after start-up. Now: after `seal()`,
   declaring a kind on `container.kinds` (`declare_type`, `declare_origin`,
   `refuse`) or binding its resolver (`container.kinds.bind`,
-  `RuntimeExecutor.bind_agent_resolver`, `bind_mcp_resolver`) raises
+  `UseCaseExecutor.bind_agent_resolver`, `bind_mcp_resolver`) raises
   `ContainerSealed` and changes nothing. A singleton a lenient composition
   left unbuilt for an unbound `Agent()` or `Mcp()` kind therefore fails at
   every resolve; no resolver can be bound for it later.
@@ -267,7 +1830,7 @@ by version; each release's own list is in its GitHub Release notes.
   mcp_resolver=...)`, or let the composed application's AI phase bind it.
 - **core:** `create_kernel` refuses a module that binds a key the kernel binds
   itself (`loom.core.bootstrap.kernel.KERNEL_KEYS`: `UseCaseFactory`,
-  `RuntimeExecutor`, `UseCaseRegistry`, `ApplicationInvoker`): it raises
+  `UseCaseExecutor`, `UseCaseRegistry`, `ApplicationInvoker`): it raises
   `BootstrapError` naming the module and the key, where the kernel used to
   replace that binding without a word. A composed application also refuses a
   module binding `UseCaseFactory`, with `ReservedBindingError`, as it already
@@ -343,7 +1906,7 @@ by version; each release's own list is in its GitHub Release notes.
   - Delegation window: work a request causes acts as its caller for at most
     `identity.max_delegation_seconds` (default 3600) from the request's
     start. The composition reads it with `ConfigContext.positive_seconds`
-    (new; `persistence.rollback_timeout` is read the same way, both checked
+    (new; `stores.settings.rollback_timeout` is read the same way, both checked
     against `loom.core.model.types.PositiveSeconds`): a value that is not a
     finite number above zero is a `ConfigError`. It sets it for the process
     with `loom.core.identity.configure_delegation(seconds)`, which refuses
@@ -380,7 +1943,7 @@ by version; each release's own list is in its GitHub Release notes.
     as `EXPIRED`, never as `null`. Links from earlier versions decode to no caller, so
     a callback declaring `Caller()` fails closed.
     **Migration:** nothing for loom's own job backends; a custom producer
-    writes the identity with `Delegation.of(caller, until).encoded()`.
+    writes the identity with `Delegation.from_caller(caller, until).encoded()`.
   - Signatures: `encode_job_message(..., identity=)` also takes a
     `Delegation`, whose deadline it writes; `job_context(trace_id, identity)`
     reads it from the encoded identity.
@@ -395,7 +1958,7 @@ by version; each release's own list is in its GitHub Release notes.
     `Acting.resumed(delegation)` returns what queued work installs to resume
     a dispatcher's delegation, its deadline the sooner of the captured one
     and the caller's; `Acting.current().refuse_expired()` refuses
-    a caller past its deadline), `Delegation` (`Delegation.of(caller,
+    a caller past its deadline), `Delegation` (`Delegation.from_caller(caller,
     until)` keeps only an authenticated caller), `NO_DELEGATION`,
     `current_caller`,
     `configure_delegation`, `captured_delegation`, `IdentityFixed` (also in
@@ -444,7 +2007,7 @@ by version; each release's own list is in its GitHub Release notes.
     `Mcp()` handle looks its server's grant up on every call. A server that
     no `Mcp()` declaration reached at start-up raises the new
     `AgentRunErrorCode.MCP_SERVER_NOT_GRANTED` (authorization class), and so
-    does `AgentRuntime.use_case_mcp_grant(server)`, which returned `None`
+    does `AgentHost.use_case_mcp_grant(server)`, which returned `None`
     for it before. It still returns `None` for a server tolerated as
     unreachable, whose calls keep raising `TOOL_UNAVAILABLE`. A caller with
     no subject keeps `UNAUTHORIZED`, on the `Mcp()` handle too (its
@@ -492,18 +2055,18 @@ by version; each release's own list is in its GitHub Release notes.
     `ApplicationInvoker`.
     **Migration:** drop `identity=` from `AgentDeps(...)`; a custom bundle
     or tool reads the caller with `execution_identity()`.
-  - **Migration (signatures):** `RuntimeExecutor.bind_agent_resolver`,
+  - **Migration (signatures):** `UseCaseExecutor.bind_agent_resolver`,
     `bind_mcp_resolver` and the `agent_resolver=` and `mcp_resolver=`
-    arguments of `RuntimeExecutor` and `create_kernel` now require a
+    arguments of `UseCaseExecutor` and `create_kernel` now require a
     `loom.core.execution.ExecutionResolver`, as described in the breaking
-    change above. In the private `loom.ai.runtime._handle` module, the
+    change above. In the private `loom.ai.execution._handle` module, the
     `agent_marker_resolver(runtime, ...)` and `mcp_marker_resolver(runtime,
     ...)` functions are replaced by the `AgentMarkerResolver` and
     `McpMarkerResolver` classes, which take the same arguments and accept
     both resolver shapes. Inside an execution, an identity passed to the
     legacy shape must be the execution identity, or `IdentityFixed` is
     raised. `_UnavailableMcpHandle` is removed.
-    `loom.ai.runtime._grants.McpGrantView` and `SqlGrantView` lose their
+    `loom.ai.execution._grants.McpGrantView` and `SqlGrantView` lose their
     `identity=` argument.
 
 - **ai:** `HealthState` is a `StrEnum` (`OK`, `DEGRADED`, `UNAVAILABLE`)
@@ -515,8 +2078,8 @@ by version; each release's own list is in its GitHub Release notes.
   `UNAVAILABLE`, as the `/health` aggregate did before, instead of failing
   the probe. **Migration:** for a type checker, replace a string literal typed
   as `HealthState` (`"ok"`) with its member (`HealthState.OK`).
-- **ai (private modules):** `loom.ai.runtime._hooks`, `_conversation` and
-  `_bounded` merge into `loom.ai.runtime._turn`: `TurnCallbacks(plan,
+- **ai (private modules):** `loom.ai.execution._hooks`, `_conversation` and
+  `_bounded` merge into `loom.ai.execution._turn`: `TurnCallbacks(plan,
   identity, interaction_id, conversation_id, invoker)` runs the conversation
   loader (`conversation()`) and the output hook (`events()`, `terminal()`),
   and builds both commands (`command()`, `hook_command()`).
@@ -524,19 +2087,294 @@ by version; each release's own list is in its GitHub Release notes.
   logs and errors. The fixed client texts and the denial table live in
   `loom.ai.errors` (`HOOK_FAILED_MESSAGE`, `NO_TERMINAL_MESSAGE`,
   `DENIED_MESSAGE`, `DENIALS`).
-  `loom.ai.runtime._health` merges into `_lifecycle` (`AgentHealth` is still
-  exported by `loom.ai.runtime`). `loom.ai._roles.bound_query_roles` becomes
+  `loom.ai.execution._health` merges into `_lifecycle` (`AgentHealth` is still
+  exported by `loom.ai.execution`). `loom.ai._roles.bound_query_roles` becomes
   `CompiledSqlCapability.roles_of(identity)`. In the pydantic-ai engine,
   `build_capabilities(plan)` drops `container`, `native_capability(capability)`
   drops `context`, `capability_deps` becomes `bundle_container` (read by the
   `sql` tool only) and `CapabilityDeps` is removed,
-  `_failures.classify` becomes `Outcome.of`, and
-  `loom.ai.runtime._grants.INTERRUPTED_CALL_CODE` is removed
+  `_failures.classify` becomes `Outcome.from_exception`, and
+  `loom.ai.execution._grants.INTERRUPTED_CALL_CODE` is removed
   (`AgentRunErrorCode.MCP_CALL_INTERRUPTED` is the code). **Migration:** code
   importing these private names (tests patching them included) imports the
   new owner listed above.
 
+### stores
+
+- **stores:** `RepoFor` now includes `BulkCreatable`, whose
+  `create_many(data, *, on_conflict=OnConflict.ERROR)` the SQLAlchemy, Mongo
+  and DynamoDB repositories already implement. **Migration:** a third-party
+  repository typed as `RepoFor` must implement `create_many`.
+- **stores:** the store ports moved under `loom.core.stores`, with no
+  re-exports left at the old paths. **Migration:** update the imports:
+
+  | Old | New |
+  |---|---|
+  | `loom.core.repository` and `loom.core.repository.abc` | `loom.core.stores.repository` |
+  | `loom.core.repository.abc.repo_for` | `loom.core.stores.repository.capabilities` |
+  | `loom.core.repository.abc.{checks,cursor,query,query_compiler,repository,session_scope}` | `loom.core.stores.repository.{same name}` |
+  | `loom.core.repository.{mutation,record,registration,registry}` | `loom.core.stores.repository.{same name}` |
+  | `loom.core.uow` and `loom.core.uow.{abc,alone,coordinator,scope}` | `loom.core.stores.uow` and `loom.core.stores.uow.{same name}` |
+  | `loom.core.persistence` | `loom.core.stores` |
+  | `loom.core.persistence.abc` | `loom.core.stores.plugin` |
+  | `loom.core.persistence.stores` | `loom.core.stores.catalog` |
+  | `loom.core.persistence.{audit_checks,database,elevation,none,profile,registry}` | `loom.core.stores.{same name}` |
+  | `loom.core.connections.relational` | `loom.core.stores.database` |
+  | `loom.core.backend.sqlalchemy` | `loom.stores.sqlalchemy.schema` |
+  | `loom.core.backend.{core_model,scoped_ddl}` | `loom.stores.sqlalchemy.{same name}` |
+  | `loom.core.backend` and `loom.core.backend.protocol` (`PersistenceBackend` protocol) | removed |
+  | `loom.core.repository.sqlalchemy` and every module below it (`backend`, `repository`, `uow`, `session_manager`, `rls`, `migrations`, `query_compiler`, ...) | `loom.stores.sqlalchemy` and the same module below it |
+  | `loom.core.repository.sqlalchemy.rls.guard/*.sql` (package data) | `loom.stores.sqlalchemy.rls.guard/*.sql` |
+  | `loom.core.locator.load_application` and `loom.core.locator.Application` | `loom.stores.sqlalchemy.alembic.load_store_schema` and `loom.stores.sqlalchemy.alembic.StoreSchema` |
+  | `loom.core.locator.{add_code_path,DEFAULT_CODE_PATH}` | unchanged |
+  | `loom.core.repository.dynamodb` and every module below it (`backend`, `repository`, `uow`, `registry`) | `loom.stores.dynamodb` and the same module below it |
+  | `loom.core.repository.mongo` and every module below it (`backend`, `repository`, `uow`, `ids`, `query_compiler`, `values`, `registry`) | `loom.stores.mongo` and the same module below it |
+  | `loom.core.repository.dynamodb.repository.run_in_executor` | `loom.core.concurrency.run_in_executor` |
+  | `loom.core._async` (`run_to_completion`, `held_task`, `discard_outcome`) | `loom.core.concurrency` |
+  | `loom.core.repository` (the leftover adapter package) | removed |
+  | `loom.core.sql` and `loom.core.sql.{abc,caller_bound,config,roles,service}` | `loom.core.stores.sql` and `loom.core.stores.sql.{same name}` |
+  | `loom.core.sql.clickhouse` and every module below it (`executor`, `registry`) | `loom.stores.clickhouse` and the same module below it |
+  | `loom.core.sql.loader` (`sql_island`, `SqlIsland`) | removed; the composition root loads `loom.stores.clickhouse` itself |
+- **stores:** the SQLAlchemy store and its schema loader live under
+  `loom.stores.sqlalchemy`, and `loom.core` imports neither `sqlalchemy` nor
+  `loom.stores`. The `sqlalchemy` entry point of `loom.stores.plugins`
+  now targets `loom.stores.sqlalchemy.plugin:SQLAlchemyStorePlugin`.
+  **Migration:**
+  - Alembic `env.py` files importing `loom.core.repository.sqlalchemy.migrations`
+    or `loom.core.locator.load_application` import
+    `loom.stores.sqlalchemy.migrations` and
+    `loom.stores.sqlalchemy.alembic.load_store_schema`.
+  - Alembic revision files importing `migrations.operations`,
+    `ENV_TEMPLATE_PATH` or `alembic_config` take them from
+    `loom.stores.sqlalchemy.migrations`.
+  - Logger names come from `__name__`, so every `observability`
+    `named_levels` key naming `loom.core.repository.sqlalchemy` (or a module
+    below it) must name `loom.stores.sqlalchemy` instead, or it stops matching.
+- **stores:** the DynamoDB and Mongo stores live under `loom.stores.dynamodb`
+  and `loom.stores.mongo`. The `dynamodb` and `mongo` entry points of
+  `loom.stores.plugins` now target
+  `loom.stores.dynamodb.plugin:DynamoDBStorePlugin` and
+  `loom.stores.mongo.plugin:MongoStorePlugin`. `run_in_executor` is public API
+  at `loom.core.concurrency`. `loom.core.repository` is gone.
+  **Migration:** update the imports in the table above.
+- **stores:** the backend contract carries the store vocabulary, and the entry
+  point group moves with it. A third-party backend package must re-register
+  its entry point under `[project.entry-points."loom.stores.plugins"]`
+  (`loom.persistence.backends` lists nothing any more) and implement
+  `StorePlugin`.
+  **Migration:**
+
+  | Before | After |
+  |---|---|
+  | `PersistenceBackend` | `StorePlugin` |
+  | `PersistenceWiring` | `StoreWiring` |
+  | `BackendRuntime` | `StorePluginContext` |
+  | `resolve_backend` | `resolve_store_backend` |
+  | `unknown_backend_message` | private |
+  | `CompositionSource.backend()` | `Project.resolve_store_backend()` |
+  | `loom.composition.phases.Stores.backends` | `Stores.store_backends` |
+  | `Recipe.default_backend` | `Recipe.default_store_backend` |
+  | entry point group `loom.persistence.backends` | `loom.stores.plugins` |
+  | `docs/rest/persistence-backends.md` | `docs/rest/stores.md` |
+- **stores:** `BulkCreatable.create_many` takes a keyword-only
+  `on_conflict: OnConflict = OnConflict.ERROR`, and `CachedRepository`
+  always passes it to the repository it wraps. Before: a custom repository
+  declaring `BulkCreatable` implemented `create_many(data)`. Now: calling it
+  through the cache raises `TypeError`. **Migration:** add
+  `*, on_conflict: OnConflict = OnConflict.ERROR` to the custom
+  `create_many` (`OnConflict` from `loom.core.stores.repository`) and honour or
+  refuse `OnConflict.IGNORE`.
+- **stores:** the store and composition names that were nouns or bare
+  participles now carry a verb or a role. The behaviour is the same.
+  **Migration:** rename every use.
+
+  | Before | After |
+  |---|---|
+  | `loom.core.locator.Application.guarded` | `StoreSchema.is_guarded` |
+  | `loom.core.locator.Application.active_audited` | `StoreSchema.recording_audit_tables` |
+  | `StoreCapabilities.serves_models` | `StoreCapabilities.can_serve_models` |
+  | `StoreCapabilities.transactional` | `StoreCapabilities.is_transactional` |
+  | `Participant.transactional` | `Participant.is_transactional` |
+  | `UnitOfWork.transactional` (the `ClassVar` of every unit of work) | `UnitOfWork.is_transactional` |
+  | `ScopedElevationSink.of(wirings)` | `ScopedElevationSink.from_wirings(wirings)` |
+  | `Recipe.cursor_codec(ctx)` | `Recipe.build_cursor_codec(ctx)` |
+
+  The `application` parameter of `verify`, `check`, `create_schema`,
+  `ensure_range_partitions`, `detach_range_partitions`, `rls_session_settings` and
+  `scope_protection_hook`, which takes a `StoreSchema`, is now `schema`;
+  pass it positionally, or rename the keyword. The messages that said
+  "persistence backend" (for example `Unknown persistence backend 'x'`) say
+  "store backend".
+
+- **composition:** the composition is composed and served through `Project`.
+  Before: `CompositionSource.load(...)` loaded the configuration and
+  `build_application(...)`, `compose_application(source, adapter)`
+  and `load_source(...)` composed it. Now: `Project.load(...)` loads it,
+  `project.compose(adapter)` returns the `Application` and
+  `project.serve(adapter)` mounts the adapter's transport on it;
+  `create_app` stays the only shortcut. `build_application`, `load_source`
+  and `compose_application` no longer exist and nothing is re-exported; the
+  module `loom.composition.source` is now `loom.composition.project`. The
+  `caller` that names an entry point in a path error defaults to
+  `Project.load`.
+
+  | Before | After |
+  |---|---|
+  | `loom.composition.CompositionSource` | `loom.composition.Project` |
+  | `loom.composition.source.CompositionSource` | `loom.composition.project.Project` |
+  | `loom.composition.source.AppConfig` | `loom.composition.project.AppConfig` |
+  | `build_application(*paths, adapter=a, **load)` | `Project.load(*paths, **load).compose(a)` |
+  | `compose_application(source, a)` | `source.compose(a)` |
+  | `load_source(*paths, **load)` | `Project.load(*paths, **load)` |
+  | `Runtime.recipe(source)` parameter | `Runtime.recipe(project)` parameter |
+
+  **Migration:**
+
+  ```python
+  # before
+  application = build_application("config/base.yaml", adapter=adapter, environment="test")
+  source = load_source("config/base.yaml")
+  application = compose_application(source, adapter)
+
+  # after
+  application = Project.load("config/base.yaml", environment="test").compose(adapter)
+  source = Project.load("config/base.yaml")
+  application = source.compose(adapter)
+  ```
+- **jobs:** one retry model replaces `__retries__`. `Job.__retries__`,
+  `JobConfig.retries` and the `jobs.<Job>.retries` key are removed (a
+  configuration that still sets `retries` fails composition),
+  `loom.core.job.outcome.is_retryable` is removed, and
+  `loom.core.job.run.run_job` is replaced by
+  `loom.core.job.run.EnvelopeInvocation` driven by `JobRunner`. The event kinds
+  `JOB_RETRYING` and `JOB_EXHAUSTED` are now `JOB_FAILED` (an attempt failed and
+  another follows) and `JOB_REJECTED` (the job will not run again), `JOB_DEFERRED`
+  is new, and `Status.RETRYING` and `Status.EXHAUSTED` are now `Status.DEFERRED`
+  and `Status.REJECTED`. A Celery task registers with `max_retries=None`
+  and takes a `deferrals` argument; a task name and its other arguments are
+  unchanged. **Migration:** replace `__retries__ = 3` with
+  `__retry__ = Backoff(first_s=5, factor=2, max_s=300)` for the delay, and set the
+  attempt limit in YAML: `jobs.<Job>.retry: {max_attempts: 4}` (attempts include
+  the first, so `retries: 3` is `max_attempts: 4`), or for every job
+  `jobs.defaults.retry`. Raise `JobRetry(reason, delay_s)` to run again later
+  without using an attempt and `JobRejection(reason)` to give up; read the
+  attempt with a `delivery: JobDelivery | None = Delivery()` parameter on
+  `execute` (`loom.core.use_case.Delivery`, a marker like `Caller()`; a job run
+  by another job gets `None`).
+
+
 ## ✨ Features
+
+### jobs
+
+- **jobs:** `jobs.shutdown` sets what stopping the application does with the delayed
+  jobs the inline timer holds: `mode: cancel` (default, as before) drops them and logs
+  one warning; `mode: wait` runs every pending step, and the steps they schedule, until
+  none is left or `timeout_s` is over, then drops and logs the rest. A `timeout_s`
+  with `cancel`, a timeout of zero or less and an unknown mode are a `ConfigError` at
+  start-up and in `loom check`. `Application.running()` exit stays the only trigger;
+  Celery and SQS are unaffected. `ManualTimer(JobShutdown(...))` honours the same
+  contract in fake time (`lost`), and `JobTimer` gains `close()`: the application closes
+  a timer a test bound like the one it builds.
+
+### model
+
+- **model:** business keys and derived keys. A model declares
+  `__business_key__ = BusinessKey("portal", "external_id")`, the fields that identify one
+  entity at its grain, unique over all of them; `ColumnField(primary_key=True,
+  derived=KeyHash.uuid5(namespace))` (or `KeyHash.sha256()`) makes the single `str` primary key
+  a pure function of that key. `Model.key_for(row)` returns the id for a model, a command or a
+  mapping, reading only the business-key fields in their declared order, and
+  `verify_keys(model, rows)` reports the rows whose id does not match. The model computes its
+  id when it is built (constructor, decode, convert) if the id is unset and every business-key
+  field is present, and never recomputes a supplied id, so reads do no hashing; an application
+  `__post_init__` keeps working without `super()`. The canonical form of each
+  value (NFC strings, normalised `Decimal`, UTC `datetime`, and so on) has one owner,
+  `loom.core.model.keys`, and golden vectors pin the formula. Startup refuses an unknown or
+  nullable key field, a derived field that is not the single `str` primary key, and a model
+  field named `key_for`. A business-key field of a derived model that the store sets after the
+  insert (`server_default`, `server_onupdate`, `autoincrement`) is refused with `ConfigError`:
+  use a business-time field such as `observed_at`, not `created_at`. See the business keys
+  guide for when to derive and how to migrate a changed definition.
+- **stores:** every repository (SQLAlchemy, Mongo, DynamoDB, `InMemoryRepository`) fills the
+  derived id through one choke point, `loom.core.stores.repository.record.creation_values`: it
+  completes an unset id, and refuses (`BoundaryValidationError`) a supplied id that does not
+  match `Model.key_for(row)`, a row missing a business-key field, and an update that writes a
+  business-key field. SQLAlchemy creates a `UNIQUE` over the business key and
+  `create_many(on_conflict=IGNORE)` skips the rows whose business key exists, so with a business
+  key the conflict target is the key, not the primary key. Mongo does not manage indexes: create
+  the unique index yourself. DynamoDB refuses a `BusinessKey` without a derived key at startup
+  (`ConfigError`). Writes that bypass the repository (ETL, streaming, raw SQL) do not derive keys
+  yet.
+- **model:** `CreatedAtField()` and `UpdatedAtField()` declare the timestamp columns one at a
+  time; `TimestampedModel` is defined with both and behaves as before. The DynamoDB repository
+  now stamps `ServerDefault.NOW` fields on create and `ServerOnUpdate.NOW` fields on update, as
+  the Mongo repository does.
+
+### composition
+
+- **composition:** a `ConfiguredInstaller`'s settings inherit the top-level `aws:`
+  section as loom's own store plugins do: any field typed `AwsClientConfig` (or
+  a subclass), nested anywhere (structs, optional fields, lists, mappings),
+  takes the keys it does not set from `aws:`, and the field's own values win.
+  `loom check` judges the inherited values, with the `aws:` section as written.
+  `AwsInheritance` owns the walk, and `AwsClientConfig.inherit_from` the merge
+  that the store plugins' `AwsClientConfig.inherit` shares.
+- **composition:** `Recipe.aws` is the application's one `AwsClients`; the
+  testing harnesses (`HttpTestHarness`, `LambdaTestClient`, `OverrideRuntime`)
+  take `aws=` to supply a recording or fake one that the stores, the job
+  transports and the container all use. See `docs/rest/testing.md`.
+- **composition:** `Installer.resources(container)` lets an application declare
+  what it opens and closes. The resources it returns (default none) are opened
+  by `Application.running()` after the stores and before the job timer and get
+  the guarantees of loom's own: a failure while opening closes what already
+  opened, every resource closes even when another fails, `check` runs right
+  before it opens and in `Application.check()`, and `readiness` answers the
+  health probe under its `readiness_key`. `Resource`, `ResourceKind` (new
+  member `APPLICATION`, the default kind) and `closing` now live in
+  `loom.core.resources` (they were `loom.composition.resources`). Two
+  resources with the same `kind:name` or readiness key are a `ConfigError`
+  naming both owners.
+- **composition:** `Installer.from_config(config)` is how composition builds
+  every discovered installer; the base returns `cls()`. `ConfiguredInstaller[SettingsT]`
+  declares `section` and `settings_type`, decodes that section once with
+  `ConfigContext.section` and exposes it as `self.settings`. A missing or invalid
+  section is a `ConfigError` naming the section and the installer, at startup and
+  in `loom check`, which calls `Installer.check_config` instead: it reads the
+  section as written and resolves no placeholder, decoding in full a section
+  with none and judging the shape (existence, forbidden keys, required fields)
+  of one that holds `${...}` values. A consumer's production modules no longer travel
+  through `Recipe.overrides`, which stays test-only.
+- **composition:** `app.entry_points: [group, ...]` scans the module of every
+  installed entry point in those groups like an `app.packages` entry, so an
+  installed plugin's models, use cases, jobs and installers are found without
+  the YAML naming its package. A group no installed distribution provides is a
+  `ConfigError` at startup and in `loom check`.
+- **composition:** `app.packages` recursively scans models, use cases, jobs,
+  REST interfaces and `Installer` classes, skipping abstract classes, classes
+  imported from elsewhere and models without their own `__tablename__`; two
+  models serving one table in a store, or a module that fails to import, are a
+  `ConfigError` naming the modules. `app.agents` lists agent artifact globs
+  for applications with or without Python components.
+- **composition:** `Project.check(*paths, config_dir=, environment=, excluded=)`
+  loads the configuration as written, resolving no placeholder, applies the
+  structural rules start-up applies (`app.name` required, a `${...}`
+  placeholder counting as present; `app.discovery` refused; the backend of
+  every declared store registered and installed, with the start-up message),
+  runs the deploy checks of the configuration paths it declares and returns a
+  `CheckedProject` (`config`, `environment`, `report`, `config_root`,
+  `code_path`, `project`, the `Project` of the configuration as written, and
+  `discovered`, its scan of `app.packages` with the `app.agents` globs, run once). `loom check --deploy`
+  and `loom deploy manifest` run through it and share that one scan; the CLI
+  also refuses misdeclared lambda triggers, which no `--skip` leaves out.
+- **core:** the entry-point group `loom.deploy_checks` maps a configuration
+  path to the `CheckSet` validating it; a package shipping checks registers
+  there. A set is imported only when the process uses its path (declared,
+  required by the process and not excluded), so a deployment without FastAPI
+  that declares no `app.rest` never imports the REST checks. loom registers
+  `observability.log`, `stores`, `stores.settings.cursors` and `app.rest`;
+  the report lists the paths `checked` and `skipped`, and `loom check` prints
+  them, so `loom.audit.W001` now also runs at deployed start-up.
 
 ### ai
 
@@ -559,7 +2397,7 @@ by version; each release's own list is in its GitHub Release notes.
 
 ### rest
 
-- **rest:** a `LoomError` subclass declares its own HTTP answer, so domain code no
+- **rest:** a `CodedError` subclass declares its own HTTP answer, so domain code no
   longer raises `HTTPException`:
   - `http_status` is a registered 4xx or 5xx `HTTPStatus`, or its int. Without
     it, the lookup by `code` applies as before.
@@ -571,7 +2409,7 @@ by version; each release's own list is in its GitHub Release notes.
   A misdeclaration answers the fixed JSON 500 (`code`, message, `trace_id`, no
   extra fields) and is logged at `ERROR` without the declared values. It covers
   an unregistered status, a colliding field, and a `public_detail()` that raises
-  or does not return a mapping. FastAPI and the Lambda HTTP adapter give the
+  or does not return a mapping. FastAPI and the Lambda HTTP runtime give the
   same answer. Existing errors are unchanged.
 
 ### security
@@ -618,12 +2456,15 @@ by version; each release's own list is in its GitHub Release notes.
 
 ### jobs
 
+- **jobs:** `dispatch_now` sends a job immediately, on every backend, outside
+  the post-commit channel; inline runs it now. The caveat about the caller's
+  writes is in its docstring and docs.
 - **jobs:** `app.job_service` (`inline`, `celery` or `module:Class` built with
   a `JobBackendContext`) names the job backend; queues listed in
   `celery.queues`, but Celery's default queue, go to Celery through the new
   `JobRouter`. Use cases keep
   injecting `JobService`.
-- **jobs:** `app.job_service: sqs` (extra `loom[sqs]`) sends each job to the
+- **jobs:** `app.job_service: sqs` (extra `loom[aws]`) sends each job to the
   SQS queue `sqs.queues` maps its queue to, after the commit, as the
   `JobEnvelope` a Lambda `jobs` function runs. `sqs:` inherits `aws:`.
   FIFO queues take the SHA-256 of the new `Job.__group_by__` payload field as
@@ -634,8 +2475,34 @@ by version; each release's own list is in its GitHub Release notes.
   `sqs.batch_size`, `sqs.max_concurrent_sends`); a standard queue resends the
   entries SQS refuses once, a FIFO queue stops at its first failure. A
   Lambda `jobs` trigger's `queue` block declares `batch_size`,
-  `batching_window_s`, `max_concurrency` and `report_batch_item_failures`;
-  `false` makes the SQS handler fail the whole batch.
+  `batching_window_s` and `max_concurrency`; the handler reports the failed
+  messages alone.
+- **jobs:** fix: `loom-kernel[celery]` now installs a redis-py compatible with
+  kombu's Redis transport (`celery[redis]`), instead of pinning `redis<6`,
+  with which a Redis broker failed at start with
+  `kombu.exceptions.VersionMismatch`. This also affects 11.0.0.
+- **jobs:** fix: a prefork worker forks its children when
+  `worker_pool_start_method` is `fork`, Celery's default. On macOS billiard
+  started them as fresh interpreters that had neither the tasks Loom registers
+  at start-up nor its lifecycle signals, so every job failed with
+  `NotRegistered`. This also affects 11.0.0.
+- **jobs:** `JobRunner` is the one place that decides whether a job run
+  succeeded, defers (`JobRetry`), fails (retried after the job's `Backoff`, full
+  jitter, capped at 900 s) or is rejected (`JobRejection`, an error whose
+  `retryable` is `False`, or attempts exhausted: the reason is the error class),
+  and it emits `job_started`, `job_succeeded`, `job_deferred`, `job_failed` and
+  `job_rejected` to the metrics recorder it is given. The retry policy resolves from
+  `jobs.<Job>.retry`, `jobs.defaults.retry`, `__retry__` and the loom default
+  (`Backoff(5, 2, 300)`, 3 attempts), each partial section inheriting the layer
+  below; each process that runs jobs logs one `Job retry policies` line at
+  start-up with each job's policy and the layer it came from, per field when
+  the layers differ, naming its `transport` (`inline`, `celery` for a worker,
+  `sqs` for a function consuming a queue); a process that only dispatches (a
+  Celery or SQS producer) applies no policy and logs none, and one with two
+  transports logs two lines. `JobRetry` and `JobRejection` are
+  logged as `[SIGNAL]` at INFO and reported as `exec_error` with status
+  `deferred` or `rejected`, not as failures. `max_attempts` must be at least 1.
+  `JobEnvelope` has an optional `task_id`.
 
 ### lambda
 
@@ -660,7 +2527,7 @@ by version; each release's own list is in its GitHub Release notes.
   that names no mechanism (`{}`, `jwt: null`, `custom: false`): it replaces
   `app.rest.auth` for that function.
 - **lambda:** a Lambda function hosts the `ai` section and manifest `AGENTS`
-  on every trigger (`http`, `jobs`, `eventbridge`, `s3`, `sns`, `schedule`). The agent runtime and every reachable MCP
+  on every trigger (`http`, `jobs`, `eventbridge`, `s3`, `sns`, `schedule`). The agent host and every reachable MCP
   server's session open once at Init and stay open across warm invocations.
   Only the agents an `Agent()` marker names are compiled, and only their
   servers and the `Mcp()` servers are opened. `transport: stdio` is refused
@@ -681,6 +2548,20 @@ by version; each release's own list is in its GitHub Release notes.
 
 ### testing
 
+- **testing:** `ManualTimer` replaces the timer of the inline job service:
+  `Override.instance(JobTimer, ManualTimer())`. A dispatch with a countdown,
+  a `JobRetry` or a failure backoff waits until `await timer.advance(seconds)`
+  moves the clock past it, then runs, in order, with the steps it schedules.
+  Nothing sleeps.
+- **testing:** `loom.testing.Override.repository(Model, double)` and
+  `Override.instance(Key, value)`; `HttpTestHarness(overrides=[...])` and
+  `LambdaTestClient(..., overrides=[...])` compose once, and
+  `with harness.overriding(Override.repository(Model, double)):` swaps the
+  singleton of the model's one binding and restores it on exit, with no
+  recomposition. It is `LoomContainer.overriding(key, instance)`, usable on
+  any `APPLICATION` binding; classes compile again at their next build, and a
+  singleton already built from the old value keeps it.
+
 - **testing:** Lambda functions are tested in process, without AWS:
   `LambdaTestClient`, an `httpx.Client` like FastAPI's `TestClient`, sends API
   Gateway HTTP API or REST events to the real handler;
@@ -696,6 +2577,38 @@ by version; each release's own list is in its GitHub Release notes.
 
 ### stores
 
+- **stores:** a store backend that needs a third-party module that is not
+  installed fails with a `ConfigError` naming `stores.<key>.backend`, the module
+  and the extras of the distribution that require it (`dynamodb` names
+  `loom-kernel[aws]`, `mongo` names `loom-kernel[mongo]`), or only the module
+  when no extra provides it; a missing module of loom itself is re-raised
+  unchanged instead of being reported as a missing extra.
+  `loom.core.plugins.entrypoints.MissingDependency` derives that message from
+  the entry point's distribution metadata.
+- **stores:** `RepositoryCatalog.from_repositories({Model: repository})`
+  builds the model, table and store indexes of a composed catalog, with the
+  same `for_table` errors, for unit tests with no composed application.
+
+- **stores:** `RepositoryCatalog` (`loom.core.stores.repository`) looks up a
+  repository at run time and is registered by the composition, with its key
+  reserved. `catalog[Model]` returns the repository bound for the model, an
+  override included, and raises `KeyError` when no store serves it.
+  `catalog.for_table(table, store=None)` returns the repository of the model
+  stored in that table; it raises `ValueError` naming the stores when two
+  serve the table and `KeyError` when none does; it only sees models a store serves. Inject the repository
+  instead when the model is known where the component is written.
+
+- **stores:** `create_many(data, *, on_conflict=OnConflict.ERROR)` on the
+  SQLAlchemy, Mongo and DynamoDB repositories (`OnConflict` from
+  `loom.core.stores.repository`). `OnConflict.IGNORE` skips the rows whose primary
+  key already exists and returns only the inserted ones, in input order; any
+  other constraint violation still raises `Conflict`. SQLAlchemy splits every
+  batch by the dialect's `insertmanyvalues_max_parameters`, one statement per
+  chunk inside the same transaction, so callers no longer split large
+  batches; `IGNORE` needs PostgreSQL or SQLite. Mongo refuses `IGNORE` inside
+  a transaction. A refused `IGNORE` raises `UnsupportedQuery`. DynamoDB now declares `BulkCreatable`: `ERROR` writes
+  `TransactWriteItems` chunks of 100 items, atomic per chunk and not across
+  chunks; `IGNORE` writes one conditional `PutItem` per item.
 - **stores:** an application composes `stores.default` and every store that
   holds a model (`__store__`). Each store gets its own backend, engine,
   repositories, unit of work and readiness probe; its `SessionManager` or
@@ -703,7 +2616,7 @@ by version; each release's own list is in its GitHub Release notes.
   `(SessionManager, "<store>")` for the others. One invocation enlists the
   stores it uses and commits them one after another (ADR 0008); nothing is
   atomic across stores. When they do not all end the same way the execution
-  raises `StoresNotCommitted` (`stores_not_committed`, HTTP 500) with each
+  raises `StoresNotCommittedError` (`stores_not_committed`, HTTP 500) with each
   store's outcome.
 - **stores:** `Joined[...]` (`loom.core.use_case`) wraps a repository a use
   case or job injects, such as `Joined[RepoFor[AuditEntry]]`, to declare that
@@ -714,18 +2627,19 @@ by version; each release's own list is in its GitHub Release notes.
   store with `__store__ = "<store>"`, as a model does; without it the primary
   store stays `default`. A store it names that is not declared fails
   composition, and so does `__store__` beside a main model.
-- **stores:** `load_application(path, store="audit")` loads one store's models
+- **stores:** `load_store_schema(path, store="audit")` loads one store's models
   and schema section, so `create_schema` and `verify` prepare and check a
-  second Postgres store. `Application.path` (`loom.core.locator`) is derived
-  from the new `Application.store` and is no longer a constructor argument. Migrations still cover `default` only and log
+  second Postgres store. `StoreSchema.path` is derived
+  from the new `StoreSchema.store` and is no longer a constructor argument. A consumer
+  `env.py` takes one store's metadata with `load_store_schema(store="audit").metadata`. Migrations still cover `default` only and log
   `StoresNotLoaded` naming the stores they leave out.
-- **stores:** `persistence.rollback_timeout` (seconds, default 30) bounds the
+- **stores:** `stores.settings.rollback_timeout` (seconds, default 30) bounds the
   rollbacks of one invocation together.
 - **stores:** the errors a caller catches have public import paths:
-  `StoresNotCommitted`, `ScopeOwnershipError`, `UnitOfWorkInsideScope`,
-  `UndeclaredStoreWrite` and `NestedElevation` from `loom.core.uow`,
-  `ForeignSessionError` from `loom.core.errors`, and `ReadOnlyElevation` from
-  `loom.core.repository.sqlalchemy.rls`, next to `elevate`.
+  `StoresNotCommittedError`, `ScopeOwnershipError`, `UnitOfWorkInsideScope`,
+  `UndeclaredStoreWrite`, `NestedElevation` and `ForeignSessionError` from
+  `loom.core.errors`, and `ReadOnlyElevation` from
+  `loom.stores.sqlalchemy.rls`, next to `elevate`.
 - **stores:** `async with session_manager.operation_session(write=...)`
   gives raw SQL the session its operation runs in, as a repository's: the
   invocation's when the store is enlisted, else a transaction of its own.
@@ -733,6 +2647,16 @@ by version; each release's own list is in its GitHub Release notes.
 
 ### config
 
+- **config:** every entry point finds the configuration the same way when no
+  path is given: `LOOM_CONFIG_DIR` if set, else `./config`, layered by
+  `LOOM_ENV`. `Project.load()`, `Project.check()`, `create_app()`,
+  `bootstrap_worker()`, the Lambda handler, `loom check --deploy [CONFIG]...`,
+  `loom deploy manifest [CONFIG]...`, `loom schema bootstrap` and `verify`,
+  the Alembic `env.py`, `load_store_schema()` and `LambdaTestClient()` take no
+  path. An explicit path or `config_dir=` wins; a missing directory raises
+  `ConfigError` naming the path tried, and both sources when the variable is
+  unset. `resolve_config_dir()` returns the directory. The project's
+  `pyproject.toml` is never read.
 - **config:** a built-in `file` resolver: `${file:/run/secrets/jwt.pem}` or
   `${file:s3://bucket/key.pem}` reads a local file or a cloud object with the
   reader `load_config` uses. Its errors name the error type only, never the
@@ -803,7 +2727,7 @@ by version; each release's own list is in its GitHub Release notes.
   that mutate state need a function-scoped runner on their own `tmp_path`.
 - **etl:** `ExtraFieldsMode` (`IGNORE`, `WARN`, `CAPTURE`, `ERROR`) is
   exported from `loom.etl.declarative.source`. `FromMongo.on_extra_fields` and
-  `FromDynamoDb.on_extra_fields` accept a member or its string value, as
+  `FromDynamoDB.on_extra_fields` accept a member or its string value, as
   before, and the specs they build carry the member; an unknown value raises
   the same `ValueError`.
 
@@ -817,27 +2741,36 @@ by version; each release's own list is in its GitHub Release notes.
 
 ## ⚠ Behaviour changes
 
+### jobs
+
+- A job no layer configures has the default
+  retry policy, 3 attempts (5 s first delay, factor 2, capped at 300 s), or the
+  queue's `maxReceiveCount` on a `redrive` SQS queue. A failure beyond it is
+  abandoned, logged and counted.
+- `CeleryJobTransport.send` publishes from a worker thread instead of blocking the
+  event loop; cancelling the awaiting task does not recall a send that started.
+
 ### composition
 
-- **composition:** a composed application (`create_app`, `build_application`,
-  `compose_application`, the Celery worker and every Lambda entry) builds one
-  `RuntimeExecutor`, not a throwaway one first. An `APPLICATION` provider that
-  resolves `RuntimeExecutor`, `ApplicationInvoker`, `UseCaseRegistry`,
-  `ObservabilityRuntime` or `StoreCatalog` while start-up validates the
+- **composition:** a composed application (`create_app`, `Project.compose`,
+  the Celery worker and every Lambda entry) builds one
+  `UseCaseExecutor`, not a throwaway one first. An `APPLICATION` provider that
+  resolves `UseCaseExecutor`, `ApplicationInvoker`, `UseCaseRegistry`,
+  `Observability` or `StoreCatalog` while start-up validates the
   container gets the application's own instances.
 - **composition:** a composed application logs one structured info event,
   `loom.composition.composed`, through `loom.core.logger` (logger
   `loom.composition.phases`), with `adapter`, `use_cases`, `jobs`, `backends`
-  (each store and the backend that built it), `keys`, `modules`, `overrides`,
-  `agents`, `mcp_servers`, `phase_ms` (the milliseconds of `plan`,
+  (each store and the backend that built it), `keys`, `installers`, `overrides`,
+  `agents`, `mcp_servers`, `phase_ms` (the milliseconds of `scan`, `plan`,
   `build_stores`, `register`, `analysed`, `wire_ai` and `seal`) and
   `duration_ms` (the total). It keeps the
   `[BOOT]` container and use-case compilation lines of `bootstrap_app`, and
   its `[BOOT] Registering module` line for every module it runs: the
-  caller's, the overrides, each store's repository module and the cache
+  discovered installers, the overrides, each store's repository module and the cache
   module. It no longer logs the validation and completion lines.
-- **composition (new API):** `CompositionSource.load(*config_paths, ...)`
-  loads a source as `load_source` does; `load_source` stays. `AiWiring.ABSENT`
+- **composition (new API):** `Project.load(*config_paths, ...)` loads the
+  project. `AiWiring.ABSENT`
   is the wiring of an application without agents, `AiWiring.hosted(config,
   runtime)` the wiring of a built runtime, `AiWiring.build(...)` builds the
   runtime the `ai:` section configures, `AiWiring.bind_resolvers(kernel)`
@@ -928,7 +2861,7 @@ by version; each release's own list is in its GitHub Release notes.
   reached binding that does not compile fails the seal or its first resolve.
   `UseCaseFactory.graph` is that same graph. `create_kernel` and the
   composition build their container reading through
-  `loom.core.repository.registration.classify_key` and
+  `loom.core.stores.repository.registration.classify_key` and
   `loom.core.use_case.factory.main_repository`, which gives a use case built
   through `UseCase.__init__` its main repository, with the execution kinds
   declared by `loom.core.use_case.kinds.declare_kinds` before any module
@@ -975,7 +2908,7 @@ by version; each release's own list is in its GitHub Release notes.
   passed to the application, instead of re-registering after a first
   resolve.
 - **engine (behaviour change):** each execution opens one execution context,
-  and `RuntimeExecutor.run` builds the use case or job inside it, before
+  and `UseCaseExecutor.run` builds the use case or job inside it, before
   `EXEC_START`: a constructor's `Caller()`, a per-execution adapter declaring
   `Caller()`, and the `Agent()` / `Mcp()` resolvers of `execute()` all read
   the identity of that execution, and a constructor failure raises as is with
@@ -1011,11 +2944,11 @@ by version; each release's own list is in its GitHub Release notes.
   `Unauthenticated` without one).
 - **testing:** `UseCaseTest` binds its `Agent()` and `Mcp()` doubles through
   execution resolvers and serves doubles to adapters declaring the markers too.
-- **engine (new API):** `RuntimeExecutor(builder=...)` builds the class
+- **engine (new API):** `UseCaseExecutor(builder=...)` builds the class
   `run(type)` executes; `create_kernel` passes its factory's `build`.
   `run(type, factory=...)` still works and overrides it; `factory` is now
   optional, and `run` raises `TypeError` when neither is given.
-- **engine (internal):** `RuntimeExecutor` is split by its reasons to change.
+- **engine (internal):** `UseCaseExecutor` is split by its reasons to change.
   `loom.core.engine.boundaries` runs each execution in one unit of work
   (`OpensScope`, `JoinsScope`, `WithoutUnitOfWork` or `ReadsOnItsOwn`) and
   settles its post-commit actions;
@@ -1031,12 +2964,12 @@ by version; each release's own list is in its GitHub Release notes.
   so `ComputeStep is RuleStep` and a compute step compares equal to a rule
   step with the same function. **Migration:** tell the two apart by the plan
   field holding them (`compute_steps` or `rule_steps`), not by type.
-- **engine (events):** `RuntimeEvent.status` is typed
-  `loom.core.engine.events.Status | None` and `RuntimeEvent.error_kind`
+- **engine (events):** `ExecutionEvent.status` is typed
+  `loom.core.engine.events.Status | None` and `ExecutionEvent.error_kind`
   `loom.core.engine.events.Phase | None`, both string enums with the same
   values as before (`"success"`, `"failure"`, `"rule_failure"`, `"begin"`,
   `"build"`, ...). A plain string still works at run time; a type checker
-  flags code building `RuntimeEvent(status="success")`. **Migration:** pass
+  flags code building `ExecutionEvent(status="success")`. **Migration:** pass
   `Status.SUCCESS` (and the matching `Phase` member).
 - **engine (logs):** every attempted execution logs exactly one line, its
   terminal outcome. The `[EXEC] <use case>` line logged when it started is
@@ -1044,7 +2977,7 @@ by version; each release's own list is in its GitHub Release notes.
   key on `[DONE]` / `[FAIL]`. A run refused before its unit of work opens now
   logs one `[FAIL]` with `error_kind="begin"` where it logged nothing: a plan
   that fails to compile on demand, a caller past its delegation, a writer
-  under a read-only execution, and a metrics adapter raising on the start
+  under a read-only execution, and a metrics recorder raising on the start
   event. With `debug_execution=True`, the `[STEP] <step>` lines are replaced
   by a `steps` field on the `[DONE]` or `[FAIL]` line, listing the steps run
   in order. A broken rule no longer logs its own
@@ -1074,7 +3007,7 @@ by version; each release's own list is in its GitHub Release notes.
   refused with `UndeclaredStoreWrite` before it is built, so its constructor
   no longer runs first.
 - **core:** `create_kernel` takes `agent_resolver=` and `mcp_resolver=`, bound
-  on its `RuntimeExecutor` as `bind_agent_resolver` / `bind_mcp_resolver`
+  on its `UseCaseExecutor` as `bind_agent_resolver` / `bind_mcp_resolver`
   bind them, so a standalone kernel serves an adapter declaring `Agent()` or
   `Mcp()` (a singleton one only with `ExecutionResolver`s).
 - **composition:** a use case built through `UseCase.__init__` reaches its
@@ -1126,9 +3059,9 @@ by version; each release's own list is in its GitHub Release notes.
   and `loom.core.di.graph.BINDING_REFUSALS` (the missing-binding and cycle
   refusals). **Migration:** match the new error text, and replace
   `DepToken` with the key itself.
-- **core:** `create_kernel` builds one `RuntimeExecutor`, not a throwaway one
+- **core:** `create_kernel` builds one `UseCaseExecutor`, not a throwaway one
   first, and validates its container once, with the kernel's keys bound: an
-  `APPLICATION` provider resolving `RuntimeExecutor` while it validates gets
+  `APPLICATION` provider resolving `UseCaseExecutor` while it validates gets
   the one the kernel serves, and resolving `ApplicationInvoker` or
   `UseCaseRegistry` gets the kernel's own instead of failing as unbound.
 - **deprecation:** `loom.core.bootstrap.bootstrap_app` warns with a
@@ -1159,8 +3092,8 @@ by version; each release's own list is in its GitHub Release notes.
   `load_application_config` or `add_code_path`. A test that patched them there
   patches the module that calls them instead:
   `loom.composition.phases.configure_job_service`,
-  `loom.composition.source.load_application_config` and
-  `loom.composition.source.add_code_path`. The manifest-agents check has no
+  `loom.composition.project.load_application_config` and
+  `loom.composition.project.add_code_path`. The manifest-agents check has no
   patch target any more: it runs inside the AI wiring and raises
   `ConfigError`.
 - **testing:** `HttpTestHarness.build_app` composes its application through
@@ -1170,7 +3103,7 @@ by version; each release's own list is in its GitHub Release notes.
   marker; a failing `APPLICATION` binding is still refused. Its container
   binds the `AppConfig` of a `test-harness` application in place of a private
   placeholder config, and also an inline `JobService`, `SqlQueryService`,
-  `CallerBoundSql`, `ObservabilityRuntime`, `StoreCatalog`,
+  `CallerBoundSql`, `Observability`, `StoreCatalog`,
   `UseCaseRegistry`, `ApplicationInvoker` and the unconfigured cache keys, so
   a use case injecting one of them is served. It logs the
   `loom.composition.composed` event. It no longer calls the deprecated
@@ -1190,7 +3123,7 @@ by version; each release's own list is in its GitHub Release notes.
   first composition in a process now reads them once and every later one
   not at all (4 → 1 → 0; with one store, 2 → 1 → 0). A group with no entry
   point is cached too. A distribution installed after the first lookup of its
-  group (persistence backends, AI engines, ...) is no longer seen until the
+  group (store backends, AI engines, ...) is no longer seen until the
   process restarts; a long-lived process that installs a plugin later calls
   `list_entry_points.cache_clear()` first.
 
@@ -1207,11 +3140,11 @@ by version; each release's own list is in its GitHub Release notes.
   lacking a default still raises `STATE_REQUIRED`; its message no longer
   quotes the validation error.
 - **ai:** the application's `ApplicationInvoker` is resolved once: by the
-  agent runtime when it starts, for the output hook and the conversation
+  agent host when it starts, for the output hook and the conversation
   loader, and when each engine is built, for `usecase` tools. An invoker
   registered or replaced in the container afterwards is not used. Each call
   still acts as the identity acting where it runs.
-- **ai:** the agent runtime refuses to start with `INVOKER_BOUND` when the
+- **ai:** the agent host refuses to start with `INVOKER_BOUND` when the
   container's `ApplicationInvoker` is bound to an identity
   (`AppInvoker.for_identity`), and with `USECASE_INVOKER_MISSING`, naming the
   agents, when a plan grants use cases and the container holds no invoker.
@@ -1244,7 +3177,7 @@ by version; each release's own list is in its GitHub Release notes.
   reaches, not only those in a use case's `execute()`: one declared by an
   adapter, a factory or a constructor counts, from each use case, job and
   callback that reaches it. Its server is opened and its tool filter checked
-  when the agent runtime starts, sharing the one session per server with
+  when the agent host starts, sharing the one session per server with
   every other declaration, and its agent is compiled on a Lambda jobs or
   event function (which compiles only the agents a declaration names) and
   reported by that agent's health. An unknown server or agent, an `include`
@@ -1313,6 +3246,27 @@ by version; each release's own list is in its GitHub Release notes.
 
 ### jobs
 
+- **jobs:** the inline job service honours `countdown`, `JobRetry` and failure
+  backoff, which it used to ignore: a delayed job waits on a `JobTimer`
+  (`AsyncioTimer` in an application, closed with it, which cancels the jobs
+  still waiting and logs them, by name and task id, in one line) and runs again
+  with its attempt and deferrals carried. **Any ordinary exception in an
+  inline job with a timer now runs the job up to 3 times** on the default
+  policy, waiting the backoff between attempts; `on_failure` and the failure of the handle
+  arrive only after the last attempt. To keep one attempt, set
+  `retryable = False` on the error, `jobs.<Job>.retry.max_attempts: 1`, or, in
+  tests, move the clock with `ManualTimer.advance`. A zero countdown still runs
+  at once. Starting an application with an `AsyncioTimer` logs a warning:
+  delayed jobs live in process memory and are lost when it stops, so
+  production uses Celery or SQS. A Lambda function composes no timer
+  (`Redelivery.NONE`): its inline service raises `JobDelayRefusedError` for a
+  countdown above zero, rejects a job that raises `JobRetry` as one that cannot
+  wait, and rejects a failing job at its first attempt with its own error; the
+  start-up line "Job retry policies" of that service (`transport=inline`)
+  then reports `max_attempts=1 (no redelivery)`. A Lambda function that
+  consumes an SQS queue logs a second line for the queue, `transport=sqs`. The
+  Lambda host's start-up line naming the job service is now INFO,
+  whatever the service.
 - **jobs:** an inline `JobHandle.wait()` on a failed job raises
   `JobFailedError` carrying the job's exception as `cause`, as on Celery;
   it used to raise `IndexError`. Waiting before the dispatch has run raises
@@ -1355,18 +3309,24 @@ by version; each release's own list is in its GitHub Release notes.
 - **jobs:** without `app.job_service` the job service is still chosen from the
   `celery` section, now with a `DeprecationWarning` when Celery is installed or
   configured. Set `app.job_service` to keep the choice explicit.
-- **jobs:** the Lambda SQS adapter logs the type of its job service instead
+- **jobs:** the Lambda SQS runtime logs the type of its job service instead
   of assuming Celery for anything that is not inline.
 - **jobs:** job settings belong to the application:
   `MyJob.__queue__`, `__retries__`, `__countdown__`, `__timeout__` and
   `__priority__` no longer reflect `jobs.<Job>`; read
-  `application.job_settings.of(MyJob)`. `apply_job_config`,
+  `application.job_settings.options_for(MyJob)`. `apply_job_config`,
   `apply_job_overrides`, `read_job_config`, `resolve_binding` and
   `validate_bindings` are removed, and an invalid or unknown `jobs.<Job>` key
   fails composition.
+- **jobs:** a job whose error is not `retryable=False` is attempted up to 3
+  times (the loom default) on Celery; `__retries__` defaulted to no retry. Set
+  `jobs.defaults.retry.max_attempts: 1` to keep one attempt. The Celery
+  countdown is now the job's backoff, capped at 900 s, instead of `2 ** retries`.
 
 ### stores
 
+- **stores:** a backend serving a store must implement `capabilities()` at
+  composition time, as its contract states.
 - **stores:** a repository read, a `@with_session_scope(write=False)` method
   or `operation_session(write=False)` on a store the invocation did not
   enlist (a read-only execution such as a REST `GET`, or no invocation)
@@ -1402,7 +3362,7 @@ by version; each release's own list is in its GitHub Release notes.
   invalidation asks the invocation scope instead
   (`InvocationScope.owners_of`): it waits for the commit only while the
   model's store is enlisted and its unit of work declares both
-  `transactional = True` and `phased = True`, which is all a third-party unit
+  `transactional = True` and `is_phased = True`, which is all a third-party unit
   of work now needs. A write already durable (a store not enlisted, a unit of
   work driven in a single phase, DynamoDB, Mongo without transactions) bumps
   at once, so a later failure of the invocation no longer discards it.
@@ -1411,7 +3371,7 @@ by version; each release's own list is in its GitHub Release notes.
   `InvocationScope.mutations` while an outermost `@transactional` collects
   them.
 - **stores:** the unit-of-work log events are the members of
-  `loom.core.uow.abc.UowEvent` (`UoWBegin`, `UoWCommit`, `UoWRollback`, ...,
+  `loom.core.stores.uow.abc.UowEvent` (`UoWBegin`, `UoWCommit`, `UoWRollback`, ...,
   `InvocationOutcome`); the logged strings do not change.
 - **stores:** `clear_pending_dispatches()` drops the job dispatches and
   publishes of every store of the running invocation, and never a cache
@@ -1436,7 +3396,7 @@ by version; each release's own list is in its GitHub Release notes.
   write in an open invocation with no execution running raises
   `UndeclaredStoreWrite`.
   SQLAlchemy flushes before it commits, a rollback interrupted by a second
-  cancellation is still awaited (bounded by `persistence.rollback_timeout`),
+  cancellation is still awaited (bounded by `stores.settings.rollback_timeout`),
   and Mongo never aborts after an attempted commit. The post-commit actions
   queued inside, a nested use case's job dispatches and cache invalidations
   included, run once the store has ended and by its outcome, as in an
@@ -1449,7 +3409,7 @@ by version; each release's own list is in its GitHub Release notes.
   SQLAlchemy `OperationalError`, `InterfaceError`, an invalidated connection
   or a transport timeout during `COMMIT`, and Mongo
   `UnknownTransactionCommitResult`. The connection is invalidated and only the
-  cache invalidations run. The caller gets `StoresNotCommitted`, even with
+  cache invalidations run. The caller gets `StoresNotCommittedError`, even with
   one store, caused by the driver error; job runners never retry it, and REST
   still answers 500, now with the code `stores_not_committed`.
 - **stores:** `SessionManager.active_session` and
@@ -1467,19 +3427,33 @@ by version; each release's own list is in its GitHub Release notes.
   report `NonTransactional(wrote=True)`; `delete` is conditional. Its thread
   pool starts when the store is built, shuts down when the application closes
   and starts again when it reopens.
-- **stores:** wiring API. `RuntimeExecutor(uow_factory=)` and
+- **stores:** wiring API. `UseCaseExecutor(uow_factory=)` and
   `create_kernel(uow_factory=)` become `coordinator=` (`OrderedCommits`);
-  `Recipe.backend` becomes `Recipe.default_backend`, and
-  `CompositionSource.backend(key, *, default=)` takes the store;
+  `Recipe.default_backend` becomes `Recipe.default_store_backend`, and
+  `Project.resolve_store_backend(key, *, default=)` takes the store;
   `Application.persistence` and `require_single_store` are removed. `store`
-  is required by `StoreCatalog.served_by`, `BackendRuntime`, `SessionManager`,
+  is required by `StoreCatalog.served_by`, `StorePluginContext`, `SessionManager`,
   `build_session_manager`, `MongoSessions`, `MongoUnitOfWork` and
   `MongoUnitOfWorkFactory.transactional`;
   `build_repository_registration_module` takes `default_builder=` and
   `store=`. `StoreCatalog.models_by_store` always includes `default`. Binding
   `MongoSessions` unkeyed, or a session manager keyed by store, is refused.
-  An invalid `stores` section fails in `compose_application`.
+  An invalid `stores` section fails in `Project.compose`.
   `_ROLLBACK_TIMEOUT_S` is now `ROLLBACK_TIMEOUT_S`.
+- **stores:** `create` and `create_many` on SQLAlchemy, Mongo and DynamoDB
+  store every field of the command, including the ones left at their default
+  (and `create_object` on SQLAlchemy builds the row from them). Before, a
+  field equal to its default was dropped by `omit_defaults`: a `NOT NULL`
+  SQLAlchemy column with no default of its own failed, and a Mongo document
+  or DynamoDB item lacked the field, so a filter on it missed. A field holding
+  `msgspec.UNSET` is still not stored and updates still write only what the
+  caller sent. A field whose default is `None` is now written as `null`
+  (Mongo) or a `NULL` attribute (DynamoDB) instead of being absent. `create_many` mutation events list the defaulted fields in
+  `changed_fields`. The create input derived by the REST auto-routes now makes
+  a field with a `default_factory` optional instead of required.
+- **stores:** a PostgreSQL `NOT NULL` violation through asyncpg now raises
+  `Conflict("Field '<column>' is required.")` naming the column, instead of
+  `unknown`.
 
 ### rls
 
@@ -1490,7 +3464,7 @@ by version; each release's own list is in its GitHub Release notes.
   `SQLAlchemyStoreElevation`; a hand-built kernel registers
   `ScopedElevationSink({store: SQLAlchemyStoreElevation(session_manager)})`.
   `validate_elevations(product, Mapping[StoreKey, ScopedTables])` runs in the
-  composition, and a backend plugin may expose `PersistenceWiring.elevation`.
+  composition, and a backend plugin may expose `StoreWiring.elevation`.
   A scope that is elevable or listed in `AuthzProduct.elevations` and
   declared by two stores fails at startup
   (`ELEVABLE_SCOPE_IN_SEVERAL_STORES`).
@@ -1547,6 +3521,68 @@ by version; each release's own list is in its GitHub Release notes.
 - **etl:** `StepRunnerProto` requires `seed(..., *, schema=None)`,
   `seed_temp` and `run`. `ETLScenario.apply` still calls `seed(ref, data,
   columns)` positionally when no schema is declared.
+
+## 🐛 Fixes
+
+- **model:** a model that derives its id from a business key stores the NFC form of its `str` business-key fields, the form the id hashes. `José` written in NFC and NFD gave one id but two column values, so `create_many(IGNORE)` on SQLAlchemy missed its `ON CONFLICT` target and raised `Conflict` on the primary key, and UNIQUE no longer meant one row per identity. The model normalises at construction (a value already in NFC is not written), and a repository create from a mapping does the same through `DerivedKey.complete`. `InMemoryRepository` now implements `BulkCreatable`: `create_many` raises `Conflict` and stores nothing on an existing or repeated id (`ERROR`), and with `IGNORE` skips by business key, else by primary key, as the SQLAlchemy adapter does.
+
+# 🚀 Release 11.0.1
+
+## ✨ Features
+
+### prefect
+
+- **prefect:** several deployments may group under one flow, e.g.
+  `orders-ledger/daily` and `orders-ledger/replay-model-by-day`. `etl_flow`,
+  `build_etl_flow`, `backfill_flow` and `maintenance_flow` take `deployment=`;
+  a YAML declaration sets `flow:` and `deployment:`. `etl:` with either is a
+  `ConfigError`, and so are `deployment:` without `flow:` and `flow:` alone
+  differing from the file name or the `etls:` key. The deployer registers the
+  deployment under its own name, tagged with the flow and
+  `deployment:<flow>/<deployment>`. Its entrypoint attribute is
+  `<flow>__<deployment>` with `-` replaced, and its correlation ids, manifests
+  and backfill chunk ids start with `<flow>__<deployment>`, so two deployments
+  of one flow never resume each other's steps. Grouped names are words of
+  letters and digits joined by single hyphens, so no two grouped keys collide;
+  anything else raises `ValueError` when the flow is built (a `ConfigError` in
+  YAML). An `etls:` entry next to `flow:` and `deployment:` is keyed by the
+  deployment or `<flow>/<deployment>`. `trigger.after` is checked when read,
+  by Prefect's rules only, so it may still name a deployment loom did not
+  build. A classic name containing `__` still shares its key with the matching
+  grouped pair; keep `_` out of classic names. `FlowIdentity`, exported from
+  `loom.prefect`, holds both names and the names derived from them;
+  `ETLFlowMeta` gains `deployment` and `identity`, and `NotifyEvent` gains
+  `deployment` and `label`, which the hooks fill and which heads Slack posts
+  and SNS subjects. `NotifyFilter`, exported from
+  `loom.prefect.notify`, holds a notifier's state flags; Slack and SNS take one
+  as `notify_filter`. A flow without `deployment`, or with one
+  named after the flow, keeps every name, tag, notification text and
+  correlation id it had.
+- **prefect:** a `notifications` entry takes `on_crashed` (`SlackNotifier`
+  and `SnsNotifier` too); unset, it follows `on_failure`, and `false` leaves
+  crashes to a Prefect server automation. `on_failure`, `on_completion` and
+  `on_crashed` accept a boolean written as text (`"false"`), as an
+  `${oc.env:...}` value arrives; any other value is a `ValueError`.
+
+## ⚠ Behaviour changes
+
+### prefect
+
+- **prefect:** a crashed run now notifies. Before: Prefect 3 runs
+  `on_crashed`, not `on_failure`, for a crash, so an entry with
+  `on_failure: true` never reported one. Now: each flow registers its
+  notifiers on `on_crashed` too, and every entry with `on_failure: true` and
+  no `on_crashed` reports crashes. A crash does not pause the deployment's
+  schedules. The hooks run in the flow process: a crash that kills it (OOM,
+  an ECS `SIGKILL`) or happens before the flow loads still notifies nothing
+  and needs a Prefect server automation. **Migration:** set
+  `on_crashed: false` on an entry whose crashes another channel reports.
+- **prefect:** a flow or deployment name that is empty or contains `/`
+  raises `ValueError` when the flow is built; Prefect already refused a flow
+  name with `/`. A notifications flag that is neither a boolean nor its text
+  (for example `""`) is a `ValueError` instead of reading as `false`. In a
+  YAML declaration, an `etl:` that is not a non-empty string (a number, `""`)
+  is a `ConfigError` instead of being converted or replaced by the file name.
 
 # 🚀 Releases 2.1.3 to 9.0.0
 
@@ -3688,8 +5724,8 @@ Changes since v1.9.3:
 - fix(tests): call build_capabilities with the container the engine now requires (#169)
 - fix(streaming): que un nodo de destino se pueda usar sin cast (#165)
 - feat(ai): capacidad native para las herramientas que ejecuta el proveedor del modelo (#164)
-- feat(ai): admitir servidores MCP por stdio en la configuración del despliegue (#163)
-- fix(extras): que cada extra instale lo que importa y que un proyecto vacío arranque (#162)
+- feat(ai): accept MCP servers over stdio in the deployment configuration (#163)
+- fix(extras): make each extra install what matters and let an empty project start (#162)
 # 🚀 Release 1.9.3 ([#159](https://github.com/the-reacher-data/loom-py/pull/159)) ([`eedd32c`](https://github.com/the-reacher-data/loom-py/commit/eedd32ca67be84302292aab968b5fe6dd7eb3621))
 
 

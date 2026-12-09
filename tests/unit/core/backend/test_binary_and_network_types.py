@@ -11,11 +11,12 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.dialects.postgresql import INET
 from sqlalchemy.schema import CreateTable
 
-from loom.core.backend.sqlalchemy import compile_all, get_metadata, reset_registry
-from loom.core.model import BaseModel, Bytes, ColumnField, Postgres, get_column_fields
+from loom.core.model import BaseModel, Bytes, ColumnField, ModelDeclaration, Postgres
 from loom.core.model.types import Integer
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
+from loom.core.stores.repository import CursorCodec
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
+from loom.testing import make
 
 
 class Device(BaseModel):
@@ -45,7 +46,7 @@ class TestBinaryAndNetworkTypes:
         assert "address INET NOT NULL" in ddl
 
     def test_a_bytes_annotation_is_inferred_as_bytes(self) -> None:
-        assert get_column_fields(Device)["inferred"].column_type == Bytes
+        assert make(ModelDeclaration, model=Device).column_fields["inferred"].column_type == Bytes
 
 
 @pytest.fixture
@@ -58,12 +59,14 @@ def shared_registry() -> Iterator[None]:
 
 class TestBinaryValueRoundTrip:
     @pytest.mark.usefixtures("shared_registry")
-    def test_bytes_reach_the_column_as_bytes_not_base64(self) -> None:
+    def test_bytes_reach_the_column_as_bytes_not_base64(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
         compile_all(Device)
-        repository: RepositorySQLAlchemy[Device, int] = RepositorySQLAlchemy(
+        repository: SQLAlchemyRepository[Device, int] = SQLAlchemyRepository(
             session_manager=cast(Any, SimpleNamespace(metadata=get_metadata())),
             model=Device,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
 
         row = repository.create_object(DeviceInput(fingerprint=b"\x00\xff", address="10.0.0.1"))

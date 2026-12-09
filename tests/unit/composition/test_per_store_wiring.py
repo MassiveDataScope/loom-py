@@ -5,31 +5,39 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol
 
 import pytest
 
-from loom.composition import AppConfig, Application, CompositionSource, compose_application
+from loom.composition import AppConfig, Application, Project
 from loom.core.bootstrap.bootstrap import BootstrapError
 from loom.core.command import Command
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.di.container import BindingKey, LoomContainer
+from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.discovery.base import DiscoveryResult
+from loom.core.discovery.base import AppComponents
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
-from loom.core.persistence.stores import StoreKey
-from loom.core.repository import DefaultRepositoryBuilder, RepositoryBuildContext
-from loom.core.repository.abc import RepoFor
-from loom.core.repository.sqlalchemy.backend import SQLAlchemyBackend
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
-from loom.core.repository.sqlalchemy.transactional import transactional
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_binding
+from loom.core.stores.repository import (
+    CursorCodec,
+    RepoFor,
+    RepositoryBuildContext,
+    RepositoryBuilder,
+    repository_for,
+)
 from loom.core.use_case import Input, UseCase
 from loom.core.use_case.errors import UncomposedWriteStore
-from loom.rest.fastapi.adapter import FastAPIAdapter
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestInterface
-from tests.helpers.composition import Serving, composition_source
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.transactional import transactional
+from loom.testing import make
+from tests.helpers.composition import Serving, composition_project
 
 pytestmark = pytest.mark.timeout(30)
 
@@ -114,24 +122,31 @@ class _ViaDefaultService(UseCase[AcmeLedgerStoreEntry, bool]):
         return await self.service.joined()
 
 
-def _source(databases: tuple[Path, Path], second: str = _LEDGER) -> CompositionSource:
+def _project(databases: tuple[Path, Path], second: str = _LEDGER) -> Project:
     default, other = databases
     stores = {
         "default": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{default}"},
         second: {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{other}"},
     }
     ctx = ConfigContext.from_dict(
-        {"stores": stores, "persistence": {"cursors": {"signing": "ephemeral"}}}
+        {
+            "stores": {**stores, "settings": {"cursors": {"signing": "ephemeral"}}},
+        }
     )
-    return composition_source(ctx, app=AppConfig(name="ledger"))
+    return composition_project(ctx, app=AppConfig(name="ledger"))
 
 
 def _compose(
     databases: tuple[Path, Path], modules: tuple[Callable[[LoomContainer], None], ...] = ()
 ) -> Application:
     use_cases = (_RecordEntry, _ViaLedgerService, _ViaDefaultService)
-    adapter = Serving(_Account, AcmeLedgerStoreEntry, use_cases=use_cases)
-    return compose_application(_source(databases), adapter, modules=(_services, *modules))
+    adapter = Serving(
+        _Account,
+        AcmeLedgerStoreEntry,
+        use_cases=use_cases,
+        overrides=(_services, *modules),
+    )
+    return _project(databases).compose(adapter)
 
 
 def _rows(database: Path) -> dict[str, int]:
@@ -141,12 +156,36 @@ def _rows(database: Path) -> dict[str, int]:
 
 
 class _RecordingBuilder:
-    def __init__(self) -> None:
+    def __init__(self, store: StoreKey) -> None:
+        self.store = store
         self.models: set[type[Any]] = set()
 
-    def __call__(self, context: RepositoryBuildContext) -> object:
+    def __call__(self, context: RepositoryBuildContext, /) -> object:
+        assert context.container is not None
+        builder = make(
+            SQLAlchemyRepositoryBuilder,
+            session_manager=context.container.resolve(store_binding(SessionManager, self.store)),
+            cursor_codec=context.container.resolve(CursorCodec),
+        )
         self.models.add(context.model)
-        return object()
+        return builder(context)
+
+
+class AcmeLedgerStoreTransfer(BaseModel):
+    __tablename__ = "per_store_transfers"
+    __store__ = "ledger"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+
+
+class TransferLookup(Protocol):
+    def lookup(self) -> str: ...
+
+
+@repository_for(AcmeLedgerStoreTransfer)
+class _TransferRepository(SQLAlchemyRepository[AcmeLedgerStoreTransfer, int], TransferLookup):
+    def lookup(self) -> str:
+        return "transfer"
 
 
 class AcmeBackendNamedAudit(BaseModel):
@@ -164,15 +203,17 @@ class _Entries(RestInterface[AcmeLedgerStoreEntry]):
 _SQLITE_LEDGER = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///:memory:"}
 
 
-def _rest_source(stores: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> CompositionSource:
-    discovered = DiscoveryResult(
-        models=(AcmeLedgerStoreEntry,), use_cases=(), interfaces=cast(Any, (_Entries,))
+def _rest_project(stores: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Project:
+    discovered = AppComponents(models=(AcmeLedgerStoreEntry,), use_cases=(), classes=(_Entries,))
+    monkeypatch.setattr(
+        "loom.composition.project.PackageScanner.discover", lambda self, agents=None: discovered
     )
-    monkeypatch.setattr("loom.composition.source.discover", lambda config: discovered)
     ctx = ConfigContext.from_dict(
-        {"stores": stores, "persistence": {"cursors": {"signing": "ephemeral"}}}
+        {
+            "stores": {**stores, "settings": {"cursors": {"signing": "ephemeral"}}},
+        }
     )
-    return composition_source(ctx, app=AppConfig(name="ledger"))
+    return composition_project(ctx, app=AppConfig(name="ledger"))
 
 
 class _AuditRow(BaseModel):
@@ -226,14 +267,14 @@ def _compose_audit(tmp_path: Path, component: type[object]) -> Application:
         "ledger": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{tmp_path / 'ledger.db'}"},
     }
     ctx = ConfigContext.from_dict(
-        {"stores": stores, "persistence": {"cursors": {"signing": "ephemeral"}}}
+        {
+            "stores": {**stores, "settings": {"cursors": {"signing": "ephemeral"}}},
+        }
     )
-    source = composition_source(ctx, app=AppConfig(name="audit"))
+    project = composition_project(ctx, app=AppConfig(name="audit"))
     jobs = (component,) if issubclass(component, Job) else ()
     use_cases = () if jobs else (component,)
-    return compose_application(
-        source, Serving(_AuditRow, AcmeLedgerStoreEntry, use_cases=use_cases, jobs=jobs)
-    )
+    return project.compose(Serving(_AuditRow, AcmeLedgerStoreEntry, use_cases=use_cases, jobs=jobs))
 
 
 class TestPerStoreWiring:
@@ -272,7 +313,7 @@ class TestPerStoreWiring:
         self, application: Application, databases: tuple[Path, Path]
     ) -> None:
         async with application.running():
-            await application.kernel.app.invoke(_RecordEntry, payload={"name": "e"})
+            await application.kernel.invoker.invoke(_RecordEntry, payload={"name": "e"})
 
         assert [_rows(database) for database in databases] == [
             {"per_store_accounts": 0},
@@ -284,7 +325,7 @@ class TestPerStoreWiring:
         application: Application,
     ) -> None:
         async with application.running():
-            joined = await application.kernel.app.invoke(_ViaLedgerService)
+            joined = await application.kernel.invoker.invoke(_ViaLedgerService)
 
         assert joined is True
 
@@ -294,21 +335,20 @@ class TestPerStoreWiring:
     ) -> None:
         async with application.running():
             with pytest.raises(UndeclaredStoreWrite, match="default"):
-                await application.kernel.app.invoke(_ViaDefaultService)
+                await application.kernel.invoker.invoke(_ViaDefaultService)
 
     @pytest.mark.parametrize(
-        ("key", "served"),
+        ("store", "served"),
         [
-            pytest.param(DefaultRepositoryBuilder, _Account, id="default-store"),
-            pytest.param(
-                (DefaultRepositoryBuilder, _LEDGER), AcmeLedgerStoreEntry, id="ledger-store"
-            ),
+            pytest.param(DEFAULT_STORE, _Account, id="default-store"),
+            pytest.param(_LEDGER, AcmeLedgerStoreEntry, id="ledger-store"),
         ],
     )
     def test_a_caller_builder_builds_the_repositories_of_its_store_only(
-        self, databases: tuple[Path, Path], key: BindingKey, served: type[BaseModel]
+        self, databases: tuple[Path, Path], store: StoreKey, served: type[BaseModel]
     ) -> None:
-        builder = _RecordingBuilder()
+        builder = _RecordingBuilder(store)
+        key = store_binding(RepositoryBuilder, store)
 
         container = _compose(
             databases, (lambda c: c.register_instance(key, builder),)
@@ -317,6 +357,22 @@ class TestPerStoreWiring:
             container.resolve_repo(model)
 
         assert builder.models == {served}
+
+    def test_a_swapped_store_builder_builds_the_registered_family_repositories_of_its_store(
+        self, databases: tuple[Path, Path]
+    ) -> None:
+        builder = _RecordingBuilder(_LEDGER)
+        key = store_binding(RepositoryBuilder, _LEDGER)
+        adapter = Serving(
+            _Account,
+            AcmeLedgerStoreTransfer,
+            overrides=(lambda c: c.register_instance(key, builder),),
+        )
+
+        container = _project(databases).compose(adapter).kernel.container
+        capability = container.resolve(TransferLookup)
+
+        assert (capability.lookup(), builder.models) == ("transfer", {AcmeLedgerStoreTransfer})
 
     async def test_two_stores_on_one_backend_keep_one_readiness_probe_each(
         self,
@@ -333,23 +389,23 @@ class TestPerStoreWiring:
         def build(*args: object) -> None:
             raise AssertionError("a store was built")
 
-        monkeypatch.setattr(SQLAlchemyBackend, "build", build)
-        source, adapter = _source(databases, second="sqlalchemy"), Serving(AcmeBackendNamedAudit)
+        monkeypatch.setattr(SQLAlchemyStorePlugin, "build", build)
+        source, adapter = _project(databases, second="sqlalchemy"), Serving(AcmeBackendNamedAudit)
 
         with pytest.raises(ConfigError, match=r"stores\.sqlalchemy would report its readiness"):
-            compose_application(source, adapter)
+            source.compose(adapter)
 
     def test_autocrud_routes_of_a_model_follow_the_backend_of_its_store(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        source = _rest_source(
+        project = _rest_project(
             {"default": {"backend": "none"}, "ledger": _SQLITE_LEDGER}, monkeypatch
         )
 
-        application = compose_application(source, FastAPIAdapter())
+        application = project.compose(FastAPIRuntime())
 
-        assert {route.path for route in _Entries.routes} >= {"/", "/{id}"}
+        assert {route.path for route in _Entries.declared_routes()} >= {"/", "/{id}"}
         assert application.kernel.container.resolve_repo(AcmeLedgerStoreEntry) is not None
 
     def test_autocrud_routes_of_a_model_in_a_store_without_repositories_are_refused(
@@ -357,11 +413,14 @@ class TestPerStoreWiring:
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         stores = {"default": _SQLITE_LEDGER, "ledger": {"backend": "none"}}
-        source = _rest_source(stores, monkeypatch)
-        adapter = FastAPIAdapter()
+        project = _rest_project(stores, monkeypatch)
+        adapter = FastAPIRuntime()
 
-        with pytest.raises(RuntimeError, match=r"stores\.ledger\.backend 'none' serves no"):
-            compose_application(source, adapter)
+        with pytest.raises(
+            ConfigError,
+            match="AcmeLedgerStoreEntry belongs to store 'ledger', a connection-only none store",
+        ):
+            project.compose(adapter)
 
     async def test_a_job_without_a_main_model_writes_to_the_store_it_declares(
         self, tmp_path: Path

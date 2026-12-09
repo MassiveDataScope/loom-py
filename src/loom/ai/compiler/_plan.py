@@ -34,9 +34,8 @@ from loom.core.engine.compilable import Compilable
 from loom.core.identity import Identity
 from loom.core.model import LoomFrozenStruct, LoomType
 from loom.core.model.redaction import Secret
-from loom.core.sql.abc import RoleNotAllowedError, RolesNotBoundError
-from loom.core.sql.config import SqlConnectionConfig
-from loom.core.sql.roles import resolve_query_roles
+from loom.core.stores.sql.abc import RoleNotAllowedError, RolesNotBoundError
+from loom.core.stores.sql.config import SqlConnectionConfig
 
 
 class CompiledOutput(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -119,24 +118,12 @@ class CompiledSqlCapability(LoomFrozenStruct, frozen=True, kw_only=True):
                 bound to this connection, or none of its roles is allowlisted.
         """
         try:
-            roles = resolve_query_roles(
-                identity,
-                connection=self.connection,
-                roles_bound=True,
-                allowed_roles=frozenset(self.config.allowed_roles),
-                requested_roles=None,
-            )
+            return self.config.roles_for_identity(self.connection, identity, None)
         except (RolesNotBoundError, RoleNotAllowedError) as exc:
             raise AgentRunError(
                 AgentRunErrorCode.UNAUTHORIZED,
                 f"the caller may not query the {self.connection!r} connection",
             ) from exc
-        if not roles:
-            raise AgentRunError(
-                AgentRunErrorCode.UNAUTHORIZED,
-                f"no role of the caller is allowlisted on the {self.connection!r} connection",
-            )
-        return roles
 
 
 class CompiledRemoteAuth(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -400,7 +387,7 @@ class CompiledOutputHook(CompiledUseCaseCall, frozen=True, kw_only=True):
 
     The compiler proves that every required, user-supplied name of the use
     case's Input is one of :data:`HOOK_OUTPUT_FIELD` or
-    :data:`HOOK_CONTEXT_FIELDS`, so the runtime never discovers a missing
+    :data:`HOOK_CONTEXT_FIELDS`, so the host never discovers a missing
     field at the end of a run.
     """
 

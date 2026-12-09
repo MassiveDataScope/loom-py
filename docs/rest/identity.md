@@ -19,11 +19,11 @@ from loom.core.identity import Identity, current_identity
 
 identity = current_identity()
 
-identity.is_authenticated          # False for the anonymous caller
-identity.subject                   # stable caller id, "" when anonymous
-identity.has_role("role_admin")    # exact match, never a prefix
-identity.attribute("email")        # verified string attribute, or None
-identity.mechanism                 # "jwt", "api-key", ... — audit only
+identity.is_authenticated  # False for the anonymous caller
+identity.subject  # stable caller id, "" when anonymous
+identity.has_role("role_admin")  # exact match, never a prefix
+identity.attribute("email")  # verified string attribute, or None
+identity.mechanism  # "jwt", "api-key", ... — audit only
 ```
 
 Two accessors fail closed instead of returning `None`:
@@ -105,7 +105,7 @@ explicitly — the framework never substitutes it.
 The most common use of the caller is not a role check but a data boundary:
 
 ```python
-from loom.core.repository.abc.query import FilterGroup, FilterOp, FilterSpec, QuerySpec
+from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec, QuerySpec
 
 
 def owned_by(query: QuerySpec, subject: str) -> QuerySpec:
@@ -139,14 +139,14 @@ in every use case:
 ```python
 class ReportsInterface(RestInterface[Report]):
     prefix = "/reports"
-    requires_roles = ("report_reader",)          # default for every route
+    requires_roles = ("report_reader",)  # default for every route
     routes = (
         RestRoute(use_case=ListReportsUseCase, method="GET", path="/"),
         RestRoute(
             use_case=PurgeReportsUseCase,
             method="DELETE",
             path="/",
-            requires_roles=("report_admin",),    # route wins over the interface
+            requires_roles=("report_admin",),  # route wins over the interface
         ),
     )
 ```
@@ -258,12 +258,14 @@ read once at startup, so rotating one takes a restart.
 
 `signing_key` is the key itself, as a `Secret`: a PEM private key for RS*, PS*, ES* and
 EdDSA, a secret of at least the hash size for HS*. Bound from configuration, a
-placeholder resolves it; built in code, wrap it:
+placeholder resolves it; built in code, wrap it. In code the algorithm is a
+`JwtAlgorithm` member (`from loom.http.auth.keys import JwtAlgorithm`); configuration
+writes its value, such as `EdDSA`:
 
 ```python
 config = JwtIssuerConfig(
     signing_key=Secret(Path("/run/secrets/jwt.pem").read_text()),
-    algorithm="EdDSA",
+    algorithm=JwtAlgorithm.EDDSA,
     audience="my-api",
     issuer="my-gateway",
     roles_claim="loom_sql_roles",
@@ -285,7 +287,7 @@ does not fail loudly. Derive it instead:
 ```python
 issuer = JwtIssuerConfig(
     signing_key=Secret(signing_pem),
-    algorithm="EdDSA",
+    algorithm=JwtAlgorithm.EDDSA,
     kid="2026-09",
     audience="orders-api",
     issuer="https://auth.example.com",
@@ -293,7 +295,7 @@ issuer = JwtIssuerConfig(
     typ="at+jwt",
 )
 auth = JwtAuthConfig.for_issuer(
-    issuer, previous_keys={"2026-08": JwtPublicKey(alg="EdDSA", pem=previous_public_pem)}
+    issuer, previous_keys={"2026-08": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=previous_public_pem)}
 )
 ```
 
@@ -307,11 +309,11 @@ issuer shares its secret instead.
 
 ### A mechanism of your own
 
-Implement {class}`~loom.rest.auth.Authenticator` and hand it to `create_app`:
+Implement {class}`~loom.http.auth.abc.Authenticator` and hand it to `create_app`:
 
 ```python
 from loom.core.identity import Identity
-from loom.rest.auth import Authenticator, RequestCredentials
+from loom.http.auth.abc import Authenticator, RequestCredentials
 
 
 class ApiKeyAuthenticator:
@@ -325,7 +327,7 @@ class ApiKeyAuthenticator:
         key = credentials.header("x-api-key")
         owner = await self._keys.owner_of(key) if key else None
         if owner is None:
-            return None                      # a refusal, with no reason attached
+            return None  # a refusal, with no reason attached
         return Identity(
             subject=owner.id,
             roles=owner.roles,
@@ -349,15 +351,15 @@ without `custom: true`, `custom: true` without an `authenticator`, and
   whether the caller exists at all.
 - Returning `None` is a refusal. It carries no reason on purpose: the `401` must not
   say which part of the credentials failed.
-- Raising {class}`~loom.rest.auth.AuthenticationUnavailable` means the credentials
+- Raising {class}`~loom.http.auth.errors.AuthenticationUnavailable` means the credentials
   cannot be checked right now — the identity provider's key set, the key store or a
   revocation list is unreachable. The request answers `503` with
   `code: service_unavailable`, a fixed message and the `trace_id`, and no
   `WWW-Authenticate` challenge, so clients keep credentials that are still valid. The
   exception's message and its chained cause go to the server log at `WARNING`, never
   to the caller. Raised outside an authenticator — from a use case, for instance —
-  {class}`~loom.rest.errors.HttpErrorMapper` answers `503` with a fixed message and
-  logs the exception's, like any `5xx` `LoomError`. Any other exception from an authenticator keeps
+  {class}`~loom.http.errors.HttpErrorMapper` answers `503` with a fixed message and
+  logs the exception's, like any `5xx` `CodedError`. Any other exception from an authenticator keeps
   answering `500`.
 
   ```python
@@ -413,9 +415,13 @@ app:
   with no end takes the worker down. The cap is enforced by a middleware — it covers
   routes the application mounted by hand too — and endpoints with a stricter budget,
   such as the SQL one, apply theirs on top.
-- **Pagination.** `?limit=` is clamped to `RestApiDefaults.max_limit` (1000 by
-  default) and `?page=` must be a positive integer; anything else answers `400`
-  instead of reaching the database as a full scan.
+- **Pagination.** Both adapters clamp the requested limit, or the default of 50
+  when `?limit=` is omitted, to `app.rest.defaults.max_limit` (1000 by default).
+  FastAPI advertises the same maximum and effective default in OpenAPI.
+  Nonpositive `limit` or `page` values return `400`. A route that resolves to
+  `cursor` needs a codec configured under `stores.settings.cursors` before the
+  application can start. Explicit `pagination_mode: offset` on a route takes
+  precedence over an inherited cursor mode.
 - **CORS** is only mounted when the section exists. `allow_origins: ["*"]` together
   with `allow_credentials: true` fails at config parse: Starlette does not reject that
   pair, it starts reflecting the caller's `Origin` and allowing credentials, which
@@ -426,18 +432,21 @@ app:
   `[A-Za-z0-9._-]{1,128}`; anything else is replaced by a generated one, because the
   value is echoed back and reaches every log line.
 
-Fields of your own — an audit `request_id`, a tenant — join every log line the same
-way through `loom.core.logger.log_context`, without importing the logging backend.
+Fields of your own — an audit `request_id`, a tenant — join every log record the same
+way through `loom.core.logger.log_context`, whoever emits it (see the
+[logging guide](../guides/logging.md)).
 The values belong to the current task, so concurrent requests never see each other's,
 and each key regains its previous value when the block exits, even by exception:
 
 ```python
-from loom.core.logger import get_logger, log_context
+import logging
 
-logger = get_logger(__name__)
+from loom.core.logger import log_context
+
+logger = logging.getLogger(__name__)
 
 with log_context(request_id=audit_request_id):
-    logger.info("audit.recorded")  # carries request_id; stdlib records too, once configure_logging has run
+    logger.info("audit.recorded")  # carries request_id
 ```
 
 ---
@@ -450,10 +459,10 @@ envelope:
 ```python
 class ExportUseCase(UseCase[Export, None]):
     async def execute(self, jobs: JobService = ..., caller: Identity = Caller()) -> None:
-        jobs.dispatch(BuildExportJob, payload={"format": "csv"})
+        jobs.dispatch_after_commit(BuildExportJob, payload={"format": "csv"})
 ```
 
-`dispatch` captures the caller at registration time, the worker republishes it for the
+`dispatch_after_commit` captures the caller at registration time, the worker republishes it for the
 whole task and hands it to the executor, and a job dispatching another job propagates
 the same caller onward.
 

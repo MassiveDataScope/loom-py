@@ -9,10 +9,15 @@ letting every pillar contribute its own section to the document.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
+
+from loom.core.errors import InvalidValue
+from loom.core.symbols import import_symbol
 
 INTROSPECTION_STATE_ATTR = "loom_introspection"
 """Attribute an application stores its :class:`AppIntrospection` under."""
+
+_IDENTITY_SECTION = "app"
 
 
 class IntrospectionError(Exception):
@@ -20,7 +25,7 @@ class IntrospectionError(Exception):
 
 
 class DescribeContributor(Protocol):
-    """One pillar's contribution to :func:`~loom.core.introspection.describe_app`."""
+    """One pillar's contribution to :meth:`AppIntrospection.describe`."""
 
     def __call__(self, subject: Any, /) -> Any:
         """Project the pillar's compiled state into a JSON-encodable value.
@@ -52,6 +57,29 @@ class ContributorRef:
     contributor: str
     subject: object
 
+    def resolve(self) -> DescribeContributor:
+        """Import the contributor this reference names.
+
+        Returns:
+            The callable the ``module:callable`` reference points at.
+
+        Raises:
+            IntrospectionError: If the reference cannot be imported or its
+                target is not callable.
+        """
+        try:
+            candidate = import_symbol(self.contributor)
+        except (InvalidValue, ImportError, AttributeError) as exc:
+            raise IntrospectionError(
+                f"contributor {self.contributor!r} of section {self.section!r} "
+                f"cannot be resolved: {exc}"
+            ) from exc
+        if not callable(candidate):
+            raise IntrospectionError(
+                f"contributor {self.contributor!r} of section {self.section!r} is not callable."
+            )
+        return cast("DescribeContributor", candidate)
+
 
 @dataclass(frozen=True)
 class AppIntrospection:
@@ -66,3 +94,37 @@ class AppIntrospection:
     name: str
     version: str
     contributors: tuple[ContributorRef, ...] = ()
+
+    def describe(self) -> dict[str, Any]:
+        """Describe the application as one JSON-encodable document.
+
+        The identity always appears under ``"app"``; every contributor adds its
+        projection under its own section, in declaration order.  References are
+        imported when described, by :meth:`ContributorRef.resolve`,
+        which is what keeps ``loom.core`` free of pillar imports.
+
+        Returns:
+            Mapping of section name to contribution, starting with ``"app"``.
+
+        Raises:
+            IntrospectionError: When a reference cannot be resolved (malformed, or
+                its module or attribute is missing), its target is not callable, a
+                section is declared twice, or a section is the reserved ``"app"``.
+
+        Example::
+
+            AppIntrospection(name="billing", version="1.4.0").describe()
+            # {'app': {'name': 'billing', 'version': '1.4.0'}}
+        """
+        document: dict[str, Any] = {_IDENTITY_SECTION: {"name": self.name, "version": self.version}}
+        for ref in self.contributors:
+            if ref.section == _IDENTITY_SECTION:
+                raise IntrospectionError(
+                    f"section {ref.section!r} is reserved for the application identity."
+                )
+            if ref.section in document:
+                raise IntrospectionError(
+                    f"section {ref.section!r} is declared by more than one contributor."
+                )
+            document[ref.section] = ref.resolve()(ref.subject)
+        return document

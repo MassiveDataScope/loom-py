@@ -10,11 +10,12 @@ import ipaddress
 from collections.abc import Mapping
 from datetime import date, datetime, time
 from decimal import Decimal
-from functools import cache
-from typing import Any, TypeVar, get_args, get_origin
+from typing import Any, TypeVar, cast, get_args, get_origin
 from uuid import UUID
 
 import msgspec
+
+from loom.core.model.class_store import stored_on_class
 
 StructT = TypeVar("StructT", bound=msgspec.Struct)
 _NATIVE_COLUMN_TYPES = (bytes, datetime, date, time, Decimal, UUID)
@@ -34,18 +35,15 @@ def _nested_struct(annotation: Any) -> type[msgspec.Struct] | None:
     origin = get_origin(annotation)
     if isinstance(origin, type) and issubclass(origin, Mapping):
         return None
-    for arg in get_args(annotation):
-        nested = _nested_struct(arg)
-        if nested is not None:
-            return nested
-    return None
+    candidates = {_nested_struct(arg) for arg in get_args(annotation)} - {None}
+    return next(iter(candidates)) if len(candidates) == 1 else None
 
 
-@cache
-def _field_plan(struct_type: type[msgspec.Struct]) -> _FieldPlan:
+@stored_on_class("__loom_column_conversion_plan__")
+def _field_plan(struct_type: type) -> _FieldPlan:
     return {
         field.name: (field.encode_name or field.name, _nested_struct(field.type))
-        for field in msgspec.structs.fields(struct_type)
+        for field in msgspec.structs.fields(cast("type[msgspec.Struct]", struct_type))
     }
 
 

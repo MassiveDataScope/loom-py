@@ -91,7 +91,7 @@ class DependencyPath:
             return ResolutionError(f"No binding registered for: {describe_key(key)}")
         return DependencyGraphError(f"{self}: no binding is registered for it")
 
-    def revisits(self) -> bool:
+    def has_revisit(self) -> bool:
         """Whether the end of this path is held earlier, since its last call edge.
 
         A call edge runs its target in another execution, so a loop through one builds.
@@ -137,13 +137,13 @@ def _refuse_missing_binding(node: Node, path: DependencyPath, graph: DependencyG
 
 def _refuse_cycle(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
     """The construction since the last call edge reaches a node it already holds."""
-    return "dependency cycle" if path.revisits() else None
+    return "dependency cycle" if path.has_revisit() else None
 
 
 def _refuse_captive(node: Node, path: DependencyPath, graph: DependencyGraph) -> str | None:
     """A singleton holds a binding built per execution."""
     scope = graph.scope(node)
-    if scope is not None and scope.per_execution and graph.held_by_singleton(path):
+    if scope is not None and scope.is_per_execution and graph.held_by_singleton(path):
         return "an APPLICATION binding cannot hold a per-execution one"
     return None
 
@@ -243,6 +243,24 @@ def _refuse_ungranted_kind(node: Node, path: DependencyPath, graph: DependencyGr
     return None
 
 
+def _refuse_unserved_contract(
+    node: Node, path: DependencyPath, graph: DependencyGraph
+) -> str | None:
+    """A mapped main repository does not serve the constructor's declared contract."""
+    for name, dependency in graph.constructor(node):
+        match dependency:
+            case RepoDependency(model, contract) if (
+                contract is not None
+                and graph.repository(model) is not None
+                and not graph.repository_serves(model, contract)
+            ):
+                return (
+                    f"{name}: {describe_key(contract)} is not served by "
+                    f"the repository of {model.__qualname__}"
+                )
+    return None
+
+
 _CONSTRUCTION_REFUSALS: tuple[Refusal, ...] = (
     _refuse_cycle,
     _refuse_captive,
@@ -256,13 +274,18 @@ LENIENT_REFUSALS: tuple[Refusal, ...] = (*_CONSTRUCTION_REFUSALS, _refuse_unreso
 UNREACHED_REFUSALS: tuple[Refusal, ...] = (*_CONSTRUCTION_REFUSALS, _refuse_ungranted_kind)
 """Why seal leaves unbuilt a singleton no root reaches: a construction refusal, or a kind."""
 
-BINDING_REFUSALS: tuple[Refusal, ...] = (_refuse_missing_binding, _refuse_cycle)
-"""A key with no binding, a main repository's capability included, or a cycle."""
+BINDING_REFUSALS: tuple[Refusal, ...] = (
+    _refuse_missing_binding,
+    _refuse_cycle,
+    _refuse_unserved_contract,
+)
+"""Missing bindings, construction cycles and unserved main-repository contracts."""
 
 REFUSALS: tuple[Refusal, ...] = (
     _refuse_missing_binding,
     *_CONSTRUCTION_REFUSALS,
     _refuse_unresolvable,
+    _refuse_unserved_contract,
 )
 """The structural refusals, in the order they win; unresolvable parameters on every class."""
 
@@ -326,8 +349,11 @@ class DependencyGraph:
                     constructor = self.reader.built_by_loom(cls)
                 case KeyNode(key):
                     binding = self.binding(key)
-                    provider = None if binding is None else binding.provider
-                    constructor = self.reader.dependencies(provider)
+                    if binding is not None and binding.target is not None:
+                        constructor = (("target", KeyDependency(binding.target)),)
+                    else:
+                        provider = None if binding is None else binding.provider
+                        constructor = self.reader.dependencies(provider)
             self._constructors[node] = constructor
         return constructor
 
@@ -341,11 +367,15 @@ class DependencyGraph:
                     yield f"{name}: {annotation!r} names nothing the container can serve"
 
     def scope(self, node: Node) -> Scope | None:
-        """The scope of *node*'s binding; ``None`` for a class or an unbound key."""
+        """The scope of *node*'s binding, taking an alias's from its target; ``None`` if none."""
         match node:
             case KeyNode(key):
                 binding = self.binding(key)
-                return None if binding is None else binding.scope
+                if binding is None:
+                    return None
+                if binding.target is not None:
+                    return self.scope(KeyNode(binding.target))
+                return binding.scope
         return None
 
     def binding(self, key: object) -> _Binding | None:
@@ -355,6 +385,16 @@ class DependencyGraph:
     def repository(self, model: type[Any]) -> object | None:
         """The key *model*'s repository is mapped to; ``None`` when no mapping is."""
         return self._repo_bindings.get(model)
+
+    def is_alias_of(self, key: object, target: object) -> bool:
+        """Return whether *key* aliases *target* directly."""
+        binding = self.binding(key)
+        return binding is not None and binding.target == target
+
+    def repository_serves(self, model: type[Any], contract: object) -> bool:
+        """Return whether *contract* aliases the mapped repository of *model*."""
+        repository = self.repository(model)
+        return repository is not None and self.is_alias_of(contract, repository)
 
     def held_by_singleton(self, path: DependencyPath) -> bool:
         """Whether an ``APPLICATION`` binding holds the end of *path*; a call edge stops the search.
@@ -413,10 +453,11 @@ class DependencyGraph:
 
         for root in roots:
             visit(root, DependencyPath(root))
+        root_set = frozenset(roots)
         warnings = tuple(
             DependencyUnresolvable(f"{node} -> {reason}")
             for node in reachable
-            if node not in roots
+            if node not in root_set
             for reason in self.unresolvable(node)
         )
         return GraphAnalysis(
@@ -428,12 +469,10 @@ class DependencyGraph:
             match dependency:
                 case KeyDependency(key):
                     yield Edge(KeyNode(key), name)
-                case RepoDependency(model, contract):
+                case RepoDependency(model):
                     repository = self.repository(model)
                     if repository is not None:
                         yield Edge(KeyNode(repository), name)
-                    if contract is not None:
-                        yield Edge(KeyNode(contract), name)
                 case ExecutionBinding(kind=kind, annotation=annotation):
                     calls = kind.called_classes(annotation)
                     yield from (Edge(ClassNode(cls), name, True) for cls in calls)

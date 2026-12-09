@@ -17,12 +17,12 @@ FastAPI adapter
 .. autosummary::
    :toctree: generated
 
-   loom.rest.fastapi
-   loom.rest.fastapi.app
-   loom.rest.fastapi.router_runtime
-   loom.rest.fastapi.openapi
-   loom.rest.fastapi.response
-   loom.rest.fastapi.sql
+   loom.http.fastapi
+   loom.http.fastapi.runtime
+   loom.http.fastapi.rest.router
+   loom.http.fastapi.rest.openapi
+   loom.http.fastapi.response
+   loom.http.fastapi.sql.endpoints
 
 Request edge
 ------------
@@ -30,8 +30,8 @@ Request edge
 .. autosummary::
    :toctree: generated
 
-   loom.rest.middleware
-   loom.rest.cors
+   loom.http.asgi
+   loom.http.cors
 
 Authentication
 --------------
@@ -39,4 +39,4 @@ Authentication
 .. autosummary::
    :toctree: generated
 
-   loom.rest.auth
+   loom.http.auth

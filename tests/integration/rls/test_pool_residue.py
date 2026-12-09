@@ -11,15 +11,14 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.identity import Identity, reset_identity, set_identity
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.sqlalchemy.rls import (
-    create_schema,
+from loom.core.stores.database import PoolConfig
+from loom.stores.sqlalchemy.rls import (
+    DeferredScopedSettings,
     install_pool_reset,
     register_scope_source,
-    rls_session_settings,
 )
-from loom.core.repository.sqlalchemy.rls.sources import clear_scope_sources
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import BootstrapFactory, application_for
 
@@ -58,15 +57,15 @@ class TestPoolResidue:
     ) -> None:
         database = await scoped_database(notes.SCHEMA)
         application = application_for(notes, database, tmp_path)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         await _seed(database.bypass)
 
-        manager = SessionManager(
+        manager = open_session_manager_at(
             database.write,
-            session_settings=rls_session_settings(application),
-            pool_size=1,
-            max_overflow=0,
-            store=DEFAULT_STORE,
+            session_settings=DeferredScopedSettings.from_schema(application).provider(
+                application.scoped
+            ),
+            pool=PoolConfig(size=1, max_overflow=0),
         )
         install_pool_reset(manager.engine)
         token = set_identity(Identity(subject=U1))
@@ -91,4 +90,4 @@ class TestPoolResidue:
                 assert (await raw.execute(text(owner))).scalar() == ""
         finally:
             reset_identity(token)
-            await manager.dispose()
+            await manager.close()

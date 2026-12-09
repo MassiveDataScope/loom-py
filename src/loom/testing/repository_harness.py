@@ -6,11 +6,12 @@ from typing import Any
 
 import msgspec
 
-from loom.core.repository import get_repository_registration
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.registry import RepositoryBuildContext
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.core.errors import UnknownKey
+from loom.core.stores.repository import CursorCodec, get_repository_registration
+from loom.core.stores.repository.registry import RepositoryBuildContext, RepositoryRegistration
+from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.session_manager import SessionManager
 
 ScenarioDict = dict[str, list[msgspec.Struct]]
 
@@ -50,8 +51,9 @@ class RepositoryIntegrationHarness:
         for entity_name in execution_order:
             entity_context = self._entities.get(entity_name)
             if entity_context is None:
-                raise ValueError(
-                    f"Entity '{entity_name}' is not registered in RepositoryIntegrationHarness"
+                raise UnknownKey(
+                    "an entity in the execution order is not registered in "
+                    "RepositoryIntegrationHarness"
                 )
             for contract in scenario.get(entity_name, []):
                 await entity_context.repository.create(contract)
@@ -67,6 +69,12 @@ def build_repository_harness(
 ) -> RepositoryIntegrationHarness:
     """Build a repository integration harness with generic/default repositories.
 
+    A supplied repository is used as is. Otherwise a model's repository is
+    built the way a SQLAlchemy store builds it: by the registered builder when
+    one is declared, as the registered ``SQLAlchemyRepository`` subclass or a
+    plain ``SQLAlchemyRepository`` over the session manager, or, for a
+    registered class outside that family, with no arguments.
+
     Args:
         session_manager: Shared SQLAlchemy session manager.
         cursor_codec: Codec the default repositories issue and verify cursors
@@ -78,24 +86,21 @@ def build_repository_harness(
     Returns:
         Configured repository integration harness.
     """
+    store_builder = SQLAlchemyRepositoryBuilder(
+        session_manager=session_manager, cursor_codec=cursor_codec
+    )
     entities: dict[str, EntityHarness] = {}
     for entity_name, model in models.items():
         repository = None
         if repositories is not None:
             repository = repositories.get(entity_name)
         if repository is None:
-            registration = get_repository_registration(model)
-            if registration is not None and registration.builder is not None:
-                repository = registration.builder(RepositoryBuildContext(model=model))
-            else:
-                repository_type = (
-                    registration.repository_type
-                    if registration is not None
-                    else RepositorySQLAlchemy
-                )
-                repository = repository_type(
-                    session_manager=session_manager, model=model, cursor_codec=cursor_codec
-                )
+            registration = get_repository_registration(model) or RepositoryRegistration(
+                model=model, repository_type=SQLAlchemyRepository
+            )
+            repository = registration.builder_for(store_builder, SQLAlchemyRepository)(
+                RepositoryBuildContext(model=model, repository_type=registration.repository_type)
+            )
         entities[entity_name] = EntityHarness(repository=repository)
 
     return RepositoryIntegrationHarness(

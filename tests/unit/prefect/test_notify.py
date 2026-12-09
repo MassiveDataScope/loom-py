@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -9,49 +10,50 @@ import msgspec
 import pytest
 from botocore.exceptions import ClientError
 
-from loom.core.connections import AwsClientConfig
+from loom.core.log_names import LogField
+from loom.prefect import FlowIdentity
+from loom.prefect.event import PrefectEvent, PrefectKey
+from loom.prefect.flow._hooks import make_notification_hooks
 from loom.prefect.notify import (
-    NotifyEvent,
+    NotifyFilter,
     SlackNotifier,
     SnsNotifier,
     build_notifiers,
 )
-from loom.prefect.notify import _slack as slack_module
-from loom.prefect.notify import _sns as sns_module
-from loom.prefect.notify._format import NotifyFilter, title
+from loom.testing import make
+from tests.helpers.aws import OTHER_REGION
+from tests.helpers.aws_island import FakeAwsIsland
+from tests.helpers.loggers import CapturedLog
+from tests.unit.prefect.doubles import SNS_TOPIC_ARN
 
-_TOPIC = "arn:aws:sns:eu-west-1:123456789012:etl-failures"
+
+def _publish_failures(caplog: pytest.LogCaptureFixture) -> list[dict[str, Any]]:
+    return CapturedLog(caplog).named(PrefectEvent.NOTIFICATION_FAILED)
 
 
-def _make_event(
-    state: str = "Failed", flow_name: str = "etl-x", message: str = "boom"
-) -> NotifyEvent:
-    return NotifyEvent(
-        flow_name=flow_name,
-        flow_run_name="run-1",
-        flow_run_url="https://prefect/runs/1",
-        state=state,
-        correlation_id="corr-1",
-        message=message,
-    )
+_FAILURE_FIELDS = {
+    PrefectKey.FLOW: "etl-x",
+    LogField.STATUS: "Failed",
+    LogField.CORRELATION_ID: "corr-1",
+}
 
 
 class TestSlackNotifier:
-    def test_posts_to_webhook_on_matching_state(self) -> None:
+    def test_posts_to_webhook_on_matching_state(self, notification_event) -> None:
         http = MagicMock()
         notifier = SlackNotifier(
             webhook_url="https://hooks.slack.com/X",
             on_failure=True,
             http_post=http,
         )
-        notifier.notify(_make_event(state="Failed"))
+        notifier.notify(notification_event(state="Failed"))
         assert http.call_count == 1
         url, _, kwargs = http.call_args.args[0], http.call_args.args, http.call_args.kwargs
         assert url == "https://hooks.slack.com/X"
         assert "etl-x" in kwargs["json"]["text"]
         assert "Failed" in kwargs["json"]["text"]
 
-    def test_does_not_post_when_state_filter_excludes_event(self) -> None:
+    def test_does_not_post_when_state_filter_excludes_event(self, notification_event) -> None:
         http = MagicMock()
         notifier = SlackNotifier(
             webhook_url="https://hooks.slack.com/X",
@@ -59,10 +61,10 @@ class TestSlackNotifier:
             on_completion=False,
             http_post=http,
         )
-        notifier.notify(_make_event(state="Completed"))
+        notifier.notify(notification_event(state="Completed"))
         assert http.call_count == 0
 
-    def test_posts_on_completion_when_enabled(self) -> None:
+    def test_posts_on_completion_when_enabled(self, notification_event) -> None:
         http = MagicMock()
         notifier = SlackNotifier(
             webhook_url="https://hooks.slack.com/X",
@@ -70,21 +72,12 @@ class TestSlackNotifier:
             on_completion=True,
             http_post=http,
         )
-        notifier.notify(_make_event(state="Completed"))
+        notifier.notify(notification_event(state="Completed"))
         assert http.call_count == 1
 
-    def test_renders_header_details_message_and_link(self) -> None:
+    def test_renders_header_details_message_and_link(self, notification_event) -> None:
         http = MagicMock()
-        event = NotifyEvent(
-            flow_name="etl-x",
-            flow_run_name="run-1",
-            flow_run_url="https://prefect/runs/1",
-            state="Failed",
-            correlation_id="corr-1",
-            duration_seconds=65,
-            env="production",
-            message="boom",
-        )
+        event = notification_event(duration_seconds=65, env="production")
         SlackNotifier(webhook_url="https://hooks.slack.com/X", http_post=http).notify(event)
         assert http.call_args.kwargs["json"]["text"] == (
             ":x: *etl-x* → `Failed`\n"
@@ -93,7 +86,7 @@ class TestSlackNotifier:
             "<https://prefect/runs/1|Open in Prefect>"
         )
 
-    def test_swallows_http_failure(self) -> None:
+    def test_swallows_http_failure(self, notification_event) -> None:
         def _boom(*_: Any, **__: Any) -> None:
             raise RuntimeError("network down")
 
@@ -102,7 +95,7 @@ class TestSlackNotifier:
             on_failure=True,
             http_post=_boom,
         )
-        notifier.notify(_make_event(state="Failed"))  # must not raise
+        notifier.notify(notification_event(state="Failed"))  # must not raise
 
 
 class TestBuildNotifiers:
@@ -156,11 +149,13 @@ def _sent(client: MagicMock) -> dict[str, str]:
 
 
 class TestSnsNotifier:
-    def test_publishes_on_failure(self) -> None:
+    def test_publishes_on_failure(self, notification_event) -> None:
         client = MagicMock()
-        SnsNotifier(topic_arn=_TOPIC, client=client).notify(_make_event(state="Failed"))
+        SnsNotifier(topic_arn=SNS_TOPIC_ARN, client=client).notify(
+            notification_event(state="Failed")
+        )
         client.publish.assert_called_once_with(
-            TopicArn=_TOPIC,
+            TopicArn=SNS_TOPIC_ARN,
             Subject="[Failed] etl-x",
             Message=(
                 "etl-x -> Failed\n"
@@ -173,55 +168,56 @@ class TestSnsNotifier:
             ),
         )
 
-    def test_does_not_publish_on_completion_by_default(self) -> None:
+    def test_does_not_publish_on_completion_by_default(self, notification_event) -> None:
         client = MagicMock()
-        SnsNotifier(topic_arn=_TOPIC, client=client).notify(_make_event(state="Completed"))
+        SnsNotifier(topic_arn=SNS_TOPIC_ARN, client=client).notify(
+            notification_event(state="Completed")
+        )
         client.publish.assert_not_called()
 
-    def test_publishes_on_completion_when_enabled(self) -> None:
+    def test_publishes_on_completion_when_enabled(self, notification_event) -> None:
         client = MagicMock()
-        notifier = SnsNotifier(topic_arn=_TOPIC, on_completion=True, client=client)
-        notifier.notify(_make_event(state="Completed"))
+        notifier = SnsNotifier(topic_arn=SNS_TOPIC_ARN, on_completion=True, client=client)
+        notifier.notify(notification_event(state="Completed"))
         assert _sent(client)["Subject"] == "[Completed] etl-x"
 
-    def test_subject_is_cut_to_99_characters(self) -> None:
+    def test_subject_is_cut_to_99_characters(self, notification_event) -> None:
         client = MagicMock()
-        notifier = SnsNotifier(topic_arn=_TOPIC, client=client)
-        notifier.notify(_make_event(flow_name="f" * 150))
+        notifier = SnsNotifier(topic_arn=SNS_TOPIC_ARN, client=client)
+        notifier.notify(notification_event(flow_name="f" * 150))
         assert _sent(client)["Subject"] == ("[Failed] " + "f" * 150)[:99]
 
-    def test_message_keeps_the_end_of_a_huge_error(self) -> None:
+    def test_message_keeps_the_end_of_a_huge_error(self, notification_event) -> None:
         client = MagicMock()
-        notifier = SnsNotifier(topic_arn=_TOPIC, client=client)
-        notifier.notify(_make_event(message="Traceback\n" + "x" * 100_000 + "ValueError: end"))
+        notifier = SnsNotifier(topic_arn=SNS_TOPIC_ARN, client=client)
+        notifier.notify(
+            notification_event(message="Traceback\n" + "x" * 100_000 + "ValueError: end")
+        )
         message = _sent(client)["Message"]
         assert "Traceback" not in message
         assert "x" * 59_985 + "ValueError: end\n" in message
         assert len(message) < 60_100
 
-    def test_swallows_and_logs_a_client_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        log = MagicMock()
-        monkeypatch.setattr(sns_module, "_log", log)
+    def test_swallows_and_logs_a_client_error(
+        self, notification_event, caplog: pytest.LogCaptureFixture
+    ) -> None:
         client = MagicMock()
         client.publish.side_effect = ClientError(
             {"Error": {"Code": "AuthorizationError"}}, "Publish"
         )
-        SnsNotifier(topic_arn=_TOPIC, client=client).notify(_make_event(state="Failed"))
-        log.warning.assert_called_once_with(
-            "SNS publish failed", flow="etl-x", run="run-1", state="Failed", exc_info=True
+        SnsNotifier(topic_arn=SNS_TOPIC_ARN, client=client).notify(
+            notification_event(state="Failed")
         )
+        assert _publish_failures(caplog) == [_FAILURE_FIELDS]
 
-    def test_default_client_uses_the_topic_region(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        factory = MagicMock()
-        monkeypatch.setattr(sns_module, "build_aws_client", factory)
-        SnsNotifier(topic_arn=_TOPIC)
-        factory.assert_called_once_with("sns", AwsClientConfig(region="eu-west-1"))
+    def test_default_client_uses_the_topic_region(self, island: FakeAwsIsland) -> None:
+        SnsNotifier(topic_arn=SNS_TOPIC_ARN)
+        assert island.regions_built == [("sns", OTHER_REGION)]
 
 
 class TestBuildSnsNotifier:
-    def test_builds_sns_notifier_from_yaml_block(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(sns_module, "build_aws_client", MagicMock())
-        block = [{"kind": "sns", "topic_arn": _TOPIC, "on_failure": True}]
+    def test_builds_sns_notifier_from_yaml_block(self, island: FakeAwsIsland) -> None:
+        block = [{"kind": "sns", "topic_arn": SNS_TOPIC_ARN, "on_failure": True}]
         (notifier,) = build_notifiers(block)
         assert isinstance(notifier, SnsNotifier)
 
@@ -230,71 +226,133 @@ class TestBuildSnsNotifier:
         assert build_notifiers([{"kind": "sns", "topic_arn": topic_arn}]) == ()
 
 
-class TestCrashFilter:
-    """A notifier may leave crashes to a Prefect server automation."""
+class TestSnsNotifierOnMoto:
+    """The real request shape: a publish captured by a queue subscribed to a moto topic."""
 
-    @staticmethod
-    def _slack(http: MagicMock, **filters: Any) -> SlackNotifier:
-        return SlackNotifier(webhook_url="https://hooks.slack.com/X", http_post=http, **filters)
-
-    def test_a_notifier_left_unconfigured_reports_a_crash(self) -> None:
-        http = MagicMock()
-        self._slack(http).notify(_make_event(state="Crashed"))
-        assert http.call_count == 1
-
-    def test_on_crashed_false_silences_crashes_but_not_failures(self) -> None:
-        http = MagicMock()
-        notifier = self._slack(http, on_failure=True, on_crashed=False)
-        notifier.notify(_make_event(state="Crashed"))
-        assert http.call_count == 0
-        notifier.notify(_make_event(state="Failed"))
-        assert http.call_count == 1
-
-    def test_on_crashed_follows_on_failure_when_unset(self) -> None:
-        client = MagicMock()
-        SnsNotifier(topic_arn=_TOPIC, on_failure=False, client=client).notify(
-            _make_event(state="Crashed")
-        )
-        client.publish.assert_not_called()
-
-    def test_on_crashed_reports_crashes_without_failures(self) -> None:
-        client = MagicMock()
-        notifier = SnsNotifier(topic_arn=_TOPIC, on_failure=False, on_crashed=True, client=client)
-        notifier.notify(_make_event(state="Failed"))
-        notifier.notify(_make_event(state="Crashed"))
-        assert [c.kwargs["Subject"] for c in client.publish.call_args_list] == ["[Crashed] etl-x"]
-
-    def test_the_notifications_block_reads_on_crashed(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_a_failure_is_published_to_the_topic_of_its_arn_region(
+        self, notification_event, sns_topic
     ) -> None:
-        http = MagicMock()
-        monkeypatch.setattr(slack_module, "_default_http_post", http)
-        (notifier,) = build_notifiers(
-            [{"kind": "slack", "webhook_url": "https://hooks.slack.com/X", "on_crashed": False}]
+
+        SnsNotifier(topic_arn=SNS_TOPIC_ARN).notify(notification_event(state="Failed"))
+
+        [published] = sns_topic.published()
+        assert published["TopicArn"] == SNS_TOPIC_ARN
+        assert published["Subject"] == "[Failed] etl-x"
+        assert "Open in Prefect: https://prefect/runs/1" in published["Message"]
+
+    def test_a_publish_to_a_missing_topic_is_swallowed_and_logged(
+        self, notification_event, mocked_aws: None, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        SnsNotifier(topic_arn=SNS_TOPIC_ARN).notify(notification_event(state="Failed"))
+
+        assert _publish_failures(caplog) == [_FAILURE_FIELDS]
+
+
+class TestFailureHookNotification:
+    def test_the_notification_names_the_state_and_never_the_failure_text(
+        self, recording_notifier
+    ) -> None:
+        """Prefect's state message quotes the exception, so loom never forwards it."""
+        canary = "card 4111"
+        on_failure, _, _ = make_notification_hooks(
+            FlowIdentity.named("etl-x"), [recording_notifier]
         )
-        notifier.notify(_make_event(state="Crashed"))
-        notifier.notify(_make_event(state="Failed"))
-        assert http.call_count == 1
+        state = SimpleNamespace(message=f"Flow run encountered an exception: ValueError: {canary}")
+        flow_run = SimpleNamespace(name="run-1", parameters={})
+
+        on_failure[0](None, flow_run, state)
+
+        (event,) = recording_notifier.events
+        assert event.state == "Failed"
+        assert canary not in msgspec.json.encode(event).decode()
+
+
+class TestCrashFilter:
+    @pytest.mark.parametrize(
+        ("filters", "state", "posts"),
+        [
+            ({}, "Crashed", 1),
+            ({"on_failure": True, "on_crashed": False}, "Crashed", 0),
+            ({"on_failure": True, "on_crashed": False}, "Failed", 1),
+            ({"notify_filter": make(NotifyFilter, on_crashed=False)}, "Crashed", 0),
+        ],
+        ids=["defaults-report-crash", "crash-disabled", "failure-enabled", "ready-filter"],
+    )
+    def test_slack_applies_the_state_filter(
+        self, slack_requests, notification_event, filters, state, posts
+    ) -> None:
+        SlackNotifier(webhook_url="https://hooks.slack.com/X", **filters).notify(
+            notification_event(state=state)
+        )
+
+        assert len(slack_requests) == posts
+
+    @pytest.mark.parametrize(
+        ("filters", "states", "subjects"),
+        [
+            ({"on_failure": False}, ("Crashed",), []),
+            ({"on_failure": False, "on_crashed": True}, ("Failed", "Crashed"), ["[Crashed] etl-x"]),
+        ],
+        ids=["follows-failure", "crash-only"],
+    )
+    def test_sns_applies_the_state_filter(
+        self, sns_topic, notification_event, filters, states, subjects
+    ) -> None:
+        notifier = SnsNotifier(topic_arn=SNS_TOPIC_ARN, **filters)
+        for state in states:
+            notifier.notify(notification_event(state=state))
+
+        assert [published["Subject"] for published in sns_topic.published()] == subjects
+
+    @pytest.mark.parametrize(
+        ("flags", "states", "posts"),
+        [
+            ({"on_crashed": False}, ("Crashed", "Failed"), 1),
+            ({"on_failure": "false"}, ("Failed",), 0),
+        ],
+        ids=["explicit-crash-false", "text-failure-false"],
+    )
+    def test_the_notifications_block_reads_state_flags(
+        self, slack_requests, notification_event, flags, states, posts
+    ) -> None:
+        (notifier,) = build_notifiers(
+            [{"kind": "slack", "webhook_url": "https://hooks.slack.com/X", **flags}]
+        )
+        for state in states:
+            notifier.notify(notification_event(state=state))
+
+        assert len(slack_requests) == posts
 
 
 class TestNotifyFilter:
-    @pytest.mark.parametrize("on_failure", [True, False])
+    @pytest.mark.parametrize("on_failure", [True, False], ids=["on-failure", "off-failure"])
     def test_a_crash_follows_on_failure_when_on_crashed_is_unset(self, on_failure: bool) -> None:
-        assert NotifyFilter(on_failure=on_failure).accepts("Crashed") is on_failure
-
-    def test_on_crashed_overrides_on_failure_for_a_crash_only(self) -> None:
-        notify_filter = NotifyFilter(on_failure=True, on_crashed=False)
-        assert not notify_filter.accepts("Crashed")
-        assert notify_filter.accepts("Failed")
-
-    def test_from_mapping_reads_flags_written_as_text(self) -> None:
-        cfg = {"on_failure": "false", "on_completion": "true", "on_crashed": "1"}
-        assert NotifyFilter.from_mapping(cfg) == NotifyFilter(
-            on_failure=False, on_completion=True, on_crashed=True
+        assert (
+            make(NotifyFilter, on_failure=on_failure, on_crashed=None).accepts("Crashed")
+            is on_failure
         )
 
-    def test_from_mapping_keeps_the_defaults_of_absent_keys(self) -> None:
-        assert NotifyFilter.from_mapping({"kind": "slack"}) == NotifyFilter()
+    @pytest.mark.parametrize(
+        ("state", "expected"), [("Crashed", False), ("Failed", True)], ids=["crash", "failure"]
+    )
+    def test_on_crashed_overrides_on_failure_for_a_crash_only(self, state, expected) -> None:
+        assert make(NotifyFilter, on_failure=True, on_crashed=False).accepts(state) is expected
+
+    @pytest.mark.parametrize(
+        ("cfg", "expected"),
+        [
+            (
+                {"on_failure": "false", "on_completion": "true", "on_crashed": "1"},
+                (False, True, True),
+            ),
+            ({"kind": "slack"}, (True, False, None)),
+        ],
+        ids=["text-flags", "absent-flags"],
+    )
+    def test_from_mapping_reads_flags_and_defaults(self, cfg, expected) -> None:
+        result = NotifyFilter.from_mapping(cfg)
+
+        assert (result.on_failure, result.on_completion, result.on_crashed) == expected
 
     def test_from_mapping_refuses_a_flag_that_is_not_a_boolean(self) -> None:
         with pytest.raises(ValueError, match="must be a boolean.*on_crashed"):
@@ -304,31 +362,38 @@ class TestNotifyFilter:
         with pytest.raises(ValueError, match="'on_failure' must be a boolean"):
             NotifyFilter(on_failure="false")  # type: ignore[arg-type]
 
-    def test_a_notifier_takes_a_ready_filter(self) -> None:
-        http = MagicMock()
-        SlackNotifier(
-            webhook_url="https://hooks.slack.com/X",
-            notify_filter=NotifyFilter(on_crashed=False),
-            http_post=http,
-        ).notify(_make_event(state="Crashed"))
-        assert http.call_count == 0
 
-    def test_the_notifications_block_reads_a_text_flag(
-        self, monkeypatch: pytest.MonkeyPatch
+class TestNotifyEventTitle:
+    @pytest.mark.parametrize(
+        ("deployment", "label", "heading"),
+        [(None, None, "etl-x"), ("daily", "etl-x/daily", "etl-x/daily")],
+        ids=["flow-name", "deployment-label"],
+    )
+    def test_the_event_heading(self, notification_event, deployment, label, heading) -> None:
+        assert notification_event(deployment=deployment, label=label).title == heading
+
+    @pytest.mark.parametrize(
+        ("deployment", "label", "subject", "header"),
+        [
+            (None, None, "[Crashed] orders-ledger", "orders-ledger -> Crashed"),
+            (
+                "daily",
+                "orders-ledger/daily",
+                "[Crashed] orders-ledger/daily",
+                "orders-ledger/daily -> Crashed",
+            ),
+        ],
+        ids=["classic", "grouped"],
+    )
+    def test_sns_uses_the_event_heading(
+        self, sns_topic, notification_event, deployment, label, subject, header
     ) -> None:
-        http = MagicMock()
-        monkeypatch.setattr(slack_module, "_default_http_post", http)
-        (notifier,) = build_notifiers(
-            [{"kind": "slack", "webhook_url": "https://hooks.slack.com/X", "on_failure": "false"}]
+        SnsNotifier(topic_arn=SNS_TOPIC_ARN).notify(
+            notification_event(
+                state="Crashed", flow_name="orders-ledger", deployment=deployment, label=label
+            )
         )
-        notifier.notify(_make_event(state="Failed"))
-        assert http.call_count == 0
 
-
-class TestTitle:
-    def test_an_event_without_label_is_headed_by_its_flow(self) -> None:
-        assert title(_make_event()) == "etl-x"
-
-    def test_an_event_is_headed_by_the_label_the_hooks_filled(self) -> None:
-        event = msgspec.structs.replace(_make_event(), deployment="daily", label="etl-x/daily")
-        assert title(event) == "etl-x/daily"
+        [published] = sns_topic.published()
+        assert published["Subject"] == subject
+        assert published["Message"].startswith(header)

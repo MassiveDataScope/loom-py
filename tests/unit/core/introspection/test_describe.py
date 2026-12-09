@@ -10,9 +10,6 @@ guards that containment in a clean interpreter.
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
 import sys
 import types
 from collections.abc import Iterator
@@ -25,10 +22,9 @@ from loom.core.introspection import (
     AppIntrospection,
     ContributorRef,
     IntrospectionError,
-    describe_app,
 )
-
-_SRC = Path(__file__).resolve().parents[4] / "src"
+from loom.testing import make
+from tests.helpers.imports import import_delta
 
 _MODULE_NAME = "tests.unit.core.introspection._describe_contributors"
 
@@ -54,132 +50,101 @@ def contributor_module() -> Iterator[str]:
         sys.modules.pop(_MODULE_NAME, None)
 
 
-def _introspection(*contributors: ContributorRef) -> AppIntrospection:
-    """Build the application introspection under test."""
-    return AppIntrospection(
-        name=_APP_NAME,
-        version=_APP_VERSION,
-        contributors=contributors,
-    )
-
-
 class TestDescriptionWithoutContributors:
     """An application that contributes nothing still describes itself."""
 
     def test_publishes_only_the_identity_when_there_are_no_contributors(self) -> None:
         """The identity section is the whole document when no pillar contributes."""
-        assert describe_app(_introspection()) == {
-            "app": {"name": _APP_NAME, "version": _APP_VERSION}
-        }
+        app = make(AppIntrospection, name=_APP_NAME, version=_APP_VERSION, contributors=())
+
+        assert app.describe() == {"app": {"name": _APP_NAME, "version": _APP_VERSION}}
 
 
 class TestContributorResolution:
-    """A contributor is a string until ``describe_app`` is actually called."""
+    """A contributor is a string until ``AppIntrospection.describe`` is actually called."""
 
-    def test_places_the_contribution_under_its_section_when_the_ref_resolves(
-        self, contributor_module: str
-    ) -> None:
-        """The resolved callable's return value lands under its declared section."""
-        ref = ContributorRef(
+    def test_describes_the_subject_under_its_section(self, contributor_module: str) -> None:
+        ref = make(
+            ContributorRef,
             section="agents",
             contributor=f"{contributor_module}:echo",
             subject=("alpha", "beta"),
         )
+        app = make(AppIntrospection, name=_APP_NAME, version=_APP_VERSION, contributors=(ref,))
 
-        assert describe_app(_introspection(ref))["agents"] == {"seen": ("alpha", "beta")}
-
-    def test_keeps_the_identity_when_there_is_a_contribution(self, contributor_module: str) -> None:
-        """A contribution never displaces the reserved ``app`` section."""
-        ref = ContributorRef(
-            section="agents",
-            contributor=f"{contributor_module}:echo",
-            subject=(),
-        )
-
-        assert describe_app(_introspection(ref))["app"] == {
-            "name": _APP_NAME,
-            "version": _APP_VERSION,
+        assert app.describe() == {
+            "app": {"name": _APP_NAME, "version": _APP_VERSION},
+            "agents": {"seen": ("alpha", "beta")},
         }
 
 
 class TestInvalidContributors:
     """Every unusable reference is reported as an ``IntrospectionError``."""
 
-    def test_fails_when_the_ref_lacks_the_module_colon_callable_shape(self) -> None:
-        """A reference without ``:`` names no callable at all."""
-        ref = ContributorRef(section="agents", contributor="loom.core.introspection", subject=())
-
-        app = _introspection(ref)
-
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
-
-    def test_fails_when_the_module_does_not_exist(self) -> None:
-        """An unimportable module is a wiring error, reported as such."""
-        ref = ContributorRef(
-            section="agents",
-            contributor="loom.core.introspection_absent_module:describe",
-            subject=(),
-        )
-
-        app = _introspection(ref)
-
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
-
-    def test_fails_when_the_attribute_does_not_exist(self, contributor_module: str) -> None:
-        """A module that does not expose the named attribute is a wiring error."""
-        ref = ContributorRef(
-            section="agents",
-            contributor=f"{contributor_module}:absent",
-            subject=(),
-        )
-
-        app = _introspection(ref)
-
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
-
-    def test_fails_when_the_attribute_is_not_callable(self, contributor_module: str) -> None:
-        """A contributor must be callable; a plain value cannot project anything."""
-        ref = ContributorRef(
-            section="agents",
-            contributor=f"{contributor_module}:not_callable",
-            subject=(),
-        )
-
-        app = _introspection(ref)
-
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
-
-    def test_fails_when_two_contributors_declare_the_same_section(
-        self, contributor_module: str
+    @pytest.mark.parametrize(
+        ("contributor", "message"),
+        [
+            pytest.param(
+                "loom.core.introspection",
+                "cannot be resolved: a reference is not in module:symbol form",
+                id="malformed",
+            ),
+            pytest.param(
+                "loom.core.introspection_absent_module:describe",
+                "cannot be resolved: No module named 'loom.core.introspection_absent_module'",
+                id="module",
+            ),
+            pytest.param("{module}:absent", "cannot be resolved: .*'absent'", id="attribute"),
+            pytest.param("{module}:not_callable", "is not callable", id="not-callable"),
+        ],
+    )
+    def test_an_unusable_reference_is_refused_with_its_reason(
+        self, contributor_module: str, contributor: str, message: str
     ) -> None:
-        """Silently overwriting one pillar's contribution with another is not an option."""
-        ref = ContributorRef(
+        ref = make(
+            ContributorRef,
             section="agents",
-            contributor=f"{contributor_module}:echo",
+            contributor=contributor.format(module=contributor_module),
             subject=(),
         )
 
-        app = _introspection(ref, ref)
+        with pytest.raises(IntrospectionError, match=message):
+            make(AppIntrospection, contributors=(ref,)).describe()
 
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
-
-    def test_fails_when_the_section_is_app(self, contributor_module: str) -> None:
-        """``app`` is reserved for the application identity."""
-        ref = ContributorRef(
-            section="app",
-            contributor=f"{contributor_module}:echo",
-            subject=(),
+    def test_an_attribute_error_while_the_module_imports_is_reported_as_unresolved(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        (tmp_path / "broken_contributor.py").write_text(
+            "raise AttributeError('broken at import')\n"
+        )
+        monkeypatch.syspath_prepend(str(tmp_path))
+        ref = make(
+            ContributorRef, section="agents", contributor="broken_contributor:describe", subject=()
         )
 
-        app = _introspection(ref)
+        with pytest.raises(IntrospectionError, match="cannot be resolved") as raised:
+            make(AppIntrospection, contributors=(ref,)).describe()
 
-        with pytest.raises(IntrospectionError):
-            describe_app(app)
+        assert isinstance(raised.value.__cause__, AttributeError)
+
+    @pytest.mark.parametrize(
+        ("section", "copies", "message"),
+        [
+            ("agents", 2, "declared by more than one contributor"),
+            ("app", 1, "reserved for the application identity"),
+        ],
+        ids=["duplicate", "reserved-app"],
+    )
+    def test_a_section_that_would_overwrite_another_is_refused(
+        self, contributor_module: str, section: str, copies: int, message: str
+    ) -> None:
+        ref = make(
+            ContributorRef, section=section, contributor=f"{contributor_module}:echo", subject=()
+        )
+        app = make(AppIntrospection, contributors=(ref,) * copies)
+
+        with pytest.raises(IntrospectionError, match=message):
+            app.describe()
 
 
 _FORBIDDEN_ROOTS: tuple[str, ...] = (
@@ -191,68 +156,18 @@ _FORBIDDEN_ROOTS: tuple[str, ...] = (
 
 _FORBIDDEN_THIRD_PARTY: tuple[str, ...] = ("fastapi", "pydantic")
 
-_CONTAINMENT_SCRIPT = """
-import json
-import sys
-
-baseline = frozenset(sys.modules)
-
-import loom.core.introspection  # noqa: F401
-
-delta = frozenset(sys.modules) - baseline
-roots = {name.split(".")[0] for name in delta}
-print(
-    json.dumps(
-        {
-            "modules": sorted(delta),
-            "third_party": sorted(roots - sys.stdlib_module_names - {"loom"}),
-        }
-    )
-)
-"""
-
-
-def _run_in_clean_interpreter(script: str) -> subprocess.CompletedProcess[str]:
-    """Run ``script`` in a fresh interpreter that can see the repository ``src``."""
-    env = {**os.environ, "PYTHONPATH": str(_SRC)}
-    return subprocess.run(
-        [sys.executable, "-c", script],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-    )
-
-
-@pytest.fixture(scope="module")
-def imported_modules() -> dict[str, list[str]]:
-    """Modules a clean interpreter gains from importing the introspection package."""
-    result = _run_in_clean_interpreter(_CONTAINMENT_SCRIPT)
-    if result.returncode != 0:
-        raise AssertionError(result.stderr)
-    payload: dict[str, list[str]] = json.loads(result.stdout.strip().splitlines()[-1])
-    return payload
-
 
 class TestImportContainment:
     """Importing the core package must not drag a single pillar in (principle I)."""
 
-    def test_importing_introspection_pulls_in_no_pillar(
-        self, imported_modules: dict[str, list[str]]
-    ) -> None:
+    def test_importing_introspection_pulls_in_no_pillar(self) -> None:
         """No ``loom.ai`` / ``loom.rest`` / ``loom.streaming`` / ``loom.etl`` module appears."""
-        leaked = [
-            name
-            for name in imported_modules["modules"]
-            if any(name == root or name.startswith(f"{root}.") for root in _FORBIDDEN_ROOTS)
-        ]
+        assert import_delta("loom.core.introspection").under(*_FORBIDDEN_ROOTS) == frozenset()
 
-        assert leaked == []
-
-    def test_importing_introspection_does_not_pull_in_fastapi_or_pydantic(
-        self, imported_modules: dict[str, list[str]]
-    ) -> None:
+    def test_importing_introspection_does_not_pull_in_fastapi_or_pydantic(self) -> None:
         """The REST stack is not a dependency of describing an application."""
-        leaked = sorted(set(imported_modules["third_party"]) & set(_FORBIDDEN_THIRD_PARTY))
+        leaked = sorted(
+            import_delta("loom.core.introspection").third_party & set(_FORBIDDEN_THIRD_PARTY)
+        )
 
         assert leaked == []

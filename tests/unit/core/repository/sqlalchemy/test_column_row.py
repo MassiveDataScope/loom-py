@@ -5,8 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, time, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
+from types import SimpleNamespace
 from typing import Annotated, Any, cast
-from unittest.mock import MagicMock
 from uuid import UUID
 
 import msgspec
@@ -14,13 +14,13 @@ import pytest
 from sqlalchemy import Column, MetaData, Table
 from sqlalchemy import types as sa_types
 
-from loom.core.backend.sqlalchemy import compile_all, get_compiled, get_metadata
 from loom.core.errors import BoundaryValidationError
 from loom.core.errors.codes import ErrorCode
 from loom.core.model import JSON, BaseModel, ColumnField, LoomStruct, String, Text
-from loom.core.repository.abc import CursorCodec
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy
-from loom.core.repository.sqlalchemy.values import to_column_row
+from loom.core.stores.repository import CursorCodec
+from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
+from loom.stores.sqlalchemy.schema import compile_all, get_compiled, get_metadata
+from loom.stores.sqlalchemy.values import to_column_row
 
 
 class _Mode(Enum):
@@ -40,7 +40,7 @@ class _Station(BaseModel):
     mode: Annotated[_Mode, String(16)]
     origin: _Point = ColumnField(JSON)
     opens_at: time
-    note: Annotated[str | msgspec.UnsetType, Text] = msgspec.UNSET
+    note: Annotated[str | None, Text] = None
 
 
 _TAKEN_AT = datetime(2026, 1, 2, 8, 30, tzinfo=UTC)
@@ -87,19 +87,28 @@ def _reading(**overrides: Any) -> _Reading:
 
 
 class TestColumnRow:
-    def test_the_repository_write_path_and_to_column_row_give_the_same_column_values(self) -> None:
+    def test_the_repository_write_path_and_to_column_row_give_the_same_column_values(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
         compile_all(_Station)
         compiled = cast(Any, get_compiled(_Station))
-        repository: RepositorySQLAlchemy[_Station, int] = RepositorySQLAlchemy(
-            session_manager=MagicMock(metadata=get_metadata()),
+        repository: SQLAlchemyRepository[_Station, int] = SQLAlchemyRepository(
+            session_manager=cast(Any, SimpleNamespace(metadata=get_metadata())),
             model=_Station,
-            cursor_codec=CursorCodec(signing="ephemeral"),
+            cursor_codec=ephemeral_cursor_codec,
         )
         station = _Station(
-            id=1, mode=_Mode.MANUAL, origin=_Point(x=3, taken_at=_TAKEN_AT), opens_at=time(8, 30)
+            id=1,
+            mode=_Mode.MANUAL,
+            origin=_Point(x=3, taken_at=_TAKEN_AT),
+            opens_at=time(8, 30),
+            note="n",
         )
 
-        from_repository = repository._serialize_input(station)
+        row = repository.create_object(station)
+        from_repository = {
+            column.name: getattr(row, column.name) for column in compiled.__table__.columns
+        }
         from_columns = to_column_row(station, compiled.__table__.columns)
 
         expected = {
@@ -107,6 +116,7 @@ class TestColumnRow:
             "mode": "manual",
             "origin": {"x": 3, "taken_at": "2026-01-02T08:30:00Z"},
             "opens_at": time(8, 30),
+            "note": "n",
         }
         assert from_repository == expected
         assert from_columns == expected
@@ -139,7 +149,7 @@ class TestColumnRow:
             to_column_row(reading, columns)
 
         assert refused.value.code == ErrorCode.BOUNDARY_VALIDATION
-        assert refused.value.violations == (("opens_at", "time must not carry a UTC offset"),)
+        assert refused.value.violations == (("opens_at", "expected a value without a UTC offset"),)
 
     def test_a_time_with_an_offset_is_kept_in_a_json_column(self) -> None:
         aware = time(8, 30, tzinfo=timezone(timedelta(hours=2)))

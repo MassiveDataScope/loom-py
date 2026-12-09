@@ -19,12 +19,12 @@ from app.product.schemas import CreateProduct
 class CreateProductUseCase(UseCase[Product, Product]):
     #            ↑ model   ↑ return type
 
-    computes = [CREATE_NORMALIZE_NAME, CREATE_NORMALIZE_PRICE]   # run first
-    rules    = [CREATE_NAME_RULE, CREATE_PRICE_RULE]             # run after computes
+    computes = [CREATE_NORMALIZE_NAME, CREATE_NORMALIZE_PRICE]  # run first
+    rules = [CREATE_NAME_RULE, CREATE_PRICE_RULE]  # run after computes
 
     async def execute(
         self,
-        cmd: CreateProduct = Input(),           # body ← JSON-decoded command
+        cmd: CreateProduct = Input(),  # body ← JSON-decoded command
     ) -> Product:
         return await self.main_repo.create(cmd)
 ```
@@ -39,6 +39,34 @@ Execution order for every request:
 
 `self.main_repo` is the repository for the model declared in `UseCase[Model, ...]` — no
 injection boilerplate needed.
+
+### Annotations of `execute` are read at runtime
+
+loom reads the annotations of `execute` to bind path parameters, queries and
+results, so every name they use must be importable at runtime. A name imported only
+under `if TYPE_CHECKING:`, as ruff's `TC` rules suggest, makes composition fail:
+
+```python
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from uuid import UUID
+
+
+class GetOrder(UseCase[Order, Order]):
+    async def execute(self, order_id: UUID) -> Order: ...
+```
+
+```
+InterfaceCompilationError: GetOrder.execute annotations cannot be resolved;
+import the names they use at runtime, not only under TYPE_CHECKING
+```
+
+Import `UUID` at module level. To keep ruff from moving it back, list the module in
+`[tool.ruff.lint.flake8-type-checking] exempt-modules` or mark the import
+`# noqa: TC003` (`TC001`/`TC002` for first- and third-party imports). `runtime-evaluated-base-classes` does not cover method parameters.
 
 ---
 
@@ -60,12 +88,12 @@ class CreateProduct(Command, frozen=True):
 class UpdateProduct(Command, frozen=True):
     # Patch[T] marks a field as optional in partial updates.
     # None means "not provided" — not "set to null".
-    name:  Patch[str]   = None
-    price: Patch[float] = None
-    sku:   Patch[str]   = None
+    name: Patch[str]
+    price: Patch[float]
+    sku: Patch[str]
 ```
 
-> `Patch[T]` is a union type alias for `T | None` with framework-level tracking
+> `Patch[T]` is a union type alias for `T | None | UnsetType` with framework-level tracking
 > of which fields were actually sent. Rules can gate on whether a `Patch` field
 > is present using `.when_present(...)`.
 
@@ -107,9 +135,10 @@ async def execute(self, cmd: CreateProduct = Input()) -> Product: ...
 ```python
 from loom.core.use_case import LoadById
 
+
 async def execute(
     self,
-    product_id: int,                                    # path parameter
+    product_id: int,  # path parameter
     cmd: UpdateProduct = Input(),
     product: Product = LoadById(Product, by="product_id"),  # loaded before execute
 ) -> Product | None:
@@ -130,13 +159,14 @@ async def execute(
 ```python
 from loom.core.use_case import Exists, OnMissing
 
+
 async def execute(
     self,
     user_id: int,
     cmd: CreateAddress = Input(),
     _user_exists: bool = Exists(
         User,
-        from_param="user_id",    # check User.id == user_id
+        from_param="user_id",  # check User.id == user_id
         against="id",
         on_missing=OnMissing.RAISE,  # auto-404 if False
     ),
@@ -167,14 +197,18 @@ from typing import Annotated
 import msgspec
 from loom.core.use_case import Query
 
-class OrderQuery(msgspec.Struct, frozen=True, kw_only=True, rename="camel",
-                 forbid_unknown_fields=True):
+
+class OrderQuery(
+    msgspec.Struct, frozen=True, kw_only=True, rename="camel", forbid_unknown_fields=True
+):
     customer_id: UUID | None = None
     status: OrderStatus | None = None
     changed_since: Annotated[datetime, msgspec.Meta(tz=True)] | None = msgspec.field(
-        default=None, name="changed_since")
+        default=None, name="changed_since"
+    )
     cursor: str | None = None
     limit: Annotated[int, msgspec.Meta(ge=1, le=200)] = 50
+
 
 class ListOrders(UseCase[Order, OrderPage]):
     async def execute(self, query: OrderQuery = Query()) -> OrderPage: ...
@@ -261,13 +295,13 @@ class TriageIncidentUseCase(UseCase[object, IncidentReport]):
         caller: Identity = Caller(),
         triage: AgentHandle[SeverityAssessment] = Agent("incident-triage"),
     ) -> IncidentReport:
-        obs = triage.sql("observability_readonly")             # the artefact's own granted view
+        obs = triage.sql("observability_readonly")  # the artefact's own granted view
         deploys = await obs.query(
             "select service, status from deploys where incident = :id",
             parameters={"id": incident_id},
         )
 
-        runbooks = triage.mcp("runbooks")                       # the artefact's own filtered view
+        runbooks = triage.mcp("runbooks")  # the artefact's own filtered view
         runbook = await runbooks.call(
             "search_incident",
             {"incident_id": incident_id, "recent_deploy": deploys[0]["service"]},
@@ -304,9 +338,9 @@ like `Caller()` carries no configuration.
 ### Three run modes
 
 ```python
-assessment = await triage.run(prompt)                       # the artefact's declared shape
-plan       = await triage.run(prompt, expect=RollbackPlan)  # this run only
-summary    = await triage.run_text(f"Write it up: {facts}") # open prose, decodes nothing
+assessment = await triage.run(prompt)  # the artefact's declared shape
+plan = await triage.run(prompt, expect=RollbackPlan)  # this run only
+summary = await triage.run_text(f"Write it up: {facts}")  # open prose, decodes nothing
 ```
 
 ### Two grant views, reached through the agent — never re-declared
@@ -363,12 +397,12 @@ the file to see the exact assertion.
 
 | Refusal | Code | Message (from the code) | What to do |
 |---|---|---|---|
-| Anonymous caller | `UNAUTHORIZED` | `agent 'incident-triage' requires an authenticated caller` | A marker-filled handle never accepts an anonymous identity, with no configuration to relax it — the caller must already be authenticated at the use case's own route. In a test, register one with `.with_caller(identity)`. See `tests/unit/ai/runtime/test_agent_handle.py::TestIdentidadAnonima::test_el_mensaje_es_el_que_muestra_use_case_dsl_md`. |
+| Anonymous caller | `UNAUTHORIZED` | `agent 'incident-triage' requires an authenticated caller` | A marker-filled handle never accepts an anonymous identity, with no configuration to relax it — the caller must already be authenticated at the use case's own route. In a test, register one with `.with_caller(identity)`. See `tests/unit/ai/execution/test_agent_handle.py::TestIdentidadAnonima::test_el_mensaje_es_el_que_muestra_use_case_dsl_md`. |
 | A cycle: the same agent already in the chain (agent names `outer`/`inner` below, as the pinning test names them) | `AGENT_CALL_CYCLE` | `agent call cycle detected: outer -> outer` | Break the cycle: an `on_output` hook or any use case an agent's run invokes must not call the same agent back. Route to a different named agent instead. See `tests/integration/ai/test_agent_call_chain.py::TestProfundidadPorDefecto::test_una_corrida_anidada_del_mismo_agente_es_un_ciclo`. |
 | A depth past `ai.max_agent_depth` | `AGENT_CALL_TOO_DEEP` | `agent call chain outer -> inner exceeds ai.max_agent_depth=1` | Raise `ai.max_agent_depth` deliberately if the nesting is intended — see [the nesting bound](../ai/overview.md#nesting-how-deep-an-agent-may-call-another) for what that costs — or remove the nested `Agent()` call. See `tests/integration/ai/test_agent_call_chain.py::TestProfundidadPorDefecto::test_una_corrida_anidada_de_otro_agente_excede_la_profundidad`. |
-| A shape override (`expect=` or `run_text`) on an artefact whose `on_output` hook declares the `output` field | `AGENT_RUN_SHAPE_WITH_HOOK` | `agent 'incident-triage' declares an output hook that reads the run's output, so this run cannot use a per-run shape; call run(prompt) for the artefact's own declared output instead` | Call `run(prompt)` with no `expect` so the hook receives the artefact's declared shape, or narrow the hook's `Input` to conversation-bookkeeping fields only (drop `output`) so any mode is accepted. See `tests/unit/ai/runtime/test_agent_handle.py::TestRechazoPorHookDeSalida::test_el_mensaje_es_el_que_muestra_use_case_dsl_md`. |
-| A tool outside the artefact's own `mcp` grant filter | `TOOL_UNKNOWN` | `mcp server 'runbooks' grants no tool named 'delete_incident'; tools this grant admits: search_incident` | Call one of the tools `handle.mcp(server).tools()` lists, or widen the artefact's `include` / `exclude` filter for that server. See `tests/unit/ai/runtime/test_grants.py::TestElFiltroDelPermisoMcp::test_el_mensaje_de_tool_fuera_del_permiso_es_el_que_muestra_use_case_dsl_md`. |
-| A tool that publishes no output schema, called through `call(..., expect=X)` | `TOOL_UNTYPED` | `tool 'legacy_lookup' of mcp server 'runbooks' publishes no output schema; call it with call_untyped() instead` | Call `call_untyped(tool, arguments)` instead, and treat the result as the server's own, undecoded JSON. See `tests/unit/ai/runtime/test_grants.py::TestLlamadaTipada::test_el_mensaje_de_tool_sin_forma_es_el_que_muestra_use_case_dsl_md`. |
+| A shape override (`expect=` or `run_text`) on an artefact whose `on_output` hook declares the `output` field | `AGENT_RUN_SHAPE_WITH_HOOK` | `agent 'incident-triage' declares an output hook that reads the run's output, so this run cannot use a per-run shape; call run(prompt) for the artefact's own declared output instead` | Call `run(prompt)` with no `expect` so the hook receives the artefact's declared shape, or narrow the hook's `Input` to conversation-bookkeeping fields only (drop `output`) so any mode is accepted. See `tests/unit/ai/execution/test_agent_handle.py::TestRechazoPorHookDeSalida::test_el_mensaje_es_el_que_muestra_use_case_dsl_md`. |
+| A tool outside the artefact's own `mcp` grant filter | `TOOL_UNKNOWN` | `mcp server 'runbooks' grants no tool named 'delete_incident'; tools this grant admits: search_incident` | Call one of the tools `handle.mcp(server).tools()` lists, or widen the artefact's `include` / `exclude` filter for that server. See `tests/unit/ai/execution/test_grants.py::TestElFiltroDelPermisoMcp::test_el_mensaje_de_tool_fuera_del_permiso_es_el_que_muestra_use_case_dsl_md`. |
+| A tool that publishes no output schema, called through `call(..., expect=X)` | `TOOL_UNTYPED` | `tool 'legacy_lookup' of mcp server 'runbooks' publishes no output schema; call it with call_untyped() instead` | Call `call_untyped(tool, arguments)` instead, and treat the result as the server's own, undecoded JSON. See `tests/unit/ai/execution/test_grants.py::TestLlamadaTipada::test_el_mensaje_de_tool_sin_forma_es_el_que_muestra_use_case_dsl_md`. |
 
 ---
 
@@ -416,9 +450,7 @@ class LookUpRunbookUseCase(UseCase[object, RunbookLookup]):
         caller: Identity = Caller(),
         runbooks: McpHandle = Mcp("runbooks", include=("search_incident",)),
     ) -> RunbookLookup:
-        result = await runbooks.call_untyped(
-            "search_incident", {"incident_id": incident_id}
-        )
+        result = await runbooks.call_untyped("search_incident", {"incident_id": incident_id})
         return RunbookLookup(
             incident_id=incident_id,
             requested_by=caller.require_subject(),
@@ -531,6 +563,7 @@ Computes can read multiple fields:
 def _compute_subtotal(unit_price: float, quantity: int) -> float:
     return unit_price * quantity
 
+
 # Derives subtotal from unit_price × quantity
 CREATE_SUBTOTAL = Compute.set(F(PricingCommand).subtotal).from_command(
     F(PricingCommand).unit_price,
@@ -547,7 +580,7 @@ UPDATE_NORMALIZE_NAME = (
     Compute.set(F(UpdateProduct).name)
     .from_command(F(UpdateProduct).name, via=_normalize_name_with_context)
     .from_params("product_id")
-    .when_present(F(UpdateProduct).name)   # skip if name was not sent
+    .when_present(F(UpdateProduct).name)  # skip if name was not sent
 )
 ```
 
@@ -563,7 +596,7 @@ Essential for partial-update commands:
 UPDATE_NORMALIZE_PRICE = (
     Compute.set(F(UpdateProduct).price)
     .from_command(F(UpdateProduct).price, via=_normalize_price)
-    .when_present(F(UpdateProduct).price)   # skip when price is absent from PATCH body
+    .when_present(F(UpdateProduct).price)  # skip when price is absent from PATCH body
 )
 ```
 
@@ -586,7 +619,7 @@ array, a string, a number, `null` — is a `boundary_validation` 422 whose
 message and single `body` violation read `Request body must be a JSON object`.
 The body is decoded as JSON whatever its `Content-Type` says.
 
-A single `RuleViolation(field, message)` raised from `execute()` also answers
+A single `RuleViolationError(field, message)` raised from `execute()` also answers
 422, with `code: "rule_violation"`, its `message` and its `field` at the top
 level of the body, so a client tells two such 422s apart by `field` instead of
 by the message text:
@@ -599,7 +632,7 @@ by the message text:
 ### Rule.check — field validation
 
 `Rule.check` validates a single field. The `via=` function returns an error
-string (or a `RuleViolation`) when the value is invalid, or `None` when it is
+string (or a `RuleViolationError`) when the value is invalid, or `None` when it is
 valid. Any other result, a `bool` included, raises `TypeError`; a boolean
 condition belongs in `Rule.forbid`:
 
@@ -615,7 +648,7 @@ def _price_must_be_positive(price: float) -> str | None:
     return None if price > 0 else "price must be positive"
 
 
-CREATE_NAME_RULE  = Rule.check(F(CreateProduct).name,  via=_name_must_not_be_blank)
+CREATE_NAME_RULE = Rule.check(F(CreateProduct).name, via=_name_must_not_be_blank)
 CREATE_PRICE_RULE = Rule.check(F(CreateProduct).price, via=_price_must_be_positive)
 ```
 
@@ -723,15 +756,15 @@ UPDATE_NAME_PRICE_MISMATCH_RULE = (
 ```python
 class UpdateProductUseCase(UseCase[Product, Product | None]):
     computes = [
-        UPDATE_NORMALIZE_NAME,    # strip whitespace — skipped if name absent
-        UPDATE_NORMALIZE_PRICE,   # round to 2 dp  — skipped if price absent
+        UPDATE_NORMALIZE_NAME,  # strip whitespace — skipped if name absent
+        UPDATE_NORMALIZE_PRICE,  # round to 2 dp  — skipped if price absent
     ]
     rules = [
-        UPDATE_NOT_EMPTY_RULE,              # reject empty PATCH body
-        UPDATE_NAME_RULE,                   # name not blank (if present)
-        UPDATE_PRICE_RULE,                  # price positive (if present)
+        UPDATE_NOT_EMPTY_RULE,  # reject empty PATCH body
+        UPDATE_NAME_RULE,  # name not blank (if present)
+        UPDATE_PRICE_RULE,  # price positive (if present)
         UPDATE_SYSTEM_NAME_IMMUTABLE_RULE,  # block rename of id=1 (if name present)
-        UPDATE_NAME_PRICE_MISMATCH_RULE,    # name ≠ str(price) (if both present)
+        UPDATE_NAME_PRICE_MISMATCH_RULE,  # name ≠ str(price) (if both present)
     ]
 
     async def execute(
@@ -751,14 +784,15 @@ Attach use cases to routes via `RestRoute`:
 ```python
 from loom.rest.model import RestInterface, RestRoute
 
+
 class ProductInterface(RestInterface[Product]):
     prefix = "/products"
     tags = ("Products",)
     routes = (
-        RestRoute(use_case=CreateProductUseCase, method="POST",   path="/",              status_code=201),
-        RestRoute(use_case=GetProductUseCase,    method="GET",    path="/{product_id}"),
-        RestRoute(use_case=ListProductsUseCase,  method="GET",    path="/"),
-        RestRoute(use_case=UpdateProductUseCase, method="PATCH",  path="/{product_id}"),
+        RestRoute(use_case=CreateProductUseCase, method="POST", path="/", status_code=201),
+        RestRoute(use_case=GetProductUseCase, method="GET", path="/{product_id}"),
+        RestRoute(use_case=ListProductsUseCase, method="GET", path="/"),
+        RestRoute(use_case=UpdateProductUseCase, method="PATCH", path="/{product_id}"),
         RestRoute(use_case=DeleteProductUseCase, method="DELETE", path="/{product_id}"),
     )
 ```
@@ -769,7 +803,7 @@ Or let the framework generate all five routes automatically:
 class ProductInterface(RestInterface[Product]):
     prefix = "/products"
     tags = ("Products",)
-    auto = True   # generates GET, POST, PATCH, DELETE, list automatically
+    auto = True  # generates GET, POST, PATCH, DELETE, list automatically
 ```
 
 See [Auto-CRUD guide](autocrud.md) for the full options reference.
@@ -781,6 +815,7 @@ create or find the resource already there returns `Created` when it created:
 
 ```python
 from loom.core.use_case import Created, Input
+
 
 class CreateOrder(UseCase[Order, OrderView | Created[OrderView]]):
     async def execute(self, cmd: CreateOrderCommand = Input()) -> OrderView | Created[OrderView]:
@@ -795,8 +830,8 @@ hold only characters allowed in an RFC 3986 URI reference; otherwise it raises
 `ValueError`. OpenAPI documents both statuses with the `OrderView` schema and
 declares `Location` on the `201`. `Created` must wrap one of the other members
 of the result, and a route whose `status_code` is already `201` cannot return
-it; either fails at startup. `LoomRestAdapter` answers a `Created` the same
-way; other callers receive the wrapper and read `.value`.
+it; either fails at startup. Other callers of the use case receive the wrapper and
+read `.value`.
 
 ### `429` when the caller spent its budget
 
@@ -814,6 +849,52 @@ The route answers `429` with code `rate_limited`, the standard error body and
 `1`. A non-finite `retry_after` raises `ValueError`.
 
 ---
+
+## Global REST defaults (`app.rest.defaults`)
+
+FastAPI and Lambda read the same defaults from the application configuration.
+This example shows all five built-in values:
+
+```yaml
+app:
+  rest:
+    defaults:
+      pagination_mode: offset
+      allow_pagination_override: true
+      profile_default: default
+      allowed_profiles: []
+      max_limit: 1000
+```
+
+A route declaration takes precedence over its interface, which takes precedence
+over these defaults. Empty profile names and profile lists inherit.
+A route that exposes `profile` requires a nonempty effective allowlist declared
+on the route, its interface, or in the global defaults. Startup fails if all
+three lists are empty. Configuration decoding rejects unknown fields and a
+`max_limit` below 1. In Python, supply fields to `RestApiDefaults` by keyword.
+Direct Python construction skips value validation.
+
+## Request middleware (`app.rest.middleware`)
+
+FastAPI and Lambda HTTP accept an ordered list of ASGI middleware classes:
+
+```yaml
+app:
+  rest:
+    middleware:
+      - example.http:AuditMiddleware
+      - example.http:TimingMiddleware
+```
+
+The first class wraps the second. Requests enter audit, then timing, and
+responses unwind in reverse order. Each class must accept the wrapped ASGI
+application as its single positional argument, with no other required
+arguments. Loom validates the references at startup.
+
+On protected routes, Loom authenticates the request before calling these
+layers, so they can read the caller identity with `current_identity()`.
+An authentication refusal skips the configured layers. Omitting the list
+or setting it to `[]` leaves the built-in request stack in place.
 
 ## Declaring routes in configuration (`app.rest.interfaces`)
 
@@ -888,11 +969,9 @@ the duplicate declaration instead.
 > duplicate is removed. This applies whether or not any YAML interface is in
 > use.
 
-> **Breaking change:** `create_fastapi_app`'s second parameter is
-> `routes: RouteSources`, and it is required. The `interfaces=` keyword is
-> removed: replace `interfaces=[...]` with `routes=RouteSources(python=[...])`.
-> A list passed positionally raises `TypeError` immediately, naming
-> `RouteSources(python=[...])` as the replacement.
+Build the application with `loom.http.fastapi.app.create_app` from its YAML
+configuration. To exercise explicit Python and configuration-declared interfaces
+in a test, use `loom.testing.HttpTestHarness.build_app`.
 
 ### Disabling a route per environment (`app.rest.disable_routes`)
 
@@ -918,6 +997,10 @@ for collisions. That ordering is what makes the override flow work: disable
 the Python route, declare the same `(method, path)` in YAML, and there is no
 collision because the Python route is no longer in the set by the time the
 check runs.
+
+Disabling only hides a route: its use case stays in the registry of every
+composition, runs by key, and is still checked against the store. An
+interface's `include` is the only way to leave a generated operation out.
 
 An entry matching no Python-declared route aborts startup instead of doing
 nothing: a silent no-op would leave an operator believing a route is gone
@@ -961,7 +1044,7 @@ class RestockWorkflowUseCase(UseCase[Product, RestockWorkflowResponse]):
             BuildProductSummaryUseCase,
             params={"product_id": int(product_id)},
         )
-        handle = self._jobs.dispatch(
+        handle = self._jobs.dispatch_after_commit(
             SendRestockEmailJob,
             params={"product_id": int(product_id)},
             payload={"product_id": int(product_id), "recipient_email": cmd.recipient_email},
@@ -985,7 +1068,7 @@ await self._app.entity(Product).update(params={"id": product_id}, payload={"stoc
 
 ## Execution lifecycle
 
-`RuntimeExecutor.execute` owns one execution end to end — from opening the
+`UseCaseExecutor.execute` owns one execution end to end — from opening the
 unit of work to running the post-commit actions it queued. REST use cases
 and Celery jobs run through the same lifecycle; the Celery worker drives it
 through the async bridge, not through a lifecycle of its own.
@@ -1065,7 +1148,7 @@ never shields; only the adapters do, around their own I/O. `EXEC_ERROR`
 carries `error_kind="cancelled"` for a cancelled execution.
 
 A cancellation waits for the rollback of each store, but every rollback of
-one invocation shares one deadline: `persistence.rollback_timeout` seconds
+one invocation shares one deadline: `stores.settings.rollback_timeout` seconds
 (30 by default) from the first one. A rollback still running then counts as
 failed (`UoWRollbackFailed`) and its store is closed.
 
@@ -1089,9 +1172,9 @@ pipeline stage alone; `commit_ms` measures the unit-of-work exit (`None`
 when no unit of work was opened). A post-commit failure raises no new event
 kind — it surfaces only as `PostCommitError`, after `EXEC_DONE`.
 
-### The `transactional` declaration
+### The `is_transactional` declaration
 
-Every unit-of-work adapter declares `transactional: ClassVar[bool]`: `True`
+Every unit-of-work adapter declares `is_transactional: ClassVar[bool]`: `True`
 when `commit` / `rollback` are real (SQLAlchemy, Mongo with
 `transactions: true`), `False` for adapters whose writes autocommit
 (DynamoDB, Mongo with `transactions: false`). The protocol is
@@ -1099,7 +1182,7 @@ runtime-checkable, so an adapter that omits the declaration no longer
 satisfies `isinstance(x, UnitOfWork)`. Nothing reads the flag yet: the
 bootstrap check that refuses a use case requiring a transaction on a
 non-transactional backend, and the cache rules keyed on it, arrive in a
-later release; see [Persistence backends](persistence-backends.md).
+later release; see [Stores and their backends](stores.md).
 
 ### `PostCommitError` in REST and Celery
 
@@ -1139,16 +1222,16 @@ methods stay on the protocol. Closing is the context manager's job
   letting an individual dispatch's exception propagate directly, and
   **raises `RuntimeError` when called inside an execution**: the executor
   owns the post-commit channel and drains it after the unit of work closes.
-  Call it only outside an execution, as `InlineJobService` documents.
+  Call it only outside an execution, as `JobService with InlineJobTransport` documents.
   `clear_pending_dispatches()` discards the job dispatches and publishes the
   running invocation queued, those of every store, so a hand-driven caller
   cancelling dispatches inside an execution really cancels them; the cache
   invalidations stay, since their writes may still commit.
 - **`UnitOfWork` is a runtime-checkable protocol with a data member**:
   `isinstance(x, UnitOfWork)` is `False` for an adapter that does not
-  declare `transactional`, and `issubclass(X, UnitOfWork)` raises
+  declare `is_transactional`, and `issubclass(X, UnitOfWork)` raises
   `TypeError` — Python cannot check a data member on a class. Third-party
-  adapters must declare `transactional: ClassVar[bool]`; code that used
+  adapters must declare `is_transactional: ClassVar[bool]`; code that used
   `issubclass` must switch to `isinstance` on an instance.
 - **`error_kind="commit"` means the commit itself failed**: the outcome is
   undetermined — the driver may have committed before the failure surfaced.
@@ -1175,7 +1258,7 @@ methods stay on the protocol. Closing is the context manager's job
 | `Exists(Model, from_param=..., against=...)` | Check existence; 404 on missing if `RAISE` |
 | `Compute.set(F).from_command(...)` | Derive/normalise a command field |
 | `Compute.set(F).from_params(...)` | Include path params in derive computation |
-| `Rule.check(F, via=fn)` | Validate a field; `fn` returns a message, a `RuleViolation`, or `None` |
+| `Rule.check(F, via=fn)` | Validate a field; `fn` returns a message, a `RuleViolationError`, or `None` |
 | `Rule.forbid(predicate, message=...)` | Enforce invariant; predicate returns `True` to fail |
 | `.from_command(F1, F2, ...)` | Pass command fields to rule predicate |
 | `.from_params("name")` | Pass path parameter to rule predicate |

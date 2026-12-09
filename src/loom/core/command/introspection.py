@@ -1,74 +1,52 @@
+"""Metadata and public input shape of a command type."""
+
 from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
 
 from loom.core.command.field import CommandField
 
 
-def get_command_fields(cls: type) -> dict[str, CommandField]:
-    """Return all ``CommandField`` descriptors declared on a command class.
+@dataclass(frozen=True, slots=True)
+class CommandFields:
+    """A struct type and a read-only snapshot of its effective field markers."""
 
-    Args:
-        cls: A Command subclass.
+    command_type: type
+    by_name: Mapping[str, CommandField]
 
-    Returns:
-        Mapping of field name to ``CommandField`` metadata.
-    """
-    return dict(getattr(cls, "__command_fields__", {}))
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "by_name", MappingProxyType(dict(self.by_name)))
 
+    @staticmethod
+    def of(command_type: type, /) -> CommandFields:
+        """Snapshot the resolved command markers for a struct's class hierarchy."""
+        return CommandFields(command_type, getattr(command_type, "__command_fields__", {}))
 
-def get_input_fields(cls: type) -> dict[str, CommandField]:
-    """Return ``CommandField`` descriptors that are user-supplied.
+    @property
+    def input(self) -> dict[str, CommandField]:
+        """Return user-supplied markers, excluding internal and calculated fields."""
+        return {
+            name: cf for name, cf in self.by_name.items() if not cf.internal and not cf.calculated
+        }
 
-    Excludes fields marked as ``internal`` or ``calculated``.
+    @property
+    def calculated(self) -> dict[str, CommandField]:
+        """Return the markers for calculated fields."""
+        return {name: cf for name, cf in self.by_name.items() if cf.calculated}
 
-    Args:
-        cls: A Command subclass.
+    @property
+    def internal(self) -> dict[str, CommandField]:
+        """Return the markers for internal fields."""
+        return {name: cf for name, cf in self.by_name.items() if cf.internal}
 
-    Returns:
-        Mapping of field name to ``CommandField`` metadata.
-    """
-    return {
-        name: cf
-        for name, cf in get_command_fields(cls).items()
-        if not cf.internal and not cf.calculated
-    }
+    @property
+    def patch(self) -> dict[str, CommandField]:
+        """Return the markers for patch fields."""
+        return {name: cf for name, cf in self.by_name.items() if cf.patch}
 
-
-def get_calculated_fields(cls: type) -> dict[str, CommandField]:
-    """Return ``CommandField`` descriptors marked as ``calculated``.
-
-    Args:
-        cls: A Command subclass.
-
-    Returns:
-        Mapping of field name to ``CommandField`` metadata.
-    """
-    return {name: cf for name, cf in get_command_fields(cls).items() if cf.calculated}
-
-
-def get_internal_fields(cls: type) -> dict[str, CommandField]:
-    """Return ``CommandField`` descriptors marked as ``internal``.
-
-    Args:
-        cls: A Command subclass.
-
-    Returns:
-        Mapping of field name to ``CommandField`` metadata.
-    """
-    return {name: cf for name, cf in get_command_fields(cls).items() if cf.internal}
-
-
-def get_patch_fields(cls: type) -> dict[str, CommandField]:
-    """Return ``CommandField`` descriptors marked as ``patch``."""
-    return {name: cf for name, cf in get_command_fields(cls).items() if cf.patch}
-
-
-def is_patch_command(cls: type) -> bool:
-    """Return whether the command class is a patch command.
-
-    Args:
-        cls: A Command subclass.
-
-    Returns:
-        True when at least one command field is marked as patch.
-    """
-    return bool(get_patch_fields(cls))
+    @property
+    def is_patch(self) -> bool:
+        """Whether any field is marked as a patch field."""
+        return any(cf.patch for cf in self.by_name.values())

@@ -19,7 +19,7 @@ Pillar surface
    loom.ai.config
    loom.ai.inference
    loom.ai.errors
-   loom.ai.runtime
+   loom.ai.execution
 
 Authored artifacts
 ------------------
@@ -47,4 +47,7 @@ Interoperability
    :toctree: generated
 
    loom.ai.a2a
-   loom.ai.fastapi
+   loom.http.fastapi.agents.endpoints
+   loom.http.fastapi.agents.response
+   loom.http.fastapi.agents.streaming
+   loom.http.fastapi.a2a.server

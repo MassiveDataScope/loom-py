@@ -21,7 +21,6 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.core.repository.sqlalchemy.rls import create_schema
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import BootstrapFactory, application_for
 
@@ -100,8 +99,8 @@ class TestAuditCost:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database(SCHEMA)
-        await create_schema(
-            database.migrator, application_for(bookkeeping, database, tmp_path, schema=SCHEMA)
+        await application_for(bookkeeping, database, tmp_path, schema=SCHEMA).create_tables(
+            database.migrator
         )
         audited = f"{SCHEMA}.accounts"
         engine = create_async_engine(database.superuser, poolclass=NullPool)

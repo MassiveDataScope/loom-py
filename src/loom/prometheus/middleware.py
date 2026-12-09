@@ -7,16 +7,8 @@ Install the optional dependency with::
 
     pip install "loom-py[prometheus]"
 
-Usage::
-
-    from loom.prometheus import PrometheusMiddleware
-
-    app = create_fastapi_app(
-        result,
-        RouteSources(python=[OrderInterface]),
-        middleware=[TraceIdMiddleware, PrometheusMiddleware],
-    )
-    # Expose the /metrics scrape endpoint separately as an exact route.
+The configured FastAPI runtime mounts the middleware and its scrape endpoint
+when ``observability.prometheus.enabled`` is set.
 """
 
 from __future__ import annotations
@@ -64,8 +56,11 @@ class PrometheusMiddleware:
 
     ``path_template`` uses the route template (e.g. ``/products/{id}``)
     rather than the actual URL (e.g. ``/products/42``) to prevent
-    cardinality explosion.  Falls back to the raw path when no route
-    template is available.
+    cardinality explosion.  A request whose router exposes no
+    template is labelled ``__unmatched__``: no route matched, it was answered
+    before routing, or a plain Starlette route served it.
+    The prefix of a mounted application or of ``include_router(prefix=...)``
+    may be missing from the template.
 
     Non-HTTP scopes (WebSocket, lifespan) are passed through unchanged.
 
@@ -77,14 +72,6 @@ class PrometheusMiddleware:
         app: The ASGI application to wrap.
         registry: Optional ``CollectorRegistry``.  Defaults to the global
             registry.  Pass a custom registry in tests to avoid pollution.
-
-    Example::
-
-        app = create_fastapi_app(
-            result,
-            RouteSources(python=[OrderInterface]),
-            middleware=[PrometheusMiddleware],
-        )
     """
 
     def __init__(
@@ -103,7 +90,6 @@ class PrometheusMiddleware:
             return
 
         method = str(scope.get("method", "UNKNOWN")).upper()
-        path_template = _get_path_template(scope)
         start = time.perf_counter()
         status_code: list[int] = [200]
 
@@ -116,6 +102,7 @@ class PrometheusMiddleware:
             await self._app(scope, receive, send_wrapper)
         finally:
             elapsed = time.perf_counter() - start
+            path_template = _get_path_template(scope)
             self._requests_total.labels(
                 method=method,
                 path_template=path_template,
@@ -130,7 +117,7 @@ class PrometheusMiddleware:
 def _get_path_template(scope: _Scope) -> str:
     """Extract the route path template from the ASGI scope.
 
-    Starlette/FastAPI expose the matched route under ``scope["route"]``.
+    FastAPI exposes the matched API route under ``scope["route"]``.
     Falls back to a fixed ``"__unmatched__"`` label when unavailable to keep
     metric cardinality bounded.
 

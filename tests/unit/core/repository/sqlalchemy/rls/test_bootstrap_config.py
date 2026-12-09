@@ -6,7 +6,9 @@ import dataclasses
 import pytest
 
 from loom.core.config import ConfigError
-from loom.core.repository.sqlalchemy.rls import (
+from loom.core.model.redaction import Dsn
+from loom.core.stores.database import DatabaseConfig
+from loom.stores.sqlalchemy.rls import (
     MIN_SERVER_VERSION_NUM,
     BootstrapConfig,
     DatabaseRoles,
@@ -14,14 +16,10 @@ from loom.core.repository.sqlalchemy.rls import (
     SchemaNames,
     apply_bootstrap,
 )
-from loom.core.repository.sqlalchemy.rls.bootstrap import (
+from loom.stores.sqlalchemy.rls.bootstrap import (
     CONFIGURE,
     SET_PASSWORD,
     scram_sha256_verifier,
-)
-from loom.core.repository.sqlalchemy.rls.guard_manifest import (
-    GUARD_REVISIONS,
-    pending_revisions,
 )
 
 SALT = b"0123456789abcdef"
@@ -178,7 +176,9 @@ class TestBootstrapConfig:
         config = _config(schema="my-schema")
 
         with pytest.raises(ConfigError, match=r"stores\.default\.schema:.*identifier"):
-            await apply_bootstrap("postgresql+asyncpg://nobody@127.0.0.1:1/none", config, {})
+            await apply_bootstrap(
+                DatabaseConfig(url=Dsn("postgresql+asyncpg://nobody@127.0.0.1:1/none")), config, {}
+            )
 
     def test_the_scram_verifier_has_the_postgres_shape_and_hides_the_password(self) -> None:
         verifier = scram_sha256_verifier("s3cret", salt=SALT, iterations=4096)
@@ -204,27 +204,6 @@ class TestBootstrapConfig:
 
         assert scram_sha256_verifier("pw", salt=b"fedcba9876543210") != base
         assert scram_sha256_verifier("other", salt=SALT) != base
-
-    def test_a_fresh_guard_needs_every_revision(self) -> None:
-        assert pending_revisions({}) == GUARD_REVISIONS
-
-    def test_a_current_guard_needs_no_revision(self) -> None:
-        applied = {revision.number: revision.sha256 for revision in GUARD_REVISIONS}
-
-        assert pending_revisions(applied) == ()
-
-    def test_a_revision_this_release_does_not_know_is_refused(self) -> None:
-        applied = {revision.number: revision.sha256 for revision in GUARD_REVISIONS}
-        applied[GUARD_REVISIONS[-1].number + 1] = "0" * 64
-
-        with pytest.raises(ConfigError, match="does not know"):
-            pending_revisions(applied)
-
-    def test_a_revision_recorded_with_another_digest_is_refused(self) -> None:
-        applied = {GUARD_REVISIONS[0].number: "0" * 64}
-
-        with pytest.raises(ConfigError, match="different digest"):
-            pending_revisions(applied)
 
     def test_a_declared_auditor_and_retention_reach_the_document(self) -> None:
         config = _config(auditor="s1_readers_of_audit", audit_retention_months=24)

@@ -36,7 +36,7 @@ FastAPI or know about HTTP, so it cannot return a `Response` either.
 ### 2. No 429
 
 - `ErrorCode` has no rate-limit member (`src/loom/core/errors/codes.py:20-38`).
-- `HttpErrorMapper._STATUS` has no 429 (`src/loom/rest/errors.py:78-91`), and an
+- `HttpErrorMapper._STATUS` has no 429 (`src/loom/http/errors.py:78-91`), and an
   unknown code maps to 500: `self._STATUS.get(error.code, HTTPStatus.INTERNAL_SERVER_ERROR)`
   (`errors.py:105`).
 - The only response header the mapper sets is the `401` challenge
@@ -49,7 +49,7 @@ A use case that refuses a caller for exceeding a budget therefore answers 500.
 - A use case receives query parameters only through a parameter typed
   `QuerySpec` (`router_runtime.py:325-338`, `:414-420`).
 - Any such route publishes the fixed set `page`, `limit`, `pagination`, `after`,
-  `cursor`, `sort`, `direction` (`src/loom/rest/fastapi/openapi.py:44-52`,
+  `cursor`, `sort`, `direction` (`src/loom/http/fastapi/rest/openapi.py:44-52`,
   `:170-222`), with `limit` published as `maximum: 1000` whatever the
   configured ceiling (`openapi.py:184`; the ceiling is
   `RestApiDefaults.max_limit`, `model.py:238`, global only: `compiler.py:406`).
@@ -58,11 +58,11 @@ A use case that refuses a caller for exceeding a budget therefore answers 500.
   refused as unknown at the REST layer. Filters are not published in OpenAPI.
 - A malformed `page`/`limit` is an `HTTPException(400, str)`
   (`router_runtime.py:266-287`), which `_detail` turns into code
-  `bad_request` (`src/loom/rest/fastapi/_errors.py:79-91`). A `limit` above the
+  `bad_request` (`src/loom/http/fastapi/error_handlers.py:79-91`). A `limit` above the
   ceiling is clamped, not refused (`router_runtime.py:299-301`).
 - The SQLAlchemy query compiler raises `FilterPathError`/`UnsafeFilterError`,
-  both `ValueError` (`src/loom/core/repository/sqlalchemy/query_compiler/errors.py:6-30`),
-  and `_dispatch_route` answers any non-`LoomError` with 500
+  both `ValueError` (`src/loom/stores/sqlalchemy/query_compiler/errors.py:6-30`),
+  and `_dispatch_route` answers any non-`CodedError` with 500
   (`router_runtime.py:489-500`). Read in the code, not run end to end.
 
 The consumer's `GET /v1/orders` needs typed equality filters (`customerId`,
@@ -100,7 +100,7 @@ class Created(Generic[T]):
     """The use case created ``value``."""
 
     value: T
-    location: str | None = None          # only URI-reference characters, else ValueError
+    location: str | None = None  # only URI-reference characters, else ValueError
 ```
 
 - A use case that may create returns `T | Created[T]`. "Created" is a fact
@@ -119,7 +119,7 @@ class Created(Generic[T]):
   refuses `Created` on a route whose `status_code` is already 201. The
   result type and the type `Created` wraps are resolved once and held on
   `CompiledRoute` (`result_type`, `created_type`).
-- `LoomRestAdapter` unwraps `Created` the same way (201, the value, and
+- The generated route unwraps `Created` the same way (201, the value, and
   `Location` when given). Only the invoker, jobs and Celery receive the
   wrapper as is; a caller that only wants the value reads `.value`.
 - The span attribute `status_code` is set before the use case runs
@@ -133,14 +133,16 @@ loom ships the error and its mapping, not a limiter.
 # loom/core/errors/codes.py
 RATE_LIMITED = "rate_limited"
 
+
 # loom/core/errors/domain.py
 class RateLimited(DomainError):
     """The caller spent its budget; it may retry after ``retry_after`` seconds."""
+
     def __init__(self, retry_after: float, message: str = "Too many requests.") -> None:
         if not math.isfinite(retry_after):
             raise ValueError(f"RateLimited.retry_after must be finite, got {retry_after!r}")
         super().__init__(message, code=ErrorCode.RATE_LIMITED)
-        self.retry_after = max(1, math.ceil(retry_after))   # whole seconds
+        self.retry_after = max(1, math.ceil(retry_after))  # whole seconds
 ```
 
 - `HttpErrorMapper._STATUS[ErrorCode.RATE_LIMITED] = HTTPStatus.TOO_MANY_REQUESTS`.
@@ -156,7 +158,7 @@ of 10, before any lock, 429 without audit, a `WARNING` without the subject) is
 met in the consumer by an application port called first in the use case:
 
 ```python
-class OrderBudget(Protocol):           # the consumer's application port
+class OrderBudget(Protocol):  # the consumer's application port
     def spend(self, subject_id: str) -> None:
         """Take one token, or raise loom's RateLimited(retry_after=...)."""
 ```
@@ -170,7 +172,7 @@ Why not in loom:
   one consumer.
 - Calling the port first in `execute` runs before any database statement:
   the unit of work opens an `AsyncSession` (`executor.py:462-483`,
-  `src/loom/core/repository/sqlalchemy/uow.py:79-103`), and the session
+  `src/loom/stores/sqlalchemy/uow.py:79-103`), and the session
   manager only creates the session object (`session_manager.py:175-187`);
   SQLAlchemy connects on the first statement.
 
@@ -265,8 +267,9 @@ class OrdersInterface(RestInterface[Any]):
     routes = (
         RestRoute(use_case=ListOrders, method="GET", path="", summary="Orders"),
         RestRoute(use_case=CreateOrder, method="POST", path="", summary="Place an order"),
-        RestRoute(use_case=CancelOrder, method="DELETE", path="/{order_id}",
-                  summary="Cancel an order"),
+        RestRoute(
+            use_case=CancelOrder, method="DELETE", path="/{order_id}", summary="Cancel an order"
+        ),
     )
 ```
 
@@ -275,31 +278,34 @@ publish `/v1/orders/`. The path parameter is `{order_id}`, the `execute`
 parameter name.
 
 ```python
-class OrderQuery(msgspec.Struct, frozen=True, kw_only=True, rename="camel",
-                 forbid_unknown_fields=True):
+class OrderQuery(
+    msgspec.Struct, frozen=True, kw_only=True, rename="camel", forbid_unknown_fields=True
+):
     customer_id: UUID | None = None
-    channel: OrderChannel | None = None                     # StrEnum
-    status: OrderStatus | None = None                       # open | shipped | cancelled
+    channel: OrderChannel | None = None  # StrEnum
+    status: OrderStatus | None = None  # open | shipped | cancelled
     changed_since: Annotated[datetime, Meta(tz=True)] | None = msgspec.field(
-        default=None, name="changed_since")
+        default=None, name="changed_since"
+    )
     cursor: str | None = None
     limit: Annotated[int, Meta(ge=1, le=200)] = 50
 
 
 class ListOrders(UseCase[Any, OrderPage]):
-    async def execute(self, query: OrderQuery = Query(),
-                      caller: Identity = Caller()) -> OrderPage:
+    async def execute(self, query: OrderQuery = Query(), caller: Identity = Caller()) -> OrderPage:
         if query.status is not None and query.changed_since is not None:
-            raise UnsupportedQuery("shop.v1", "order",
-                                   "status cannot be combined with changed_since")
+            raise UnsupportedQuery(
+                "shop.v1", "order", "status cannot be combined with changed_since"
+            )
         ...
 
 
 class CreateOrder(UseCase[Any, OrderView | Created[OrderView]]):
-    async def execute(self, command: CreateOrderCommand = Input(),
-                      caller: Identity = Caller()) -> OrderView | Created[OrderView]:
-        self._budget.spend(caller.require_subject())          # RateLimited → 429
-        change = ...                                          # today's steps
+    async def execute(
+        self, command: CreateOrderCommand = Input(), caller: Identity = Caller()
+    ) -> OrderView | Created[OrderView]:
+        self._budget.spend(caller.require_subject())  # RateLimited → 429
+        change = ...  # today's steps
         view = OrderView.of(change.order)
         return Created(view) if change.changed else view
 
@@ -307,7 +313,7 @@ class CreateOrder(UseCase[Any, OrderView | Created[OrderView]]):
 class CancelOrder(UseCase[Any, OrderView]):
     async def execute(self, order_id: UUID, caller: Identity = Caller()) -> OrderView:
         self._budget.spend(caller.require_subject())
-        ...                                                   # 200 cancelled or unchanged
+        ...  # 200 cancelled or unchanged
 ```
 
 The cross-field rule (`status` with `changed_since`) and the cursor bound to
@@ -424,7 +430,7 @@ All three fit 2.21.0, on one branch `feat/rest-result-status-rate-limit-declared
 - `Created` and `Query()` are opt-in, and `QuerySpec` routes keep their
   parameters, filters and clamp.
 - Five observable changes, all acceptable in a minor:
-  - a custom `LoomError` already using code `rate_limited` now answers 429
+  - a custom `CodedError` already using code `rate_limited` now answers 429
     instead of 500;
   - one coded `query_validation` now answers 400, and one coded
     `insufficient_authentication` 401;
@@ -451,8 +457,8 @@ Unit:
   `BoundaryValidationError` with the field path.
 - `tests/unit/core/errors/test_errors.py`: `RateLimited` rounds 0.2 s up to 1
   and 1.5 s to 2; code `rate_limited`.
-- `tests/unit/rest/test_rest_adapter.py` (`TestHttpErrorMapper`, where the
-  mapper tests already live): `rate_limited` → 429 with `Retry-After`; 401
+- `tests/unit/http/test_http_error_mapper.py` (`TestHttpErrorMapper`, where the
+  mapper tests live): `rate_limited` → 429 with `Retry-After`; 401
   still carries only the challenge; an unknown code is still 500.
 - `tests/unit/rest/test_rest_compiler.py`: `Query()` with `QuerySpec`, a field
   named like a path parameter or `profile`, a list or object field: each is an
@@ -595,7 +601,7 @@ turns into a status and a header.
 
 - `Created(value, location=None)`: when set, the 201 carries `Location`
   (RFC 9110 §15.3.2), and OpenAPI declares that header on every 201 it
-  documents. `LoomRestAdapter` answers a `Created` the same way. A location
+  documents. The generated route answers a `Created` the same way. A location
   must be non-empty and hold only characters allowed in an RFC 3986 URI
   reference (unreserved, reserved and percent-encoded); the check is per
   character, not structural. Anything else raises `ValueError`, and a
@@ -638,3 +644,6 @@ the cursor binding and the error documentation.
 
 Estimated effort: `Created` 0.5 day; `RateLimited` 0.5 day; `Query()` with
 `from_query`, compiler checks and OpenAPI 2 days; tests included.
+
+> Renamed in 12.0.0: LoomRestAdapter → RestUseCaseDispatcher, _RouteRuntime → RouteBinding, module rest/fastapi/router_runtime.py → http/fastapi/rest/router.py.
+> Removed later: `RestUseCaseDispatcher` and its `error_mapper=` hook, with `loom.core.transport`; the generated routes are the REST entry point. `HttpErrorMapper.to_http` is `response_for`, which returns a framework-neutral `HttpErrorResponse`.

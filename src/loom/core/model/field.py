@@ -1,23 +1,21 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from datetime import date, datetime, time
 from typing import Any, Literal, cast
+from uuid import UUID
 
 import msgspec
 
-from loom.core.model.enums import OnDelete, ServerDefault, ServerOnUpdate
+from loom.core.errors import InvalidType
+from loom.core.model.enums import OnDelete, ServerDefault, ServerOnUpdate, StoreFill
+from loom.core.model.keys import KeyHash
+from loom.core.model.types import ColumnKind, ColumnType
 
 Reach = Literal["read", "write", "both"]
 
-
-@dataclass(frozen=True, slots=True)
-class ColumnType:
-    """Backend column type descriptor stored inside ``Annotated[...]``."""
-
-    type_name: str
-    args: tuple[Any, ...] = ()
-    kwargs: dict[str, Any] = dataclass_field(default_factory=dict)
+_NOW_COLUMN_KINDS = {date: ColumnKind.DATE, time: ColumnKind.TIME, datetime: ColumnKind.DATETIME}
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,7 +24,8 @@ class Field:
 
     ``nullable`` left as ``None`` follows the annotation: the column is nullable
     when the field admits ``None`` and is not part of the primary key. A
-    declared ``True`` or ``False`` overrides that.
+    contradictory explicit declaration raises ``InvalidType`` on ordinary
+    columns. Primary keys cannot be nullable.
     """
 
     primary_key: bool = False
@@ -43,6 +42,96 @@ class Field:
     scope: str | None = None
     on: Reach = "both"
     elevable: bool = False
+    derived: KeyHash | None = None
+
+    @property
+    def fill_on_create(self) -> StoreFill | None:
+        """Return the value the store is responsible for on creation."""
+        if self.autoincrement:
+            return StoreFill.GENERATED_ID
+        return StoreFill(self.server_default) if self.server_default is not None else None
+
+    @property
+    def fill_on_update(self) -> StoreFill | None:
+        """Return the value the store is responsible for on a non-empty update."""
+        return StoreFill.NOW if ServerOnUpdate.is_now(self.server_onupdate) else None
+
+    @property
+    def is_store_filled(self) -> bool:
+        """Whether the store fills this column on create or update."""
+        return self.fill_on_create is not None or self.fill_on_update is not None
+
+    def validate_declaration(
+        self,
+        name: str,
+        *,
+        python_type: type,
+        column_type: ColumnType | None,
+        admits_none: bool,
+        runtime_default: Any,
+        primary_key_count: int,
+    ) -> None:
+        """Refuse inconsistent column metadata before inferring its nullability."""
+        if self.server_onupdate is not None and self.fill_on_update is None:
+            raise InvalidType(f"{name}: server_onupdate only supports NOW")
+        producers = sum(
+            (self.derived is not None, self.autoincrement, self.server_default is not None)
+        )
+        if producers > 1:
+            raise InvalidType(
+                f"{name}: derived, autoincrement and server_default are mutually exclusive"
+            )
+        update = self.fill_on_update
+        if update is not None and (self.primary_key or self.derived is not None):
+            raise InvalidType(
+                f"{name}: primary-key and derived fields cannot declare server_onupdate"
+            )
+        creation = self.fill_on_create
+        if creation is StoreFill.NOW and self.primary_key:
+            raise InvalidType(f"{name}: primary key cannot declare a NOW creation fill")
+        if StoreFill.NOW in (creation, update):
+            kind = _NOW_COLUMN_KINDS.get(python_type)
+            if kind is None or (column_type is not None and column_type.kind != kind):
+                raise InvalidType(
+                    f"{name}: NOW requires date, time or datetime matching the column type"
+                )
+        if creation is not None and runtime_default is not msgspec.UNSET:
+            raise InvalidType(f"{name}: a creation fill requires an UNSET default")
+        if self.primary_key and self.nullable:
+            raise InvalidType(f"{name}: primary key cannot be nullable")
+        if creation is StoreFill.GENERATED_ID:
+            if not self.primary_key:
+                raise InvalidType(f"{name}: autoincrement requires a primary key")
+            if python_type is not int:
+                raise InvalidType(f"{name}: autoincrement requires int")
+        if creation is StoreFill.OBJECT_ID and (
+            not self.primary_key or primary_key_count != 1 or python_type is not str
+        ):
+            raise InvalidType(f"{name}: OBJECT_ID requires a str primary key")
+        if creation is StoreFill.UUID4 and python_type not in (str, UUID):
+            raise InvalidType(f"{name}: UUID4 requires str or UUID")
+        if (
+            not self.primary_key
+            and not self.is_store_filled
+            and self.nullable is not None
+            and self.nullable != admits_none
+        ):
+            raise InvalidType(f"{name}: nullable contradicts the annotation")
+
+    def with_inferred_nullability(self, annotation_nullable: bool) -> Field:
+        """Resolve an undeclared ``nullable`` from the annotation; primary keys stay NOT NULL."""
+        if self.nullable is not None:
+            return self
+        nullable = not self.primary_key and annotation_nullable
+        return replace(self, nullable=nullable)
+
+    def with_struct_default(self, struct_default: Any) -> Field:
+        """Use the struct default when it supplies one and the field has none."""
+        if self.default is not msgspec.UNSET:
+            return self
+        if struct_default is msgspec.NODEFAULT:
+            return self
+        return replace(self, default=struct_default)
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,8 +157,14 @@ def ColumnField(
     default: Any = msgspec.UNSET,
     length: int | None = None,
     db_type: ColumnType | None = None,
+    derived: KeyHash | None = None,
 ) -> Any:
-    """Declare column metadata without using explicit ``Annotated`` syntax."""
+    """Declare column metadata without using explicit ``Annotated`` syntax.
+
+    ``derived`` marks a field the model and the repository fill from the
+    model's ``__business_key__`` with that formula: the single primary-key
+    field and, beside a derived primary key, any other ``str`` field.
+    """
     selected_type = db_type or column_type
     return cast(
         Any,
@@ -87,9 +182,20 @@ def ColumnField(
                 on_delete=on_delete,
                 default=default,
                 length=length,
+                derived=derived,
             ),
         ),
     )
+
+
+def CreatedAtField() -> Any:
+    """Declare the column the store stamps with the time of the row's insertion."""
+    return ColumnField(server_default=ServerDefault.NOW)
+
+
+def UpdatedAtField() -> Any:
+    """Declare the column the store stamps with the time of the row's insertion and every update."""
+    return ColumnField(server_default=ServerDefault.NOW, server_onupdate=ServerOnUpdate.NOW)
 
 
 def ScopedField(
@@ -128,6 +234,3 @@ def ScopedField(
             ),
         ),
     )
-
-
-column_field = ColumnField

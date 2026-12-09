@@ -7,8 +7,8 @@ from typing import Any
 
 import msgspec
 
+from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
-from loom.prefect.notify._event import NotifyEvent
 
 FAILURE_STATES = frozenset({"Failed", "Crashed"})
 
@@ -53,7 +53,7 @@ class NotifyFilter(LoomFrozenStruct, frozen=True, kw_only=True):
         try:
             return msgspec.convert(flags, type=cls, strict=False)
         except msgspec.ValidationError as exc:
-            raise ValueError(f"notifications: a flag must be a boolean: {exc}") from exc
+            raise InvalidValue(f"notifications: a flag must be a boolean: {exc}") from exc
 
     def accepts(self, state: str) -> bool:
         """Return whether this filter reports *state*."""
@@ -66,35 +66,7 @@ class NotifyFilter(LoomFrozenStruct, frozen=True, kw_only=True):
 
 def _require_boolean(name: str, value: object) -> None:
     if not isinstance(value, bool):
-        raise ValueError(f"notifications: {name!r} must be a boolean, got {value!r}")
+        raise InvalidValue(f"notifications: {name!r} must be a boolean, got {value!r}")
 
 
-def title(event: NotifyEvent) -> str:
-    """Return the name a notification is headed with: the event's label, else its flow."""
-    return event.label or event.flow_name
-
-
-def run_details(event: NotifyEvent) -> list[tuple[str, str]]:
-    """Return the labelled run details of *event*, omitting absent ones."""
-    details = [("run", event.flow_run_name)]
-    if event.env:
-        details.append(("env", event.env))
-    if event.correlation_id:
-        details.append(("correlation", event.correlation_id))
-    if event.duration_seconds is not None:
-        details.append(("duration", _format_duration(event.duration_seconds)))
-    return details
-
-
-def _format_duration(seconds: float) -> str:
-    s = int(seconds)
-    if s < 60:
-        return f"{s}s"
-    m, s = divmod(s, 60)
-    if m < 60:
-        return f"{m}m {s:02d}s"
-    h, m = divmod(m, 60)
-    return f"{h}h {m:02d}m {s:02d}s"
-
-
-__all__ = ["FAILURE_STATES", "NotifyFilter", "run_details", "title"]
+__all__ = ["FAILURE_STATES", "NotifyFilter"]

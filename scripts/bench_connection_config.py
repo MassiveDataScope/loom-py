@@ -2,7 +2,7 @@
 
 Measures, each in a fresh interpreter so import caches never leak between runs:
 
-* ``startup``: importing ``loom.rest.fastapi.auto`` plus ``create_app()`` for a
+* ``startup``: importing ``loom.http.fastapi.app`` plus ``create_app()`` for a
   one-model application with no ``celery`` section.
 * ``db_op``: the median cost of opening a session and running ``SELECT 1``
   against a SQLite file through :class:`SessionManager`, the path every
@@ -55,15 +55,14 @@ _APP_CONFIG = """\
 app:
   name: bench
   code_path: "."
-  discovery:
-    mode: modules
-    modules:
-      include: [bench_app]
-database:
-  url: "sqlite+aiosqlite:///{db_path}"
-persistence:
-  cursors:
-    signing: ephemeral
+  packages: [bench_app]
+stores:
+  default:
+    backend: sqlalchemy
+    url: "sqlite+aiosqlite:///{db_path}"
+  settings:
+    cursors:
+      signing: ephemeral
 """
 
 _STARTUP_CHILD = textwrap.dedent(
@@ -71,7 +70,7 @@ _STARTUP_CHILD = textwrap.dedent(
     import json, sys, time, warnings
     warnings.simplefilter("ignore")
     started = time.perf_counter()
-    from loom.rest.fastapi.auto import create_app
+    from loom.http.fastapi.app import create_app
     imported = time.perf_counter()
     create_app(sys.argv[1])
     built = time.perf_counter()
@@ -87,17 +86,20 @@ _DB_CHILD = textwrap.dedent(
     """
     import asyncio, json, sys, time
     from sqlalchemy import text
-    from loom.core.repository.sqlalchemy.session_manager import SessionManager
+    from loom.core.model.redaction import Dsn
+    from loom.core.stores.catalog import DEFAULT_STORE
+    from loom.core.stores.database import DatabaseConfig
+    from loom.stores.sqlalchemy.session_manager import SessionManager
 
     async def main() -> list[float]:
-        manager = SessionManager(sys.argv[1])
+        manager = SessionManager(DatabaseConfig(url=Dsn(sys.argv[1])), store=DEFAULT_STORE)
         samples = []
         for _ in range(int(sys.argv[2])):
             started = time.perf_counter()
             async with manager.session() as session:
                 await session.execute(text("SELECT 1"))
             samples.append((time.perf_counter() - started) * 1_000_000)
-        await manager.dispose()
+        await manager.close()
         return samples
 
     samples = asyncio.run(main())
@@ -131,7 +133,8 @@ def _run_child(source: str, *args: str, cwd: Path) -> dict[str, Any]:
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="loom-bench-") as tmp:
         project = Path(tmp)
-        (project / "bench_app.py").write_text(_APP_MODULE, encoding="utf-8")
+        (project / "bench_app").mkdir()
+        (project / "bench_app" / "__init__.py").write_text(_APP_MODULE, encoding="utf-8")
         config = project / "app.yaml"
         config.write_text(_APP_CONFIG.format(db_path=project / "bench.db"), encoding="utf-8")
 

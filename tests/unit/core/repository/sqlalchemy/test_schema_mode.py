@@ -2,31 +2,34 @@ from __future__ import annotations
 
 import logging
 from datetime import time
+from typing import cast
 
 import msgspec
 import pytest
 from sqlalchemy import MetaData
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.authz.elevation import ElevationSink
-from loom.core.backend.sqlalchemy import compile_all, scoped_tables
 from loom.core.bootstrap.kernel import create_kernel
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, ColumnType, RowScoped, ScopedField
+from loom.core.model.scoped import ScopedTables
 from loom.core.model.types import Integer, Text
-from loom.core.persistence.database import DatabaseConfig, SchemaConfig
-from loom.core.persistence.profile import SERVER_PROFILE
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository.sqlalchemy.backend import (
-    SQLAlchemyBackend,
-    check_time_zone_columns,
-    startup_checks,
-)
-from loom.core.repository.sqlalchemy.rls import SQLAlchemyStoreElevation
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
+from loom.core.stores.database import DatabaseConfig, SchemaConfig
+from loom.core.stores.profile import SERVER_PROFILE
+from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin, check_time_zone_columns
+from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
+from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
 from tests.helpers.elevation import sink_for
-from tests.helpers.persistence import build_backend
+from tests.helpers.persistence import (
+    CheckStoreAt,
+    SessionManagerAt,
+    build_backend,
+    open_session_manager_at,
+)
 
 
 class Plain(BaseModel):
@@ -44,7 +47,7 @@ class Scoped(BaseModel, RowScoped):
 class Zoned(BaseModel):
     __tablename__ = "zoned_items"
     id: int = ColumnField(Integer, primary_key=True)
-    closes_at: time = ColumnField(ColumnType("Time", kwargs={"timezone": True}))
+    closes_at: time = ColumnField(ColumnType("Time", kwargs=(("timezone", True),)))
 
 
 def _zoned() -> MetaData:
@@ -53,20 +56,22 @@ def _zoned() -> MetaData:
     return metadata
 
 
-def _scoped() -> dict:
+def _scoped() -> ScopedTables:
     metadata = MetaData()
     compile_all(Scoped, metadata=metadata)
-    return dict(scoped_tables(metadata))
+    return scoped_tables(metadata)
 
 
 def _wiring(url: str, *models: type, **schema: object):
     config = {
         "app": {"name": "demo"},
-        "stores": {"default": {"backend": "sqlalchemy", "url": url, "schema": schema}},
-        "persistence": {"cursors": {"signing": "ephemeral"}},
+        "stores": {
+            "default": {"backend": "sqlalchemy", "url": url, "schema": schema},
+            "settings": {"cursors": {"signing": "ephemeral"}},
+        },
     }
     return build_backend(
-        SQLAlchemyBackend(), ConfigContext.from_dict(config), models, SERVER_PROFILE
+        SQLAlchemyStorePlugin(), ConfigContext.from_dict(config), models, SERVER_PROFILE
     )
 
 
@@ -95,62 +100,56 @@ class TestSchemaMode:
 
     def test_has_session_settings_is_false_without_a_provider_and_true_with_one(self) -> None:
         url = "postgresql+asyncpg://u:p@localhost/db"
-        plain = SessionManager(url, store=DEFAULT_STORE)
-        scoped = SessionManager(url, session_settings=lambda: None, store=DEFAULT_STORE)
+        plain = open_session_manager_at(url)
+        scoped = open_session_manager_at(url, session_settings=lambda: None)
 
         assert plain.has_session_settings is False
         assert scoped.has_session_settings is True
 
-    def test_startup_without_scoped_models_changes_nothing(self) -> None:
-        assert (
-            startup_checks(
-                SchemaConfig(), "sqlite", {}, has_session_settings=False, path="stores.default"
-            )
-            == ()
-        )
+    async def test_a_missing_guard_is_refused_before_any_statement(
+        self, check_store: CheckStoreAt
+    ) -> None:
+        no_statement = cast(AsyncConnection, object())
 
-    def test_startup_refuses_create_all_with_scoped_models_on_postgres(self) -> None:
-        schema_config = SchemaConfig()
-        scoped_models = _scoped()
+        with pytest.raises(ConfigError) as caught:
+            await check_store().startup_problems(no_statement, ScopedTables())
 
+        assert str(caught.value).startswith("stores.default.schema.guard is required")
+
+    def test_startup_without_scoped_models_changes_nothing(self, check_store: CheckStoreAt) -> None:
+        assert check_store().startup_checks("sqlite", ScopedTables()) == ()
+
+    def test_startup_refuses_create_all_with_scoped_models_on_postgres(
+        self, check_store: CheckStoreAt
+    ) -> None:
         with pytest.raises(ConfigError, match=r"create_schema\(migrator_url"):
-            startup_checks(
-                schema_config,
-                "postgresql",
-                scoped_models,
-                has_session_settings=False,
-                path="stores.default",
-            )
+            check_store().startup_checks("postgresql", _scoped())
 
-    def test_startup_refuses_scoped_models_on_another_dialect_unless_allowed(self) -> None:
-        schema_config = SchemaConfig()
+    def test_startup_refuses_scoped_models_on_another_dialect_unless_allowed(
+        self, check_store: CheckStoreAt
+    ) -> None:
         scoped_models = _scoped()
         allowed = SchemaConfig(allow_unprotected_dialect=True)
 
         with pytest.raises(ConfigError, match=r"sqlite.*scoped_items"):
-            startup_checks(
-                schema_config,
-                "sqlite",
-                scoped_models,
-                has_session_settings=False,
-                path="stores.default",
-            )
+            check_store().startup_checks("sqlite", scoped_models)
 
-        assert startup_checks(
-            allowed, "sqlite", scoped_models, has_session_settings=False, path="stores.default"
-        ) == ("scoped_items",)
+        assert check_store(schema=allowed).startup_checks("sqlite", scoped_models) == (
+            "scoped_items",
+        )
 
-    def test_startup_never_creates_the_schema_with_the_application_session(self) -> None:
-        schema_config = SchemaConfig()
+    def test_startup_never_creates_the_schema_with_the_application_session(
+        self, check_store: CheckStoreAt
+    ) -> None:
         external = SchemaConfig(mode="external")
 
         with pytest.raises(ConfigError, match="session settings"):
-            startup_checks(
-                schema_config, "sqlite", {}, has_session_settings=True, path="stores.default"
-            )
+            check_store(session_settings=lambda: {}).startup_checks("sqlite", ScopedTables())
 
         assert (
-            startup_checks(external, "sqlite", {}, has_session_settings=True, path="stores.default")
+            check_store(schema=external, session_settings=lambda: {}).startup_checks(
+                "sqlite", ScopedTables()
+            )
             == ()
         )
 
@@ -175,7 +174,11 @@ class TestSchemaMode:
         async with wiring.lifespan_init():
             pass
 
-        assert any("scoped_items" in record.getMessage() for record in caplog.records)
+        assert [
+            record.__dict__[SqlalchemyKey.TABLES]
+            for record in caplog.records
+            if record.msg == SqlalchemyEvent.SCOPED_TABLES_UNPROTECTED
+        ] == [["scoped_items"]]
 
     async def test_external_mode_fails_at_startup_when_a_table_is_missing(self) -> None:
         wiring = _wiring("sqlite+aiosqlite://", Plain, mode="external")
@@ -186,18 +189,20 @@ class TestSchemaMode:
         with pytest.raises(ConfigError, match="plain_items"):
             await wiring.startup_checks()
 
-    def test_external_mode_refuses_scoped_models_on_another_dialect_unless_allowed(self) -> None:
+    def test_external_mode_refuses_scoped_models_on_another_dialect_unless_allowed(
+        self, check_store: CheckStoreAt
+    ) -> None:
         external = SchemaConfig(mode="external")
         scoped_models = _scoped()
         allowed = SchemaConfig(mode="external", allow_unprotected_dialect=True)
 
         with pytest.raises(ConfigError, match="scoped_items"):
-            startup_checks(
-                external, "sqlite", scoped_models, has_session_settings=True, path="stores.default"
+            check_store(schema=external, session_settings=lambda: {}).startup_checks(
+                "sqlite", scoped_models
             )
 
-        assert startup_checks(
-            allowed, "sqlite", scoped_models, has_session_settings=True, path="stores.default"
+        assert check_store(schema=allowed, session_settings=lambda: {}).startup_checks(
+            "sqlite", scoped_models
         ) == ("scoped_items",)
 
     def test_external_mode_wires_the_scoped_provider_and_the_store_s_elevation(self) -> None:
@@ -219,16 +224,11 @@ class TestSchemaMode:
         with pytest.raises(ConfigError, match="unregistered_source"):
             wiring.prepare_models((Scoped,))
 
-    def test_create_kernel_keeps_the_elevation_sink_a_module_registered(self) -> None:
+    async def test_create_kernel_keeps_the_elevation_sink_a_module_registered(
+        self, session_manager_at: SessionManagerAt
+    ) -> None:
         config = convert_config({"url": "sqlite+aiosqlite://"}, DatabaseConfig, strict=True)
-        manager = SessionManager(
-            "sqlite+aiosqlite://",
-            pool_size=None,
-            max_overflow=None,
-            pool_timeout=None,
-            pool_recycle=None,
-            store=DEFAULT_STORE,
-        )
+        manager = session_manager_at()
         sink = sink_for(manager, "editor")
 
         def register(container: LoomContainer) -> None:

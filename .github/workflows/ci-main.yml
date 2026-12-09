@@ -14,6 +14,7 @@ on:
 # version is tested; see the matrix of `tests-fast`.
 env:
   PRIMARY_PYTHON: "3.12"
+  HYPOTHESIS_PROFILE: ci
 
 permissions:
   contents: read
@@ -51,9 +52,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --frozen --group mcp-tests --with "pytest-xdist==3.6.1" \
-            pytest -m "not integration and not slow" \
-            --ignore=tests/unit/etl/backends/test_spark \
+          uv run --frozen --group mcp-tests \
+            pytest -m "not integration and not slow and not live and not spark" \
             -n 4 --junitxml=junit-fast.xml -o junit_family=legacy
 
       # A wall-clock budget measured under four workers measures the contention.
@@ -62,8 +62,7 @@ jobs:
         run: |
           set -euo pipefail
           uv run --frozen --group mcp-tests \
-            pytest -m "slow and not integration" \
-            --ignore=tests/unit/etl/backends/test_spark \
+            pytest -m "slow and not integration and not live and not spark" \
             --junitxml=junit-slow.xml -o junit_family=legacy
 
       - name: Store fast lane results
@@ -107,16 +106,6 @@ jobs:
         run: |
           pip install --only-binary :all: "uv==0.10.2"
 
-      - name: Quality report (strict)
-        uses: MassiveDataScope/loom-actions/actions/python/quality-report@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
-        with:
-          src-dir: src
-          test-dir: tests
-          coverage-threshold: "90"
-          fail-on-quality: "any"
-          fail-on-security: "high"
-          include-security: "true"
-
       # --no-build is unusable: antlr4-python3-runtime, required by omegaconf,
       # ships no wheel.
       # Deselected rather than skipped: a skipped test reads as approved.
@@ -132,10 +121,26 @@ jobs:
 
       - name: Run pytest with coverage and JUnit output
         shell: bash
+        env:
+          COVERAGE_CORE: sysmon
         run: |
           set -euo pipefail
           uv run --frozen --group mcp-tests --with "pytest-cov==7.1.0" \
-            pytest -m "not integration" --cov --junitxml=junit.xml -o junit_family=legacy
+            pytest -m "not integration and not live" --cov \
+            --cov-report=json:coverage.json --cov-report=xml:coverage.xml \
+            --junitxml=junit.xml -o junit_family=legacy
+
+      # test-results-dir points at the run above, so the suite is not re-run.
+      - name: Quality report (strict)
+        uses: MassiveDataScope/loom-actions/actions/python/quality-report@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
+        with:
+          src-dir: src
+          test-dir: tests
+          coverage-threshold: "90"
+          fail-on-quality: "any"
+          fail-on-security: "high"
+          include-security: "true"
+          test-results-dir: "."
 
       - name: Upload coverage to Codecov
         if: ${{ hashFiles('coverage.xml') != '' }}
@@ -356,7 +361,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          uv run --no-sync pytest tests/unit/ai tests/contract/ai tests/integration/ai -q
+          uv run --no-sync pytest tests/unit/ai tests/contract/ai tests/integration/ai tests/unit/http/fastapi/agents tests/integration/http/fastapi -q
 
       # Always reports, pass or fail: the version tested is as useful as the
       # verdict, because it is what pins the upgrade when the verdict is red.

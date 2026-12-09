@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import msgspec
 import pytest
 
-from loom.core.config import ConfigError
-from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
+from loom.core.errors import InvalidUse
+from loom.core.model import (
+    BaseModel,
+    Cardinality,
+    ColumnField,
+    ProjectionField,
+    RelationField,
+)
 from loom.core.projection.loaders import CountLoader
 from loom.testing.in_memory import InMemoryRepository
 
@@ -17,9 +24,11 @@ from loom.testing.in_memory import InMemoryRepository
 # ---------------------------------------------------------------------------
 
 
-class Widget(msgspec.Struct):
-    id: int
-    name: str
+class Widget(BaseModel):
+    __tablename__ = "in_memory_widgets"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=64)
 
 
 class CreateWidgetCmd(msgspec.Struct):
@@ -53,19 +62,59 @@ class _Product(BaseModel):
     )
 
 
-class _Line(BaseModel):
-    __tablename__ = "in_memory_lines"
+class _Attempt(BaseModel):
+    __tablename__ = "in_memory_attempts"
 
-    order_id: int = ColumnField(primary_key=True)
-    id: int = ColumnField(primary_key=True)
+    run_id: str = ColumnField(primary_key=True, length=32)
+    key: str = ColumnField(primary_key=True, length=32)
+    attempt: int = ColumnField(primary_key=True)
+    outcome: str = ColumnField(length=16)
+
+
+class _Ticket(BaseModel):
+    __tablename__ = "in_memory_tickets"
+
+    number: int = ColumnField(primary_key=True, autoincrement=True)
+    title: str = ColumnField(length=64)
+
+
+class _CreateTicketCmd(msgspec.Struct):
+    title: str
+
+
+class TestDeclaredPrimaryKey:
+    @pytest.mark.asyncio
+    async def test_a_single_key_not_named_id_keys_the_store(self) -> None:
+        repo: InMemoryRepository[_Ticket] = InMemoryRepository(_Ticket)
+        repo.seed(_Ticket(number=7, title="seeded"))
+
+        created = await repo.create(_CreateTicketCmd(title="created"))
+
+        assert created == _Ticket(number=8, title="created")
+        assert await repo.get_by_id(7) == _Ticket(number=7, title="seeded")
+
+    def test_a_model_without_a_declared_primary_key_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="No primary key field found on _Review"):
+            InMemoryRepository(_Review)
 
 
 class TestCompositePrimaryKey:
-    def test_a_composite_primary_key_is_refused(self) -> None:
-        with pytest.raises(
-            ConfigError, match=r"_Line has the composite primary key \(order_id, id\)"
-        ):
-            InMemoryRepository(_Line)
+    @pytest.mark.asyncio
+    async def test_a_seeded_row_is_read_by_its_key_tuple(self) -> None:
+        repo: InMemoryRepository[_Attempt] = InMemoryRepository(_Attempt)
+        row = _Attempt(run_id="r", key="k", attempt=2, outcome="failed")
+        repo.seed(row)
+
+        assert await repo.get_by_id(("r", "k", 2)) == row
+        assert await repo.get_by_id(("r", "k", 1)) is None
+
+    @pytest.mark.asyncio
+    async def test_a_command_without_an_id_field_is_created(self) -> None:
+        repo: InMemoryRepository[_Attempt] = InMemoryRepository(_Attempt)
+
+        created = await repo.create(_Attempt(run_id="r", key="k", attempt=1, outcome="ok"))
+
+        assert await repo.get_by_id(("r", "k", 1)) == created
 
 
 # ---------------------------------------------------------------------------
@@ -152,16 +201,6 @@ class TestCreate:
         repo.seed(Widget(id=10, name="Seed"))
         result = await repo.create(CreateWidgetCmd(name="New"))
         assert result.id == 11
-
-    @pytest.mark.asyncio
-    async def test_uses_creator_callable_when_provided(self) -> None:
-        def _creator(cmd: Any, next_id: int) -> Widget:
-            return Widget(id=next_id * 100, name=cmd.name.upper())
-
-        repo: InMemoryRepository[Widget] = InMemoryRepository(Widget, creator=_creator)
-        result = await repo.create(CreateWidgetCmd(name="hello"))
-        assert result.id == 100
-        assert result.name == "HELLO"
 
 
 # ---------------------------------------------------------------------------
@@ -281,3 +320,34 @@ class TestProjectionProfiles:
         payload = msgspec.to_builtins(loaded)
         assert isinstance(payload, dict)
         assert payload["reviewCount"] == 0
+
+
+class TestGeneratedSequence:
+    async def test_only_a_generated_identity_advances_the_sequence(self) -> None:
+        repository = InMemoryRepository(Widget)
+
+        made = await repository.create_many([{"id": 50, "name": "manual"}, {"name": "generated"}])
+
+        assert tuple(row.id for row in made) == (50, 1)
+
+    async def test_invalid_batch_keeps_the_sequence(self) -> None:
+        repository = InMemoryRepository(Widget)
+        with pytest.raises(InvalidUse, match="unknown write fields"):
+            await repository.create_many([{"name": "valid"}, {"unknown": "invalid"}])
+
+        assert (await repository.create({"name": "next"})).id == 1
+
+
+class TestWriteCommand:
+    @pytest.mark.parametrize(
+        "value",
+        ["not a command", 42, None, SimpleNamespace(name="new")],
+        ids=["text", "number", "null", "plain-object"],
+    )
+    async def test_untyped_input_is_not_a_command(self, value: Any) -> None:
+        with pytest.raises(InvalidUse, match="write commands must be named structs or mappings"):
+            await InMemoryRepository(Widget).create(value)
+
+    async def test_bulk_refuses_plain_objects(self) -> None:
+        with pytest.raises(InvalidUse, match="write commands must be named structs or mappings"):
+            await InMemoryRepository(Widget).create_many([SimpleNamespace(name="bulk")])

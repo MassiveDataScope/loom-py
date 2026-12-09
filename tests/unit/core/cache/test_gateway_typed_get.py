@@ -17,8 +17,7 @@ import pytest
 
 from loom.core.cache import CacheConfig, CacheGateway
 from loom.core.model.redaction import RedactedMap
-
-from ._doubles import SERIALIZED_BACKEND
+from tests.helpers.composition import SERIALIZED_BACKEND
 
 pydantic = pytest.importorskip("pydantic")
 

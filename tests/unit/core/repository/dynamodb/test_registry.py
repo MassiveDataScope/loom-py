@@ -2,52 +2,77 @@ from __future__ import annotations
 
 import pytest
 
-from loom.core.di.container import LoomContainer
-from loom.core.persistence.stores import DEFAULT_STORE
-from loom.core.repository import DefaultRepositoryBuilder
-from loom.core.repository.abc import Creatable, Readable
-from loom.core.repository.dynamodb.registry import (
-    DynamoDBDefaultRepositoryBuilder,
-    build_dynamodb_repository_registration_module,
+from loom.core.errors import InvalidType
+from loom.core.stores.repository import Creatable, Readable, RepositoryBuilder
+from loom.stores.dynamodb.registry import DynamoDBRepositoryBuilder
+from loom.stores.dynamodb.repository import DynamoDBRepository
+from loom.testing import make
+from tests.unit.core._doubles import RepositoryRegistrationFactory
+
+from .doubles import (
+    AcmeProductView,
+    AcmeProductViewRepository,
+    Product,
+    ProductCreate,
+    RegistryContainer,
 )
-from loom.core.repository.dynamodb.repository import RepositoryDynamoDB
-
-from .conftest import FakeClient, Product, ProductCreate
 
 
-def _container(fake_client: FakeClient) -> LoomContainer:
-    container = LoomContainer()
-    module = build_dynamodb_repository_registration_module(
-        fake_client, "products", (Product,), store=DEFAULT_STORE
-    )
-    module(container)
-    return container
+class TestDynamoDBRegistry:
+    def test_module_registers_the_store_builder(
+        self, registry_container: RegistryContainer
+    ) -> None:
+        container = registry_container()
 
+        builder = container.resolve(RepositoryBuilder)
+        assert isinstance(builder, DynamoDBRepositoryBuilder)
 
-class TestDynamoRegistry:
-    def test_module_registers_default_builder(self, fake_client: FakeClient) -> None:
-        container = _container(fake_client)
+    def test_store_builder_builds_the_registered_subclass(
+        self,
+        registered_repository: RepositoryRegistrationFactory,
+        registry_container: RegistryContainer,
+    ) -> None:
+        class RegisteredRepository(DynamoDBRepository[Product, int]):
+            pass
 
-        builder = container.resolve(DefaultRepositoryBuilder)
-        assert isinstance(builder, DynamoDBDefaultRepositoryBuilder)
+        registered_repository(Product, RegisteredRepository)
+        container = registry_container()
 
-    def test_module_registers_capability_bindings(self, fake_client: FakeClient) -> None:
-        container = _container(fake_client)
+        assert type(container.resolve_repo(Product)) is RegisteredRepository
+
+    def test_registered_family_repository_over_a_non_persistible_model_is_refused(
+        self,
+        registered_repository: RepositoryRegistrationFactory,
+        registry_container: RegistryContainer,
+    ) -> None:
+        registered_repository(AcmeProductView, AcmeProductViewRepository)
+
+        with pytest.raises(
+            InvalidType,
+            match="^DynamoDBRepository cannot serve non-persistible type AcmeProductView$",
+        ):
+            registry_container((AcmeProductView,))
+
+    def test_module_registers_capability_bindings(
+        self, registry_container: RegistryContainer
+    ) -> None:
+        container = registry_container()
 
         repo = container.resolve(Readable[Product])
-        assert isinstance(repo, RepositoryDynamoDB)
+        assert isinstance(repo, DynamoDBRepository)
         assert container.resolve_repo(Product) is not None
 
     @pytest.mark.asyncio
-    async def test_registered_repository_persists_through_fake_client(
+    async def test_default_repository_persists_through_dynamodb(
         self,
-        fake_client: FakeClient,
+        registry_container: RegistryContainer,
     ) -> None:
-        container = _container(fake_client)
+        container = registry_container()
 
+        expected = make(Product, id=1, name="Widget", price=2.5)
         repo = container.resolve(Creatable[Product])
-        created = await repo.create(ProductCreate(id=1, name="Widget", price=2.5))
-        assert created == Product(id=1, name="Widget", price=2.5)
+        created = await repo.create(make(ProductCreate, id=1, name="Widget", price=2.5))
+        assert created == expected
 
         reader = container.resolve(Readable[Product])
-        assert await reader.get_by_id(1) == Product(id=1, name="Widget", price=2.5)
+        assert await reader.get_by_id(1) == expected

@@ -7,89 +7,68 @@ at module level is safe and avoids hidden lazy-import latency at call time.
 
 from __future__ import annotations
 
-from deltalake import CommitProperties, DeltaTable, WriterProperties
+import logging
 
-from loom.core.logger import get_logger
+from deltalake import DeltaTable
+
+from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance._protocol import OptimizeResult, VacuumResult
-from loom.etl.storage._locator import TableLocation
+from loom.etl.storage._location import PathLocation
 
-_log = get_logger(__name__)
+_log = logging.getLogger(__name__)
 
 
 class DeltaRsMaintainer:
     """Execute maintenance operations via the ``deltalake`` Python package (delta-rs)."""
 
-    def _open(
-        self, uri: str, location: TableLocation
-    ) -> tuple[DeltaTable, WriterProperties | None, CommitProperties | None]:
-        """Open a DeltaTable and build write-time config objects from location."""
-        dt = DeltaTable(uri, storage_options=location.storage_options or {})
-        writer = WriterProperties(**location.writer) if location.writer else None
-        commit = CommitProperties(**location.commit) if location.commit else None
-        return dt, writer, commit
+    def _open(self, location: PathLocation) -> DeltaTable:
+        """The Delta table at *location*."""
+        return DeltaTable(location.uri, storage_options=location.driver_storage_options())
 
-    def vacuum(
-        self,
-        uri: str,
-        spec: VacuumSpec,
-        location: TableLocation,
-    ) -> VacuumResult:
-        """Run VACUUM on the Delta table at *uri*."""
-        dt, _writer, commit = self._open(uri, location)
-        deleted = dt.vacuum(
+    def vacuum(self, location: PathLocation, spec: VacuumSpec) -> VacuumResult:
+        """Run VACUUM on the Delta table at *location*."""
+        deleted = self._open(location).vacuum(
             retention_hours=spec.retention_hours,
             dry_run=spec.dry_run,
             full=spec.full,
-            commit_properties=commit,
-        )
-        _log.info("vacuum", uri=uri, dry_run=spec.dry_run, full=spec.full, files=len(deleted))
-        return VacuumResult(files_deleted=deleted)
-
-    def compact(
-        self,
-        uri: str,
-        spec: CompactSpec,
-        location: TableLocation,
-    ) -> OptimizeResult:
-        """Run bin-packing compaction on the Delta table at *uri*."""
-        dt, writer, commit = self._open(uri, location)
-        result = dt.optimize.compact(
-            target_size=spec.target_size,
-            writer_properties=writer,
-            commit_properties=commit,
+            commit_properties=location.write_options.commit_properties(),
         )
         _log.info(
-            "compact",
-            uri=uri,
-            added=result["numFilesAdded"],
-            removed=result["numFilesRemoved"],
+            EtlEvent.TABLE_VACUUMED,
+            extra={EtlKey.URI: location.uri, EtlKey.FILES: len(deleted)},
+        )
+        return VacuumResult(files_deleted=deleted)
+
+    def compact(self, location: PathLocation, spec: CompactSpec) -> OptimizeResult:
+        """Run bin-packing compaction on the Delta table at *location*."""
+        options = location.write_options
+        result = self._open(location).optimize.compact(
+            target_size=spec.target_size,
+            writer_properties=options.writer_properties(),
+            commit_properties=options.commit_properties(),
+        )
+        _log.info(
+            EtlEvent.TABLE_COMPACTED,
+            extra={EtlKey.URI: location.uri, EtlKey.FILES: result["numFilesAdded"]},
         )
         return OptimizeResult(
             num_files_added=result["numFilesAdded"],
             num_files_removed=result["numFilesRemoved"],
         )
 
-    def z_order(
-        self,
-        uri: str,
-        spec: ZOrderSpec,
-        location: TableLocation,
-    ) -> OptimizeResult:
-        """Run Z-Order clustering on the Delta table at *uri*."""
-        dt, writer, commit = self._open(uri, location)
-        result = dt.optimize.z_order(
+    def z_order(self, location: PathLocation, spec: ZOrderSpec) -> OptimizeResult:
+        """Run Z-Order clustering on the Delta table at *location*."""
+        options = location.write_options
+        result = self._open(location).optimize.z_order(
             columns=spec.columns,
             target_size=spec.target_size,
-            writer_properties=writer,
-            commit_properties=commit,
+            writer_properties=options.writer_properties(),
+            commit_properties=options.commit_properties(),
         )
         _log.info(
-            "z_order",
-            uri=uri,
-            columns=spec.columns,
-            added=result["numFilesAdded"],
-            removed=result["numFilesRemoved"],
+            EtlEvent.TABLE_Z_ORDERED,
+            extra={EtlKey.URI: location.uri, EtlKey.COLUMNS: spec.columns},
         )
         return OptimizeResult(
             num_files_added=result["numFilesAdded"],

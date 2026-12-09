@@ -15,39 +15,24 @@ from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.sdk.trace.sampling import Sampler
+from opentelemetry.trace import Tracer
 
-from loom.core.observability.event import LifecycleEvent, Scope
+from loom.core.observability.observability import Observability
 from loom.core.observability.otel_ids import LoomMessageIdGenerator
-from loom.core.observability.runtime import ObservabilityRuntime
-
-
-class EventCollector:
-    """Lifecycle observer that keeps every event it receives.
-
-    Span structure answers "what shape is the trace"; lifecycle events answer
-    "was a START matched by an END". ``list.append`` is atomic, which is all the
-    thread safety a collector needs under the multi-worker runtime.
-    """
-
-    def __init__(self) -> None:
-        self.events: list[LifecycleEvent] = []
-
-    def on_event(self, event: LifecycleEvent) -> None:
-        """Record one lifecycle event."""
-        self.events.append(event)
-
-    def scoped(self, scope: Scope) -> list[LifecycleEvent]:
-        """Return every recorded event of one scope, in arrival order."""
-        return [event for event in self.events if event.scope is scope]
+from tests.helpers.lifecycle import EventCollector
 
 
 @dataclass(frozen=True, slots=True)
 class SpanRecorder:
-    """An observability runtime wired to an in-memory span exporter."""
+    """An observability runtime wired to an in-memory span exporter.
 
-    runtime: ObservabilityRuntime
+    ``tracer`` opens spans of the same private provider, as a host SDK would.
+    """
+
+    runtime: Observability
     exporter: InMemorySpanExporter
     collector: EventCollector
+    tracer: Tracer
 
     def spans(self) -> tuple[ReadableSpan, ...]:
         """Return every exported span, in completion order."""
@@ -105,12 +90,9 @@ def build_recorder(
     )
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     collector = EventCollector()
-    runtime = ObservabilityRuntime(
-        [collector],
-        tracer=provider.get_tracer("loom.test"),
-        _max_span_links=max_span_links,
-    )
-    return SpanRecorder(runtime=runtime, exporter=exporter, collector=collector)
+    tracer = provider.get_tracer("loom.test")
+    runtime = Observability([collector], tracer=tracer, _max_span_links=max_span_links)
+    return SpanRecorder(runtime=runtime, exporter=exporter, collector=collector, tracer=tracer)
 
 
 def hex_trace(span: ReadableSpan) -> str:
@@ -136,7 +118,6 @@ def span_ids(spans: list[ReadableSpan]) -> set[int]:
 
 
 __all__ = [
-    "EventCollector",
     "SpanRecorder",
     "build_recorder",
     "hex_trace",

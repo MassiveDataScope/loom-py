@@ -1,0 +1,34 @@
+name: ty
+
+# Independent, non-blocking type-check audit that runs alongside the strict
+# mypy + pyright gate. ty does not honour mypy/pyright suppressions, so it
+# surfaces issues an inline `# type: ignore` may mask. It never blocks a merge.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ty:
+    name: ty (non-blocking audit)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        run: |
+          pip install --only-binary :all: "uv==0.10.2"
+
+      # --with ty resolves imports against the locked environment so the audit
+      # is not drowned in unresolved-import noise.
+      - name: ty check (audit)
+        run: |
+          uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, ClassVar, Protocol, runtime_checkable
 if TYPE_CHECKING:
     from loom.etl.maintenance._ops import CompactSpec, MaintenanceSpec, VacuumSpec, ZOrderSpec
     from loom.etl.storage._config import StorageConfig
-    from loom.etl.storage._locator import TableLocation
+    from loom.etl.storage._location import PathLocation
 
 
 @runtime_checkable
@@ -61,9 +61,10 @@ class OpSpec(Protocol):
     def execute(
         self,
         maintainer: DeltaTableMaintainer,
-        uri: str,
-        location: TableLocation,
-    ) -> VacuumResult | OptimizeResult: ...
+        location: PathLocation,
+    ) -> VacuumResult | OptimizeResult:
+        """Run this operation on the Delta table at *location*."""
+        ...
 
 
 @dataclass
@@ -107,35 +108,19 @@ class TableMaintenanceResult:
 class DeltaTableMaintainer(Protocol):
     """Protocol for executing maintenance operations on a single Delta table.
 
-    Implementations receive the full :class:`~loom.etl.storage._locator.TableLocation`
-    so they can propagate ``storage_options``, ``writer_properties``, and
-    ``commit_properties`` to every delta-rs call — matching the behaviour of
-    :class:`~loom.etl.backends.polars.PolarsTargetWriter`.
+    Implementations receive the table's :class:`~loom.etl.storage.PathLocation`,
+    so every delta-rs call carries its ``storage_options`` and write options,
+    as :class:`~loom.etl.engines.polars.PolarsTargetWriter` does.
     """
 
-    def vacuum(
-        self,
-        uri: str,
-        spec: VacuumSpec,
-        location: TableLocation,
-    ) -> VacuumResult:
-        """Run VACUUM on the table at *uri*."""
+    def vacuum(self, location: PathLocation, spec: VacuumSpec) -> VacuumResult:
+        """Run VACUUM on the table at *location*."""
         ...
 
-    def compact(
-        self,
-        uri: str,
-        spec: CompactSpec,
-        location: TableLocation,
-    ) -> OptimizeResult:
-        """Run bin-packing compaction on the table at *uri*."""
+    def compact(self, location: PathLocation, spec: CompactSpec) -> OptimizeResult:
+        """Run bin-packing compaction on the table at *location*."""
         ...
 
-    def z_order(
-        self,
-        uri: str,
-        spec: ZOrderSpec,
-        location: TableLocation,
-    ) -> OptimizeResult:
-        """Run Z-Order clustering on the table at *uri*."""
+    def z_order(self, location: PathLocation, spec: ZOrderSpec) -> OptimizeResult:
+        """Run Z-Order clustering on the table at *location*."""
         ...

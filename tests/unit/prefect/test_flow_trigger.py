@@ -157,7 +157,7 @@ class TestFlowTriggerSettings:
             ({"after": "   "}, "trigger.after"),
             ({"after": "flow/"}, "trigger.after"),
             ({"after": "a/b/c"}, "trigger.after"),
-            ({"after": "market-ads/"}, "trigger.after"),
+            ({"after": "orders-ledger/"}, "trigger.after"),
             ({"after": " up"}, "trigger.after"),
             ({"after": "up "}, "trigger.after"),
             ({"after": 3}, "trigger: Expected `str`"),
@@ -170,14 +170,17 @@ class TestFlowTriggerSettings:
         with pytest.raises(ValueError, match=match):
             flow_settings_from_mapping({"trigger": raw})
 
-    @pytest.mark.parametrize("after", ["market-ads/", "a/b/c", " x"])
+    @pytest.mark.parametrize("after", ["orders-ledger/", "a/b/c", " x"])
     def test_after_is_checked_when_the_trigger_is_built(self, after: str) -> None:
         with pytest.raises(ValueError, match="trigger.after"):
             FlowTrigger(after=after)
 
     @pytest.mark.parametrize(
         ("after", "flow", "deployment"),
-        [("market_ads/daily", "market_ads", "daily"), ("dbt_nightly/prod", "dbt_nightly", "prod")],
+        [
+            ("orders_ledger/daily", "orders_ledger", "daily"),
+            ("dbt_nightly/prod", "dbt_nightly", "prod"),
+        ],
     )
     def test_after_may_name_a_deployment_loom_did_not_build(
         self, after: str, flow: str, deployment: str
@@ -186,13 +189,13 @@ class TestFlowTriggerSettings:
         assert (upstream.flow, upstream.deployment) == (flow, deployment)
 
     def test_after_names_the_upstream_identity(self) -> None:
-        upstream = FlowTrigger(after="market-ads/daily").upstream
-        assert (upstream.flow, upstream.deployment) == ("market-ads", "daily")
+        upstream = FlowTrigger(after="orders-ledger/daily").upstream
+        assert (upstream.flow, upstream.deployment) == ("orders-ledger", "daily")
 
     def test_an_inherited_parameter_must_be_a_field(self, tmp_path: Path) -> None:
         yaml = _trigger_yaml("updated_at_from, run_date")
 
-        with pytest.raises(ValueError, match="'run_date', not a field of AcmeTriggerParams"):
+        with pytest.raises(KeyError, match="'run_date', not a field of AcmeTriggerParams"):
             _flow(tmp_path, yaml)
 
     @pytest.mark.parametrize("field", ["batch", "until"])
@@ -300,18 +303,20 @@ class TestCheckInheritedParams:
         check_inherited_params(None, AcmeTriggerParams, name="downstream")
 
     @pytest.mark.parametrize(
-        ("param", "match"),
+        ("param", "match", "error"),
         [
-            ("run_date", "'run_date', not a field of AcmeTriggerParams"),
-            ("batch", "'batch'.*only str, date and datetime"),
-            ("until", "'until'.*only str, date and datetime"),
+            ("run_date", "'run_date', not a field of AcmeTriggerParams", KeyError),
+            ("batch", "'batch'.*only str, date and datetime", ValueError),
+            ("until", "'until'.*only str, date and datetime", ValueError),
         ],
     )
-    def test_refuses_what_the_trigger_cannot_carry(self, param: str, match: str) -> None:
+    def test_refuses_what_the_trigger_cannot_carry(
+        self, param: str, match: str, error: type[Exception]
+    ) -> None:
         from loom.prefect.flow import check_inherited_params
 
         trigger = FlowTrigger(after="upstream", inherit_params=(param,))
         with pytest.raises(
-            ValueError, match=rf"flow 'downstream': trigger.inherit_params names {match}"
+            error, match=rf"flow 'downstream': trigger.inherit_params names {match}"
         ):
             check_inherited_params(trigger, AcmeTriggerParams, name="downstream")

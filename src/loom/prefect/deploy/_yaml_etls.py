@@ -4,7 +4,7 @@ A declaration file has one of two shapes: a per-ETL document (the YAML
 ``etl_flow`` reads plus ``pipeline`` and ``params_type`` dotted paths, named by
 ``etl:`` or the file stem) or an ``etls:`` mapping of name to such a body.
 Either body may name its flow and deployment with ``flow:`` and
-``deployment:`` instead, see :func:`_identity`.
+``deployment:`` instead, see the rules on :meth:`_DeclarationBody.identity`.
 Dotted paths are imported and type-checked here, so every error surfaces
 before any deployment is registered. This module never deploys.
 """
@@ -23,7 +23,8 @@ from typing import Any
 import msgspec
 
 from loom.core.config import ConfigError, expand_config_glob
-from loom.core.environment import ETL_CONFIG_VARIABLE
+from loom.core.environment_variables import ETL_CONFIG_VARIABLE
+from loom.core.errors import UnknownKey
 from loom.etl import ETLPipeline
 from loom.prefect._flow_yaml import read_yaml, resolve_config_uri
 from loom.prefect._meta import DEFAULT_STORAGE_CONFIG_PATH, FlowIdentity
@@ -76,7 +77,7 @@ def read_declarations(config: str) -> tuple[EtlDeclaration, ...]:
 
     Raises:
         ConfigError: When a file declares no ETL, a dotted path does not import
-            or has the wrong type, the names break a rule of :func:`_identity`,
+            or has the wrong type, the names violate :meth:`_DeclarationBody.identity`,
             ``job_variables``
             or ``job_variables.env`` is not a mapping, a declaration sets
             ``LOOM_ETL_CONFIG`` under ``job_variables.env``, a trigger inherits
@@ -85,10 +86,7 @@ def read_declarations(config: str) -> tuple[EtlDeclaration, ...]:
     """
     declarations: list[EtlDeclaration] = []
     for uri in expand_config_glob(resolve_config_uri(config)):
-        declarations.extend(
-            _declaration(_identity(name, origin, body, uri), body, uri)
-            for name, origin, body in _bodies_in_file(uri)
-        )
+        declarations.extend(body.resolve(body.identity()) for body in _bodies_in_file(uri))
     _check_unique(declarations)
     return tuple(declarations)
 
@@ -112,35 +110,36 @@ def load_declaration(config_uri: str, attribute: str) -> EtlDeclaration:
     """
     if glob.has_magic(config_uri):
         raise ConfigError(f"{config_uri}: a glob cannot identify one ETL declaration file")
-    identities = [
-        (_identity(name, origin, body, config_uri), body)
-        for name, origin, body in _bodies_in_file(config_uri)
-    ]
+    identities = [(body.identity(), body) for body in _bodies_in_file(config_uri)]
     for identity, body in identities:
         if identity.attribute == attribute:
-            return _declaration(identity, body, config_uri)
+            return body.resolve(identity)
     known = ", ".join(sorted(identity.attribute for identity, _ in identities))
     raise ConfigError(
         f"{config_uri}: no ETL maps to entrypoint attribute {attribute!r}; known: {known}"
     )
 
 
-def _bodies_in_file(uri: str) -> Iterator[tuple[str, _NameOrigin, Any]]:
+def _bodies_in_file(uri: str) -> Iterator[_DeclarationBody]:
     document = read_yaml(uri)
     if "etls" in document:
         entries = document["etls"]
         if not isinstance(entries, Mapping):
             raise ConfigError(f"{uri}: 'etls' must be a mapping of ETL name to declaration")
-        yield from ((str(name), _NameOrigin.ETLS_KEY, body) for name, body in entries.items())
+        yield from (
+            _DeclarationBody(str(name), _NameOrigin.ETLS_KEY, body, uri)
+            for name, body in entries.items()
+        )
         return
     if "pipeline" in document:
         stem = PurePosixPath(uri).stem
         etl = document.get("etl")
         if etl is None:
-            yield stem, _NameOrigin.FILE_NAME, document
+            yield _DeclarationBody(stem, _NameOrigin.FILE_NAME, document, uri)
         else:
-            _require_name("etl", etl, stem, uri)
-            yield etl, _NameOrigin.ETL_KEY, document
+            declaration = _DeclarationBody(stem, _NameOrigin.ETL_KEY, document, uri)
+            declaration.require_name("etl", etl)
+            yield _DeclarationBody(etl, _NameOrigin.ETL_KEY, document, uri)
         return
     raise ConfigError(
         f"{uri}: declares neither 'etls' nor 'pipeline'; ETL declarations live in "
@@ -148,130 +147,143 @@ def _bodies_in_file(uri: str) -> Iterator[tuple[str, _NameOrigin, Any]]:
     )
 
 
-def _identity(name: str, origin: _NameOrigin, body: Any, uri: str) -> FlowIdentity:
-    """Resolve the flow and deployment a declaration body names; every naming rule lives here.
+@dataclass(frozen=True, slots=True)
+class _DeclarationBody:
+    """One raw YAML declaration and where its name came from."""
 
-    ``name`` comes from *origin*: the ``etl:`` key, the file name or the
-    ``etls:`` entry key. Without ``flow:`` it names both the flow and the
-    deployment, as it always did. ``flow:`` and ``deployment:`` name a
-    deployment grouped under a flow. So that ``name`` never vanishes from
-    every Prefect name, a flow and deployment that share a name must repeat
-    ``name``, and an ``etls:`` key next to a grouped pair must be the
-    deployment or ``<flow>/<deployment>``.
+    name: str
+    origin: _NameOrigin
+    body: Any
+    uri: str
 
-    Raises:
-        ConfigError: When ``etl:`` comes with ``flow:`` or ``deployment:``,
-            ``deployment`` is set without ``flow``, a shared flow and
-            deployment name differs from ``name``, an ``etls:`` key matches
-            neither the deployment nor ``<flow>/<deployment>``, a name is not
-            a non-empty string, the names break a rule of
-            :class:`~loom.prefect._meta.FlowIdentity`, or a classic name yields
-            no Python identifier.
-    """
-    if not isinstance(body, Mapping):
-        return _classic_identity(name, uri)
-    flow = body.get("flow")
-    deployment = body.get("deployment")
-    for key, value in (("flow", flow), ("deployment", deployment)):
-        if value is not None:
-            _require_name(key, value, name, uri)
-    if origin is _NameOrigin.ETL_KEY and (flow is not None or deployment is not None):
-        raise ConfigError(
-            f"{uri}: 'etl' names both the flow and the deployment; "
-            "drop it or drop 'flow' and 'deployment'"
+    def identity(self) -> FlowIdentity:
+        """Resolve the flow and deployment a declaration body names; every naming rule lives here.
+
+        ``name`` comes from *origin*: the ``etl:`` key, the file name or the
+        ``etls:`` entry key. Without ``flow:`` it names both the flow and the
+        deployment, as it always did. ``flow:`` and ``deployment:`` name a
+        deployment grouped under a flow. So that ``name`` never vanishes from
+        every Prefect name, a flow and deployment that share a name must repeat
+        ``name``, and an ``etls:`` key next to a grouped pair must be the
+        deployment or ``<flow>/<deployment>``.
+
+        Raises:
+            ConfigError: When ``etl:`` comes with ``flow:`` or ``deployment:``,
+                ``deployment`` is set without ``flow``, a shared flow and
+                deployment name differs from ``name``, an ``etls:`` key matches
+                neither the deployment nor ``<flow>/<deployment>``, a name is not
+                a non-empty string, the names break a rule of
+                :class:`~loom.prefect._meta.FlowIdentity`, or a classic name yields
+                no Python identifier.
+        """
+        name, origin, body, uri = self.name, self.origin, self.body, self.uri
+        if not isinstance(body, Mapping):
+            return self._classic_identity(name)
+        flow = body.get("flow")
+        deployment = body.get("deployment")
+        for key, value in (("flow", flow), ("deployment", deployment)):
+            if value is not None:
+                self.require_name(key, value)
+        if origin is _NameOrigin.ETL_KEY and (flow is not None or deployment is not None):
+            raise ConfigError(
+                f"{uri}: 'etl' names both the flow and the deployment; "
+                "drop it or drop 'flow' and 'deployment'"
+            )
+        if flow is None:
+            if deployment is not None:
+                raise ConfigError(
+                    f"{uri}: ETL {name!r}: 'deployment' requires 'flow', the flow it groups under"
+                )
+            return self._classic_identity(name)
+        try:
+            identity = FlowIdentity.named(flow, deployment)
+        except ValueError as exc:
+            raise ConfigError(f"{uri}: ETL {name!r}: {exc}") from exc
+        if identity.shares_name:
+            if flow != name:
+                raise ConfigError(
+                    f"{uri}: ETL {name!r} names flow and deployment {flow!r}, so its {origin} "
+                    f"would vanish from every name; set 'deployment:' to name this deployment "
+                    f"of {flow!r}, or rename it {flow!r}"
+                )
+            return self._classic_identity(flow)
+        if origin is _NameOrigin.ETLS_KEY and name not in (identity.deployment, identity.label):
+            raise ConfigError(
+                f"{uri}: ETL {name!r} declares {identity.label!r}, so its {origin} would vanish "
+                f"from every name; key it {identity.deployment!r} or {identity.label!r}"
+            )
+        return identity
+
+    def _classic_identity(self, name: str) -> FlowIdentity:
+        """Return the identity a single name gives, refusing one the worker cannot import."""
+        try:
+            identity = FlowIdentity.named(name)
+        except ValueError as exc:
+            raise ConfigError(f"{self.uri}: ETL {name!r}: {exc}") from exc
+        if not identity.attribute.isidentifier():
+            raise ConfigError(
+                f"{self.uri}: ETL {name!r} maps to entrypoint attribute {identity.attribute!r}, "
+                "which is not a Python identifier"
+            )
+        return identity
+
+    def require_name(self, key: str, value: object) -> None:
+        """Refuse a naming key whose value is not a non-empty string."""
+        if not isinstance(value, str) or not value:
+            raise ConfigError(
+                f"{self.uri}: ETL {self.name!r}: {key!r} must be a non-empty string, got {value!r}"
+            )
+
+    def resolve(self, identity: FlowIdentity) -> EtlDeclaration:
+        name, body, uri = identity.label, self.body, self.uri
+        if not isinstance(body, Mapping):
+            raise ConfigError(f"{uri}: ETL {name!r} must be a mapping")
+        pipeline = _import_pipeline(name, body.get("pipeline"), uri)
+        params_type = _resolve_params_type(name, body.get("params_type"), pipeline, uri)
+        try:
+            settings = flow_settings_from_mapping(body)
+            check_inherited_params(settings.trigger, params_type, name=name)
+        except (ConfigError, UnknownKey, TypeError, ValueError) as exc:
+            raise ConfigError(f"{uri}: ETL {name!r}: {exc}") from exc
+        self._reject_reserved_env(name, settings)
+        return EtlDeclaration(
+            identity=identity,
+            config_uri=uri,
+            pipeline=pipeline,
+            params_type=params_type,
+            settings=settings,
+            storage_config_path=str(body.get("storage_config_path", DEFAULT_STORAGE_CONFIG_PATH)),
         )
-    if flow is None:
-        if deployment is not None:
-            raise ConfigError(
-                f"{uri}: ETL {name!r}: 'deployment' requires 'flow', the flow it groups under"
-            )
-        return _classic_identity(name, uri)
-    try:
-        identity = FlowIdentity.named(flow, deployment)
-    except ValueError as exc:
-        raise ConfigError(f"{uri}: ETL {name!r}: {exc}") from exc
-    if identity.shares_name:
-        if flow != name:
-            raise ConfigError(
-                f"{uri}: ETL {name!r} names flow and deployment {flow!r}, so its {origin} "
-                f"would vanish from every name; set 'deployment:' to name this deployment "
-                f"of {flow!r}, or rename it {flow!r}"
-            )
-        return _classic_identity(flow, uri)
-    if origin is _NameOrigin.ETLS_KEY and name not in (identity.deployment, identity.label):
-        raise ConfigError(
-            f"{uri}: ETL {name!r} declares {identity.label!r}, so its {origin} would vanish "
-            f"from every name; key it {identity.deployment!r} or {identity.label!r}"
-        )
-    return identity
 
+    def _reject_reserved_env(self, name: str, settings: FlowSettings) -> None:
+        """Refuse a declaration that sets the variable the deployer records itself.
 
-def _require_name(key: str, value: object, name: str, uri: str) -> None:
-    """Refuse a naming key whose value is not a non-empty string."""
-    if not isinstance(value, str) or not value:
-        raise ConfigError(f"{uri}: ETL {name!r}: {key!r} must be a non-empty string, got {value!r}")
-
-
-def _classic_identity(name: str, uri: str) -> FlowIdentity:
-    """Return the identity a single name gives, refusing one the worker cannot import."""
-    identity = FlowIdentity.named(name)
-    if not identity.attribute.isidentifier():
-        raise ConfigError(
-            f"{uri}: ETL {name!r} maps to entrypoint attribute {identity.attribute!r}, "
-            "which is not a Python identifier"
-        )
-    return identity
-
-
-def _declaration(identity: FlowIdentity, body: Any, uri: str) -> EtlDeclaration:
-    name = identity.label
-    if not isinstance(body, Mapping):
-        raise ConfigError(f"{uri}: ETL {name!r} must be a mapping")
-    pipeline = _import_pipeline(name, body.get("pipeline"), uri)
-    params_type = _resolve_params_type(name, body.get("params_type"), pipeline, uri)
-    try:
-        settings = flow_settings_from_mapping(body)
-        check_inherited_params(settings.trigger, params_type, name=name)
-    except (TypeError, ValueError) as exc:
-        raise ConfigError(f"{uri}: ETL {name!r}: {exc}") from exc
-    _reject_reserved_env(name, settings, uri)
-    return EtlDeclaration(
-        identity=identity,
-        config_uri=uri,
-        pipeline=pipeline,
-        params_type=params_type,
-        settings=settings,
-        storage_config_path=str(body.get("storage_config_path", DEFAULT_STORAGE_CONFIG_PATH)),
-    )
-
-
-def _reject_reserved_env(name: str, settings: FlowSettings, uri: str) -> None:
-    """Refuse a declaration that sets the variable the deployer records itself.
-
-    Also validates that ``job_variables`` and ``job_variables.env``, when
-    present, are mappings; ``_discovery._with_recorded_env`` assumes this and
-    merges them as one.
-    """
-    for environment, pool in settings.pool_config.items():
-        job_variables = pool.get("job_variables") or {}
-        if not isinstance(job_variables, Mapping):
-            raise ConfigError(
-                f"{uri}: ETL {name!r}: environments.{environment}.job_variables must be "
-                f"a mapping, not {type(job_variables).__name__}"
-            )
-        env = job_variables.get("env")
-        if env is None:
-            continue
-        if not isinstance(env, Mapping):
-            raise ConfigError(
-                f"{uri}: ETL {name!r}: environments.{environment}.job_variables.env must be "
-                f"a mapping of environment variable name to value, not {type(env).__name__}"
-            )
-        if ETL_CONFIG_VARIABLE in env:
-            raise ConfigError(
-                f"{uri}: ETL {name!r}: environments.{environment}.job_variables.env may not "
-                f"set {ETL_CONFIG_VARIABLE}; the deployer records it from the validated declaration"
-            )
+        Also validates that ``job_variables`` and ``job_variables.env``, when
+        present, are mappings; deployment registration assumes this and
+        merges them as one.
+        """
+        for environment, pool in settings.pool_config.items():
+            job_variables = pool.get("job_variables") or {}
+            if not isinstance(job_variables, Mapping):
+                raise ConfigError(
+                    f"{self.uri}: ETL {name!r}: environments.{environment}.job_variables must be "
+                    f"a mapping, not {type(job_variables).__name__}"
+                )
+            env = job_variables.get("env")
+            if env is None:
+                continue
+            if not isinstance(env, Mapping):
+                raise ConfigError(
+                    f"{self.uri}: ETL {name!r}: environments.{environment}.job_variables.env "
+                    "must be a mapping of environment variable name to value, "
+                    f"not {type(env).__name__}"
+                )
+            if ETL_CONFIG_VARIABLE in env:
+                raise ConfigError(
+                    f"{self.uri}: ETL {name!r}: environments.{environment}.job_variables.env "
+                    f"may not set {ETL_CONFIG_VARIABLE}; the deployer records it from the "
+                    "validated declaration"
+                )
 
 
 def _import_pipeline(etl: str, dotted: Any, uri: str) -> type[ETLPipeline[Any]]:

@@ -7,19 +7,20 @@ hook a dump of a secret, an address or a redacted mapping fails closed.
 
 from __future__ import annotations
 
-import types
-from typing import Any, TypeVar, Union, cast, get_args, get_origin
+from typing import Any, TypeVar, cast, get_args, get_origin
 
 import msgspec
 
+from loom.core.config.entry_points import EntryPointGroup
+from loom.core.errors import InvalidType, InvalidValue
+from loom.core.model.inference import Annotation
 from loom.core.model.redaction import MASK, Dsn, RedactedMap, Secret, mask_structure
 
 T = TypeVar("T")
-_UNION = (Union, types.UnionType)
 
 
 class _Decoder:
-    """Build a ``Secret``, ``Dsn`` or ``RedactedMap`` while decoding config."""
+    """Build a ``Secret``, ``Dsn``, ``RedactedMap`` or ``EntryPointGroup`` while decoding config."""
 
     __slots__ = ("_strict",)
 
@@ -32,9 +33,11 @@ class _Decoder:
         origin = get_origin(typ) or typ
         if origin is Secret:
             return self._secret(typ, value)
+        if typ is EntryPointGroup:
+            return EntryPointGroup.from_declared(value)
         if typ is Dsn or typ is RedactedMap:
             return self._typed(value, typ)
-        raise TypeError(
+        raise InvalidType(
             f"Decoding objects of type {getattr(typ, '__name__', typ)!r} is unsupported"
         )
 
@@ -48,11 +51,11 @@ class _Decoder:
         args = get_args(typ)
         inner = args[0] if args else str
         if isinstance(value, str) and not value.strip():
-            raise ValueError("must not be empty")
+            raise InvalidValue("must not be empty")
         try:
             converted = msgspec.convert(value, type=inner, strict=self._strict, dec_hook=self)
         except msgspec.ValidationError as exc:
-            raise TypeError(str(exc).split(" - at ", 1)[0]) from None
+            raise InvalidType(str(exc).split(" - at ", 1)[0]) from None
         return Secret(converted)
 
     def _typed(self, value: Any, target: type[Dsn] | type[RedactedMap]) -> Dsn | RedactedMap:
@@ -70,7 +73,7 @@ class _Decoder:
             accepted = dict
             expected = "object"
         if not isinstance(value, accepted):
-            raise TypeError(f"Expected `{expected}`, got `{type(value).__name__}`")
+            raise InvalidType(f"Expected `{expected}`, got `{type(value).__name__}`")
         return target(value)
 
 
@@ -111,7 +114,7 @@ def _blank_optional(data: object, target: Any) -> object:
     if _is_blank_optional(target, data):
         return None
     origin = get_origin(target)
-    if origin in _UNION:
+    if Annotation(target).members is not None:
         return _blank_union(data, target)
     if origin in (list, tuple):
         return _blank_sequence(data, target)
@@ -123,10 +126,10 @@ def _blank_optional(data: object, target: Any) -> object:
 
 
 def _blank_union(data: object, target: Any) -> object:
-    member = next((arg for arg in get_args(target) if arg is not type(None)), None)
-    if member is None:
+    members = Annotation(target).inner_args or ()
+    if not members:
         return data
-    return _blank_optional(data, member)
+    return _blank_optional(data, members[0])
 
 
 def _blank_sequence(data: object, target: Any) -> object:
@@ -171,12 +174,10 @@ def _blank_struct(data: dict[str, Any], target: object) -> object:
 def _is_blank_optional(target: Any, data: object) -> bool:
     if not isinstance(data, str) or data.strip():
         return False
-    if get_origin(target) not in _UNION:
+    annotation = Annotation(target)
+    if not annotation.admits(type(None)):
         return False
-    args = get_args(target)
-    if type(None) not in args:
-        return False
-    return any(_is_address_or_secret(arg) for arg in args)
+    return any(_is_address_or_secret(member) for member in annotation.alternatives)
 
 
 def _is_address_or_secret(annotation: Any) -> bool:
@@ -188,7 +189,7 @@ def dump_config(value: object) -> Any:
     """Return builtins for *value*, with secrets and addresses masked.
 
     Raises:
-        TypeError: When *value* holds a type this encoder does not know.
+        InvalidType: When *value* holds a type this encoder does not know.
     """
     return msgspec.to_builtins(value, enc_hook=_encode)
 
@@ -200,7 +201,7 @@ def _encode(value: Any) -> Any:
         return str(value)
     if isinstance(value, RedactedMap):
         return mask_structure(dict(value))
-    raise TypeError(f"Encoding objects of type {type(value).__name__} is unsupported")
+    raise InvalidType(f"Encoding objects of type {type(value).__name__} is unsupported")
 
 
 __all__ = ["convert_config", "dump_config"]

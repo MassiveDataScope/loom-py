@@ -2,7 +2,7 @@
 
 The queue itself is the
 :class:`~loom.core.engine.post_commit.PostCommitChannel` that
-:func:`~loom.core.engine.post_commit.store_channel` returns for the store the
+:meth:`~loom.core.stores.uow.scope.InvocationScope.store_channel` returns for the store the
 running execution writes to.  When no channel is bound, a per-context fallback
 channel holds the dispatches so :func:`flush_pending_dispatches` and
 :func:`clear_pending_dispatches` keep working for hand-driven callers.
@@ -21,9 +21,10 @@ from collections.abc import Callable, Hashable
 from contextvars import ContextVar
 from typing import Any
 
-from loom.core.engine.post_commit import ActionT, PostCommitChannel, active_channel, store_channel
+from loom.core.engine.post_commit import ActionT, PostCommitChannel
+from loom.core.errors import InvalidUse
 from loom.core.execution import execution_ended
-from loom.core.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope, current_scope
 
 _fallback: ContextVar[PostCommitChannel | None] = ContextVar(
     "_loom_pending_dispatches", default=None
@@ -62,7 +63,7 @@ def pending_publish_group(key: Hashable, create: Callable[[], ActionT]) -> Actio
 
 
 def _target_channel() -> PostCommitChannel:
-    bound = store_channel()
+    bound = InvocationScope.store_channel()
     return _fallback_channel() if bound is None else bound
 
 
@@ -74,16 +75,16 @@ async def flush_pending_dispatches() -> None:
     the failures are reported as ``committed=False``.
 
     Raises:
-        RuntimeError: If called inside an execution.  The executor owns the
+        InvalidUse: If called inside an execution.  The executor owns the
             drain of its post-commit channel and runs it once the unit of
             work has closed.
         loom.core.errors.PostCommitError: If any dispatch raised;
             the remaining dispatches still run.
     """
-    if active_channel() is not None and not execution_ended():
-        raise RuntimeError(
+    if PostCommitChannel.active_channel() is not None and not execution_ended():
+        raise InvalidUse(
             "flush_pending_dispatches() cannot run inside an execution: "
-            "RuntimeExecutor owns the post-commit channel and drains it "
+            "UseCaseExecutor owns the post-commit channel and drains it "
             "after the unit of work closes."
         )
     channel = _fallback.get()
@@ -101,7 +102,7 @@ def clear_pending_dispatches() -> None:
     describe writes that may still commit. Jobs registered during a failed
     transaction must not be sent to the broker.
     """
-    bound = active_channel()
+    bound = PostCommitChannel.active_channel()
     channels = [_fallback.get() if bound is None else bound]
     scope = current_scope()
     if scope is not None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.identity import Identity
+from tests.helpers.agents import CountingMcpClientFactory
 from tests.helpers.ai import CountingEngineProvider
 from tests.integration.ai.adapters.conftest import Compose
 from tests.integration.ai.adapters.doubles import (
@@ -19,7 +20,6 @@ from tests.integration.ai.adapters.doubles import (
     AcmeGatewayQuotes,
     AcmeMarket,
 )
-from tests.integration.ai.conftest import CountingMcpClientFactory
 
 
 class TestFakePorts:
@@ -42,10 +42,10 @@ class TestFakePorts:
         opened: list[str],
         built: list[str],
     ) -> None:
-        runtime = compose(quotes=quotes, advice=advice).ai.runtime
-        assert runtime is not None
+        host = compose(quotes=quotes, advice=advice).ai.agent_host
+        assert host is not None
 
-        async with runtime:
+        async with host:
             pass
 
         assert (sessions.calls, engines.calls) == (opened, built)
@@ -54,10 +54,10 @@ class TestFakePorts:
         self, compose: Compose, identity: Identity
     ) -> None:
         application = compose(quotes=AcmeFakeQuotes(), advice=AcmeFakeAdvice())
-        runtime = application.ai.runtime
-        assert runtime is not None
+        host = application.ai.agent_host
+        assert host is not None
 
-        async with runtime:
+        async with host:
             result = await application.kernel.executor.run(AcmeMarket, identity=identity)
 
         assert result == "fake"

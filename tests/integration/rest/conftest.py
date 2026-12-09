@@ -1,6 +1,6 @@
 """Shared builders for the ``app.rest.interfaces`` integration suite.
 
-Every test drives :func:`loom.rest.fastapi.auto.create_app` end to end: real
+Every test drives :func:`loom.http.fastapi.app.create_app` end to end: real
 discovery, a real :class:`~loom.core.engine.compiler.UseCaseCompiler`, a real
 :class:`~loom.rest.compiler.RestInterfaceCompiler`, a real ``FastAPI`` app
 over an in-memory SQLite database. There is no edge to fake here the way the
@@ -18,7 +18,12 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
+from fastapi.testclient import TestClient
+
+from loom.testing import HttpTestHarness, Override
+from tests.integration.rest.test_order_routes import OrderBudget, OrdersInterface, OrderStore
 
 _MODULE_PREFIX = "loom_yaml_rest_fixture"
 _NON_IDENTIFIER = re.compile(r"\W", re.ASCII)
@@ -109,18 +114,35 @@ def write_project(
     module = module_name(tmp_path)
     table_prefix = _NON_IDENTIFIER.sub("_", tmp_path.name)
     source = _APP_SOURCE.format(table_prefix=table_prefix) + extra_source
-    (tmp_path / f"{module}.py").write_text(source, encoding="utf-8")
+    package = tmp_path / module
+    package.mkdir()
+    (package / "__init__.py").write_text(source, encoding="utf-8")
     config: dict[str, Any] = {
         "app": {
             "name": "yaml-rest-demo",
             "code_path": ".",
-            "discovery": {"mode": "modules", "modules": {"include": [module]}},
+            "packages": [module],
         },
-        "stores": {"default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}},
-        "persistence": {"cursors": {"signing": "ephemeral"}},
+        "stores": {
+            "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
+            "settings": {"cursors": {"signing": "ephemeral"}},
+        },
     }
     if rest is not None:
         config["app"]["rest"] = rest
     config_path = tmp_path / "app.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     return str(config_path), module
+
+
+@pytest.fixture
+def order_client(request: pytest.FixtureRequest) -> TestClient:
+    """Serve the shop with a fresh order store and request budget."""
+    budget = OrderBudget(getattr(request, "param", 10))
+    harness = HttpTestHarness(
+        overrides=[
+            Override.instance(OrderStore, OrderStore()),
+            Override.instance(OrderBudget, budget),
+        ]
+    )
+    return harness.build_app(interfaces=[OrdersInterface])

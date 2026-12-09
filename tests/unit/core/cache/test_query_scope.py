@@ -9,12 +9,13 @@ from __future__ import annotations
 import pytest
 
 from loom.core.cache import CacheConfig
-from loom.core.repository.abc import SupportsCacheScope
-from loom.core.repository.abc.query import PaginationMode, QuerySpec
+from loom.core.stores.repository import SupportsCacheScope
+from loom.core.stores.repository.query import PaginationMode, QuerySpec
+from loom.testing import make
 
-from ._doubles import AcmeCacheWidget, CountingRepository, wrap_with_cache
+from ._doubles import AcmeCacheWidget, CachedEnv, CountingRepository
 
-_QUERY = QuerySpec(pagination=PaginationMode.CURSOR, limit=2)
+_QUERY = make(QuerySpec, pagination=PaginationMode.CURSOR, limit=2)
 _ROWS = [AcmeCacheWidget(id=n, name=f"w{n}") for n in (1, 2, 3)]
 
 
@@ -37,7 +38,7 @@ class TestQueryScope:
     ) -> None:
         repository = _ScopedRepository()
         assert isinstance(repository, SupportsCacheScope)
-        wrapper = wrap_with_cache(repository, cache_config).wrapper
+        wrapper = CachedEnv.wrap(repository, cache_config).wrapper
 
         for scope in ("tenant-a", "tenant-b", "tenant-a"):
             repository.scope = scope
@@ -52,7 +53,7 @@ class TestQueryScope:
     ) -> None:
         repository = CountingRepository(_ROWS, AcmeCacheWidget)
         assert not isinstance(repository, SupportsCacheScope)
-        wrapper = wrap_with_cache(repository, cache_config).wrapper
+        wrapper = CachedEnv.wrap(repository, cache_config).wrapper
 
         await wrapper.list_with_query(_QUERY)
         await wrapper.list_with_query(_QUERY)

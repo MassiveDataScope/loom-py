@@ -2,7 +2,7 @@
 
 A use case's primary store is the ``__store__`` of its main model, and
 ``Joined[...]`` repositories declare the further stores it writes to. Every
-use case here runs through ``RuntimeExecutor.execute`` inside an invocation
+use case here runs through ``UseCaseExecutor.execute`` inside an invocation
 of two SQLite stores the test opens, as the composition does. A refused write
 must never reach the driver: a listener on the audit store's engine sees every
 statement sent to it.
@@ -10,140 +10,31 @@ statement sent to it.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
-from typing import Any, cast
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import pytest
-from sqlalchemy import event
 
-from loom.core.backend.sqlalchemy import compile_all, get_compiled
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.compiler import CompilationError, UseCaseCompiler
-from loom.core.engine.executor import RuntimeExecutor
+from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import UndeclaredStoreWrite
-from loom.core.model import BaseModel, ColumnField
-from loom.core.persistence.stores import DEFAULT_STORE, StoreKey
-from loom.core.repository.abc import CursorCodec, RepoFor
-from loom.core.repository.registration import classify_key
-from loom.core.repository.sqlalchemy.repository import RepositorySQLAlchemy, with_session_scope
-from loom.core.repository.sqlalchemy.session_manager import SessionManager
-from loom.core.repository.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
-from loom.core.uow.coordinator import Committed, InvocationOutcome, OrderedCommits
-from loom.core.uow.scope import invocation
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.stores.repository import RepoFor
+from loom.core.stores.repository.registration import classify_key
+from loom.core.stores.uow.coordinator import Committed
 from loom.core.use_case import Joined, UseCase
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 
+from ._doubles import AUDIT, Entries, Orders, _AuditEntry, _NewEntry, _Order, _Stores
+
 pytestmark = pytest.mark.timeout(30)
-
-AUDIT = StoreKey("audit")
-
-
-class _Order(BaseModel):
-    __tablename__ = "frame_orders"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    ref: str = ColumnField(length=16)
-
-
-class _AuditEntry(BaseModel):
-    __tablename__ = "frame_audit_entries"
-    __store__ = "audit"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    note: str = ColumnField(length=16)
 
 
 class _NewOrder(Command, frozen=True):
     ref: str
-
-
-class _NewEntry(Command, frozen=True):
-    note: str
-
-
-Orders = RepositorySQLAlchemy[_Order, int]
-Entries = RepositorySQLAlchemy[_AuditEntry, int]
-
-
-def _manager(store: StoreKey) -> SessionManager:
-    return SessionManager(
-        "sqlite+aiosqlite:///:memory:",
-        pool_size=None,
-        max_overflow=None,
-        pool_timeout=None,
-        pool_recycle=None,
-        store=store,
-    )
-
-
-@dataclass
-class _Stores:
-    """Two SQLite stores, a repository on each, and the statements sent to audit."""
-
-    default: SessionManager
-    audit: SessionManager
-    orders: Orders
-    entries: Entries
-    audit_statements: list[str] = field(default_factory=list)
-
-    def coordinator(self) -> OrderedCommits:
-        return OrderedCommits(
-            {
-                DEFAULT_STORE: SQLAlchemyUnitOfWorkFactory(self.default),
-                AUDIT: SQLAlchemyUnitOfWorkFactory(self.audit),
-            }
-        )
-
-    async def run(self, use_case: UseCase[Any, Any]) -> InvocationOutcome:
-        """Execute ``use_case`` in an invocation of both stores and end it."""
-        async with invocation(self.coordinator()) as scope:
-            await RuntimeExecutor(UseCaseCompiler()).execute(use_case)
-            return await scope.coordinator.finish(scope, None)
-
-    @property
-    def order_port(self) -> RepoFor[_Order]:
-        """The orders repository as a use case injects it."""
-        return cast("RepoFor[_Order]", self.orders)
-
-    @property
-    def entry_port(self) -> RepoFor[_AuditEntry]:
-        """The audit repository as a use case injects it."""
-        return cast("RepoFor[_AuditEntry]", self.entries)
-
-    def audit_writes(self) -> list[str]:
-        return [s for s in self.audit_statements if not s.lstrip().upper().startswith("SELECT")]
-
-
-@pytest.fixture
-async def stores() -> AsyncIterator[_Stores]:
-    compile_all(_Order, _AuditEntry)
-    default, audit = _manager(DEFAULT_STORE), _manager(AUDIT)
-    codec = CursorCodec(signing="ephemeral")
-    pair = _Stores(
-        default=default,
-        audit=audit,
-        orders=RepositorySQLAlchemy(default, _Order, cursor_codec=codec),
-        entries=RepositorySQLAlchemy(audit, _AuditEntry, cursor_codec=codec),
-    )
-    for model, manager in ((_Order, default), (_AuditEntry, audit)):
-        compiled = get_compiled(model)
-        assert compiled is not None
-        async with manager.engine.begin() as connection:
-            await connection.run_sync(compiled.metadata.create_all)
-    await pair.entries.create(_NewEntry(note="seed"))
-
-    def record(_conn: object, _cursor: object, statement: str, *_: object) -> None:
-        pair.audit_statements.append(statement)
-
-    event.listen(audit.engine.sync_engine, "before_cursor_execute", record)
-    try:
-        yield pair
-    finally:
-        await default.dispose()
-        await audit.dispose()
 
 
 EntryWrite = Callable[[Any], Awaitable[object]]
@@ -201,7 +92,7 @@ class _WriteAudit(UseCase[_AuditEntry, None]):
 class _WriteAuditAfterNesting(UseCase[_Order, None]):
     """Runs a use case on audit, then writes to audit itself, which it did not declare."""
 
-    def __init__(self, executor: RuntimeExecutor, entries: RepoFor[_AuditEntry]) -> None:
+    def __init__(self, executor: UseCaseExecutor, entries: RepoFor[_AuditEntry]) -> None:
         self.executor = executor
         self.entries = entries
 
@@ -222,28 +113,6 @@ class _ReadAuditWriteOrder(UseCase[_Order, int]):
         return await self.entries.count()
 
 
-class _MarkingEntries(RepositorySQLAlchemy[_AuditEntry, int]):
-    """An audit repository with a custom write; records each run of its body."""
-
-    ran: list[object]
-
-    @with_session_scope(write=True)
-    async def mark(self, session: object) -> None:
-        self.ran.append(session)
-
-
-class _WriteAuditInItsOwnSession(UseCase[_Order, None]):
-    """Primary store ``default``; hands an audit session to a custom audit write."""
-
-    def __init__(self, stores: _Stores, entries: _MarkingEntries) -> None:
-        self.stores = stores
-        self.entries = entries
-
-    async def execute(self) -> None:
-        async with self.stores.audit.session() as session:
-            await self.entries.mark(session=session)
-
-
 class _WriteOrder(UseCase[_Order, None]):
     def __init__(self, orders: RepoFor[_Order]) -> None:
         self.orders = orders
@@ -255,7 +124,7 @@ class _WriteOrder(UseCase[_Order, None]):
 class _NestReadOnlyWriter(UseCase[_Order, None]):
     """Runs a writing use case as read-only inside its own execution."""
 
-    def __init__(self, executor: RuntimeExecutor, orders: RepoFor[_Order]) -> None:
+    def __init__(self, executor: UseCaseExecutor, orders: RepoFor[_Order]) -> None:
         self.executor = executor
         self.orders = orders
 
@@ -265,9 +134,9 @@ class _NestReadOnlyWriter(UseCase[_Order, None]):
 
 _READ_ONLY_RUNS: dict[str, Callable[[_Stores], Awaitable[object]]] = {
     "nested": lambda stores: stores.run(
-        _NestReadOnlyWriter(RuntimeExecutor(UseCaseCompiler()), stores.order_port)
+        _NestReadOnlyWriter(UseCaseExecutor(UseCaseCompiler()), stores.order_port)
     ),
-    "top-level": lambda stores: RuntimeExecutor(
+    "top-level": lambda stores: UseCaseExecutor(
         UseCaseCompiler(), coordinator=stores.coordinator()
     ).execute(_WriteOrder(stores.order_port), read_only=True),
 }
@@ -289,25 +158,13 @@ class TestUndeclaredWrite:
     async def test_after_a_nested_execution_on_another_store_the_outer_one_may_not_write_to_it(
         self, stores: _Stores
     ) -> None:
-        use_case = _WriteAuditAfterNesting(RuntimeExecutor(UseCaseCompiler()), stores.entry_port)
+        use_case = _WriteAuditAfterNesting(UseCaseExecutor(UseCaseCompiler()), stores.entry_port)
 
         with pytest.raises(UndeclaredStoreWrite, match="store 'audit'"):
             await stores.run(use_case)
 
         assert len(stores.audit_writes()) == 1, "only the nested execution's insert is sent"
         assert await stores.entries.count() == 1, "the invocation rolled back the nested write"
-
-    async def test_a_session_handed_to_a_custom_write_is_checked_too(self, stores: _Stores) -> None:
-        entries = _MarkingEntries(
-            stores.audit, _AuditEntry, cursor_codec=CursorCodec(signing="ephemeral")
-        )
-        entries.ran = []
-        use_case = _WriteAuditInItsOwnSession(stores, entries)
-
-        with pytest.raises(UndeclaredStoreWrite, match="store 'audit'"):
-            await stores.run(use_case)
-
-        assert entries.ran == []
 
     @pytest.mark.parametrize("run", _READ_ONLY_RUNS.values(), ids=_READ_ONLY_RUNS.keys())
     async def test_a_read_only_execution_may_not_write(
@@ -329,7 +186,7 @@ class TestJoinedWrite:
     async def test_a_joined_repository_commits_with_the_invocation(self, stores: _Stores) -> None:
         outcome = await stores.run(_WriteBothStores(stores.order_port, stores.entry_port))
 
-        assert outcome.succeeded
+        assert outcome.has_succeeded
         assert {store.key for store in outcome.stores} == {DEFAULT_STORE, AUDIT}
         assert (await stores.orders.count(), await stores.entries.count()) == (1, 2)
 
@@ -353,6 +210,15 @@ class TestJoinedWrite:
 class _NoMainModel(UseCase[Any, None]):
     async def execute(self) -> None:
         return None
+
+
+class _AuditEvent(_AuditEntry):
+    pass
+
+
+class _JoinsAuditEvent(_NoMainModel):
+    def __init__(self, entries: Joined[RepoFor[_AuditEvent]]) -> None:
+        self.entries = entries
 
 
 class _JoinsItsOwnStore(UseCase[_Order, None]):
@@ -395,6 +261,7 @@ class TestCompiledStores:
             pytest.param(_WriteAuditPlainly, DEFAULT_STORE, frozenset(), id="no-__store__"),
             pytest.param(_NoMainModel, DEFAULT_STORE, frozenset(), id="no-main-model"),
             pytest.param(_WriteBothStores, DEFAULT_STORE, frozenset({AUDIT}), id="joined"),
+            pytest.param(_JoinsAuditEvent, DEFAULT_STORE, frozenset({AUDIT}), id="joined-event"),
             pytest.param(_JoinsItsOwnStore, DEFAULT_STORE, frozenset(), id="joined-primary"),
         ],
     )

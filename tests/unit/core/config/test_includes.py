@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -20,17 +19,6 @@ def _write_tree(root: Path, files: dict[str, str]) -> None:
         target = root / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content)
-
-
-@pytest.fixture
-def memfs() -> Iterator[Any]:
-    fsspec = pytest.importorskip("fsspec")
-    fs = fsspec.filesystem("memory")
-    fs.store.clear()
-    fs.pseudo_dirs[:] = [""]
-    yield fs
-    fs.store.clear()
-    fs.pseudo_dirs[:] = [""]
 
 
 def _pipe_tree(fs: Any, root: str, files: dict[str, str]) -> None:
@@ -393,7 +381,7 @@ class TestIncludeErrorsNameTheLiteralEntry:
         resolvers = [_SentinelResolver()]
 
         with pytest.raises(ConfigError) as info:
-            load_config(main_path, resolvers=resolvers, keyed=("tables",))
+            load_config(main_path, resolvers=resolvers, keyed_collections=("tables",))
 
         message = str(info.value)
         assert "SENTINEL" not in message

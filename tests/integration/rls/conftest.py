@@ -1,9 +1,14 @@
 """Postgres fixtures for the row-scoped schema integration tests.
 
-Every test module gets its own database so bootstraps, guards and event
-triggers never leak between modules. The ``scoped_database`` factory applies a
-``BootstrapConfig`` for one schema and returns the connection URLs of the
-users that bootstrap created, so tests connect exactly as the product would.
+Every test gets its own database, so bootstraps, guards and event triggers
+never leak between tests. A guard's event triggers fire on every DDL of their
+database, so a database shared by many bootstraps makes each one slower than
+the last. Only a module fixture that bootstraps once, for tests that read it,
+uses ``module_database_uri``.
+
+The ``scoped_database`` factory applies a ``BootstrapConfig`` for one schema
+and returns the connection URLs of the users that bootstrap created, so tests
+connect exactly as the product would.
 """
 
 from __future__ import annotations
@@ -12,24 +17,33 @@ import asyncio
 import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
-from dataclasses import dataclass, field
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 import yaml
-from sqlalchemy import text
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.product import clear_authz_product, register_authz_product
-from loom.core.locator import Application, load_application
-from loom.core.persistence.stores import DEFAULT_STORE, StoreKey, store_of
-from loom.core.repository.sqlalchemy.rls import create_schema, register_scope_source
-from loom.core.repository.sqlalchemy.rls.sources import clear_scope_sources
+from loom.core.model.redaction import Dsn
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
+from loom.core.stores.database import DatabaseConfig
+from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
+from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
+from loom.stores.sqlalchemy.rls import DatabaseRoles, register_scope_source
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
+from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
+from loom.testing import make
+from tests.integration.agnosticism import notes, rosters
 
 URI_ENV_VAR = "LOOM_PG_IT_URI"
 URI_ENV_VAR_B = "LOOM_PG_IT_URI_B"
@@ -97,7 +111,7 @@ def _admin_uri(env_var: str, compose_command: str) -> str:
     return uri
 
 
-def _module_database(admin_uri: str, created_roles: set[str]) -> Iterator[str]:
+def _fresh_database(admin_uri: str, created_roles: set[str]) -> Iterator[str]:
     """Create a database on the server of *admin_uri*; drop it and *created_roles* after."""
     name = f"loom_rls_{secrets.token_hex(4)}"
     asyncio.run(_run(admin_uri, f'CREATE DATABASE "{name}"', autocommit=True))
@@ -128,26 +142,40 @@ def pg_admin_uri_b() -> str:
     return _admin_uri(URI_ENV_VAR_B, COMPOSE_COMMAND_B)
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def created_roles() -> set[str]:
-    """Roles are cluster-wide: every role a module creates is dropped after its database."""
+    """Roles are cluster-wide: every role a test creates is dropped after its database."""
     return set()
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def created_roles_b() -> set[str]:
-    """The roles a module creates on server B, whose cluster is not server A's."""
+    """The roles a test creates on server B, whose cluster is not server A's."""
+    return set()
+
+
+@pytest.fixture
+def database_uri(pg_admin_uri: str, created_roles: set[str]) -> Iterator[str]:
+    """The test's own database on server A; dropped with its roles after the test."""
+    yield from _fresh_database(pg_admin_uri, created_roles)
+
+
+@pytest.fixture
+def database_uri_b(pg_admin_uri_b: str, created_roles_b: set[str]) -> Iterator[str]:
+    """The test's own database on server B; dropped with its roles after the test."""
+    yield from _fresh_database(pg_admin_uri_b, created_roles_b)
+
+
+@pytest.fixture(scope="module")
+def module_created_roles() -> set[str]:
+    """The roles a module fixture creates, dropped after the module's database."""
     return set()
 
 
 @pytest.fixture(scope="module")
-def module_database_uri(pg_admin_uri: str, created_roles: set[str]) -> Iterator[str]:
-    yield from _module_database(pg_admin_uri, created_roles)
-
-
-@pytest.fixture(scope="module")
-def module_database_uri_b(pg_admin_uri_b: str, created_roles_b: set[str]) -> Iterator[str]:
-    yield from _module_database(pg_admin_uri_b, created_roles_b)
+def module_database_uri(pg_admin_uri: str, module_created_roles: set[str]) -> Iterator[str]:
+    """One database for a module fixture that bootstraps once for every test of its module."""
+    yield from _fresh_database(pg_admin_uri, module_created_roles)
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,26 +201,28 @@ BootstrapFactory = Callable[..., Coroutine[Any, Any, ScopedDatabase]]
 
 
 @pytest.fixture
-def scoped_database(module_database_uri: str, created_roles: set[str]) -> BootstrapFactory:
+def scoped_database(database_uri: str, created_roles: set[str]) -> BootstrapFactory:
     """Apply a product bootstrap for ``schema`` and return its user URLs."""
-    return _bootstrap_factory(module_database_uri, created_roles)
+    return bootstrap_factory(database_uri, created_roles)
 
 
 @pytest.fixture
-def scoped_database_b(module_database_uri_b: str, created_roles_b: set[str]) -> BootstrapFactory:
+def scoped_database_b(database_uri_b: str, created_roles_b: set[str]) -> BootstrapFactory:
     """:func:`scoped_database` on server B."""
-    return _bootstrap_factory(module_database_uri_b, created_roles_b)
+    return bootstrap_factory(database_uri_b, created_roles_b)
 
 
-def _bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> BootstrapFactory:
-    """The factory applying a bootstrap in *module_database_uri*, recording its roles.
+def bootstrap_factory(database_uri: str, created_roles: set[str]) -> BootstrapFactory:
+    """The factory applying a bootstrap in *database_uri*, recording its roles.
 
     The factory imports the bootstrap API lazily so this module stays
     importable while the mechanism is still red.
     """
 
-    async def factory(schema: str, **options: Any) -> ScopedDatabase:
-        from loom.core.repository.sqlalchemy.rls import (
+    async def factory(
+        schema: str, *, revisions: GuardRevisions = GUARD_REVISIONS, **options: Any
+    ) -> ScopedDatabase:
+        from loom.stores.sqlalchemy.rls import (
             BootstrapConfig,
             DatabaseRoles,
             DatabaseUser,
@@ -229,10 +259,12 @@ def _bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> Boo
                 *passwords,
             }
         )
-        await apply_bootstrap(module_database_uri, config, passwords)
+        await apply_bootstrap(
+            DatabaseConfig(url=Dsn(database_uri)), config, passwords, revisions=revisions
+        )
         base = ScopedDatabase(
             schema=schema,
-            superuser=module_database_uri,
+            superuser=database_uri,
             migrator="",
             read="",
             write="",
@@ -240,7 +272,7 @@ def _bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> Boo
         )
         return ScopedDatabase(
             schema=schema,
-            superuser=module_database_uri,
+            superuser=database_uri,
             migrator=base.as_user(f"{schema}_migrator", passwords[f"{schema}_migrator"]),
             read=base.as_user(f"{schema}_ro", passwords[f"{schema}_ro"]),
             write=base.as_user(f"{schema}_rw", passwords[f"{schema}_rw"]),
@@ -251,8 +283,8 @@ def _bootstrap_factory(module_database_uri: str, created_roles: set[str]) -> Boo
 
 
 @pytest.fixture
-async def admin_connection(module_database_uri: str) -> AsyncIterator[Any]:
-    engine = create_async_engine(module_database_uri, poolclass=NullPool)
+async def admin_connection(database_uri: str) -> AsyncIterator[Any]:
+    engine = create_async_engine(database_uri, poolclass=NullPool)
     try:
         async with engine.connect() as conn:
             yield conn
@@ -267,13 +299,13 @@ def application_for(
     *,
     schema: str | None = None,
     store: StoreKey = DEFAULT_STORE,
-) -> Application:
-    """Load a synthetic product as *store*'s ``Application`` from a generated configuration file."""
+) -> StoreSchema:
+    """Load a synthetic product as *store*'s ``StoreSchema`` from a generated configuration file."""
     name = schema or product.SCHEMA
     config = {
         "app": {
             "name": name,
-            "discovery": {"mode": "modules", "modules": {"include": [product.__name__]}},
+            "packages": [product.__name__],
         },
         "stores": {
             store: {
@@ -301,7 +333,7 @@ def application_for(
     }
     path = tmp_path / f"{name}.yaml"
     path.write_text(yaml.safe_dump(config))
-    return load_application(str(path), store=store)
+    return StoreSchema.from_config(str(path), store=store)
 
 
 def store_section(
@@ -338,7 +370,7 @@ def create_store(
         database = await servers[server](schema)
         store = store_of(product.MODELS[0])
         application = application_for(product, database, tmp_path, schema=schema, store=store)
-        await create_schema(database.migrator, application)
+        await application.create_tables(database.migrator)
         return database
 
     return create
@@ -350,7 +382,9 @@ MANAGE = Permission("members.manage")
 CATALOG = RoleCatalog((MANAGE,), (Role("admin", (MANAGE,)),))
 FLAG = "SELECT coalesce(current_setting('loom.scope.editor.any', true), '')"
 OWNER_SETTING = "SELECT coalesce(current_setting('loom.scope.owner', true), '')"
-DECISION = Decision(allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.of(U1)))
+DECISION = Decision(
+    allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
+)
 
 
 @dataclass
@@ -387,3 +421,203 @@ async def seed_notes(bypass_url: str) -> None:
             )
     finally:
         await engine.dispose()
+
+
+_SCRIPT_TEMPLATE = '''"""${message}"""
+
+from alembic import op
+import sqlalchemy as sa
+${imports if imports else ""}
+
+revision = ${repr(up_revision)}
+down_revision = ${repr(down_revision)}
+branch_labels = ${repr(branch_labels)}
+depends_on = ${repr(depends_on)}
+
+
+def upgrade() -> None:
+    ${upgrades if upgrades else "pass"}
+
+
+def downgrade() -> None:
+    ${downgrades if downgrades else "pass"}
+'''
+
+
+_DATA_ENV = """from loom.stores.sqlalchemy.migrations import RevisionKind, RevisionLine
+
+RevisionLine.run_alembic_env(kind=RevisionKind.DATA)
+"""
+
+
+class Trees:
+    """One structural and one data script location sharing loom's environment."""
+
+    def __init__(self, root: Path, schema: StoreSchema) -> None:
+        self.structural = root / "alembic"
+        self.data = self.structural / "data"
+        self.application = schema
+        envs = ((self.structural, ENV_TEMPLATE_PATH.read_text()), (self.data, _DATA_ENV))
+        for location, env in envs:
+            (location / "versions").mkdir(parents=True)
+            (location / "env.py").write_text(env)
+            (location / "script.py.mako").write_text(_SCRIPT_TEMPLATE)
+
+    def config(self, location: Path, url: str) -> Config:
+        config = alembic_config(str(location), url)
+        config.attributes[AlembicAttribute.STORE_SCHEMA] = self.application
+        return config
+
+    def write_revision(self, location: Path, name: str, source: str) -> None:
+        (location / "versions" / f"{name}.py").write_text(source)
+
+    def revision(self) -> Path:
+        """The one revision of the structural tree."""
+        (path,) = (self.structural / "versions").glob("*.py")
+        return path
+
+
+async def upgraded_trees(
+    database: ScopedDatabase, product: Any, tmp_path: Path, *, schema: str | None = None
+) -> Trees:
+    """The trees of *product* after its autogenerated first revision is upgraded."""
+    application = application_for(product, database, tmp_path, schema=schema)
+    trees = Trees(tmp_path, application)
+    config = trees.config(trees.structural, database.migrator)
+    await asyncio.to_thread(command.revision, config, "initial", autogenerate=True)
+    await asyncio.to_thread(command.upgrade, config, "head")
+    return trees
+
+
+@pytest.fixture(scope="module")
+def rosters_upgraded(
+    module_database_uri: str,
+    module_created_roles: set[str],
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[ScopedDatabase, Trees]:
+    """The ``rosters`` database and trees, bootstrapped and upgraded once per module."""
+    bootstrap = bootstrap_factory(module_database_uri, module_created_roles)
+    database = asyncio.run(bootstrap("rosters_auto"))
+    tmp_path = tmp_path_factory.mktemp("rosters_auto")
+    return database, asyncio.run(upgraded_trees(database, rosters, tmp_path, schema="rosters_auto"))
+
+
+_LABELS = (
+    ("SELECT current_user, current_schema()", "landing"),
+    ("'functions' AS kind", "revision"),
+    ("pg_event_trigger", "event_triggers"),
+    ("pg_advisory_unlock", "unlock"),
+    ("pg_advisory_lock", "lock"),
+    ("statement_timeout", "timeouts"),
+    ("set_config('lock_timeout'", "lock_timeout"),
+    ("pg_catalog, pg_temp", "guard_first"),
+    ("pg_catalog.pg_class.relname", "table_check"),
+    ("prepare_version_tables", "prepare"),
+    ("assert_scoped_schema", "assert"),
+)
+
+
+@pytest.fixture
+def loom_statements() -> Iterator[list[str]]:
+    """Every statement, commit and rollback any engine runs meanwhile; unlabelled ones as other."""
+    log: list[str] = []
+
+    def executed(_conn: Connection, _cursor: Any, statement: str, *_args: Any) -> None:
+        log.append(next((label for fragment, label in _LABELS if fragment in statement), "other"))
+
+    listeners = {
+        "before_cursor_execute": executed,
+        "commit": lambda _conn: log.append("commit"),
+        "rollback": lambda _conn: log.append("rollback"),
+    }
+    for name, listener in listeners.items():
+        event.listen(Engine, name, listener)
+    yield log
+    for name, listener in listeners.items():
+        event.remove(Engine, name, listener)
+
+
+NoopRevision = Callable[[ScopedDatabase, StoreSchema], Awaitable[Config]]
+
+
+@pytest.fixture
+def noop_revision(tmp_path: Path) -> NoopRevision:
+    """Write one empty structural revision for a store and return its migrator's config."""
+
+    async def written(database: ScopedDatabase, application: StoreSchema) -> Config:
+        trees = Trees(tmp_path, application)
+        config = trees.config(trees.structural, database.migrator)
+        await asyncio.to_thread(command.revision, config, "noop")
+        return config
+
+    return written
+
+
+@pytest.fixture
+async def damaged_guard(
+    scoped_database: BootstrapFactory, tmp_path: Path
+) -> tuple[ScopedDatabase, StoreSchema]:
+    """A created ``notes`` schema whose guard has both event triggers disabled."""
+    schema = f"dg{secrets.token_hex(3)}"
+    database = await scoped_database(schema)
+    application = application_for(notes, database, tmp_path, schema=schema)
+    await application.create_tables(database.migrator)
+    await execute(
+        database.superuser,
+        f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE",
+        f"ALTER EVENT TRIGGER loom_guard_{schema}_drop DISABLE",
+    )
+    return database, application
+
+
+SHARED_ROLES = make(DatabaseRoles, owner="notes_shared_owner", migrator="notes_shared_owner")
+
+
+class HandBuilt(Protocol):
+    """Build a store over the ``notes`` database whose bootstrap takes the given settings."""
+
+    def __call__(
+        self,
+        *,
+        roles: DatabaseRoles = ...,
+        audit_retention_months: int | None = ...,
+        scram_iterations: int = ...,
+    ) -> tuple[ScopedDatabase, StoreSchema]: ...
+
+
+@pytest.fixture
+async def hand_built(scoped_database: BootstrapFactory, tmp_path: Path) -> HandBuilt:
+    """A bootstrapped ``notes`` database and a hand-built store over it with bootstrap *changes*."""
+    database = await scoped_database("notes_shared")
+    application = application_for(notes, database, tmp_path, schema="notes_shared")
+    bootstrap = application.bootstrap
+    assert bootstrap is not None
+
+    def built(**changes: Any) -> tuple[ScopedDatabase, StoreSchema]:
+        return database, replace(application, bootstrap=replace(bootstrap, **changes))
+
+    return built
+
+
+StreamedResults = Callable[[], AbstractContextManager[None]]
+
+
+@pytest.fixture
+def streamed_results() -> StreamedResults:
+    """Open a block in which every engine connection streams its results (``stream_results``).
+
+    A block, not the whole test: async setup and cleanup cannot run streamed.
+    """
+
+    def streamed(connection: Connection) -> None:
+        connection.execution_options(stream_results=True)
+
+    @contextmanager
+    def block() -> Iterator[None]:
+        event.listen(Engine, "engine_connect", streamed)
+        try:
+            yield
+        finally:
+            event.remove(Engine, "engine_connect", streamed)
+
+    return block

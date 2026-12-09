@@ -15,17 +15,16 @@ from pathlib import Path
 import asyncpg
 import pytest
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.locator import Application
-from loom.core.persistence.profile import SERVER_PROFILE
-from loom.core.repository.sqlalchemy.backend import SQLAlchemyBackend
-from loom.core.repository.sqlalchemy.rls import create_schema, verify
-from loom.core.repository.sqlalchemy.rls.integrity import startup_problems
-from loom.core.repository.sqlalchemy.rls.sources import clear_scope_sources, register_scope_source
-from tests.helpers.persistence import build_backend
+from loom.core.stores.database import SchemaConfig
+from loom.core.stores.profile import SERVER_PROFILE
+from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+from loom.stores.sqlalchemy.rls import verify
+from loom.stores.sqlalchemy.rls.sources import clear_scope_sources, register_scope_source
+from loom.testing import make
+from tests.helpers.persistence import CheckStoreAt, build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
 
@@ -39,7 +38,7 @@ class Installed:
     schema: str
     guard: str
     database: ScopedDatabase
-    application: Application
+    application: StoreSchema
 
 
 def _raw(url: str) -> str:
@@ -70,7 +69,7 @@ async def _install(
     name = schema or f"n{secrets.token_hex(3)}"
     database = await scoped_database(name)
     application = application_for(notes, database, tmp_path, schema=name)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     return Installed(name, f"loom_guard_{name}", database, application)
 
 
@@ -90,13 +89,11 @@ async def _checks(product: Installed) -> set[str]:
     return {finding.check for finding in report.findings}
 
 
-async def _startup_problems(product: Installed) -> set[str]:
-    engine = create_async_engine(product.database.write, poolclass=NullPool)
-    try:
-        async with engine.connect() as connection:
-            problems = await startup_problems(connection, product.guard, product.application.scoped)
-    finally:
-        await engine.dispose()
+async def _startup_checks(check_store: CheckStoreAt, product: Installed) -> set[str]:
+    schema = make(SchemaConfig, guard=product.guard)
+    store = check_store(schema=schema, url=product.database.write)
+    async with store.session_manager.engine.connect() as connection:
+        problems = await store.startup_problems(connection, product.application.scoped)
     return {problem.check for problem in problems}
 
 
@@ -302,7 +299,12 @@ class TestStaticGuard:
         ],
     )
     async def test_tampering_with_the_guard_is_reported(
-        self, installed: Installed, statements: Sequence[str], check: str, visible_at_startup: bool
+        self,
+        installed: Installed,
+        statements: Sequence[str],
+        check: str,
+        visible_at_startup: bool,
+        check_store: CheckStoreAt,
     ) -> None:
         values = {
             "guard": installed.guard,
@@ -313,16 +315,16 @@ class TestStaticGuard:
 
         assert check in await _checks(installed)
         if visible_at_startup:
-            assert check in await _startup_problems(installed)
+            assert check in await _startup_checks(check_store, installed)
 
     async def test_the_bootstrap_never_adopts_a_guard_schema_it_did_not_create(
-        self, scoped_database: BootstrapFactory, module_database_uri: str, created_roles: set[str]
+        self, scoped_database: BootstrapFactory, database_uri: str, created_roles: set[str]
     ) -> None:
         name = f"n{secrets.token_hex(3)}"
         squatter = f"{name}_squatter"
         created_roles.add(squatter)
         await _run(
-            module_database_uri,
+            database_uri,
             f"CREATE ROLE {squatter} NOLOGIN",
             f"CREATE SCHEMA loom_guard_{name} AUTHORIZATION {squatter}",
         )
@@ -331,13 +333,13 @@ class TestStaticGuard:
             await scoped_database(name)
 
     async def test_the_bootstrap_never_adopts_an_application_schema_owned_by_someone_else(
-        self, scoped_database: BootstrapFactory, module_database_uri: str, created_roles: set[str]
+        self, scoped_database: BootstrapFactory, database_uri: str, created_roles: set[str]
     ) -> None:
         name = f"n{secrets.token_hex(3)}"
         squatter = f"{name}_squatter"
         created_roles.add(squatter)
         await _run(
-            module_database_uri,
+            database_uri,
             f"CREATE ROLE {squatter} NOLOGIN",
             f"CREATE SCHEMA {name} AUTHORIZATION {squatter}",
         )
@@ -345,7 +347,7 @@ class TestStaticGuard:
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
             await scoped_database(name)
         await _run(
-            module_database_uri,
+            database_uri,
             f"DROP EVENT TRIGGER IF EXISTS loom_guard_{name}_ddl",
             f"DROP EVENT TRIGGER IF EXISTS loom_guard_{name}_drop",
         )
@@ -403,14 +405,17 @@ class TestStaticGuard:
                         "scopes": dict(notes.SCOPE_BINDINGS),
                         "guard": installed.guard,
                     },
-                }
+                },
+                "settings": {"cursors": {"signing": "ephemeral"}},
             },
-            "persistence": {"cursors": {"signing": "ephemeral"}},
         }
         register_scope_source("editor", lambda: None)
         try:
             wiring = build_backend(
-                SQLAlchemyBackend(), ConfigContext.from_dict(config), notes.MODELS, SERVER_PROFILE
+                SQLAlchemyStorePlugin(),
+                ConfigContext.from_dict(config),
+                notes.MODELS,
+                SERVER_PROFILE,
             )
             wiring.prepare_models(notes.MODELS)
             with pytest.raises(ConfigError, match="guard.relation_grants"):

@@ -15,13 +15,13 @@ from __future__ import annotations
 import pytest
 
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import RuntimeExecutor
+from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
-from loom.core.sql import CallerBoundSql, SqlQueryResult, SqlQueryService
-from loom.core.sql.abc import RolesNotBoundError
+from loom.core.stores.sql import CallerBoundSql, SqlQueryResult, SqlQueryService
+from loom.core.stores.sql.abc import RolesNotBoundError
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
-from tests.unit.core.sql._fakes import FakeSqlExecutor, make_connection_config, make_sql_config
+from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
 
 _VERIFIED = Identity(subject="alice", roles=("role_viz_sales",), mechanism="jwt")
 _FORGED = Identity(subject="root", roles=("role_viz_reader",), mechanism="jwt")
@@ -66,7 +66,7 @@ def _caller_bound(executor: FakeSqlExecutor) -> CallerBoundSql:
 async def _run(use_case: UseCase[object, SqlQueryResult], **kwargs: object) -> SqlQueryResult:
     compiler = UseCaseCompiler()
     compiler.compile(type(use_case))
-    executor = RuntimeExecutor(compiler)
+    executor = UseCaseExecutor(compiler)
     result: SqlQueryResult = await executor.execute(use_case, **kwargs)  # type: ignore[arg-type]
     return result
 

@@ -52,7 +52,7 @@ class RunParams(ETLParams, frozen=True):
 
 class FilterOrdersStep(ETLStep[RunParams]):
     orders = FromTable("raw.orders")
-    target = IntoTable("staging.orders").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.orders").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunParams, *, orders: pl.LazyFrame) -> pl.LazyFrame:  # type: ignore[override]
         return orders.filter(pl.col("year") == params.run_date.year).select("id", "year", "amount")
@@ -60,7 +60,7 @@ class FilterOrdersStep(ETLStep[RunParams]):
 
 class SummarizeOrdersStep(ETLStep[RunParams]):
     orders = FromTable("staging.orders")
-    target = IntoTable("mart.daily_orders").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("mart.daily_orders").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunParams, *, orders: pl.LazyFrame) -> pl.LazyFrame:  # type: ignore[override]
         return orders.select(
@@ -79,7 +79,7 @@ class DailyPipeline(ETLPipeline[RunParams]):
 
 class CopyOrdersStep(ETLStep[RunParams]):
     orders = FromTable("raw.orders")
-    target = IntoTable("staging.orders_only").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.orders_only").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunParams, *, orders: pl.LazyFrame) -> pl.LazyFrame:  # type: ignore[override]
         return orders
@@ -87,7 +87,7 @@ class CopyOrdersStep(ETLStep[RunParams]):
 
 class CopyCustomersStep(ETLStep[RunParams]):
     customers = FromTable("raw.customers")
-    target = IntoTable("staging.customers_only").replace(schema=SchemaMode.OVERWRITE)
+    target = IntoTable("staging.customers_only").replace(schema_mode=SchemaMode.OVERWRITE)
 
     def execute(self, params: RunParams, *, customers: pl.LazyFrame) -> pl.LazyFrame:  # type: ignore[override]
         return customers
@@ -188,7 +188,7 @@ observability:
             events = FromFile(str(source_path), format=Format.CSV).parse_json(
                 "payload", PayloadContract
             )
-            target = IntoTable("staging.events").replace(schema=SchemaMode.OVERWRITE)
+            target = IntoTable("staging.events").replace(schema_mode=SchemaMode.OVERWRITE)
 
             def execute(self, params: RunParams, *, events: pl.LazyFrame) -> pl.LazyFrame:  # type: ignore[override]
                 _ = params
@@ -201,7 +201,7 @@ observability:
 
         class BuildPrepared(ETLStep[RunParams]):
             events = FromTable("staging.events")
-            target = IntoTable("prepared.store_daily").replace(schema=SchemaMode.OVERWRITE)
+            target = IntoTable("prepared.store_daily").replace(schema_mode=SchemaMode.OVERWRITE)
 
             def execute(self, params: RunParams, *, events: pl.LazyFrame) -> pl.LazyFrame:  # type: ignore[override]
                 _ = params

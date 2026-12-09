@@ -8,6 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
 # Not even the Celery job service: it is loaded only when ``celery`` is configured.
@@ -38,7 +40,7 @@ print(json.dumps(sorted(
 # imports ``celery.signals``: neither is the worker. Its adapter, its
 # bootstrap and the prefork pool are.
 _WORKER = (
-    "loom.celery.adapter",
+    "loom.celery.runtime",
     "loom.celery.bootstrap",
     "celery.concurrency.prefork",
     "fastapi",
@@ -53,24 +55,24 @@ from pathlib import Path
 
 sys.path.insert(0, sys.argv[1])
 
-from loom.composition import Recipe, build_application
-from loom.core.discovery.base import DiscoveryResult
-from loom.core.persistence.profile import WORKER_PROFILE
+from loom.composition import Project, Recipe
+from loom.core.discovery.base import AppComponents
+from loom.core.stores.profile import WORKER_PROFILE
 
 
 class Bare:
-    def recipe(self, source):
+    def recipe(self, project):
         return Recipe(
             profile=WORKER_PROFILE,
-            discovered=DiscoveryResult(models=(), use_cases=(), interfaces=()),
+            discovered=AppComponents(models=(), use_cases=()),
         )
 
-    def bind(self, application):
+    def mount(self, application):
         return application
 
 
 async def main():
-    application = build_application(sys.argv[2], adapter=Bare(), environment="test")
+    application = Project.load(sys.argv[2], environment="test").compose(Bare())
     async with application.running():
         pass
 
@@ -91,6 +93,26 @@ stores:
 celery:
   broker_url: "memory://"
   result_backend: "cache+memory://"
+"""
+
+_MANIFEST_SCRIPT = """
+import sys
+
+sys.path.insert(0, sys.argv[1])
+
+class BlockFastAPI:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == "fastapi" or fullname.startswith("fastapi."):
+            raise AssertionError(f"Forbidden import: {fullname}")
+
+sys.meta_path.insert(0, BlockFastAPI())
+
+from loom.composition import Project
+from loom.serverless.aws.lambda_.manifest import DeployManifest
+
+project = Project.load(sys.argv[2], environment="test")
+manifest = DeployManifest.from_project(project)
+assert manifest.functions["public"].event["routes"] == [{"method": "GET", "path": "/ping/"}]
 """
 
 
@@ -122,3 +144,27 @@ class TestCompositionBoundary:
 
         assert result.returncode == 0, result.stderr
         assert json.loads(result.stdout.splitlines()[-1]) == []
+
+
+class TestRestDiscoveryBoundary:
+    def test_builds_an_http_manifest_with_fastapi_blocked(self, boundary_http_config: Path) -> None:
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", _MANIFEST_SCRIPT, str(_SRC), str(boundary_http_config)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+            cwd=boundary_http_config.parent,
+        )
+
+        assert result.returncode == 0, result.stderr
+
+    @pytest.mark.parametrize(
+        "name",
+        ("RestRoutes", "InterfaceSelector", "_INTERFACES_KEY", "_DISABLE_ROUTES_KEY"),
+        ids=("routes", "selector", "interfaces-key", "disable-routes-key"),
+    )
+    def test_the_fastapi_module_does_not_export_discovery_names(self, name: str) -> None:
+        from loom.http.fastapi import runtime
+
+        assert not hasattr(runtime, name)

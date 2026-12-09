@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
-from loom.etl.checkpoint._cleaners import _join_path
+from loom.core.errors import InternalError
+from loom.etl._uri import join_uri
 from loom.etl.checkpoint._scope import CheckpointScope
 
 
 def run_scope_base(root: str, run_id: str) -> str:
     """Return base path for RUN-scope intermediates."""
-    return _join_path(root, "runs", run_id)
+    return join_uri(root, "runs", run_id)
 
 
 def correlation_scope_base(root: str, correlation_id: str) -> str:
     """Return base path for CORRELATION-scope intermediates."""
-    return _join_path(root, "correlations", correlation_id)
+    return join_uri(root, "correlations", correlation_id)
 
 
 def scope_base(
@@ -35,11 +36,11 @@ def scope_base(
         Base directory where checkpoint artifacts for this scope are stored.
 
     Raises:
-        RuntimeError: If ``scope`` is CORRELATION and ``correlation_id`` is missing.
+        InternalError: If ``scope`` is CORRELATION and ``correlation_id`` is missing.
     """
     if scope is CheckpointScope.CORRELATION:
         if correlation_id is None:
-            raise RuntimeError(
+            raise InternalError(
                 "scope_base called with scope=CORRELATION but correlation_id=None. "
                 "This is a framework bug — please report it."
             )
@@ -49,4 +50,4 @@ def scope_base(
 
 def runs_root(root: str) -> str:
     """Return root directory containing run-scoped checkpoint directories."""
-    return _join_path(root, "runs")
+    return join_uri(root, "runs")

@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy.exc import DBAPIError
 
-from loom.core.locator import Application
-from loom.core.repository.sqlalchemy.rls import create_schema, verify
+from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.rls import verify
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -23,10 +23,10 @@ pytestmark = pytest.mark.integration
 
 async def _created(
     factory: BootstrapFactory, tmp_path: Path, schema: str
-) -> tuple[ScopedDatabase, Application]:
+) -> tuple[ScopedDatabase, StoreSchema]:
     database = await factory(schema)
     application = application_for(bookkeeping, database, tmp_path, schema=schema)
-    await create_schema(database.migrator, application)
+    await application.create_tables(database.migrator)
     return database, application
 
 
@@ -105,7 +105,7 @@ class TestAuditVerify:
     ) -> None:
         database, application = await _created(scoped_database, tmp_path, "books_history")
         unmarked = replace(application, audited={})
-        await create_schema(database.migrator, unmarked)
+        await unmarked.create_tables(database.migrator)
         await _drift(database, "GRANT INSERT ON books_history.audit_log TO books_history_ops")
         try:
             report = await verify(database.superuser, unmarked)
