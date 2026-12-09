@@ -18,8 +18,9 @@ from loom.core.model import pydantic_type
 from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF
 from loom.core.model.inference import Annotation
 from loom.core.stores.repository.query import QuerySpec
+from loom.http.asgi import LOCATION_HEADER
 from loom.rest.compiler import CompiledRoute, QueryField
-from loom.rest.constants import LOCATION_HEADER, QueryParam
+from loom.rest.constants import QueryParam
 
 JsonSchema = dict[str, Any]
 

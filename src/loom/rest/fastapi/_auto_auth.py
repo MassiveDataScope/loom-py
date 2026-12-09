@@ -9,16 +9,15 @@ from starlette.applications import Starlette
 
 from loom.core.checks import silenced_checks
 from loom.core.config.errors import ConfigError
-from loom.rest.auth.abc import Authenticator
-from loom.rest.auth.config import DEFAULT_EXCLUDE_PATHS, JwtAuthConfig
-from loom.rest.auth.jwt import JwtAuthenticator
-from loom.rest.auth.middleware import AuthenticationMiddleware
+from loom.http.auth.abc import Authenticator
+from loom.http.auth.config import DEFAULT_EXCLUDE_PATHS, JwtAuthConfig, _RestAuthConfig
+from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
     from loom.core.environment import Environment
-    from loom.rest.fastapi.runtime import _RestAuthConfig
 
 
 @dataclass(frozen=True)

@@ -22,7 +22,7 @@ from loom.core.errors import (
 from loom.core.errors.codes import ErrorCode
 from loom.core.tracing import set_trace_id
 from loom.http.asgi import ErrorField
-from loom.rest.event import RestEvent
+from loom.http.event import HttpEvent
 from tests.helpers.served_error import ServedError
 
 _FIXED_500 = "An unexpected error occurred"
@@ -219,13 +219,13 @@ class TestMisdeclaration:
     def test_the_fixed_500_is_logged_once_with_the_failure(
         self, served_error: ServedError, error: CodedError, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.ERROR, logger="loom.rest.errors"):
+        with caplog.at_level(logging.ERROR, logger="loom.http.errors"):
             seen = served_error.handled(error)
 
-        [record] = [r for r in caplog.records if r.name == "loom.rest.errors"]
+        [record] = [r for r in caplog.records if r.name == "loom.http.errors"]
         assert (record.levelno, record.getMessage(), record.exc_info is not None) == (
             logging.ERROR,
-            RestEvent.HTTP_ERROR_MISDECLARED,
+            HttpEvent.HTTP_ERROR_MISDECLARED,
             True,
         )
         assert seen.detail[ErrorField.MESSAGE] == _FIXED_500

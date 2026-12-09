@@ -19,13 +19,12 @@ from typing import Any
 from loom.core.errors.codes import ErrorCode
 from loom.core.identity import reset_identity, set_identity
 from loom.core.log_names import LogField
-from loom.http.asgi import HttpErrorResponse
-from loom.rest.auth.abc import Authenticator, RequestCredentials
-from loom.rest.auth.config import JwtAuthConfig
-from loom.rest.auth.errors import AuthenticationUnavailable
-from loom.rest.auth.jwt import JwtAuthenticator
-from loom.rest.constants import BEARER_CHALLENGE
-from loom.rest.event import RestEvent
+from loom.http.asgi import BEARER_CHALLENGE, HttpErrorResponse
+from loom.http.auth.abc import Authenticator, RequestCredentials
+from loom.http.auth.config import JwtAuthConfig
+from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.event import HttpEvent
 
 _Scope = dict[str, Any]
 _Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -53,9 +52,9 @@ class AuthenticationMiddleware:
 
     On each HTTP request whose path is not excluded:
 
-    1. Builds :class:`~loom.rest.auth.abc.RequestCredentials` from the ASGI
+    1. Builds :class:`~loom.http.auth.abc.RequestCredentials` from the ASGI
        scope.
-    2. Asks the :class:`~loom.rest.auth.abc.Authenticator` for an identity.
+    2. Asks the :class:`~loom.http.auth.abc.Authenticator` for an identity.
     3. On refusal, answers ``401`` with the framework's standard error body
        and a ``WWW-Authenticate`` challenge.  The message is deliberately
        generic for every failure mode (no oracle), and the refusal is logged at
@@ -68,7 +67,7 @@ class AuthenticationMiddleware:
        and restores the previous one in a ``finally`` — without it, a reused
        worker task would inherit the previous caller.
     5. When the authenticator raises
-       :class:`~loom.rest.auth.errors.AuthenticationUnavailable`, answers ``503``
+       :class:`~loom.http.auth.errors.AuthenticationUnavailable`, answers ``503``
        with the standard error body and a fixed message, and logs the cause at
        ``WARNING``.  Any other exception propagates unchanged.
 
@@ -109,7 +108,7 @@ class AuthenticationMiddleware:
             identity = await self._authenticator.authenticate(_credentials(scope))
         except AuthenticationUnavailable:
             _logger.warning(
-                RestEvent.AUTHENTICATION_UNAVAILABLE,
+                HttpEvent.AUTHENTICATION_UNAVAILABLE,
                 extra={LogField.HTTP_REQUEST_METHOD: scope.get("method")},
                 exc_info=True,
             )
@@ -118,7 +117,7 @@ class AuthenticationMiddleware:
 
         if identity is None:
             _logger.info(
-                RestEvent.AUTHENTICATION_REFUSED,
+                HttpEvent.AUTHENTICATION_REFUSED,
                 extra={LogField.HTTP_REQUEST_METHOD: scope.get("method")},
             )
             await _UNAUTHORIZED.send(send)
@@ -135,20 +134,20 @@ class JwtAuthMiddleware:
     """Stateless JWT bearer authentication, as a ready-made middleware.
 
     Thin composition over :class:`AuthenticationMiddleware` and
-    :class:`~loom.rest.auth.jwt.JwtAuthenticator`: it exists so applications
+    :class:`~loom.http.auth.jwt.JwtAuthenticator`: it exists so applications
     that only need JWT wire one class instead of two.
 
     Args:
         app: The ASGI application to wrap.
-        config: Validated :class:`~loom.rest.auth.config.JwtAuthConfig`.
+        config: Validated :class:`~loom.http.auth.config.JwtAuthConfig`.
 
     Raises:
         ImportError: If the optional ``pyjwt`` dependency is not installed.
 
     Example — FastAPI::
 
-        from loom.rest.auth.config import JwtAuthConfig
-        from loom.rest.auth.middleware import JwtAuthMiddleware
+        from loom.http.auth.config import JwtAuthConfig
+        from loom.http.auth.middleware import JwtAuthMiddleware
 
         config = JwtAuthConfig(secret_path="/run/secrets/jwt", algorithms=("HS256",))
         app.add_middleware(JwtAuthMiddleware, config=config)

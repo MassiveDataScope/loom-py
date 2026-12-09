@@ -21,6 +21,14 @@ from tests.helpers.source_tree import parsed, source_files
 
 _SRC = Path(__file__).resolve().parents[2] / "src"
 
+_HTTP_FRAMEWORK_FREE = sorted(
+    f"loom.http.{entry.stem}"
+    for entry in (_SRC / "loom" / "http").iterdir()
+    if entry.name not in {"__init__.py", "fastapi"}
+    and (entry.suffix == ".py" or (entry / "__init__.py").is_file())
+)
+"""Every ``loom.http`` module and package outside ``fastapi/``, named from the files."""
+
 # layer → (packages it must not import at run time, modules allowed inside them).
 _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # The core composes nothing: the composition root, transports, store and connection adapters sit
@@ -28,6 +36,7 @@ _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "loom.core": (
         (
             "loom.composition",
+            "loom.http",
             "loom.rest",
             "loom.celery",
             "loom.ai",
@@ -99,6 +108,22 @@ _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     ),
     "loom.core.engine": (("loom.core.observability", "opentelemetry"), ()),
     "loom.rest": (("loom.serverless",), ()),
+    # The HTTP root says what HTTP is: no framework, no surface, no composition.
+    **dict.fromkeys(
+        _HTTP_FRAMEWORK_FREE,
+        (
+            (
+                "fastapi",
+                "starlette",
+                "pydantic",
+                "loom.rest",
+                "loom.ai",
+                "loom.composition",
+                "loom.http.fastapi",
+            ),
+            (),
+        ),
+    ),
     # A job transport raises its own errors; the composition root maps them.
     "loom.jobs": (("loom.composition",), ()),
 }
@@ -184,7 +209,7 @@ def test_the_check_sees_function_local_and_relative_imports() -> None:
     }
 
 
-_NAMED_TRANSPORTS = ("loom.rest", "loom.serverless")
+_NAMED_TRANSPORTS = ("loom.http", "loom.rest", "loom.serverless")
 
 
 def _imported_by_name(tree: ast.AST) -> list[str]:
@@ -239,7 +264,7 @@ _WRITERS: dict[str, tuple[str, ...]] = {
     "set_identity": (
         _IDENTITY,
         _IDENTITY_CONTEXT,
-        "loom.rest.auth.middleware",
+        "loom.http.auth.middleware",
         "loom.core.job.envelope",
         "loom.jobs.inline.transport",
     ),

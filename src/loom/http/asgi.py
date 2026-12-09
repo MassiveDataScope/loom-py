@@ -1,4 +1,4 @@
-"""Pure ASGI request guards: the body size limit, the standard error reply and its keys.
+"""Pure ASGI request guards and values: body limit, trace id, error reply, keys and headers.
 
 Neither uvicorn nor Starlette caps the size of a request body: an endpoint that
 calls ``await request.body()`` will happily buffer whatever the client keeps
@@ -12,9 +12,12 @@ agent endpoints for instance, read their body through their own limit on top.
 :class:`HttpErrorResponse` is the standard error reply: a status, its headers
 and the ``code``/``message``/``trace_id`` detail. The body cap and the
 authentication middleware send it as raw ASGI messages; the FastAPI layer turns
-it into an ``HTTPException``. :class:`~loom.rest.errors.HttpErrorMapper` makes
+it into an ``HTTPException``. :class:`~loom.http.errors.HttpErrorMapper` makes
 one from a ``CodedError``.
-:class:`ErrorField` names the keys of every error detail of the framework.
+:class:`ErrorField` names the keys of every error detail of the framework, and
+the ``*_HEADER`` constants name the headers those replies carry.
+:class:`TraceIdMiddleware` gives each request the trace id its records and
+reply carry.
 
 The REST and agent surfaces both read through these, so this module imports
 only the standard library, ``msgspec`` and :mod:`loom.core`: never FastAPI,
@@ -23,15 +26,17 @@ Starlette, :mod:`loom.rest` or :mod:`loom.ai`.
 
 from __future__ import annotations
 
+import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from http import HTTPStatus
+from types import MappingProxyType
 from typing import Any, ClassVar, Protocol, TypeVar
 
 import msgspec
 
-from loom.core.tracing import get_trace_id
+from loom.core.tracing import generate_trace_id, get_trace_id, reset_trace_id, set_trace_id
 
 _Scope = dict[str, Any]
 _Receive = Callable[[], Awaitable[dict[str, Any]]]
@@ -53,6 +58,19 @@ _REQUEST_MESSAGE = "http.request"
 _CONTENT_LENGTH = "content-length"
 _RAW_CONTENT_LENGTH = _CONTENT_LENGTH.encode("ascii")
 _CLOSE_CONNECTION = (("connection", "close"),)
+_TRACE_ID_RE = re.compile(r"^[\w.-]{1,128}$", re.ASCII)
+
+WWW_AUTHENTICATE_HEADER = "WWW-Authenticate"
+"""Header carrying the authentication challenge of a ``401`` response."""
+
+RETRY_AFTER_HEADER = "Retry-After"
+"""Header carrying the delay, in seconds, a ``429`` asks the caller to wait."""
+
+LOCATION_HEADER = "Location"
+"""Header carrying the URI of the resource a ``201`` created."""
+
+BEARER_CHALLENGE: Mapping[str, str] = MappingProxyType({WWW_AUTHENTICATE_HEADER: "Bearer"})
+"""The plain challenge of every 401 except a step-up refusal."""
 
 
 class ErrorField(StrEnum):
@@ -355,3 +373,90 @@ class _CappedRequest:
         self._answered = True
         refusal = HttpErrorResponse.payload_too_large(self._limit.max_bytes)
         await replace(refusal, headers=_CLOSE_CONNECTION).send(self._send)
+
+
+class TraceIdMiddleware:
+    """ASGI middleware that propagates a trace identifier per request.
+
+    On each HTTP request:
+
+    1. Reads the configured header (default ``x-request-id``).
+    2. Uses its value as the trace-id when it matches the accepted charset
+       (``[A-Za-z0-9._-]``, 1-128 chars); generates a UUID4 otherwise. A
+       client-supplied identifier is echoed back and reaches every log line,
+       so an unvalidated one is a log-forging primitive.
+    3. Activates the trace-id via :func:`~loom.core.tracing.set_trace_id`, which
+       loom's log formats write on every record.
+    4. Injects the trace-id into the response headers so clients can
+       correlate logs.
+    5. Resets the context after the response is sent.
+
+    Non-HTTP scopes (WebSocket, lifespan) are passed through unchanged.
+
+    Args:
+        app: The ASGI application to wrap.
+        header: HTTP header name to read/write (case-insensitive,
+            stored as lowercase bytes internally).
+            Defaults to ``"x-request-id"``.
+
+    The configured FastAPI runtime mounts this middleware automatically.
+
+    Example — plain ASGI composition::
+
+        app = TraceIdMiddleware(your_asgi_app)
+    """
+
+    def __init__(self, app: _ASGIApp, *, header: str = "x-request-id") -> None:
+        self._app = app
+        self._header_bytes = header.lower().encode()
+
+    async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+
+        tid = self._accepted_trace_id(scope.get("headers", []))
+
+        header_injected = False
+
+        async def send_with_trace(message: dict[str, Any]) -> None:
+            nonlocal header_injected
+            if message["type"] == "http.response.start" and not header_injected:
+                header_injected = True
+                headers: list[tuple[bytes, bytes]] = list(message.get("headers", []))
+                headers.append((self._header_bytes, tid.encode()))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        token = set_trace_id(tid)
+        try:
+            await self._app(scope, receive, send_with_trace)
+        finally:
+            reset_trace_id(token)
+
+    def _accepted_trace_id(self, headers: list[tuple[bytes, bytes]]) -> str:
+        """Return the caller's trace id when it is safe to echo, else a fresh one."""
+        candidate = _extract_header(headers, self._header_bytes)
+        if candidate and _TRACE_ID_RE.match(candidate):
+            return candidate
+        return generate_trace_id()
+
+
+def _extract_header(
+    headers: list[tuple[bytes, bytes]],
+    name: bytes,
+) -> str | None:
+    """Return the first header value matching *name* (lowercase bytes).
+
+    Args:
+        headers: Raw ASGI headers list of ``(name_bytes, value_bytes)`` pairs.
+        name: Lowercase header name bytes to look up.
+
+    Returns:
+        Decoded string value, or ``None`` if the header is absent or empty.
+    """
+    for key, value in headers:
+        if key.lower() == name:
+            decoded = value.decode(errors="replace").strip()
+            return decoded if decoded else None
+    return None

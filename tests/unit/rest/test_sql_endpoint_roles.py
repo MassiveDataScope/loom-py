@@ -31,10 +31,10 @@ from loom.core.observability.observability import Observability
 from loom.core.stores.event import StoresKey
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 from loom.core.stores.sql.service import SqlQueryService
-from loom.rest.auth.abc import RequestCredentials
-from loom.rest.auth.config import JwtAuthConfig
-from loom.rest.auth.jwt import JwtAuthenticator
-from loom.rest.auth.middleware import AuthenticationMiddleware
+from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.config import JwtAuthConfig
+from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.rest.event import RestEvent, RestKey
 from loom.rest.fastapi.sql import mount_sql_endpoints
 from loom.testing import make

@@ -19,16 +19,16 @@ from loom.core.identity import Identity
 from loom.core.identity.issuer import IssuedToken, TokenIssuer
 from loom.core.log_names import LogField
 from loom.core.model.redaction import Secret
-from loom.rest.auth.abc import RequestCredentials
-from loom.rest.auth.config import (
+from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.config import (
     ATTRIBUTE_CLAIM_PREFIX,
     JwtAuthConfig,
     JwtIssuerConfig,
     JwtPublicKey,
 )
-from loom.rest.auth.issuer import JwtIssuer
-from loom.rest.auth.jwt import JwtAuthenticator
-from loom.rest.event import RestEvent
+from loom.http.auth.issuer import JwtIssuer
+from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.event import HttpEvent
 from tests.helpers.loggers import CapturedLog, install_subject_key, user_hash
 
 _AUDIENCE = "unit-test-api"
@@ -165,7 +165,7 @@ class TestForIssuer:
         assert private_body.encode() not in msgspec.json.encode(config)
 
     def test_an_unparseable_key_keeps_no_parser_error(self) -> None:
-        from loom.rest.auth.keys import derived_public_key  # noqa: PLC0415
+        from loom.http.auth.keys import derived_public_key  # noqa: PLC0415
 
         with pytest.raises(ConfigError, match="not an unencrypted PEM private key") as excinfo:
             derived_public_key(_BROKEN_PEM)
@@ -227,7 +227,7 @@ class TestIssuerContract:
 
         JwtIssuer(_issuer_config(private)).issue(identity)
 
-        issued = CapturedLog(caplog).named(RestEvent.TOKEN_ISSUED)
+        issued = CapturedLog(caplog).named(HttpEvent.TOKEN_ISSUED)
         assert issued == [{LogField.USER_HASH: user_hash(identity.subject)}]
 
     def test_two_tokens_never_share_a_jti(

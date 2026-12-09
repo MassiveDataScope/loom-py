@@ -13,7 +13,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from loom.composition import Runtime
 from loom.core.config import ConfigResolver
 from loom.core.identity import Identity, current_identity
-from loom.rest.auth.abc import RequestCredentials
+from loom.http.auth.abc import RequestCredentials
 from loom.testing import make
 from tests.helpers.lambda_jobs import jobs_queue as jobs_queue_section
 from tests.unit.serverless.aws.lambda_.http._clients import LambdaProject

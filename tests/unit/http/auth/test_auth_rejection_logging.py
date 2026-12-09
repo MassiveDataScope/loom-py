@@ -14,14 +14,10 @@ from typing import Any
 import pytest
 
 from loom.core.log_names import LogField
-from loom.rest.auth.abc import RequestCredentials
-from loom.rest.auth.middleware import AuthenticationMiddleware
-from loom.rest.event import RestEvent
-
-
-class RefusingAuthenticator:
-    async def authenticate(self, credentials: RequestCredentials) -> None:
-        return None
+from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.event import HttpEvent
+from tests.helpers.authenticators import RefusingAuthenticator
 
 
 class AcceptingAuthenticator:
@@ -67,7 +63,7 @@ class TestAuthRejectionLogging:
         self, middleware: AuthenticationMiddleware, caplog: pytest.LogCaptureFixture
     ) -> None:
         """At DEBUG it does not survive a production log level, which is where it matters."""
-        with caplog.at_level(logging.INFO, logger="loom.rest.auth.middleware"):
+        with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
             await _call(middleware)
 
         assert caplog.records
@@ -77,11 +73,11 @@ class TestAuthRejectionLogging:
         self, middleware: AuthenticationMiddleware, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A refusal names what was attempted by its method, never the raw path or the client."""
-        with caplog.at_level(logging.INFO, logger="loom.rest.auth.middleware"):
+        with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
             await _call(middleware)
 
         (record,) = caplog.records
-        assert record.msg == RestEvent.AUTHENTICATION_REFUSED
+        assert record.msg == HttpEvent.AUTHENTICATION_REFUSED
         assert getattr(record, LogField.HTTP_REQUEST_METHOD) == "GET"
 
     async def test_the_log_never_carries_the_credential(
@@ -89,7 +85,7 @@ class TestAuthRejectionLogging:
     ) -> None:
         """A log that holds the bearer token turns log access into API access."""
         token = "eyJhbGciOiJFZERTQSJ9.c3VwZXItc2VjcmV0.c2lnbmF0dXJl"
-        with caplog.at_level(logging.DEBUG, logger="loom.rest.auth.middleware"):
+        with caplog.at_level(logging.DEBUG, logger="loom.http.auth.middleware"):
             await _call(middleware, headers=[(b"authorization", f"Bearer {token}".encode())])
 
         assert token not in caplog.text
@@ -106,7 +102,7 @@ class TestAuthRejectionLogging:
             _app, authenticator=AcceptingAuthenticator(Identity(subject="a@b.c", roles=("r",)))
         )
 
-        with caplog.at_level(logging.INFO, logger="loom.rest.auth.middleware"):
+        with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
             await _call(accepted)
 
         assert not caplog.records
@@ -116,7 +112,7 @@ class TestAuthRejectionLogging:
             _app, authenticator=RefusingAuthenticator(), exclude_paths=("/health",)
         )
 
-        with caplog.at_level(logging.INFO, logger="loom.rest.auth.middleware"):
+        with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
             await _call(excluded, path="/health")
 
         assert not caplog.records
@@ -128,7 +124,7 @@ class TestAuthRejectionLogging:
         """ASGI allows `client` to be absent; a missing address must not lose the event."""
         middleware = AuthenticationMiddleware(_app, authenticator=RefusingAuthenticator())
 
-        with caplog.at_level(logging.INFO, logger="loom.rest.auth.middleware"):
+        with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
             await _call(middleware, client=None)
 
         assert caplog.records

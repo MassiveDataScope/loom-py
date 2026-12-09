@@ -25,8 +25,8 @@ from loom.core.stores.repository.registration import (
     RepositoryRegistration,
     RepositoryRegistrationModule,
 )
+from loom.http.asgi import TraceIdMiddleware
 from loom.rest.fastapi.runtime import FastAPIRuntime
-from loom.rest.middleware import TraceIdMiddleware
 from loom.rest.model import RestInterface, RestRoute
 from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository

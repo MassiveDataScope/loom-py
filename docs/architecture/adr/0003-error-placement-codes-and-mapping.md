@@ -25,7 +25,7 @@ branch where marked.
 | `UnsupportedBoundaryType` | `core/model/_loom_type.py:108` |
 | `PostCommitError` | `core/engine/post_commit.py:29` |
 | `JobTimeoutError`, `JobFailedError` | `core/job/handle.py:12`, `:33` |
-| `AuthenticationUnavailable` | `rest/auth/abc.py:64` |
+| `AuthenticationUnavailable` | `http/auth/abc.py:64` |
 | `UnsupportedFormatError` | `etl/backends/_format_registry.py:18` |
 
 The 2.21.0 branch also raises a bare `CodedError(..., code=UNSUPPORTED_QUERY)` in
@@ -63,15 +63,15 @@ FastAPI's validation of path and query values answers 422
 
 **Mapping.** REST builds error bodies in seven places:
 
-- `rest/errors.py:93-139`;
+- `http/errors.py:93-139`;
 - `rest/fastapi/_errors.py:45-91`;
 - `router_runtime.py:101-110` (500);
 - `sql.py:143-153` (413) and `sql.py:202-211` (500);
 - `rest/_body.py:57-63`, `:164-171` (413);
-- `rest/auth/middleware.py:205-227` (401, 503).
+- `http/auth/middleware.py:205-227` (401, 503).
 
 The two 500 bodies sit outside `detail` and use the code `internal_error`.
-Every status copies `error.message` (`rest/errors.py:106-110`), so 5xx bodies
+Every status copies `error.message` (`http/errors.py:106-110`), so 5xx bodies
 leak internal text (#353). The leaking sources are `JobFailedError`'s
 `str(cause)` (`handle.py:49-51`), the SQLSTATE (`sqlalchemy/integrity.py:124`)
 and constraint and column names (`integrity.py:59-71`, `:103-122`; #354).
@@ -81,7 +81,7 @@ Celery retries `DomainError`s (`celery/runner.py:220-227`; #355), against
 
 AI has its own table (`ai/fastapi/endpoints.py:74-98`). `TransportError`,
 however, takes literal statuses and raw codes at each raise site
-(`ai/_transport.py:96-99`, `:165`; `endpoints.py:189-204`, `:243-270`). A
+(`ai/transport.py:96-99`, `:165`; `endpoints.py:189-204`, `:243-270`). A
 provider's 401 or 403 becomes `UNAUTHORIZED` and then 403
 (`ai/engines/pydantic_ai/_errors.py:44-51`; #356), and `str(error)` reaches 5xx
 bodies (`endpoints.py:145-152`).
@@ -198,8 +198,8 @@ the catalogue and `__init__` re-exports every class.
 | `PostCommitError` | `core/engine/post_commit.py` | `core/errors` | Read by REST and Celery |
 | `JobTimeoutError`, `JobFailedError` | `core/job/handle.py` | `core/errors` | Any transport awaiting a job |
 | `SQSDispatchError` | `jobs/aws/sqs.py` | `jobs/aws/errors.py` | Raised by the SQS job service only; core keeps no AWS vocabulary |
-| `AuthenticationUnavailable` | `rest/auth/abc.py` | `rest/auth/errors.py` | Raised by authenticators, which stay free of FastAPI; `rest/auth/abc.py` and `loom.rest.auth` re-export it |
-| `BodyTooLarge` (becomes a `DomainError` owning `PAYLOAD_TOO_LARGE`) | `rest/_body.py` | `rest/errors.py` | REST only |
+| `AuthenticationUnavailable` | `http/auth/abc.py` | `http/auth/errors.py` | Raised by authenticators, which stay free of FastAPI; `http/auth/abc.py` and `loom.http.auth` re-export it |
+| `BodyTooLarge` (becomes a `DomainError` owning `PAYLOAD_TOO_LARGE`) | `rest/_body.py` | `http/errors.py` | REST only |
 | `UnsupportedFormatError` | `etl/backends/_format_registry.py` | `etl/runner/errors.py` | ETL only; the ETL run-time errors module, new with this move. `_format_registry` and `loom.etl` keep re-exporting it |
 
 The `core/stores/sql/abc/errors.py` module stays, for SQL subsystem errors.
@@ -209,7 +209,7 @@ Compile and startup errors do not move.
 
 | Transport | The one place |
 |---|---|
-| REST | `HttpErrorMapper`, `rest/errors.py` |
+| REST | `HttpErrorMapper`, `http/errors.py` |
 | AI | `_STATUS_BY_CODE`, `ai/fastapi/endpoints.py` |
 | Jobs | `JobRunner._decide`, `core/job/runner.py` |
 
@@ -278,7 +278,7 @@ R2 and R4-REST wait for the R2 rebases.
 | R1 | `code=` keywords of `__init__` calls inside error classes in `src/loom` | the value is not `<Catalogue>ErrorCode.<MEMBER>` and not the `code` parameter the class received |
 | R2 | class bases | a class other than `DomainError`/`SystemError` names `CodedError` as a base; any call to `CodedError(` or `DomainError(`; a class whose name ends in `CompilationError`, `ConfigError` or is `BootstrapError` names a `CodedError` family base |
 | R3 | classes whose bases name anything in `loom.core.errors.__all__` | the defining module is not under `loom/core/errors/` and is not a module named `errors.py`/`_errors.py` |
-| R4-REST (pending) | `src/loom/rest` | `HTTPException(` or a response built with a status of 400 or more, outside `rest/errors.py`. Two exceptions are named in the test because they are not error mapping: the readiness 503 (`rest/fastapi/health.py:117`) and the metrics trailing-slash 404 (`rest/fastapi/auto.py:1435`) |
+| R4-REST (pending) | `src/loom/rest` | `HTTPException(` or a response built with a status of 400 or more, outside `http/errors.py`. Two exceptions are named in the test because they are not error mapping: the readiness 503 (`rest/fastapi/health.py:117`) and the metrics trailing-slash 404 (`rest/fastapi/auto.py:1435`) |
 | R5 | `src/loom/core` | an import of `http`, `fastapi` or `starlette` |
 
 R1 is checked by this test because mypy runs only in pre-commit, not in CI,
@@ -288,7 +288,7 @@ and `master` already fails it.
 
 | Test | File | Asserts |
 |---|---|---|
-| Every code has a status | `tests/unit/rest/test_http_error_mapper.py` | `set(ErrorCode) == set(HttpErrorMapper._STATUS)` |
+| Every code has a status | `tests/unit/http/test_http_error_mapper.py` | `set(ErrorCode) == set(HttpErrorMapper._STATUS)` |
 | A 5xx body leaks nothing | same | for every 5xx code and an unknown code, a `SystemError("secret-…", code=…)` body has the fixed text, no `secret`, and a `trace_id` |
 | One body shape | same, against a fixture app | the mapper, request validation (path, query, body), an unknown route, an unexpected exception, the body cap and the auth 401/503 all answer `{"detail": {"code", "message", "trace_id", …}}`, with `code` from `ErrorCode` |
 | Celery | `tests/unit/celery/test_runner_retry.py` | a `DomainError` is not retried; a `SystemError` is |

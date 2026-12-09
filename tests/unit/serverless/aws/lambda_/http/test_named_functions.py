@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from loom.core.bootstrap import BootstrapError
 from loom.core.checks import DeployCheckError
 from loom.core.config import ConfigError
-from loom.rest.auth.abc import Authenticator
+from loom.http.auth.abc import Authenticator
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.selection import InterfaceCompilationError
 from loom.serverless.aws.lambda_ import LambdaRuntime

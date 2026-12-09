@@ -1,4 +1,4 @@
-"""HTTP error mapping for REST endpoints."""
+"""Maps a coded error to the HTTP reply every inbound surface serves."""
 
 from __future__ import annotations
 
@@ -20,9 +20,13 @@ from loom.core.errors import (
 )
 from loom.core.errors.codes import ErrorCode
 from loom.http import asgi
-from loom.http.asgi import HttpErrorResponse
-from loom.rest.constants import BEARER_CHALLENGE, RETRY_AFTER_HEADER, WWW_AUTHENTICATE_HEADER
-from loom.rest.event import RestEvent, RestKey
+from loom.http.asgi import (
+    BEARER_CHALLENGE,
+    RETRY_AFTER_HEADER,
+    WWW_AUTHENTICATE_HEADER,
+    HttpErrorResponse,
+)
+from loom.http.event import HttpEvent, HttpKey
 
 _DESCRIPTION_MAX_LENGTH = 256
 INTERNAL_ERROR_MESSAGE = "An unexpected error occurred"
@@ -177,8 +181,8 @@ class HttpErrorMapper:
             return self._convert(error)
         except _Misdeclared:
             _logger.error(
-                RestEvent.HTTP_ERROR_MISDECLARED,
-                extra={RestKey.ERROR_CLASS: type(error).__qualname__},
+                HttpEvent.HTTP_ERROR_MISDECLARED,
+                extra={HttpKey.ERROR_CLASS: type(error).__qualname__},
                 exc_info=True,
             )
             return HttpErrorResponse(

@@ -23,11 +23,11 @@ from fastapi.testclient import TestClient
 from loom.core.errors import SystemError
 from loom.core.identity import Identity, current_identity
 from loom.core.tracing import active_trace_id
-from loom.rest.auth.abc import RequestCredentials
-from loom.rest.auth.errors import AuthenticationUnavailable
-from loom.rest.auth.middleware import AuthenticationMiddleware
+from loom.http.asgi import TraceIdMiddleware
+from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.rest.fastapi.auto import create_app
-from loom.rest.middleware import TraceIdMiddleware
 from tests.unit.rest._fixture_app import write_project
 
 _SUBJECT_HEADER = "x-subject"
@@ -367,7 +367,7 @@ class TestAuthenticatorOutage:
     ) -> None:
         """The response hides the reason, so the log is the only place it survives."""
         error = AuthenticationUnavailable("issuer keys unreachable")
-        with caplog.at_level(logging.WARNING, logger="loom.rest.auth.middleware"):
+        with caplog.at_level(logging.WARNING, logger="loom.http.auth.middleware"):
             await _raw_call(_FailingAuthenticator(error))
         assert [record.exc_info[1] for record in caplog.records if record.exc_info] == [error]
 
@@ -376,7 +376,7 @@ class TestAuthenticatorOutage:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         """An outage of a dependency is not a bug of this service: ``WARNING``, not ``ERROR``."""
-        with caplog.at_level(logging.DEBUG, logger="loom.rest.auth.middleware"):
+        with caplog.at_level(logging.DEBUG, logger="loom.http.auth.middleware"):
             await _raw_call(_FailingAuthenticator(AuthenticationUnavailable("down")))
         assert [record.levelno for record in caplog.records] == [logging.WARNING]
 
@@ -386,7 +386,7 @@ class TestAuthenticatorOutage:
     ) -> None:
         """A log that holds the bearer token turns log access into API access."""
         credential = ((b"authorization", b"Bearer secret-token"),)
-        with caplog.at_level(logging.DEBUG, logger="loom.rest.auth.middleware"):
+        with caplog.at_level(logging.DEBUG, logger="loom.http.auth.middleware"):
             await _raw_call(_FailingAuthenticator(AuthenticationUnavailable("down")), credential)
         assert "secret-token" not in caplog.text
 

@@ -30,8 +30,8 @@ Request edge
 .. autosummary::
    :toctree: generated
 
-   loom.rest.middleware
-   loom.rest.cors
+   loom.http.asgi
+   loom.http.cors
 
 Authentication
 --------------
@@ -39,4 +39,4 @@ Authentication
 .. autosummary::
    :toctree: generated
 
-   loom.rest.auth
+   loom.http.auth

@@ -1,8 +1,8 @@
 """Stateless JWT bearer token issuing.
 
 Mints tokens for a verified :class:`~loom.core.identity.identity.Identity`;
-:mod:`loom.rest.auth.jwt` verifies them. Both apply the key rules of
-:mod:`loom.rest.auth.keys`.
+:mod:`loom.http.auth.jwt` verifies them. Both apply the key rules of
+:mod:`loom.http.auth.keys`.
 
 Install the optional dependency with::
 
@@ -23,9 +23,9 @@ from loom.core.errors.summary import ErrorSummary
 from loom.core.identity import Identity
 from loom.core.identity.issuer import IssuedToken
 from loom.core.logger.subject import SubjectHasher
-from loom.rest.auth.config import ATTRIBUTE_CLAIM_PREFIX, JwtIssuerConfig
-from loom.rest.auth.keys import load_pyjwt
-from loom.rest.event import RestEvent
+from loom.http.auth.config import ATTRIBUTE_CLAIM_PREFIX, JwtIssuerConfig
+from loom.http.auth.keys import load_pyjwt
+from loom.http.event import HttpEvent
 
 _logger = logging.getLogger(__name__)
 
@@ -112,7 +112,7 @@ class JwtIssuer:
         if token is None:
             raise InternalError("JWT issuing failed")
         _logger.info(
-            RestEvent.TOKEN_ISSUED, extra=SubjectHasher.installed().fields(identity.subject)
+            HttpEvent.TOKEN_ISSUED, extra=SubjectHasher.installed().fields(identity.subject)
         )
         return IssuedToken(token=token, expires_at=expires_at, jti=jti)
 
@@ -136,7 +136,7 @@ class JwtIssuer:
             )
         except Exception as exc:  # noqa: BLE001
             failure = ErrorSummary.of(exc).fields()
-        _logger.error(RestEvent.TOKEN_SIGNING_FAILED, extra=failure)
+        _logger.error(HttpEvent.TOKEN_SIGNING_FAILED, extra=failure)
         return None
 
     def _checked_lifetime(self, ttl: timedelta | None) -> timedelta:

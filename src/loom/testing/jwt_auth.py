@@ -1,7 +1,7 @@
 """A built-in JWT setup that already meets loom's hardening, for tests.
 
 ``jwt_test_auth`` makes a fresh 32-byte HS256 secret and returns the matching
-:class:`~loom.rest.auth.config.JwtAuthConfig`, with an audience and an issuer, plus a
+:class:`~loom.http.auth.config.JwtAuthConfig`, with an audience and an issuer, plus a
 minter for tokens that config accepts. A test then never trips the key-size,
 audience or issuer rules, and never commits a weak secret to the repository.
 """
@@ -15,7 +15,7 @@ from typing import Any, Final
 
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Secret
-from loom.rest.auth.config import JwtAuthConfig
+from loom.http.auth.config import JwtAuthConfig
 
 TEST_AUDIENCE: Final = "loom-test-api"
 """Audience every token of :func:`jwt_test_auth` is minted for."""

@@ -1,4 +1,4 @@
-"""Unit tests for loom.rest.middleware.TraceIdMiddleware."""
+"""Unit tests for loom.http.asgi.TraceIdMiddleware."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from loom.core.tracing import get_trace_id
-from loom.rest.middleware import TraceIdMiddleware, _extract_header
+from loom.http.asgi import TraceIdMiddleware, _extract_header
 from tests.helpers.loggers import CapturingHandler
 
 # ---------------------------------------------------------------------------

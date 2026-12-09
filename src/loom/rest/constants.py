@@ -1,10 +1,8 @@
-"""REST-layer constants: query parameter names, profile defaults and headers."""
+"""REST-layer constants: query parameter names and profile and page defaults."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from enum import StrEnum
-from types import MappingProxyType
 
 
 class QueryParam(StrEnum):
@@ -32,15 +30,3 @@ PROFILE_DEFAULT = "default"
 
 LIMIT_DEFAULT = 50
 """Rows per page when the request brings no ``?limit=``, capped by the route maximum."""
-
-WWW_AUTHENTICATE_HEADER = "WWW-Authenticate"
-"""Header carrying the authentication challenge of a ``401`` response."""
-
-RETRY_AFTER_HEADER = "Retry-After"
-"""Header carrying the delay, in seconds, a ``429`` asks the caller to wait."""
-
-LOCATION_HEADER = "Location"
-"""Header carrying the URI of the resource a ``201`` created."""
-
-BEARER_CHALLENGE: Mapping[str, str] = MappingProxyType({WWW_AUTHENTICATE_HEADER: "Bearer"})
-"""The plain challenge of every 401 except a step-up refusal."""

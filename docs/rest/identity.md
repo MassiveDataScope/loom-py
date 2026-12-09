@@ -307,11 +307,11 @@ issuer shares its secret instead.
 
 ### A mechanism of your own
 
-Implement {class}`~loom.rest.auth.abc.Authenticator` and hand it to `create_app`:
+Implement {class}`~loom.http.auth.abc.Authenticator` and hand it to `create_app`:
 
 ```python
 from loom.core.identity import Identity
-from loom.rest.auth.abc import Authenticator, RequestCredentials
+from loom.http.auth.abc import Authenticator, RequestCredentials
 
 
 class ApiKeyAuthenticator:
@@ -349,14 +349,14 @@ without `custom: true`, `custom: true` without an `authenticator`, and
   whether the caller exists at all.
 - Returning `None` is a refusal. It carries no reason on purpose: the `401` must not
   say which part of the credentials failed.
-- Raising {class}`~loom.rest.auth.errors.AuthenticationUnavailable` means the credentials
+- Raising {class}`~loom.http.auth.errors.AuthenticationUnavailable` means the credentials
   cannot be checked right now — the identity provider's key set, the key store or a
   revocation list is unreachable. The request answers `503` with
   `code: service_unavailable`, a fixed message and the `trace_id`, and no
   `WWW-Authenticate` challenge, so clients keep credentials that are still valid. The
   exception's message and its chained cause go to the server log at `WARNING`, never
   to the caller. Raised outside an authenticator — from a use case, for instance —
-  {class}`~loom.rest.errors.HttpErrorMapper` answers `503` with a fixed message and
+  {class}`~loom.http.errors.HttpErrorMapper` answers `503` with a fixed message and
   logs the exception's, like any `5xx` `CodedError`. Any other exception from an authenticator keeps
   answering `500`.
 

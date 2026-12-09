@@ -40,8 +40,7 @@ from loom.core.stores.repository.registry import repository_for
 from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
-from loom.http.asgi import BodySizeLimitMiddleware
-from loom.rest.auth.abc import Authenticator
+from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.config import RestRouteConfig
@@ -50,12 +49,10 @@ from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.fastapi.runtime import FastAPIRuntime
-from loom.rest.middleware import TraceIdMiddleware
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.rest.selection import RouteSelection, RouteSources
 from loom.testing import make
 from tests.helpers.composition import (
-    ProjectFactory,
     application_openings,
     composition_project,
     fixture_project,
@@ -69,7 +66,6 @@ from tests.unit.rest.doubles import (
     CompileBooks,
     CompileColumns,
     CompileRoute,
-    CorsClient,
     CreateUserUseCase,
     GetReport,
     GetUserUseCase,
@@ -215,22 +211,6 @@ def compile_route(
         return compiled
 
     return compile_one
-
-
-@pytest.fixture
-def cors_client(fixture_project: ProjectFactory) -> CorsClient:
-    def client(
-        cors: dict[str, Any] | None = None, authenticator: Authenticator | None = None
-    ) -> TestClient:
-        rest: dict[str, Any] = {}
-        if cors is not None:
-            rest["cors"] = cors
-        if authenticator is not None:
-            rest["auth"] = {"custom": True}
-        path = fixture_project(rest=rest, route_path="")
-        return TestClient(create_app(path, authenticator=authenticator, environment="test"))
-
-    return client
 
 
 _CAPABILITY_SCAN = "rest_capability_scan"

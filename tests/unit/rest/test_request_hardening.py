@@ -25,9 +25,9 @@ from loom.http.asgi import (
     BodySizeLimitMiddleware,
     HttpErrorResponse,
     RequestBodyLimit,
+    TraceIdMiddleware,
 )
 from loom.rest.fastapi._exclusions import verify_exclusion_paths
-from loom.rest.middleware import TraceIdMiddleware
 from loom.testing import make
 from tests.unit.rest.doubles import ItemsClient
 

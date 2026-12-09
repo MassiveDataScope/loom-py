@@ -13,7 +13,7 @@ ones that identity holds intersected with the allowlist, and the body ``roles``
 can only narrow them.  The endpoint never learns which mechanism that was.
 
 Errors reuse the framework standard body (``code``/``message``/``trace_id``)
-through :class:`~loom.rest.errors.HttpErrorMapper`, exactly as the router
+through :class:`~loom.http.errors.HttpErrorMapper`, exactly as the router
 runtime does.
 """
 
@@ -46,8 +46,8 @@ from loom.http.asgi import (
     HttpErrorResponse,
     RequestBodyLimit,
 )
-from loom.rest.auth.abc import Authenticator
-from loom.rest.errors import HttpErrorMapper
+from loom.http.auth.abc import Authenticator
+from loom.http.errors import HttpErrorMapper
 from loom.rest.event import RestEvent, RestKey
 from loom.rest.fastapi.response import MsgspecJSONResponse
 

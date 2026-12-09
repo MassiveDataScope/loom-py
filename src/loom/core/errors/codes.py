@@ -32,7 +32,7 @@ class ErrorCode(StrEnum):
     """Canonical error discriminators used by :class:`~loom.core.errors.CodedError` subclasses.
 
     The REST adapter maps these to HTTP status codes via
-    :class:`~loom.rest.errors.HttpErrorMapper`.
+    :class:`~loom.http.errors.HttpErrorMapper`.
     """
 
     NOT_FOUND = "not_found"

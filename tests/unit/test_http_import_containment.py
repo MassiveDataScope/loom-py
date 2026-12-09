@@ -37,6 +37,13 @@ print(",".join(attempts))
 """
 
 
+_HTTP_MODULES = sorted(
+    ".".join(path.relative_to(_SRC).with_suffix("").parts).removesuffix(".__init__")
+    for path in (_SRC / "loom" / "http").rglob("*.py")
+    if "fastapi" not in path.relative_to(_SRC / "loom" / "http").parts
+)
+"""Every ``loom.http`` module outside ``fastapi/``, named from the files, none imported."""
+
 _CELERY_MODULES = sorted(
     ".".join(path.relative_to(_SRC).with_suffix("").parts).removesuffix(".__init__")
     for path in (_SRC / "loom" / "celery").rglob("*.py")
@@ -48,13 +55,13 @@ class TestHttpImportContainment:
     @pytest.mark.parametrize(
         ("modules", "blocked"),
         [
-            (["loom.http.asgi"], "fastapi,starlette"),
-            (["loom.ai._transport"], "fastapi"),
-            (["loom.rest", "loom.rest.errors"], "fastapi,starlette,pydantic"),
+            (_HTTP_MODULES, "fastapi,starlette,pydantic"),
+            (["loom.ai.transport"], "fastapi"),
+            (["loom.rest"], "fastapi,starlette,pydantic"),
             (_CELERY_MODULES, "fastapi,starlette,pydantic"),
             (["loom.rest.discovery"], "fastapi,starlette,pydantic,loom.rest.compiler"),
         ],
-        ids=["http-asgi", "ai-transport", "rest", "celery", "rest-discovery"],
+        ids=["http", "ai-transport", "rest", "celery", "rest-discovery"],
     )
     def test_the_modules_import_without_attempting_a_blocked_framework(
         self, modules: list[str], blocked: str

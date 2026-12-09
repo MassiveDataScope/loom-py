@@ -10,9 +10,9 @@ from prometheus_client import CollectorRegistry
 from starlette.middleware.cors import CORSMiddleware
 
 from loom.core.observability.config import PrometheusObservabilityConfig
-from loom.http.asgi import BodySizeLimitMiddleware
+from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
+from loom.http.cors import CorsConfig
 from loom.prometheus.middleware import PrometheusMiddleware
-from loom.rest.cors import CorsConfig
 from loom.rest.fastapi._auto_auth import _AuthWiring
 from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.runtime import (
@@ -20,7 +20,6 @@ from loom.rest.fastapi.runtime import (
     _RestConfig,
     _RestMetrics,
 )
-from loom.rest.middleware import TraceIdMiddleware
 from loom.rest.selection import RouteSelection
 from loom.testing import make
 from tests.unit.rest._fixture_app import write_project
