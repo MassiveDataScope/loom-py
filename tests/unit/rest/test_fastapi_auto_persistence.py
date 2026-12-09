@@ -201,8 +201,10 @@ class TestDiscoverComponents:
     def test_discover_components_rejects_empty_result(self) -> None:
         project = composition_project(ConfigContext.from_dict({"app": {"name": "demo"}}))
 
+        routes = RestRoutes(project)
+
         with pytest.raises(RuntimeError, match="Nothing discovered") as exc_info:
-            RestRoutes(project)
+            routes.select_routes()
 
         message = str(exc_info.value)
         assert "app.packages" in message

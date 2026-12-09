@@ -12,14 +12,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from celery.signals import worker_init
-from fastapi.testclient import TestClient
 
 import loom.celery.bootstrap as boot
 import loom.celery.runtime as adapter
 from loom.celery.bootstrap import WorkerBootstrapResult
 from loom.celery.config import CeleryRuntimeConfig
 from loom.celery.constants import TASK_CALLBACK_ERROR_PREFIX, TASK_CALLBACK_PREFIX
-from loom.composition import Project
+from loom.composition import Project, Runtime
 from loom.core.bootstrap import BootstrapError
 from loom.core.discovery.base import AppComponents
 from loom.core.discovery.worker import DiscoveryEvent, DuplicateJobName, WorkerComponents
@@ -29,6 +28,7 @@ from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.rest.fastapi.runtime import FastAPIRuntime
+from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import make
 from tests.unit.celery_bootstrap.conftest import WorkerInterfaces
 
@@ -300,15 +300,29 @@ class TestBootstrapWorkerTaskRegistration:
         assert JobEnvelope.wire_name_for(_SyncJob) not in result.celery_app.tasks
 
 
-class TestWorkerInterfaces:
-    def test_http_honors_the_disable_but_worker_refuses_the_contract(
-        self, worker_interfaces: WorkerInterfaces
-    ) -> None:
-        project = worker_interfaces.project(worker_interfaces.full, worker_interfaces.record)
-        runtime = FastAPIRuntime()
-        client = TestClient(runtime.mount(project.compose(runtime)))
+_COMPOSITIONS = pytest.mark.parametrize(
+    "runtime",
+    [
+        pytest.param(FastAPIRuntime, id="fastapi"),
+        pytest.param(lambda: LambdaRuntime(function="api"), id="lambda-http-other-interface"),
+        pytest.param(lambda: LambdaRuntime(function="worker"), id="lambda-jobs"),
+        pytest.param(adapter.CeleryRuntime, id="celery"),
+    ],
+)
 
-        assert client.get("/records/").status_code == 405
+
+@pytest.mark.filterwarnings("ignore:No function of lambda.functions serves")
+class TestWorkerInterfaces:
+    @_COMPOSITIONS
+    def test_every_composition_refuses_a_default_crud_the_store_cannot_list(
+        self, worker_interfaces: WorkerInterfaces, runtime: Callable[[], Runtime]
+    ) -> None:
+        project = worker_interfaces.project(
+            worker_interfaces.record,
+            worker_interfaces.full,
+            worker_interfaces.written,
+            disable_list=True,
+        )
 
         with pytest.raises(
             BootstrapError,
@@ -317,7 +331,19 @@ class TestWorkerInterfaces:
                 r"is not served by the repository of worker_interfaces\.<locals>\.Record"
             ),
         ):
-            project.compose(adapter.CeleryRuntime(interfaces=(worker_interfaces.full,)))
+            project.compose(runtime())
+
+    @_COMPOSITIONS
+    def test_every_composition_boots_when_include_names_what_the_store_serves(
+        self, worker_interfaces: WorkerInterfaces, runtime: Callable[[], Runtime]
+    ) -> None:
+        project = worker_interfaces.project(
+            worker_interfaces.record, worker_interfaces.read, worker_interfaces.written
+        )
+
+        application = project.compose(runtime())
+
+        assert application.kernel.registry.keys() == ("record-label", "record:get")
 
     @pytest.mark.parametrize(
         ("interface_name", "key", "params", "label_of"),
@@ -327,7 +353,7 @@ class TestWorkerInterfaces:
         ],
         ids=("generated", "written"),
     )
-    async def test_interface_route_runs_by_key_with_its_added_model(
+    async def test_a_scanned_interface_route_runs_by_key_in_the_worker(
         self,
         worker_interfaces: WorkerInterfaces,
         interface_name: str,
@@ -335,10 +361,10 @@ class TestWorkerInterfaces:
         params: dict[str, Any],
         label_of: Callable[[Any], str],
     ) -> None:
-        worker_interfaces.register_repository()
-        project = worker_interfaces.project()
-        runtime = adapter.CeleryRuntime(interfaces=(getattr(worker_interfaces, interface_name),))
-        application = project.compose(runtime)
+        project = worker_interfaces.project(
+            worker_interfaces.record, getattr(worker_interfaces, interface_name)
+        )
+        application = project.compose(adapter.CeleryRuntime())
         invoker = application.kernel.container.resolve(ApplicationInvoker)
 
         async with application.running(check=False):
@@ -349,24 +375,21 @@ class TestWorkerInterfaces:
     def test_a_discovered_use_case_brings_no_model(
         self, worker_interfaces: WorkerInterfaces
     ) -> None:
-        project = worker_interfaces.project(worker_interfaces.label)
-        runtime = adapter.CeleryRuntime(interfaces=(worker_interfaces.written,))
+        project = worker_interfaces.project(worker_interfaces.label, worker_interfaces.written)
 
-        assert runtime.recipe(project).discovered.models == ()
+        assert adapter.CeleryRuntime().recipe(project).discovered.models == ()
 
-    def test_an_unscanned_model_requires_a_registered_repository(
+    def test_generated_crud_over_an_unscanned_model_is_refused(
         self, worker_interfaces: WorkerInterfaces
     ) -> None:
-        project = worker_interfaces.project()
-        runtime = adapter.CeleryRuntime(interfaces=(worker_interfaces.read,))
+        project = worker_interfaces.project(worker_interfaces.read)
 
         with pytest.raises(
             InvalidUse,
-            match=r"RecordReads reaches Record, which app\.packages does not scan and no "
-            r"repository_for registers\. Add its package to app\.packages so its repository "
-            r"is registered\.",
+            match=r"RecordReads generates CRUD routes over Record, which discovery did not "
+            r"find\. Add its package to app\.packages so its repository is registered\.",
         ):
-            project.compose(runtime)
+            project.compose(adapter.CeleryRuntime())
 
     def test_a_discovered_model_without_an_interface_has_no_crud_keys(
         self, worker_interfaces: WorkerInterfaces

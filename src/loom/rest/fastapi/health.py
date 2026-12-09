@@ -18,7 +18,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
-from loom.rest.compiler import InterfaceCompilationError
+from loom.rest.selection import InterfaceCompilationError
 
 HEALTH_PATH = "/health"
 """Path of the readiness route every auto-bootstrapped application serves."""

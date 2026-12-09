@@ -628,11 +628,10 @@ print([name for name in loaded if name in sys.modules])
         finally:
             adapter.close()
 
-    def test_recipe_warns_for_ignored_discovered_components(
+    def test_recipe_composes_the_discovered_models(
         self,
         project: Project,
         probe: tuple[type[Job[None]], Probe],
-        caplog: pytest.LogCaptureFixture,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         class DiscoveredModel(BaseModel):
@@ -644,11 +643,10 @@ print([name for name in loaded if name in sys.modules])
             lambda self, **kwargs: AppComponents(models=(DiscoveredModel,), use_cases=()),
         )
         configured = _manifest_project(project, "acme_jobs")
-        LambdaRuntime(jobs=[probe[0]]).recipe(configured)
-        assert any(
-            ServerlessEvent.AUTOCRUD_IGNORED in message
-            for message in CapturedLog(caplog).rendered()
-        )
+
+        recipe = LambdaRuntime(jobs=[probe[0]]).recipe(configured)
+
+        assert (recipe.discovered.models, recipe.connection_only) == ((DiscoveredModel,), False)
 
     def test_committed_failure_logs_final_outcome(
         self,

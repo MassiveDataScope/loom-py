@@ -195,27 +195,22 @@ class LambdaRuntime:
     ) -> tuple[Recipe, _Bind]:
         if self._authenticator is not None:
             raise ConfigError(f"{COMPONENT} authenticator= applies to an http function only")
-        discovered = project.discovered
+        from loom.rest.discovery import RestRoutes
+
         resolved = WorkerComponents.resolve_worker_components(
-            discovered, self._jobs, self._use_cases
+            RestRoutes(project).components, self._jobs, self._use_cases
         )
-        if resolved.models:
-            _log.warning(ServerlessEvent.AUTOCRUD_IGNORED)
         recipe = Recipe(
             profile=LAMBDA_PROFILE,
-            discovered=discovered.with_changes(
-                models=tuple(dict.fromkeys(resolved.models)),
-                use_cases=resolved.compilables,
-                jobs=resolved.jobs,
-            ),
+            discovered=resolved.components,
             check_scope=CheckScope.without_rest(),
             agents=True,
             agent_endpoints=False,
             log_runtime=LogRuntime.LAMBDA,
             execution_observer=self._execution_observer,
-            connection_only=not resolved.models,
+            connection_only=not resolved.components.models,
         )
-        declared = {job_type.__qualname__: job_type for job_type in resolved.jobs}
+        declared = {job_type.__qualname__: job_type for job_type in resolved.consumed}
         if not isinstance(trigger, EventTrigger):
             assert trigger.queue is not None
             return recipe, functools.partial(self._bind_jobs, declared, trigger.queue.name)

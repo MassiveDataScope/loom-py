@@ -144,7 +144,7 @@ class TestWorkerDiscoveryErrors:
         assert application.discovered.jobs == (_AcmeExplicitJob,)
         assert application.discovered.models == ()
 
-    def test_explicit_jobs_replace_the_discovered_ones(
+    def test_explicit_jobs_keep_the_discovered_ones_executable(
         self, write_config: Callable[[str, str], str], write_package: PackageWriter
     ) -> None:
         write_package("acme_shared", {"jobs.py": _JOB})
@@ -152,7 +152,10 @@ class TestWorkerDiscoveryErrors:
 
         application = project.compose(CeleryRuntime(jobs=[_AcmeExplicitJob]))
 
-        assert application.discovered.jobs == (_AcmeExplicitJob,)
+        assert [job.__name__ for job in application.discovered.jobs] == [
+            "AcmeJob",
+            "_AcmeExplicitJob",
+        ]
 
 
 class TestOneScanAcrossEntryPoints:

@@ -14,7 +14,7 @@ from loom.core.config import ConfigContext
 from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
-from loom.rest.compiler import RouteSources
+from loom.rest.selection import RouteSources
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing.http_harness import _HarnessRuntime
 from tests.helpers import acme_callbacks, acme_installers, acme_unbound_callbacks

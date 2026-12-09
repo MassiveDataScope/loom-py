@@ -28,6 +28,7 @@ from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
+from loom.rest.selection import RouteSources
 from loom.testing import make
 from tests.unit.rest._composition import SQLITE_STORE, dynamodb_store
 from tests.unit.rest._fixture_app import write_project
@@ -210,9 +211,10 @@ class TestUnsupportedQueryResponse:
         factory.register(_LookupByName)
         app = FastAPI()
         register_error_handlers(app)
+        routes = RouteSources.from_interfaces(python=[_LookupInterface]).select_routes()
         FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-            RestInterfaceCompiler(compiler, defaults=make(RestApiDefaults)).compile(
-                _LookupInterface
+            RestInterfaceCompiler(compiler, defaults=make(RestApiDefaults)).compile_selection(
+                routes
             )
         )
         client = TestClient(app, raise_server_exceptions=False)

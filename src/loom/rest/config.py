@@ -18,11 +18,10 @@ the same way at startup, whichever pillar wrote it.
 
 Conversion produces the exact same :class:`~loom.rest.model.RestRoute` and
 :class:`~loom.rest.model.RestInterface` objects a Python subclass would —
-there is no second compiler: the dynamic class is fed through
-``RestInterface.__init_subclass__`` like any other subclass, so ``auto``
-CRUD generation runs unchanged, and the objects it produces are handed to
-the same :class:`~loom.rest.compiler.RestInterfaceCompiler` used for Python
-interfaces.
+there is no second compiler: the dynamic class declares its routes through
+:meth:`~loom.rest.model.RestInterface.declared_routes` like any other
+subclass, so ``auto`` CRUD generation runs unchanged, and the routes are
+selected and compiled exactly as those of Python interfaces.
 """
 
 from __future__ import annotations
@@ -246,7 +245,7 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
         return types.new_class(class_name, (base,), exec_body=lambda ns: ns.update(namespace))
 
     def _validate_structural(self, interface_name: str) -> None:
-        """Reject the three structural faults ``RestInterfaceCompiler`` would otherwise catch.
+        """Reject the structural faults route selection would otherwise catch.
 
         Run before generating the class so errors name the configuration
         entry and tell the author how to correct it in YAML.
@@ -255,8 +254,9 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
         :meth:`~loom.rest.autocrud.GeneratedCrud.routes`, it is silently dropped
         (a typo removes an endpoint with no warning) instead of aborting startup.
         A ``model`` given without ``auto: true`` is caught for the same reason:
-        ``RestInterface.__init_subclass__`` returns before CRUD generation reads
-        it, so the reference would otherwise resolve, then be silently ignored.
+        :meth:`~loom.rest.model.RestInterface.declared_routes` generates nothing
+        without ``auto``, so the reference would otherwise resolve, then be
+        silently ignored.
         """
         if not self.prefix:
             raise RestInterfaceConfigError(

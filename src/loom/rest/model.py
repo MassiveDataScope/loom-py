@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, ClassVar, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
+from typing import Any, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
 
 from loom.core.model.struct import StrictStruct
 from loom.core.model.types import PositiveInt
@@ -157,10 +157,8 @@ class RestInterface(Generic[T]):
         include: Whitelist of CRUD operation names to expose when ``auto=True``.
             Accepted values: ``"create"``, ``"get"``, ``"list"``, ``"update"``,
             ``"delete"``.  Empty tuple means all operations are allowed.
-        auto_crud_model: Model whose repository the generated CRUD routes need;
-            set only when routes were actually generated.
-        routes: Explicit route declarations.  Custom routes always override
-            auto-CRUD routes with the same ``(method, path)``.
+        routes: The routes the author wrote; loom never assigns it.  When
+            set, no CRUD route is generated (see :meth:`declared_routes`).
         pagination_mode: Default pagination strategy for list endpoints in this
             interface.  Overridden per-route by :attr:`RestRoute.pagination_mode`.
         profile_default: Default query profile for routes in this interface.
@@ -196,7 +194,6 @@ class RestInterface(Generic[T]):
     prefix: str = ""
     tags: tuple[str, ...] = ()
     auto: bool = False
-    auto_crud_model: ClassVar[type[Any] | None] = None
     include: tuple[str, ...] = ()
     routes: tuple[RestRoute, ...] = ()
     pagination_mode: PaginationMode | None = None
@@ -208,30 +205,14 @@ class RestInterface(Generic[T]):
     filterable: DeclaredFields | None = None
     sortable: DeclaredFields | None = None
 
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        """Auto-populate routes when ``auto=True`` and no routes are declared.
-
-        Fires whenever a subclass of ``RestInterface`` is defined.  Calls
-        :meth:`~loom.rest.autocrud.GeneratedCrud.routes` only when:
-
-        - ``cls.auto`` is ``True``
-        - ``cls.routes`` is empty (user-declared routes take precedence)
-        - The class carries a concrete model type parameter
-        """
-        super().__init_subclass__(**kwargs)
-        if not cls.auto or cls.routes:
-            return
-        model_type = cls._generic_model_type()
-        if model_type is None:
-            return
-        from loom.rest.autocrud import GeneratedCrud
-
-        cls.routes = GeneratedCrud(model_type).routes(cls.include)
-        cls.auto_crud_model = model_type
-
     @classmethod
-    def _generic_model_type(cls) -> type[Any] | None:
-        """Return the concrete model of this interface, if declared."""
+    def model(cls) -> type[Any] | None:
+        """The concrete model this interface is declared over.
+
+        Returns:
+            The class given as ``RestInterface[Model]``; ``None`` when the
+            interface names no model or its model is still a type variable.
+        """
         for base in getattr(cls, "__orig_bases__", ()):
             if get_origin(base) is not RestInterface:
                 continue
@@ -239,6 +220,36 @@ class RestInterface(Generic[T]):
             if args and isinstance(args[0], type):
                 return args[0]
         return None
+
+    @classmethod
+    def auto_crud_model(cls) -> type[Any] | None:
+        """The model whose CRUD routes this declaration generates.
+
+        Returns:
+            :meth:`model` when ``auto`` is set and the class writes no route;
+            ``None`` otherwise.
+        """
+        if not cls.auto or cls.routes:
+            return None
+        return cls.model()
+
+    @classmethod
+    def declared_routes(cls) -> tuple[RestRoute, ...]:
+        """The routes this interface declares: the written ones, else its generated CRUD.
+
+        Reads the class and stores nothing on it. The generated use-case
+        classes are the same objects on every call.
+
+        Raises:
+            InvalidValue: ``include`` names a ``/{id}`` operation over a
+                composite primary key.
+        """
+        model = cls.auto_crud_model()
+        if model is None:
+            return cls.routes
+        from loom.rest.autocrud import GeneratedCrud
+
+        return GeneratedCrud(model).routes(cls.include)
 
 
 class RestApiDefaults(StrictStruct):

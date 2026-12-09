@@ -70,9 +70,10 @@ class UseCaseRegistry:
         use_case_type = self._by_name.get(key)
         if use_case_type is None:
             raise UnknownKey(
-                "Use-case key is not registered. "
-                "If a callback uses ApplicationInvoker with explicit jobs= bootstrap, "
-                "pass the required UseCase classes via use_cases= in bootstrap_worker()."
+                "Use-case key is not registered. A key '<model>:<operation>' "
+                "exists when a RestInterface over the model declares that operation "
+                "(auto = True, with include naming it or empty); any other key "
+                "belongs to a use case app.packages scans or use_cases= adds."
             )
         return use_case_type
 

@@ -116,10 +116,7 @@ REFUSALS: dict[str, _Refusal] = {  # test_precedence pins families of these too
         paths.Composition(use_cases=(AcmePing, AcmeUncompilable)), CompilationError, _EVERY
     ),
     "job-compilation": _Refusal(
-        paths.Composition(jobs=(AcmeJob, AcmeUncompilableJob)),
-        CompilationError,
-        # The HTTP paths raise the refusal itself, the others a BootstrapError wrapping it.
-        variants={"http": paths.HTTP},
+        paths.Composition(jobs=(AcmeJob, AcmeUncompilableJob)), CompilationError
     ),
     "store-beside-main-model": _Refusal(
         paths.Composition(
@@ -298,8 +295,8 @@ class TestStartupRefusals:
         config["app"]["job_service"] = "inline"
         config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
-        with pytest.raises(CompilationError) as caught:
+        with pytest.raises(BootstrapError) as caught:
             Project.load(str(config_path), environment="test").compose(FastAPIRuntime())
 
         recorded = describe_refusal(caught.value, tmp_path=tmp_path)
-        matches_snapshot("refusals/job-compilation.http", recorded)
+        matches_snapshot("refusals/job-compilation", recorded)

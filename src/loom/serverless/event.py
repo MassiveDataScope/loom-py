@@ -12,7 +12,6 @@ class ServerlessEvent(LogEvent):
     SQS_JOB_POSTPONED = "loom.serverless.sqs_job_postponed"
     SQS_JOB_FAILED = "loom.serverless.sqs_job_failed"
     S3_TEST_EVENT_ACKNOWLEDGED = "loom.serverless.s3_test_event_acknowledged"
-    AUTOCRUD_IGNORED = "loom.serverless.autocrud_ignored"
     JOB_TRANSPORT_SELECTED = "loom.serverless.job_transport_selected"
     AGENT_ENDPOINT_IGNORED = "loom.serverless.agent_endpoint_ignored"
 

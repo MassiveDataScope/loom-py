@@ -220,10 +220,14 @@ class NamedProject:
     def second_item_interface(self) -> Self:
         return self._add_package(
             "other_contract",
-            "from loom.rest.model import RestInterface\n"
+            "from loom.core.use_case.use_case import UseCase\n"
+            "from loom.rest.model import RestInterface, RestRoute\n"
+            "class OtherPing(UseCase[object, str]):\n"
+            "    async def execute(self) -> str:\n"
+            "        return 'pong'\n"
             "class ItemInterface(RestInterface[object]):\n"
             "    prefix = '/other'\n"
-            "    routes = ()\n",
+            "    routes = (RestRoute(use_case=OtherPing, method='GET', path='/'),)\n",
         )
 
     def auth_through_secret(self, function: str) -> Self:

@@ -12,7 +12,6 @@ from loom.core.discovery.base import AppComponents
 from loom.core.engine.compilable import Compilable
 from loom.core.job.job import Job
 from loom.core.log_names import LogEvent
-from loom.core.model import BaseModel
 
 _logger = logging.getLogger(__name__)
 
@@ -29,45 +28,48 @@ class DuplicateJobName(ConfigError):
 
 @dataclass(frozen=True)
 class WorkerComponents:
-    """Classes served by a worker."""
+    """What a job entry point composes, and the jobs it consumes.
 
-    compilables: tuple[type[Compilable], ...]
-    jobs: tuple[type[Job[Any]], ...]
-    models: tuple[type[BaseModel], ...]
-    agent_specs: tuple[str, ...] = ()
+    Attributes:
+        components: The application's components with every job executable
+            and the explicit use cases added.
+        consumed: The jobs this entry point consumes from its trigger.
+    """
+
+    components: AppComponents
+    consumed: tuple[type[Job[Any]], ...]
 
     @classmethod
     def resolve_worker_components(
         cls,
-        discovered: AppComponents,
+        components: AppComponents,
         explicit_jobs: Sequence[type[Job[Any]]],
         explicit_use_cases: Sequence[type[Compilable]],
     ) -> WorkerComponents:
-        """Resolve jobs and compilables from explicit classes and what the scan discovered.
+        """Make every job executable and mark which ones this entry point consumes.
 
         Args:
-            discovered: What the project's scan of ``app.packages`` found.
-            explicit_jobs: Jobs the entry point names; they replace the discovered ones.
-            explicit_use_cases: Use cases the entry point names.
+            components: The application's components, the same in every composition.
+            explicit_jobs: Jobs the entry point consumes; every discovered job
+                when empty. Each stays executable either way.
+            explicit_use_cases: Use cases the entry point adds.
 
         Returns:
-            The jobs, compilables and models the worker serves.
+            The components the worker composes and the jobs it consumes.
 
         Raises:
             DuplicateJobName: When two jobs share a qualified name.
         """
-        jobs = tuple(explicit_jobs) if explicit_jobs else discovered.jobs
+        consumed = tuple(explicit_jobs) if explicit_jobs else components.jobs
+        jobs = tuple(dict.fromkeys((*components.jobs, *consumed)))
         names: set[str] = set()
         for job in jobs:
             if job.__qualname__ in names:
                 raise DuplicateJobName(f"Duplicate job qualname {job.__qualname__!r}")
             names.add(job.__qualname__)
-        compilables = tuple(dict.fromkeys((*explicit_use_cases, *discovered.use_cases, *jobs)))
-        if not jobs:
+        if not consumed:
             _logger.warning(DiscoveryEvent.NO_JOBS_DISCOVERED)
+        use_cases = tuple(dict.fromkeys((*explicit_use_cases, *components.use_cases)))
         return cls(
-            compilables=compilables,
-            jobs=jobs,
-            models=discovered.models,
-            agent_specs=discovered.agent_specs,
+            components=components.with_changes(use_cases=use_cases, jobs=jobs), consumed=consumed
         )

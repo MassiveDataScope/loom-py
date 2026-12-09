@@ -29,6 +29,7 @@ from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.openapi import _SchemaComponents
 from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestInterface, RestRoute
+from loom.rest.selection import RouteSources
 from loom.testing import make
 
 _COMPONENT_PREFIX = "#/components/schemas/"
@@ -141,12 +142,14 @@ class Payments(RestInterface[Any]):
 def _openapi() -> dict[str, Any]:
     compiler = UseCaseCompiler()
     factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
-    for route in Payments.routes:
+    for route in Payments.declared_routes():
         compiler.compile(route.use_case)
         factory.register(route.use_case)
     app = FastAPI()
     registry = FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-        RestInterfaceCompiler(compiler).compile(Payments)
+        RestInterfaceCompiler(compiler).compile_selection(
+            RouteSources.from_interfaces(python=[Payments]).select_routes()
+        )
     )
     CompiledApi._register_openapi_components(app, registry)
     document: dict[str, Any] = TestClient(app).get("/openapi.json").json()

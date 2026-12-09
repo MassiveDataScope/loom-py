@@ -52,6 +52,7 @@ from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.rest.middleware import TraceIdMiddleware
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
+from loom.rest.selection import RouteSelection, RouteSources
 from loom.testing import make
 from tests.helpers.composition import (
     ProjectFactory,
@@ -79,6 +80,7 @@ from tests.unit.rest.doubles import (
     ReportUseCase,
     RestInterfaceFactory,
     RestInterfaceOptions,
+    SelectRoutes,
 )
 
 if TYPE_CHECKING:
@@ -114,6 +116,14 @@ def use_case_compiler() -> UseCaseCompiler:
 @pytest.fixture
 def rest_compiler(use_case_compiler: UseCaseCompiler) -> RestInterfaceCompiler:
     return RestInterfaceCompiler(use_case_compiler)
+
+
+@pytest.fixture
+def select_routes() -> SelectRoutes:
+    def select(*interfaces: type[RestInterface[Any]]) -> RouteSelection:
+        return RouteSources.from_interfaces(python=interfaces).select_routes()
+
+    return select
 
 
 @pytest.fixture
@@ -173,14 +183,18 @@ def prepare_route(rest_interface: RestInterfaceFactory) -> PrepareRoute:
 
 
 @pytest.fixture
-def compile_columns() -> CompileColumns:
+def compile_columns(select_routes: SelectRoutes) -> CompileColumns:
     def compile_them(*interfaces: type[RestInterface[Any]]) -> list[CompiledRoute]:
         compiler = UseCaseCompiler()
         for interface in interfaces:
-            for route in interface.routes:
+            for route in interface.declared_routes():
                 compiler.compile(route.use_case)
         rest = RestInterfaceCompiler(compiler)
-        return [route for interface in interfaces for route in rest.compile(interface)]
+        return [
+            route
+            for interface in interfaces
+            for route in rest.compile_selection(select_routes(interface))
+        ]
 
     return compile_them
 
@@ -515,7 +529,7 @@ def unused_send() -> Callable[[dict[str, Any]], Awaitable[None]]:
 
 
 @pytest.fixture
-def items_client() -> ItemsClient:
+def items_client(select_routes: SelectRoutes) -> ItemsClient:
     class ListItemsUseCase(UseCase[Any, dict[str, int]]):
         """Report the pagination the router resolved."""
 
@@ -538,7 +552,9 @@ def items_client() -> ItemsClient:
         register_error_handlers(app)
         defaults = make(RestApiDefaults, max_limit=max_limit)
         FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-            RestInterfaceCompiler(compiler, defaults=defaults).compile(ItemsInterface)
+            RestInterfaceCompiler(compiler, defaults=defaults).compile_selection(
+                select_routes(ItemsInterface)
+            )
         )
         return TestClient(app, raise_server_exceptions=False)
 

@@ -147,7 +147,7 @@ class TestRecipe:
 
         recipe = CeleryRuntime(jobs=[_PingJob], use_cases=[_Lookup]).recipe(_project(tmp_path, {}))
 
-        assert set(recipe.discovered.use_cases) == {_PingJob, _Lookup}
+        assert (recipe.discovered.use_cases, recipe.discovered.jobs) == ((_Lookup,), (_PingJob,))
 
     def test_the_discovered_callbacks_reach_the_recipe_as_graph_roots(self, tmp_path: Path) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob])

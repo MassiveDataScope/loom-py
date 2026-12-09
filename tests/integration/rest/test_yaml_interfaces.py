@@ -22,9 +22,9 @@ from fastapi.testclient import TestClient
 
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.rest.autocrud import GeneratedCrud
-from loom.rest.compiler import InterfaceCompilationError
 from loom.rest.config import RestInterfaceConfigError
 from loom.rest.fastapi.auto import create_app
+from loom.rest.selection import InterfaceCompilationError
 
 from .conftest import module_name, write_project
 

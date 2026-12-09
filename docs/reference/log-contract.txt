@@ -194,7 +194,6 @@ event loom.rest.token_type_refused
 event loom.runner.flush_failed
 event loom.runner.shutdown_failed
 event loom.serverless.agent_endpoint_ignored
-event loom.serverless.autocrud_ignored
 event loom.serverless.event_job_failed
 event loom.serverless.job_transport_selected
 event loom.serverless.s3_test_event_acknowledged

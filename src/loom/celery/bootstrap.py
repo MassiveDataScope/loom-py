@@ -81,7 +81,6 @@ def bootstrap_worker(
     environment: Environment | str | None = None,
     jobs: Sequence[type[Job[Any]]] = (),
     use_cases: Sequence[type[Compilable]] = (),
-    interfaces: Sequence[type[Any]] = (),
     execution_observer: ExecutionObserver | None = None,
     resolvers: Sequence[ConfigResolver] = (),
 ) -> WorkerBootstrapResult:
@@ -111,20 +110,15 @@ def bootstrap_worker(
             ``LOOM__SECTION__KEY`` variables merge last. With no
             *config_paths* and no *config_dir*, ``LOOM_CONFIG_DIR`` or ``./config``.
         environment: Environment of the worker; overrides ``LOOM_ENV``.
-        jobs: Concrete ``Job`` subclasses to compile and register. When
-            given they replace the jobs the scan of ``app.packages`` finds;
-            when omitted, those are served.
+        jobs: Concrete ``Job`` subclasses to register as tasks. When given,
+            only they are served; every job the scan of ``app.packages``
+            finds stays executable. When omitted, the scanned jobs are served.
         use_cases: ``UseCase`` subclasses to compile alongside the jobs, in
             addition to the ones the scan of ``app.packages`` finds. Needed
             only for use cases outside those packages that callbacks invoke
-            through :class:`~loom.core.use_case.invoker.ApplicationInvoker`
-            (e.g. ``app.entity(Product).get(...)``), so that their keys are
-            registered in the worker process.
-        interfaces: ``RestInterface`` subclasses whose route use-cases
-            should be compiled in the worker.  Equivalent to passing the
-            same classes via ``use_cases=`` but without having to enumerate
-            individual use-case types — useful when callbacks interact with
-            AutoCRUD-generated use-cases that are not importable by name.
+            through :class:`~loom.core.use_case.invoker.ApplicationInvoker`,
+            so that their keys are registered in the worker process. The
+            generated CRUD of every declared REST interface is always there.
         execution_observer: Optional execution observer forwarded to the compiler and
             executor.
         resolvers: Resolvers for ``${name:key}`` placeholders, registered
@@ -152,7 +146,6 @@ def bootstrap_worker(
             "config/base.yaml",
             "config/worker.yaml",
             jobs=[SendEmailJob, RecalcPricesJob],
-            interfaces=[ProductInterface],
         )
         result.celery_app.start()
     """
@@ -167,7 +160,6 @@ def bootstrap_worker(
     runtime = CeleryRuntime(
         jobs=jobs,
         use_cases=use_cases,
-        interfaces=interfaces,
         execution_observer=execution_observer,
     )
     application = project.compose(runtime)

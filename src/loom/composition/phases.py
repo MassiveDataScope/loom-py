@@ -285,7 +285,7 @@ def register(
         if sink is not None:
             container.register_instance(ElevationSink, sink)
         kernel = KernelRecipe(
-            recipe.discovered.use_cases,
+            (*recipe.discovered.use_cases, *recipe.discovered.jobs),
             execution_observer=execution_observer,
             coordinator=coordinator,
         ).install(container)
@@ -431,7 +431,7 @@ def seal(
     declares a kind no resolver is bound for. A lenient recipe defers the
     agent and MCP kinds (such a singleton is not built and fails at its first
     resolve) and stops after building the singletons. The model
-    reads verified are those of the use cases; a job's are not.
+    reads of every use case and job are verified, in every composition.
 
     Args:
         kernel: The kernel to seal.
@@ -458,11 +458,9 @@ def seal(
     if recipe.lenient:
         return
     discovered = recipe.discovered
-    use_cases = frozenset(discovered.use_cases)
     reads: list[ModelRead] = []
     for component in (*discovered.use_cases, *discovered.jobs):
         compiled = kernel.compiler.compile(cast(type[Compilable], component))
         compiled.refuse_unservable(catalog, factories)
-        if component in use_cases:
-            reads.extend(compiled.model_reads())
+        reads.extend(compiled.model_reads())
     kernel.factory.verify(reads=reads)

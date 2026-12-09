@@ -41,9 +41,9 @@ from loom.core.job.service import JobService
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.stores import SERVER_PROFILE
-from loom.rest.compiler import RouteSources
 from loom.rest.fastapi.app import CompiledApi
 from loom.rest.model import RestApiDefaults, RestInterface
+from loom.rest.selection import RouteSources
 from loom.testing.golden import _ErrorProxy
 from loom.testing.overrides import Override
 
@@ -67,13 +67,14 @@ class _JobsIdleAfterRequest:
 
 
 class _HarnessRuntime:
-    """Compose the use cases *routes* serve, with *overrides*, leniently; mount *routes*.
+    """Compose the use cases *sources* declare, with *overrides*, leniently; mount what they serve.
 
     Discovers no model, so no store registers a repository: *overrides* bind
-    the fakes.
+    the fakes. The routes are selected once, before the recipe.
 
     Args:
-        routes: The interfaces to serve; their routes' use cases are composed.
+        sources: The interfaces to serve; every declared route's use case is
+            composed, disabled ones included.
         overrides: DI modules binding the fake repositories.
         aws: The AWS clients the composition uses; a fresh set without it.
         observability: The runtime shared by composition and HTTP handlers.
@@ -85,7 +86,7 @@ class _HarnessRuntime:
 
     def __init__(
         self,
-        routes: RouteSources,
+        sources: RouteSources,
         *,
         overrides: tuple[Callable[[LoomContainer], None], ...],
         aws: AwsClients | None = None,
@@ -95,7 +96,8 @@ class _HarnessRuntime:
         middleware: Sequence[Callable[..., Any]] = (),
         **fastapi_kwargs: Any,
     ) -> None:
-        self._routes = routes
+        self._sources = sources
+        self._routes = sources.select_routes()
         self._overrides = overrides
         self._aws = AwsClients() if aws is None else aws
         self._observability = Observability.noop() if observability is None else observability
@@ -124,12 +126,12 @@ class _HarnessRuntime:
         )
 
     def recipe(self, project: Project) -> Recipe:
-        """The routes' use cases over no model, leniently."""
-        interfaces = (*self._routes.python, *self._routes.config)
-        use_cases = dict.fromkeys(route.use_case for iface in interfaces for route in iface.routes)
+        """The declared routes' use cases over no model, leniently."""
         return Recipe(
             profile=SERVER_PROFILE,
-            discovered=project.discovered.with_changes(models=(), use_cases=tuple(use_cases)),
+            discovered=project.discovered.with_changes(
+                models=(), use_cases=self._sources.use_cases
+            ),
             aws=self._aws,
             overrides=self._overrides,
             lenient=True,
@@ -329,7 +331,9 @@ class HttpTestHarness:
             assert resp.status_code == 201
         """
         runtime = _HarnessRuntime(
-            RouteSources(python=interfaces, config=config_interfaces, disabled=disable_routes),
+            RouteSources.from_interfaces(
+                python=interfaces, config=config_interfaces, disabled=disable_routes
+            ),
             overrides=(self._build_module(),),
             aws=self._aws,
             observability=observability,

@@ -19,14 +19,10 @@ from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpe
 from loom.core.use_case import Created, Query
 from loom.core.use_case.field_ref import F
 from loom.core.use_case.use_case import UseCase
-from loom.rest.compiler import (
-    InterfaceCompilationError,
-    RestInterfaceCompiler,
-    RouteKey,
-    RouteSources,
-)
+from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.event import RestEvent
 from loom.rest.model import ALL, PaginationMode, RestApiDefaults, RestInterface, RestRoute
+from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
 from tests.unit.rest.doubles import (
     Book,
@@ -38,6 +34,7 @@ from tests.unit.rest.doubles import (
     PaginationOptions,
     PrepareRoute,
     RestInterfaceFactory,
+    SelectRoutes,
     Shelf,
     UncompiledUseCase,
 )
@@ -46,8 +43,6 @@ _POST = make(RestRoute, use_case=CreateUserUseCase, method="POST", path="/")
 _GET = make(RestRoute, use_case=GetUserUseCase, method="GET", path="/{user_id}")
 _GET_ID = make(RestRoute, use_case=GetUserUseCase, method="GET", path="/{id}")
 _LIST = make(RestRoute, use_case=ListUsersUseCase, method="GET", path="/")
-_GET_ROOT = make(RestRoute, use_case=GetUserUseCase, method="GET", path="")
-_UNCOMPILED = make(RestRoute, use_case=UncompiledUseCase, method="GET", path="")
 _UNCOMPILED_POST = make(RestRoute, use_case=UncompiledUseCase, method="POST", path="/")
 _CURSOR: PaginationOptions = {"pagination_mode": PaginationMode.CURSOR}
 _OFFSET: PaginationOptions = {"pagination_mode": PaginationMode.OFFSET}
@@ -57,131 +52,47 @@ _PROFILE_EXPOSURE_ERROR = (
     r"\AIFace: route \(GET, '/\{id\}'\) has profile exposure enabled but no allowed profiles\. "
     r"Declare at least one allowed profile\.\Z"
 )
-_NUMBERED_GETS = tuple(
-    make(RestRoute, use_case=GetUserUseCase, method="get", path=f"/{number:02}")
-    for number in reversed(range(25))
-)
-
-
-class TestRouteSources:
-    """A frozen ``RouteSources`` must not alias the caller's own mutable list."""
-
-    def test_a_python_list_passed_in_is_copied_not_aliased(
-        self, rest_interface: RestInterfaceFactory
-    ) -> None:
-        iface = rest_interface(_POST)
-        interfaces = [iface]
-        sources = RouteSources(python=interfaces)
-        interfaces.append(iface)
-
-        assert len(sources.python) == 1
-
-    def test_fields_are_stored_as_tuples(self, rest_interface: RestInterfaceFactory) -> None:
-        iface = rest_interface(_GET_ROOT, prefix="/a")
-        sources = RouteSources(python=[iface], disabled=[("GET", "/a")])
-        assert isinstance(sources.disabled, tuple)
-
-    def test_published_keys_refuse_a_route_without_method(
-        self, rest_interface: RestInterfaceFactory
-    ) -> None:
-        route = dataclasses.replace(_GET_ROOT, method=None)
-        sources = make(RouteSources, python=[rest_interface(route)])
-
-        with pytest.raises(InterfaceCompilationError, match=r"is missing 'method'\.$"):
-            sources.published_keys()
-
-    def test_published_keys_match_mounted_keys_in_order(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
-    ) -> None:
-        orders = rest_interface(
-            make(RestRoute, use_case=GetUserUseCase, method="post", path="/recent"),
-            make(RestRoute, use_case=GetUserUseCase, method="get", path=""),
-            make(RestRoute, use_case=GetUserUseCase, method="get", path="/drafts"),
-            prefix="/orders/",
-            name="Orders",
-        )
-        reports = rest_interface(
-            make(RestRoute, use_case=UncompiledUseCase, method="GET", path="/private"),
-            _GET_ROOT,
-            prefix="/reports",
-            name="Reports",
-        )
-        home = rest_interface(dataclasses.replace(_GET_ROOT, method="get"), prefix="/", name="Home")
-        sources = make(
-            RouteSources,
-            python=[orders, reports],
-            unserved=[reports],
-            config=[home],
-            disabled=[("get", "/orders/drafts"), ("get", "/reports/private")],
-        )
-
-        mounted = rest_compiler.compile_sources(sources)
-        published = sources.published_keys()
-
-        assert sources.python == (orders,)
-        assert all(isinstance(key, RouteKey) for key in published)
-        assert (
-            published
-            == [route.key for route in mounted]
-            == [("POST", "/orders/recent"), ("GET", "/orders"), ("GET", "/")]
-        )
-
-    def test_published_key_uses_root_for_empty_prefix_and_path(
-        self, rest_interface: RestInterfaceFactory
-    ) -> None:
-        home = rest_interface(_GET_ROOT, prefix=None, name="Home")
-
-        assert make(RouteSources, python=[home]).published_keys() == [("GET", "/")]
-
-    def test_an_unserved_interface_only_names_the_routes_to_disable(
-        self, rest_interface: RestInterfaceFactory
-    ) -> None:
-        orders = rest_interface(prefix="/orders", name="Orders")
-        notices = rest_interface(_UNCOMPILED, prefix="/notices", name="Notices")
-        sources = make(
-            RouteSources,
-            python=[orders, notices],
-            unserved=[notices],
-            disabled=[("get", "/notices")],
-        )
-
-        assert sources.python == (orders,)
-        assert sources.disabled_keys == {("GET", "/notices")}
 
 
 class TestCompile:
     def test_compile_single_route(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
-        result = rest_compiler.compile(rest_interface(_POST))
+        result = rest_compiler.compile_selection(select_routes(rest_interface(_POST)))
         assert len(result) == 1
         assert result[0].route.use_case is CreateUserUseCase
 
     def test_compile_multiple_routes(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
-        result = rest_compiler.compile(rest_interface(_POST, _GET, _LIST))
+        result = rest_compiler.compile_selection(select_routes(rest_interface(_POST, _GET, _LIST)))
         assert len(result) == 3
 
     def test_compile_full_path_assembled(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
-        result = rest_compiler.compile(rest_interface(_GET))
+        result = rest_compiler.compile_selection(select_routes(rest_interface(_GET)))
         assert result[0].full_path == "/users/{user_id}"
 
     def test_compile_prefix_trailing_slash_stripped(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
-        result = rest_compiler.compile(rest_interface(_POST, prefix="/users/"))
+        result = rest_compiler.compile_selection(
+            select_routes(rest_interface(_POST, prefix="/users/"))
+        )
         assert result[0].full_path == "/users/"
-
-    def test_compile_is_idempotent(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
-    ) -> None:
-        iface = rest_interface(_POST)
-        first = rest_compiler.compile(iface)
-        second = rest_compiler.compile(iface)
-        assert first is second
 
 
 class TestPaginationPolicy:
@@ -196,6 +107,7 @@ class TestPaginationPolicy:
     )
     def test_pagination_mode(
         self,
+        select_routes: SelectRoutes,
         use_case_compiler: UseCaseCompiler,
         rest_interface: RestInterfaceFactory,
         on_route: PaginationOptions,
@@ -205,7 +117,9 @@ class TestPaginationPolicy:
         route = dataclasses.replace(_LIST, **on_route)
         iface = rest_interface(route, prefix="/items", **on_interface)
         defaults = make(RestApiDefaults, pagination_mode=global_mode)
-        (compiled,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile(iface)
+        (compiled,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile_selection(
+            select_routes(iface)
+        )
         assert compiled.effective_pagination_mode == PaginationMode.CURSOR
 
     @pytest.mark.parametrize(
@@ -221,6 +135,7 @@ class TestPaginationPolicy:
     )
     def test_pagination_override(
         self,
+        select_routes: SelectRoutes,
         use_case_compiler: UseCaseCompiler,
         rest_interface: RestInterfaceFactory,
         on_route: PaginationOptions,
@@ -231,7 +146,9 @@ class TestPaginationPolicy:
         route = dataclasses.replace(_LIST, **on_route)
         iface = rest_interface(route, prefix="/items", **on_interface)
         defaults = make(RestApiDefaults, allow_pagination_override=global_override)
-        (compiled,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile(iface)
+        (compiled,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile_selection(
+            select_routes(iface)
+        )
         assert compiled.effective_allow_pagination_override is expected
 
 
@@ -251,6 +168,7 @@ class TestProfilePolicy:
     )
     def test_collection_and_exposure_precedence(
         self,
+        select_routes: SelectRoutes,
         use_case_compiler: UseCaseCompiler,
         rest_interface: RestInterfaceFactory,
         on_route: tuple[tuple[str, ...], tuple[str, ...]],
@@ -266,7 +184,9 @@ class TestProfilePolicy:
             expose_profile=exposed,
         )
         defaults = make(RestApiDefaults, allowed_profiles=("compact",))
-        (route,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile(iface)
+        (route,) = RestInterfaceCompiler(use_case_compiler, defaults=defaults).compile_selection(
+            select_routes(iface)
+        )
 
         assert (
             route.effective_allowed_profiles,
@@ -275,137 +195,187 @@ class TestProfilePolicy:
         ) == expected
 
     def test_profile_default_route_level(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
         iface = rest_interface(
             dataclasses.replace(_GET_ID, profile_default="detail"),
             prefix="/items",
             profile_default="summary",
         )
-        result = rest_compiler.compile(iface)
+        result = rest_compiler.compile_selection(select_routes(iface))
         assert result[0].effective_profile_default == "detail"
 
     def test_profile_default_interface_level(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
         iface = rest_interface(_GET_ID, prefix="/items", profile_default="summary")
-        result = rest_compiler.compile(iface)
+        result = rest_compiler.compile_selection(select_routes(iface))
         assert result[0].effective_profile_default == "summary"
 
     def test_profile_default_global(
-        self, use_case_compiler: UseCaseCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        use_case_compiler: UseCaseCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
         iface = rest_interface(_GET_ID, prefix="/items")
         result = RestInterfaceCompiler(
             use_case_compiler, defaults=make(RestApiDefaults, profile_default="compact")
-        ).compile(iface)
+        ).compile_selection(select_routes(iface))
         assert result[0].effective_profile_default == "compact"
 
     def test_allowed_profiles_route_level(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
         iface = rest_interface(
             dataclasses.replace(_GET_ID, allowed_profiles=("detail", "full")),
             prefix="/items",
             allowed_profiles=("summary",),
         )
-        result = rest_compiler.compile(iface)
+        result = rest_compiler.compile_selection(select_routes(iface))
         assert result[0].effective_allowed_profiles == ("detail", "full")
 
 
 class TestErrors:
     def test_compile_missing_prefix_raises(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
         with pytest.raises(InterfaceCompilationError, match="prefix"):
-            rest_compiler.compile(rest_interface(_POST, prefix=""))
+            rest_compiler.compile_selection(select_routes(rest_interface(_POST, prefix="")))
 
-    def test_compile_prefix_placeholder_raises(self, rest_compiler: RestInterfaceCompiler) -> None:
+    def test_compile_prefix_placeholder_raises(
+        self, select_routes: SelectRoutes, rest_compiler: RestInterfaceCompiler
+    ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/customers/{customer_id}/tickets"
             routes = (_GET,)
 
         with pytest.raises(InterfaceCompilationError) as excinfo:
-            rest_compiler.compile(IFace)
+            rest_compiler.compile_selection(select_routes(IFace))
         message = str(excinfo.value)
         assert "IFace" in message
         assert "'/customers/{customer_id}/tickets'" in message
         assert "path" in message
 
-    def test_compile_empty_routes_raises(self, rest_compiler: RestInterfaceCompiler) -> None:
+    def test_compile_empty_routes_raises(
+        self, select_routes: SelectRoutes, rest_compiler: RestInterfaceCompiler
+    ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/users"
             routes = ()
 
         with pytest.raises(InterfaceCompilationError, match="routes"):
-            rest_compiler.compile(IFace)
+            rest_compiler.compile_selection(select_routes(IFace))
 
     def test_compile_uncompiled_use_case_raises(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
         with pytest.raises(InterfaceCompilationError, match="not been compiled"):
-            rest_compiler.compile(rest_interface(_UNCOMPILED_POST))
+            rest_compiler.compile_selection(select_routes(rest_interface(_UNCOMPILED_POST)))
 
     @pytest.mark.parametrize(
         "use_case", [CreateUserUseCase, GetUserUseCase], ids=["same-handler", "other-handler"]
     )
     def test_compile_duplicate_method_path_raises(
         self,
+        select_routes: SelectRoutes,
         rest_compiler: RestInterfaceCompiler,
         rest_interface: RestInterfaceFactory,
         use_case: type[UseCase[Any, Any]],
     ) -> None:
         iface = rest_interface(_POST, dataclasses.replace(_POST, use_case=use_case))
         with pytest.raises(InterfaceCompilationError, match="duplicate"):
-            rest_compiler.compile(iface)
+            rest_compiler.compile_selection(select_routes(iface))
 
     def test_compile_expose_profile_without_allowed_profiles_raises(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
         route = dataclasses.replace(_GET_ID, expose_profile=True, allowed_profiles=())
 
         with pytest.raises(InterfaceCompilationError, match=_PROFILE_EXPOSURE_ERROR):
-            rest_compiler.compile(rest_interface(route))
+            rest_compiler.compile_selection(select_routes(rest_interface(route)))
 
     def test_compile_expose_profile_with_allowed_profiles_ok(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
         route = dataclasses.replace(_GET_ID, expose_profile=True, allowed_profiles=("detail",))
-        result = rest_compiler.compile(rest_interface(route))
+        result = rest_compiler.compile_selection(select_routes(rest_interface(route)))
         assert result[0].effective_expose_profile is True
 
     def test_compile_expose_profile_from_interface_with_allowed_profiles_ok(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
-        result = rest_compiler.compile(
-            rest_interface(_GET_ID, expose_profile=True, allowed_profiles=("detail",))
+        result = rest_compiler.compile_selection(
+            select_routes(
+                rest_interface(_GET_ID, expose_profile=True, allowed_profiles=("detail",))
+            )
         )
         assert result[0].effective_expose_profile is True
 
     def test_compile_expose_profile_from_interface_without_allowed_profiles_raises(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
         with pytest.raises(InterfaceCompilationError, match=_PROFILE_EXPOSURE_ERROR):
-            rest_compiler.compile(rest_interface(_GET_ID, expose_profile=True, allowed_profiles=()))
+            rest_compiler.compile_selection(
+                select_routes(rest_interface(_GET_ID, expose_profile=True, allowed_profiles=()))
+            )
 
 
 class TestReadOnly:
     def test_get_route_is_read_only(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
-        result = rest_compiler.compile(rest_interface(_GET_ID))
+        result = rest_compiler.compile_selection(select_routes(rest_interface(_GET_ID)))
         assert result[0].read_only is True
 
     def test_post_route_is_not_read_only(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
-        result = rest_compiler.compile(rest_interface(_POST))
+        result = rest_compiler.compile_selection(select_routes(rest_interface(_POST)))
         assert result[0].read_only is False
 
     def test_mixed_routes_read_only_per_method(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
-        result = rest_compiler.compile(rest_interface(_GET_ID, _POST, _LIST))
+        result = rest_compiler.compile_selection(
+            select_routes(rest_interface(_GET_ID, _POST, _LIST))
+        )
         assert [cr.read_only for cr in result] == [True, False, True]
 
     def test_execution_plan_read_only_from_class_flag(
@@ -427,174 +397,45 @@ class TestReadOnly:
         assert plan.read_only is False
 
 
-class TestCompileSources:
-    """``compile_sources`` — Python-then-config merge, collision, disablement."""
-
-    @pytest.mark.parametrize(
-        ("first_origin", "second_origin", "first_label", "second_label", "advice"),
-        [
-            (
-                "python",
-                "python",
-                "a Python interface",
-                "a Python interface",
-                "remove the duplicate declaration.",
-            ),
-            (
-                "config",
-                "config",
-                "an app.rest.interfaces entry",
-                "an app.rest.interfaces entry",
-                "remove the duplicate declaration.",
-            ),
-            (
-                "python",
-                "config",
-                "a Python interface",
-                "an app.rest.interfaces entry",
-                "disable the Python route and redeclare it in app.rest.interfaces to "
-                "change it per environment instead.",
-            ),
-        ],
-        ids=["python", "config", "mixed"],
-    )
-    def test_collision_message(
-        self,
-        rest_compiler: RestInterfaceCompiler,
-        first_origin: str,
-        second_origin: str,
-        first_label: str,
-        second_label: str,
-        advice: str,
-    ) -> None:
-        class Orders(RestInterface[str]):
-            prefix = "/orders"
-            routes = (make(RestRoute, use_case=GetUserUseCase, method="POST", path=""),)
-
-        class Duplicate(RestInterface[str]):
-            prefix = "/orders"
-            routes = (make(RestRoute, use_case=CreateUserUseCase, method="post", path=""),)
-
-        origins: dict[str, list[type[RestInterface[str]]]] = {"python": [], "config": []}
-        origins[first_origin].append(Orders)
-        origins[second_origin].append(Duplicate)
-
-        with pytest.raises(InterfaceCompilationError) as error:
-            rest_compiler.compile_sources(make(RouteSources, **origins))
-
-        assert str(error.value) == (
-            f"route (POST, '/orders') is declared twice: {first_label} ({Orders.__qualname__}) "
-            f"and {second_label} ({Duplicate.__qualname__}). "
-            f"A route may be declared by only one origin; {advice}"
-        )
-
-    @pytest.mark.parametrize(
-        ("origin", "routes", "copies", "missing", "named", "candidates"),
-        [
-            (
-                "python",
-                (),
-                0,
-                [("get", "/orders/missing"), ("DELETE", "/orders/absent")],
-                "(DELETE, '/orders/absent'), (GET, '/orders/missing')",
-                "no Python-declared route is eligible for disablement.",
-            ),
-            (
-                "python",
-                (
-                    make(RestRoute, use_case=GetUserUseCase, method="post", path=""),
-                    make(RestRoute, use_case=GetUserUseCase, method="get", path="/00"),
-                ),
-                2,
-                [("get", "/orders/missing")],
-                "(GET, '/orders/missing')",
-                "eligible routes are: (GET, '/orders/00'), (POST, '/orders').",
-            ),
-            (
-                "unserved",
-                (make(RestRoute, use_case=GetUserUseCase, method="get", path=""),),
-                2,
-                [("get", "/orders/missing")],
-                "(GET, '/orders/missing')",
-                "eligible routes are: (GET, '/orders').",
-            ),
-            (
-                "python",
-                _NUMBERED_GETS,
-                2,
-                [("get", "/orders/missing")],
-                "(GET, '/orders/missing')",
-                "eligible routes are: "
-                "(GET, '/orders/00'), (GET, '/orders/01'), (GET, '/orders/02'), "
-                "(GET, '/orders/03'), (GET, '/orders/04'), (GET, '/orders/05'), "
-                "(GET, '/orders/06'), (GET, '/orders/07'), (GET, '/orders/08'), "
-                "(GET, '/orders/09'), (GET, '/orders/10'), (GET, '/orders/11'), "
-                "(GET, '/orders/12'), (GET, '/orders/13'), (GET, '/orders/14'), "
-                "(GET, '/orders/15'), (GET, '/orders/16'), (GET, '/orders/17'), "
-                "(GET, '/orders/18'), (GET, '/orders/19'), and 5 more.",
-            ),
-        ],
-        ids=["none", "mixed-methods", "unserved-typo", "capped"],
-    )
-    def test_unmatched_disabled_message(
-        self,
-        rest_interface: RestInterfaceFactory,
-        origin: str,
-        routes: tuple[RestRoute, ...],
-        copies: int,
-        missing: list[tuple[str, str]],
-        named: str,
-        candidates: str,
-    ) -> None:
-        orders = rest_interface(*routes, prefix="/orders", name="Orders")
-        with pytest.raises(InterfaceCompilationError) as error:
-            make(RouteSources, disabled=missing, **{origin: [orders] * copies})
-
-        assert str(error.value) == (
-            f"app.rest.disable_routes names {named}, "
-            "which matches no route declared by a Python interface. This only covers routes "
-            "declared in code (Python RestInterface subclasses) — a config-declared route is "
-            "removed by deleting it from app.rest.interfaces, and a route mounted outside "
-            "compile_sources (e.g. the health check) is never a target. Name the full path, "
-            "prefix included, of a Python-declared route that would otherwise be published — "
-            f"check for a typo or a route already removed. {candidates}"
-        )
-
+class TestCompileSelection:
     def test_python_interfaces_compile_before_config_ones(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
     ) -> None:
-        result = rest_compiler.compile_sources(
-            make(
-                RouteSources,
-                python=[rest_interface(_POST)],
-                config=[rest_interface(_GET, prefix="/customers")],
-            )
+        sources = RouteSources.from_interfaces(
+            python=[rest_interface(_POST)], config=[rest_interface(_GET, prefix="/customers")]
         )
+
+        result = rest_compiler.compile_selection(sources.select_routes())
+
         assert [r.full_path for r in result] == ["/users/", "/customers/{user_id}"]
 
     def test_disable_routes_removes_the_named_route(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
     ) -> None:
-        result = rest_compiler.compile_sources(
-            make(
-                RouteSources,
-                python=[rest_interface(_POST, _GET)],
-                disabled=[("GET", "/users/{user_id}")],
-            )
+        sources = RouteSources.from_interfaces(
+            python=[rest_interface(_POST, _GET)], disabled=[("GET", "/users/{user_id}")]
         )
+
+        result = rest_compiler.compile_selection(sources.select_routes())
+
         assert [r.full_path for r in result] == ["/users/"]
 
-    def test_disabling_a_config_route_is_refused(
-        self, rest_interface: RestInterfaceFactory
+    def test_one_compiler_serves_each_selection_of_one_interface(
+        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
     ) -> None:
-        with pytest.raises(
-            InterfaceCompilationError,
-            match="matches no route declared by a Python interface.*"
-            "no Python-declared route is eligible for disablement",
-        ):
-            make(
-                RouteSources, config=[rest_interface(_GET)], disabled=[("GET", "/users/{user_id}")]
-            )
+        users = rest_interface(_POST, _GET)
+        hiding_get = RouteSources.from_interfaces(
+            python=[users], disabled=[("GET", "/users/{user_id}")]
+        )
+        serving_all = RouteSources.from_interfaces(python=[users])
+
+        first = rest_compiler.compile_selection(hiding_get.select_routes())
+        second = rest_compiler.compile_selection(serving_all.select_routes())
+
+        assert ([r.key for r in first], [r.key for r in second]) == (
+            [("POST", "/users/")],
+            [("POST", "/users/"), ("GET", "/users/{user_id}")],
+        )
 
 
 class TestCreatedResult:
@@ -621,12 +462,12 @@ class TestCreatedResult:
             return "ok"
 
     def test_created_on_a_route_whose_status_is_201_is_refused(
-        self, prepare_route: PrepareRoute
+        self, select_routes: SelectRoutes, prepare_route: PrepareRoute
     ) -> None:
         compiler, interface = prepare_route(self.CreatesOrReturns, status_code=201)
 
         with pytest.raises(InterfaceCompilationError, match="201"):
-            compiler.compile(interface)
+            compiler.compile_selection(select_routes(interface))
 
     def test_a_disabled_route_whose_status_is_201_is_still_refused(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
@@ -635,10 +476,10 @@ class TestCreatedResult:
             RestRoute, use_case=self.CreatesOrReturns, method="POST", path="/", status_code=201
         )
         orders = rest_interface(route, prefix="/orders")
-        sources = make(RouteSources, python=[orders], disabled=[("POST", "/orders/")])
+        sources = RouteSources.from_interfaces(python=[orders], disabled=[("POST", "/orders/")])
 
         with pytest.raises(InterfaceCompilationError, match="has status_code 201"):
-            rest_compiler.compile_sources(sources)
+            rest_compiler.compile_selection(sources.select_routes())
 
     @pytest.mark.parametrize(
         "use_case",
@@ -646,12 +487,15 @@ class TestCreatedResult:
         ids=["wrong-member", "twice", "only-created", "bare"],
     )
     def test_any_other_shape_is_refused(
-        self, prepare_route: PrepareRoute, use_case: type[UseCase[Any, Any]]
+        self,
+        select_routes: SelectRoutes,
+        prepare_route: PrepareRoute,
+        use_case: type[UseCase[Any, Any]],
     ) -> None:
         compiler, interface = prepare_route(use_case)
 
         with pytest.raises(InterfaceCompilationError, match=r"Created\[T\]"):
-            compiler.compile(interface)
+            compiler.compile_selection(select_routes(interface))
 
 
 class ItemQuery(msgspec.Struct, frozen=True, forbid_unknown_fields=True, rename="camel"):
@@ -726,16 +570,21 @@ class TestDeclaredQuery:
             return "ok"
 
     def test_a_route_without_a_query_binding_has_no_fields(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+        self,
+        select_routes: SelectRoutes,
+        rest_compiler: RestInterfaceCompiler,
+        rest_interface: RestInterfaceFactory,
     ) -> None:
-        (route,) = rest_compiler.compile(rest_interface(_GET))
+        (route,) = rest_compiler.compile_selection(select_routes(rest_interface(_GET)))
 
         assert route.query_fields == ()
 
-    def test_the_route_holds_the_declared_fields(self, prepare_route: PrepareRoute) -> None:
+    def test_the_route_holds_the_declared_fields(
+        self, select_routes: SelectRoutes, prepare_route: PrepareRoute
+    ) -> None:
         compiler, interface = prepare_route(self.ListItems)
 
-        (route,) = compiler.compile(interface)
+        (route,) = compiler.compile_selection(select_routes(interface))
 
         assert [(f.name, f.required) for f in route.query_fields] == [
             ("ownerId", False),
@@ -756,13 +605,17 @@ class TestDeclaredQuery:
         ids=["query-spec", "optional-query-spec", "profile", "path", "list", "object", "union"],
     )
     def test_any_other_declaration_is_refused(
-        self, prepare_route: PrepareRoute, use_case: type[UseCase[Any, Any]], reason: str
+        self,
+        select_routes: SelectRoutes,
+        prepare_route: PrepareRoute,
+        use_case: type[UseCase[Any, Any]],
+        reason: str,
     ) -> None:
         compiler, interface = prepare_route(use_case)
 
         message = f"IFace: route (GET, '/{{item_id}}/children'): {reason}"
         with pytest.raises(InterfaceCompilationError, match=rf"\A{re.escape(message)}\Z"):
-            compiler.compile(interface)
+            compiler.compile_selection(select_routes(interface))
 
 
 class _ListBooks(UseCase[Book, PageResult[Book] | CursorResult[Book]]):

@@ -27,6 +27,7 @@ from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestInterface, RestRoute
+from loom.rest.selection import RouteSources
 
 _SUBJECT_HEADER = "x-test-subject"
 
@@ -79,7 +80,9 @@ def _app() -> FastAPI:
     factory.register(WhoAmIUseCase)
     app = FastAPI()
     FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-        RestInterfaceCompiler(compiler).compile(WhoAmIInterface)
+        RestInterfaceCompiler(compiler).compile_selection(
+            RouteSources.from_interfaces(python=[WhoAmIInterface]).select_routes()
+        )
     )
     app.add_middleware(_HeaderIdentityMiddleware)
     return app
