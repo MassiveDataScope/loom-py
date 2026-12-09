@@ -38,7 +38,6 @@ from tests.helpers.agents import (
     RecordingMcpSession,
     RefusingMcpClient,
     StubMcpClient,
-    Until,
     make_mcp_capability,
     make_mcp_servers,
     scripted_plan,
@@ -88,7 +87,6 @@ def _host(
     a2a_clients: Mapping[str, AbstractAsyncContextManager[McpSession]] | None = None,
     remote_clients: str = "required",
     startup_timeout_ms: int = 500,
-    health_cache_ttl_ms: int = 5,
     with_mcp_factory: bool = True,
     with_a2a_factory: bool = True,
 ) -> AgentHost:
@@ -101,7 +99,6 @@ def _host(
             mcp_servers=make_mcp_servers(*mcp),
             remote_clients=remote_clients,
             startup_timeout_ms=startup_timeout_ms,
-            health_cache_ttl_ms=health_cache_ttl_ms,
         ),
         engine_plugin=CountingEngineProvider(),
         deps=deps,
@@ -264,7 +261,6 @@ class TestOptionalStartup:
 
     async def test_reports_the_dependency_unavailable_after_the_first_probe(
         self,
-        until: Until,
         deps: StubDepsFactory,
         container: LoomContainer,
     ) -> None:
@@ -278,7 +274,7 @@ class TestOptionalStartup:
         )
 
         async with host:
-            await until(lambda: host._health.get(_AGENT) is not None)
+            await host.probe_health()
             health = await host.health(_AGENT)
 
         assert health.checks[f"mcp:{_SERVER_A}"] == "unavailable"

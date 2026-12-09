@@ -22,6 +22,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.discovery.base import AppComponents
 from loom.core.job.callback import JobCallback
 from loom.core.stores import SERVER_PROFILE
+from loom.core.use_case import UseCase
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from tests.helpers.agents import CountingMcpClientFactory, RecordingMcpSession, StubMcpClient
 from tests.helpers.ai import CountingEngineProvider
@@ -66,7 +67,9 @@ class AgentlessHost:
     """A host that runs the given use cases and callbacks and hosts no agents, as a worker does."""
 
     def __init__(
-        self, use_cases: tuple[type, ...], callbacks: tuple[type[JobCallback], ...] = ()
+        self,
+        use_cases: tuple[type[UseCase[object, object]], ...],
+        callbacks: tuple[type[JobCallback], ...] = (),
     ) -> None:
         self.use_cases, self.callbacks = use_cases, callbacks
 
@@ -104,7 +107,7 @@ def engines(
 ) -> CountingEngineProvider:
     """The engine provider ``ai.engine`` resolves to; ``calls`` names each agent built."""
     provider = CountingEngineProvider()
-    provider.mcp_client_factory = sessions  # type: ignore[assignment]
+    provider.mcp_client_factory = sessions
     monkeypatch.setattr(registry, "resolve_engine_plugin", lambda _: provider)
     return provider
 
@@ -129,7 +132,6 @@ def project(
             "specs": ["agents/*.yaml"],
             "mcp_servers": {SERVER: {"url": f"https://{SERVER}.example.com/mcp"}},
             "startup_timeout_ms": 2000,
-            "health_cache_ttl_ms": 5,
         },
         **jobs_queue(),
         "lambda": {"functions": {WORKER: {"trigger": jobs_trigger()}}},

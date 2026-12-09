@@ -10,15 +10,30 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from loom.ai.abc import AgentEngine
 from loom.ai.errors import AgentCompilationError, AgentCompilationIssue
+from loom.ai.execution import AgentHost
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.http.fastapi.app import create_app
 from loom.testing import make
+from tests.helpers.agent_apps import AgentHostFactory, EngineHostFactory
 from tests.helpers.agent_entry_points import AiProjectWriter, JwtRestSection, StartIssues
-from tests.helpers.agents import AGENT, MarkerExecutor, Until
+from tests.helpers.agents import AGENT, MarkerExecutor, Until, scripted_plan
+from tests.helpers.ai import make_ai_config
+
+
+@pytest.fixture
+def engine_host(agent_host: AgentHostFactory) -> EngineHostFactory:
+    """Build hosts, not entered, serving each engine as the agent of its name."""
+
+    def build(engines: Mapping[str, AgentEngine]) -> AgentHost:
+        plans = [scripted_plan(name) for name in engines]
+        return agent_host(config=make_ai_config(), plans=plans, engines=engines)
+
+    return build
 
 
 @pytest.fixture

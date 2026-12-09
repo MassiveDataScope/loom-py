@@ -824,6 +824,11 @@
   object built by hand is the whole set. `select_entry_point`, `load_entry_point`
   and `registered_names` delegate to it and behave as before.
 
+- **ai:** `await AgentHost.probe_health()` probes every agent once and records the
+  answers that `health(name)` returns, as one pass of the background probe does;
+  an agent whose probe raises is recorded as `unavailable`. The background probe
+  now runs it every `health_cache_ttl_ms`, and `health` still only reads what was
+  recorded. On a host that was not entered it raises `InvalidUse`.
 - `loom deploy verify [--function NAME]` loads the project as a function does and
   composes each function of `lambda.functions`, resolving the placeholders it reads,
   and serves nothing; it exits 1 naming the first function that does not compose.

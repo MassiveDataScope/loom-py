@@ -174,6 +174,14 @@ class AgentHostFactory(Protocol):
         ...
 
 
+class EngineHostFactory(Protocol):
+    """Builds one host, not entered, serving each engine as the agent of its name."""
+
+    def __call__(self, engines: Mapping[str, AgentEngine]) -> AgentHost:
+        """Return a host with one scripted plan per entry of *engines*."""
+        ...
+
+
 class AgentAppFactory(Protocol):
     """Serves one host over the chosen surfaces for the duration of a ``with`` block."""
 
