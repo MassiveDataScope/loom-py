@@ -14,11 +14,12 @@ from loom.core.config import ConfigContext
 from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
-from loom.rest.selection import RouteSources
+from loom.rest.selection import RouteSelection
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing.http_harness import _HarnessRuntime
 from tests.helpers import acme_callbacks, acme_installers, acme_unbound_callbacks
 from tests.helpers.composition import composition_project
+from tests.helpers.package_writer import scanned_package
 from tests.unit.serverless.aws.lambda_._records import WORKER, with_worker
 
 _CELERY = {"broker_url": "memory://", "result_backend": "cache+memory://"}
@@ -37,7 +38,12 @@ def _project(tmp_path: Path, *modules: str, job_service: str = "celery") -> Proj
     document = with_worker({"celery": _CELERY})
     return composition_project(
         ConfigContext.from_dict(document),
-        app=AppConfig(name="acme", entry=WORKER, job_service=job_service, packages=list(modules)),
+        app=AppConfig(
+            name="acme",
+            entry=WORKER,
+            job_service=job_service,
+            packages=[scanned_package(_AcmeJob), *modules],
+        ),
         code_path=tmp_path,
         config_root=tmp_path,
     )
@@ -51,7 +57,7 @@ RECIPES = pytest.mark.parametrize(
             lambda project: LambdaRuntime(jobs=[_AcmeJob]).recipe(project), id="lambda-jobs"
         ),
         pytest.param(
-            lambda project: _HarnessRuntime(RouteSources(), overrides=()).recipe(project),
+            lambda project: _HarnessRuntime(RouteSelection(), (), overrides=()).recipe(project),
             id="http-harness",
         ),
     ],

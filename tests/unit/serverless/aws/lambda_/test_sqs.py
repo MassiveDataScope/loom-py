@@ -17,7 +17,6 @@ from loom.core.checks import CheckScope
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
-from loom.core.discovery.worker import DuplicateJobName
 from loom.core.errors import PostCommitError
 from loom.core.errors.summary import ErrorSummary
 from loom.core.identity import ANONYMOUS, current_identity
@@ -41,6 +40,7 @@ from loom.testing import RecordingJobTransport
 from tests.helpers.composition import composition_project
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.loops import RecordedLoops
+from tests.helpers.package_writer import scanned_package
 from tests.unit.serverless.aws.lambda_._probe import Probe
 from tests.unit.serverless.aws.lambda_._records import WORKER, RecordFactory, with_worker
 
@@ -200,10 +200,6 @@ from loom.core.environment import Environment
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.job.event import JobEvent
-from loom.core.job.job import Job
-class Probe(Job[None]):
-    def execute(self) -> None:
-        pass
 trigger = {"source": "jobs", "queue": {"name": "q"}}
 project = Project(
     config=ConfigContext.from_dict({"lambda": {"functions": {"worker": {"trigger": trigger}}}}),
@@ -214,7 +210,7 @@ project = Project(
     observability=Observability.noop(),
     observability_config=ObservabilityConfig(),
 )
-LambdaRuntime(jobs=[Probe]).recipe(project)
+LambdaRuntime().recipe(project)
 loaded = ("fastapi", "starlette", "mangum", "pydantic", "celery")
 print([name for name in loaded if name in sys.modules])
 """
@@ -237,11 +233,7 @@ print([name for name in loaded if name in sys.modules])
             adapter.mount(None)  # type: ignore[arg-type]
 
     def test_recipe_uses_lambda_profile_and_skips_rest(self, project: Project) -> None:
-        class LocalJob(Job[None]):
-            def execute(self) -> None:
-                return None
-
-        adapter = LambdaRuntime(jobs=[LocalJob])
+        adapter = LambdaRuntime()
         recipe = adapter.recipe(project)
         assert recipe.profile is LAMBDA_PROFILE
         assert (recipe.agents, recipe.agent_endpoints) == (True, False)
@@ -406,18 +398,6 @@ print([name for name in loaded if name in sys.modules])
         adapter.close()
         assert lifecycle == ["open", "close"]
 
-    def test_duplicate_qualname_is_configuration_error(self, project: Project) -> None:
-        def make_job() -> type[Job[None]]:
-            class Duplicate(Job[None]):
-                def execute(self) -> None:
-                    return None
-
-            return Duplicate
-
-        adapter = LambdaRuntime(jobs=[make_job(), make_job()])
-        with pytest.raises(DuplicateJobName):
-            adapter.recipe(project)
-
     def test_failed_open_closes_its_loop(
         self, built: tuple[LambdaRuntime, Application, list[str]], event_loops: RecordedLoops
     ) -> None:
@@ -546,7 +526,7 @@ print([name for name in loaded if name in sys.modules])
 
         configured = composition_project(
             ConfigContext.from_dict(with_worker({"app": {"name": "lambda-sqs"}, "jobs": jobs})),
-            app=project.app,
+            app=AppConfig(name="lambda-sqs", entry=WORKER, packages=[scanned_package(SlowJob)]),
             code_path=project.code_path,
             config_root=project.config_root,
         )
@@ -640,7 +620,9 @@ print([name for name in loaded if name in sys.modules])
         monkeypatch.setattr(
             PackageScanner,
             "discover",
-            lambda self, **kwargs: AppComponents(models=(DiscoveredModel,), use_cases=()),
+            lambda self, **kwargs: AppComponents(
+                models=(DiscoveredModel,), use_cases=(), jobs=(probe[0],)
+            ),
         )
         configured = _manifest_project(project, "acme_jobs")
 

@@ -20,8 +20,7 @@ from loom.celery.config import CeleryRuntimeConfig
 from loom.celery.constants import TASK_CALLBACK_ERROR_PREFIX, TASK_CALLBACK_PREFIX
 from loom.composition import Project, Runtime
 from loom.core.bootstrap import BootstrapError
-from loom.core.discovery.base import AppComponents
-from loom.core.discovery.worker import DiscoveryEvent, DuplicateJobName, WorkerComponents
+from loom.core.discovery.base import AppComponents, DiscoveryEvent, DuplicateJobName
 from loom.core.errors import InvalidUse
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
@@ -29,7 +28,7 @@ from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from loom.testing import make
+from tests.helpers.package_writer import scanned_package
 from tests.unit.celery_bootstrap.conftest import WorkerInterfaces
 
 # ---------------------------------------------------------------------------
@@ -63,11 +62,8 @@ class TestDuplicateJobQualnames:
 
             return Duplicate
 
-        jobs = [make_job(), make_job()]
-        discovered = make(AppComponents, models=(), use_cases=())
-
-        with pytest.raises(DuplicateJobName):
-            WorkerComponents.resolve_worker_components(discovered, jobs, [])
+        with pytest.raises(DuplicateJobName, match="Duplicate job qualname"):
+            AppComponents.from_classes([make_job(), make_job()])
 
 
 # ---------------------------------------------------------------------------
@@ -136,6 +132,8 @@ class TestBootstrapWorkerTaskRegistration:
                 "    name: str = ColumnField(length=120)\n"
             )
 
+        if jobs:
+            cfg["app"]["packages"] = [*packages, scanned_package(*jobs)]
         config_path = tmp_path / "worker.yaml"
         config_path.write_text(yaml.dump(cfg))
 
@@ -168,7 +166,7 @@ class TestBootstrapWorkerTaskRegistration:
             "shutdown_timeout_ms": 77,
         }
         cfg: dict[str, Any] = {
-            "app": {"name": "worker"},
+            "app": {"name": "worker", "packages": [scanned_package(_SyncJob)]},
             "celery": {
                 "broker_url": "memory://",
                 "result_backend": "cache+memory://",
@@ -208,7 +206,7 @@ class TestBootstrapWorkerTaskRegistration:
         import yaml
 
         cfg: dict[str, Any] = {
-            "app": {"name": "worker"},
+            "app": {"name": "worker", "packages": [scanned_package(_SyncJob)]},
             "celery": {
                 "broker_url": "memory://",
                 "result_backend": "cache+memory://",
@@ -234,7 +232,7 @@ class TestBootstrapWorkerTaskRegistration:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A worker whose first job is still to come starts, with a warning."""
-        with caplog.at_level(logging.WARNING, logger="loom.core.discovery.worker"):
+        with caplog.at_level(logging.WARNING, logger="loom.core.discovery.base"):
             result = self._run(tmp_path, jobs=None)
 
         assert result.celery_app is not None
@@ -293,7 +291,7 @@ class TestBootstrapWorkerTaskRegistration:
     def test_starts_without_jobs_or_discovery_with_a_warning(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="loom.core.discovery.worker"):
+        with caplog.at_level(logging.WARNING, logger="loom.core.discovery.base"):
             result = self._run(tmp_path, jobs=None)
 
         assert DiscoveryEvent.NO_JOBS_DISCOVERED in caplog.text

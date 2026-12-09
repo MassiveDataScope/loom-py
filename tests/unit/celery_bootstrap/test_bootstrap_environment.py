@@ -21,6 +21,7 @@ from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.job.job import Job
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.package_writer import scanned_package
 
 _CELERY = {
     "broker_url": "memory://",
@@ -35,7 +36,7 @@ class _SyncJob(Job[int]):
 
 
 def _write(path: Path, document: dict[str, object]) -> str:
-    document.setdefault("app", {"name": "worker"})
+    document.setdefault("app", {"name": "worker", "packages": [scanned_package(_SyncJob)]})
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
     return str(path)
 
@@ -65,7 +66,7 @@ class TestBootstrapEnvironment:
         config = _write(
             tmp_path / "worker.yaml",
             {
-                "app": {"name": "worker"},
+                "app": {"name": "worker", "packages": [scanned_package(_SyncJob)]},
                 "celery": _CELERY,
                 "acme": {"url": "postgresql://user:hunter2@db/app"},
             },

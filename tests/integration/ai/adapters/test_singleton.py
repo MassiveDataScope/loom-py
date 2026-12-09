@@ -35,9 +35,7 @@ class TestASingletonAdapterHoldingHandles:
         session: RecordingMcpSession,
     ) -> None:
         del engines
-        application = project.compose(
-            WithOverrides(LambdaRuntime(use_cases=(AcmeMarket,)), _singletons)
-        )
+        application = project.compose(WithOverrides(LambdaRuntime(), _singletons))
         container, host = application.kernel.container, application.ai.agent_host
         quotes = container.resolve(AcmeQuotes)
         assert host is not None

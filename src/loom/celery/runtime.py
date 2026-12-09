@@ -69,8 +69,6 @@ from loom.composition import (
 from loom.core.async_bridge import build_backend_options
 from loom.core.checks import CheckScope
 from loom.core.config import ConfigError, ConfigSection
-from loom.core.discovery.worker import WorkerComponents
-from loom.core.engine.compilable import Compilable
 from loom.core.job.callback import CallbackOutcome
 from loom.core.job.event import JobEvent, JobKey
 from loom.core.log_names import LogField
@@ -276,11 +274,9 @@ class CeleryRuntime:
     :meth:`mount`.
 
     Args:
-        jobs: ``Job`` subclasses to register as tasks; when empty, every job
-            discovered from ``app.packages``. Every discovered job stays
-            executable either way.
-        use_cases: Use cases to compile alongside the jobs, so a callback or
-            a job can invoke them.
+        jobs: Discovered ``Job`` subclasses to register as tasks; when empty,
+            every job discovered from ``app.packages``. Every discovered job
+            stays executable either way.
         execution_observer: Observer of use-case and job events, or ``None``.
     """
 
@@ -288,11 +284,9 @@ class CeleryRuntime:
         self,
         *,
         jobs: Sequence[type[Job[Any]]] = (),
-        use_cases: Sequence[type[Compilable]] = (),
         execution_observer: ExecutionObserver | None = None,
     ) -> None:
         self._jobs = tuple(jobs)
-        self._use_cases = tuple(use_cases)
         self._execution_observer = execution_observer
         self._declared: _Declared | None = None
 
@@ -306,8 +300,8 @@ class CeleryRuntime:
         Raises:
             ConfigError: When ``celery`` or ``stores`` is misdeclared, or no
                 backend is registered under the name the worker resolves.
-            RuntimeError: When no job is passed and no ``app.packages`` is
-                configured.
+            UndiscoveredJob: When ``jobs`` names a job ``app.packages`` does not
+                discover.
             RestInterfaceConfigError: When a YAML interface is malformed.
             InterfaceCompilationError: When a REST declaration is invalid.
             InvalidUse: When an interface generates CRUD over an undiscovered model.
@@ -320,16 +314,14 @@ class CeleryRuntime:
             )
         ctx = project.config
         celery_cfg = ctx.section(ConfigSection.CELERY, CeleryConfig)
-        resolved = WorkerComponents.resolve_worker_components(
-            RestRoutes(project).components, self._jobs, self._use_cases
-        )
-        components = resolved.components
+        components = RestRoutes(project).components
+        consumed = components.consumed_jobs(self._jobs)
         _log.info(
             CeleryEvent.WORKER_GRAPH_INITIALIZED,
-            extra={LogField.USE_CASE_COUNT: len(components.use_cases) - len(components.jobs)},
+            extra={LogField.USE_CASE_COUNT: len(components.use_cases)},
         )
 
-        self._declared = _Declared(celery=celery_cfg, jobs=resolved.consumed)
+        self._declared = _Declared(celery=celery_cfg, jobs=consumed)
         return Recipe(
             profile=WORKER_PROFILE,
             discovered=components,

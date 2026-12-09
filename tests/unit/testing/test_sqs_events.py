@@ -22,6 +22,7 @@ from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
 from tests.helpers.delegation import acting_as
 from tests.helpers.jobs import SQSClient, sqs_service
+from tests.helpers.package_writer import scanned_package
 from tests.helpers.sqs import FakeSqs
 
 pytestmark = pytest.mark.timeout(30)
@@ -65,7 +66,12 @@ def handler(
                 },
             }
         ),
-        app=AppConfig(name="sqs-events", job_service="inline", entry="worker"),
+        app=AppConfig(
+            name="sqs-events",
+            job_service="inline",
+            entry="worker",
+            packages=[scanned_package(MarkJob)],
+        ),
         code_path=tmp_path,
         config_root=tmp_path,
     )

@@ -80,10 +80,16 @@ class JobsAdapter:
         return application
 
 
-def job_project(tmp_path: Path, config: dict[str, Any], job_service: str | None = None) -> Project:
+def job_project(
+    tmp_path: Path,
+    config: dict[str, Any],
+    job_service: str | None = None,
+    *,
+    packages: tuple[str, ...] = (),
+) -> Project:
     return composition_project(
         ConfigContext.from_dict(config),
-        app=AppConfig(name="jobs", job_service=job_service),
+        app=AppConfig(name="jobs", job_service=job_service, packages=list(packages)),
         code_path=tmp_path,
         config_root=tmp_path,
     )

@@ -55,9 +55,25 @@
   interface, such as `order:list`. `jobs=` marks only the jobs this worker
   consumes; every discovered job stays executable by key. Use the interface's
   `include` to leave an operation out.
+- **Jobs:** `use_cases=` is removed from `bootstrap_worker`, `CeleryRuntime` and
+  `LambdaRuntime`: list the package of those use cases in `app.packages`. A job
+  named in `jobs=` must be one `app.packages` discovers; otherwise the
+  composition raises `UndiscoveredJob`, naming the job. Two jobs sharing a
+  qualname are refused when `app.packages` is scanned, in every composition.
+  Import `DuplicateJobName`, `UndiscoveredJob` and `DiscoveryEvent` from
+  `loom.core.discovery.base`; `loom.core.discovery.worker` and
+  `WorkerComponents` are removed. The `loom.discovery.no_jobs_discovered`
+  warning is logged by the `loom.core.discovery.base` logger.
 - **Lambda:** A `jobs`, schedule or event function compiles the generated CRUD
   of every declared interface; the `loom.serverless.autocrud_ignored` warning
-  is removed.
+  is removed. The deploy manifest reports a broken REST declaration as
+  `app.rest declarations cannot be composed: ...` for every function.
+- **REST:** A route with status 201 whose use case returns `Created` is refused
+  when its interface's declarations are read, disabled or not.
+  `RouteSources.from_interfaces` no longer takes `disabled`; pass it to
+  `select_routes(served, disabled)`. An application declaring only
+  `app.rest.interfaces` in YAML is served instead of refused as "Nothing
+  discovered".
 - **Hand-wired repositories:** Generated CRUD requires capability aliases.
   Migrate from `container.register_repo` alone to
   `RepositoryBindingSpec.serving(RepositoryRegistration(model=M, repository_type=R)).bind(container, provider)`.

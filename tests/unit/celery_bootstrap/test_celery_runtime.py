@@ -38,6 +38,7 @@ from tests.helpers.aws import OTHER_REGION
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.package_writer import scanned_package
 from tests.unit.core.cache._doubles import SERIALIZED_BACKEND
 
 _CELERY = {"broker_url": "memory://", "result_backend": "cache+memory://"}
@@ -58,6 +59,11 @@ class _SecondJob(Job[int]):
         return 2
 
 
+class _Lookup(UseCase[object, object]):
+    async def execute(self) -> object:
+        return None
+
+
 class _OtherCallback(JobCallback):
     pass
 
@@ -72,10 +78,13 @@ class _KnowledgeUseCase(UseCase[object, object]):
         return gateway
 
 
+_JOBS = scanned_package(_PingJob, _SecondJob)
+
+
 def _project(tmp_path: Path, config: dict[str, Any], *modules: str) -> Project:
     return composition_project(
         ConfigContext.from_dict({"celery": _CELERY, **config}),
-        app=AppConfig(name="worker", packages=list(modules)),
+        app=AppConfig(name="worker", packages=[_JOBS, *modules]),
         code_path=tmp_path,
         config_root=tmp_path,
     )
@@ -140,14 +149,15 @@ class TestRecipe:
         assert recipe.check_scope == CheckScope.without_rest()
         assert recipe.agents is False
 
-    def test_jobs_and_use_cases_are_compiled(self, tmp_path: Path) -> None:
-        class _Lookup(UseCase[object, object]):
-            async def execute(self) -> object:
-                return None
+    def test_every_scanned_job_and_use_case_is_composed(self, tmp_path: Path) -> None:
+        project = _project(tmp_path, {}, scanned_package(_PingJob, _SecondJob, _Lookup))
 
-        recipe = CeleryRuntime(jobs=[_PingJob], use_cases=[_Lookup]).recipe(_project(tmp_path, {}))
+        recipe = CeleryRuntime(jobs=[_PingJob]).recipe(project)
 
-        assert (recipe.discovered.use_cases, recipe.discovered.jobs) == ((_Lookup,), (_PingJob,))
+        assert (recipe.discovered.use_cases, recipe.discovered.jobs) == (
+            (_Lookup,),
+            (_PingJob, _SecondJob),
+        )
 
     def test_the_discovered_callbacks_reach_the_recipe_as_graph_roots(self, tmp_path: Path) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob])

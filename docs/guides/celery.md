@@ -459,20 +459,9 @@ and the generated CRUD of every interface in `app.packages` or
 stay callable by key. An interface's `include` is the only way to leave a
 generated operation out.
 
-Pass use-case classes directly when they live outside `app.packages`:
-
-```python
-from app.product.use_cases import GetProductUseCase, UpdateProductUseCase
-
-result = bootstrap_worker(
-    "config/worker.yaml",
-    jobs=[SendRestockEmailJob],
-    use_cases=[GetProductUseCase, UpdateProductUseCase],
-)
-```
-
-`use_cases=` is additive on top of the declared use cases; it never disables
-discovery.
+Every job named in `jobs=` must be one `app.packages` discovers; a job outside
+it is refused at start-up with `UndiscoveredJob`, so every composition executes
+the same jobs and use cases.
 
 ### Secrets in YAML (`resolvers=`)
 
@@ -537,10 +526,9 @@ its constructor, the container provides an `AppInvoker` backed by the worker's
 the registry. **The use-case must be compiled in the worker process** — if it is not,
 a `KeyError` is raised at callback execution time.
 
-The two ways to ensure this are described in {ref}`worker-bootstrap`:
-1. Declare it: a scanned use case, a discovered job, or the generated CRUD of a
-   declared interface is compiled in every composition
-2. Pass `use_cases=` — declare use cases outside `app.packages` explicitly
+Declare it, as described in {ref}`worker-bootstrap`: a scanned use case, a discovered
+job, or the generated CRUD of a declared interface is compiled in every
+composition.
 
 When using the `jobs=` explicit bootstrap **and** `worker.yaml` inherits
 `app.packages` from a base config, the framework supplements the registry

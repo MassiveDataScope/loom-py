@@ -21,6 +21,7 @@ from loom.testing import HttpTestHarness, Override
 from loom.testing.overrides import OverrideRuntime
 from tests.helpers import acme_aws_installer
 from tests.helpers.composition import composition_project
+from tests.helpers.package_writer import scanned_package
 
 _QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/default"
 
@@ -62,7 +63,11 @@ def _worker_project(tmp_path: Path, packages: list[str] | None = None) -> Projec
     }
     return composition_project(
         ConfigContext.from_dict(config),
-        app=AppConfig(name="worker", job_service="sqs", packages=packages or []),
+        app=AppConfig(
+            name="worker",
+            job_service="sqs",
+            packages=[scanned_package(_PingJob), *(packages or [])],
+        ),
         code_path=tmp_path,
         config_root=tmp_path,
     )

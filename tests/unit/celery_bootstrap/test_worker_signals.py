@@ -42,6 +42,7 @@ from tests.helpers.acme_callbacks import AcmeSyncCallback
 from tests.helpers.celery import WorkerDouble, isolated_signals
 from tests.helpers.composition import TaskAffine, application_of, composition_project
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.package_writer import scanned_package
 
 _SIGNALS = (worker_init, worker_process_init, worker_process_shutdown, worker_shutdown)
 
@@ -266,7 +267,9 @@ class TestFailedChildOpen:
                     }
                 }
             ),
-            app=AppConfig(name="worker", packages=[acme_callbacks.MODULE]),
+            app=AppConfig(
+                name="worker", packages=[scanned_package(_PingJob), acme_callbacks.MODULE]
+            ),
             code_path=tmp_path,
             config_root=tmp_path,
         )

@@ -33,6 +33,7 @@ from tests.helpers.acme_recording_callbacks import (
 )
 from tests.helpers.composition import WithOverrides, scanning
 from tests.helpers.jobs import InlineServiceFixture
+from tests.helpers.package_writer import scanned_package
 from tests.helpers.persistence import open_session_manager_at
 
 
@@ -322,6 +323,18 @@ def celery_files(tmp_path: Path, monkeypatch: Any) -> Any:
             db_path.unlink()
 
 
+_JOBS = (
+    _CreateRecordViaUseCaseJob,
+    _GetRecordViaLoadByIdJob,
+    _RenameRecordViaLoadByIdJob,
+    _LoadRecordByNameJob,
+    _ExistsRecordByNameJob,
+    _CreateRecordInlineJob,
+    _AlwaysFailJob,
+    _DispatchChildJobOrchestratorJob,
+)
+
+
 class TestAutoCreateAppIntegration:
     def test_create_app_executes_job_that_invokes_use_case(
         self,
@@ -329,20 +342,10 @@ class TestAutoCreateAppIntegration:
     ) -> None:
         config_path, _db_path, module, callback_sink = celery_files
 
-        adapter = CeleryRuntime(
-            jobs=[
-                _CreateRecordViaUseCaseJob,
-                _GetRecordViaLoadByIdJob,
-                _RenameRecordViaLoadByIdJob,
-                _LoadRecordByNameJob,
-                _ExistsRecordByNameJob,
-                _CreateRecordInlineJob,
-                _AlwaysFailJob,
-                _DispatchChildJobOrchestratorJob,
-            ],
-        )
+        adapter = CeleryRuntime(jobs=_JOBS)
         project = scanning(
             Project.load(config_path, code_path=None, caller="test"),
+            scanned_package(*_JOBS),
             acme_recording_callbacks.MODULE,
         )
         celery_app = adapter.mount(project.compose(WithOverrides(adapter, module)))

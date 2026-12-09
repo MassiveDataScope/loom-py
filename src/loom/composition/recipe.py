@@ -110,7 +110,7 @@ class Recipe:
         """
         discovered = self.discovered
         callbacks = tuple(map(ClassNode, discovered.callbacks))
-        roots = (*map(ClassNode, (*discovered.use_cases, *discovered.jobs)), *callbacks)
+        roots = (*map(ClassNode, discovered.compilables), *callbacks)
         refusals = (
             LENIENT_REFUSALS
             if self.lenient

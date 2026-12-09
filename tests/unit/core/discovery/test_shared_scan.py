@@ -11,14 +11,14 @@ from loom.composition import Application
 from loom.composition.checked import CheckedProject
 from loom.composition.project import Project
 from loom.core.config import ConfigError
-from loom.core.discovery.base import AppComponents
+from loom.core.discovery.base import AppComponents, UndiscoveredJob
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.job.job import Job
 from loom.core.stores.repository import RepositoryCatalog
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
-from tests.helpers.package_writer import PackageWriter
+from tests.helpers.package_writer import PackageWriter, scanned_package
 
 _MODEL = (
     "from loom.core.model import BaseModel, ColumnField\n"
@@ -134,21 +134,23 @@ class TestWorkerDiscoveryErrors:
 
         assert isinstance(error.value.__cause__, ImportError)
 
-    def test_no_packages_yield_only_the_explicit_jobs(
+    def test_an_explicit_job_the_scan_does_not_find_is_refused(
         self, write_config: Callable[[str, str], str]
     ) -> None:
         project = Project.load(write_config("[]", _CELERY), environment="test")
 
-        application = project.compose(CeleryRuntime(jobs=[_AcmeExplicitJob]))
-
-        assert application.discovered.jobs == (_AcmeExplicitJob,)
-        assert application.discovered.models == ()
+        with pytest.raises(
+            UndiscoveredJob,
+            match=r"jobs= names _AcmeExplicitJob, which app\.packages does not discover",
+        ):
+            project.compose(CeleryRuntime(jobs=[_AcmeExplicitJob]))
 
     def test_explicit_jobs_keep_the_discovered_ones_executable(
         self, write_config: Callable[[str, str], str], write_package: PackageWriter
     ) -> None:
         write_package("acme_shared", {"jobs.py": _JOB})
-        project = Project.load(write_config("[acme_shared]", _CELERY), environment="test")
+        packages = f"[acme_shared, {scanned_package(_AcmeExplicitJob)}]"
+        project = Project.load(write_config(packages, _CELERY), environment="test")
 
         application = project.compose(CeleryRuntime(jobs=[_AcmeExplicitJob]))
 

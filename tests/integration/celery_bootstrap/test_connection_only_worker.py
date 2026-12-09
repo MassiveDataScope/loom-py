@@ -32,6 +32,7 @@ from loom.core.model.types import Integer
 from loom.stores.sqlalchemy.schema import compile_all, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.composition import composition_project
+from tests.helpers.package_writer import scanned_package
 
 URI_ENV = "LOOM_PG_IT_URI"
 _TABLE = "connection_only_unserved"
@@ -101,7 +102,7 @@ def _worker(tmp_path: Path, url: str) -> Any:
                 "celery": {"broker_url": "memory://", "result_backend": "cache+memory://"},
             }
         ),
-        app=AppConfig(name="worker"),
+        app=AppConfig(name="worker", packages=[scanned_package(_RawSqlJob)]),
         code_path=tmp_path,
         config_root=tmp_path,
     )

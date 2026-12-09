@@ -21,6 +21,7 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreSpec
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from tests.helpers.composition import ProjectFactory, composition_project
+from tests.helpers.package_writer import scanned_package
 from tests.helpers.persistence import record_catalogs
 from tests.unit.composition.doubles import AcmePingJob
 from tests.unit.core.repository.mongo._fake import FakeMongoClient
@@ -46,7 +47,7 @@ class _CountingResolver:
 def _worker_project(stores: dict[str, Any]) -> Any:
     return composition_project(
         ConfigContext.from_dict({"stores": stores, "celery": _CELERY}),
-        app=AppConfig(name="worker"),
+        app=AppConfig(name="worker", packages=[scanned_package(AcmePingJob)]),
     )
 
 

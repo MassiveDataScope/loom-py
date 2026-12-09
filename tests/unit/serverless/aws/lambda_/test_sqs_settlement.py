@@ -20,6 +20,7 @@ from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
 from tests.helpers.aws import ACCOUNT, OTHER_REGION
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
+from tests.helpers.package_writer import scanned_package
 from tests.helpers.sqs import FakeSqs, queue_url
 from tests.unit.serverless.aws.lambda_._records import (
     WORKER,
@@ -108,7 +109,7 @@ def serve(tmp_path: Path, sqs: FakeSqs, monkeypatch: pytest.MonkeyPatch) -> Iter
             queue["url"] = f"{_JOBS}.fifo"
         project = composition_project(
             ConfigContext.from_dict(document),
-            app=AppConfig(name="lambda-sqs", entry=WORKER),
+            app=AppConfig(name="lambda-sqs", entry=WORKER, packages=[scanned_package(*_JOB_TYPES)]),
             code_path=tmp_path,
             config_root=tmp_path,
         )

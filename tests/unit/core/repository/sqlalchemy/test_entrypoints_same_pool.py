@@ -16,6 +16,7 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.streaming.nodes._table import IntoTable
 from loom.streaming.nodes._table.config import resolve_sqlalchemy_table_config
 from tests.helpers.composition import composition_project, uow_factory
+from tests.helpers.package_writer import scanned_package
 from tests.helpers.persistence import build_backend
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
@@ -60,7 +61,7 @@ def _worker_manager(database: dict[str, Any]) -> SessionManager:
         ConfigContext.from_dict(
             {"stores": {"default": {"backend": "sqlalchemy", **database}}, "celery": celery}
         ),
-        app=AppConfig(name="worker"),
+        app=AppConfig(name="worker", packages=[scanned_package(_PingJob)]),
     )
     factory: Any = uow_factory(project.compose(CeleryRuntime(jobs=[_PingJob])))
     return factory._session_manager

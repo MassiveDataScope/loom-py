@@ -10,6 +10,7 @@ from loom.celery.bootstrap import bootstrap_worker
 from loom.core.config import ConfigError
 from loom.core.job.job import Job
 from tests.helpers.aws_island import FakeAwsIsland
+from tests.helpers.package_writer import scanned_package
 from tests.unit._resolver_stubs import MappingResolver
 
 pytestmark = pytest.mark.usefixtures("clear_builtin_resolvers")
@@ -25,6 +26,7 @@ def _write_worker_yaml(tmp_path: Path, broker_url: str) -> str:
     path.write_text(
         "app:\n"
         "  name: worker\n"
+        f"  packages: [{scanned_package(_SyncJob)}]\n"
         "celery:\n"
         f"  broker_url: {broker_url}\n"
         "  result_backend: cache+memory://\n"

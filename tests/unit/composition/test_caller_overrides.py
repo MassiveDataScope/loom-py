@@ -40,6 +40,7 @@ from tests.helpers.composition import (
     composition_project,
     uow_factory,
 )
+from tests.helpers.package_writer import scanned_package
 
 
 class _OverrideJob(Job[int]):
@@ -76,7 +77,7 @@ def _worker(tmp_path: Path, module: Callable[[LoomContainer], None]) -> Applicat
                 "stores": {"ledger": {"backend": "mongo", "url": "mongodb://ledger"}},
             }
         ),
-        app=AppConfig(name="worker"),
+        app=AppConfig(name="worker", packages=[scanned_package(_OverrideJob)]),
         code_path=tmp_path,
         config_root=tmp_path,
     )

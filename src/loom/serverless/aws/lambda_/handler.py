@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 from loom.composition import CompositionErrorCode, CompositionStateError, Recipe
 from loom.core.checks import CheckScope
 from loom.core.config import ConfigError
-from loom.core.discovery.worker import WorkerComponents
 from loom.core.errors import MalformedJobMessage
 from loom.core.identity import ON_BEHALF_OF_ATTRIBUTE, Identity
 from loom.core.identity.wire import Delegation
@@ -58,7 +57,6 @@ from loom.serverless.event import ServerlessEvent
 
 if TYPE_CHECKING:
     from loom.composition import Application, Project
-    from loom.core.engine.compilable import Compilable
     from loom.core.engine.execution_observer import ExecutionObserver
     from loom.core.job.job import Job
     from loom.rest.auth import Authenticator
@@ -107,8 +105,8 @@ class LambdaRuntime:
             whose trigger declares an identity.
         authenticator: Custom authentication of an ``http`` function;
             requires ``custom: true`` in the authentication in effect.
-        jobs: Explicit job classes of a function running jobs.
-        use_cases: Explicit use case classes of a function running jobs.
+        jobs: The discovered jobs a function running jobs consumes; every
+            discovered job when empty.
         execution_observer: Receives the executor events of a function running jobs.
     """
 
@@ -118,13 +116,11 @@ class LambdaRuntime:
         function: str | None = None,
         authenticator: Authenticator | None = None,
         jobs: Sequence[type[Job[Any]]] = (),
-        use_cases: Sequence[type[Compilable]] = (),
         execution_observer: ExecutionObserver | None = None,
     ) -> None:
         self._function = function
         self._authenticator = authenticator
         self._jobs = tuple(jobs)
-        self._use_cases = tuple(use_cases)
         self._execution_observer = execution_observer
         self._bind: _Bind | None = None
         self._handler: LambdaHandler | None = None
@@ -182,10 +178,8 @@ class LambdaRuntime:
             self._handler.close()
 
     def _compose_http(self, project: Project, name: str | None) -> tuple[Recipe, _Bind]:
-        if self._jobs or self._use_cases or self._execution_observer is not None:
-            raise ConfigError(
-                f"{COMPONENT} jobs=, use_cases= and execution_observer= run jobs, not http"
-            )
+        if self._jobs or self._execution_observer is not None:
+            raise ConfigError(f"{COMPONENT} jobs= and execution_observer= run jobs, not http")
         from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 
         return LambdaHTTPHandler.compose(project, name, self._authenticator)
@@ -197,20 +191,19 @@ class LambdaRuntime:
             raise ConfigError(f"{COMPONENT} authenticator= applies to an http function only")
         from loom.rest.discovery import RestRoutes
 
-        resolved = WorkerComponents.resolve_worker_components(
-            RestRoutes(project).components, self._jobs, self._use_cases
-        )
+        components = RestRoutes(project).components
+        consumed = components.consumed_jobs(self._jobs)
         recipe = Recipe(
             profile=LAMBDA_PROFILE,
-            discovered=resolved.components,
+            discovered=components,
             check_scope=CheckScope.without_rest(),
             agents=True,
             agent_endpoints=False,
             log_runtime=LogRuntime.LAMBDA,
             execution_observer=self._execution_observer,
-            connection_only=not resolved.components.models,
+            connection_only=not components.models,
         )
-        declared = {job_type.__qualname__: job_type for job_type in resolved.consumed}
+        declared = {job_type.__qualname__: job_type for job_type in consumed}
         if not isinstance(trigger, EventTrigger):
             assert trigger.queue is not None
             return recipe, functools.partial(self._bind_jobs, declared, trigger.queue.name)

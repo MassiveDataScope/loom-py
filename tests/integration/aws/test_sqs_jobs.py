@@ -20,7 +20,9 @@ from loom.core.job.service import JobService
 from loom.core.use_case.use_case import UseCase
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import LambdaEvent
+from tests.helpers.composition import scanning
 from tests.helpers.jobs import JobsAdapter
+from tests.helpers.package_writer import scanned_package
 from tests.integration.aws.conftest import ConfigWriter, unique
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(60)]
@@ -236,9 +238,8 @@ class TestSQSJobs:
         )
         function = "fifo_worker" if job_type is OrderJob else "worker"
         adapter = LambdaRuntime(function=function, jobs=[WelcomeJob, OrderJob])
-        consumer = Project.load(
-            str(config_path), environment="test", code_path=str(tmp_path)
-        ).compose(adapter)
+        project = Project.load(str(config_path), environment="test", code_path=str(tmp_path))
+        consumer = scanning(project, scanned_package(WelcomeJob, OrderJob)).compose(adapter)
         handler = adapter.mount(consumer)
         try:
             result = handler(event, None)

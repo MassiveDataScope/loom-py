@@ -44,7 +44,10 @@ from loom.testing import ManualTimer, Override
 from tests.helpers.composition import ProjectFactory, WithOverrides
 from tests.helpers.jobs import BROKER, InlineServiceFixture, JobActivity, JobsAdapter, job_project
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.package_writer import scanned_package
 from tests.unit.composition.doubles import AcmePingJob
+
+_PING = (scanned_package(AcmePingJob),)
 
 _CELERY = {"celery": BROKER}
 
@@ -69,7 +72,7 @@ class TestRegisteredJobService:
     def test_composing_celery_service_preserves_current_app(self, tmp_path: Path) -> None:
         before = current_app._get_current_object()
 
-        job_project(tmp_path, _CELERY).compose(CeleryRuntime(jobs=[AcmePingJob]))
+        job_project(tmp_path, _CELERY, packages=_PING).compose(CeleryRuntime(jobs=[AcmePingJob]))
 
         assert current_app._get_current_object() is before
 
@@ -81,7 +84,7 @@ class TestRegisteredJobService:
     async def test_application_closes_its_celery_service_once(
         self, tmp_path: Path, config: dict[str, Any], job_service: str | None
     ) -> None:
-        project = job_project(tmp_path, config, job_service)
+        project = job_project(tmp_path, config, job_service, packages=_PING)
         application = project.compose(CeleryRuntime(jobs=[AcmePingJob]))
         assert [resource.kind for resource in application.resources].count(ResourceKind.CELERY) == 1
 
@@ -91,7 +94,7 @@ class TestRegisteredJobService:
             close.assert_called_once()
 
     def test_caller_service_has_no_celery_resource(self, tmp_path: Path) -> None:
-        application = job_project(tmp_path, _CELERY).compose(
+        application = job_project(tmp_path, _CELERY, packages=_PING).compose(
             WithOverrides(CeleryRuntime(jobs=[AcmePingJob]), _own_job_service)
         )
 
@@ -114,7 +117,7 @@ class TestRegisteredJobService:
 
     def test_the_worker_keeps_the_job_service_a_module_registered(self, tmp_path: Path) -> None:
         # A celery section would otherwise register the Celery service.
-        project = job_project(tmp_path, _CELERY)
+        project = job_project(tmp_path, _CELERY, packages=_PING)
 
         application = project.compose(
             WithOverrides(CeleryRuntime(jobs=[AcmePingJob]), _own_job_service)
