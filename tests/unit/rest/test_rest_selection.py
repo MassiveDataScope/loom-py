@@ -209,6 +209,17 @@ class TestSelection:
 
         assert selection.published_keys == ()
 
+    def test_a_served_interface_holds_only_its_own_disabled_routes(
+        self, rest_interface: RestInterfaceFactory
+    ) -> None:
+        users = rest_interface(_GET)
+        orders = rest_interface(_POST, prefix="/orders", name="Orders")
+        sources = RouteSources.from_interfaces(python=[users, orders])
+
+        selection = sources.select_routes(served={orders}, disabled=[("GET", "/users/{user_id}")])
+
+        assert selection.python == sources.select_routes(served={orders}).python
+
     def test_a_yaml_interface_may_redeclare_a_disabled_python_route(
         self, rest_interface: RestInterfaceFactory
     ) -> None:

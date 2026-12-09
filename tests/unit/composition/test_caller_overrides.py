@@ -24,7 +24,6 @@ from loom.core.config import ConfigContext
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.job.job import Job
 from loom.core.observability.observability import Observability
 from loom.core.stores.catalog import StoreCatalog, StoreKey
 from loom.core.stores.repository import RepositoryBuilder
@@ -40,13 +39,6 @@ from tests.helpers.composition import (
     composition_project,
     uow_factory,
 )
-from tests.helpers.package_writer import scanned_package
-
-
-class _OverrideJob(Job[int]):
-    def execute(self) -> int:
-        return 1
-
 
 _RESERVED: list[BindingKey] = [
     SessionManager,
@@ -77,11 +69,11 @@ def _worker(tmp_path: Path, module: Callable[[LoomContainer], None]) -> Applicat
                 "stores": {"ledger": {"backend": "mongo", "url": "mongodb://ledger"}},
             }
         ),
-        app=AppConfig(name="worker", packages=[scanned_package(_OverrideJob)]),
+        app=AppConfig(name="worker"),
         code_path=tmp_path,
         config_root=tmp_path,
     )
-    return project.compose(WithOverrides(CeleryRuntime(jobs=[_OverrideJob]), module))
+    return project.compose(WithOverrides(CeleryRuntime(), module))
 
 
 def _assert_reserved(error: ReservedBindingError, key: BindingKey) -> None:

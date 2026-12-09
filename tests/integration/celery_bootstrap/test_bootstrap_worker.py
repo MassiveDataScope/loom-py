@@ -25,7 +25,7 @@ from loom.core.observability.observability import Observability
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.core.use_case import Agent, Mcp
 from loom.core.use_case.use_case import UseCase
-from tests.helpers.package_writer import scanned_package
+from tests.helpers.package_writer import ScanPackage
 
 # ---------------------------------------------------------------------------
 # Jobs used in tests
@@ -75,9 +75,6 @@ class _LookUpKnowledgeUseCase(UseCase[object, object]):
 # ---------------------------------------------------------------------------
 
 
-_JOBS = scanned_package(_DoubleSyncJob, _UpperJob)
-
-
 @pytest.fixture
 def write_worker_config(tmp_path: Path) -> Callable[[str], str]:
     """Write a minimal eager worker YAML scanning the given package; return its path."""
@@ -105,9 +102,9 @@ def write_worker_config(tmp_path: Path) -> Callable[[str], str]:
 
 
 @pytest.fixture
-def worker_config(write_worker_config: Callable[[str], str]) -> str:
+def worker_config(write_worker_config: Callable[[str], str], scanned_package: ScanPackage) -> str:
     """The minimal eager worker YAML scanning this module's jobs."""
-    return write_worker_config(_JOBS)
+    return write_worker_config(scanned_package(_DoubleSyncJob, _UpperJob))
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +152,7 @@ class TestBootstrapWorkerResult:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         cfg: dict[str, Any] = {
-            "app": {"name": "worker", "packages": [_JOBS]},
+            "app": {"name": "worker"},
             "observability": {"log": {"enabled": False}},
             "celery": {
                 "broker_url": "memory://",
@@ -202,7 +199,7 @@ class TestBootstrapWorkerResult:
             classmethod(_fake_from_config),
         )
 
-        result = bootstrap_worker(str(config_file), jobs=[_DoubleSyncJob], environment="staging")
+        result = bootstrap_worker(str(config_file), environment="staging")
         assert isinstance(result, WorkerBootstrapResult)
         assert captured["config"].log.enabled is False
         assert captured["environment"] is Environment.STAGING
@@ -211,7 +208,7 @@ class TestBootstrapWorkerResult:
         self, tmp_path: Path
     ) -> None:
         cfg: dict[str, Any] = {
-            "app": {"name": "worker", "packages": [_JOBS]},
+            "app": {"name": "worker"},
             "celery": {"broker_url": "memory://", "result_backend": "cache+memory://"},
             "stores": {
                 "default": {
@@ -225,7 +222,7 @@ class TestBootstrapWorkerResult:
         config_file.write_text(yaml.dump(cfg))
 
         with pytest.raises(DeployCheckError) as caught:
-            bootstrap_worker(str(config_file), jobs=[_DoubleSyncJob], environment="production")
+            bootstrap_worker(str(config_file), environment="production")
 
         assert [result.id for result in caught.value.results] == [CURSOR_SIGNING_CHECK]
 
@@ -258,7 +255,7 @@ class TestBootstrapWorkerRejectsAgentMarkers:
     """T402: a task worker never builds an AI runtime, so it refuses at start-up."""
 
     def test_a_use_case_declaring_agent_aborts_bootstrap(
-        self, write_worker_config: Callable[[str], str]
+        self, write_worker_config: Callable[[str], str], scanned_package: ScanPackage
     ) -> None:
         config = write_worker_config(scanned_package(_NotifyIncidentUseCase))
         with pytest.raises(AgentCompilationError) as excinfo:
@@ -279,7 +276,7 @@ class TestBootstrapWorkerRejectsMcpMarkers:
     """
 
     def test_a_use_case_declaring_mcp_aborts_bootstrap(
-        self, write_worker_config: Callable[[str], str]
+        self, write_worker_config: Callable[[str], str], scanned_package: ScanPackage
     ) -> None:
         config = write_worker_config(scanned_package(_LookUpKnowledgeUseCase))
         with pytest.raises(AgentCompilationError) as excinfo:

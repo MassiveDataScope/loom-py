@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from loom.celery.runtime import CeleryRuntime
-from loom.composition import Application
+from loom.composition import Application, Runtime
 from loom.composition.checked import CheckedProject
 from loom.composition.project import Project
 from loom.core.config import ConfigError
@@ -18,7 +18,7 @@ from loom.core.stores.repository import RepositoryCatalog
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
-from tests.helpers.package_writer import PackageWriter, scanned_package
+from tests.helpers.package_writer import PackageWriter, ScanPackage
 
 _MODEL = (
     "from loom.core.model import BaseModel, ColumnField\n"
@@ -58,6 +58,12 @@ _LAMBDA = (
     "        job: AcmeJob\n"
     "        identity:\n"
     "          subject: acme-system\n"
+)
+
+_JOBS_LAMBDA = (
+    "sqs:\n  queues:\n    jobs:\n      url: https://sqs.eu-west-1.amazonaws.com/1/jobs\n"
+    "lambda:\n  handler: acme.handler\n  functions:\n    worker:\n      trigger:\n"
+    "        source: jobs\n        queue:\n          name: jobs\n"
 )
 
 
@@ -134,19 +140,36 @@ class TestWorkerDiscoveryErrors:
 
         assert isinstance(error.value.__cause__, ImportError)
 
+    @pytest.mark.parametrize(
+        ("runtime", "sections"),
+        [
+            pytest.param(lambda: CeleryRuntime(jobs=[_AcmeExplicitJob]), _CELERY, id="celery"),
+            pytest.param(
+                lambda: LambdaRuntime(function="worker", jobs=[_AcmeExplicitJob]),
+                _JOBS_LAMBDA,
+                id="lambda-jobs",
+            ),
+        ],
+    )
     def test_an_explicit_job_the_scan_does_not_find_is_refused(
-        self, write_config: Callable[[str, str], str]
+        self,
+        write_config: Callable[[str, str], str],
+        runtime: Callable[[], Runtime],
+        sections: str,
     ) -> None:
-        project = Project.load(write_config("[]", _CELERY), environment="test")
+        project = Project.load(write_config("[]", sections), environment="test")
 
         with pytest.raises(
             UndiscoveredJob,
             match=r"jobs= names _AcmeExplicitJob, which app\.packages does not discover",
         ):
-            project.compose(CeleryRuntime(jobs=[_AcmeExplicitJob]))
+            project.compose(runtime())
 
     def test_explicit_jobs_keep_the_discovered_ones_executable(
-        self, write_config: Callable[[str, str], str], write_package: PackageWriter
+        self,
+        write_config: Callable[[str, str], str],
+        write_package: PackageWriter,
+        scanned_package: ScanPackage,
     ) -> None:
         write_package("acme_shared", {"jobs.py": _JOB})
         packages = f"[acme_shared, {scanned_package(_AcmeExplicitJob)}]"

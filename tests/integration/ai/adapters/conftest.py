@@ -27,7 +27,7 @@ from tests.helpers.ai import CountingEngineProvider
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import WithOverrides, composition_project
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
-from tests.helpers.package_writer import scanned_package
+from tests.helpers.package_writer import ScanPackage
 from tests.integration.ai.adapters.doubles import (
     AGENT,
     SERVER,
@@ -114,7 +114,9 @@ def engines(
 
 
 @pytest.fixture
-def project(tmp_path: Path, island: FakeAwsIsland) -> Iterator[Project]:
+def project(
+    tmp_path: Path, island: FakeAwsIsland, scanned_package: ScanPackage
+) -> Iterator[Project]:
     """A Lambda jobs function ``worker`` with ``pricing`` configured and two agent artefacts.
 
     Its SQS client is a stand-in for the test's duration.
@@ -138,20 +140,15 @@ def project(tmp_path: Path, island: FakeAwsIsland) -> Iterator[Project]:
     }
     yield composition_project(
         ConfigContext.from_dict(document),
-        app=_scanning(AcmeMarket),
+        app=_scanning(scanned_package(AcmeMarket)),
         code_path=tmp_path,
         config_root=tmp_path,
     )
 
 
-def _scanning(*use_cases: type) -> AppConfig:
-    """The worker application, its scan of ``app.packages`` finding *use_cases*."""
-    return AppConfig(
-        name="acme-adapters",
-        entry=WORKER,
-        job_service="inline",
-        packages=[scanned_package(*use_cases)],
-    )
+def _scanning(package: str) -> AppConfig:
+    """The worker application, its scan of ``app.packages`` reading *package*."""
+    return AppConfig(name="acme-adapters", entry=WORKER, job_service="inline", packages=[package])
 
 
 def binding(port: type, adapter: object) -> Callable[[LoomContainer], None]:
@@ -162,7 +159,9 @@ def binding(port: type, adapter: object) -> Callable[[LoomContainer], None]:
 
 
 @pytest.fixture
-def compose(project: Project, engines: CountingEngineProvider) -> Compose:
+def compose(
+    project: Project, engines: CountingEngineProvider, scanned_package: ScanPackage
+) -> Compose:
     """Compose the Lambda function ``worker`` (or *host*) over *use_cases* with the ports bound.
 
     ``quotes`` and ``advice`` default to the adapters declaring ``Mcp('pricing')``
@@ -176,7 +175,8 @@ def compose(project: Project, engines: CountingEngineProvider) -> Compose:
         advice: object = AcmeAnalystAdvice,
         host: object | None = None,
     ) -> Application:
-        scanning = dataclasses.replace(project, app=_scanning(*(use_cases or (AcmeMarket,))))
+        package = scanned_package(*(use_cases or (AcmeMarket,)))
+        scanning = dataclasses.replace(project, app=_scanning(package))
         return scanning.compose(
             WithOverrides(
                 host or LambdaRuntime(),

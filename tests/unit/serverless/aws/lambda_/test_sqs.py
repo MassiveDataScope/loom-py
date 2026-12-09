@@ -40,7 +40,7 @@ from loom.testing import RecordingJobTransport
 from tests.helpers.composition import composition_project
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.loops import RecordedLoops
-from tests.helpers.package_writer import scanned_package
+from tests.helpers.package_writer import ScanPackage
 from tests.unit.serverless.aws.lambda_._probe import Probe
 from tests.unit.serverless.aws.lambda_._records import WORKER, RecordFactory, with_worker
 
@@ -511,6 +511,7 @@ print([name for name in loaded if name in sys.modules])
         record: RecordFactory,
         jobs: dict[str, Any],
         failed: list[Any],
+        scanned_package: ScanPackage,
     ) -> None:
         """A timed-out record is retried; the ``jobs:`` section lifts the declared limit."""
 

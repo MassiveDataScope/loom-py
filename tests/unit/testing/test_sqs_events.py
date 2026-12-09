@@ -22,7 +22,7 @@ from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
 from tests.helpers.delegation import acting_as
 from tests.helpers.jobs import SQSClient, sqs_service
-from tests.helpers.package_writer import scanned_package
+from tests.helpers.package_writer import ScanPackage
 from tests.helpers.sqs import FakeSqs
 
 pytestmark = pytest.mark.timeout(30)
@@ -52,7 +52,7 @@ def sqs() -> FakeSqs:
 
 @pytest.fixture
 def handler(
-    tmp_path: Path, sqs: FakeSqs, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, sqs: FakeSqs, monkeypatch: pytest.MonkeyPatch, scanned_package: ScanPackage
 ) -> Iterator[LambdaHandler]:
     project = composition_project(
         ConfigContext.from_dict(

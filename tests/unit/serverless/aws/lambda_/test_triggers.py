@@ -31,7 +31,7 @@ from loom.testing.serverless import QueueableEvent
 from tests.helpers.aws import ACCOUNT
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
-from tests.helpers.package_writer import scanned_package
+from tests.helpers.package_writer import ScanPackage
 from tests.helpers.sqs import FakeSqs, queue_url
 from tests.unit.serverless.aws.lambda_._records import consumed_queues
 
@@ -114,7 +114,7 @@ def sqs() -> FakeSqs:
 
 
 @pytest.fixture
-def serve(tmp_path: Path, island: FakeAwsIsland) -> Iterator[Serve]:
+def serve(tmp_path: Path, island: FakeAwsIsland, scanned_package: ScanPackage) -> Iterator[Serve]:
     """Compose the function *name* of the given *trigger* and bind its handler."""
     adapters: list[LambdaRuntime] = []
 

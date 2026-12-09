@@ -20,7 +20,7 @@ from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
 from tests.helpers.aws import ACCOUNT, OTHER_REGION
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
-from tests.helpers.package_writer import scanned_package
+from tests.helpers.package_writer import ScanPackage
 from tests.helpers.sqs import FakeSqs, queue_url
 from tests.unit.serverless.aws.lambda_._records import (
     WORKER,
@@ -92,7 +92,9 @@ def sqs(request: pytest.FixtureRequest) -> FakeSqs:
 
 
 @pytest.fixture
-def serve(tmp_path: Path, sqs: FakeSqs, monkeypatch: pytest.MonkeyPatch) -> Iterator[Serve]:
+def serve(
+    tmp_path: Path, sqs: FakeSqs, monkeypatch: pytest.MonkeyPatch, scanned_package: ScanPackage
+) -> Iterator[Serve]:
     adapters: list[LambdaRuntime] = []
 
     def build(abandoned: str = "dead_letter", *, fifo: bool = False) -> LambdaHandler:

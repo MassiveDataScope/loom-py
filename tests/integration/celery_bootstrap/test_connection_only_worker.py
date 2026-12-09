@@ -26,13 +26,11 @@ from sqlalchemy.pool import NullPool
 from loom.celery.runtime import CeleryRuntime
 from loom.composition import AppConfig
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.model.types import Integer
 from loom.stores.sqlalchemy.schema import compile_all, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.composition import composition_project
-from tests.helpers.package_writer import scanned_package
 
 URI_ENV = "LOOM_PG_IT_URI"
 _TABLE = "connection_only_unserved"
@@ -52,11 +50,6 @@ def _restored_registry() -> Iterator[None]:
     """Drop the unserved model from the process-wide metadata after the test."""
     yield
     reset_registry()
-
-
-class _RawSqlJob(Job[int]):
-    def execute(self) -> int:
-        return 1
 
 
 def _database() -> str:
@@ -102,11 +95,11 @@ def _worker(tmp_path: Path, url: str) -> Any:
                 "celery": {"broker_url": "memory://", "result_backend": "cache+memory://"},
             }
         ),
-        app=AppConfig(name="worker", packages=[scanned_package(_RawSqlJob)]),
+        app=AppConfig(name="worker"),
         code_path=tmp_path,
         config_root=tmp_path,
     )
-    return project.compose(CeleryRuntime(jobs=[_RawSqlJob]))
+    return project.compose(CeleryRuntime())
 
 
 async def _connections(database: str, name: str) -> int:

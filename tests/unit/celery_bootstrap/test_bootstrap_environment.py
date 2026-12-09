@@ -19,9 +19,7 @@ from loom.core.config.checks import EMBEDDED_PASSWORD_CHECK
 from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
-from loom.core.job.job import Job
 from tests.helpers.loggers import CapturedLog
-from tests.helpers.package_writer import scanned_package
 
 _CELERY = {
     "broker_url": "memory://",
@@ -30,13 +28,8 @@ _CELERY = {
 }
 
 
-class _SyncJob(Job[int]):
-    def execute(self, value: int = 0) -> int:
-        return value * 2
-
-
 def _write(path: Path, document: dict[str, object]) -> str:
-    document.setdefault("app", {"name": "worker", "packages": [scanned_package(_SyncJob)]})
+    document.setdefault("app", {"name": "worker"})
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
     return str(path)
 
@@ -46,7 +39,7 @@ class TestBootstrapEnvironment:
         _write(tmp_path / "base.yaml", {"celery": _CELERY})
         _write(tmp_path / "staging.yaml", {"celery": {"broker_url": "memory://staging"}})
 
-        result = bootstrap_worker(config_dir=str(tmp_path), environment="staging", jobs=[_SyncJob])
+        result = bootstrap_worker(config_dir=str(tmp_path), environment="staging")
 
         assert result.celery_app.conf.broker_url == "memory://staging"
 
@@ -56,7 +49,7 @@ class TestBootstrapEnvironment:
         config = _write(tmp_path / "worker.yaml", {"celery": _CELERY})
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "development")
 
-        result = bootstrap_worker(config, jobs=[_SyncJob])
+        result = bootstrap_worker(config)
 
         assert result.container.resolve(Environment) is Environment.DEVELOPMENT
 
@@ -66,14 +59,14 @@ class TestBootstrapEnvironment:
         config = _write(
             tmp_path / "worker.yaml",
             {
-                "app": {"name": "worker", "packages": [scanned_package(_SyncJob)]},
+                "app": {"name": "worker"},
                 "celery": _CELERY,
                 "acme": {"url": "postgresql://user:hunter2@db/app"},
             },
         )
 
         with caplog.at_level(logging.WARNING, logger="loom.core.checks"):
-            bootstrap_worker(config, environment="production", jobs=[_SyncJob])
+            bootstrap_worker(config, environment="production")
 
         messages = CapturedLog(caplog).rendered_text
         assert EMBEDDED_PASSWORD_CHECK in messages
@@ -84,7 +77,7 @@ class TestBootstrapEnvironment:
         config = _write(tmp_path / "base.yaml", {"celery": _CELERY})
 
         with pytest.raises(ConfigError, match="config_dir"):
-            bootstrap_worker(config, config_dir=str(tmp_path), jobs=[_SyncJob])
+            bootstrap_worker(config, config_dir=str(tmp_path))
 
     def test_a_removed_logger_key_stops_the_worker(self, tmp_path: Path) -> None:
         observability = {"log": {"environment": "dev"}}
@@ -93,7 +86,7 @@ class TestBootstrapEnvironment:
         )
 
         with pytest.raises(ConfigError, match="environment"):
-            bootstrap_worker(config, environment="development", jobs=[_SyncJob])
+            bootstrap_worker(config, environment="development")
 
     def test_an_override_variable_reaches_the_worker(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -101,6 +94,6 @@ class TestBootstrapEnvironment:
         config = _write(tmp_path / "worker.yaml", {"celery": _CELERY})
         monkeypatch.setenv("LOOM__CELERY__BROKER_URL", "memory://overridden")
 
-        result = bootstrap_worker(config, environment="development", jobs=[_SyncJob])
+        result = bootstrap_worker(config, environment="development")
 
         assert result.celery_app.conf.broker_url == "memory://overridden"

@@ -22,7 +22,7 @@ from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import LambdaEvent
 from tests.helpers.composition import scanning
 from tests.helpers.jobs import JobsAdapter
-from tests.helpers.package_writer import scanned_package
+from tests.helpers.package_writer import ScanPackage
 from tests.integration.aws.conftest import ConfigWriter, unique
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(60)]
@@ -229,6 +229,7 @@ class TestSQSJobs:
         config_path: Path,
         tmp_path: Path,
         job_type: type[Job[Any]],
+        scanned_package: ScanPackage,
     ) -> None:
         _dispatch(producer, job_type)
         queue = queues.queue_for(job_type)

@@ -17,8 +17,6 @@ import yaml
 
 import loom.celery.bootstrap as boot
 from loom.core.config import ConfigError
-from loom.core.job.job import Job
-from tests.helpers.package_writer import scanned_package
 
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
@@ -44,11 +42,6 @@ assert any(name.endswith("PureJob") for name in app.tasks), sorted(app.tasks)
 """
 
 
-class _PureJob(Job[int]):
-    def execute(self, value: int = 0) -> int:
-        return value * 2
-
-
 def _run_in_clean_interpreter(script: str, *args: str) -> subprocess.CompletedProcess[str]:
     """Run ``script`` in a fresh interpreter that can see the repository ``src``."""
     env = {**os.environ, "PYTHONPATH": str(_SRC)}
@@ -61,10 +54,10 @@ def _run_in_clean_interpreter(script: str, *args: str) -> subprocess.CompletedPr
     )
 
 
-def _write_worker_config(tmp_path: Path, package: str, extra: dict[str, Any] | None = None) -> Path:
-    """Write a worker YAML config scanning *package*, with an in-memory broker, no database."""
+def _write_worker_config(tmp_path: Path, extra: dict[str, Any] | None = None) -> Path:
+    """Write a worker YAML config with an in-memory broker and no database section."""
     cfg: dict[str, Any] = {
-        "app": {"name": "worker", "packages": [package]},
+        "app": {"name": "worker"},
         "celery": {
             "broker_url": "memory://",
             "result_backend": "cache+memory://",
@@ -82,7 +75,9 @@ class TestBootstrapWithoutSqlAlchemy:
         self, tmp_path: Path
     ) -> None:
         """A worker whose config has no ``database`` section boots with ``sqlalchemy`` hidden."""
-        config_path = _write_worker_config(tmp_path, "_pure_jobs")
+        config_path = _write_worker_config(
+            tmp_path, {"app": {"name": "worker", "packages": ["_pure_jobs"]}}
+        )
 
         result = _run_in_clean_interpreter(_CREATE_APP_SCRIPT, str(config_path))
 
@@ -96,7 +91,6 @@ class TestBootstrapWithoutSqlAlchemy:
         monkeypatch.setitem(sys.modules, "sqlalchemy", None)
         config_path = _write_worker_config(
             tmp_path,
-            scanned_package(_PureJob),
             {
                 "stores": {
                     "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///test.db"}
@@ -105,4 +99,4 @@ class TestBootstrapWithoutSqlAlchemy:
         )
 
         with pytest.raises(ConfigError, match=r"loom-kernel\[sqlalchemy\]"):
-            boot.bootstrap_worker(str(config_path), jobs=[_PureJob])
+            boot.bootstrap_worker(str(config_path))

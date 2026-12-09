@@ -11,17 +11,10 @@ pytest.importorskip("celery")
 from loom.celery.runtime import CeleryRuntime  # noqa: E402
 from loom.composition import AppConfig  # noqa: E402
 from loom.core.config import ConfigContext, ConfigError  # noqa: E402
-from loom.core.job.job import Job  # noqa: E402
 from loom.core.stores.uow.abc import UnitOfWorkFactory  # noqa: E402
 from tests.helpers.composition import composition_project, uow_factory  # noqa: E402
-from tests.helpers.package_writer import scanned_package
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
-
-
-class _PingJob(Job[int]):
-    def execute(self) -> int:
-        return 1
 
 
 def _resolve_uow_factory(config: dict[str, Any]) -> UnitOfWorkFactory | None:
@@ -30,9 +23,9 @@ def _resolve_uow_factory(config: dict[str, Any]) -> UnitOfWorkFactory | None:
         ConfigContext.from_dict(
             {"celery": {"broker_url": "memory://", "result_backend": "cache+memory://"}, **config}
         ),
-        app=AppConfig(name="worker", packages=[scanned_package(_PingJob)]),
+        app=AppConfig(name="worker"),
     )
-    return uow_factory(project.compose(CeleryRuntime(jobs=[_PingJob])))
+    return uow_factory(project.compose(CeleryRuntime()))
 
 
 def _pool(config: dict[str, Any]) -> Any:

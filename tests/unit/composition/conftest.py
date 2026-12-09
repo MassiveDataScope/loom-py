@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import sys
 import types
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 import pytest_asyncio
@@ -110,6 +112,8 @@ from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 
+from catalogue_extra import ArchiveOrders
+
 
 class Order(BaseModel):
     __tablename__ = "catalogue_orders"
@@ -157,7 +161,10 @@ class StockProduct(UseCase[Product, Product]):
 
 class Orders(RestInterface[Order]):
     prefix = "/orders"
-    routes = (RestRoute(use_case=CountOrders, method="GET", path="/count"),)
+    routes = (
+        RestRoute(use_case=CountOrders, method="GET", path="/count"),
+        RestRoute(use_case=ArchiveOrders, method="POST", path="/archive"),
+    )
 
 
 class Customers(RestInterface[Customer]):
@@ -187,6 +194,24 @@ class TallyJob(Job[int]):
         return len(page.items)
 """
 
+_CATALOGUE_EXTRA_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+from loom.core.use_case.keys import use_case_key
+from loom.core.use_case.use_case import UseCase
+
+
+class Supplier(BaseModel):
+    __tablename__ = "catalogue_suppliers"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=40)
+
+
+@use_case_key("catalogue-archive")
+class ArchiveOrders(UseCase[object, int]):
+    async def execute(self) -> int:
+        return 0
+"""
+
 
 @pytest.fixture
 def mount_function(catalogue_config: str) -> Iterator[Callable[[str], LambdaTestClient]]:
@@ -206,12 +231,15 @@ def mount_function(catalogue_config: str) -> Iterator[Callable[[str], LambdaTest
 def catalogue_config(tmp_path: Path, write_package: PackageWriter) -> str:
     """The configuration of an application whose compositions all read the same declarations.
 
-    Orders writes its route, Customers generates every operation and has its
-    list disabled, Products generates only list and get, ``ping`` is declared
-    in YAML, ``catalogue-stock`` is a keyed use case no route serves, and two
-    jobs are discovered. Lambda declares one HTTP function per grouping, a
-    ``jobs`` function and an event function.
+    Orders writes two routes, ``/orders/archive`` disabled, whose use case
+    lives outside ``app.packages``; Customers generates every operation and has
+    its list disabled, Products generates only list and get, ``ping`` is
+    declared in YAML, and so is ``suppliers``, generating only list over a model
+    outside ``app.packages``. ``catalogue-stock`` is a keyed use case no route
+    serves, and two jobs are discovered. Lambda declares one HTTP function per
+    grouping, a ``jobs`` function, an event function and a schedule function.
     """
+    write_package("catalogue_extra", {"__init__.py": _CATALOGUE_EXTRA_SOURCE})
     write_package("catalogue_app", {"__init__.py": _CATALOGUE_SOURCE})
     document = {
         "app": {
@@ -219,14 +247,23 @@ def catalogue_config(tmp_path: Path, write_package: PackageWriter) -> str:
             "packages": ["catalogue_app"],
             "job_service": "inline",
             "rest": {
-                "disable_routes": [{"method": "GET", "path": "/customers/"}],
+                "disable_routes": [
+                    {"method": "GET", "path": "/customers/"},
+                    {"method": "POST", "path": "/orders/archive"},
+                ],
                 "interfaces": {
                     "ping": {
                         "prefix": "/ping",
                         "routes": [
                             {"use_case": "catalogue_app:Ping", "method": "GET", "path": "/"}
                         ],
-                    }
+                    },
+                    "suppliers": {
+                        "prefix": "/suppliers",
+                        "auto": True,
+                        "model": "catalogue_extra:Supplier",
+                        "include": ["list"],
+                    },
                 },
             },
         },
@@ -242,12 +279,22 @@ def catalogue_config(tmp_path: Path, write_package: PackageWriter) -> str:
             "functions": {
                 "orders": {"trigger": {"source": "http", "interfaces": ["Orders"]}},
                 "catalogue": {
-                    "trigger": {"source": "http", "interfaces": ["Customers", "Products", "ping"]}
+                    "trigger": {
+                        "source": "http",
+                        "interfaces": ["Customers", "Products", "ping", "suppliers"],
+                    }
                 },
                 "worker": {"trigger": jobs_trigger()},
                 "notify": {
                     "trigger": {
                         "source": "eventbridge",
+                        "job": "NoteJob",
+                        "identity": {"subject": "catalogue-system"},
+                    }
+                },
+                "nightly": {
+                    "trigger": {
+                        "source": "schedule",
                         "job": "NoteJob",
                         "identity": {"subject": "catalogue-system"},
                     }
@@ -265,3 +312,10 @@ def catalogue_config(tmp_path: Path, write_package: PackageWriter) -> str:
 def catalogue_project(catalogue_config: str) -> Project:
     """The catalogue application, loaded once for the test."""
     return Project.load(catalogue_config, environment="test")
+
+
+@pytest.fixture
+def catalogue_app(catalogue_project: Project) -> ModuleType:
+    """The ``catalogue_app`` package the catalogue application scans, to reach its models."""
+    del catalogue_project
+    return importlib.import_module("catalogue_app")

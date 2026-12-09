@@ -19,7 +19,6 @@ from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing.http_harness import _HarnessRuntime
 from tests.helpers import acme_callbacks, acme_installers, acme_unbound_callbacks
 from tests.helpers.composition import composition_project
-from tests.helpers.package_writer import scanned_package
 from tests.unit.serverless.aws.lambda_._records import WORKER, with_worker
 
 _CELERY = {"broker_url": "memory://", "result_backend": "cache+memory://"}
@@ -38,12 +37,7 @@ def _project(tmp_path: Path, *modules: str, job_service: str = "celery") -> Proj
     document = with_worker({"celery": _CELERY})
     return composition_project(
         ConfigContext.from_dict(document),
-        app=AppConfig(
-            name="acme",
-            entry=WORKER,
-            job_service=job_service,
-            packages=[scanned_package(_AcmeJob), *modules],
-        ),
+        app=AppConfig(name="acme", entry=WORKER, job_service=job_service, packages=list(modules)),
         code_path=tmp_path,
         config_root=tmp_path,
     )
@@ -52,10 +46,8 @@ def _project(tmp_path: Path, *modules: str, job_service: str = "celery") -> Proj
 RECIPES = pytest.mark.parametrize(
     "recipe_of",
     [
-        pytest.param(lambda project: CeleryRuntime(jobs=[_AcmeJob]).recipe(project), id="celery"),
-        pytest.param(
-            lambda project: LambdaRuntime(jobs=[_AcmeJob]).recipe(project), id="lambda-jobs"
-        ),
+        pytest.param(lambda project: CeleryRuntime().recipe(project), id="celery"),
+        pytest.param(lambda project: LambdaRuntime().recipe(project), id="lambda-jobs"),
         pytest.param(
             lambda project: _HarnessRuntime(RouteSelection(), (), overrides=()).recipe(project),
             id="http-harness",
@@ -95,7 +87,7 @@ class TestJobServiceFromContext:
         project = _project(
             tmp_path, acme_callbacks.MODULE, job_service="loom.testing.jobs:RecordingJobTransport"
         )
-        adapter = CeleryRuntime(jobs=[_AcmeJob])
+        adapter = CeleryRuntime()
         service = project.compose(adapter).kernel.container.resolve(JobService)
 
         service.dispatch_after_commit(_AcmeJob, on_success=acme_callbacks.AcmePingCallback)
@@ -108,7 +100,7 @@ class TestLambdaJobCallbacks:
         self, tmp_path: Path
     ) -> None:
         project = _project(tmp_path, acme_callbacks.MODULE)
-        adapter = LambdaRuntime(jobs=[_AcmeJob])
+        adapter = LambdaRuntime()
         application = project.compose(adapter)
         service = application.kernel.container.resolve(JobService)
 
@@ -123,4 +115,4 @@ class TestLambdaJobCallbacks:
         project = _project(tmp_path, acme_unbound_callbacks.MODULE)
 
         with pytest.raises(BootstrapError, match="AcmeNeedsUnboundCallback"):
-            project.compose(LambdaRuntime(jobs=[_AcmeJob]))
+            project.compose(LambdaRuntime())
