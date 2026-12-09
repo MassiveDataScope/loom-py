@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ed25519
 from loom.core.config import FileResolver, load_config, section, with_default_resolvers
 from loom.core.config.errors import ConfigError
 from loom.core.model.redaction import Secret
-from loom.rest.auth import JwtIssuerConfig
+from loom.rest.auth.config import JwtIssuerConfig
 
 pytestmark = pytest.mark.usefixtures("clear_builtin_resolvers")
 

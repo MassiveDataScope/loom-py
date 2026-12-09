@@ -25,7 +25,8 @@ from loom.core.config.errors import ConfigError
 from loom.core.identity import Identity
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 from loom.core.stores.sql.service import NullSqlQueryService
-from loom.rest.auth import AuthenticationMiddleware, RequestCredentials
+from loom.rest.auth.abc import RequestCredentials
+from loom.rest.auth.middleware import AuthenticationMiddleware
 from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.sql import mount_sql_endpoints
 from loom.testing import make

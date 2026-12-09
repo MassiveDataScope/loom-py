@@ -21,7 +21,7 @@ from loom.core.introspection import (
     AppIntrospection,
     IntrospectionError,
 )
-from loom.rest.auth import Authenticator
+from loom.rest.auth.abc import Authenticator
 from loom.rest.fastapi.runtime import FastAPIRuntime
 
 

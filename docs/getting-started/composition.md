@@ -216,7 +216,7 @@ shortcuts over the composition:
 
 | Shortcut | Equivalent to |
 |---|---|
-| `loom.rest.fastapi.create_app(..., metrics_registry=, authenticator=)` | `create_app(..., runtime=FastAPIRuntime(metrics_registry=, authenticator=))` |
+| `loom.rest.fastapi.auto.create_app(..., metrics_registry=, authenticator=)` | `create_app(..., runtime=FastAPIRuntime(metrics_registry=, authenticator=))` |
 | `loom.celery.auto.create_app(..., jobs=, execution_observer=)` | `create_app(..., runtime=CeleryRuntime(jobs=, execution_observer=))` |
 | `loom.celery.bootstrap.bootstrap_worker(...)` | the same composition; returns `WorkerBootstrapResult` |
 

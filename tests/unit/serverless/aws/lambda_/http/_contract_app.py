@@ -35,7 +35,7 @@ from loom.core.identity import current_identity
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
-from loom.rest.auth import AuthenticationUnavailable
+from loom.rest.auth.errors import AuthenticationUnavailable
 from loom.rest.model import RestInterface, RestRoute
 
 SEEN: list[tuple[asyncio.AbstractEventLoop, object]] = []

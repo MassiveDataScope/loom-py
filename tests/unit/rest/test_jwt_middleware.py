@@ -23,7 +23,10 @@ from loom.core.config.convert import dump_config
 from loom.core.config.errors import ConfigError
 from loom.core.identity import current_identity
 from loom.core.model.redaction import Secret
-from loom.rest.auth import JwtAuthConfig, JwtAuthenticator, JwtAuthMiddleware, RequestCredentials
+from loom.rest.auth.abc import RequestCredentials
+from loom.rest.auth.config import JwtAuthConfig
+from loom.rest.auth.jwt import JwtAuthenticator
+from loom.rest.auth.middleware import JwtAuthMiddleware
 
 _SHARED_HS256 = secrets.token_urlsafe(32)
 _SECRET_PATH = str(pathlib.Path(tempfile.mkdtemp()) / "hs.key")

@@ -447,20 +447,8 @@ class TestSecretsContainment:
         assert sorted(present & set(_FORBIDDEN_KEYS)) == []
 
 
-class TestWiringIsReachable:
-    """The entry point is reachable from the pillar and works without agents."""
-
-    def test_is_exported_from_the_rest_pillar_when_loom_rest_fastapi_is_imported(self) -> None:
-        """``describe_fastapi_app`` is public API of ``loom.rest.fastapi``."""
-        import loom.rest.fastapi as rest_fastapi
-
-        assert rest_fastapi.describe_fastapi_app is describe_fastapi_app
-
-    def test_is_declared_in_all_when_loom_rest_fastapi_is_imported(self) -> None:
-        """The re-export is declared, not merely reachable."""
-        import loom.rest.fastapi as rest_fastapi
-
-        assert "describe_fastapi_app" in rest_fastapi.__all__
+class TestDescribeWithoutAgents:
+    """The entry point works without agents."""
 
     def test_describes_the_app_when_there_is_no_ai_section(self, tmp_path: Path) -> None:
         """An application without agents still describes its identity."""

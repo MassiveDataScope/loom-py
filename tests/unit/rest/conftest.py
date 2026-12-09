@@ -41,7 +41,7 @@ from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
 from loom.http.asgi import BodySizeLimitMiddleware
-from loom.rest.auth import Authenticator
+from loom.rest.auth.abc import Authenticator
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.config import RestRouteConfig

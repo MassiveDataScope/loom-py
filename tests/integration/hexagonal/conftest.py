@@ -28,8 +28,8 @@ from loom.core.di.container import LoomContainer
 from loom.core.identity import ANONYMOUS, NO_DELEGATION, Delegation, Identity
 from loom.core.job.envelope import JobEnvelope
 from loom.core.use_case.kinds import AGENT, MCP
-from loom.rest.auth import RequestCredentials
-from loom.rest.fastapi import FastAPIRuntime
+from loom.rest.auth.abc import RequestCredentials
+from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from tests.helpers.composition import Serving, WithOverrides, composition_project
 from tests.integration.hexagonal.adapters import gateway_root

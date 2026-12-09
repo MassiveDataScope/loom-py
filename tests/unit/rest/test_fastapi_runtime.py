@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from loom.composition import CompositionErrorCode, CompositionStateError, Project
 from loom.composition import create_app as compose
-from loom.rest.fastapi import create_app
+from loom.rest.fastapi.auto import create_app
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from tests.helpers.composition import ProjectFactory
 

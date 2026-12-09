@@ -173,7 +173,7 @@ def _as_key(key_id: str, entry: str | JwtPublicKey, algorithms: tuple[str, ...])
 
 
 class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """Validated settings for :class:`~loom.rest.auth.JwtAuthMiddleware`.
+    """Validated settings for :class:`~loom.rest.auth.middleware.JwtAuthMiddleware`.
 
     Binds from the ``app.rest.auth.jwt`` config section.  Validation runs on
     construction (fail-fast): exactly one key source, each algorithm fit for
@@ -360,7 +360,7 @@ def _verifier_keys(issuer: JwtIssuerConfig, previous: Mapping[str, JwtPublicKey]
 
 
 class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """Validated settings for :class:`~loom.rest.auth.JwtIssuer`.
+    """Validated settings for :class:`~loom.rest.auth.issuer.JwtIssuer`.
 
     Separate from :class:`JwtAuthConfig` on purpose, and not a few extra fields
     on it: a service that only verifies must have no configuration path through

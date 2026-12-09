@@ -32,7 +32,7 @@ from loom.core.logger import LogRuntime
 from loom.core.observability.observability import Observability
 from loom.core.stores import LAMBDA_PROFILE
 from loom.core.stores.sql import SqlConfig
-from loom.rest.auth import Authenticator
+from loom.rest.auth.abc import Authenticator
 from loom.rest.compiler import CompiledRoute
 from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi._exclusions import verify_exclusion_paths

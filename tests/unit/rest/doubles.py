@@ -12,7 +12,7 @@ from loom.core.identity import Identity
 from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationField
 from loom.core.observability.event import LifecycleEvent
 from loom.core.use_case.use_case import UseCase
-from loom.rest.auth import Authenticator, RequestCredentials
+from loom.rest.auth.abc import Authenticator, RequestCredentials
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import DeclaredFields, PaginationMode, RestInterface, RestRoute
 from loom.rest.selection import RouteSelection

@@ -941,7 +941,7 @@ the duplicate declaration instead.
 > duplicate is removed. This applies whether or not any YAML interface is in
 > use.
 
-Build the application with `loom.rest.fastapi.create_app` from its YAML
+Build the application with `loom.rest.fastapi.auto.create_app` from its YAML
 configuration. To exercise explicit Python and configuration-declared interfaces
 in a test, use `loom.testing.HttpTestHarness.build_app`.
 

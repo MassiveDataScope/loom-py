@@ -53,11 +53,8 @@ from loom.prometheus import PrometheusExecutionObserver
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.prometheus.middleware import PrometheusMiddleware
 from loom.rest import discovery
-from loom.rest.auth import (
-    Authenticator,
-    JwtAuthConfig,
-)
-from loom.rest.auth.config import DEFAULT_EXCLUDE_PATHS
+from loom.rest.auth.abc import Authenticator
+from loom.rest.auth.config import DEFAULT_EXCLUDE_PATHS, JwtAuthConfig
 from loom.rest.cors import CorsConfig
 from loom.rest.fastapi._auto_ai import _bind_agent_surfaces
 from loom.rest.fastapi._auto_auth import (

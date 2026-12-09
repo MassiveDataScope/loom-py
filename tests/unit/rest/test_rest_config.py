@@ -580,16 +580,6 @@ class TestFieldDefaultsMatchThePythonRoute:
         )
 
 
-class TestRestInterfaceConfigErrorIsPublic:
-    """L3: the only exception a config-error handler needs is reachable from loom.rest."""
-
-    def test_reexported_from_loom_rest(self) -> None:
-        import loom.rest
-
-        assert loom.rest.RestInterfaceConfigError is RestInterfaceConfigError
-        assert "RestInterfaceConfigError" in loom.rest.__all__
-
-
 class TestDeclaredColumns:
     def test_column_names_and_all_reach_the_interface_and_route(self) -> None:
         raw = {

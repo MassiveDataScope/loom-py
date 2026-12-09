@@ -19,15 +19,15 @@ from loom.core.identity import Identity
 from loom.core.identity.issuer import IssuedToken, TokenIssuer
 from loom.core.log_names import LogField
 from loom.core.model.redaction import Secret
-from loom.rest.auth import (
+from loom.rest.auth.abc import RequestCredentials
+from loom.rest.auth.config import (
+    ATTRIBUTE_CLAIM_PREFIX,
     JwtAuthConfig,
-    JwtAuthenticator,
-    JwtIssuer,
     JwtIssuerConfig,
     JwtPublicKey,
 )
-from loom.rest.auth.abc import RequestCredentials
-from loom.rest.auth.jwt import ATTRIBUTE_CLAIM_PREFIX
+from loom.rest.auth.issuer import JwtIssuer
+from loom.rest.auth.jwt import JwtAuthenticator
 from loom.rest.event import RestEvent
 from tests.helpers.loggers import CapturedLog, install_subject_key, user_hash
 

@@ -1,7 +1,7 @@
 """A built-in JWT setup that already meets loom's hardening, for tests.
 
 ``jwt_test_auth`` makes a fresh 32-byte HS256 secret and returns the matching
-:class:`~loom.rest.auth.JwtAuthConfig`, with an audience and an issuer, plus a
+:class:`~loom.rest.auth.config.JwtAuthConfig`, with an audience and an issuer, plus a
 minter for tokens that config accepts. A test then never trips the key-size,
 audience or issuer rules, and never commits a weak secret to the repository.
 """
