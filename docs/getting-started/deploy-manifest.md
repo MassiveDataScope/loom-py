@@ -197,8 +197,9 @@ loom deploy verify config/ --env production --function public
 ```
 
 It prints `lambda.functions.<name> composes` for each function, or exits 1 on
-the first one that does not, with `lambda.functions.<name> does not compose:
-<error>` on stderr. It resolves the placeholders the functions read, so it
+the first one that does not, with `lambda.functions.<name> cannot be composed:
+<error>` on stderr, the phrase `loom deploy manifest` and `loom check --deploy`
+print for a declaration start-up would refuse. It resolves the placeholders the functions read, so it
 needs the credentials the deployment has, and it may open what composing
 opens. It does not open the application: what only opening shows, such as
 reaching the database, is not checked; the manifest checks the queues a

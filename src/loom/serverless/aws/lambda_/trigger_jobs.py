@@ -2,23 +2,41 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import contextlib
+from collections.abc import Generator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from loom.core.config import ConfigError
+from loom.core.engine.errors import CompilationError
 from loom.core.engine.signature import ExecuteSignature
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.use_case.markers import marks_input
-from loom.serverless.aws.lambda_.functions import (
-    EventTrigger,
-    JobsTrigger,
-    UncomposableDeclaration,
-    declared_lambda,
-)
+from loom.serverless.aws.lambda_.functions import EventTrigger, JobsTrigger, declared_lambda
 
 if TYPE_CHECKING:
     from loom.composition.checked import CheckedProject
     from loom.composition.project import Project
     from loom.core.job.job import Job
+
+
+class UncomposableDeclaration(ConfigError):
+    """A declaration start-up would refuse to compose, reported against where it is written."""
+
+    @classmethod
+    @contextlib.contextmanager
+    def at(cls, where: str) -> Generator[None]:
+        """Report what start-up would refuse inside the block as this error, naming *where*.
+
+        Raises:
+            UncomposableDeclaration: A use case, job or REST declaration does
+                not compose; the fault is chained as the cause.
+        """
+        from loom.rest.selection import InterfaceCompilationError
+
+        try:
+            yield
+        except (CompilationError, InterfaceCompilationError, InvalidUse, InvalidValue) as exc:
+            raise cls(f"{where} cannot be composed: {exc}") from exc
 
 
 def trigger_job(
@@ -70,5 +88,5 @@ def check_triggers(project: Project | CheckedProject) -> None:
         return
     jobs = {job.__qualname__: job for job in project.discovered.jobs}
     for name, trigger in events.items():
-        with UncomposableDeclaration.reported_at(f"lambda.functions.{name}"):
+        with UncomposableDeclaration.at(f"lambda.functions.{name}"):
             trigger_job(name, trigger, jobs)

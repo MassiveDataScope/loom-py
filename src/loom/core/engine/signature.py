@@ -61,9 +61,10 @@ class ExecuteSignature:
         Raises:
             CompilationError: An annotation names something that cannot be resolved.
         """
+        hints = self._hints
         signature = inspect.signature(self.use_case.execute)
         return tuple(
-            ExecuteParameter(name, self._hints.get(name, param.annotation), param.default)
+            ExecuteParameter(name, hints.get(name, param.annotation), param.default)
             for name, param in signature.parameters.items()
             if name != "self" and param.kind not in _VARIADIC
         )

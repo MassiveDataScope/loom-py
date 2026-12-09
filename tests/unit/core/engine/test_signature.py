@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
+from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -54,6 +56,18 @@ _SETTLE_TRIGGER = make(
 
 _REFUSAL = r"^{}\.execute annotations cannot be resolved \("
 
+_DEFERRED = pytest.param(
+    lambda: UseCaseCompiler().compile(
+        import_module("tests.unit.core.engine._deferred_annotations").DeferredPayOrder
+    ),
+    "DeferredPayOrder",
+    NameError,
+    id="deferred-annotations",
+    marks=pytest.mark.skipif(
+        sys.version_info < (3, 14), reason="annotations are deferred from Python 3.14 (PEP 649)"
+    ),
+)
+
 
 class TestExecuteSignature:
     @pytest.mark.parametrize(
@@ -83,6 +97,7 @@ class TestExecuteSignature:
                 TypeError,
                 id="malformed-annotation",
             ),
+            _DEFERRED,
         ],
     )
     def test_every_reader_refuses_the_same_way(

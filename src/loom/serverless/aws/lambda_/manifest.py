@@ -27,12 +27,11 @@ from loom.serverless.aws.lambda_.functions import (
     JobsTrigger,
     LambdaFunction,
     SnsTrigger,
-    UncomposableDeclaration,
     declared_lambda,
     source_of,
 )
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
-from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
+from loom.serverless.aws.lambda_.trigger_jobs import UncomposableDeclaration, check_triggers
 
 MANIFEST_VERSION: Final = 3
 """Version of the manifest's schema; a change a consumer must handle bumps it."""
@@ -131,7 +130,7 @@ class _ManifestBuilder:
         self._functions = functions
         self._document = project.config.document()
         self._queues = queues
-        with UncomposableDeclaration.reported_at("app.rest declarations"):
+        with UncomposableDeclaration.at("app.rest declarations"):
             self._routes = RestRoutes(project)
 
     def function(self, name: str, function: LambdaFunction) -> FunctionManifest:
@@ -141,7 +140,7 @@ class _ManifestBuilder:
         trigger = function.trigger
         event: dict[str, Any]
         if isinstance(trigger, HttpTrigger):
-            with UncomposableDeclaration.reported_at(f"lambda.functions.{name}"):
+            with UncomposableDeclaration.at(f"lambda.functions.{name}"):
                 event = self._http_event(name)
         elif isinstance(trigger, EventTrigger) and not trigger.is_queued:
             event = self._direct_event(trigger)

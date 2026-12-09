@@ -40,6 +40,10 @@ Execution order for every request:
 `self.main_repo` is the repository for the model declared in `UseCase[Model, ...]` — no
 injection boilerplate needed.
 
+Every name `execute` annotates must be importable at runtime, and the use case and
+those types are defined at module level: an annotation that cannot be resolved refuses
+start-up with `CompilationError` (see [Annotations of `execute` are read at runtime](../rest/use-case-dsl.md#annotations-of-execute-are-read-at-runtime)).
+
 ---
 
 ## Commands

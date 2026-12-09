@@ -70,6 +70,10 @@ class SendRestockEmailJob(Job[bool]):
         return True
 ```
 
+Every name `execute` annotates must be importable at runtime, as for a use case:
+an annotation that cannot be resolved refuses start-up with `CompilationError`
+(see [Annotations of `execute` are read at runtime](../rest/use-case-dsl.md#annotations-of-execute-are-read-at-runtime)).
+
 ### Job ClassVars reference
 
 | ClassVar | Type | Default | Description |

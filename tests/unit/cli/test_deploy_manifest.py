@@ -607,9 +607,9 @@ class TestDeployManifest:
                 "SettleInvoice",
                 _UNRESOLVABLE_JOB_SOURCE,
                 "lambda.functions.invoices_in",
-                "\nlambda.functions.invoices_in cannot be composed: SettleInvoice.execute "
-                "annotations cannot be resolved (name 'InvoiceArrived' is not defined); "
-                "import the names they use at runtime, not only under TYPE_CHECKING\n",
+                "SettleInvoice.execute annotations cannot be resolved "
+                "(name 'InvoiceArrived' is not defined); import the names they use at runtime, "
+                "not only under TYPE_CHECKING\n",
                 id="unresolvable-event-trigger-job",
             ),
         ],
@@ -871,5 +871,5 @@ class TestDeployVerify:
         assert result.stdout.splitlines() == [
             f"lambda.functions.{name} composes" for name in composed
         ]
-        assert f"lambda.functions.{failing} does not compose" in result.stderr
+        assert f"lambda.functions.{failing} cannot be composed" in result.stderr
         assert refusal in result.stderr

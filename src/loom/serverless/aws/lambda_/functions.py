@@ -10,8 +10,7 @@ declares for each event, invoked directly or through a ``queue``.
 
 from __future__ import annotations
 
-import contextlib
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from typing import Annotated, Any
 
 import msgspec
@@ -19,8 +18,6 @@ import msgspec
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import convert_section
-from loom.core.engine.errors import CompilationError
-from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX
 
 _SECTION = "lambda.functions"
@@ -29,26 +26,6 @@ DEFAULT_MAXIMUM_RETRY_ATTEMPTS = 2
 """Retries of a direct trigger's failed event when undeclared, Lambda's own default."""
 DEFAULT_MAXIMUM_EVENT_AGE_S = 21600
 """Age past which a direct trigger's event goes unrun to its destination, Lambda's default."""
-
-
-class UncomposableDeclaration(ConfigError):
-    """A declaration start-up would refuse to compose, reported against where it is written."""
-
-    @classmethod
-    @contextlib.contextmanager
-    def reported_at(cls, where: str) -> Generator[None]:
-        """Report what start-up would refuse inside the block as this error, naming *where*.
-
-        Raises:
-            UncomposableDeclaration: A use case, job or REST declaration does
-                not compose; the fault is chained as the cause.
-        """
-        from loom.rest.selection import InterfaceCompilationError
-
-        try:
-            yield
-        except (CompilationError, InterfaceCompilationError, InvalidUse, InvalidValue) as exc:
-            raise cls(f"{where} cannot be composed: {exc}") from exc
 
 
 class HttpTrigger(
