@@ -453,6 +453,12 @@ extend-immutable-calls = [
 "tests/unit/testing/test_http_harness.py" = ["TID251"]
 "tests/unit/testing/test_runner.py" = ["TID251"]
 
+[tool.ty]
+# The diagnostics ty reported when it joined the gate; CI fails on a new one.
+# Fixing one: re-record with `ty check src --update-baseline` in CI's environment
+# (Python 3.12, `uv run --frozen --group mcp-tests`).
+baseline = "ty-baseline.json"
+
 [tool.pyright]
 pythonVersion = "3.11"
 # Resolve imports against the project venv even when pyright is invoked

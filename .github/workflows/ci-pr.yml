@@ -32,6 +32,28 @@ permissions:
   contents: read
 
 jobs:
+  # ty does not honour mypy/pyright suppressions, so it surfaces issues an
+  # inline `# type: ignore` may mask. The diagnostics it reported when it joined
+  # the gate are its baseline ([tool.ty] in pyproject.toml); a new one fails.
+  # --with ty resolves imports against the locked environment, as the baseline
+  # was recorded: `ty check src --update-baseline` in that environment.
+  ty:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: No new ty diagnostics
+        run: uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src
+
   # Static security analysis of the workflows themselves: template injection,
   # token scope, credential persistence, unpinned actions, risky triggers.
   zizmor:
@@ -870,6 +892,7 @@ jobs:
   gate:
     if: ${{ always() }}
     needs:
+      - ty
       - zizmor
       - tests-fast
       - tests-spark
