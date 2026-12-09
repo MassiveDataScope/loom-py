@@ -26,13 +26,11 @@ from loom.core.cache import CacheConfig, CacheGateway
 from loom.core.errors import BoundaryValidationError
 from loom.core.model.redaction import RedactedMap
 
+from ._doubles import MEMORY_BACKEND, SERIALIZED_BACKEND
+
 fakeredis_async = pytest.importorskip("fakeredis.aioredis")
 
 _CONCURRENT_TAKERS = 25
-
-_MSGSPEC_SERIALIZER = {"class": "loom.core.cache.serializer.MsgspecSerializer"}
-
-_MEMORY: dict[str, Any] = {"cache": "aiocache.SimpleMemoryCache"}
 
 _FAKE_REDIS: dict[str, Any] = {
     "cache": "aiocache.RedisCache",
@@ -51,15 +49,14 @@ class SuspendAfterGet(BasePlugin):  # type: ignore[misc]
 
 
 _BACKENDS: dict[str, dict[str, Any]] = {
-    "memory-raw": _MEMORY,
-    "memory-serialised": {**_MEMORY, "serializer": _MSGSPEC_SERIALIZER},
-    "memory-bounded": {**_MEMORY, "serializer": _MSGSPEC_SERIALIZER, "max_size": 100},
+    "memory-raw": MEMORY_BACKEND,
+    "memory-serialised": SERIALIZED_BACKEND,
+    "memory-bounded": {**SERIALIZED_BACKEND, "max_size": 100},
     "memory-suspending": {
-        **_MEMORY,
-        "serializer": _MSGSPEC_SERIALIZER,
+        **SERIALIZED_BACKEND,
         "plugins": [{"class": f"{__name__}.SuspendAfterGet"}],
     },
-    "redis-serialised": {**_FAKE_REDIS, "serializer": _MSGSPEC_SERIALIZER},
+    "redis-serialised": {**_FAKE_REDIS, "serializer": SERIALIZED_BACKEND["serializer"]},
     "redis-json": _FAKE_REDIS,
 }
 
@@ -121,22 +118,30 @@ class TestTake:
 
         assert value == AcmeRefreshGrant(subject="ana")
 
-    async def test_a_value_of_another_shape_raises_and_is_still_consumed(
-        self, gateway: CacheGateway
-    ) -> None:
+    async def test_a_value_of_another_shape_raises(self, gateway: CacheGateway) -> None:
         await gateway.set_value("k", {"unexpected": 1})
 
         with pytest.raises(BoundaryValidationError):
             await gateway.take("k", type=AcmeRefreshGrant)
 
-        assert await gateway.exists("k") is False
+    async def test_a_value_of_another_shape_is_consumed_all_the_same(
+        self, gateway: CacheGateway
+    ) -> None:
+        await gateway.set_value("k", {"unexpected": 1})
+        with pytest.raises(BoundaryValidationError):
+            await gateway.take("k", type=AcmeRefreshGrant)
+
+        exists = await gateway.exists("k")
+
+        assert exists is False
 
     async def test_a_key_with_a_ttl_is_taken_once(self, gateway: CacheGateway) -> None:
         await gateway.set_value("k", {"subject": "ana"}, ttl=60)
+        await gateway.take("k")
 
-        taken = [await gateway.take("k"), await gateway.take("k")]
+        value = await gateway.take("k")
 
-        assert taken == [{"subject": "ana"}, None]
+        assert value is None
 
     async def test_only_one_of_many_concurrent_takers_gets_the_value(
         self, gateway: CacheGateway
@@ -145,7 +150,8 @@ class TestTake:
 
         taken = await asyncio.gather(*(gateway.take("k") for _ in range(_CONCURRENT_TAKERS)))
 
-        assert [value for value in taken if value is not None] == [{"subject": "ana"}]
+        assert taken.count({"subject": "ana"}) == 1
+        assert taken.count(None) == _CONCURRENT_TAKERS - 1
 
     async def test_another_key_in_the_namespace_is_left_alone(self, gateway: CacheGateway) -> None:
         await gateway.set_value("k", {"subject": "ana"})

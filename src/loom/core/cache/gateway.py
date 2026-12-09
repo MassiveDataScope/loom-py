@@ -192,12 +192,7 @@ class CacheGateway:
         Raises:
             BoundaryValidationError: The cached value does not match ``type``.
         """
-        value = await self._cache.get(key)
-        if value is None:
-            return None
-        if type is None:
-            return value
-        return loom_type_of(type).from_builtins(value)
+        return _converted(await self._cache.get(key), type)
 
     async def multi_get_values(
         self,
@@ -387,21 +382,20 @@ class CacheGateway:
             BoundaryValidationError: The stored value does not match ``type``.
                 The key is deleted all the same.
         """
-        value = await self._take_stored(key)
-        if value is None:
-            return None
-        if type is None:
-            return value
-        return loom_type_of(type).from_builtins(value)
+        return _converted(await self._take_stored(key), type)
 
     async def _take_stored(self, key: str) -> Any:
         """Remove *key* and return what it held, or ``None`` to every caller but one."""
-        if callable(getattr(getattr(self._cache, "client", None), "getdel", None)):
+        if self._has_getdel():
             return await self._getdel(key)
         value = await self._cache.get(key)
         if value is None or await self._cache.delete(key) != 1:
             return None
         return value
+
+    def _has_getdel(self) -> bool:
+        """Whether the backend client runs Redis ``GETDEL`` (aiocache ``RedisCache``)."""
+        return callable(getattr(getattr(self._cache, "client", None), "getdel", None))
 
     async def _getdel(self, key: str) -> Any:
         """Run ``GETDEL`` on the namespaced key and decode the reply like a ``get``."""
@@ -419,3 +413,10 @@ class CacheGateway:
     async def close(self) -> None:
         """Release the underlying cache connection resources."""
         await self._cache.close()
+
+
+def _converted(value: Any, type: type[T] | None) -> T | Any | None:
+    """A cached value converted through ``type``'s LoomType, or as stored when no type is given."""
+    if value is None or type is None:
+        return value
+    return loom_type_of(type).from_builtins(value)
