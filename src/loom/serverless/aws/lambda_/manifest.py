@@ -19,6 +19,7 @@ from loom.core.config import ConfigError
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.config.resolver import fetched_name, referenced
+from loom.core.engine.errors import CompilationError
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.jobs.aws.queue import QueueConfig
 from loom.serverless.aws.lambda_.functions import (
@@ -211,7 +212,7 @@ class _ManifestBuilder:
 
         try:
             yield
-        except (InterfaceCompilationError, InvalidUse, InvalidValue) as exc:
+        except (CompilationError, InterfaceCompilationError, InvalidUse, InvalidValue) as exc:
             raise ConfigError(f"{where} cannot be composed: {exc}") from exc
 
     def _http_event(self, name: str) -> dict[str, Any]:

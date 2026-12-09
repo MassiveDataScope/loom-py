@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Final, get_args, get_origin
 
 from loom.core.engine.compilable import Compilable
+from loom.core.engine.errors import CompilationError
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.execution_observer import ExecutionObserver, NullExecutionObserver
 from loom.core.engine.plan import (
@@ -71,14 +72,6 @@ class CompilerKey(LogKey):
     COMPUTES = "loom.compiler.computes", ValueKind.NUMBER
     RULES = "loom.compiler.rules", ValueKind.NUMBER
     STEPS = "loom.compiler.steps", ValueKind.NUMBER
-
-
-class CompilationError(Exception):
-    """Raised when a UseCase fails structural validation at startup.
-
-    Args:
-        message: Human-readable description of the compilation failure.
-    """
 
 
 @dataclass

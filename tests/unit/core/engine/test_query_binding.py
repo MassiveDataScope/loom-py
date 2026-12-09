@@ -7,7 +7,8 @@ from typing import Any
 import msgspec
 import pytest
 
-from loom.core.engine.compiler import CompilationError, UseCaseCompiler
+from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.errors import CompilationError
 from loom.core.engine.executor import ParameterBindingError, UseCaseExecutor
 from loom.core.engine.plan import ParamBinding, QueryBinding
 from loom.core.errors import UnsupportedBoundaryType

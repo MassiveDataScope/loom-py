@@ -295,9 +295,8 @@ class RouteBinding:
         declared_query = None
         if query_binding is not None:
             accepted = {field.name for field in compiled_route.query_fields}
-            if (
-                compiled_route.effective_expose_profile
-                and compiled_route.signature.has_profile_parameter()
+            if compiled_route.effective_expose_profile and compiled_route.signature.annotates(
+                QueryParam.PROFILE
             ):
                 accepted.add(QueryParam.PROFILE)
             declared_query = _DeclaredQuery(
@@ -308,16 +307,16 @@ class RouteBinding:
             )
         query_param_name = next(
             (
-                name
-                for name, annotation in compiled_route.signature.param_types
-                if Annotation(annotation).admits(QuerySpec)
+                parameter.name
+                for parameter in compiled_route.signature.parameters
+                if Annotation(parameter.annotation).admits(QuerySpec)
             ),
             None,
         )
         return cls(
             compiled_route=compiled_route,
             use_case_type=uc_type,
-            accepts_profile_param=QueryParam.PROFILE in dict(compiled_route.signature.param_types),
+            accepts_profile_param=compiled_route.signature.declares(QueryParam.PROFILE),
             query_param_name=query_param_name,
             has_input_binding=plan is not None and plan.input_binding is not None,
             declared_query=declared_query,

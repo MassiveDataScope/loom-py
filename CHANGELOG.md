@@ -20,7 +20,7 @@
   class GetOrder(UseCase[Order, Order]):
       async def execute(self, order_id: UUID) -> Order: ...
   ```
-  Composition now raises `InterfaceCompilationError: GetOrder.execute annotations
+  Composition now raises `CompilationError: GetOrder.execute annotations
   cannot be resolved; import the names they use at runtime, not only under
   TYPE_CHECKING`.
   **Migration:** move the import out of the `TYPE_CHECKING` block. To keep ruff
@@ -30,6 +30,19 @@
   import. `runtime-evaluated-base-classes` and `runtime-evaluated-decorators` do not
   help here: they only cover class-level annotations, not the parameters of
   `execute`.
+- **core:** `CompilationError` lives in `loom.core.engine.errors` and
+  `ExecuteSignature` in `loom.core.engine.signature`; neither is importable from
+  its old module. `ExecuteSignature.param_types` is replaced by `parameters`, a
+  tuple of `ExecuteParameter(name, annotation, default)`, and
+  `has_profile_parameter()` by `annotates(name)`, beside `declares(name)`. A use
+  case whose `execute` annotations cannot be resolved, or whose result declares
+  `Created` malformed, is refused with `CompilationError` in every composition,
+  REST included; `InterfaceCompilationError` is left for faults of a REST
+  interface declaration. `loom deploy manifest` reports both as
+  "cannot be composed".
+  **Migration:** import `CompilationError` from `loom.core.engine.errors` and
+  `ExecuteSignature` from `loom.core.engine.signature`; catch `CompilationError`
+  where you caught `InterfaceCompilationError` for those two faults.
 - **http:** One encoder, `loom.http.json.ENCODER`, serves the SQL and agent
   surfaces; values `msgspec` does not encode natively are written as their `str()`.
   Responses are byte-identical.

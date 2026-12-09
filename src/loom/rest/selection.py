@@ -9,20 +9,14 @@ mount refuse the same input.
 
 from __future__ import annotations
 
-import functools
-import inspect
-import operator
-import typing
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from http import HTTPStatus
 from typing import Any, NamedTuple, Self
 
-from loom.core.model.inference import Annotation
-from loom.core.use_case.outcome import Created
+from loom.core.engine.signature import ExecuteSignature
 from loom.core.use_case.use_case import UseCase
-from loom.rest.constants import QueryParam
 from loom.rest.model import RestInterface, RestRoute
 
 _MAX_LISTED_CANDIDATES = 20
@@ -72,80 +66,6 @@ class RouteKey(NamedTuple):
         return f"({self.method}, {self.full_path!r})"
 
 
-@dataclass(frozen=True)
-class ExecuteSignature:
-    """The execute signature of a use case exposed through REST, resolved once."""
-
-    use_case: type[UseCase[Any, Any, Any]]
-
-    @functools.cached_property
-    def param_types(self) -> tuple[tuple[str, Any], ...]:
-        """Named parameters in order, resolved; unannotated ones keep ``Parameter.empty``."""
-        signature = inspect.signature(self.use_case.execute)
-        variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-        return tuple(
-            (name, self._hints.get(name, param.annotation))
-            for name, param in signature.parameters.items()
-            if name != "self" and param.kind not in variadic
-        )
-
-    @functools.cached_property
-    def result_types(self) -> tuple[Any, Any]:
-        """The result type answered with the route's status, and the one answered with ``201``.
-
-        The first is the result without ``Created``; the second is the type
-        ``Created`` wraps, or ``None`` when the result names no ``Created``.
-
-        Raises:
-            InterfaceCompilationError: ``Created`` appears more than once, is not
-                parameterised, or wraps a type that is not another member of the
-                result union.
-        """
-        result_type = self._hints.get("return", Any)
-        members = Annotation(result_type).alternatives
-        created = [m for m in members if m is Created or typing.get_origin(m) is Created]
-        if not created:
-            return result_type, None
-        others = tuple(m for m in members if m not in created)
-        wrapped = typing.get_args(created[0])
-        if len(created) > 1 or not wrapped or wrapped[0] not in others:
-            raise InterfaceCompilationError(
-                f"{self.use_case.__qualname__}.execute returns {result_type!r}: a use case "
-                "that may create declares `T | Created[T]`, with one Created wrapping "
-                "one of the other members of the result."
-            )
-        return functools.reduce(operator.or_, others), wrapped[0]
-
-    def path_param_annotation(self, name: str) -> Any:
-        """The class path parameter *name* validates as: its ``execute`` annotation, or ``str``.
-
-        ``str`` stands in when ``execute`` does not name the parameter, or names
-        it with an annotation that is not a class, ``Any`` included.
-        """
-        base = Annotation(dict(self.param_types).get(name, str)).column_base.annotation
-        is_class = isinstance(base, type) and base not in (Any, inspect.Parameter.empty)
-        return base if is_class else str
-
-    def has_profile_parameter(self) -> bool:
-        """Whether ``execute`` declares an annotated ``profile`` parameter."""
-        return QueryParam.PROFILE in self._hints
-
-    @functools.cached_property
-    def _hints(self) -> dict[str, Any]:
-        """The resolved annotations of ``execute``.
-
-        Raises:
-            InterfaceCompilationError: An annotation names something that cannot be resolved.
-        """
-        try:
-            return typing.get_type_hints(self.use_case.execute)
-        except (NameError, AttributeError) as error:
-            raise InterfaceCompilationError(
-                f"{self.use_case.__qualname__}.execute annotations cannot be resolved; "
-                "import the names they use at runtime, not only under TYPE_CHECKING"
-            ) from error
-
-
 @dataclass(frozen=True, slots=True)
 class KeyedRoute:
     """A route of one interface, under the key it publishes, with its use case's signature."""
@@ -159,9 +79,10 @@ class KeyedRoute:
         """Key *route* under *interface* and check its result against its status.
 
         Raises:
-            InterfaceCompilationError: The route declares no method, its result
-                is malformed (see :meth:`ExecuteSignature.result_types`), or it
+            InterfaceCompilationError: The route declares no method, or it
                 declares status ``201`` while its use case returns ``Created``.
+            CompilationError: The use case's result is malformed (see
+                :meth:`~loom.core.engine.signature.ExecuteSignature.result_types`).
         """
         keyed = cls(RouteKey.from_route(interface, route), route, ExecuteSignature(route.use_case))
         _, created_type = keyed.signature.result_types
@@ -194,6 +115,7 @@ class DeclaredInterface:
             InterfaceCompilationError: The prefix is empty or holds a placeholder,
                 the interface declares no route, one method and path is written
                 twice, or a route fails :meth:`KeyedRoute.from_route`.
+            CompilationError: As :meth:`KeyedRoute.from_route`.
             InvalidValue: As :meth:`~loom.rest.model.RestInterface.declared_routes`.
         """
         name = interface.__qualname__
@@ -370,6 +292,7 @@ class RouteSources:
 
         Raises:
             InterfaceCompilationError: As :meth:`DeclaredInterface.from_interface`.
+            CompilationError: As :meth:`DeclaredInterface.from_interface`.
             InvalidValue: As :meth:`~loom.rest.model.RestInterface.declared_routes`.
         """
         return cls(
@@ -472,7 +395,6 @@ class RouteSources:
 
 __all__ = [
     "DeclaredInterface",
-    "ExecuteSignature",
     "InterfaceCompilationError",
     "KeyedRoute",
     "RouteKey",

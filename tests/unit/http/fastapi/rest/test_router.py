@@ -16,6 +16,7 @@ import pytest
 from pydantic.alias_generators import to_camel
 
 from loom.core.command import Command, Internal
+from loom.core.engine.signature import ExecuteSignature
 from loom.core.errors import UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField, LoomStruct, String
 from loom.core.observability.event import EventKind, Scope
@@ -30,7 +31,6 @@ from loom.core.stores.repository.query import (
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import ALL, RestInterface, RestRoute
-from loom.rest.selection import ExecuteSignature
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.testing import HttpTestHarness, make

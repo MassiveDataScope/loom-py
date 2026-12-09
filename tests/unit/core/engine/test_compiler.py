@@ -6,7 +6,8 @@ from typing import Any
 import pytest
 
 from loom.core.command import Command
-from loom.core.engine.compiler import CompilationError, CompilerEvent, CompilerKey, UseCaseCompiler
+from loom.core.engine.compiler import CompilerEvent, CompilerKey, UseCaseCompiler
+from loom.core.engine.errors import CompilationError
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.use_case.markers import Exists, Input, Load, LoadById, SourceKind
 from loom.core.use_case.use_case import UseCase

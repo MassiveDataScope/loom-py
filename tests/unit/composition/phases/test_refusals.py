@@ -27,7 +27,7 @@ from loom.core.checks import DeployCheckError
 from loom.core.config import ConfigError
 from loom.core.di.container import ResolutionError
 from loom.core.di.graph import DependencyGraphError
-from loom.core.engine.compiler import CompilationError
+from loom.core.engine.errors import CompilationError
 from loom.core.environment import Environment
 from loom.core.use_case import UnservedModelError
 from loom.core.use_case.errors import JoinedAutocommitStore, UncomposedWriteStore
