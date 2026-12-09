@@ -170,14 +170,30 @@ jobs:
           set -euo pipefail
           echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/uv-ci-spark" >> "$GITHUB_ENV"
 
+      # One session resolves the Delta jars into ~/.ivy2/jars, so the xdist
+      # workers below start offline and never race on the Ivy cache.
+      - name: Fetch the Delta jars once
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv run --frozen python - <<'PY'
+          from loom.etl.testing.spark import SparkTestSession
+
+          with SparkTestSession.start():
+              pass
+          PY
+          ls ~/.ivy2/jars/io.delta_delta-spark_2.12-*.jar
+
+      # Each xdist worker starts its own JVM through the session-scoped fixture.
       - name: Run the Spark lane with coverage
         shell: bash
         env:
           COVERAGE_FILE: .coverage.spark
+          LOOM_SPARK_OFFLINE: "1"
         run: |
           set -euo pipefail
           uv run --frozen --with "pytest-cov==7.1.0" \
-            pytest -m spark tests/unit/etl \
+            pytest -m spark tests/unit/etl -n 4 --durations=20 \
             --cov --cov-report= \
             --junitxml=junit-spark.xml -o junit_family=legacy
 
