@@ -285,7 +285,7 @@ class TestErrors:
         rest_compiler: RestInterfaceCompiler,
         rest_interface: RestInterfaceFactory,
     ) -> None:
-        with pytest.raises(InterfaceCompilationError, match="not been compiled"):
+        with pytest.raises(InterfaceCompilationError, match="the kernel did not compile"):
             rest_compiler.compile_selection(select_routes(rest_interface(_UNCOMPILED_POST)))
 
     @pytest.mark.parametrize(

@@ -531,8 +531,8 @@ class RestInterfaceCompiler:
         plan = self._uc_compiler.get_plan(route.use_case)
         if plan is None:
             raise InterfaceCompilationError(
-                f"{where} references {route.use_case.__qualname__!r} which has not been "
-                "compiled.  Pass it to create_kernel(use_cases=[...]) first."
+                f"{where} references {route.use_case.__qualname__!r}, which the kernel "
+                "did not compile: declare it in a package app.packages scans."
             )
         result_type, created_type = keyed.signature.result_types
         settings = _RouteSettings(route, interface, self._defaults, plan, where)

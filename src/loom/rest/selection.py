@@ -216,8 +216,9 @@ class DeclaredInterface:
 class ServedInterface:
     """A declaration one composition serves, with the routes it disables.
 
-    *disabled* holds only keys the declaration declares, so two selections of
-    one declaration are equal when they serve the same routes.
+    *disabled* keeps only the keys the declaration declares, whatever it is
+    given, so two selections of one declaration are equal when they serve the
+    same routes.
 
     Attributes:
         served: The declared routes that are not disabled, in declaration order.
@@ -228,7 +229,9 @@ class ServedInterface:
     served: tuple[KeyedRoute, ...] = field(init=False)
 
     def __post_init__(self) -> None:
-        served = tuple(k for k in self.declared.routes if k.key not in self.disabled)
+        disabled = self.disabled & self.declared.keys
+        served = tuple(k for k in self.declared.routes if k.key not in disabled)
+        object.__setattr__(self, "disabled", disabled)
         object.__setattr__(self, "served", served)
 
     @property
@@ -391,7 +394,7 @@ class RouteSources:
         targets = self._disabled_targets(disabled)
         return RouteSelection(
             python=tuple(
-                ServedInterface(declared, targets & declared.keys)
+                ServedInterface(declared, targets)
                 for declared in self.python
                 if served is None or declared.interface in served
             ),

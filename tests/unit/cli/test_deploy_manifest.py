@@ -516,7 +516,6 @@ class TestDeployManifest:
         assert result.stdout == ""
         assert message in result.stderr
 
-    @pytest.mark.parametrize("function", ["public", "admin", "worker", "invoices_in", "alerts"])
     @pytest.mark.parametrize(
         ("name", "interface", "python", "message"),
         [
@@ -553,11 +552,10 @@ class TestDeployManifest:
             ),
         ],
     )
-    def test_a_broken_declaration_refuses_the_manifest_of_every_function_as_an_app_fault(
+    def test_a_broken_declaration_refuses_the_manifest_as_an_app_fault(
         self,
         project: Project,
         declare: Declare,
-        function: str,
         name: str | None,
         interface: dict[str, Any] | None,
         python: str,
@@ -565,11 +563,22 @@ class TestDeployManifest:
     ) -> None:
         broken = declare(name, interface, python)
 
-        result = _manifest(project(broken), "--function", function)
+        result = _manifest(project(broken))
 
         assert (result.exit_code, result.stdout) == (1, "")
         assert "app.rest declarations cannot be composed" in result.stderr
         assert message in result.stderr
+
+    @pytest.mark.parametrize("function", ["public", "admin", "worker", "invoices_in", "alerts"])
+    def test_a_broken_declaration_refuses_the_manifest_of_every_function(
+        self, project: Project, declare: Declare, function: str
+    ) -> None:
+        broken = declare(None, None, _UNDISCOVERED_MODEL_SOURCE)
+
+        result = _manifest(project(broken), "--function", function)
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "app.rest declarations cannot be composed" in result.stderr
 
     def test_no_skip_hides_an_event_trigger_naming_no_job(self, project: Project) -> None:
         missing = _set("lambda.functions.invoices_in.trigger.job", "MissingJob")

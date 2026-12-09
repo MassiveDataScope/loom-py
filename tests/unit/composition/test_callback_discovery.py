@@ -12,6 +12,7 @@ from loom.composition import AppConfig, Project, Recipe
 from loom.core.bootstrap import BootstrapError
 from loom.core.config import ConfigContext
 from loom.core.job.callback import JobCallback
+from loom.core.job.context import clear_pending_dispatches
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
 from loom.rest.selection import RouteSelection
@@ -107,6 +108,7 @@ class TestLambdaJobCallbacks:
         service.dispatch_after_commit(_AcmeJob, on_success=acme_callbacks.AcmePingCallback)
         with pytest.raises(ValueError, match="_AcmeOtherCallback was not discovered"):
             service.dispatch_after_commit(_AcmeJob, on_success=_AcmeOtherCallback)
+        clear_pending_dispatches()
         adapter.close()
 
     def test_a_lambda_callback_with_an_unbound_dependency_is_refused_at_compose(

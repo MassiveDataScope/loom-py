@@ -1120,7 +1120,7 @@ class TestCompiledApi:
         kernel = _FakeConfig.build_kernel()
         routes = select_routes(_PingInterface)
 
-        with pytest.raises(InterfaceCompilationError, match="not been compiled"):
+        with pytest.raises(InterfaceCompilationError, match="the kernel did not compile"):
             CompiledApi.from_kernel(kernel, routes)
 
     @pytest.mark.parametrize(

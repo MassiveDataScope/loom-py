@@ -467,8 +467,8 @@
   must declare `repository_type`, using `None` when they serve no repositories.
 - **rest:** `full_path` and `published_routes` (`loom.rest.compiler`) are removed, with no alias.
   **Migration:** `full_path(interface, route)` is `RouteKey.from_route(interface, route).full_path`;
-  `published_routes(sources)` is `sources.published_keys()`, a list of `RouteKey`, which unpacks and
-  compares as the `(method, full_path)` tuple did.
+  `published_routes(sources)` is `sources.select_routes().published_keys`, a tuple of `RouteKey`,
+  which unpacks and compares as the `(method, full_path)` tuple did.
 
 - **discovery:** `DiscoveryResult` is now `AppComponents` (`loom.core.discovery`), with no alias.
   **Migration:** replace every use of `DiscoveryResult` with `AppComponents`, including imports,
