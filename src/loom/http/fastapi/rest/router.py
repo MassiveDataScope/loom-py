@@ -292,7 +292,6 @@ class RouteBinding:
         uc_type = compiled_route.route.use_case
         plan = getattr(uc_type, "__execution_plan__", None)
         query_binding = plan.query_binding if plan is not None else None
-        execute_parameters = inspect.signature(uc_type.execute).parameters
         declared_query = None
         if query_binding is not None:
             accepted = {field.name for field in compiled_route.query_fields}
@@ -318,7 +317,7 @@ class RouteBinding:
         return cls(
             compiled_route=compiled_route,
             use_case_type=uc_type,
-            accepts_profile_param=QueryParam.PROFILE in execute_parameters,
+            accepts_profile_param=QueryParam.PROFILE in dict(compiled_route.signature.param_types),
             query_param_name=query_param_name,
             has_input_binding=plan is not None and plan.input_binding is not None,
             declared_query=declared_query,

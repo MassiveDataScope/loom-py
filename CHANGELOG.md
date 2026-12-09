@@ -10,6 +10,8 @@
   to the raw annotation text. The typical case is a name that ruff's `TC` rules
   moved under `if TYPE_CHECKING:`:
   ```python
+  from __future__ import annotations
+
   from typing import TYPE_CHECKING
 
   if TYPE_CHECKING:

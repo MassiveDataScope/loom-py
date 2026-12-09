@@ -80,7 +80,7 @@ class ExecuteSignature:
 
     @functools.cached_property
     def param_types(self) -> tuple[tuple[str, Any], ...]:
-        """Named parameters in signature order, with raw annotations as fallback."""
+        """Named parameters in order, resolved; unannotated ones keep ``Parameter.empty``."""
         signature = inspect.signature(self.use_case.execute)
         variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
         return tuple(
@@ -139,7 +139,7 @@ class ExecuteSignature:
         """
         try:
             return typing.get_type_hints(self.use_case.execute)
-        except Exception as error:
+        except (NameError, AttributeError) as error:
             raise InterfaceCompilationError(
                 f"{self.use_case.__qualname__}.execute annotations cannot be resolved; "
                 "import the names they use at runtime, not only under TYPE_CHECKING"

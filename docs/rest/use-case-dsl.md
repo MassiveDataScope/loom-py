@@ -47,6 +47,8 @@ results, so every name they use must be importable at runtime. A name imported o
 under `if TYPE_CHECKING:`, as ruff's `TC` rules suggest, makes composition fail:
 
 ```python
+from __future__ import annotations
+
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -64,7 +66,7 @@ import the names they use at runtime, not only under TYPE_CHECKING
 
 Import `UUID` at module level. To keep ruff from moving it back, list the module in
 `[tool.ruff.lint.flake8-type-checking] exempt-modules` or mark the import
-`# noqa: TC003`. `runtime-evaluated-base-classes` does not cover method parameters.
+`# noqa: TC003` (`TC001`/`TC002` for first- and third-party imports). `runtime-evaluated-base-classes` does not cover method parameters.
 
 ---
 
