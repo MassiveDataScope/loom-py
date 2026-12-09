@@ -2,15 +2,37 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any, cast
+
 import pytest
 from fastapi.testclient import TestClient
 
 from loom.composition import CompositionErrorCode, CompositionStateError, Project
 from loom.composition import create_app as compose
+from loom.core.errors import InvalidType
+from loom.core.stores.repository import CursorCodec
+from loom.core.stores.repository.query import PaginationMode
+from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import CompiledApi, FastAPIRuntime
+from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
+from loom.rest.selection import InterfaceCompilationError, RouteSelection
+from loom.testing import HttpTestHarness, Override, make
+from tests.helpers.compiled_routes import SelectRoutes
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.openapi import AppSurface
+from tests.unit.http.fastapi.doubles import BuildKernel
+
+
+class AcmePingUseCase(UseCase[Any, str]):
+    async def execute(self) -> str:
+        return "pong"
+
+
+class PingInterface(RestInterface[str]):
+    prefix = "/ping"
+    routes = (make(RestRoute, use_case=AcmePingUseCase, method="GET", path="/"),)
 
 
 class TestFastApiRuntime:
@@ -73,3 +95,63 @@ class TestFastApiRuntime:
         ) as raised:
             compose(second, runtime=adapter, environment="test")
         assert raised.value.issue.code is CompositionErrorCode.RUNTIME_ALREADY_COMPOSED
+
+
+class TestCompiledApi:
+    @pytest.mark.parametrize(
+        ("arguments", "match"),
+        [({}, "routes"), ({"interfaces": []}, "interfaces")],
+        ids=["routes-missing", "interfaces-keyword"],
+    )
+    def test_routes_are_the_one_way_to_name_the_interfaces_to_compile(
+        self, build_kernel: BuildKernel, arguments: dict[str, object], match: str
+    ) -> None:
+        kernel = build_kernel(AcmePingUseCase)
+        compile_routes = cast(Callable[..., CompiledApi], CompiledApi.from_kernel)
+
+        with pytest.raises(TypeError, match=match):
+            compile_routes(kernel, **arguments)
+
+    def test_invalid_route_sources_report_a_rest_compilation_error(
+        self, build_kernel: BuildKernel
+    ) -> None:
+        kernel = build_kernel(AcmePingUseCase)
+
+        with pytest.raises(InvalidType) as error:
+            CompiledApi.from_kernel(kernel, routes=cast(RouteSelection, []))
+
+        assert str(error.value) == (
+            "REST routes must be a RouteSelection instance, got list. "
+            "Pass RouteSources.from_interfaces(python=[...]).select_routes()."
+        )
+
+    def test_a_bare_sequence_names_route_sources(self, build_kernel: BuildKernel) -> None:
+        kernel = build_kernel(AcmePingUseCase)
+
+        with pytest.raises(TypeError, match="RouteSelection"):
+            CompiledApi.from_kernel(kernel, cast(RouteSelection, [PingInterface]))
+
+    def test_an_uncompiled_use_case_raises(
+        self, build_kernel: BuildKernel, select_routes: SelectRoutes
+    ) -> None:
+        kernel = build_kernel()
+        routes = select_routes(PingInterface)
+
+        with pytest.raises(InterfaceCompilationError, match="the kernel did not compile"):
+            CompiledApi.from_kernel(kernel, routes)
+
+    @pytest.mark.parametrize(
+        "codec_bindings",
+        [(), (Override.instance(CursorCodec, CursorCodec.disabled()),)],
+        ids=["no-codec-registered", "disabled-codec-registered"],
+    )
+    def test_a_cursor_route_without_a_cursor_key_fails_at_start_up_naming_it(
+        self, codec_bindings: tuple[Override, ...]
+    ) -> None:
+        defaults = make(RestApiDefaults, pagination_mode=PaginationMode.CURSOR)
+        harness = HttpTestHarness(overrides=codec_bindings)
+
+        with pytest.raises(
+            InterfaceCompilationError, match=r"PingInterface.*GET.*stores\.settings\.cursors"
+        ):
+            harness.build_app(interfaces=[PingInterface], defaults=defaults)

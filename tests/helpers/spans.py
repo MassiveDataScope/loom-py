@@ -15,6 +15,7 @@ from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.sdk.trace.sampling import Sampler
+from opentelemetry.trace import Tracer
 
 from loom.core.observability.observability import Observability
 from loom.core.observability.otel_ids import LoomMessageIdGenerator
@@ -23,11 +24,15 @@ from tests.helpers.lifecycle import EventCollector
 
 @dataclass(frozen=True, slots=True)
 class SpanRecorder:
-    """An observability runtime wired to an in-memory span exporter."""
+    """An observability runtime wired to an in-memory span exporter.
+
+    ``tracer`` opens spans of the same private provider, as a host SDK would.
+    """
 
     runtime: Observability
     exporter: InMemorySpanExporter
     collector: EventCollector
+    tracer: Tracer
 
     def spans(self) -> tuple[ReadableSpan, ...]:
         """Return every exported span, in completion order."""
@@ -85,12 +90,9 @@ def build_recorder(
     )
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     collector = EventCollector()
-    runtime = Observability(
-        [collector],
-        tracer=provider.get_tracer("loom.test"),
-        _max_span_links=max_span_links,
-    )
-    return SpanRecorder(runtime=runtime, exporter=exporter, collector=collector)
+    tracer = provider.get_tracer("loom.test")
+    runtime = Observability([collector], tracer=tracer, _max_span_links=max_span_links)
+    return SpanRecorder(runtime=runtime, exporter=exporter, collector=collector, tracer=tracer)
 
 
 def hex_trace(span: ReadableSpan) -> str:

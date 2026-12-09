@@ -1,4 +1,4 @@
-"""ASGI seams for tests: a raw driver, identity middlewares, failing transports and handlers."""
+"""ASGI seams for tests: a raw driver, request middlewares, failing transports and handlers."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from opentelemetry.trace import Tracer
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
@@ -196,6 +197,31 @@ class HeaderIdentityMiddleware:
         await FixedIdentityMiddleware(
             self._app, identity=make(Identity, subject=subject, mechanism="header")
         )(scope, receive, send)
+
+
+class HostSpanMiddleware:
+    """Opens a host SDK span around each HTTP request, as an OTEL HTTP instrumentation does.
+
+    A pure-ASGI middleware, so its span is current in the endpoint's task.
+
+    Args:
+        app: The application to wrap.
+        tracer: The host's own tracer, from a provider loom never installs.
+    """
+
+    span_name = "host:request"
+
+    def __init__(self, app: _ASGIApp, *, tracer: Tracer) -> None:
+        self._app = app
+        self._tracer = tracer
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Serve *scope* inside a host request span when it is an HTTP request."""
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        with self._tracer.start_as_current_span(self.span_name):
+            await self._app(scope, receive, send)
 
 
 class RaisingReceive:

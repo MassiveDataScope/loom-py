@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import inspect
 from http import HTTPStatus
-from typing import Any, get_type_hints
+from typing import Any
 
 import msgspec
 
@@ -114,16 +114,15 @@ class RouteOpenAPI:
 
     def query_parameters(self) -> list[JsonSchema]:
         """Return QuerySpec or declared Query() parameters, plus profile when exposed."""
-        use_case_type = self._route.route.use_case
-        hints = get_type_hints(use_case_type.execute)
+        execute = self._route.signature
         params: list[JsonSchema] = []
 
-        if any(Annotation(annotation).admits(QuerySpec) for annotation in hints.values()):
+        if any(Annotation(annotation).admits(QuerySpec) for _, annotation in execute.param_types):
             params.extend(self._query_spec_parameters())
 
         params.extend(self._declared_query_parameter(field) for field in self._route.query_fields)
 
-        if has_profile_parameter(hints) and self._route.effective_expose_profile:
+        if execute.has_profile_parameter() and self._route.effective_expose_profile:
             profile_param: JsonSchema = {
                 _PARAM_NAME: QueryParam.PROFILE,
                 _PARAM_IN: _PARAM_IN_QUERY,
@@ -282,7 +281,7 @@ class _SchemaComponents:
                 return members[0]
             return {"anyOf": members}
 
-        raw = _safe_msgspec_schema(annotation) or _safe_pydantic_schema(annotation)
+        raw = self._msgspec_schema(annotation) or self._pydantic_schema(annotation)
         if raw is None:
             return None
         return self.register(raw)
@@ -299,24 +298,21 @@ class _SchemaComponents:
         rewritten: JsonSchema = _rewrite_to_component_refs(raw)
         return rewritten
 
+    @staticmethod
+    def _msgspec_schema(annotation: Any) -> JsonSchema | None:
+        """The schema msgspec renders for *annotation*, or ``None`` when it cannot."""
+        try:
+            return msgspec.json.schema(annotation)
+        except (TypeError, ValueError):
+            return None
 
-def has_profile_parameter(type_hints: dict[str, Any]) -> bool:
-    """Whether ``execute`` declares an annotated ``profile`` parameter."""
-    return "profile" in type_hints
-
-
-def _safe_msgspec_schema(annotation: Any) -> JsonSchema | None:
-    try:
-        return msgspec.json.schema(annotation)
-    except (TypeError, ValueError):
-        return None
-
-
-def _safe_pydantic_schema(annotation: Any) -> JsonSchema | None:
-    try:
-        return dict(pydantic_type(annotation).schema())
-    except Exception:
-        return None
+    @staticmethod
+    def _pydantic_schema(annotation: Any) -> JsonSchema | None:
+        """The schema pydantic renders for *annotation*, or ``None`` on any failure."""
+        try:
+            return dict(pydantic_type(annotation).schema())
+        except Exception:
+            return None
 
 
 def _rewrite_to_component_refs(node: Any) -> Any:

@@ -68,11 +68,7 @@ from loom.http.asgi import MALFORMED_BODY_ERRORS, BodyTooLarge, HttpErrorRespons
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent
 from loom.http.fastapi.response import MsgspecJSONResponse
-from loom.http.fastapi.rest.openapi import (
-    QUERY_SPEC_PARAMETER_NAMES,
-    RouteOpenAPI,
-    has_profile_parameter,
-)
+from loom.http.fastapi.rest.openapi import QUERY_SPEC_PARAMETER_NAMES, RouteOpenAPI
 from loom.rest.compiler import CompiledRoute
 from loom.rest.constants import QueryParam
 
@@ -102,31 +98,6 @@ class _CallerRefusal(Protocol):
     def refusal_for(self, caller: Identity) -> CodedError | None:
         """Return the core denial this failure stands for, or ``None``."""
         ...
-
-
-def _extract_path_params(path: str) -> list[str]:
-    """Return ordered path-parameter names from a FastAPI path template.
-
-    Args:
-        path: Path string, e.g. ``"/{user_id}/orders/{order_id}"``.
-
-    Returns:
-        List of parameter names in declaration order, e.g.
-        ``["user_id", "order_id"]``.
-    """
-    return re.findall(r"\{(\w+)\}", path)
-
-
-def path_param_annotation(name: str, execute_param_types: Mapping[str, Any]) -> Any:
-    """Return the type path parameter *name* validates as: its ``execute`` annotation, or ``str``.
-
-    Args:
-        name: Path parameter name.
-        execute_param_types: ``(name, annotation)`` of the use case's
-            ``execute`` parameters.
-    """
-    base = Annotation(execute_param_types.get(name, str)).column_base.annotation
-    return base if isinstance(base, type) and base not in (Any, inspect.Parameter.empty) else str
 
 
 _RESERVED_QUERY_KEYS = frozenset((*QUERY_SPEC_PARAMETER_NAMES, QueryParam.PROFILE))
@@ -309,7 +280,6 @@ class RouteBinding:
 
     compiled_route: CompiledRoute
     use_case_type: type[Any]
-    path_params: tuple[str, ...]
     accepts_profile_param: bool
     query_param_name: str | None
     has_input_binding: bool
@@ -326,8 +296,9 @@ class RouteBinding:
         declared_query = None
         if query_binding is not None:
             accepted = {field.name for field in compiled_route.query_fields}
-            if compiled_route.effective_expose_profile and has_profile_parameter(
-                typing.get_type_hints(uc_type.execute)
+            if (
+                compiled_route.effective_expose_profile
+                and compiled_route.signature.has_profile_parameter()
             ):
                 accepted.add(QueryParam.PROFILE)
             declared_query = _DeclaredQuery(
@@ -336,11 +307,9 @@ class RouteBinding:
                 profiles=frozenset(compiled_route.effective_allowed_profiles),
                 decoder=_QueryDecoder(loom_type(query_binding.query_type)),
             )
-        path_params = tuple(_extract_path_params(compiled_route.route.path))
         query_param_name = None
-        query_parameters = inspect.signature(uc_type.execute).parameters
         hints = typing.get_type_hints(uc_type.execute)
-        for name, parameter in query_parameters.items():
+        for name, parameter in execute_parameters.items():
             if name != "self" and Annotation(hints.get(name, parameter.annotation)).admits(
                 QuerySpec
             ):
@@ -349,7 +318,6 @@ class RouteBinding:
         return cls(
             compiled_route=compiled_route,
             use_case_type=uc_type,
-            path_params=path_params,
             accepts_profile_param=QueryParam.PROFILE in execute_parameters,
             query_param_name=query_param_name,
             has_input_binding=plan is not None and plan.input_binding is not None,
@@ -359,7 +327,7 @@ class RouteBinding:
 
     def signature(self) -> inspect.Signature:
         """Expose ``request`` plus every path parameter so FastAPI validates them."""
-        execute_param_types = dict(self.compiled_route.execute_param_types)
+        execute = self.compiled_route.signature
         sig_params = [
             inspect.Parameter(
                 "request", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=Request
@@ -369,15 +337,17 @@ class RouteBinding:
             inspect.Parameter(
                 name,
                 inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                annotation=path_param_annotation(name, execute_param_types),
+                annotation=execute.path_param_annotation(name),
             )
-            for name in self.path_params
+            for name in self.compiled_route.path_params
         )
         return inspect.Signature(sig_params, return_annotation=Response)
 
     def params(self, request: Request, path_kwargs: Mapping[str, Any]) -> dict[str, Any]:
         """Return the ``execute`` parameters the request binds."""
-        params: dict[str, Any] = {name: path_kwargs[name] for name in self.path_params}
+        params: dict[str, Any] = {
+            name: path_kwargs[name] for name in self.compiled_route.path_params
+        }
         if self.declared_query is not None:
             params[self.declared_query.param_name] = self.declared_query.decode(
                 request.query_params

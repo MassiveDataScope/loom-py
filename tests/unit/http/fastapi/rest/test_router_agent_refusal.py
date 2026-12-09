@@ -3,33 +3,17 @@
 from __future__ import annotations
 
 from http import HTTPStatus
-from typing import Any
 
 import pytest
 
-from loom.ai.errors import AgentRunError, AgentRunErrorCode
+from loom.ai.errors import AgentRunErrorCode
 from loom.core.identity import ANONYMOUS, Identity
-from loom.core.use_case.use_case import UseCase
-from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.compiled_routes import MountedApp
 from tests.unit.http.doubles import AsgiClient
+from tests.unit.http.fastapi.rest.doubles import RefusedRunInterface
 
 ANA = make(Identity, subject="ana", mechanism="test")
-
-
-class RefusedRunUseCase(UseCase[Any, None]):
-    """Fails as the agent run it delegates to failed."""
-
-    code: AgentRunErrorCode = AgentRunErrorCode.UNAUTHORIZED
-
-    async def execute(self) -> None:
-        raise AgentRunError(self.code, "agent 'triage' requires an authenticated caller")
-
-
-class RefusedRunInterface(RestInterface[str]):
-    prefix = "/runs"
-    routes = (make(RestRoute, use_case=RefusedRunUseCase, method="GET", path="/"),)
 
 
 class TestAnAgentRunRefusal:
@@ -41,27 +25,35 @@ class TestAnAgentRunRefusal:
         ],
     )
     async def test_answers_the_caller_denial(
-        self, mounted_app: MountedApp, caller: Identity, status: HTTPStatus, asgi_client: AsgiClient
+        self,
+        mounted_app: MountedApp,
+        refused_run_interface: RefusedRunInterface,
+        asgi_client: AsgiClient,
+        caller: Identity,
+        status: HTTPStatus,
     ) -> None:
-        async with asgi_client(mounted_app(RefusedRunInterface, identity=caller)) as client:
+        app = mounted_app(refused_run_interface(AgentRunErrorCode.UNAUTHORIZED), identity=caller)
+
+        async with asgi_client(app) as client:
             response = await client.get("/runs/")
 
-        assert response.status_code == status
-        assert "triage" not in response.text
+        assert (response.status_code, "triage" in response.text) == (status, False)
 
     @pytest.mark.parametrize(
-        "code", [AgentRunErrorCode.RUN_TIMEOUT, AgentRunErrorCode.MCP_GRANT_UNKNOWN]
+        "code",
+        [AgentRunErrorCode.RUN_TIMEOUT, AgentRunErrorCode.MCP_GRANT_UNKNOWN],
+        ids=["timeout", "grant-unknown"],
     )
     async def test_leaves_any_other_run_failure_a_500(
         self,
         mounted_app: MountedApp,
-        monkeypatch: pytest.MonkeyPatch,
-        code: AgentRunErrorCode,
+        refused_run_interface: RefusedRunInterface,
         asgi_client: AsgiClient,
+        code: AgentRunErrorCode,
     ) -> None:
-        monkeypatch.setattr(RefusedRunUseCase, "code", code)
+        app = mounted_app(refused_run_interface(code), identity=ANONYMOUS)
 
-        async with asgi_client(mounted_app(RefusedRunInterface, identity=ANONYMOUS)) as client:
+        async with asgi_client(app) as client:
             response = await client.get("/runs/")
 
         assert response.status_code == HTTPStatus.INTERNAL_SERVER_ERROR

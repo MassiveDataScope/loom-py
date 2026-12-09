@@ -74,7 +74,7 @@ class TestCompiledUseCaseSignature:
     ) -> None:
         route = compile_route(GetParcel)
 
-        assert route.execute_param_types == (("parcel_id", int),)
+        assert route.signature.param_types == (("parcel_id", int),)
 
     @pytest.mark.parametrize(
         "use_case", [ListParcels, ListParcelIds], ids=["full-first", "id-first"]
@@ -97,7 +97,7 @@ class TestCompiledUseCaseSignature:
     ) -> None:
         route = compile_route(GetParcelByReference)
 
-        assert route.execute_param_types == (("reference", "UUID"), ("weight", "int"))
+        assert route.signature.param_types == (("reference", "UUID"), ("weight", "int"))
 
     def test_unresolved_reference_defaults_result_to_any(self, compile_route: CompileRoute) -> None:
         route = compile_route(GetParcelByReference)

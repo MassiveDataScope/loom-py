@@ -1,4 +1,4 @@
-"""OpenAPI publication of discriminated (tagged) unions.
+"""OpenAPI publication of command request bodies and discriminated (tagged) unions.
 
 A discriminator ``mapping`` value is a schema reference like ``$ref``, so it
 must point at a component that exists in the published document.
@@ -6,79 +6,26 @@ must point at a component that exists in the published document.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Annotated, Any, Literal
 
 import msgspec
 import pydantic
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from loom.core.command import Command, CommandField
-from loom.core.di.container import LoomContainer
-from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import UseCaseExecutor
-from loom.core.observability.observability import Observability
-from loom.core.stores.repository.registration import classify_key
-from loom.core.use_case.factory import UseCaseFactory, main_repository
+from loom.core.command import Command
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
-from loom.http.fastapi.rest.openapi import _SchemaComponents
-from loom.http.fastapi.rest.router import FastAPIRouter
-from loom.http.fastapi.runtime import CompiledApi
-from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.model import RestInterface, RestRoute
-from loom.testing import make
-from tests.helpers.compiled_routes import SelectRoutes
-from tests.helpers.openapi import OpenApiDocument
-
-_COMPONENT_PREFIX = "#/components/schemas/"
-_DISCRIMINATOR = "discriminator"
-_MAPPING = "mapping"
-
-
-class _OwnMarkers(msgspec.Struct):
-    __command_fields__ = {"token": make(CommandField, internal=True)}
-    token: str
-
-
-class _InheritedMarkers(_OwnMarkers):
-    pass
+from tests.helpers.openapi import COMPONENT_REF, InterfaceDocument
+from tests.unit.http.fastapi.rest.doubles import InheritedMarkers, LateMarkers, OwnMarkers
 
 
 class FooRequest(msgspec.Struct):
     value: str
 
 
-class Foo(msgspec.Struct):
+class Foo(Command, frozen=True):
     nested: FooRequest
-
-
-class _LateMarkers(Command):
-    token: str
-    order_id: int
-
-
-class TestRequestSchema:
-    @pytest.mark.parametrize(
-        ("command", "properties"),
-        [(_OwnMarkers, set()), (_InheritedMarkers, set()), (_LateMarkers, {"orderId"})],
-        ids=["own", "inherited", "late"],
-    )
-    def test_omits_internal_fields(self, command: type, properties: set[str]) -> None:
-        if command is _LateMarkers:
-            command.__command_fields__ = _OwnMarkers.__command_fields__
-        components: dict[str, Any] = {}
-        _SchemaComponents(components).command_request(command)
-        assert set(components[f"{command.__name__}Request"]["properties"]) == properties
-
-    def test_keeps_the_rest_component_reference_without_mutating_the_input(self) -> None:
-        original_attributes = dict(vars(Foo))
-        assert _SchemaComponents({}).command_request(Foo) == {
-            "$ref": "#/components/schemas/loom.http.fastapi.rest.openapi.FooRequest"
-        }
-        assert dict(vars(Foo)) == original_attributes
 
 
 class Card(msgspec.Struct, frozen=True, tag="card"):
@@ -116,6 +63,26 @@ class PaymentModel(pydantic.BaseModel):
     )
 
 
+class SendOwnMarkers(UseCase[Any, None]):
+    async def execute(self, cmd: OwnMarkers = Input()) -> None:
+        return None
+
+
+class SendInheritedMarkers(UseCase[Any, None]):
+    async def execute(self, cmd: InheritedMarkers = Input()) -> None:
+        return None
+
+
+class SendLateMarkers(UseCase[Any, None]):
+    async def execute(self, cmd: LateMarkers = Input()) -> None:
+        return None
+
+
+class SendFoo(UseCase[Any, None]):
+    async def execute(self, cmd: Foo = Input()) -> None:
+        return None
+
+
 class PayOrderUseCase(UseCase[Any, Payment]):
     async def execute(self, cmd: PayOrder = Input()) -> Payment:
         return Payment(method=cmd.method, fallback=cmd.fallback)
@@ -131,6 +98,20 @@ class ReadPaymentModel(UseCase[Any, PaymentModel]):
         return PaymentModel(method=CardModel(kind="card", last4=payment_id))
 
 
+class MarkedCommands(RestInterface[Any]):
+    prefix = "/commands"
+    routes = (
+        RestRoute(use_case=SendOwnMarkers, method="POST", path="/own"),
+        RestRoute(use_case=SendInheritedMarkers, method="POST", path="/inherited"),
+        RestRoute(use_case=SendLateMarkers, method="POST", path="/late"),
+    )
+
+
+class FooCommands(RestInterface[Any]):
+    prefix = "/foo"
+    routes = (RestRoute(use_case=SendFoo, method="POST", path="/"),)
+
+
 class Payments(RestInterface[Any]):
     prefix = "/payments"
     routes = (
@@ -140,92 +121,67 @@ class Payments(RestInterface[Any]):
     )
 
 
-@pytest.fixture
-def document(select_routes: SelectRoutes) -> dict[str, Any]:
-    """The OpenAPI document of the ``Payments`` interface."""
-    compiler = UseCaseCompiler()
-    factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
-    for route in Payments.declared_routes():
-        compiler.compile(route.use_case)
-        factory.register(route.use_case)
-    app = FastAPI()
-    registry = FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-        RestInterfaceCompiler(compiler).compile_selection(select_routes(Payments))
+class TestRequestSchema:
+    @pytest.mark.usefixtures("late_markers")
+    @pytest.mark.parametrize(
+        ("path", "properties"),
+        [("/commands/own", []), ("/commands/inherited", []), ("/commands/late", ["orderId"])],
+        ids=["own", "inherited", "late"],
     )
-    CompiledApi._register_openapi_components(app, registry)
-    return dict(OpenApiDocument.served_by(TestClient(app)).raw)
+    def test_omits_internal_fields(
+        self, openapi_document: InterfaceDocument, path: str, properties: list[str]
+    ) -> None:
+        document = openapi_document(MarkedCommands)
 
+        assert sorted(document.body_schema(path, "post")["properties"]) == properties
 
-def _references(node: Any) -> Iterator[str]:
-    """Yield every ``$ref`` value and every discriminator mapping value in *node*."""
-    if isinstance(node, list):
-        for item in node:
-            yield from _references(item)
-        return
-    if not isinstance(node, dict):
-        return
-    for key, value in node.items():
-        if key == "$ref" and isinstance(value, str):
-            yield value
-        elif key == _DISCRIMINATOR and isinstance(value, dict):
-            yield from value.get(_MAPPING, {}).values()
-        yield from _references(value)
+    def test_keeps_the_rest_component_reference(self, openapi_document: InterfaceDocument) -> None:
+        document = openapi_document(FooCommands)
 
+        assert document.request_schema("/foo/") == {
+            "$ref": f"{COMPONENT_REF}loom.http.fastapi.rest.openapi.FooRequest"
+        }
 
-def _resolves(document: dict[str, Any], reference: str) -> bool:
-    if not reference.startswith("#/"):
-        return False
-    node: Any = document
-    for token in reference.removeprefix("#/").split("/"):
-        if not isinstance(node, dict) or token not in node:
-            return False
-        node = node[token]
-    return True
+    def test_publishing_leaves_the_command_class_unchanged(
+        self, openapi_document: InterfaceDocument
+    ) -> None:
+        declared = dict(vars(Foo))
 
+        openapi_document(FooCommands)
 
-def _body_schema(document: dict[str, Any], operation: tuple[str, str]) -> dict[str, Any]:
-    """Return the request body schema of a POST, else the 200 schema, dereferenced once."""
-    path, method = operation
-    entry = document["paths"][path][method]
-    body = entry["requestBody"] if method == "post" else entry["responses"]["200"]
-    schema: dict[str, Any] = body["content"]["application/json"]["schema"]
-    ref = schema.get("$ref")
-    if ref is None:
-        return schema
-    return dict(document["components"]["schemas"][ref.removeprefix(_COMPONENT_PREFIX)])
-
-
-def _mapping(document: dict[str, Any], operation: tuple[str, str], field: str) -> dict[str, str]:
-    prop = _body_schema(document, operation)["properties"][field]
-    if _DISCRIMINATOR in prop:
-        return dict(prop[_DISCRIMINATOR][_MAPPING])
-    (union,) = [option for option in prop["anyOf"] if _DISCRIMINATOR in option]
-    return dict(union[_DISCRIMINATOR][_MAPPING])
+        assert dict(vars(Foo)) == declared
 
 
 _OPERATIONS = pytest.mark.parametrize(
-    "operation",
+    ("path", "method"),
     [
-        pytest.param(("/payments/", "post"), id="msgspec-request"),
-        pytest.param(("/payments/{payment_id}", "get"), id="msgspec-response"),
-        pytest.param(("/payments/{payment_id}/model", "get"), id="pydantic-response"),
+        pytest.param("/payments/", "post", id="msgspec-request"),
+        pytest.param("/payments/{payment_id}", "get", id="msgspec-response"),
+        pytest.param("/payments/{payment_id}/model", "get", id="pydantic-response"),
     ],
 )
 
 
 class TestOpenApiDocumentReferences:
     @_OPERATIONS
-    @pytest.mark.parametrize("field", ["method", "fallback"])
+    @pytest.mark.parametrize("field", ["method", "fallback"], ids=["required", "optional"])
     def test_each_tag_of_a_union_maps_to_an_existing_component(
-        self, document: dict[str, Any], operation: tuple[str, str], field: str
+        self, openapi_document: InterfaceDocument, path: str, method: str, field: str
     ) -> None:
-        mapping = _mapping(document, operation, field)
+        document = openapi_document(Payments)
 
-        assert set(mapping) == {"card", "transfer"}
-        assert all(_resolves(document, target) for target in mapping.values())
+        mapping = document.discriminator_mapping(path, method, field)
 
-    def test_every_reference_in_the_document_resolves(self, document: dict[str, Any]) -> None:
-        references = list(_references(document))
+        assert (sorted(mapping), document.unresolved(mapping.values())) == (
+            ["card", "transfer"],
+            [],
+        )
 
-        assert references
-        assert [ref for ref in references if not _resolves(document, ref)] == []
+    def test_every_reference_in_the_document_resolves(
+        self, openapi_document: InterfaceDocument
+    ) -> None:
+        document = openapi_document(Payments)
+
+        references = document.references()
+
+        assert (bool(references), document.unresolved(references)) == (True, [])

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+import types
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 import pytest
@@ -11,31 +12,57 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.routing import Route
 
+from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.core.di.container import LoomContainer
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
+from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
 from loom.core.stores.repository.query import QuerySpec
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
+from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
-from tests.helpers.compiled_routes import (
-    MountedApp,
-    SelectRoutes,
-)
+from tests.helpers.asgi import HeaderIdentityMiddleware
+from tests.helpers.compiled_routes import MountedApp, SelectRoutes
 from tests.helpers.openapi import InterfaceDocument, OpenApiDocument
-from tests.unit.http.fastapi.rest.doubles import ItemsClient, NamedPayload
+from tests.unit.http.doubles import AsgiClient
+from tests.unit.http.fastapi.rest.doubles import (
+    INTERNAL_TOKEN,
+    EntryClient,
+    InterfaceFor,
+    ItemsClient,
+    LateMarkers,
+    MountedEndpoints,
+    NamedPayload,
+    QueryLog,
+    RecordingFactory,
+    RefusedRunInterface,
+    RestClient,
+    Whoami,
+)
+
+_ENTRY_FILTERS = (
+    "code",
+    "rank",
+    "quota",
+    "active",
+    "tone",
+    "phase",
+    "due",
+    "seen_at",
+    "sort_order",
+    "nickname",
+)
 
 
 @pytest.fixture
-def mounted_endpoints(
-    mounted_app: MountedApp,
-) -> Callable[[type[RestInterface[Any]], str], list[Callable[..., object]]]:
+def mounted_endpoints(mounted_app: MountedApp) -> MountedEndpoints:
     def select(interface: type[RestInterface[Any]], path: str) -> list[Callable[..., object]]:
         return [
             route.endpoint
@@ -44,6 +71,115 @@ def mounted_endpoints(
         ]
 
     return select
+
+
+@pytest.fixture
+def rest_client(mounted_app: MountedApp) -> RestClient:
+    def client(
+        interface: type[RestInterface[Any]],
+        *,
+        raise_server_exceptions: bool = True,
+        factory: UseCaseFactory | None = None,
+    ) -> TestClient:
+        app = mounted_app(interface, factory=factory)
+        return TestClient(app, raise_server_exceptions=raise_server_exceptions)
+
+    return client
+
+
+@pytest.fixture
+def interface_for() -> InterfaceFor:
+    def declare(
+        use_case: type[UseCase[Any, Any]],
+        *,
+        prefix: str = "/items",
+        method: str = "GET",
+        path: str = "/",
+        **settings: object,
+    ) -> type[RestInterface[Any]]:
+        route = make(RestRoute, use_case=use_case, method=method, path=path)
+        namespace = {"prefix": prefix, "routes": (route,), **settings}
+        return types.new_class(
+            f"{use_case.__name__}Interface",
+            (RestInterface[Any],),
+            exec_body=lambda body: body.update(namespace),
+        )
+
+    return declare
+
+
+@pytest.fixture
+def query_log() -> QueryLog:
+    return QueryLog()
+
+
+@pytest.fixture
+def entry_client(
+    mounted_app: MountedApp, interface_for: InterfaceFor, query_log: QueryLog
+) -> EntryClient:
+    def client(use_case: type[UseCase[Any, Any]]) -> TestClient:
+        container = LoomContainer(classify_key=classify_key, implicit=main_repository)
+        container.register_instance(QueryLog, query_log)
+        interface = interface_for(
+            use_case, prefix="/entries", filterable=_ENTRY_FILTERS, sortable=("seen_at",)
+        )
+        app = mounted_app(interface, factory=UseCaseFactory(container))
+        return TestClient(app, raise_server_exceptions=False)
+
+    return client
+
+
+@pytest.fixture
+def recording_factory() -> RecordingFactory:
+    return RecordingFactory()
+
+
+@pytest.fixture
+async def whoami(mounted_app: MountedApp, asgi_client: AsgiClient) -> AsyncIterator[Whoami]:
+    """Ask, on one open client, an identity route behind the header identity middleware."""
+
+    class WhoAmIUseCase(UseCase[Any, dict[str, str]]):
+        """Reports the caller the executor injected."""
+
+        async def execute(self, caller: Identity = Caller()) -> dict[str, str]:
+            await asyncio.sleep(0)
+            return {"subject": caller.subject, "mechanism": caller.mechanism}
+
+    class WhoAmIInterface(RestInterface[str]):
+        prefix = "/whoami"
+        routes = (make(RestRoute, use_case=WhoAmIUseCase, method="GET", path="/"),)
+
+    app = mounted_app(WhoAmIInterface)
+    app.add_middleware(HeaderIdentityMiddleware)
+    async with asgi_client(app) as client:
+
+        async def ask(headers: dict[str, str]) -> dict[str, str]:
+            return dict((await client.get("/whoami/", headers=headers)).json())
+
+        yield ask
+
+
+@pytest.fixture
+def refused_run_interface(interface_for: InterfaceFor) -> RefusedRunInterface:
+    def declare(code: AgentRunErrorCode) -> type[RestInterface[Any]]:
+        class RefusedRunUseCase(UseCase[Any, None]):
+            """Fails as the agent run it delegates to failed."""
+
+            async def execute(self) -> None:
+                raise AgentRunError(code, "agent 'triage' requires an authenticated caller")
+
+        return interface_for(RefusedRunUseCase, prefix="/runs")
+
+    return declare
+
+
+@pytest.fixture
+def late_markers() -> Iterator[type[LateMarkers]]:
+    """``LateMarkers`` with markers assigned after the class exists, restored afterwards."""
+    declared = LateMarkers.__command_fields__
+    LateMarkers.__command_fields__ = INTERNAL_TOKEN
+    yield LateMarkers
+    LateMarkers.__command_fields__ = declared
 
 
 @pytest.fixture

@@ -8,25 +8,31 @@ from typing import Any, Protocol, cast
 from unittest.mock import patch
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from loom.composition import Application, Project
 from loom.composition.recipe import Runtime
 from loom.core.command.base import Command
+from loom.core.environment import Environment
 from loom.core.errors import Conflict, NotFound
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
+from loom.core.logger import LogIdentity, LogRuntime
 from loom.core.model import BaseModel, ColumnField
-from loom.core.stores.repository import Readable
-from loom.core.use_case.markers import Input
+from loom.core.observability.observability import Observability
+from loom.core.stores.repository import CursorCodec, Readable
+from loom.core.stores.repository.query import PaginationMode, QuerySpec
+from loom.core.use_case.markers import Exists, Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.autocrud import CrudOp
-from loom.rest.model import RestInterface, RestRoute
+from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
 from loom.testing.http_harness import HttpTestHarness
 from loom.testing.in_memory import InMemoryRepository
 from loom.testing.overrides import Override
 from tests.helpers.jobs import JobActivity
+from tests.unit.testing._doubles import AcmeUserRecord, TakenEmailRepository
 
 # ---------------------------------------------------------------------------
 # Domain fixtures
@@ -522,3 +528,123 @@ class TestHarnessJobs:
         response = client.post("/restocks/1")
 
         assert (response.status_code, activity.entries) == (200, ["stocked 1", "stocked 2"])
+
+
+class AcmePingUseCase(UseCase[Any, str]):
+    async def execute(self) -> str:
+        return "pong"
+
+
+class PingInterface(RestInterface[str]):
+    prefix = "/ping"
+    routes = (make(RestRoute, use_case=AcmePingUseCase, method="GET", path="/"),)
+
+
+class GetItemUseCase(UseCase[Any, dict[str, str]]):
+    async def execute(self, item_id: str) -> dict[str, str]:
+        return {"item_id": item_id}
+
+
+class ItemInterface(RestInterface[dict[str, str]]):
+    prefix = "/items"
+    routes = (make(RestRoute, use_case=GetItemUseCase, method="GET", path="/{item_id}"),)
+
+
+class ListPagesUseCase(UseCase[Any, int]):
+    async def execute(self, query: QuerySpec) -> int:
+        return query.limit
+
+
+class PagesInterface(RestInterface[int]):
+    prefix = "/pages"
+    routes = (make(RestRoute, use_case=ListPagesUseCase, method="GET", path="/"),)
+
+
+class CheckEmailCmd(Command, frozen=True):
+    email: str
+
+
+class CheckEmailUseCase(UseCase[AcmeUserRecord, bool]):
+    async def execute(
+        self,
+        cmd: CheckEmailCmd = Input(),
+        email_exists: bool = Exists(AcmeUserRecord, from_command="email", against="email"),
+    ) -> bool:
+        return email_exists
+
+
+class UsersInterface(RestInterface[bool]):
+    prefix = "/users"
+    routes = (make(RestRoute, use_case=CheckEmailUseCase, method="POST", path="/exists"),)
+
+
+class TestHttpApp:
+    @pytest.mark.parametrize(
+        ("interface", "defaults"),
+        [
+            pytest.param(PingInterface, make(RestApiDefaults), id="offset-without-cursor-key"),
+            pytest.param(
+                PagesInterface,
+                make(RestApiDefaults, allow_pagination_override=True),
+                id="cursor-choice-without-cursor-key",
+            ),
+        ],
+    )
+    def test_build_serves_a_fastapi_app(
+        self, interface: type[RestInterface[Any]], defaults: RestApiDefaults
+    ) -> None:
+        client = HttpTestHarness().build_app(interfaces=[interface], defaults=defaults)
+
+        assert isinstance(client.app, FastAPI)
+
+    def test_build_accepts_cursor_defaults_with_a_cursor_key(
+        self, ephemeral_cursor_codec: CursorCodec
+    ) -> None:
+        harness = HttpTestHarness(
+            overrides=[Override.instance(CursorCodec, ephemeral_cursor_codec)]
+        )
+        defaults = make(RestApiDefaults, pagination_mode=PaginationMode.CURSOR)
+
+        client = harness.build_app(interfaces=[PingInterface], defaults=defaults)
+
+        assert isinstance(client.app, FastAPI)
+
+    def test_the_built_app_serves_every_interface(self) -> None:
+        client = HttpTestHarness().build_app(interfaces=[PingInterface, ItemInterface])
+
+        assert (client.get("/ping/").json(), client.get("/items/99").json()) == (
+            "pong",
+            {"item_id": "99"},
+        )
+
+    @pytest.mark.parametrize(
+        ("runtime", "expected"),
+        [(LogRuntime.FASTAPI, "fastapi"), (LogRuntime.LAMBDA, "lambda")],
+        ids=["fastapi", "lambda"],
+    )
+    def test_build_preserves_the_supplied_log_identity(
+        self, runtime: LogRuntime, expected: str
+    ) -> None:
+        identity = make(LogIdentity, environment=Environment.TEST, runtime=runtime)
+        observability = Observability([], _log_identity=identity)
+
+        HttpTestHarness().build_app(interfaces=[PingInterface], observability=observability)
+
+        assert observability.log_runtime.value == identity.fields()["loom.runtime"] == expected
+
+    def test_build_accepts_fastapi_kwargs(self) -> None:
+        client = HttpTestHarness().build_app(
+            interfaces=[PingInterface], title="My API", version="2.0.0"
+        )
+
+        app = cast(FastAPI, client.app)
+        assert (app.title, app.version) == ("My API", "2.0.0")
+
+    def test_exists_marker_uses_registered_repository(self) -> None:
+        harness = HttpTestHarness()
+        harness.inject_repo(AcmeUserRecord, TakenEmailRepository("taken@example.com"))
+        client = harness.build_app(interfaces=[UsersInterface])
+
+        response = client.post("/users/exists", json={"email": "taken@example.com"})
+
+        assert (response.status_code, response.json()) == (200, True)

@@ -8,11 +8,13 @@ from typing import Any, ClassVar, Protocol
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from loom.core.bootstrap import Kernel
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores import NullStorePlugin, StoreWiring
 from loom.core.stores.catalog import NO_CAPABILITIES, StoreCapabilities, StoreSpec
 from loom.core.stores.profile import StorePluginContext
+from loom.core.use_case.use_case import UseCase
 from loom.testing import LambdaTestClient
 
 HEALTH_PATH = "/health"
@@ -82,3 +84,9 @@ class GetHealth(Protocol):
     """
 
     def __call__(self, app: FastAPI) -> tuple[int, Any]: ...
+
+
+class BuildKernel(Protocol):
+    """A kernel that compiled *use_cases*, built as every application builds its core."""
+
+    def __call__(self, *use_cases: type[UseCase[Any, Any]]) -> Kernel: ...

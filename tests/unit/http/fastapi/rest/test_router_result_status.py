@@ -6,13 +6,12 @@ from typing import Any
 
 import msgspec
 import pytest
-from fastapi.testclient import TestClient
 
 from loom.core.use_case import Created
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
-from tests.helpers.compiled_routes import MountedApp
-from tests.helpers.openapi import InterfaceDocument
+from tests.helpers.openapi import COMPONENT_REF, InterfaceDocument
+from tests.unit.http.fastapi.rest.doubles import RestClient
 
 
 class OrderView(msgspec.Struct, frozen=True):
@@ -65,53 +64,69 @@ class AcceptedOrders(RestInterface[Any]):
     routes = (RestRoute(use_case=CreateOrder, method="PUT", path="/{order_id}", status_code=202),)
 
 
+_ORDER_VIEW = {"$ref": f"{COMPONENT_REF}OrderView"}
+
+
 class TestResultStatus:
     def test_a_created_result_without_location_sends_no_location(
-        self, mounted_app: MountedApp
+        self, rest_client: RestClient
     ) -> None:
-        response = TestClient(mounted_app(AcmeOrderStatusApi)).put("/orders/fresh-1")
+        response = rest_client(AcmeOrderStatusApi).put("/orders/fresh-1")
 
-        assert response.status_code == 201
-        assert "Location" not in response.headers
+        assert (response.status_code, "Location" in response.headers) == (201, False)
 
     @pytest.mark.parametrize(
         ("interface", "url", "status"),
         [(AcmeOrderStatusApi, "/orders/old-1", 200), (AcceptedOrders, "/accepted/old-1", 202)],
+        ids=["route-default", "route-declared"],
     )
     def test_any_other_result_answers_the_route_status(
-        self, mounted_app: MountedApp, interface: type[RestInterface[Any]], url: str, status: int
+        self, rest_client: RestClient, interface: type[RestInterface[Any]], url: str, status: int
     ) -> None:
-        response = TestClient(mounted_app(interface)).put(url)
+        response = rest_client(interface).put(url)
 
         assert (response.status_code, response.json()) == (status, {"order_id": "old-1"})
 
+    @pytest.mark.parametrize("status", ["200", "201"], ids=["route-status", "created"])
     def test_openapi_documents_both_statuses_with_the_same_schema(
+        self, openapi_document: InterfaceDocument, status: str
+    ) -> None:
+        document = openapi_document(AcmeOrderStatusApi)
+
+        schema = document.response_schema("/orders/{order_id}", "put", status)
+
+        assert schema == _ORDER_VIEW
+
+    def test_openapi_documents_the_location_header_on_created_only(
         self, openapi_document: InterfaceDocument
     ) -> None:
         responses = openapi_document(AcmeOrderStatusApi).responses("/orders/{order_id}", "put")
 
-        expected = {"$ref": "#/components/schemas/OrderView"}
-        assert responses["200"]["content"]["application/json"]["schema"] == expected
-        assert responses["201"]["content"]["application/json"]["schema"] == expected
-        assert responses["201"]["headers"] == {
-            "Location": {
-                "description": "URI of the created resource, when the use case gives one.",
-                "schema": {"type": "string", "format": "uri-reference"},
-            }
-        }
-        assert "headers" not in responses["200"]
+        assert (responses["201"]["headers"], "headers" in responses["200"]) == (
+            {
+                "Location": {
+                    "description": "URI of the created resource, when the use case gives one.",
+                    "schema": {"type": "string", "format": "uri-reference"},
+                }
+            },
+            False,
+        )
 
     def test_openapi_of_a_route_without_created_is_unchanged(
         self, openapi_document: InterfaceDocument
     ) -> None:
-        responses = openapi_document(AcmeOrderStatusApi).responses("/orders/{order_id}")
+        document = openapi_document(AcmeOrderStatusApi)
 
-        assert "201" not in responses
-        assert responses["200"]["content"]["application/json"]["schema"] == {
-            "$ref": "#/components/schemas/OrderView"
-        }
+        responses = document.responses("/orders/{order_id}")
 
-    @pytest.mark.parametrize("path", ["/undocumented/anything", "/undocumented/opaque"])
+        assert ("201" in responses, document.response_schema("/orders/{order_id}")) == (
+            False,
+            _ORDER_VIEW,
+        )
+
+    @pytest.mark.parametrize(
+        "path", ["/undocumented/anything", "/undocumented/opaque"], ids=["any", "opaque"]
+    )
     def test_a_result_without_json_schema_documents_no_success_body(
         self, openapi_document: InterfaceDocument, path: str
     ) -> None:
