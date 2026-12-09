@@ -31,6 +31,7 @@ from loom.core.plugins.entrypoints import (
 from tests.unit.core.plugins.doubles import (
     BOOL_DECLARED,
     ELSEWHERE,
+    ELSEWHERE_GROUP,
     GROUP,
     NAME,
     OTHER,
@@ -43,7 +44,6 @@ from tests.unit.core.plugins.doubles import (
     UnsupportedEngine,
 )
 
-_LOGGER_NAME = "loom.core.plugins.entrypoints"
 _REQUIREMENT = ApiVersionRequirement(attribute="LOOM_AI_ENGINE_API", supported=frozenset({1}))
 
 
@@ -124,7 +124,7 @@ class TestSelect:
     def test_warns_once_naming_the_group_the_entry_point_and_every_distribution(
         self, claimed_twice: InstalledEntryPoints, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+        with caplog.at_level(logging.WARNING, logger=entrypoints_module.__name__):
             claimed_twice.select(GROUP, NAME, on_duplicate="warn_first")
 
         assert [
@@ -151,7 +151,7 @@ class TestSelect:
     ) -> None:
         installed = InstalledEntryPoints([SUPPORTED])
 
-        with caplog.at_level(logging.WARNING, logger=_LOGGER_NAME):
+        with caplog.at_level(logging.WARNING, logger=entrypoints_module.__name__):
             installed.select(GROUP, NAME, on_duplicate="warn_first")
 
         assert caplog.records == []
@@ -290,7 +290,7 @@ class TestInGroup:
         ("group", "expected"),
         [
             pytest.param(GROUP, (SUPPORTED, OTHER), id="the_group_in_registration_order"),
-            pytest.param("loom.etl.engines", (ELSEWHERE,), id="only_the_group_asked_for"),
+            pytest.param(ELSEWHERE_GROUP, (ELSEWHERE,), id="only_the_group_asked_for"),
             pytest.param("loom.stores.plugins", (), id="none_for_a_group_with_no_entry_point"),
         ],
     )
@@ -302,38 +302,47 @@ class TestInGroup:
 
 class TestWithEntries:
     @pytest.mark.parametrize(
-        ("held", "extra", "expected"),
+        ("held", "extras", "expected"),
         [
             pytest.param(
                 [SUPPORTED, OTHER],
-                UNSUPPORTED,
+                (UNSUPPORTED,),
                 (UNSUPPORTED, OTHER),
                 id="replaces_the_entry_with_the_same_group_and_name_in_its_place",
             ),
             pytest.param(
                 [SUPPORTED, OTHER, BOOL_DECLARED],
-                UNSUPPORTED,
+                (UNSUPPORTED,),
                 (UNSUPPORTED, OTHER),
                 id="replaces_every_claimant_of_the_same_group_and_name_with_one_entry",
             ),
             pytest.param(
                 [SUPPORTED, OTHER],
-                ZETA,
+                (ZETA,),
                 (SUPPORTED, OTHER, ZETA),
                 id="adds_a_new_name_at_the_end_of_its_group",
             ),
             pytest.param(
                 [SUPPORTED, OTHER],
-                ELSEWHERE,
+                (ELSEWHERE,),
                 (SUPPORTED, OTHER),
                 id="keeps_the_entry_of_the_same_name_in_another_group",
+            ),
+            pytest.param(
+                [OTHER],
+                (SUPPORTED, UNSUPPORTED),
+                (OTHER, UNSUPPORTED),
+                id="keeps_the_later_of_two_extras_with_the_same_group_and_name",
             ),
         ],
     )
     def test_holds(
-        self, held: list[EntryPoint], extra: EntryPoint, expected: tuple[EntryPoint, ...]
+        self,
+        held: list[EntryPoint],
+        extras: tuple[EntryPoint, ...],
+        expected: tuple[EntryPoint, ...],
     ) -> None:
-        installed = InstalledEntryPoints(held).with_entries(extra)
+        installed = InstalledEntryPoints(held).with_entries(*extras)
 
         assert installed.in_group(GROUP) == expected
 

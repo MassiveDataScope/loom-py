@@ -30,4 +30,5 @@ BOOL_DECLARED = EntryPoint(NAME, f"{__name__}:BoolDeclaredEngine", GROUP)
 UNDECLARED = EntryPoint(NAME, f"{__name__}:UndeclaredEngine", GROUP)
 OTHER = EntryPoint("other-engine", f"{__name__}:SupportedEngine", GROUP)
 ZETA = EntryPoint("zeta-engine", f"{__name__}:SupportedEngine", GROUP)
-ELSEWHERE = EntryPoint(NAME, f"{__name__}:SupportedEngine", "loom.etl.engines")
+ELSEWHERE_GROUP = "loom.etl.engines"
+ELSEWHERE = EntryPoint(NAME, f"{__name__}:SupportedEngine", ELSEWHERE_GROUP)
