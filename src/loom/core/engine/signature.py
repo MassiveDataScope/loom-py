@@ -86,7 +86,10 @@ class ExecuteSignature:
 
     def annotates(self, name: str) -> bool:
         """Whether ``execute`` names a parameter *name* and annotates it."""
-        return name in self._hints
+        return any(
+            parameter.name == name and parameter.annotation is not inspect.Parameter.empty
+            for parameter in self.parameters
+        )
 
     def path_param_annotation(self, name: str) -> Any:
         """The class path parameter *name* validates as: its ``execute`` annotation, or ``str``.

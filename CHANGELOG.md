@@ -31,8 +31,7 @@
   help here: they only cover class-level annotations, not the parameters of
   `execute`.
 - **core:** `CompilationError` lives in `loom.core.engine.errors` and
-  `ExecuteSignature` in `loom.core.engine.signature`; neither is importable from
-  its old module. `ExecuteSignature.param_types` is replaced by `parameters`, a
+  `ExecuteSignature` in `loom.core.engine.signature`; import them from there. `ExecuteSignature.param_types` is replaced by `parameters`, a
   tuple of `ExecuteParameter(name, annotation, default)`, and
   `has_profile_parameter()` by `annotates(name)`, beside `declares(name)`. A use
   case whose `execute` annotations cannot be resolved, or whose result declares
