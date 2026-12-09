@@ -11,14 +11,13 @@ from loom.core.di.container import LoomContainer
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
-from loom.core.observability.observability import Observability
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.runtime import CompiledApi
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
-from loom.rest.model import RestInterface
+from loom.rest.model import RestApiDefaults, RestInterface
 from loom.rest.selection import RouteSelection, RouteSources
+from loom.testing import make
 from tests.helpers.asgi import FixedIdentityMiddleware
 
 
@@ -33,8 +32,14 @@ class CompileColumns(Protocol):
 
 
 class MountedApp(Protocol):
+    """Serve one interface as :meth:`CompiledApi.mount_fastapi` does, optionally as a caller."""
+
     def __call__(
-        self, interface: type[RestInterface[Any]], *, identity: Identity | None = None
+        self,
+        interface: type[RestInterface[Any]],
+        *,
+        identity: Identity | None = None,
+        factory: UseCaseFactory | None = None,
     ) -> FastAPI: ...
 
 
@@ -65,24 +70,29 @@ def compile_columns(select_routes: SelectRoutes) -> CompileColumns:
 
 @pytest.fixture
 def mounted_app(compile_columns: CompileColumns) -> MountedApp:
-    """Mount an interface with an optional fixed caller identity."""
+    """Mount an interface with an optional fixed caller identity and use case factory."""
 
-    def build(interface: type[RestInterface[Any]], *, identity: Identity | None = None) -> FastAPI:
+    def build(
+        interface: type[RestInterface[Any]],
+        *,
+        identity: Identity | None = None,
+        factory: UseCaseFactory | None = None,
+    ) -> FastAPI:
         routes = compile_columns(interface)
         compiler = UseCaseCompiler()
-        container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        factory = UseCaseFactory(container)
-        use_cases = [route.route.use_case for route in routes]
-        for use_case in use_cases:
-            compiler.compile(use_case)
-        for use_case in use_cases:
-            factory.register(use_case)
-        app = FastAPI()
-        components = FastAPIRouter(
-            app, factory, UseCaseExecutor(compiler), Observability.noop()
-        ).mount(routes)
-        if components:
-            CompiledApi._register_openapi_components(app, components)
+        builder = factory or UseCaseFactory(
+            LoomContainer(classify_key=classify_key, implicit=main_repository)
+        )
+        for route in routes:
+            compiler.compile(route.route.use_case)
+            builder.register(route.route.use_case)
+        app = make(
+            CompiledApi,
+            routes=tuple(routes),
+            factory=builder,
+            executor=UseCaseExecutor(compiler),
+            defaults=make(RestApiDefaults),
+        ).mount_fastapi()
         if identity is not None:
             app.add_middleware(FixedIdentityMiddleware, identity=identity)
 

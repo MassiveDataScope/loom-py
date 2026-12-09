@@ -10,27 +10,23 @@ from uuid import UUID
 import msgspec
 import pydantic
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from pydantic.alias_generators import to_camel
 
-from loom.core.di.container import LoomContainer
-from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import UseCaseExecutor
-from loom.core.observability.observability import Observability
-from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case import Query
-from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
-from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.rest.router import FastAPIRouter
-from loom.http.fastapi.runtime import CompiledApi
-from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.model import RestInterface, RestRoute
-from tests.helpers.compiled_routes import SelectRoutes
 from tests.helpers.openapi import OpenApiDocument
+from tests.unit.http.fastapi.rest.doubles import (
+    QUERY_VALIDATION,
+    UNSUPPORTED_QUERY,
+    UNSUPPORTED_QUERY_MESSAGE,
+    RecordingFactory,
+    RestClient,
+)
 
 _CUSTOMER = "12345678-1234-5678-1234-567812345678"
+_PROFILES = ("default", "detail")
+_SECRET = "secret-input-value"
 
 
 class OrderStatus(StrEnum):
@@ -104,58 +100,28 @@ class AcmeOrderQueryApi(RestInterface[Any]):
             method="GET",
             path="/unannotated-profile",
             expose_profile=True,
-            allowed_profiles=("default", "detail"),
+            allowed_profiles=_PROFILES,
         ),
         RestRoute(
             use_case=ListOrders,
             method="GET",
             path="/exposed-unused",
             expose_profile=True,
-            allowed_profiles=("default", "detail"),
+            allowed_profiles=_PROFILES,
         ),
         RestRoute(
             use_case=ListOrdersByProfile,
             method="GET",
             path="/by-profile",
             expose_profile=True,
-            allowed_profiles=("default", "detail"),
+            allowed_profiles=_PROFILES,
         ),
     )
 
 
-class _RecordingFactory(UseCaseFactory):
-    def __init__(self) -> None:
-        super().__init__(LoomContainer(classify_key=classify_key, implicit=main_repository))
-        self.built: list[type[Any]] = []
-
-    def build(self, use_case_type: type[Any]) -> Any:
-        self.built.append(use_case_type)
-        return super().build(use_case_type)
-
-
-@pytest.fixture
-def factory() -> _RecordingFactory:
-    return _RecordingFactory()
-
-
-@pytest.fixture
-def client(factory: _RecordingFactory, select_routes: SelectRoutes) -> TestClient:
-    compiler = UseCaseCompiler()
-    for route in AcmeOrderQueryApi.declared_routes():
-        compiler.compile(route.use_case)
-        factory.register(route.use_case)
-    app = FastAPI()
-    register_error_handlers(app)
-    registry = FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-        RestInterfaceCompiler(compiler).compile_selection(select_routes(AcmeOrderQueryApi))
-    )
-    CompiledApi._register_openapi_components(app, registry)
-    return TestClient(app)
-
-
 class TestDeclaredQueryParameters:
-    def test_declared_values_reach_execute_typed(self, client: TestClient) -> None:
-        response = client.get(
+    def test_declared_values_reach_execute_typed(self, rest_client: RestClient) -> None:
+        response = rest_client(AcmeOrderQueryApi).get(
             "/orders",
             params={
                 "customerId": _CUSTOMER,
@@ -166,18 +132,20 @@ class TestDeclaredQueryParameters:
             },
         )
 
-        assert response.status_code == 200
-        assert response.json() == {
-            "customerId": _CUSTOMER,
-            "status": "open",
-            "changed_since": "2026-09-15T10:00:00+02:00",
-            "cursor": "abc",
-            "limit": 7,
-            "flag": False,
-        }
+        assert (response.status_code, response.json()) == (
+            200,
+            {
+                "customerId": _CUSTOMER,
+                "status": "open",
+                "changed_since": "2026-09-15T10:00:00+02:00",
+                "cursor": "abc",
+                "limit": 7,
+                "flag": False,
+            },
+        )
 
-    def test_defaults_apply_when_absent(self, client: TestClient) -> None:
-        response = client.get("/orders")
+    def test_defaults_apply_when_absent(self, rest_client: RestClient) -> None:
+        response = rest_client(AcmeOrderQueryApi).get("/orders")
 
         assert response.json() == {
             "customerId": None,
@@ -189,24 +157,25 @@ class TestDeclaredQueryParameters:
         }
 
     @pytest.mark.parametrize(
-        "query", ["changed_sinse=2026-01-01T00:00:00Z", "customer_id=x", "limit=5&limit=6"]
+        "query",
+        ["changed_sinse=2026-01-01T00:00:00Z", "customer_id=x", "limit=5&limit=6"],
+        ids=["unknown", "python-name", "repeated"],
     )
     def test_an_unknown_or_repeated_parameter_is_unsupported(
-        self, client: TestClient, query: str
+        self, rest_client: RestClient, query: str
     ) -> None:
-        response = client.get(f"/orders?{query}")
+        response = rest_client(AcmeOrderQueryApi).get(f"/orders?{query}")
 
         detail = response.json()["detail"]
-        assert (response.status_code, detail["code"]) == (400, "unsupported_query")
-        assert detail["message"] == (
-            "The request has a query parameter this route does not accept, or one given twice."
+        assert (response.status_code, detail["code"], detail["message"]) == (
+            *UNSUPPORTED_QUERY,
+            UNSUPPORTED_QUERY_MESSAGE,
         )
 
     def test_an_exposed_profile_is_accepted_next_to_the_declared_parameters(
-        self,
-        client: TestClient,
+        self, rest_client: RestClient
     ) -> None:
-        response = client.get("/orders/by-profile?profile=detail&limit=5")
+        response = rest_client(AcmeOrderQueryApi).get("/orders/by-profile?profile=detail&limit=5")
 
         assert (response.status_code, response.json()) == (200, ["detail", 5])
 
@@ -218,72 +187,94 @@ class TestDeclaredQueryParameters:
             ("customerId=not-a-uuid", "customerId"),
             ("changed_since=2026-09-15T10:00:00", "changed_since"),
         ],
+        ids=["above-maximum", "unknown-enum", "not-a-uuid", "naive-datetime"],
     )
     def test_a_bad_value_is_a_query_validation_error(
-        self, client: TestClient, query: str, field: str
+        self, rest_client: RestClient, query: str, field: str
     ) -> None:
-        response = client.get(f"/orders?{query}")
+        response = rest_client(AcmeOrderQueryApi).get(f"/orders?{query}")
 
         detail = response.json()["detail"]
-        assert (response.status_code, detail["code"]) == (400, "query_validation")
-        assert [violation["field"] for violation in detail["violations"]] == [field]
+        refusal = (response.status_code, detail["code"], detail["violations"][0]["field"])
+        assert (*refusal, len(detail["violations"])) == (*QUERY_VALIDATION, field, 1)
 
-    def test_openapi_publishes_exactly_the_declared_parameters(self, client: TestClient) -> None:
-        document = OpenApiDocument.served_by(client)
+    def test_openapi_publishes_exactly_the_declared_parameters(
+        self, rest_client: RestClient
+    ) -> None:
+        document = OpenApiDocument.served_by(rest_client(AcmeOrderQueryApi))
 
         parameters = document.parameters("/orders")
-        assert parameters == [
-            {
-                "name": "customerId",
-                "in": "query",
-                "required": False,
-                "schema": {"type": "string", "format": "uuid"},
-            },
-            {
-                "name": "status",
-                "in": "query",
-                "required": False,
-                "schema": {"$ref": "#/components/schemas/OrderStatus"},
-            },
-            {
-                "name": "changed_since",
-                "in": "query",
-                "required": False,
-                "schema": {"type": "string", "format": "date-time"},
-            },
-            {"name": "cursor", "in": "query", "required": False, "schema": {"type": "string"}},
-            {
-                "name": "limit",
-                "in": "query",
-                "required": False,
-                "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
-                "description": "Rows per page.",
-            },
-            {
-                "name": "flag",
-                "in": "query",
-                "required": False,
-                "schema": {"type": "boolean", "default": False},
-            },
-        ]
-        assert document.component("OrderStatus")["enum"] == ["open", "shipped"]
 
-    def test_a_pydantic_query_is_accepted_validated_and_published(self, client: TestClient) -> None:
-        accepted = client.get("/orders/from-model?status=shipped&limit=3")
-        refused = client.get("/orders/from-model?limit=0")
-        unknown = client.get("/orders/from-model?page=2")
-        operation = OpenApiDocument.served_by(client).operation("/orders/from-model")
+        assert (parameters, document.component("OrderStatus")["enum"]) == (
+            [
+                {
+                    "name": "customerId",
+                    "in": "query",
+                    "required": False,
+                    "schema": {"type": "string", "format": "uuid"},
+                },
+                {
+                    "name": "status",
+                    "in": "query",
+                    "required": False,
+                    "schema": {"$ref": "#/components/schemas/OrderStatus"},
+                },
+                {
+                    "name": "changed_since",
+                    "in": "query",
+                    "required": False,
+                    "schema": {"type": "string", "format": "date-time"},
+                },
+                {"name": "cursor", "in": "query", "required": False, "schema": {"type": "string"}},
+                {
+                    "name": "limit",
+                    "in": "query",
+                    "required": False,
+                    "schema": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+                    "description": "Rows per page.",
+                },
+                {
+                    "name": "flag",
+                    "in": "query",
+                    "required": False,
+                    "schema": {"type": "boolean", "default": False},
+                },
+            ],
+            ["open", "shipped"],
+        )
 
-        assert (accepted.status_code, accepted.json()) == (200, ["shipped", 3])
-        assert (refused.status_code, refused.json()["detail"]["code"]) == (400, "query_validation")
-        assert (unknown.status_code, unknown.json()["detail"]["code"]) == (400, "unsupported_query")
-        assert all("title" not in parameter["schema"] for parameter in operation["parameters"])
-        assert [parameter["name"] for parameter in operation["parameters"]] == [
-            "customerId",
-            "status",
-            "changed_since",
-            "limit",
-            "flag",
+    def test_a_pydantic_query_reaches_execute_validated(self, rest_client: RestClient) -> None:
+        response = rest_client(AcmeOrderQueryApi).get("/orders/from-model?status=shipped&limit=3")
+
+        assert (response.status_code, response.json()) == (200, ["shipped", 3])
+
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            pytest.param("limit=0", QUERY_VALIDATION, id="invalid-value"),
+            pytest.param("page=2", UNSUPPORTED_QUERY, id="unknown"),
+        ],
+    )
+    def test_a_pydantic_query_is_refused_like_a_struct(
+        self, rest_client: RestClient, query: str, expected: tuple[int, str]
+    ) -> None:
+        response = rest_client(AcmeOrderQueryApi).get(f"/orders/from-model?{query}")
+
+        assert (response.status_code, response.json()["detail"]["code"]) == expected
+
+    def test_a_pydantic_query_publishes_its_fields_without_titles(
+        self, rest_client: RestClient
+    ) -> None:
+        document = OpenApiDocument.served_by(rest_client(AcmeOrderQueryApi))
+
+        parameters = document.parameters("/orders/from-model")
+
+        assert [(p["name"], "title" in p["schema"]) for p in parameters] == [
+            ("customerId", False),
+            ("status", False),
+            ("changed_since", False),
+            ("limit", False),
+            ("flag", False),
         ]
 
     @pytest.mark.parametrize(
@@ -294,62 +285,74 @@ class TestDeclaredQueryParameters:
             "/orders/exposed-unused?profile=detail",
             "/orders/unannotated-profile?profile=detail",
         ],
+        ids=["not-exposed", "repeated", "not-a-parameter", "unannotated"],
     )
     def test_a_profile_the_route_does_not_expose_or_repeats_is_unsupported(
-        self, client: TestClient, url: str
+        self, rest_client: RestClient, url: str
     ) -> None:
-        response = client.get(url)
+        response = rest_client(AcmeOrderQueryApi).get(url)
 
-        assert (response.status_code, response.json()["detail"]["code"]) == (
-            400,
-            "unsupported_query",
-        )
+        assert (response.status_code, response.json()["detail"]["code"]) == UNSUPPORTED_QUERY
 
     @pytest.mark.parametrize(
-        "url", ["/orders?page=2", "/orders?limit=500", "/orders/by-profile?profile=unknown"]
+        "url",
+        ["/orders?page=2", "/orders?limit=500", "/orders/by-profile?profile=unknown"],
+        ids=["unsupported", "invalid-value", "invalid-profile"],
     )
     def test_a_refused_query_does_not_build_the_use_case(
-        self, client: TestClient, factory: _RecordingFactory, url: str
+        self, rest_client: RestClient, recording_factory: RecordingFactory, url: str
     ) -> None:
-        response = client.get(url)
+        response = rest_client(AcmeOrderQueryApi, factory=recording_factory).get(url)
 
-        assert response.status_code == 400
-        assert factory.built == []
+        assert (response.status_code, recording_factory.built) == (400, [])
 
-    @pytest.mark.parametrize("path", ["/orders", "/orders/from-model"])
-    def test_a_bad_enum_value_is_not_echoed(self, client: TestClient, path: str) -> None:
-        response = client.get(path, params={"status": "secret-input-value"})
+    @pytest.mark.parametrize("path", ["/orders", "/orders/from-model"], ids=["struct", "pydantic"])
+    def test_a_bad_enum_value_is_not_echoed(self, rest_client: RestClient, path: str) -> None:
+        response = rest_client(AcmeOrderQueryApi).get(path, params={"status": _SECRET})
 
-        assert (response.status_code, response.json()["detail"]["code"]) == (
-            400,
-            "query_validation",
+        assert (
+            response.status_code,
+            response.json()["detail"]["code"],
+            _SECRET in response.text,
+        ) == (
+            *QUERY_VALIDATION,
+            False,
         )
-        assert "secret-input-value" not in response.text
 
     def test_a_profile_the_route_does_not_allow_is_a_query_validation_error(
-        self,
-        client: TestClient,
+        self, rest_client: RestClient
     ) -> None:
-        response = client.get("/orders/by-profile", params={"profile": "secret-input-value"})
+        response = rest_client(AcmeOrderQueryApi).get(
+            "/orders/by-profile", params={"profile": _SECRET}
+        )
 
         detail = response.json()["detail"]
-        assert (response.status_code, detail["code"]) == (400, "query_validation")
-        assert detail["violations"] == [
-            {"field": "profile", "message": "Not a profile this route allows."}
-        ]
-        assert "secret-input-value" not in response.text
+        assert (
+            response.status_code,
+            detail["code"],
+            detail["violations"],
+            _SECRET in response.text,
+        ) == (
+            *QUERY_VALIDATION,
+            [{"field": "profile", "message": "Not a profile this route allows."}],
+            False,
+        )
 
-    def test_a_field_without_default_is_a_required_parameter(self, client: TestClient) -> None:
-        operation = OpenApiDocument.served_by(client).operation("/orders/by-owner")
+    def test_a_field_without_default_is_a_required_parameter(self, rest_client: RestClient) -> None:
+        document = OpenApiDocument.served_by(rest_client(AcmeOrderQueryApi))
 
-        assert [(p["name"], p["required"]) for p in operation["parameters"]] == [
+        parameters = document.parameters("/orders/by-owner")
+
+        assert [(p["name"], p["required"]) for p in parameters] == [
             ("owner", True),
             ("tier", False),
         ]
 
-    def test_a_missing_required_field_is_a_query_validation_error(self, client: TestClient) -> None:
-        response = client.get("/orders/by-owner")
+    def test_a_missing_required_field_is_a_query_validation_error(
+        self, rest_client: RestClient
+    ) -> None:
+        response = rest_client(AcmeOrderQueryApi).get("/orders/by-owner")
 
         detail = response.json()["detail"]
-        assert (response.status_code, detail["code"]) == (400, "query_validation")
-        assert [violation["field"] for violation in detail["violations"]] == ["owner"]
+        refusal = (response.status_code, detail["code"], detail["violations"][0]["field"])
+        assert (*refusal, len(detail["violations"])) == (*QUERY_VALIDATION, "owner", 1)

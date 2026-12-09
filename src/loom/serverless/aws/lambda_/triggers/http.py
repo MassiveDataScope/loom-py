@@ -35,11 +35,7 @@ from loom.core.stores.sql import SqlConfig
 from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.auth.exclusions import verify_exclusion_paths
 from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.rest.router import (
-    RouteBinding,
-    RouteHandler,
-    path_param_annotation,
-)
+from loom.http.fastapi.rest.router import RouteBinding, RouteHandler
 from loom.http.fastapi.runtime import CompiledApi, RestDeclaration
 from loom.rest.compiler import CompiledRoute
 from loom.serverless.aws.lambda_._refusals import COMPONENT, LambdaUnservedConfigError
@@ -57,10 +53,9 @@ class _RouteEndpoint:
         self._compiled = compiled
         binding = RouteBinding.from_compiled_route(compiled)
         self._handler = RouteHandler(binding, api.factory, api.executor, observability)
-        param_types = dict(compiled.execute_param_types)
         self._coercers: dict[str, TypeAdapter[Any]] = {
-            name: TypeAdapter(path_param_annotation(name, param_types))
-            for name in binding.path_params
+            name: TypeAdapter(compiled.signature.path_param_annotation(name))
+            for name in compiled.path_params
         }
 
     def as_route(self) -> Route:

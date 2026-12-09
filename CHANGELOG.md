@@ -5,6 +5,31 @@
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.
+- **rest:** A use case whose `execute` annotations cannot be resolved is refused
+  when the application is composed, in every composition, instead of falling back
+  to the raw annotation text. The typical case is a name that ruff's `TC` rules
+  moved under `if TYPE_CHECKING:`:
+  ```python
+  from __future__ import annotations
+
+  from typing import TYPE_CHECKING
+
+  if TYPE_CHECKING:
+      from uuid import UUID
+
+  class GetOrder(UseCase[Order, Order]):
+      async def execute(self, order_id: UUID) -> Order: ...
+  ```
+  Composition now raises `InterfaceCompilationError: GetOrder.execute annotations
+  cannot be resolved; import the names they use at runtime, not only under
+  TYPE_CHECKING`.
+  **Migration:** move the import out of the `TYPE_CHECKING` block. To keep ruff
+  from moving it back, list the module under
+  `[tool.ruff.lint.flake8-type-checking] exempt-modules`, or add
+  `# noqa: TC003` (`TC001`/`TC002` for first-party and third-party imports) on the
+  import. `runtime-evaluated-base-classes` and `runtime-evaluated-decorators` do not
+  help here: they only cover class-level annotations, not the parameters of
+  `execute`.
 - **http:** One encoder, `loom.http.json.ENCODER`, serves the SQL and agent
   surfaces; values `msgspec` does not encode natively are written as their `str()`.
   Responses are byte-identical.

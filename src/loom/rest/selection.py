@@ -22,6 +22,7 @@ from typing import Any, NamedTuple, Self
 from loom.core.model.inference import Annotation
 from loom.core.use_case.outcome import Created
 from loom.core.use_case.use_case import UseCase
+from loom.rest.constants import QueryParam
 from loom.rest.model import RestInterface, RestRoute
 
 _MAX_LISTED_CANDIDATES = 20
@@ -79,7 +80,7 @@ class ExecuteSignature:
 
     @functools.cached_property
     def param_types(self) -> tuple[tuple[str, Any], ...]:
-        """Named parameters in signature order, with raw annotations as fallback."""
+        """Named parameters in order, resolved; unannotated ones keep ``Parameter.empty``."""
         signature = inspect.signature(self.use_case.execute)
         variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
         return tuple(
@@ -115,13 +116,34 @@ class ExecuteSignature:
             )
         return functools.reduce(operator.or_, others), wrapped[0]
 
+    def path_param_annotation(self, name: str) -> Any:
+        """The class path parameter *name* validates as: its ``execute`` annotation, or ``str``.
+
+        ``str`` stands in when ``execute`` does not name the parameter, or names
+        it with an annotation that is not a class, ``Any`` included.
+        """
+        base = Annotation(dict(self.param_types).get(name, str)).column_base.annotation
+        is_class = isinstance(base, type) and base not in (Any, inspect.Parameter.empty)
+        return base if is_class else str
+
+    def has_profile_parameter(self) -> bool:
+        """Whether ``execute`` declares an annotated ``profile`` parameter."""
+        return QueryParam.PROFILE in self._hints
+
     @functools.cached_property
     def _hints(self) -> dict[str, Any]:
-        """Resolved annotations, or an empty mapping when resolution fails."""
+        """The resolved annotations of ``execute``.
+
+        Raises:
+            InterfaceCompilationError: An annotation names something that cannot be resolved.
+        """
         try:
             return typing.get_type_hints(self.use_case.execute)
-        except Exception:
-            return {}
+        except (NameError, AttributeError) as error:
+            raise InterfaceCompilationError(
+                f"{self.use_case.__qualname__}.execute annotations cannot be resolved; "
+                "import the names they use at runtime, not only under TYPE_CHECKING"
+            ) from error
 
 
 @dataclass(frozen=True, slots=True)

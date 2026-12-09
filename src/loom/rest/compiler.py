@@ -25,7 +25,9 @@ For each served :class:`~loom.rest.model.RestRoute`:
 
 from __future__ import annotations
 
+import functools
 import logging
+import re
 import typing
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -54,9 +56,16 @@ from loom.rest.model import (
     RestInterface,
     RestRoute,
 )
-from loom.rest.selection import InterfaceCompilationError, KeyedRoute, RouteKey, RouteSelection
+from loom.rest.selection import (
+    ExecuteSignature,
+    InterfaceCompilationError,
+    KeyedRoute,
+    RouteKey,
+    RouteSelection,
+)
 
 _logger = logging.getLogger(__name__)
+_PATH_PARAM = re.compile(r"\{(\w+)\}")
 
 
 _SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
@@ -126,6 +135,7 @@ class CompiledRoute:
         interface_name: Qualified name of the originating ``RestInterface``.
         route: Original :class:`~loom.rest.model.RestRoute` declaration.
         full_path: Absolute HTTP path (``interface.prefix + route.path``).
+        signature: The ``execute`` signature of the route's use case.
         effective_pagination_mode: Resolved pagination strategy after applying
             route → interface → global precedence.
         effective_profile_default: Resolved default profile name.
@@ -158,6 +168,7 @@ class CompiledRoute:
     interface_name: str
     route: RestRoute
     full_path: str
+    signature: ExecuteSignature
     effective_pagination_mode: PaginationMode
     effective_profile_default: str
     effective_allowed_profiles: tuple[str, ...]
@@ -166,13 +177,17 @@ class CompiledRoute:
     effective_max_limit: int
     read_only: bool = False
     interface_tags: tuple[str, ...] = ()
-    execute_param_types: tuple[tuple[str, Any], ...] = ()
     effective_requires_roles: tuple[str, ...] = ()
     query_fields: tuple[QueryField, ...] = ()
     filter_fields: tuple[tuple[str, Any], ...] = ()
     sort_fields: tuple[str, ...] = ()
     result_type: Any = Any
     created_type: Any = None
+
+    @functools.cached_property
+    def path_params(self) -> tuple[str, ...]:
+        """The placeholder names of the route path, in the order the path writes them."""
+        return tuple(_PATH_PARAM.findall(self.route.path))
 
     @property
     def accepted_pagination_modes(self) -> tuple[PaginationMode, ...]:
@@ -551,6 +566,7 @@ class RestInterfaceCompiler:
             interface_name=interface.__qualname__,
             route=route,
             full_path=mounted.full_path,
+            signature=keyed.signature,
             effective_pagination_mode=settings.pagination_mode,
             effective_profile_default=settings.profile_default,
             effective_allowed_profiles=settings.allowed_profiles,
@@ -558,7 +574,6 @@ class RestInterfaceCompiler:
             effective_allow_pagination_override=settings.allow_pagination_override,
             read_only=mounted.method == "GET",
             interface_tags=interface.tags,
-            execute_param_types=keyed.signature.param_types,
             effective_requires_roles=settings.requires_roles,
             effective_max_limit=settings.max_limit,
             query_fields=settings.query_fields(),

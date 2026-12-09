@@ -40,6 +40,34 @@ Execution order for every request:
 `self.main_repo` is the repository for the model declared in `UseCase[Model, ...]` — no
 injection boilerplate needed.
 
+### Annotations of `execute` are read at runtime
+
+loom reads the annotations of `execute` to bind path parameters, queries and
+results, so every name they use must be importable at runtime. A name imported only
+under `if TYPE_CHECKING:`, as ruff's `TC` rules suggest, makes composition fail:
+
+```python
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from uuid import UUID
+
+
+class GetOrder(UseCase[Order, Order]):
+    async def execute(self, order_id: UUID) -> Order: ...
+```
+
+```
+InterfaceCompilationError: GetOrder.execute annotations cannot be resolved;
+import the names they use at runtime, not only under TYPE_CHECKING
+```
+
+Import `UUID` at module level. To keep ruff from moving it back, list the module in
+`[tool.ruff.lint.flake8-type-checking] exempt-modules` or mark the import
+`# noqa: TC003` (`TC001`/`TC002` for first- and third-party imports). `runtime-evaluated-base-classes` does not cover method parameters.
+
 ---
 
 ## Commands

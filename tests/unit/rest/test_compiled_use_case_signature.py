@@ -74,7 +74,7 @@ class TestCompiledUseCaseSignature:
     ) -> None:
         route = compile_route(GetParcel)
 
-        assert route.execute_param_types == (("parcel_id", int),)
+        assert route.signature.param_types == (("parcel_id", int),)
 
     @pytest.mark.parametrize(
         "use_case", [ListParcels, ListParcelIds], ids=["full-first", "id-first"]
@@ -92,17 +92,17 @@ class TestCompiledUseCaseSignature:
             "sortable=ALL to open every column on purpose."
         )
 
-    def test_unresolved_reference_preserves_raw_parameters(
+    def test_an_unresolvable_annotation_is_refused_at_compile(
         self, compile_route: CompileRoute
     ) -> None:
-        route = compile_route(GetParcelByReference)
+        with pytest.raises(InterfaceCompilationError) as error:
+            compile_route(GetParcelByReference)
 
-        assert route.execute_param_types == (("reference", "UUID"), ("weight", "int"))
-
-    def test_unresolved_reference_defaults_result_to_any(self, compile_route: CompileRoute) -> None:
-        route = compile_route(GetParcelByReference)
-
-        assert route.result_type is Any
+        assert (str(error.value), type(error.value.__cause__)) == (
+            "GetParcelByReference.execute annotations cannot be resolved; "
+            "import the names they use at runtime, not only under TYPE_CHECKING",
+            NameError,
+        )
 
     def test_a_created_result_keeps_every_other_member(self, compile_route: CompileRoute) -> None:
         route = compile_route(PutParcel)
