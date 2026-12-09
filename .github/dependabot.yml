@@ -1,6 +1,5 @@
-# Weekly dependency updates. Dependabot names its branches dependabot/<ecosystem>/..., which
-# [tool.semantic_branch] in pyproject.toml ignores: an update is released by the next
-# feature or fix, never on its own.
+# Weekly dependency updates, titled chore(deps): ..., a type release-please does not
+# release on its own: an update ships with the next feature or fix.
 #
 # Patch and minor updates arrive grouped, one pull request per ecosystem a week, and
 # dependabot-auto-merge.yml merges them once the required checks pass. A major update
@@ -15,6 +14,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
     groups:
       uv-minor-and-patch:
         update-types: [minor, patch]
@@ -24,6 +26,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
     groups:
       actions-minor-and-patch:
         update-types: [minor, patch]
@@ -33,6 +38,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore
+      include: scope
     groups:
       pip-minor-and-patch:
         update-types: [minor, patch]

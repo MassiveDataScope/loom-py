@@ -9,30 +9,22 @@ concurrency:
   group: major-bump-guard-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-  pull-requests: read
+permissions: {}
 
 jobs:
   guard:
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') && !contains(github.event.pull_request.labels.*.name, 'major') }}
+    if: ${{ !startsWith(github.head_ref, 'release-please--') && !contains(github.event.pull_request.labels.*.name, 'major') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The squash commit on master is the pull request title alone, so the title
+    # is the only text release-please reads for a breaking change.
     steps:
-      - name: Refuse breaking commits without the major label
-        shell: bash
+      - name: Refuse a breaking title without the major label
         env:
-          GH_TOKEN: ${{ github.token }}
           TITLE: ${{ github.event.pull_request.title }}
-          BODY: ${{ github.event.pull_request.body }}
-          PR: ${{ github.event.pull_request.number }}
-          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          breaking='^[a-z]+(\([^)]*\))?!:|^BREAKING[ -]CHANGE:'
-          messages="$(gh api --paginate "repos/${REPO}/pulls/${PR}/commits" --jq '.[].commit.message')"
-          found="$(printf '%s\n%s\n%s\n' "$TITLE" "$BODY" "$messages" | grep -E "$breaking" || true)"
-          if [ -n "$found" ]; then
-            echo "::error title=Breaking change without the major label::This would bump the major version. Drop the '!' / 'BREAKING CHANGE:' marker, or label the pull request 'major' if the team decided on a new major."
-            printf '%s\n' "$found"
+          if [[ "$TITLE" =~ ^[a-z]+(\([^\)]*\))?!: ]]; then
+            echo "::error title=Breaking change without the major label::This would bump the major version. Drop the '!' from the title, or label the pull request 'major' if the team decided on a new major."
             exit 1
           fi

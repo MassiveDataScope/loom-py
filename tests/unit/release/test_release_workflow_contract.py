@@ -1,204 +1,190 @@
-"""Contract tests for what loom-py's release delegates and what it must declare.
+"""Contract tests for loom-py's release: release-please through the release App.
 
-The mechanism lives in loom-actions; what stays here is the call, so these tests
-pin the two things a reader of this repository could get wrong: the inputs the
-reusable workflow needs to publish, and the fact that a merge without the label
-publishes nothing.
+They pin what a reader of this repository could get wrong: who writes the release,
+that the build ships only the tag's version, that the upload stays in this file
+for PyPI's trusted publisher, and that a pull request title is what decides it all.
 """
 
 from __future__ import annotations
 
+import json
+import re
 import tomllib
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).parents[3]
-WORKFLOW_PATH = ROOT / ".github" / "workflows" / "release.yml"
-REUSABLE = "MassiveDataScope/loom-actions/.github/workflows/release-on-label.yml"
+WORKFLOWS = ROOT / ".github" / "workflows"
+RELEASE_PLEASE = "googleapis/release-please-action"
+APP_TOKEN = "actions/create-github-app-token"
 
 
-def _workflow() -> dict[str, Any]:
-    return cast(dict[str, Any], yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8")))
+def _workflow(name: str) -> dict[str, Any]:
+    return cast(dict[str, Any], yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8")))
 
 
-def _triggers() -> dict[str, Any]:
-    workflow = cast(dict[Any, Any], _workflow())
+def _triggers(name: str) -> dict[str, Any]:
+    workflow = cast(dict[Any, Any], _workflow(name))
     return cast(dict[str, Any], workflow.get("on", workflow.get(True)))
 
 
-def _release_job() -> dict[str, Any]:
-    return cast(dict[str, Any], cast(dict[str, Any], _workflow()["jobs"])["release"])
+def _job(workflow: str, job: str) -> dict[str, Any]:
+    return cast(dict[str, Any], cast(dict[str, Any], _workflow(workflow)["jobs"])[job])
 
 
-class TestTheCall:
-    def test_the_release_is_delegated_to_a_pinned_reusable_workflow(self) -> None:
-        uses = cast(str, _release_job()["uses"])
-        reference, _, revision = uses.partition("@")
-        assert reference == REUSABLE
-        assert len(revision) == 40, "the reusable workflow must be pinned to a commit"
+def _steps(workflow: str, job: str) -> list[dict[str, Any]]:
+    return cast(list[dict[str, Any]], _job(workflow, job)["steps"])
 
-    def test_building_is_asked_for_with_the_name_it_checks(self) -> None:
-        inputs = cast(dict[str, Any], _release_job()["with"])
-        assert inputs["build-distribution"] is True
-        assert inputs["package-name"] == "loom-kernel"
 
-    def test_the_call_grants_only_what_the_release_needs(self) -> None:
-        permissions = cast(dict[str, Any], _release_job()["permissions"])
-        assert permissions["contents"] == "write"
-        assert "id-token" not in permissions
+def _step_using(workflow: str, job: str, action: str) -> dict[str, Any]:
+    return next(s for s in _steps(workflow, job) if str(s.get("uses", "")).startswith(action))
 
-    def test_a_dispatch_can_resume_a_halted_release(self) -> None:
-        assert "merge_sha" in _triggers()["workflow_dispatch"]["inputs"]
-        assert "inputs.merge_sha" in cast(str, _release_job()["with"]["merge-sha"])
+
+def _pyproject() -> dict[str, Any]:
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+def _title_pattern(workflow: str, job: str) -> re.Pattern[str]:
+    script = next(
+        cast(str, s["run"]) for s in _steps(workflow, job) if "pattern=" in s.get("run", "")
+    )
+    match = re.search(r"pattern='([^']+)'", script)
+    assert match is not None
+    return re.compile(match.group(1))
+
+
+class TestReleasePleaseWritesTheRelease:
+    def test_it_runs_on_every_push_to_master_and_nothing_else(self) -> None:
+        assert _triggers("release.yml") == {"push": {"branches": ["master"]}}
+
+    def test_the_action_is_pinned_to_a_commit(self) -> None:
+        uses = cast(str, _step_using("release.yml", "release-please", RELEASE_PLEASE)["uses"])
+        assert len(uses.partition("@")[2].split()[0]) == 40
+
+    def test_it_writes_with_the_release_app_token(self) -> None:
+        app = _step_using("release.yml", "release-please", APP_TOKEN)
+        release = _step_using("release.yml", "release-please", RELEASE_PLEASE)
+        assert app["with"]["client-id"] == "${{ vars.RELEASE_APP_CLIENT_ID }}"
+        assert app["with"]["private-key"] == "${{ secrets.RELEASE_APP_PRIVATE_KEY }}"
+        assert release["with"]["token"] == f"${{{{ steps.{app['id']}.outputs.token }}}}"
+
+    def test_the_workflow_token_has_no_permission(self) -> None:
+        assert _workflow("release.yml")["permissions"] == {}
+
+    def test_the_manifest_and_version_file_record_the_same_release(self) -> None:
+        manifest = json.loads((ROOT / ".release-please-manifest.json").read_text(encoding="utf-8"))
+        version = (ROOT / "version.txt").read_text(encoding="utf-8").strip()
+        assert manifest == {".": version}
+
+    def test_tags_are_plain_versions(self) -> None:
+        config = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
+        assert config["include-component-in-tag"] is False
+        assert config["packages"]["."]["release-type"] == "simple"
+
+
+class TestTheBuildShipsOnlyTheTag:
+    def test_it_runs_only_when_a_release_was_created(self) -> None:
+        build = _job("release.yml", "build")
+        assert build["if"] == "${{ needs.release-please.outputs.created == 'true' }}"
+
+    def test_it_builds_the_tag(self) -> None:
+        checkout = _step_using("release.yml", "build", "actions/checkout")
+        assert checkout["with"]["ref"] == "${{ needs.release-please.outputs.tag }}"
+
+    def test_a_distribution_of_another_version_is_refused(self) -> None:
+        commands = " ".join(str(s.get("run", "")) for s in _steps("release.yml", "build"))
+        assert "dist/loom_kernel-${VERSION}-py3-none-any.whl" in commands
+        assert "twine check --strict" in commands
 
 
 class TestThePublishStaysHere:
-    """PyPI's trusted publishing rejects a token minted inside a reusable
-    workflow, so the upload has to run from this file, which the publisher names."""
+    """PyPI's trusted publisher names this file, so the upload runs here."""
 
-    def _publish_job(self) -> dict[str, Any]:
-        return cast(dict[str, Any], cast(dict[str, Any], _workflow()["jobs"])["publish"])
+    def test_it_waits_for_the_build_and_the_released_guard(self) -> None:
+        assert _job("release.yml", "publish")["needs"] == ["build", "released-guard"]
 
-    def test_the_upload_runs_in_this_repository_own_workflow(self) -> None:
-        steps = cast(list[dict[str, Any]], self._publish_job()["steps"])
-        assert any("pypi-publish" in str(step.get("uses")) for step in steps)
-
-    def test_it_publishes_what_the_called_workflow_built(self) -> None:
-        steps = cast(list[dict[str, Any]], self._publish_job()["steps"])
-        download = next(s for s in steps if "download-artifact" in str(s.get("uses")))
-        assert download["with"]["name"] == "distributions"
-
-    def test_it_carries_the_oidc_identity_and_no_password(self) -> None:
-        job = self._publish_job()
-        assert job["permissions"]["id-token"] == "write"
-        upload = next(
-            s
-            for s in cast(list[dict[str, Any]], job["steps"])
-            if "pypi-publish" in str(s.get("uses"))
-        )
-        assert "password" not in str(upload.get("with", {}))
-
-    def test_a_partial_upload_can_be_finished_by_a_rerun(self) -> None:
-        """A version on PyPI cannot be replaced, so a re-run must be able to
-        upload the files that are missing rather than fail on the ones that landed."""
-        steps = cast(list[dict[str, Any]], self._publish_job()["steps"])
-        upload = next(s for s in steps if "pypi-publish" in str(s.get("uses")))
-        assert cast(dict[str, Any], upload["with"])["skip-existing"] is True
-
-    def test_it_does_not_publish_a_failed_release(self) -> None:
-        job = self._publish_job()
-        assert "release" in job["needs"]
-        assert "needs.release.result == 'success'" in cast(str, job["if"])
-
-    def test_it_publishes_only_when_released_guard_revisions_are_unchanged(self) -> None:
-        job = self._publish_job()
-        guard = cast(dict[str, Any], cast(dict[str, Any], _workflow()["jobs"])["released-guard"])
-        commands = " ".join(str(step.get("run", "")) for step in guard["steps"])
-        assert "released-guard" in job["needs"]
-        assert "needs.released-guard.result == 'success'" in cast(str, job["if"])
+    def test_the_released_guard_compares_against_the_last_published_wheel(self) -> None:
+        commands = " ".join(str(s.get("run", "")) for s in _steps("release.yml", "released-guard"))
         assert "pip download --no-deps --only-binary=:all:" in commands
         assert "check_released_guard.sh wheel" in commands
 
+    def test_it_carries_the_oidc_identity_and_no_password(self) -> None:
+        job = _job("release.yml", "publish")
+        upload = _step_using("release.yml", "publish", "pypa/gh-action-pypi-publish")
+        assert job["permissions"] == {"id-token": "write"}
+        assert "password" not in upload.get("with", {})
 
-class TestNothingElsePublishes:
-    def test_a_push_to_master_does_not_release(self) -> None:
-        assert "push" not in _triggers()
-
-    def test_the_release_reacts_to_a_closed_pull_request(self) -> None:
-        assert _triggers()["pull_request"]["types"] == ["closed"]
+    def test_a_rerun_finishes_a_partial_upload(self) -> None:
+        upload = _step_using("release.yml", "publish", "pypa/gh-action-pypi-publish")
+        assert upload["with"]["skip-existing"] is True
 
     def test_no_index_token_is_read_by_any_workflow(self) -> None:
-        for workflow in (WORKFLOW_PATH.parent).glob("*.yml"):
+        for workflow in WORKFLOWS.glob("*.yml"):
             assert "PYPI_API_TOKEN" not in workflow.read_text(encoding="utf-8"), workflow.name
+
+
+class TestTheTitleDecides:
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "feat!: loom 12",
+            "fix(ai,prefect,etl): x",
+            "chore(deps): bump a",
+            "chore(master): release 12.0.0",
+        ],
+    )
+    def test_a_conventional_title_passes(self, title: str) -> None:
+        assert _title_pattern("ci-pr.yml", "pr-title").match(title)
+
+    @pytest.mark.parametrize("title", ["Feat: x", "Merge branch 'a' into b", "wip stuff"])
+    def test_any_other_title_is_refused(self, title: str) -> None:
+        assert not _title_pattern("ci-pr.yml", "pr-title").match(title)
+
+    @pytest.mark.parametrize(
+        ("title", "ships"),
+        [
+            ("feat: x", True),
+            ("refactor(http)!: x", True),
+            ("docs: x", False),
+            ("chore(deps): x", False),
+        ],
+    )
+    def test_the_title_type_decides_the_prerelease(self, title: str, ships: bool) -> None:
+        assert bool(_title_pattern("ci-pr.yml", "validate").match(title)) is ships
+
+    def test_the_gate_requires_the_title_check(self) -> None:
+        assert "pr-title" in _job("ci-pr.yml", "gate")["needs"]
+
+    def test_no_workflow_reads_the_branch_name_calculator(self) -> None:
+        for workflow in WORKFLOWS.glob("*.yml"):
+            assert "versioning-branch-semantic" not in workflow.read_text(encoding="utf-8")
+        assert "semantic_branch" not in _pyproject()["tool"]
 
 
 class TestTheVersionComesFromTheTag:
     def test_the_package_declares_no_static_version(self) -> None:
-        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        assert "version" not in pyproject["project"]
-        assert pyproject["project"]["dynamic"] == ["version"]
-        assert pyproject["tool"]["hatch"]["version"]["source"] == "vcs"
+        project = _pyproject()["project"]
+        assert "version" not in project
+        assert project["dynamic"] == ["version"]
+        assert _pyproject()["tool"]["hatch"]["version"]["source"] == "vcs"
 
     def test_a_prerelease_version_carries_no_local_label(self) -> None:
-        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        raw = pyproject["tool"]["hatch"]["version"]["raw-options"]
+        raw = _pyproject()["tool"]["hatch"]["version"]["raw-options"]
         assert raw["local_scheme"] == "no-local-version"
 
-    def test_commitizen_reads_the_version_from_the_tags(self) -> None:
-        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        commitizen = pyproject["tool"]["commitizen"]
-        assert commitizen["version_provider"] == "scm"
-        assert "version_files" not in commitizen
-
-
-class TestTheCalculatorLeavesNoStaticVersionBehind:
-    """The calculator writes project.version, which hatchling refuses next to a
-    dynamic one, so every later step that runs uv would fail to build."""
-
-    def _validate_steps(self) -> list[dict[str, Any]]:
-        ci_pr = cast(
-            dict[str, Any],
-            yaml.safe_load((WORKFLOW_PATH.parent / "ci-pr.yml").read_text(encoding="utf-8")),
-        )
-        jobs = cast(dict[str, Any], ci_pr["jobs"])
-        return cast(list[dict[str, Any]], cast(dict[str, Any], jobs["validate"])["steps"])
-
-    def test_the_rewrite_is_undone_before_anything_else_runs(self) -> None:
-        steps = self._validate_steps()
-        names = [cast(str, step.get("name", "")) for step in steps]
-        calculator = next(index for index, step in enumerate(steps) if step.get("id") == "version")
-        restore = next(
-            index
-            for index, step in enumerate(steps)
-            if "git restore --source=HEAD" in cast(str, step.get("run", ""))
-        )
-        assert restore == calculator + 1, (
-            "the restore must be the next step after the calculator, "
-            f"but the steps between them are {names[calculator + 1 : restore]}"
-        )
-
-    def test_only_the_three_derived_files_may_change(self) -> None:
-        restore = next(
-            step
-            for step in self._validate_steps()
-            if "git restore --source=HEAD" in cast(str, step.get("run", ""))
-        )
-        script = cast(str, restore["run"])
-        assert "pyproject.toml|uv.lock|CHANGELOG.md" in script
-        assert "exit 1" in script
-
-
-class TestThePrereleaseVersionComesFromTheTag:
-    """The calculator reads project.version, which no longer exists: it answered
-    0.1.1.dev194 on a repository whose last tag was v1.11.0."""
-
-    def _validate_steps(self) -> list[dict[str, Any]]:
-        ci_pr = cast(
-            dict[str, Any],
-            yaml.safe_load((WORKFLOW_PATH.parent / "ci-pr.yml").read_text(encoding="utf-8")),
-        )
-        jobs = cast(dict[str, Any], ci_pr["jobs"])
-        return cast(list[dict[str, Any]], cast(dict[str, Any], jobs["validate"])["steps"])
-
-    def test_the_version_is_read_from_the_installed_metadata(self) -> None:
-        resolver = next(step for step in self._validate_steps() if step.get("id") == "prerelease")
+    def test_the_prerelease_version_is_read_from_the_installed_metadata(self) -> None:
+        resolver = next(s for s in _steps("ci-pr.yml", "validate") if s.get("id") == "prerelease")
         assert "importlib.metadata" in cast(str, resolver["run"])
 
-    def test_no_step_reports_the_calculator_version(self) -> None:
-        for step in self._validate_steps():
-            rendered = str(step.get("with", {})) + cast(str, step.get("run", ""))
-            assert "steps.version.outputs.version" not in rendered, step.get("name")
-
-
-class TestTheFloatingTagCannotBecomeTheVersion:
-    """`v1` moves onto the commit each release tags. Read as a version it yields
-    "2.devN" — a release that never existed, taken from the tag that points at one
-    that did. Observed on TestPyPI: 2.dev1, 2.dev3, 2.dev9, 2.dev11, 2.dev12."""
-
     def test_the_describe_pattern_matches_only_full_versions(self) -> None:
-        pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-        raw = pyproject["tool"]["hatch"]["version"]["raw-options"]
-        command = raw["git_describe_command"]
-        assert "--match v[0-9]*.[0-9]*.[0-9]*" in command
+        """A floating `v1` read as a version yields 2.devN, a release that never existed."""
+        raw = _pyproject()["tool"]["hatch"]["version"]["raw-options"]
+        assert "--match v[0-9]*.[0-9]*.[0-9]*" in raw["git_describe_command"]
+
+    def test_commitizen_reads_the_version_from_the_tags(self) -> None:
+        commitizen = _pyproject()["tool"]["commitizen"]
+        assert commitizen["version_provider"] == "scm"
+        assert "version_files" not in commitizen

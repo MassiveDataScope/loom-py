@@ -22,6 +22,22 @@ permissions:
   contents: read
 
 jobs:
+  # Squash merges use the pull request title as the commit on master, and
+  # release-please reads that commit, so the title must be a Conventional Commit.
+  pr-title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: PR title is a Conventional Commit
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|perf|refactor|docs|test|ci|build|chore|revert|style)(\([a-z0-9_,-]+\))?!?: .+'
+          if [[ ! "$TITLE" =~ $pattern ]]; then
+            echo "::error::PR title is not a Conventional Commit: $TITLE"
+            exit 1
+          fi
+
   # The two lanes together are the whole of `-m "not integration"`, run on every
   # supported Python; the list lives only here. Only the PRIMARY_PYTHON leg
   # measures coverage, and the 3.14 leg adds the model coverage, so `validate`
@@ -303,29 +319,23 @@ jobs:
           tags: "<!-- loom-quality-report -->"
           body-file: ${{ steps.quality.outputs.report-file }}
 
-      - name: Compute candidate prerelease version
-        id: version
-        uses: MassiveDataScope/loom-actions/actions/release/versioning-branch-semantic@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
-        with:
-          branch: ${{ github.head_ref }}
-          prerelease: "true"
-
-      # The version itself comes from the tag, so what this lane reads from the
-      # calculator is `deploy`: whether this branch class ships a prerelease.
-      - name: Restore the files the calculator rewrote
+      # A feat, fix, perf or refactor title ships a prerelease to TestPyPI; the
+      # release pull request and the other types (docs, chore, ci, test, build)
+      # do not. The title is what the squash commit and release-please read.
+      - name: Decide whether this pull request ships a prerelease
+        id: ships
         shell: bash
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           set -euo pipefail
-          while IFS= read -r path; do
-            case "${path}" in
-              pyproject.toml|uv.lock|CHANGELOG.md) ;;
-              *)
-                echo "Release actions modified unexpected tracked file: ${path}"
-                exit 1
-                ;;
-            esac
-          done < <(git diff --name-only HEAD)
-          git restore --source=HEAD --staged --worktree -- pyproject.toml uv.lock CHANGELOG.md
+          pattern='^(feat|fix|perf|refactor)(\([a-z0-9_,-]+\))?!?: '
+          deploy=false
+          if [[ "$HEAD_REF" != release-please--* && "$TITLE" =~ $pattern ]]; then
+            deploy=true
+          fi
+          echo "deploy=${deploy}" >> "$GITHUB_OUTPUT"
 
       # hatch-vcs derives this from the tag and the distance from it, which is
       # the version the prerelease will actually carry. The calculator cannot
@@ -472,7 +482,7 @@ jobs:
       # --no-build is unusable: antlr4-python3-runtime, required by omegaconf,
       # ships no wheel.
       - name: Build the prerelease distributions
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && steps.version.outputs.deploy == 'true' }}
+        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && steps.ships.outputs.deploy == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -481,7 +491,7 @@ jobs:
       # Trusted publishing: TestPyPI mints a token for this repository and this
       # workflow, for this run. A fork gets no OIDC identity, so it cannot publish.
       - name: Publish prerelease package to TestPyPI
-        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && steps.version.outputs.deploy == 'true' }}
+        if: ${{ github.event.pull_request.head.repo.full_name == github.repository && steps.ships.outputs.deploy == 'true' }}
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
         with:
           repository-url: https://test.pypi.org/legacy/
@@ -501,7 +511,7 @@ jobs:
   # the locked one, so an upstream break arrives as an annotation the day it
   # ships. Non-blocking, but never a silent grey tick either.
   pydantic-ai-canary:
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
@@ -600,7 +610,7 @@ jobs:
   # version, the canary the latest, and this job the bottom of the range.
   # Blocking: a floor that does not pass must be raised, not advertised.
   pydantic-ai-floor:
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -664,7 +674,7 @@ jobs:
           uv run --no-sync pytest tests/unit/ai tests/contract/ai tests/integration/ai -q
 
   dependency-audit:
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -702,7 +712,7 @@ jobs:
   # parallel with the main lane, so it adds no wall-clock time to a PR.
   # ---------------------------------------------------------------------------
   integration-postgres-14:
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -771,7 +781,7 @@ jobs:
   # ---------------------------------------------------------------------------
   integration:
     name: integration (${{ matrix.suite }})
-    if: ${{ !startsWith(github.head_ref, 'docs/release-') }}
+    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -869,3 +879,31 @@ jobs:
         if: ${{ always() }}
         shell: bash
         run: docker compose -f docker-compose.local.yaml down -v
+
+  # The only check master requires from this workflow. A job a release pull
+  # request skips counts as passed; any other result fails the gate. The
+  # pydantic-ai canary and floor report the dependency's drift and do not gate.
+  gate:
+    if: ${{ always() }}
+    needs:
+      - pr-title
+      - tests-fast
+      - tests-spark
+      - validate
+      - dependency-audit
+      - integration-postgres-14
+      - integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass or be skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+              echo "::error::a required job did not succeed"
+              exit 1
+            fi
+          done
