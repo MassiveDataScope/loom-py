@@ -1,41 +1,43 @@
-default_install_hook_types: [pre-commit, commit-msg]
+# Install once with: uv run pre-commit install
+# Three stages, as in beecrawl: fast hygiene and lint on commit, Conventional
+# Commits on the commit message, and the type checkers on push.
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+    rev: v6.0.0
     hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
       - id: check-yaml
       - id: check-toml
-      - id: end-of-file-fixer
-      - id: trailing-whitespace
       - id: check-merge-conflict
+      - id: check-added-large-files
 
+  # The project's own tools through `uv run`, so each has one pinned version
+  # (the dev group) and never a second one to drift.
   - repo: local
     hooks:
+      - id: ruff-check
+        name: ruff check (fix)
+        entry: uv run ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+
       - id: ruff-format
         name: ruff format
-        entry: uv run ruff format
+        entry: uv run ruff format --force-exclude
         language: system
         types_or: [python, pyi]
+        require_serial: true
 
-      - id: ruff-check
-        name: ruff check
-        entry: uv run ruff check --fix
+      - id: zizmor
+        name: zizmor (workflow hardening)
+        entry: uvx zizmor@1.33.1 --offline --min-severity medium .github/workflows
         language: system
-        types_or: [python, pyi]
-
-      - id: mypy
-        name: mypy strict
-        entry: uv run mypy --no-incremental src
-        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
         pass_filenames: false
-
-      - id: pyright
-        name: pyright
-        entry: uv run pyright
-        language: system
-        pass_filenames: false
-        types: [python]
 
       - id: commitizen
         name: conventional commit message
@@ -43,9 +45,19 @@ repos:
         language: system
         stages: [commit-msg]
 
-      - id: zizmor
-        name: zizmor (workflow hardening)
-        entry: uvx zizmor@1.33.1 --min-severity medium .github/workflows
+      # mypy keeps its incremental cache, so a push re-checks only what changed.
+      - id: mypy
+        name: mypy strict
+        entry: uv run mypy src
         language: system
-        files: ^\.github/workflows/.*\.ya?ml$
         pass_filenames: false
+        types: [python]
+        stages: [pre-push]
+
+      - id: pyright
+        name: pyright
+        entry: uv run pyright
+        language: system
+        pass_filenames: false
+        types: [python]
+        stages: [pre-push]
