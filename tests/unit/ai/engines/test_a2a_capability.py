@@ -104,7 +104,7 @@ def a2a_capability(
     return CompiledA2ACapability(agent=agent, url=url, include=include, exclude=exclude)
 
 
-def make_plan(
+def delegating_plan(
     capabilities: Sequence[CompiledA2ACapability], *, tool_timeout_ms: int = 5000
 ) -> AgentPlan:
     """Build a compiled plan granting ``capabilities`` and nothing else."""
@@ -168,7 +168,7 @@ def build_engine(
 ) -> AgentEngine:
     """Build the real adapter for a plan granting a remote agent."""
     provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
-    plan = make_plan(capabilities, tool_timeout_ms=tool_timeout_ms)
+    plan = delegating_plan(capabilities, tool_timeout_ms=tool_timeout_ms)
     return provider.create_engine(
         plan,
         deps=deps or CapabilityDepsFactory(),  # type: ignore[arg-type]
@@ -223,7 +223,7 @@ class TestOutboundToolset:
     ) -> None:
         """A grant without the ``ai-a2a`` extra dies at build, naming it."""
         without_extra(monkeypatch, ["a2a", "a2a.client"], [f"{ENGINE_EXTRAS}.a2a"])
-        plan = make_plan((a2a_capability(),))
+        plan = delegating_plan((a2a_capability(),))
         container = LoomContainer()
         mcp = SharedMcpToolsets()
 
@@ -238,7 +238,7 @@ class TestOutboundToolset:
 
     def test_the_build_fails_when_two_remote_agents_derive_the_same_name(self) -> None:
         """Collision detection spans ``a2a`` like every other capability."""
-        plan = make_plan(
+        plan = delegating_plan(
             (a2a_capability(agent="market-eu"), a2a_capability(agent="market_eu")),
         )
         container = LoomContainer()
@@ -347,7 +347,7 @@ def make_runtime(plan: AgentPlan) -> AgentHost:
         plans=[plan],
         config=AiConfig(engine="pydantic-ai", specs=(), models={}, startup_timeout_ms=5000),
         engine_plugin=StubEngineProvider(),  # type: ignore[arg-type]
-        deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+        deps=CapabilityDepsFactory(),
         container=LoomContainer(),
         a2a_client_factory=_a2a.create_a2a_client,
     )
@@ -358,7 +358,7 @@ class TestStartupFactory:
         self,
     ) -> None:
         """An unreachable card fails start-up with the coded issue (FR-040)."""
-        host = make_runtime(make_plan((a2a_capability(url=UNREACHABLE_URL),)))
+        host = make_runtime(delegating_plan((a2a_capability(url=UNREACHABLE_URL),)))
 
         with pytest.raises(AgentCompilationError) as failure:
             async with host:

@@ -63,11 +63,10 @@ from loom.core.identity import Identity  # noqa: E402
 from loom.core.identity.wire import Delegation  # noqa: E402
 from loom.core.job.envelope import JobEnvelope  # noqa: E402
 from loom.core.job.job import Job  # noqa: E402
-from loom.core.plugins import entrypoints as entrypoints_module  # noqa: E402
 from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime  # noqa: E402
 from loom.testing import LambdaEvent, LambdaTestClient, make  # noqa: E402
-from tests.helpers.agent_entry_points import fake_entry_points  # noqa: E402
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
+from tests.helpers.package_writer import EntryPointInstaller  # noqa: E402
 from tests.integration.ai.freeze.server import Era, LiveMcpServer, serving  # noqa: E402
 from tests.integration.ai.freeze.t06_app.clerk_jobs import AskClerkJob  # noqa: E402
 from tests.integration.ai.freeze.t06_app.shared import (  # noqa: E402
@@ -194,19 +193,6 @@ class FetchedToken(httpx2.Auth):
             self._token = f"token-{type(self).fetches}"
         request.headers["Authorization"] = f"Bearer {self._token}"
         yield request
-
-
-class _TokenEntryPoint:
-    """Registers :class:`FetchedToken` as an auth strategy, as a distribution would."""
-
-    name = _TOKEN_KIND
-    group = remote_auth.REMOTE_AUTH_ENTRY_POINT_GROUP
-
-    class dist:  # noqa: N801 - mirrors importlib.metadata.EntryPoint.dist
-        name = "loom-t06-tests"
-
-    def load(self) -> object:
-        return FetchedToken
 
 
 class _WallClock:
@@ -365,7 +351,7 @@ class _World:
     def _invoke(self, route: str, job: type[Job[None]], params: dict[str, Any]) -> bool:
         if self.trigger == "http":
             body = {key: value for key, value in params.items() if key in ("tool", "text")}
-            client = LambdaTestClient(self.handler)  # type: ignore[arg-type]
+            client = LambdaTestClient(self.handler)
             return client.post(f"/mcp/{route}", json=body, headers=_BEARER).status_code == 200
         envelope = make(
             JobEnvelope, job=job.__qualname__, params=params, identity=_CALLER, task_id=None
@@ -433,16 +419,15 @@ def _write_agent(directory: Path) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _isolated(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def _isolated(installed_entry_points: EntryPointInstaller) -> Iterator[None]:
     """One credential and one list of raised codes per test."""
     remote_auth._STRATEGIES._by_endpoint.clear()
     FetchedToken.fetches = 0
     RAISED.clear()
     GAP_TAKEN.clear()
-    monkeypatch.setattr(
-        entrypoints_module,
-        "entry_points",
-        fake_entry_points(remote_auth.REMOTE_AUTH_ENTRY_POINT_GROUP, (_TokenEntryPoint(),)),
+    installed_entry_points(
+        remote_auth.REMOTE_AUTH_ENTRY_POINT_GROUP,
+        **{_TOKEN_KIND: "tests.integration.ai.freeze.test_lambda:FetchedToken"},
     )
     yield
     remote_auth._STRATEGIES._by_endpoint.clear()

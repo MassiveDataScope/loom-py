@@ -38,10 +38,9 @@ from loom.ai.abc import (
 from loom.core.di.container import LoomContainer
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
-from loom.core.plugins import entrypoints as entrypoints_module
 from loom.http.fastapi.app import create_app
-from tests.helpers.agent_entry_points import fake_entry_points
 from tests.helpers.composition import coordinator_of
+from tests.helpers.package_writer import EntryPointInstaller
 from tests.integration.ai._agents_only_pkg import PINGS, PingUseCase
 
 _PACKAGE = "tests.integration.ai._agents_only_pkg"
@@ -138,26 +137,13 @@ class _EngineProvider:
         return frozenset({"usecase"})
 
 
-class _FakeDist:
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-
-class _FakeEntryPoint:
-    def __init__(self) -> None:
-        self.name = _ENGINE_NAME
-        self.group = _GROUP
-        self.dist = _FakeDist("loom-agentsonly-inprocess-tests")
-
-    def load(self) -> object:
-        return _EngineProvider
-
-
 @pytest.fixture
-def fake_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+def fake_engine(
+    installed_entry_points: EntryPointInstaller, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Register the in-process engine ``ai.engine`` resolves to, with a clean log."""
-    monkeypatch.setattr(
-        entrypoints_module, "entry_points", fake_entry_points(_GROUP, (_FakeEntryPoint(),))
+    installed_entry_points(
+        _GROUP, **{_ENGINE_NAME: "tests.integration.ai.test_auto_agents_only:_EngineProvider"}
     )
     monkeypatch.setattr(_EngineProvider, "engines", [])
     PINGS.clear()

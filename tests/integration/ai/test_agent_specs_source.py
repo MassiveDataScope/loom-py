@@ -23,14 +23,10 @@ import yaml
 
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.config.errors import ConfigError
-from loom.core.plugins import entrypoints as entrypoints_module
 from loom.http.fastapi.app import create_app, describe_fastapi_app
-from tests.helpers.agent_entry_points import fake_entry_points
-from tests.helpers.ai import CountingEngineProvider
+from tests.helpers.agent_entry_points import ENGINE_NAME
 
 _APP_MODULE = "loom_aispecs_fixture_app"
-_ENGINE_NAME = "aispecs-fake"
-_GROUP = "loom.ai.engines"
 
 _AGENT = "specs-source-agent"
 _APP_NAME = "aispecs-demo"
@@ -82,40 +78,12 @@ _AGENT_SPEC: dict[str, Any] = {
 }
 
 
-class _FakeDist:
-    """Minimal stand-in for ``importlib.metadata.Distribution``."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-
-class _FakeEntryPoint:
-    """Entry point resolving the fake engine provider of these tests."""
-
-    def __init__(self) -> None:
-        self.name = _ENGINE_NAME
-        self.group = _GROUP
-        self.dist = _FakeDist("loom-aispecs-tests")
-
-    def load(self) -> object:
-        """Return the provider class the registry instantiates."""
-        return CountingEngineProvider
-
-
 @pytest.fixture(autouse=True)
 def fresh_app() -> Iterator[None]:
     """Re-import the app package per test."""
     sys.modules.pop(_APP_MODULE, None)
     yield
     sys.modules.pop(_APP_MODULE, None)
-
-
-@pytest.fixture
-def fake_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register the in-process engine ``ai.engine`` resolves to."""
-    monkeypatch.setattr(
-        entrypoints_module, "entry_points", fake_entry_points(_GROUP, (_FakeEntryPoint(),))
-    )
 
 
 def _write_project(
@@ -155,7 +123,7 @@ def _write_project(
     }
     if with_ai_section:
         ai_section: dict[str, Any] = {
-            "engine": _ENGINE_NAME,
+            "engine": ENGINE_NAME,
             "models": {"default": {"provider": "fake", "model": "fake-model"}},
         }
         if config_specs is not None:

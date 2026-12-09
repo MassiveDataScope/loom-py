@@ -25,12 +25,11 @@ from loom.core.identity import Identity
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from tests.helpers.agents import (
+    CountingMcpClientFactory,
     RecordingMcpSession,
     StubMcpClient,
     make_mcp_capability,
     make_mcp_servers,
-    mcp_client_factory,
-    mcp_server_url,
 )
 from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 from tests.helpers.lifecycle import EventCollector
@@ -50,7 +49,10 @@ def _grant(
         make_mcp_capability(server, include=include)
         if timeout_ms is None
         else CompiledMcpCapability(
-            server=server, url=mcp_server_url(server), include=tuple(include), timeout_ms=timeout_ms
+            server=server,
+            url=make_mcp_capability(server).url,
+            include=tuple(include),
+            timeout_ms=timeout_ms,
         )
     )
     return UseCaseMcpGrant(capability=capability, usecase=usecase, parameter=parameter)
@@ -69,10 +71,10 @@ def _host(
         config=make_ai_config(
             mcp_servers=make_mcp_servers(*clients), remote_clients=remote_clients
         ),
-        engine_plugin=CountingEngineProvider(),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(),
         deps=deps,
         container=container,
-        mcp_client_factory=mcp_client_factory(clients),  # type: ignore[arg-type]
+        mcp_client_factory=CountingMcpClientFactory(clients),
         use_case_mcp=use_case_mcp,
     )
 

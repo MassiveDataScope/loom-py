@@ -9,15 +9,12 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any
 
 _FRAME = re.compile(r"event: (?P<name>[^\n]+)\ndata: (?P<data>[^\n]*)\n\n")
 _EVENT_LINE = "event: "
 _DATA_LINE = "data: "
-
-Item = TypeVar("Item")
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,14 +77,3 @@ class SseBody:
 
     def _lines(self, prefix: str) -> list[str]:
         return [line for line in self.text.splitlines() if line.startswith(prefix)]
-
-
-async def replay(items: Iterable[Item]) -> AsyncIterator[Item]:
-    """Yield *items* as an async stream, without any delay."""
-    for item in items:
-        yield item
-
-
-async def drain(stream: AsyncIterator[Item]) -> list[Item]:
-    """Consume *stream* to its end and return everything it yielded."""
-    return [item async for item in stream]

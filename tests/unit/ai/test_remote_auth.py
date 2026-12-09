@@ -601,7 +601,7 @@ class TestSharedResolutionPerRemoteAgent:
         with third_party_strategy(tmp_path, name="agent-session"):
             built = shared_a2a_auth("market", auth)
 
-        assert (built.session_url, built.bootstrap_ref) == (  # type: ignore[attr-defined]
+        assert (built.session_url, built.bootstrap_ref) == (
             "https://market.example.com/auth/agent/session",
             "/agents/prod/agent-sales",
         )

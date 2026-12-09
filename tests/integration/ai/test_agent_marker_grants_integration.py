@@ -22,7 +22,7 @@ import msgspec
 import pytest
 
 from loom.ai.abc import AgentHandle
-from loom.ai.compiler import CompiledCapability
+from loom.ai.compiler import CompiledCapability, CompiledSqlCapability
 from loom.ai.config import AiConfig, McpServerConfig
 from loom.ai.declarative import PolicySpec
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
@@ -40,21 +40,21 @@ from loom.core.stores.sql.abc.contracts import SqlColumn, SqlQueryResult
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import NullSqlQueryService, SqlQueryService
 from loom.core.use_case import Agent, UseCase
+from loom.testing import make
 from tests.helpers.agents import (
     MARKER_AGENT_NAME,
+    TEST_POLICIES,
+    CountingMcpClientFactory,
+    MarkerExecutor,
     RecordingMcpSession,
     ShapedRecordingEngine,
     StubMcpClient,
     make_mcp_capability,
-    make_plan,
-    make_policies,
-    make_sql_capability,
-    make_sql_config,
-    marker_use_case_executor,
-    mcp_client_factory,
+    scripted_plan,
 )
 from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 from tests.helpers.lifecycle import EventCollector
+from tests.helpers.sql import make_sql_config
 
 _ALICE = Identity(subject="alice", roles=("analyst",), mechanism="test")
 _MCP_SERVER = "tools"
@@ -149,7 +149,7 @@ def _granted_mcp_capability() -> CompiledCapability:
 
 
 def _granted_sql_capability() -> CompiledCapability:
-    capability = make_sql_capability(_SQL_CONNECTION)
+    capability = make(CompiledSqlCapability, connection=_SQL_CONNECTION)
     return msgspec.structs.replace(
         capability,
         config=SqlConnectionConfig(
@@ -183,13 +183,15 @@ def _wired(
     _, executor = compiler_and_executor
     provider = CountingEngineProvider(engines={MARKER_AGENT_NAME: engine})
     host = AgentHost(
-        plans=[make_plan(MARKER_AGENT_NAME, capabilities=capabilities, policies=policies)],
+        plans=[scripted_plan(MARKER_AGENT_NAME, capabilities=capabilities, policies=policies)],
         config=_ai_config(granted_mcp=bool(mcp_clients)),
-        engine_plugin=provider,  # type: ignore[arg-type]
+        engine_plugin=provider,
         deps=deps,
         container=container,
-        mcp_client_factory=mcp_client_factory(mcp_clients or {}),  # type: ignore[arg-type]
-        sql_config=make_sql_config(_SQL_CONNECTION) if granted_sql else None,
+        mcp_client_factory=CountingMcpClientFactory(mcp_clients or {}),
+        sql_config=make_sql_config(**{_SQL_CONNECTION: make(SqlConnectionConfig)})
+        if granted_sql
+        else None,
     )
     sql_query_service = (
         container.resolve(SqlQueryService)
@@ -206,12 +208,12 @@ class TestTheThreeModesOverOneArtefact:
     """Standing requirement 3: the declared shape, the overridden one, and open text."""
 
     async def test_all_three_runs_reach_the_real_engine(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         engine = ShapedRecordingEngine()
         executor, host = _wired(
             engine=engine,
-            compiler_and_executor=marker_use_case_executor(ThreeModesUseCase),
+            compiler_and_executor=marker_executor(ThreeModesUseCase),
             deps=deps,
             container=container,
         )
@@ -230,7 +232,7 @@ class TestACallFilteredByTheGrant:
     """Standing requirement 4: the grant's filter, and the refusal before the network."""
 
     async def test_an_admitted_tool_reaches_the_server(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         session = RecordingMcpSession(
             tools=("read_orders", "write_orders"),
@@ -239,7 +241,7 @@ class TestACallFilteredByTheGrant:
         engine = ShapedRecordingEngine()
         executor, host = _wired(
             engine=engine,
-            compiler_and_executor=marker_use_case_executor(GrantedToolUseCase),
+            compiler_and_executor=marker_executor(GrantedToolUseCase),
             deps=deps,
             container=container,
             capabilities=(_granted_mcp_capability(),),
@@ -253,13 +255,13 @@ class TestACallFilteredByTheGrant:
         assert session.calls == [("read_orders", {"customer": "acme"})]
 
     async def test_an_excluded_tool_is_refused_without_calling_the_server(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         session = RecordingMcpSession(tools=("read_orders", "write_orders"))
         engine = ShapedRecordingEngine()
         executor, host = _wired(
             engine=engine,
-            compiler_and_executor=marker_use_case_executor(RejectedToolUseCase),
+            compiler_and_executor=marker_executor(RejectedToolUseCase),
             deps=deps,
             container=container,
             capabilities=(_granted_mcp_capability(),),
@@ -279,14 +281,14 @@ class TestAQueryWithTheCallersRoles:
     """Standing requirement 5: the query runs with the verified caller's roles."""
 
     async def test_the_query_runs_with_the_callers_role(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         service = RecordingSqlQueryService(_sql_result())
         container.register_instance(SqlQueryService, service)
         engine = ShapedRecordingEngine()
         executor, host = _wired(
             engine=engine,
-            compiler_and_executor=marker_use_case_executor(GrantedQueryUseCase),
+            compiler_and_executor=marker_executor(GrantedQueryUseCase),
             deps=deps,
             container=container,
             capabilities=(_granted_sql_capability(),),
@@ -310,13 +312,13 @@ class TestAgentPathIncludeIsWiredToo:
     """
 
     async def test_the_agent_handles_own_include_still_narrows(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         session = RecordingMcpSession(tools=("read_orders", "write_orders"))
         engine = ShapedRecordingEngine()
         executor, host = _wired(
             engine=engine,
-            compiler_and_executor=marker_use_case_executor(GrantedToolUseCase),
+            compiler_and_executor=marker_executor(GrantedToolUseCase),
             deps=deps,
             container=container,
             capabilities=(make_mcp_capability(_MCP_SERVER, include=("read_*",)),),
@@ -332,7 +334,7 @@ class TestAgentPathIncludeIsWiredToo:
                 assert handle.mcp(_MCP_SERVER).tools() == ("read_orders",)
 
     async def test_the_agent_tool_span_still_says_agent_not_mcp_server(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         session = RecordingMcpSession(
             tools=("read_orders",), results={"read_orders": {"orders": []}}
@@ -340,7 +342,7 @@ class TestAgentPathIncludeIsWiredToo:
         engine = ShapedRecordingEngine()
         executor, host = _wired(
             engine=engine,
-            compiler_and_executor=marker_use_case_executor(GrantedToolUseCase),
+            compiler_and_executor=marker_executor(GrantedToolUseCase),
             deps=deps,
             container=container,
             capabilities=(_granted_mcp_capability(),),
@@ -364,7 +366,7 @@ class TestAgentPathIncludeIsWiredToo:
             assert "mcp_server" not in meta
 
     async def test_the_agent_deadline_is_the_plans_own_not_the_servers(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         """The plan's ``tool_timeout_ms`` (10ms) bounds the call, not the server's own (20s).
 
@@ -382,12 +384,12 @@ class TestAgentPathIncludeIsWiredToo:
         engine = ShapedRecordingEngine()
         executor, host = _wired(
             engine=engine,
-            compiler_and_executor=marker_use_case_executor(GrantedToolUseCase),
+            compiler_and_executor=marker_executor(GrantedToolUseCase),
             deps=deps,
             container=container,
             capabilities=(_granted_mcp_capability(),),
             mcp_clients={_MCP_SERVER: StubMcpClient(label=_MCP_SERVER, session=session, log=[])},
-            policies=make_policies(tool_timeout_ms=10),
+            policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=10),
         )
 
         async with host:

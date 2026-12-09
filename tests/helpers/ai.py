@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from decimal import Decimal
-from typing import Any
+from typing import Any, ClassVar, TypeVar
 
 from loom.ai.abc import (
+    AgentEngine,
     AgentEvent,
     AgentResult,
     AgentUsage,
     Conversation,
     FinalEvent,
     HealthStatus,
+    Prompt,
     TextDeltaEvent,
 )
 from loom.ai.config import A2AAgentConfig, A2AConfig, AgentEndpointConfig, AiConfig, McpServerConfig
@@ -111,7 +113,7 @@ class ScriptedEngine:
 
     def run_stream(
         self,
-        prompt: str,
+        prompt: Prompt,
         *,
         identity: Identity,
         conversation: Conversation | None = None,
@@ -134,7 +136,7 @@ class ScriptedEngine:
 
     async def run(
         self,
-        prompt: str,
+        prompt: Prompt,
         *,
         identity: Identity,
         conversation: Conversation | None = None,
@@ -166,13 +168,13 @@ class CountingEngineProvider:
             fresh default-script :class:`ScriptedEngine`.
     """
 
-    LOOM_AI_ENGINE_API = 2
+    LOOM_AI_ENGINE_API: ClassVar[int] = 2
 
-    def __init__(self, engines: Mapping[str, ScriptedEngine] | None = None) -> None:
-        self.engines: dict[str, ScriptedEngine] = dict(engines or {})
+    def __init__(self, engines: Mapping[str, AgentEngine] | None = None) -> None:
+        self.engines: dict[str, AgentEngine] = dict(engines or {})
         self.calls: list[str] = []
 
-    def create_engine(self, plan: object, *, deps: object, container: object) -> ScriptedEngine:
+    def create_engine(self, plan: object, *, deps: object, container: object) -> AgentEngine:
         """Build (or return the pre-scripted) engine for one plan."""
         del deps, container
         name = str(getattr(plan, "name", plan))
@@ -268,3 +270,17 @@ class TimeoutWithContext(AgentRunError):
     def __init__(self, tool: str) -> None:
         super().__init__(AgentRunErrorCode.TOOL_TIMEOUT, f"tool {tool!r} timed out")
         self.tool = tool
+
+
+Item = TypeVar("Item")
+
+
+async def replay(items: Iterable[Item]) -> AsyncIterator[Item]:
+    """Yield *items* as an async stream, without any delay."""
+    for item in items:
+        yield item
+
+
+async def drain(stream: AsyncIterator[Item]) -> list[Item]:
+    """Consume *stream* to its end and return everything it yielded."""
+    return [item async for item in stream]

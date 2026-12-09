@@ -15,7 +15,7 @@ from loom.core.identity import Identity
 from loom.core.stores.sql.abc import SqlColumn, SqlQueryResult
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
-from tests.helpers.agents import make_sql_capability
+from loom.testing import make
 from tests.helpers.ai import DEFAULT_USAGE
 
 AGENT = "acme-triage"
@@ -113,7 +113,7 @@ class AcmeSqlService(SqlQueryService):
 
 def analyst_sql_capability() -> CompiledSqlCapability:
     """The ``sql`` grant of the agent under test, allowing the ``analyst`` and ``auditor`` roles."""
-    capability = make_sql_capability(CONNECTION)
+    capability = make(CompiledSqlCapability, connection=CONNECTION)
     return msgspec.structs.replace(
         capability,
         config=SqlConnectionConfig(

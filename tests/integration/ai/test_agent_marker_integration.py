@@ -20,7 +20,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 
 import pytest
 
-from loom.ai.abc import AgentEvent
+from loom.ai.abc import AgentEngine, AgentEvent
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.execution import AgentHost
 from loom.ai.execution._handle import AgentMarkerResolver
@@ -35,11 +35,11 @@ from tests.helpers.agents import (
     OUTER_MARKER_AGENT_NAME,
     InnerMarkerUseCase,
     MarkerAgentUseCase,
+    MarkerExecutor,
     OuterMarkerUseCase,
     RecordingScriptedEngine,
     ShadowedIdentityParamUseCase,
-    make_plan,
-    marker_use_case_executor,
+    scripted_plan,
 )
 from tests.helpers.ai import CountingEngineProvider, ScriptedEngine, StubDepsFactory, make_ai_config
 
@@ -48,7 +48,7 @@ _ALICE = Identity(subject="alice", roles=("analyst",), mechanism="test")
 
 def _wired(
     *,
-    plans: dict[str, object],
+    plans: dict[str, AgentEngine],
     compiler_and_executor: tuple[UseCaseCompiler, UseCaseExecutor],
     deps: StubDepsFactory,
     container: LoomContainer,
@@ -62,13 +62,13 @@ def _wired(
     first, and the agent resolver is bound to it once the AI runtime exists.
     """
     _, executor = compiler_and_executor
-    provider = CountingEngineProvider(engines=dict(plans))  # type: ignore[arg-type]
+    provider = CountingEngineProvider(engines=dict(plans))
     host = AgentHost(
-        plans=[make_plan(name) for name in plans],
+        plans=[scripted_plan(name) for name in plans],
         config=make_ai_config(
             max_concurrent_runs=max_concurrent_runs, max_agent_depth=max_agent_depth
         ),
-        engine_plugin=provider,  # type: ignore[arg-type]
+        engine_plugin=provider,
         deps=deps,
         container=container,
     )
@@ -82,12 +82,12 @@ class TestTheHandleRunsAsTheVerifiedCaller:
     """Property 1: the capability runs as the verified caller, not as the worker."""
 
     async def test_the_identity_reaching_the_engine_is_the_executors(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         engine = RecordingScriptedEngine()
         executor, host = _wired(
             plans={MARKER_AGENT_NAME: engine},
-            compiler_and_executor=marker_use_case_executor(MarkerAgentUseCase),
+            compiler_and_executor=marker_executor(MarkerAgentUseCase),
             deps=deps,
             container=container,
         )
@@ -99,14 +99,14 @@ class TestTheHandleRunsAsTheVerifiedCaller:
         assert engine.identities == [_ALICE]
 
     async def test_two_different_callers_never_cross(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         """Concurrent runs each bind their own caller."""
         bob = Identity(subject="bob", mechanism="test")
         engine = RecordingScriptedEngine()
         executor, host = _wired(
             plans={MARKER_AGENT_NAME: engine},
-            compiler_and_executor=marker_use_case_executor(MarkerAgentUseCase),
+            compiler_and_executor=marker_executor(MarkerAgentUseCase),
             deps=deps,
             container=container,
             max_concurrent_runs=2,
@@ -126,12 +126,12 @@ class TestAParameterDoesNotOverrideTheVerifiedIdentity:
     """Property 2: the SQL PR's defect, pinned here from the start."""
 
     async def test_a_primitive_parameter_named_identity_never_reaches_the_model(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         engine = RecordingScriptedEngine()
         executor, host = _wired(
             plans={MARKER_AGENT_NAME: engine},
-            compiler_and_executor=marker_use_case_executor(ShadowedIdentityParamUseCase),
+            compiler_and_executor=marker_executor(ShadowedIdentityParamUseCase),
             deps=deps,
             container=container,
         )
@@ -177,11 +177,11 @@ class TestCycleAndDepthThroughTheMarker:
     """Property 6 (first half): cycle and depth refusals."""
 
     async def test_a_nested_run_of_another_agent_exceeds_the_default_depth(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         """The inner use case declares its own Agent(); it does not fit with max_agent_depth=1."""
         inner_engine = RecordingScriptedEngine()
-        compiler_and_executor = marker_use_case_executor(OuterMarkerUseCase, InnerMarkerUseCase)
+        compiler_and_executor = marker_executor(OuterMarkerUseCase, InnerMarkerUseCase)
         _, executor = compiler_and_executor
 
         async def _run_inner() -> None:
@@ -205,10 +205,10 @@ class TestCycleAndDepthThroughTheMarker:
         assert inner_engine.identities == []
 
     async def test_a_raised_depth_lets_the_nested_run_through(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         inner_engine = RecordingScriptedEngine()
-        compiler_and_executor = marker_use_case_executor(OuterMarkerUseCase, InnerMarkerUseCase)
+        compiler_and_executor = marker_executor(OuterMarkerUseCase, InnerMarkerUseCase)
         _, executor = compiler_and_executor
 
         async def _run_inner() -> None:
@@ -234,14 +234,14 @@ class TestTheConcurrencyPermitIsRefusedInsteadOfQueued:
     """Property 6 (second half): with no queue, an exhausted quota is refused instantly."""
 
     async def test_a_second_run_is_refused_while_the_first_is_still_open(
-        self, deps: StubDepsFactory, container: LoomContainer
+        self, marker_executor: MarkerExecutor, deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         # First event fires immediately (started), second after 40ms, holding
         # the concurrency permit open long enough for a rival call to arrive.
         held_engine = ScriptedEngine(delays_ms=(0, 40))
         executor, host = _wired(
             plans={MARKER_AGENT_NAME: held_engine},
-            compiler_and_executor=marker_use_case_executor(MarkerAgentUseCase),
+            compiler_and_executor=marker_executor(MarkerAgentUseCase),
             deps=deps,
             container=container,
             max_concurrent_runs=1,

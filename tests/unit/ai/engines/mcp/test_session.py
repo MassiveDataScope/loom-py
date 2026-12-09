@@ -759,7 +759,7 @@ class TestASessionThatHoldsNothing:
         )
         session = _ToolsetSession(
             _OpenToolset.from_toolset(first, held=False), rebuild=AcmeToolsetFactory(second)
-        )  # type: ignore[arg-type]
+        )
 
         result = await session.call_tool("write_orders", {})
 

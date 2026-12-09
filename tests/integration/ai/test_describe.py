@@ -28,15 +28,11 @@ import yaml
 from fastapi import FastAPI
 
 from loom.ai.describe import AGENTS_CONTRIBUTOR, AGENTS_SECTION, describe_agents
-from loom.core.plugins import entrypoints as entrypoints_module
 from loom.http.fastapi.app import create_app, describe_fastapi_app
 from loom.http.fastapi.runtime import _AGENTS_CONTRIBUTOR, _AGENTS_SECTION
-from tests.helpers.agent_entry_points import fake_entry_points
-from tests.helpers.ai import CountingEngineProvider
+from tests.helpers.agent_entry_points import ENGINE_NAME
 
 _APP_MODULE = "loom_aidescribe_fixture_app"
-_ENGINE_NAME = "aidescribe-fake"
-_GROUP = "loom.ai.engines"
 
 _USECASE_KEY = "describe.ping"
 _MCP_SERVER = "knowledge"
@@ -189,34 +185,6 @@ _PLAIN_POLICIES: Mapping[str, int | str | None] = {
 }
 
 
-class _FakeDist:
-    """Minimal stand-in for ``importlib.metadata.Distribution``."""
-
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-
-class _FakeEntryPoint:
-    """Entry point resolving the fake engine provider of these tests."""
-
-    def __init__(self) -> None:
-        self.name = _ENGINE_NAME
-        self.group = _GROUP
-        self.dist = _FakeDist("loom-aidescribe-tests")
-
-    def load(self) -> object:
-        """Return the provider class the registry instantiates."""
-        return CountingEngineProvider
-
-
-@pytest.fixture
-def fake_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register the in-process engine ``ai.engine`` resolves to."""
-    monkeypatch.setattr(
-        entrypoints_module, "entry_points", fake_entry_points(_GROUP, (_FakeEntryPoint(),))
-    )
-
-
 def _write_app_module(tmp_path: Path) -> None:
     """Write the discoverable fixture application module."""
     (tmp_path / _APP_MODULE).mkdir()
@@ -255,7 +223,7 @@ def _write_project(tmp_path: Path) -> str:
         (agent_dir / "agent.yaml").write_text(yaml.safe_dump(spec), encoding="utf-8")
     config = _base_config(tmp_path)
     config["ai"] = {
-        "engine": _ENGINE_NAME,
+        "engine": ENGINE_NAME,
         "specs": ["ai/agents/*/agent.yaml"],
         "models": {
             "default": {

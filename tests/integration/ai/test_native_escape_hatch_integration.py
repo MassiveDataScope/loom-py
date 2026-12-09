@@ -30,7 +30,7 @@ from loom.core.execution import ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.stores.sql.service import NullSqlQueryService
 from loom.core.use_case import Agent
-from tests.helpers.agents import make_plan
+from tests.helpers.agents import scripted_plan
 from tests.helpers.ai import make_ai_config
 from tests.integration.ai.test_capabilities import (
     ScriptedToolModel,
@@ -56,11 +56,11 @@ async def _runtime_and_model() -> tuple[AgentHost, ScriptedToolModel]:
     kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
     model = ScriptedToolModel(calls=(("usecase_whoami", {}),))
     provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
-    plan = make_plan(_AGENT_NAME, capabilities=(whoami_capability(),))
+    plan = scripted_plan(_AGENT_NAME, capabilities=(whoami_capability(),))
     host = AgentHost(
         plans=[plan],
         config=make_ai_config(),
-        engine_plugin=provider,  # type: ignore[arg-type]
+        engine_plugin=provider,
         deps=AgentDepsFactory(kernel.invoker),
         container=kernel.container,
     )

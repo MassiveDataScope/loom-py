@@ -16,14 +16,13 @@ import logging
 import os
 import subprocess
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import httpx
 import msgspec
 import pytest
-import yaml
 from fastapi import FastAPI
 
 from loom.ai.abc import (
@@ -33,6 +32,7 @@ from loom.ai.abc import (
     StateShape,
     TextDeltaEvent,
 )
+from loom.ai.config import AgentEndpointConfig
 from loom.ai.errors import (
     CONVERSATION_LOAD_FAILED_MESSAGE,
     CONVERSATION_LOAD_TIMEOUT_MESSAGE,
@@ -49,24 +49,25 @@ from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
 from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
+from loom.testing import make
 from tests.helpers.agent_apps import (
-    AGENT,
     AGENTS_PREFIX,
-    MCP_SERVER,
     AgentAppFactory,
     AgentConfigFactory,
     AgentHostFactory,
 )
 from tests.helpers.agents import (
+    AGENT,
+    DEFAULT_MCP_SERVER,
+    OPEN_STATE_SHAPE,
     OUTPUT_TWINS,
     ConversationRecorder,
     RecordingDepsFactory,
     RecordingScriptedEngine,
     conversational_plan,
-    make_endpoint,
     make_mcp_capability,
-    make_plan,
     plan_with_output,
+    scripted_plan,
 )
 from tests.helpers.ai import (
     DEFAULT_OUTPUT,
@@ -74,7 +75,8 @@ from tests.helpers.ai import (
     ScriptedEngine,
     StubDepsFactory,
 )
-from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
+from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive, StreamingClient
+from tests.helpers.composition import ProjectFactory
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.openapi import AppSurface
@@ -84,107 +86,14 @@ from tests.helpers.sse import SseBody
 _INTERACTION_ID_LENGTH = 32
 """Length of the ``uuid4().hex`` the host mints per admitted run."""
 _NEW_MESSAGES = b'[{"kind": "request", "conversation_id": "c-42"}]'
+_SCRIPT_WITH_MESSAGES = (
+    TextDeltaEvent(text="ok"),
+    FinalEvent(output=DEFAULT_OUTPUT, usage=DEFAULT_USAGE, messages=_NEW_MESSAGES),
+)
+"""A success script whose ``final`` carries the run's new messages."""
+_PROMPT = b'{"prompt": "p"}'
 _RESULT_KEYS = {"output", "usage", "interaction_id", "hook_result"}
 """The only keys a completed run publishes, on ``/run`` and on the ``final`` frame."""
-
-
-async def _asgi_post(
-    app: FastAPI,
-    path: str,
-    chunks: Sequence[bytes],
-    headers: Sequence[tuple[bytes, bytes]],
-    *,
-    on_body: Callable[[bytes], None] | None = None,
-) -> int:
-    """POST raw body chunks over ASGI and return the response status.
-
-    Args:
-        app: Application under test.
-        path: Request path.
-        chunks: Body chunks, sent one ASGI message each.
-        headers: Raw request headers.
-        on_body: Called with every non-empty response body chunk the moment it
-            reaches the wire, so a test can order it against other work.
-    """
-    messages: list[dict[str, Any]] = [
-        {"type": "http.request", "body": chunk, "more_body": True} for chunk in chunks
-    ]
-    messages.append({"type": "http.request", "body": b"", "more_body": False})
-    sent: list[dict[str, Any]] = []
-
-    async def receive() -> dict[str, Any]:
-        if messages:
-            return messages.pop(0)
-        # A streaming response listens for the disconnect concurrently with
-        # the body: a receive that never suspends would starve the frames.
-        await asyncio.Event().wait()
-        return {"type": "http.disconnect"}
-
-    async def send(message: Any) -> None:
-        sent.append(dict(message))
-        if on_body is not None and message["type"] == "http.response.body" and message.get("body"):
-            on_body(message["body"])
-
-    scope: dict[str, Any] = {
-        "type": "http",
-        "asgi": {"version": "3.0"},
-        "http_version": "1.1",
-        "method": "POST",
-        "scheme": "http",
-        "path": path,
-        "raw_path": path.encode(),
-        "query_string": b"",
-        "root_path": "",
-        "headers": list(headers),
-        "client": ("testclient", 50000),
-        "server": ("agents.test", 80),
-    }
-    await app(scope, receive, send)
-    return int(next(m["status"] for m in sent if m["type"] == "http.response.start"))
-
-
-def _script_with_messages() -> tuple[AgentEvent, ...]:
-    """A success script whose ``final`` carries the run's new messages."""
-    return (
-        TextDeltaEvent(text="ok"),
-        FinalEvent(output=DEFAULT_OUTPUT, usage=DEFAULT_USAGE, messages=_NEW_MESSAGES),
-    )
-
-
-async def _abandon_stream_when(app: FastAPI, path: str, signal: asyncio.Event) -> None:
-    """Drive one ``/stream`` request over ASGI and disconnect once *signal* is set.
-
-    ``httpx.ASGITransport`` buffers the whole response, so it cannot express a
-    client that walks away; the raw ASGI call can.
-    """
-    pending: list[dict[str, Any]] = [
-        {"type": "http.request", "body": b'{"prompt": "p"}', "more_body": False}
-    ]
-
-    async def receive() -> dict[str, Any]:
-        if pending:
-            return pending.pop(0)
-        await signal.wait()
-        return {"type": "http.disconnect"}
-
-    async def send(message: Any) -> None:
-        del message
-
-    scope: dict[str, Any] = {
-        "type": "http",
-        "asgi": {"version": "3.0"},
-        "http_version": "1.1",
-        "method": "POST",
-        "scheme": "http",
-        "path": path,
-        "raw_path": path.encode(),
-        "query_string": b"",
-        "root_path": "",
-        "headers": [(b"content-type", b"application/json")],
-        "client": ("testclient", 50000),
-        "server": ("agents.test", 80),
-    }
-    await app(scope, receive, send)
 
 
 class TestMounting:
@@ -194,14 +103,14 @@ class TestMounting:
         self, agent_app: AgentAppFactory
     ) -> None:
         """An agent absent from ``ai.endpoints`` exposes no route at all."""
-        async with agent_app(plans=(make_plan(AGENT), make_plan("hidden"))) as served:
+        async with agent_app(plans=(scripted_plan(AGENT), scripted_plan("hidden"))) as served:
             assert f"{AGENTS_PREFIX}/hidden/run" not in AppSurface(served.app).paths()
 
     async def test_responds_404_when_the_agent_is_not_in_endpoints(
         self, agent_app: AgentAppFactory
     ) -> None:
         """A compiled but unexposed agent is unreachable for a verified caller."""
-        async with agent_app(plans=(make_plan(AGENT), make_plan("hidden"))) as served:
+        async with agent_app(plans=(scripted_plan(AGENT), scripted_plan("hidden"))) as served:
             response = await served.client.post(f"{AGENTS_PREFIX}/hidden/run", json={"prompt": "p"})
 
             assert response.status_code == 404
@@ -210,7 +119,7 @@ class TestMounting:
         self, agent_app: AgentAppFactory
     ) -> None:
         """A refusal before any run exists still carries the key, as ``null``."""
-        async with agent_app(plans=(make_plan(AGENT), make_plan("hidden"))) as served:
+        async with agent_app(plans=(scripted_plan(AGENT), scripted_plan("hidden"))) as served:
             response = await served.client.post(f"{AGENTS_PREFIX}/hidden/run", json={"prompt": "p"})
 
             assert response.json() == {
@@ -223,14 +132,18 @@ class TestMounting:
         self, agent_app: AgentAppFactory
     ) -> None:
         """``enabled: false`` is an opt-out even with a named authentication."""
-        async with agent_app(endpoints={AGENT: make_endpoint(enabled=False)}) as served:
+        async with agent_app(
+            endpoints={AGENT: make(AgentEndpointConfig, enabled=False, auth="external")}
+        ) as served:
             assert f"{AGENTS_PREFIX}/{AGENT}/run" not in AppSurface(served.app).paths()
 
     async def test_fails_to_start_when_no_usable_authenticator_exists(
         self, agent_host: AgentHostFactory, agent_config: AgentConfigFactory
     ) -> None:
         """Opting in without an authenticator and without anonymous aborts start-up."""
-        config = agent_config(endpoints={AGENT: make_endpoint(allow_anonymous=False)})
+        config = agent_config(
+            endpoints={AGENT: make(AgentEndpointConfig, enabled=True, auth="external")}
+        )
         host = agent_host(config=config)
 
         app = FastAPI()
@@ -257,10 +170,16 @@ class TestMounting:
     ) -> None:
         """Anonymity removes the identity and a conversation makes the id the credential."""
         plans = (
-            (conversational_plan(AGENT, loader=True),) if conversational else (make_plan(AGENT),)
+            (conversational_plan(AGENT, loader=True),)
+            if conversational
+            else (scripted_plan(AGENT),)
         )
         serving_deps = request.getfixturevalue("conversation_deps" if conversational else "deps")
-        endpoints = {AGENT: make_endpoint(allow_anonymous=allow_anonymous)}
+        endpoints = {
+            AGENT: make(
+                AgentEndpointConfig, enabled=True, auth="external", allow_anonymous=allow_anonymous
+            )
+        }
         with caplog.at_level(logging.WARNING):
             async with agent_app(deps=serving_deps, endpoints=endpoints, plans=plans):
                 pass
@@ -429,13 +348,8 @@ class TestHookOverHttp:
                 if b"event: final" in chunk:
                     conversation_recorder.timeline.append("final")
 
-            status = await _asgi_post(
-                served.app,
-                f"{AGENTS_PREFIX}/{AGENT}/stream",
-                [b'{"prompt": "p"}'],
-                [(b"content-type", b"application/json")],
-                on_body=_on_body,
-            )
+            client = StreamingClient(_PROMPT, leave=asyncio.Event(), on_frame=_on_body)
+            status = await client.post(served.app, f"{AGENTS_PREFIX}/{AGENT}/stream")
 
             assert status == 200
             assert conversation_recorder.timeline == ["hook", "final"]
@@ -494,13 +408,12 @@ class TestHookOverHttp:
             deps=conversation_deps, plans=(conversational_plan(AGENT),), max_concurrent_runs=1
         ) as served:
             with caplog.at_level(logging.WARNING):
+                client = StreamingClient(_PROMPT, leave=conversation_recorder.entered)
                 request = asyncio.ensure_future(
-                    _abandon_stream_when(
-                        served.app, f"{AGENTS_PREFIX}/{AGENT}/stream", conversation_recorder.entered
-                    )
+                    client.post(served.app, f"{AGENTS_PREFIX}/{AGENT}/stream")
                 )
                 await conversation_recorder.entered.wait()
-                await asyncio.sleep(0.05)  # the disconnect reaches the stream
+                await asyncio.sleep(0.05)
 
                 refused = await served.client.post(
                     f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
@@ -544,7 +457,7 @@ class TestNoHistoryOverTheWire:
         self, agent_app: AgentAppFactory
     ) -> None:
         """``/run`` projects the result explicitly: ``messages`` cannot leak as base64."""
-        engine = ScriptedEngine(script=_script_with_messages())
+        engine = ScriptedEngine(script=_SCRIPT_WITH_MESSAGES)
         async with agent_app(engines={AGENT: engine}) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p", "conversation_id": "c-42"}
@@ -557,7 +470,7 @@ class TestNoHistoryOverTheWire:
         self, agent_app: AgentAppFactory
     ) -> None:
         """The ``final`` frame keeps its published shape whatever the event carries."""
-        engine = ScriptedEngine(script=_script_with_messages())
+        engine = ScriptedEngine(script=_SCRIPT_WITH_MESSAGES)
         async with agent_app(engines={AGENT: engine}) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/stream", json={"prompt": "p", "conversation_id": "c-42"}
@@ -669,7 +582,11 @@ class TestLoaderOverHttp:
         async with agent_app(
             deps=conversation_deps,
             plans=(conversational_plan(AGENT, hook=False, loader=True),),
-            endpoints={AGENT: make_endpoint(allow_anonymous=True)},
+            endpoints={
+                AGENT: make(
+                    AgentEndpointConfig, enabled=True, auth="external", allow_anonymous=True
+                )
+            },
             middleware=(),
         ) as served:
             response = await served.client.post(
@@ -730,7 +647,6 @@ class _StateWithDefault(msgspec.Struct, forbid_unknown_fields=True):
 
 
 _SCHEMA_STATE = StateShape(schema={"type": "object"}, loom_type=msgspec_type(_StateWithDefault))
-_OPEN_STATE = StateShape(schema=None, loom_type=None)
 
 
 class TestState:
@@ -741,7 +657,7 @@ class TestState:
     ) -> None:
         engine = RecordingScriptedEngine()
         async with agent_app(
-            plans=[make_plan(AGENT, state=_SCHEMA_STATE)], engines={AGENT: engine}
+            plans=[scripted_plan(AGENT, state=_SCHEMA_STATE)], engines={AGENT: engine}
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run",
@@ -756,7 +672,7 @@ class TestState:
         self, agent_app: AgentAppFactory
     ) -> None:
         """AC-009: a stateless artefact refuses a non-empty ``state``, naming itself."""
-        async with agent_app(plans=[make_plan(AGENT)]) as served:
+        async with agent_app(plans=[scripted_plan(AGENT)]) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run",
                 json={"prompt": "assess", "state": {"brand": "civic"}},
@@ -773,7 +689,7 @@ class TestState:
         """AC-008: a malformed state never reaches the engine — no run, no usage."""
         engine = RecordingScriptedEngine()
         async with agent_app(
-            plans=[make_plan(AGENT, state=_SCHEMA_STATE)], engines={AGENT: engine}
+            plans=[scripted_plan(AGENT, state=_SCHEMA_STATE)], engines={AGENT: engine}
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "assess", "state": {}}
@@ -787,12 +703,14 @@ class TestState:
     async def test_a_large_state_is_413_naming_state_with_a_legal_prompt(
         self, agent_app: AgentAppFactory
     ) -> None:
-        """AC-013: ``state``'s own cap, distinct from the prompt's."""
-        # Small enough to stay under the *total* body cap
-        # (max_prompt_bytes + max_state_bytes + BODY_OVERHEAD_BYTES), so the
-        # generic body-size guard never fires first — only 'state''s own cap.
+        """AC-013: ``state``'s own cap, distinct from the prompt's.
+
+        The state stays under the *total* body cap (``max_prompt_bytes`` +
+        ``max_state_bytes`` + ``BODY_OVERHEAD_BYTES``), so the generic body-size
+        guard never fires first: only ``state``'s own cap does.
+        """
         async with agent_app(
-            plans=[make_plan(AGENT, state=_OPEN_STATE)], max_state_bytes=32
+            plans=[scripted_plan(AGENT, state=OPEN_STATE_SHAPE)], max_state_bytes=32
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run",
@@ -807,7 +725,7 @@ class TestState:
     ) -> None:
         """AC-013: ``max_prompt_bytes`` keeps measuring the prompt alone (FR-015)."""
         async with agent_app(
-            plans=[make_plan(AGENT, state=_OPEN_STATE)], max_prompt_bytes=32
+            plans=[scripted_plan(AGENT, state=OPEN_STATE_SHAPE)], max_prompt_bytes=32
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run",
@@ -822,7 +740,7 @@ class TestState:
     ) -> None:
         engine = RecordingScriptedEngine()
         async with agent_app(
-            plans=[make_plan(AGENT, state=_SCHEMA_STATE)], engines={AGENT: engine}
+            plans=[scripted_plan(AGENT, state=_SCHEMA_STATE)], engines={AGENT: engine}
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/stream",
@@ -1045,53 +963,15 @@ class TestStreamTracing:
 
         assert len(events.of(Scope.AGENT, EventKind.END)) == 1
 
-    @staticmethod
-    async def _abandon_stream_after_first_frame(app: FastAPI, path: str) -> None:
-        """Drive one ``/stream`` request over ASGI and disconnect mid-run.
-
-        ``httpx.ASGITransport`` buffers the whole response, so it cannot express
-        a client that walks away; the raw ASGI call can. The disconnect is
-        published only once a frame reached the wire, so the span is provably
-        open when the stream is abandoned.
-        """
-        frame_sent = asyncio.Event()
-        pending: list[dict[str, Any]] = [
-            {"type": "http.request", "body": b'{"prompt": "p"}', "more_body": False}
-        ]
-
-        async def receive() -> dict[str, Any]:
-            if pending:
-                return pending.pop(0)
-            await frame_sent.wait()
-            return {"type": "http.disconnect"}
-
-        async def send(message: Any) -> None:
-            if message["type"] == "http.response.body" and message.get("body"):
-                frame_sent.set()
-
-        scope: dict[str, Any] = {
-            "type": "http",
-            "asgi": {"version": "3.0"},
-            "http_version": "1.1",
-            "method": "POST",
-            "scheme": "http",
-            "path": path,
-            "raw_path": path.encode(),
-            "query_string": b"",
-            "root_path": "",
-            "headers": [(b"content-type", b"application/json")],
-            "client": ("testclient", 50000),
-            "server": ("agents.test", 80),
-        }
-        await app(scope, receive, send)
-
     async def test_closes_the_span_when_the_client_abandons_the_stream(
         self, agent_app: AgentAppFactory
     ) -> None:
-        """A disconnect terminates the span: an abandoned stream leaks no open span."""
+        """A disconnect terminates the span: an abandoned stream leaks no open span.
+
+        The second delta never arrives, so the run is still in flight, and its
+        span still open, when the client disconnects after the first.
+        """
         recorder = EventCollector()
-        # The second delta never arrives, so the run is still in flight — and
-        # its span still open — when the client disconnects after the first.
         engine = ScriptedEngine(
             script=(
                 TextDeltaEvent(text="Demand "),
@@ -1103,7 +983,7 @@ class TestStreamTracing:
         async with agent_app(
             engines={AGENT: engine}, observability=Observability([recorder])
         ) as served:
-            await self._abandon_stream_after_first_frame(
+            await StreamingClient.leaving_after_first_frame(_PROMPT).post(
                 served.app, f"{AGENTS_PREFIX}/{AGENT}/stream"
             )
 
@@ -1200,8 +1080,6 @@ class TestUsageOnTheAgentSpan:
 
         usage = self._closing_usage(events)
         assert "gen_ai.usage.cost" not in usage
-        # Published as unknown rather than omitted in silence: a dashboard
-        # summing the cost must be able to tell a total from a lower bound.
         assert usage["gen_ai.usage.cost_known"] is False
 
     async def test_publishes_what_a_failed_run_burned(self, agent_app: AgentAppFactory) -> None:
@@ -1258,7 +1136,7 @@ class TestHealth:
         self, agent_app: AgentAppFactory
     ) -> None:
         """An anonymous caller gets the aggregate only (FR-029c)."""
-        plan = make_plan(AGENT, capabilities=(make_mcp_capability(MCP_SERVER),))
+        plan = scripted_plan(AGENT, capabilities=(make_mcp_capability(DEFAULT_MCP_SERVER),))
         async with agent_app(plans=(plan,), middleware=()) as served:
             response = await served.client.get(f"{AGENTS_PREFIX}/{AGENT}/health")
 
@@ -1268,7 +1146,7 @@ class TestHealth:
         self, agent_app: AgentAppFactory
     ) -> None:
         """No dependency identifier appears anywhere in the anonymous body."""
-        plan = make_plan(AGENT, capabilities=(make_mcp_capability(MCP_SERVER),))
+        plan = scripted_plan(AGENT, capabilities=(make_mcp_capability(DEFAULT_MCP_SERVER),))
         async with agent_app(plans=(plan,), middleware=()) as served:
             body = (await served.client.get(f"{AGENTS_PREFIX}/{AGENT}/health")).text
 
@@ -1279,7 +1157,7 @@ class TestHealth:
         self, agent_app: AgentAppFactory
     ) -> None:
         """A verified caller gets the per-dependency breakdown."""
-        plan = make_plan(AGENT, capabilities=(make_mcp_capability(MCP_SERVER),))
+        plan = scripted_plan(AGENT, capabilities=(make_mcp_capability(DEFAULT_MCP_SERVER),))
         async with agent_app(plans=(plan,)) as served:
             response = await self._wait_for_status(
                 served.client, f"{AGENTS_PREFIX}/{AGENT}/health", "ok"
@@ -1323,37 +1201,6 @@ class TestHealth:
             assert elapsed < 0.050, f"the health scrape blocked for {elapsed:.3f}s"
 
 
-_APP_MODULE = "loom_ai_containment_fixture_app"
-
-_APP_SOURCE = '''\
-"""Minimal discoverable app used by the ``loom.ai`` import-containment test."""
-
-from __future__ import annotations
-
-from typing import Any
-
-from loom.core.model import BaseModel, ColumnField
-from loom.core.use_case.use_case import UseCase
-from loom.rest.model import RestInterface, RestRoute
-
-
-class ContainmentRecord(BaseModel):
-    __tablename__ = "ai_containment_records_fixture"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    name: str = ColumnField(length=50)
-
-
-class ContainmentPingUseCase(UseCase[ContainmentRecord, str]):
-    async def execute(self, **kwargs: Any) -> str:
-        return "pong"
-
-
-class ContainmentPingInterface(RestInterface[str]):
-    prefix = "/containment-ping"
-    routes = (RestRoute(use_case=ContainmentPingUseCase, method="GET", path="/"),)
-'''
-
 _CONTAINMENT_SCRIPT = """
 import sys
 
@@ -1369,38 +1216,30 @@ if leaked:
 """
 
 
-def test_does_not_import_loom_ai_when_the_config_has_no_ai_section(tmp_path: Path) -> None:
-    """Neither building nor describing an app without ``ai:`` imports ``loom.ai`` (T098, SC-013).
+class TestAiContainment:
+    """An application without an ``ai:`` section never imports the agent pillar."""
 
-    Covers both routes into the pillar — ``create_app`` and the
-    post-construction ``describe_fastapi_app`` — and runs in a clean
-    interpreter so modules imported by unrelated suites inside the pytest
-    process cannot mask the leak.
-    """
-    (tmp_path / _APP_MODULE).mkdir()
-    (tmp_path / _APP_MODULE / "__init__.py").write_text(_APP_SOURCE, encoding="utf-8")
-    config = {
-        "app": {
-            "name": "ai-containment-demo",
-            "code_path": ".",
-            "packages": [_APP_MODULE],
-        },
-        "stores": {
-            "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
-            "settings": {"cursors": {"signing": "ephemeral"}},
-        },
-    }
-    config_path = tmp_path / "app.yaml"
-    config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(SRC.parent), str(tmp_path)])}
+    def test_does_not_import_loom_ai_when_the_config_has_no_ai_section(
+        self, fixture_project: ProjectFactory
+    ) -> None:
+        """Neither building nor describing it imports ``loom.ai`` (T098, SC-013).
 
-    result = subprocess.run(
-        [sys.executable, "-c", _CONTAINMENT_SCRIPT, str(config_path)],
-        capture_output=True,
-        text=True,
-        check=False,
-        env=env,
-        cwd=str(tmp_path),
-    )
+        Covers both routes into the pillar — ``create_app`` and the
+        post-construction ``describe_fastapi_app`` — and runs in a clean
+        interpreter so modules imported by unrelated suites inside the pytest
+        process cannot mask the leak.
+        """
+        config_path = Path(fixture_project())
+        project = config_path.parent
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(SRC.parent), str(project)])}
 
-    assert result.returncode == 0, result.stderr
+        result = subprocess.run(
+            [sys.executable, "-c", _CONTAINMENT_SCRIPT, str(config_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+            cwd=str(project),
+        )
+
+        assert result.returncode == 0, result.stderr

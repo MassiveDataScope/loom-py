@@ -26,6 +26,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+import msgspec
 import pytest
 
 from loom.ai.compiler import AgentPlan, CompiledMcpCapability
@@ -37,12 +38,12 @@ from loom.ai.execution import AgentHost
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
 from tests.helpers.agents import (
+    TEST_POLICIES,
     CapabilityDepsFactory,
     ScriptedToolModel,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    make_policies,
+    scripted_plan,
 )
 from tests.helpers.ai import make_ai_config
 
@@ -153,7 +154,7 @@ def _host(plans: list[AgentPlan], model: ScriptedToolModel, **overrides: Any) ->
         plans=plans,
         config=_config(**overrides),
         engine_plugin=provider,
-        deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+        deps=CapabilityDepsFactory(),
         container=LoomContainer(),
         mcp_client_factory=provider.mcp_client_factory,
     )
@@ -168,7 +169,7 @@ class TestOneConnectionPerServer:
         """Every agent granted the server works over the start-up connection."""
         model = ScriptedToolModel(calls=(("read_orders", {"customer": "acme"}),))
         plans = [
-            make_plan(name, capabilities=(make_mcp_capability(_SERVER),))
+            scripted_plan(name, capabilities=(make_mcp_capability(_SERVER),))
             for name in ("clerk", "auditor", "analyst")
         ]
 
@@ -184,8 +185,8 @@ class TestOneConnectionPerServer:
         """Sharing is per server: a second name is a second connection."""
         model = ScriptedToolModel(calls=(("read_orders", {"customer": "acme"}),))
         plans = [
-            make_plan("clerk", capabilities=(make_mcp_capability(_SERVER),)),
-            make_plan("biller", capabilities=(make_mcp_capability(_OTHER_SERVER),)),
+            scripted_plan("clerk", capabilities=(make_mcp_capability(_SERVER),)),
+            scripted_plan("biller", capabilities=(make_mcp_capability(_OTHER_SERVER),)),
         ]
 
         async with _host(plans, model) as host:
@@ -204,8 +205,12 @@ class TestPerAgentViewsOverOneConnection:
         """The filters are wrappers over one toolset, so neither mutates it."""
         model = ScriptedToolModel(calls=(("read_orders", {"customer": "acme"}),))
         plans = [
-            make_plan("reader", capabilities=(make_mcp_capability(_SERVER, include=("read_*",)),)),
-            make_plan("writer", capabilities=(make_mcp_capability(_SERVER, exclude=("read_*",)),)),
+            scripted_plan(
+                "reader", capabilities=(make_mcp_capability(_SERVER, include=("read_*",)),)
+            ),
+            scripted_plan(
+                "writer", capabilities=(make_mcp_capability(_SERVER, exclude=("read_*",)),)
+            ),
         ]
 
         async with _host(plans, model) as host:
@@ -236,8 +241,8 @@ class TestConcurrentCallsOverTheSharedToolset:
         blocked_model = ScriptedToolModel(calls=(("blocking_read", {"customer": "acme"}),))
         quick_model = ScriptedToolModel(calls=(("read_orders", {"customer": "beta"}),))
         plans = [
-            make_plan("blocked", capabilities=(make_mcp_capability(_SERVER),)),
-            make_plan("quick", capabilities=(make_mcp_capability(_SERVER),)),
+            scripted_plan("blocked", capabilities=(make_mcp_capability(_SERVER),)),
+            scripted_plan("quick", capabilities=(make_mcp_capability(_SERVER),)),
         ]
         # One engine is built per plan, in plan order, so the models line up
         # with ``plans`` and each agent drives its own script.
@@ -247,7 +252,7 @@ class TestConcurrentCallsOverTheSharedToolset:
             plans=plans,
             config=_config(),
             engine_plugin=provider,
-            deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+            deps=CapabilityDepsFactory(),
             container=LoomContainer(),
             mcp_client_factory=provider.mcp_client_factory,
         )
@@ -268,10 +273,10 @@ class TestConcurrentCallsOverTheSharedToolset:
     ) -> None:
         """``tool_timeout_ms`` cancels the call it belongs to, shared toolset or not."""
         model = ScriptedToolModel(calls=(("blocking_read", {"customer": "acme"}),))
-        plan = make_plan(
+        plan = scripted_plan(
             "impatient",
             capabilities=(make_mcp_capability(_SERVER),),
-            policies=make_policies(tool_timeout_ms=100),
+            policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=100),
         )
 
         async with _host([plan], model) as host:
@@ -297,13 +302,13 @@ class TestTheWiringIsChecked:
         shared store was never asked to open can only mean this.
         """
         model = ScriptedToolModel()
-        plan = make_plan("clerk", capabilities=(make_mcp_capability(_SERVER),))
+        plan = scripted_plan("clerk", capabilities=(make_mcp_capability(_SERVER),))
         provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
         host = AgentHost(
             plans=[plan],
             config=_config(),
             engine_plugin=provider,
-            deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+            deps=CapabilityDepsFactory(),
             container=LoomContainer(),
             mcp_client_factory=create_mcp_client,
         )
@@ -320,14 +325,14 @@ class TestTheWiringIsChecked:
     ) -> None:
         """Resolving the provider twice is the same hole with a friendlier face."""
         model = ScriptedToolModel()
-        plan = make_plan("clerk", capabilities=(make_mcp_capability(_SERVER),))
+        plan = scripted_plan("clerk", capabilities=(make_mcp_capability(_SERVER),))
         opener = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
         builder = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
         host = AgentHost(
             plans=[plan],
             config=_config(),
             engine_plugin=builder,
-            deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+            deps=CapabilityDepsFactory(),
             container=LoomContainer(),
             mcp_client_factory=opener.mcp_client_factory,
         )

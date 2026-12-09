@@ -14,7 +14,7 @@ import pytest
 from loom.ai.abc import HealthStatus
 from loom.ai.execution import AgentHost
 from loom.core.di import LoomContainer
-from tests.helpers.agents import make_plan, until
+from tests.helpers.agents import scripted_plan, until
 from tests.helpers.ai import CountingEngineProvider, ScriptedEngine, StubDepsFactory, make_ai_config
 
 _FAILING = "brittle"
@@ -54,10 +54,10 @@ def container() -> LoomContainer:
 def _host(engines: dict[str, ScriptedEngine], container: LoomContainer) -> AgentHost:
     """Build a runtime over two agents and no live client."""
     return AgentHost(
-        plans=[make_plan(name) for name in engines],
+        plans=[scripted_plan(name) for name in engines],
         config=make_ai_config(health_cache_ttl_ms=5),
-        engine_plugin=CountingEngineProvider(engines),  # type: ignore[arg-type]
-        deps=StubDepsFactory(),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(engines),
+        deps=StubDepsFactory(),
         container=container,
     )
 

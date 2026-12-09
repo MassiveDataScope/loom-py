@@ -32,11 +32,11 @@ from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from loom.core.stores.sql.service import NullSqlQueryService
 from tests.helpers.agents import (
+    CountingMcpClientFactory,
     StubMcpClient,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    mcp_client_factory,
+    scripted_plan,
 )
 from tests.helpers.ai import CountingEngineProvider, ScriptedEngine, StubDepsFactory, make_ai_config
 
@@ -98,14 +98,12 @@ class TestUndeclaredThirdPartySession:
         session = _UndeclaredThirdPartySession()
         client = StubMcpClient(label=_MCP_SERVER, session=session, log=[])
         host = AgentHost(
-            plans=[make_plan(_AGENT_NAME, capabilities=(capability,))],
+            plans=[scripted_plan(_AGENT_NAME, capabilities=(capability,))],
             config=make_ai_config(mcp_servers=make_mcp_servers(_MCP_SERVER)),
-            engine_plugin=CountingEngineProvider(  # type: ignore[arg-type]
-                engines={_AGENT_NAME: ScriptedEngine()}
-            ),
-            deps=deps,  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(engines={_AGENT_NAME: ScriptedEngine()}),
+            deps=deps,
             container=container,
-            mcp_client_factory=mcp_client_factory({_MCP_SERVER: client}),  # type: ignore[arg-type]
+            mcp_client_factory=CountingMcpClientFactory({_MCP_SERVER: client}),
         )
         handle = _AgentHandle(
             name=_AGENT_NAME,

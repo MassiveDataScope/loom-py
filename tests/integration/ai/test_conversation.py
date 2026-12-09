@@ -39,14 +39,14 @@ from loom.core.use_case import Caller, Input, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.keys import use_case_key
 from tests.helpers.agents import (
+    TEST_POLICIES,
+    CountingMcpClientFactory,
     RecordingDepsFactory,
     RecordingMcpSession,
     StubMcpClient,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    make_policies,
-    mcp_client_factory,
+    scripted_plan,
 )
 from tests.helpers.ai import (
     DEFAULT_USAGE,
@@ -241,7 +241,7 @@ def _plan(
     **plan_kwargs: Any,
 ) -> AgentPlan:
     """Build a plan declaring ``loader`` and ``hook``, as the compiler would."""
-    plan = make_plan(_AGENT, **plan_kwargs)
+    plan = scripted_plan(_AGENT, **plan_kwargs)
     if loader is not None:
         conversation = CompiledConversation(
             usecase=_key(loader), use_case=loader, accepted=_accepted(loader)
@@ -260,7 +260,7 @@ def _host(
     return AgentHost(
         plans=[plan],
         config=make_ai_config(),
-        engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),
         deps=deps,  # type: ignore[arg-type]
         container=container,
     )
@@ -283,9 +283,9 @@ def _holds_conversation(value: object, *, excluded: object, seen: set[int]) -> b
         return True
     children: list[object] = []
     if isinstance(value, dict):
-        children.extend(value.values())  # type: ignore[arg-type]  # scanned heterogeneously
+        children.extend(value.values())  # scanned heterogeneously
     elif isinstance(value, list | tuple | set | frozenset):
-        children.extend(value)  # type: ignore[arg-type]
+        children.extend(value)
     elif dataclasses.is_dataclass(value) and not isinstance(value, type):
         children.extend(getattr(value, f.name) for f in dataclasses.fields(value))
     elif hasattr(value, "__dict__"):
@@ -399,7 +399,7 @@ class TestLoaderExecution:
         """A ``None`` history is never measured against ``max_history_bytes``."""
         loader.results = [None]
         engine = ScriptedEngine()
-        plan = _plan(policies=make_policies(max_history_bytes=1024))
+        plan = _plan(policies=msgspec.structs.replace(TEST_POLICIES, max_history_bytes=1024))
         host = _host(engine, plan, deps=conversation_deps, container=container)
 
         async with host:
@@ -417,7 +417,7 @@ class TestLoaderExecution:
         """The ceiling is inclusive: a history of exactly the bound reaches the engine intact."""
         loader.results = [b"x" * 2048]
         engine = ScriptedEngine()
-        plan = _plan(policies=make_policies(max_history_bytes=2048))
+        plan = _plan(policies=msgspec.structs.replace(TEST_POLICIES, max_history_bytes=2048))
         host = _host(engine, plan, deps=conversation_deps, container=container)
 
         async with host:
@@ -546,7 +546,7 @@ class TestLoaderFailures:
         """A loader sleeping past the bound is cut and reported as a retriable timeout."""
         loader.sleep_s = 5.0
         engine = ScriptedEngine()
-        plan = _plan(policies=make_policies(tool_timeout_ms=50))
+        plan = _plan(policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=50))
         host = _host(engine, plan, deps=conversation_deps, container=container)
         loop = asyncio.get_running_loop()
 
@@ -621,7 +621,7 @@ class TestLoaderFailures:
         """A history over the ceiling fails closed; the size and the bound stay server-side."""
         loader.results = [b"x" * 2049]
         engine = ScriptedEngine()
-        plan = _plan(policies=make_policies(max_history_bytes=2048))
+        plan = _plan(policies=msgspec.structs.replace(TEST_POLICIES, max_history_bytes=2048))
         host = _host(engine, plan, deps=conversation_deps, container=container)
 
         async with host:
@@ -806,10 +806,10 @@ class TestStartupProbe:
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(mcp_servers=make_mcp_servers("tools")),
-            engine_plugin=CountingEngineProvider(),  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(),
             deps=deps,
             container=container,
-            mcp_client_factory=mcp_client_factory(clients),  # type: ignore[arg-type]
+            mcp_client_factory=CountingMcpClientFactory(clients),
         )
 
         with pytest.raises(AgentCompilationError) as failure:

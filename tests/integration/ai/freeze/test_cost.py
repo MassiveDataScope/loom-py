@@ -371,7 +371,7 @@ class _ProbeFunction:
 
         Also checks that the record it logged is the same one.
         """
-        client = LambdaTestClient(self.handler)  # type: ignore[arg-type]
+        client = LambdaTestClient(self.handler)
         body = {"arguments": {"text": "probe"}}
         response = client.post(f"/a3/{path}", json=body, headers=measure.bearer(_PROBE_SECRET))
         assert response.status_code == 200, response.text

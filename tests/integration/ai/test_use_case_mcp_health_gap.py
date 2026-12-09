@@ -23,11 +23,11 @@ from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from loom.core.use_case import Mcp
 from tests.helpers.agents import (
+    CountingMcpClientFactory,
     StubMcpClient,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    mcp_client_factory,
+    scripted_plan,
     until,
 )
 from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
@@ -53,16 +53,16 @@ class TestAUseCaseOnlyServerIsLeftOutOfTheProbe:
             parameter="gateway",
         )
         host = AgentHost(
-            plans=[make_plan(_AGENT)],  # declares no 'mcp' capability at all
+            plans=[scripted_plan(_AGENT)],  # declares no 'mcp' capability at all
             config=make_ai_config(
                 mcp_servers=make_mcp_servers(_SERVER),
                 remote_clients="optional",
                 health_cache_ttl_ms=5,
             ),
-            engine_plugin=CountingEngineProvider(),  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(),
             deps=deps,
             container=container,
-            mcp_client_factory=mcp_client_factory({_SERVER: client}),  # type: ignore[arg-type]
+            mcp_client_factory=CountingMcpClientFactory({_SERVER: client}),
             use_case_mcp=(grant,),
         )
 

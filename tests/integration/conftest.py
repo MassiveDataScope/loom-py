@@ -10,7 +10,7 @@ import pytest
 
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
-from loom.testing import RepositoryIntegrationHarness, build_repository_harness
+from loom.testing import RepositoryIntegrationHarness, build_repository_harness, make
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.fake_repo.product.category.model import Category
 from tests.integration.fake_repo.product.model import PRODUCT_MODELS, Product
@@ -36,8 +36,9 @@ if TYPE_CHECKING:
         AgentSurface,
         ServedAgents,
     )
-    from tests.helpers.agents import ConversationRecorder, RecordingDepsFactory, StubMcpClient
+    from tests.helpers.agents import StubMcpClient
     from tests.helpers.ai import StubDepsFactory
+    from tests.helpers.package_writer import EntryPointInstaller
 
 
 @pytest.fixture
@@ -81,7 +82,7 @@ def identity() -> Identity:
     """Verified caller used by every agent run of a test."""
     from loom.core.identity import Identity
 
-    return Identity(subject="user-1", roles=("analyst",), mechanism="test")
+    return make(Identity, subject="user-1", roles=("analyst",), mechanism="test")
 
 
 @pytest.fixture
@@ -103,45 +104,24 @@ def deps() -> StubDepsFactory:
 
 
 @pytest.fixture
-def conversation_recorder(container: LoomContainer) -> ConversationRecorder:
-    """Recorder the hook and loader use cases resolve from the container."""
-    from tests.helpers.agents import ConversationRecorder
+def fake_engine(installed_entry_points: EntryPointInstaller) -> None:
+    """Install the in-process engine ``ai.engine`` resolves to, as a distribution would."""
+    from tests.helpers.agent_entry_points import ENGINE_GROUP, ENGINE_NAME
 
-    recorder = ConversationRecorder()
-    container.register_instance(ConversationRecorder, recorder)
-    return recorder
-
-
-@pytest.fixture
-def conversation_deps(container: LoomContainer) -> RecordingDepsFactory:
-    """Deps factory serving the hook and the loader through a real executor."""
-    from tests.helpers.agents import LoadHistory, RecordingDepsFactory, RecordTurn
-
-    return RecordingDepsFactory((RecordTurn, LoadHistory)).registered_in(container)
-
-
-@pytest.fixture
-def fake_engine(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register the in-process engine ``ai.engine`` resolves to."""
-    from loom.core.plugins import entrypoints as entrypoints_module
-    from tests.helpers.agent_entry_points import ENGINE_GROUP, FakeEntryPoint, fake_entry_points
-
-    monkeypatch.setattr(
-        entrypoints_module, "entry_points", fake_entry_points(ENGINE_GROUP, (FakeEntryPoint(),))
-    )
+    installed_entry_points(ENGINE_GROUP, **{ENGINE_NAME: "tests.helpers.ai:CountingEngineProvider"})
 
 
 @pytest.fixture
 def agent_config() -> AgentConfigFactory:
     """The ``ai:`` section of a served host: one opted-in agent and one MCP server."""
-    from tests.helpers.agent_apps import AGENT, MCP_SERVER
-    from tests.helpers.agents import make_endpoint, make_mcp_servers
+    from loom.ai.config import AgentEndpointConfig
+    from tests.helpers.agents import AGENT, DEFAULT_MCP_SERVER, make_mcp_servers
     from tests.helpers.ai import make_ai_config
 
     def build(**fields: Unpack[AgentConfigFields]) -> AiConfig:
         defaults: AgentConfigFields = {
-            "endpoints": {AGENT: make_endpoint()},
-            "mcp_servers": make_mcp_servers(MCP_SERVER),
+            "endpoints": {AGENT: make(AgentEndpointConfig, enabled=True, auth="external")},
+            "mcp_servers": make_mcp_servers(DEFAULT_MCP_SERVER),
         }
         return make_ai_config(**(defaults | fields))
 
@@ -151,10 +131,9 @@ def agent_config() -> AgentConfigFactory:
 @pytest.fixture
 def mcp_clients() -> Mapping[str, StubMcpClient]:
     """The stub client of every MCP server the served host may connect to."""
-    from tests.helpers.agent_apps import MCP_SERVER
-    from tests.helpers.agents import RecordingMcpSession, StubMcpClient
+    from tests.helpers.agents import DEFAULT_MCP_SERVER, RecordingMcpSession, StubMcpClient
 
-    return {MCP_SERVER: StubMcpClient(label="mcp", session=RecordingMcpSession(), log=[])}
+    return {DEFAULT_MCP_SERVER: StubMcpClient(label="mcp", session=RecordingMcpSession(), log=[])}
 
 
 @pytest.fixture
@@ -172,8 +151,7 @@ def agent_host(
 ) -> AgentHostFactory:
     """Build hosts, not entered, over scripted engines and the stub MCP clients."""
     from loom.ai.execution import AgentHost
-    from tests.helpers.agent_apps import AGENT
-    from tests.helpers.agents import make_plan, mcp_client_factory
+    from tests.helpers.agents import AGENT, CountingMcpClientFactory, scripted_plan
     from tests.helpers.ai import CountingEngineProvider
 
     default_deps = deps
@@ -181,17 +159,17 @@ def agent_host(
     def build(
         *,
         config: AiConfig,
-        plans: Sequence[AgentPlan] = (make_plan(AGENT),),
+        plans: Sequence[AgentPlan] = (scripted_plan(AGENT),),
         engines: Mapping[str, AgentEngine] = MappingProxyType({}),
         deps: DepsFactory = default_deps,
     ) -> AgentHost:
         return AgentHost(
             plans=list(plans),
             config=config,
-            engine_plugin=CountingEngineProvider(engines=engines),  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(engines=engines),
             deps=deps,
             container=container,
-            mcp_client_factory=mcp_client_factory(mcp_clients),  # type: ignore[arg-type]
+            mcp_client_factory=CountingMcpClientFactory(mcp_clients),
             use_case_mcp=use_case_grants,
         )
 
@@ -211,17 +189,17 @@ def agent_middleware(identity: Identity) -> Sequence[Middleware]:
     """The middleware a served app runs: one publishing :func:`identity` for every request."""
     from starlette.middleware import Middleware
 
-    from tests.helpers.agent_apps import IdentityMiddleware
+    from tests.helpers.asgi import FixedIdentityMiddleware
 
-    return (Middleware(IdentityMiddleware, identity=identity),)
+    return (Middleware(FixedIdentityMiddleware, identity=identity),)
 
 
 @pytest.fixture
-def agent_authenticator() -> Authenticator | None:
-    """The authenticator a served app hands its surfaces."""
-    from tests.helpers.agent_apps import StubAuthenticator
+def agent_authenticator(identity: Identity) -> Authenticator | None:
+    """The authenticator a served app hands its surfaces: it accepts :func:`identity`."""
+    from tests.helpers.authenticators import AcceptingAuthenticator
 
-    return StubAuthenticator()  # type: ignore[return-value]
+    return AcceptingAuthenticator(identity)
 
 
 @pytest.fixture
@@ -238,13 +216,8 @@ def agent_app(
     from fastapi import FastAPI
 
     from loom.core.observability.observability import Observability
-    from tests.helpers.agent_apps import (
-        AGENT,
-        SERVED_BASE_URL,
-        AgentDeployment,
-        ServedAgents,
-    )
-    from tests.helpers.agents import make_plan
+    from tests.helpers.agent_apps import SERVED_BASE_URL, AgentDeployment, ServedAgents
+    from tests.helpers.agents import AGENT, scripted_plan
 
     default_deps = deps
     unobserved = Observability.noop()
@@ -252,7 +225,7 @@ def agent_app(
     @asynccontextmanager
     async def serve(
         *,
-        plans: Sequence[AgentPlan] = (make_plan(AGENT),),
+        plans: Sequence[AgentPlan] = (scripted_plan(AGENT),),
         engines: Mapping[str, AgentEngine] = MappingProxyType({}),
         deps: DepsFactory = default_deps,
         surfaces: Sequence[AgentSurface] = agent_surfaces,

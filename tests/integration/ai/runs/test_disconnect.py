@@ -8,8 +8,9 @@ from typing import Any
 
 from loom.ai.abc import FinalEvent, TextDeltaEvent
 from loom.core.execution import current_execution
-from tests.helpers.agent_apps import AgentAppFactory
+from tests.helpers.agent_apps import AGENTS_PREFIX, AgentAppFactory
 from tests.helpers.ai import DEFAULT_OUTPUT, DEFAULT_USAGE
+from tests.helpers.asgi import StreamingClient
 
 from .doubles import (
     AGENT,
@@ -17,7 +18,6 @@ from .doubles import (
     PLANS,
     AcmeActingEngine,
     MakeRuntime,
-    abandon_stream_after_first_frame,
 )
 
 _SLOW_SECOND: dict[str, Any] = {
@@ -63,7 +63,9 @@ class TestAnHttpClientDisconnecting:
         errors = _loop_errors()
 
         async with agent_app(plans=PLANS, engines={AGENT: engine}) as served:
-            await abandon_stream_after_first_frame(served.app)
+            await StreamingClient.leaving_after_first_frame(b'{"prompt": "p"}').post(
+                served.app, f"{AGENTS_PREFIX}/{AGENT}/stream"
+            )
             after = current_execution()
         gc.collect(1)
         await asyncio.sleep(0)

@@ -13,7 +13,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Protocol
 
 import msgspec
 import pydantic
@@ -22,12 +22,12 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
 from loom.ai.abc import (
-    AgentEvent,
     AgentHandle,
     Conversation,
-    ErrorEvent,
+    McpSession,
     McpToolCallResult,
     McpToolInfo,
+    Prompt,
     StateShape,
 )
 from loom.ai.compiler import (
@@ -38,14 +38,11 @@ from loom.ai.compiler import (
     CompiledMcpCapability,
     CompiledOutput,
     CompiledOutputHook,
-    CompiledSqlCapability,
 )
 from loom.ai.config import (
-    AgentEndpointConfig,
     McpServerConfig,
 )
 from loom.ai.declarative import PolicySpec
-from loom.ai.errors import AgentRunErrorCode
 from loom.ai.inference import InferenceTarget
 from loom.composition._ai import AgentDepsFactory
 from loom.core.command import Command
@@ -57,13 +54,13 @@ from loom.core.identity import Identity
 from loom.core.model import loom_type, msgspec_type
 from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.use_case import Agent, Caller, Input, UseCase
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.invoker import AppInvoker, ApplicationInvoker
 from loom.core.use_case.keys import use_case_key
 from loom.core.use_case.registry import UseCaseRegistry
+from loom.testing import make
 from tests.helpers.ai import (
     ScriptedEngine,
 )
@@ -183,7 +180,7 @@ class StubMcpClient:
         self,
         *,
         label: str,
-        session: object,
+        session: McpSession,
         log: list[str],
         connect_delay_ms: int = 0,
         never_connects: bool = False,
@@ -196,7 +193,7 @@ class StubMcpClient:
         self.never_connects = never_connects
         self.connect_error = connect_error
 
-    async def __aenter__(self) -> object:
+    async def __aenter__(self) -> McpSession:
         """Connect the stub and record the open in the shared log."""
         if self.connect_error is not None:
             raise ConnectionError(self.connect_error)
@@ -215,24 +212,6 @@ class StubMcpClient:
     ) -> None:
         """Record the close in the shared log."""
         self.log.append(f"close:{self.label}")
-
-
-def mcp_client_factory(
-    clients: Mapping[str, StubMcpClient],
-) -> Callable[[CompiledMcpCapability], StubMcpClient]:
-    """Build an ``McpClientFactory`` resolving a stub client per registered name.
-
-    Args:
-        clients: Stub client per ``CompiledMcpCapability.server``.
-
-    Returns:
-        The factory the host calls once per MCP capability.
-    """
-
-    def _factory(capability: CompiledMcpCapability) -> StubMcpClient:
-        return clients[capability.server]
-
-    return _factory
 
 
 @dataclass
@@ -365,26 +344,20 @@ class RecordingDepsFactory:
         return self
 
 
-def make_policies(
-    *,
-    retries: int = 0,
-    tool_timeout_ms: int = 1000,
-    max_iterations: int = 8,
-    run_timeout_ms: int = 5000,
-    max_history_bytes: int = 1048576,
-) -> PolicySpec:
-    """Build a :class:`PolicySpec` with every limit stated explicitly."""
-    return PolicySpec(
-        retries=retries,
-        tool_timeout_ms=tool_timeout_ms,
-        max_iterations=max_iterations,
-        run_timeout_ms=run_timeout_ms,
-        max_history_bytes=max_history_bytes,
-    )
+AGENT = "analyst"
+"""Name of the agent a plan is compiled for unless a test names another."""
+
+TEST_POLICIES = make(
+    PolicySpec, retries=0, tool_timeout_ms=1000, max_iterations=8, run_timeout_ms=5000
+)
+"""Test-sized limits: no retry and short timeouts, so a failing run fails fast."""
+
+OPEN_STATE_SHAPE = StateShape(schema=None, loom_type=None)
+"""The ``deps_type: dict`` waiver shape: no schema, no boundary type."""
 
 
-def make_plan(
-    name: str = "analyst",
+def scripted_plan(
+    name: str = AGENT,
     *,
     capabilities: Sequence[CompiledCapability] = (),
     policies: PolicySpec | None = None,
@@ -403,14 +376,9 @@ def make_plan(
             loom_type=msgspec_type(dict),
         ),
         capabilities=tuple(capabilities),
-        policies=policies if policies is not None else make_policies(),
+        policies=policies if policies is not None else TEST_POLICIES,
         metadata={},
     )
-
-
-def make_state_shape() -> StateShape:
-    """Build the ``deps_type: dict`` waiver shape: no schema, no boundary type."""
-    return StateShape(schema=None, loom_type=None)
 
 
 class AppraisalStruct(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -436,21 +404,19 @@ OUTPUT_TWINS: tuple[tuple[str, type[Any], object], ...] = (
 """One boundary type per library, the answer built from it, and its id."""
 
 
-def plan_with_output(cls: type[Any], *, name: str = "analyst") -> AgentPlan:
+def plan_with_output(cls: type[Any], *, name: str = AGENT) -> AgentPlan:
     """A plan whose declared output is ``cls``, compiled through ``loom_type``."""
     return msgspec.structs.replace(
-        make_plan(name),
+        scripted_plan(name),
         output=CompiledOutput(schema={"type": "object"}, loom_type=loom_type(cls)),
     )
 
 
+MCP_URL = "https://{server}.internal/mcp"
+"""The address ``ai.mcp_servers.<server>`` resolves to, so a grant and its server agree."""
+
 DEFAULT_MCP_SERVER = "tools"
 """Name a plain MCP grant refers to; the deployment maps it to an address."""
-
-
-def mcp_server_url(server: str) -> str:
-    """Return the address ``ai.mcp_servers.<server>`` is taken to resolve to."""
-    return f"https://{server}.internal/mcp"
 
 
 def make_mcp_capability(
@@ -460,9 +426,10 @@ def make_mcp_capability(
     exclude: Sequence[str] = (),
 ) -> CompiledMcpCapability:
     """Build an MCP capability naming a registered server and its glob filter."""
-    return CompiledMcpCapability(
+    return make(
+        CompiledMcpCapability,
         server=server,
-        url=mcp_server_url(server),
+        url=MCP_URL.format(server=server),
         include=tuple(include),
         exclude=tuple(exclude),
     )
@@ -470,53 +437,9 @@ def make_mcp_capability(
 
 def make_mcp_servers(*servers: str) -> dict[str, McpServerConfig]:
     """Build the ``ai.mcp_servers`` entries the named grants resolve against."""
-    return {server: McpServerConfig(url=Dsn(mcp_server_url(server))) for server in servers}
-
-
-def make_sql_connection(*, readonly: bool = True) -> SqlConnectionConfig:
-    """Build a SQL connection configuration with an explicit read-only state."""
-    return SqlConnectionConfig(
-        backend="clickhouse",
-        url=Dsn("clickhouse://reports.internal:8123/reporting"),
-        allowed_roles=(),
-        readonly=readonly,
-    )
-
-
-def make_sql_capability(
-    connection: str = "reporting",
-    *,
-    readonly: bool = True,
-) -> CompiledSqlCapability:
-    """Build a compiled SQL capability pinning the plan's read-only belief."""
-    return CompiledSqlCapability(
-        connection=connection,
-        config=make_sql_connection(readonly=readonly),
-        max_rows=1000,
-        max_result_bytes=1_000_000,
-    )
-
-
-def make_sql_config(connection: str = "reporting", *, readonly: bool = True) -> SqlConfig:
-    """Build the live SQL configuration the host re-verifies against."""
-    return SqlConfig(connections={connection: make_sql_connection(readonly=readonly)})
-
-
-def make_endpoint(
-    *,
-    enabled: bool = True,
-    auth: str = "external",
-    allow_anonymous: bool = False,
-) -> AgentEndpointConfig:
-    """Build one per-agent HTTP opt-in entry."""
-    return AgentEndpointConfig(enabled=enabled, auth=auth, allow_anonymous=allow_anonymous)
-
-
-def error_script(
-    code: AgentRunErrorCode, message: str = "scripted failure"
-) -> tuple[AgentEvent, ...]:
-    """Return a script whose terminal event is an ``ErrorEvent`` with ``code``."""
-    return (ErrorEvent(code=code, message=message),)
+    return {
+        server: make(McpServerConfig, url=Dsn(MCP_URL.format(server=server))) for server in servers
+    }
 
 
 CANARY = "canary-9d41-order-payload"
@@ -729,7 +652,7 @@ def conversational_plan(name: str, *, hook: bool = True, loader: bool = False) -
         hook: Whether ``on_output`` names :class:`RecordTurn`.
         loader: Whether ``conversation`` names :class:`LoadHistory`.
     """
-    plan = make_plan(name)
+    plan = scripted_plan(name)
     if hook:
         on_output = CompiledOutputHook(
             usecase="conversations.record_turn_over_the_wire",
@@ -767,7 +690,7 @@ class RecordingScriptedEngine(ScriptedEngine):
 
     def run_stream(
         self,
-        prompt: str,
+        prompt: Prompt,
         *,
         identity: Identity,
         conversation: Conversation | None = None,
@@ -793,7 +716,7 @@ class ShapedRecordingEngine(RecordingScriptedEngine):
 
     def run_stream_shaped(
         self,
-        prompt: str,
+        prompt: Prompt,
         *,
         identity: Identity,
         conversation: Conversation | None = None,
@@ -884,21 +807,13 @@ class InnerMarkerUseCase(UseCase[object, dict[str, object]]):
         return {"output": answer.output}
 
 
-def marker_use_case_executor(
-    *use_cases: type[Compilable],
-) -> tuple[UseCaseCompiler, UseCaseExecutor]:
-    """Compile *use_cases* and build the real executor a marker test drives.
+class MarkerExecutor(Protocol):
+    """Compiles use cases and builds the real executor a marker test drives."""
 
-    Args:
-        use_cases: Every use case the test invokes, including the nested
-            ones an outer run's engine calls back into.
+    def __call__(self, *use_cases: type[Compilable]) -> tuple[UseCaseCompiler, UseCaseExecutor]:
+        """Compile *use_cases*, nested ones included, and return the compiler and executor.
 
-    Returns:
-        The compiler (for plan inspection) and the executor, not yet bound
-        to any agent resolver — the test module binds one once its own
-        ``AgentHost`` exists.
-    """
-    compiler = UseCaseCompiler()
-    for use_case in use_cases:
-        compiler.compile(use_case)
-    return compiler, UseCaseExecutor(compiler)
+        The executor is bound to no agent resolver: the test binds one once its
+        own ``AgentHost`` exists.
+        """
+        ...

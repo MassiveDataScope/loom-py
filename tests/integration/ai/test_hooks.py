@@ -40,16 +40,16 @@ from loom.core.identity import ANONYMOUS, Identity
 from loom.core.use_case import Caller, Input, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.keys import use_case_key
+from loom.testing import make
 from tests.helpers.agents import (
+    TEST_POLICIES,
+    CountingMcpClientFactory,
     RecordingDepsFactory,
     RecordingMcpSession,
     StubMcpClient,
-    error_script,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    make_policies,
-    mcp_client_factory,
+    scripted_plan,
 )
 from tests.helpers.ai import (
     DEFAULT_USAGE,
@@ -226,7 +226,7 @@ def _hooked_plan(use_case: type[UseCase[Any, Any]], **plan_kwargs: Any) -> Agent
         use_case=use_case,
         accepted=frozenset(info.name for info in msgspec.structs.fields(command)),
     )
-    return msgspec.structs.replace(make_plan(_AGENT, **plan_kwargs), on_output=hook)
+    return msgspec.structs.replace(scripted_plan(_AGENT, **plan_kwargs), on_output=hook)
 
 
 def _host(
@@ -241,7 +241,7 @@ def _host(
     return AgentHost(
         plans=[plan],
         config=make_ai_config(max_concurrent_runs=max_concurrent_runs),
-        engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),
         deps=deps,  # type: ignore[arg-type]
         container=container,
     )
@@ -465,7 +465,7 @@ class TestHookExecution:
     ) -> None:
         """Without a hook the run is still named; nothing is executed."""
         engine = ScriptedEngine()
-        host = _host(engine, make_plan(_AGENT), deps=hook_deps, container=container)
+        host = _host(engine, scripted_plan(_AGENT), deps=hook_deps, container=container)
 
         async with host:
             result = await host.run(_AGENT, "prompt", identity=identity)
@@ -603,7 +603,9 @@ class TestHookFailures:
         """A hook sleeping past the bound is cut and reported as ``HOOK_FAILED``."""
         recorder.sleep_s = 5.0
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        plan = _hooked_plan(RecordAnswer, policies=make_policies(tool_timeout_ms=50))
+        plan = _hooked_plan(
+            RecordAnswer, policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=50)
+        )
         host = _host(engine, plan, deps=hook_deps, container=container)
         loop = asyncio.get_running_loop()
 
@@ -652,7 +654,9 @@ class TestIncompleteRuns:
         container: LoomContainer,
     ) -> None:
         """An engine failure passes through with the id and runs no hook."""
-        engine = ScriptedEngine(script=error_script(AgentRunErrorCode.PROVIDER_UNAVAILABLE))
+        engine = ScriptedEngine(
+            script=(make(ErrorEvent, code=AgentRunErrorCode.PROVIDER_UNAVAILABLE),)
+        )
         host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
 
         async with host:
@@ -676,7 +680,9 @@ class TestIncompleteRuns:
     ) -> None:
         """A ``RUN_TIMEOUT`` breach is terminal, named, and runs no hook."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}), delays_ms=(0, 400))
-        plan = _hooked_plan(RecordAnswer, policies=make_policies(run_timeout_ms=30))
+        plan = _hooked_plan(
+            RecordAnswer, policies=msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
+        )
         host = _host(engine, plan, deps=hook_deps, container=container)
 
         async with host:
@@ -927,10 +933,10 @@ class TestStartupProbe:
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(mcp_servers=make_mcp_servers("tools")),
-            engine_plugin=CountingEngineProvider(),  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(),
             deps=deps,
             container=container,
-            mcp_client_factory=mcp_client_factory(clients),  # type: ignore[arg-type]
+            mcp_client_factory=CountingMcpClientFactory(clients),
         )
 
         with pytest.raises(AgentCompilationError) as failure:
@@ -950,7 +956,7 @@ class TestStartupProbe:
     ) -> None:
         """The dict bundle stays valid for a deployment without hooks."""
         engine = ScriptedEngine()
-        host = _host(engine, make_plan(_AGENT), deps=deps, container=container)
+        host = _host(engine, scripted_plan(_AGENT), deps=deps, container=container)
 
         async with host:
             result = await host.run(_AGENT, "prompt", identity=identity)

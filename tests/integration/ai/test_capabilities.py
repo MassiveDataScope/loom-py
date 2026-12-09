@@ -80,7 +80,7 @@ from loom.core.use_case import Caller
 from loom.core.use_case.invoker import ApplicationInvoker, EntityInvoker
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
-from tests.helpers.agents import make_plan, make_policies
+from tests.helpers.agents import TEST_POLICIES, scripted_plan
 from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 
 _HARNESS_MISSING = pytest.mark.skipif(
@@ -506,7 +506,7 @@ def build_engine(
 ) -> AgentEngine:
     """Build the real adapter for a plan carrying ``capabilities``."""
     provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
-    plan = make_plan("analyst", capabilities=tuple(capabilities), policies=policies)
+    plan = scripted_plan("analyst", capabilities=tuple(capabilities), policies=policies)
     return provider.create_engine(plan, deps=deps, container=container)  # type: ignore[arg-type]
 
 
@@ -973,7 +973,7 @@ class TestSkillsCapability:
         from pydantic_ai_harness import Skills
 
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing", "forecast"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing", "forecast"),))
 
         capabilities = _capabilities.build_capabilities(plan)
 
@@ -987,7 +987,7 @@ class TestSkillsCapability:
         from pydantic_ai_harness import Skills
 
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing"),))
 
         skills = _capabilities.build_capabilities(plan)[0]
 
@@ -1001,7 +1001,7 @@ class TestSkillsCapability:
         from pydantic_ai.workspaces.readonly import ReadOnlyWorkspace
 
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing"),))
 
         skills = _capabilities.build_capabilities(plan)[0]
 
@@ -1031,7 +1031,7 @@ class TestSkillsCapability:
     ) -> None:
         """A skill is prompt material: it publishes no tool to guard."""
         directory = write_skill_library(tmp_path)
-        plan = make_plan(capabilities=(skills_capability(directory, "pricing"),))
+        plan = scripted_plan(capabilities=(skills_capability(directory, "pricing"),))
 
         assert _capabilities.build_toolsets(plan, app_container, mcp=SharedMcpToolsets()) == ()
 
@@ -1039,7 +1039,7 @@ class TestSkillsCapability:
         self,
     ) -> None:
         """A plan without a library asks nothing of the optional harness."""
-        plan = make_plan(capabilities=(sql_capability(),))
+        plan = scripted_plan(capabilities=(sql_capability(),))
 
         assert _capabilities.build_capabilities(plan) == ()
 
@@ -1070,7 +1070,7 @@ class TestSkillsCapability:
 BACKEND_CANARY = "clickhouse://reports.internal:8123 relation public.salaries missing"
 """Backend detail planted in a failure; no byte of it may reach the model."""
 
-REPLAYING_POLICIES = make_policies(retries=2)
+REPLAYING_POLICIES = msgspec.structs.replace(TEST_POLICIES, retries=2)
 """The real default: a retriable failure replays the whole run twice more."""
 
 
@@ -1394,7 +1394,7 @@ class TestEngineSignalsSurviveTheGuard:
             model=model,
             container=app_container,
             deps=CapabilityDepsFactory(),
-            policies=make_policies(retries=2),
+            policies=msgspec.structs.replace(TEST_POLICIES, retries=2),
         )
 
         with ExecutionScope(ANALYST):
@@ -1884,9 +1884,9 @@ class TestTheRuntimeStartChecksTheInvoker:
     @staticmethod
     def _host(container: LoomContainer, provider: CountingEngineProvider) -> AgentHost:
         return AgentHost(
-            plans=[make_plan("analyst", capabilities=(whoami_capability(),))],
+            plans=[scripted_plan("analyst", capabilities=(whoami_capability(),))],
             config=make_ai_config(),
-            engine_plugin=provider,  # type: ignore[arg-type]
+            engine_plugin=provider,
             deps=StubDepsFactory(),
             container=container,
         )

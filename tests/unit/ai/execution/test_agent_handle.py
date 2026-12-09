@@ -27,7 +27,7 @@ from loom.ai.abc import (
     HealthStatus,
     StateShape,
 )
-from loom.ai.compiler import CompiledOutputHook
+from loom.ai.compiler import CompiledOutputHook, CompiledSqlCapability
 from loom.ai.config import AiConfig
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.execution import AgentHost
@@ -39,11 +39,14 @@ from loom.core.identity import ANONYMOUS, Identity
 from loom.core.model import msgspec_type
 from loom.core.observability.observability import Observability
 from loom.core.stores.repository.registration import classify_key
+from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.core.stores.sql.service import NullSqlQueryService
 from loom.core.use_case import Agent, Caller, Input, UseCase
 from loom.core.use_case.factory import main_repository
+from loom.testing import make
 from tests.helpers.agents import (
     ConversationRecorder,
+    CountingMcpClientFactory,
     RecordingDepsFactory,
     RecordingMcpSession,
     RecordTurn,
@@ -51,12 +54,10 @@ from tests.helpers.agents import (
     conversational_plan,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    make_sql_capability,
-    make_sql_config,
-    mcp_client_factory,
+    scripted_plan,
 )
 from tests.helpers.ai import DEFAULT_USAGE, CountingEngineProvider, StubDepsFactory, make_ai_config
+from tests.helpers.sql import make_sql_config
 
 
 class _MessageOnlyCommand(Command, frozen=True, kw_only=True):
@@ -91,7 +92,7 @@ def _messages_only_plan(name: str) -> Any:
         use_case=_RecordMessageOnly,
         accepted=frozenset(info.name for info in msgspec.structs.fields(_MessageOnlyCommand)),
     )
-    return msgspec.structs.replace(make_plan(name), on_output=hook)
+    return msgspec.structs.replace(scripted_plan(name), on_output=hook)
 
 
 _AUTHENTICATED = Identity(subject="ada", mechanism="test")
@@ -210,9 +211,9 @@ def _tracing_runtime() -> tuple[Observability, InMemorySpanExporter]:
 async def _agent_host(deps: StubDepsFactory, container: LoomContainer) -> AgentHost:
     provider = CountingEngineProvider(engines={_AGENT_NAME: _OneShotEngine()})  # type: ignore[dict-item]
     return AgentHost(
-        plans=[make_plan(_AGENT_NAME)],
+        plans=[scripted_plan(_AGENT_NAME)],
         config=make_ai_config(),
-        engine_plugin=provider,  # type: ignore[arg-type]
+        engine_plugin=provider,
         deps=deps,
         container=container,
     )
@@ -271,9 +272,9 @@ class TestAnonymousIdentity:
         engine = _OneShotEngine()
         provider = CountingEngineProvider(engines={_AGENT_NAME: engine})  # type: ignore[dict-item]
         host = AgentHost(
-            plans=[make_plan(_AGENT_NAME)],
+            plans=[scripted_plan(_AGENT_NAME)],
             config=make_ai_config(),
-            engine_plugin=provider,  # type: ignore[arg-type]
+            engine_plugin=provider,
             deps=deps,
             container=container,
         )
@@ -301,9 +302,9 @@ class TestAnonymousIdentity:
         engine = _OneShotEngine()
         provider = CountingEngineProvider(engines={_AGENT_NAME: engine})  # type: ignore[dict-item]
         host = AgentHost(
-            plans=[make_plan(_AGENT_NAME)],
+            plans=[scripted_plan(_AGENT_NAME)],
             config=make_ai_config(),
-            engine_plugin=provider,  # type: ignore[arg-type]
+            engine_plugin=provider,
             deps=deps,
             container=container,
         )
@@ -331,9 +332,9 @@ class TestProviderDetailsReachTheAnswer:
         engine = _OneShotEngine(provider_details=details)
         provider = CountingEngineProvider(engines={_AGENT_NAME: engine})  # type: ignore[dict-item]
         host = AgentHost(
-            plans=[make_plan(_AGENT_NAME)],
+            plans=[scripted_plan(_AGENT_NAME)],
             config=make_ai_config(),
-            engine_plugin=provider,  # type: ignore[arg-type]
+            engine_plugin=provider,
             deps=deps,
             container=container,
         )
@@ -359,9 +360,9 @@ class TestTheHandlesSpan:
     ) -> None:
         observability, exporter = _tracing_runtime()
         host = AgentHost(
-            plans=[make_plan(_AGENT_NAME)],
+            plans=[scripted_plan(_AGENT_NAME)],
             config=make_ai_config(),
-            engine_plugin=CountingEngineProvider(  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(
                 engines={_AGENT_NAME: _OneShotEngine()}  # type: ignore[dict-item]
             ),
             deps=deps,
@@ -444,9 +445,9 @@ async def _shaped_runtime(
 ) -> AgentHost:
     provider = CountingEngineProvider(engines={_AGENT_NAME: engine})  # type: ignore[dict-item]
     return AgentHost(
-        plans=[make_plan(_AGENT_NAME)],
+        plans=[scripted_plan(_AGENT_NAME)],
         config=make_ai_config(),
-        engine_plugin=provider,  # type: ignore[arg-type]
+        engine_plugin=provider,
         deps=deps,
         container=container,
     )
@@ -543,8 +544,8 @@ class TestRejectionByOutputHook:
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(),
-            engine_plugin=provider,  # type: ignore[arg-type]
-            deps=RecordingDepsFactory((RecordTurn,)).registered_in(container),  # type: ignore[arg-type]
+            engine_plugin=provider,
+            deps=RecordingDepsFactory((RecordTurn,)).registered_in(container),
             container=container,
         )
         handle = _AgentHandle(
@@ -576,8 +577,8 @@ class TestRejectionByOutputHook:
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(),
-            engine_plugin=provider,  # type: ignore[arg-type]
-            deps=RecordingDepsFactory((RecordTurn,)).registered_in(container),  # type: ignore[arg-type]
+            engine_plugin=provider,
+            deps=RecordingDepsFactory((RecordTurn,)).registered_in(container),
             container=container,
         )
         handle = _AgentHandle(
@@ -606,8 +607,8 @@ class TestRejectionByOutputHook:
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(),
-            engine_plugin=provider,  # type: ignore[arg-type]
-            deps=RecordingDepsFactory((RecordTurn,)).registered_in(container),  # type: ignore[arg-type]
+            engine_plugin=provider,
+            deps=RecordingDepsFactory((RecordTurn,)).registered_in(container),
             container=container,
         )
         handle = _AgentHandle(
@@ -633,8 +634,8 @@ class TestRejectionByOutputHook:
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(),
-            engine_plugin=provider,  # type: ignore[arg-type]
-            deps=RecordingDepsFactory((_RecordMessageOnly,)).registered_in(container),  # type: ignore[arg-type]
+            engine_plugin=provider,
+            deps=RecordingDepsFactory((_RecordMessageOnly,)).registered_in(container),
             container=container,
         )
         handle = _AgentHandle(
@@ -662,8 +663,8 @@ class TestRejectionByOutputHook:
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(),
-            engine_plugin=provider,  # type: ignore[arg-type]
-            deps=RecordingDepsFactory((_RecordMessageOnly,)).registered_in(container),  # type: ignore[arg-type]
+            engine_plugin=provider,
+            deps=RecordingDepsFactory((_RecordMessageOnly,)).registered_in(container),
             container=container,
         )
         handle = _AgentHandle(
@@ -702,12 +703,12 @@ async def _runtime_with_one_mcp_grant(deps: StubDepsFactory, container: LoomCont
     client = StubMcpClient(label=_RUNBOOKS_SERVER, session=session, log=[])
     provider = CountingEngineProvider(engines={_AGENT_NAME: _OneShotEngine()})  # type: ignore[dict-item]
     return AgentHost(
-        plans=[make_plan(_AGENT_NAME, capabilities=(capability,))],
+        plans=[scripted_plan(_AGENT_NAME, capabilities=(capability,))],
         config=_mcp_config(_RUNBOOKS_SERVER),
-        engine_plugin=provider,  # type: ignore[arg-type]
+        engine_plugin=provider,
         deps=deps,
         container=container,
-        mcp_client_factory=mcp_client_factory({_RUNBOOKS_SERVER: client}),  # type: ignore[arg-type]
+        mcp_client_factory=CountingMcpClientFactory({_RUNBOOKS_SERVER: client}),
     )
 
 
@@ -803,21 +804,21 @@ class TestPublishedGrants:
         }
         host = AgentHost(
             plans=[
-                make_plan(
+                scripted_plan(
                     _AGENT_NAME,
                     capabilities=(
                         make_mcp_capability(_RUNBOOKS_SERVER),
-                        make_sql_capability("analytics"),
+                        make(CompiledSqlCapability, connection="analytics"),
                         make_mcp_capability(second),
                     ),
                 )
             ],
             config=_mcp_config(_RUNBOOKS_SERVER, second),
-            sql_config=make_sql_config("analytics"),
-            engine_plugin=provider,  # type: ignore[arg-type]
+            sql_config=make_sql_config(analytics=make(SqlConnectionConfig)),
+            engine_plugin=provider,
             deps=deps,
             container=container,
-            mcp_client_factory=mcp_client_factory(sessions),  # type: ignore[arg-type]
+            mcp_client_factory=CountingMcpClientFactory(sessions),
         )
         handle = _AgentHandle(
             name=_AGENT_NAME,
@@ -921,9 +922,9 @@ class TestTheNativeEscapeHatch:
         """
         engine = _NativeRecordingEngine()
         host = AgentHost(
-            plans=[make_plan(_AGENT_NAME, state=_DEFAULTED_STATE)],
+            plans=[scripted_plan(_AGENT_NAME, state=_DEFAULTED_STATE)],
             config=make_ai_config(),
-            engine_plugin=CountingEngineProvider(  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(
                 engines={_AGENT_NAME: engine}  # type: ignore[dict-item]
             ),
             deps=deps,
@@ -947,9 +948,9 @@ class TestTheNativeEscapeHatch:
     ) -> None:
         engine = _NativeRecordingEngine()
         host = AgentHost(
-            plans=[make_plan(_AGENT_NAME, state=_REQUIRED_STATE)],
+            plans=[scripted_plan(_AGENT_NAME, state=_REQUIRED_STATE)],
             config=make_ai_config(),
-            engine_plugin=CountingEngineProvider(  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(
                 engines={_AGENT_NAME: engine}  # type: ignore[dict-item]
             ),
             deps=deps,

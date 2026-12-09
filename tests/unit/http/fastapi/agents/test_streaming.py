@@ -31,9 +31,9 @@ from loom.ai.event import AiEvent
 from loom.ai.transport import HEARTBEAT_FRAME
 from loom.core.identity import Identity
 from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
-from tests.helpers.ai import DEFAULT_USAGE, ScriptedEngine, TimeoutWithContext
+from tests.helpers.ai import DEFAULT_USAGE, ScriptedEngine, TimeoutWithContext, drain, replay
 from tests.helpers.loggers import CapturedLog
-from tests.helpers.sse import SseFrame, drain, replay
+from tests.helpers.sse import SseFrame
 
 _USAGE = AgentUsage(
     input_tokens=1840,
@@ -294,7 +294,7 @@ class TestCancellation:
         with pytest.raises(asyncio.CancelledError):
             await consumer
         await asyncio.sleep(0)
-        return asyncio.all_tasks() - before - {asyncio.current_task()}  # type: ignore[arg-type]
+        return asyncio.all_tasks() - before - {asyncio.current_task()}
 
     async def test_the_engine_observes_cancelled_when_the_consumer_is_cancelled(
         self, identity: Identity

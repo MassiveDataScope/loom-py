@@ -45,7 +45,7 @@ class _ForwardedStateBundle:
 
 def _engine(deps: _StateRecordingDeps) -> AgentEngine:
     model = answering_model(encode(_ANSWER))
-    return build_engine(make_plan(), model, deps=deps)  # type: ignore[arg-type]
+    return build_engine(make_plan(), model, deps=deps)
 
 
 class TestStateReachesTheDependencyBundle:

@@ -144,10 +144,10 @@ def _host(plan: AgentPlan) -> AgentHost:
         plans=[plan],
         config=_config(),
         engine_plugin=PydanticAIEnginePlugin(model_resolver=lambda target: _silent_model()),
-        deps=StubDepsFactory(),  # type: ignore[arg-type]
+        deps=StubDepsFactory(),
         container=LoomContainer(),
-        mcp_client_factory=_stub_mcp_client,  # type: ignore[arg-type]
-        a2a_client_factory=_stub_a2a_client,  # type: ignore[arg-type]
+        mcp_client_factory=_stub_mcp_client,
+        a2a_client_factory=_stub_a2a_client,
     )
 
 

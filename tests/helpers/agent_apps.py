@@ -22,14 +22,10 @@ from loom.ai.abc import AgentEngine, DepsFactory
 from loom.ai.compiler import AgentPlan
 from loom.ai.config import A2AConfig, AgentEndpointConfig, AiConfig, McpServerConfig
 from loom.ai.execution import AgentHost
-from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.observability.observability import Observability
-from loom.http.auth.abc import Authenticator, RequestCredentials
+from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.a2a.server import mount_a2a_endpoints
 from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
-
-AGENT = "analyst"
-"""Name of the agent every served app exposes unless a test names others."""
 
 AGENTS_PREFIX = "/agents"
 """Prefix the HTTP agent surface is mounted under."""
@@ -40,58 +36,40 @@ A2A_PREFIX = "/a2a"
 A2A_BASE_URL = "https://api.example.com"
 """Public base URL the A2A card advertises."""
 
-MCP_SERVER = "tools"
-"""The one MCP server the default configuration declares."""
-
-BEARER_TOKEN = "let-me-in"
-"""The one bearer token :class:`HeaderAuthenticator` accepts."""
-
 SERVED_BASE_URL = "http://agents.test"
 """Base URL of the in-process client of every served app."""
 
 
-class StubAuthenticator:
-    """Authentication mechanism standing in for any configured one."""
+@dataclass(frozen=True, slots=True)
+class A2AMessage:
+    """One JSON-RPC request to an A2A agent, carrying a single text part.
 
-    name = "stub"
-    provides_roles = True
+    ``context_id`` and ``task_id`` travel on the message only when given, so a
+    test can send an empty string, a wrong type or nothing at all.
+    """
 
-    async def authenticate(self, credentials: object) -> Identity | None:
-        """Authenticate every caller as the same fixed subject."""
-        del credentials
-        return Identity(subject="stub-user", mechanism=self.name)
+    method: str
+    prompt: str = "hello"
+    request_id: int | str = 7
+    context_id: str | int | None = None
+    task_id: str | int | None = None
 
-
-class HeaderAuthenticator:
-    """Authenticator accepting exactly one bearer token, refusing everything else."""
-
-    name = "jwt"
-    provides_roles = True
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        """Return the fixed caller when the expected bearer token is present."""
-        if credentials.header("authorization") != f"Bearer {BEARER_TOKEN}":
-            return None
-        return Identity(subject="stub-user", roles=("analyst",), mechanism=self.name)
-
-
-class IdentityMiddleware:
-    """Publishes a fixed identity for the duration of one request."""
-
-    def __init__(self, app: Any, *, identity: Identity) -> None:
-        self._app = app
-        self._identity = identity
-
-    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        """Set the identity around the downstream ASGI call."""
-        if scope["type"] != "http":
-            await self._app(scope, receive, send)
-            return
-        token = set_identity(self._identity)
-        try:
-            await self._app(scope, receive, send)
-        finally:
-            reset_identity(token)
+    def body(self) -> dict[str, Any]:
+        """The JSON-RPC envelope as the client puts it on the wire."""
+        message: dict[str, Any] = {
+            "role": "user",
+            "kind": "message",
+            "messageId": "m-1",
+            "parts": [{"kind": "text", "text": self.prompt}],
+        }
+        ids = {"contextId": self.context_id, "taskId": self.task_id}
+        message.update({key: value for key, value in ids.items() if value is not None})
+        return {
+            "jsonrpc": "2.0",
+            "id": self.request_id,
+            "method": self.method,
+            "params": {"message": message},
+        }
 
 
 @dataclass(frozen=True, slots=True)

@@ -9,25 +9,26 @@ import pytest
 from starlette.middleware import Middleware
 
 from loom.ai.abc import AgentEngine
-from loom.ai.config import AiConfig
+from loom.ai.config import AgentEndpointConfig, AiConfig
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
 from loom.http.auth.abc import Authenticator
+from loom.testing import make
 from tests.helpers.agent_apps import AgentConfigFactory, AgentConfigFields, AgentHostFactory
 from tests.helpers.agents import (
     RecordingMcpSession,
     StubMcpClient,
-    make_endpoint,
     make_mcp_capability,
     make_mcp_servers,
 )
+from tests.helpers.asgi import FixedIdentityMiddleware
+from tests.helpers.authenticators import AcceptingAuthenticator
 
 from .doubles import (
     AGENT,
+    ALICE,
     PLANS,
     SERVER,
     TOOL,
-    AcmeAuthenticator,
-    AcmeIdentityMiddleware,
     MakeRuntime,
 )
 
@@ -61,7 +62,7 @@ def agent_config(agent_config: AgentConfigFactory) -> AgentConfigFactory:
 
     def build(**fields: Unpack[AgentConfigFields]) -> AiConfig:
         defaults: AgentConfigFields = {
-            "endpoints": {AGENT: make_endpoint()},
+            "endpoints": {AGENT: make(AgentEndpointConfig, enabled=True, auth="external")},
             "mcp_servers": make_mcp_servers(SERVER),
         }
         return agent_config(**(defaults | fields))
@@ -72,20 +73,20 @@ def agent_config(agent_config: AgentConfigFactory) -> AgentConfigFactory:
 @pytest.fixture
 def agent_middleware() -> Sequence[Middleware]:
     """Alice calls every request."""
-    return (Middleware(AcmeIdentityMiddleware),)
+    return (Middleware(FixedIdentityMiddleware, identity=ALICE),)
 
 
 @pytest.fixture
 def agent_authenticator() -> Authenticator | None:
     """The authenticator the agent endpoints are handed."""
-    return AcmeAuthenticator()  # type: ignore[return-value]
+    return AcceptingAuthenticator(ALICE)
 
 
 @pytest.fixture
 def make_runtime(agent_host: AgentHostFactory, agent_config: AgentConfigFactory) -> MakeRuntime:
     """Build a host, not entered, serving *engine* as the one agent."""
 
-    def make(engine: AgentEngine) -> AgentHost:
+    def build(engine: AgentEngine) -> AgentHost:
         return agent_host(config=agent_config(), plans=PLANS, engines={AGENT: engine})
 
-    return make
+    return build

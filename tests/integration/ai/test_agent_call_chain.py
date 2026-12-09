@@ -19,7 +19,7 @@ from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.execution import AgentHost
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
-from tests.helpers.agents import make_plan
+from tests.helpers.agents import scripted_plan
 from tests.helpers.ai import DEFAULT_USAGE, CountingEngineProvider, StubDepsFactory, make_ai_config
 
 _OUTER = "outer"
@@ -92,9 +92,9 @@ def _host(
     engines = {_OUTER: outer_engine, _INNER: inner_engine}
     provider = CountingEngineProvider(engines=engines)  # type: ignore[arg-type]
     return AgentHost(
-        plans=[make_plan(_OUTER), make_plan(_INNER)],
+        plans=[scripted_plan(_OUTER), scripted_plan(_INNER)],
         config=make_ai_config(max_agent_depth=max_agent_depth),
-        engine_plugin=provider,  # type: ignore[arg-type]
+        engine_plugin=provider,
         deps=deps,
         container=container,
     )

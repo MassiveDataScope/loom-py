@@ -189,9 +189,7 @@ class _SlowInitializeTransport(ClientTransport):
     def __init__(self, delay: float) -> None:
         self._delay = delay
 
-    def connect_session(  # type: ignore[override]
-        self, *, transport_options: Any = None, **session_kwargs: Any
-    ) -> Any:
+    def connect_session(self, *, transport_options: Any = None, **session_kwargs: Any) -> Any:
         del transport_options, session_kwargs
         return self._connect(self._delay)
 

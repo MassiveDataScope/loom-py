@@ -53,8 +53,7 @@ from tests.helpers.agents import (
     StubMcpClient,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    mcp_client_factory,
+    scripted_plan,
 )
 from tests.helpers.ai import (
     CountingEngineProvider,
@@ -154,7 +153,7 @@ def _mcp_wired(
         use_case_types: Every use case to compile; some may declare no
             marker at all.
         clients: Stub MCP client per server name.
-        factory: Overrides the plain ``mcp_client_factory(clients)`` — used
+        factory: Overrides the plain ``CountingMcpClientFactory(clients)`` — used
             to pass a :class:`CountingMcpClientFactory`.
         deps: Per-invocation dependency factory.
         container: Application container.
@@ -174,10 +173,10 @@ def _mcp_wired(
     host = AgentHost(
         plans=list(plans),
         config=make_ai_config(mcp_servers=servers),
-        engine_plugin=CountingEngineProvider(),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(),
         deps=deps,
         container=container,
-        mcp_client_factory=factory or mcp_client_factory(dict(clients)),  # type: ignore[arg-type]
+        mcp_client_factory=factory or CountingMcpClientFactory(dict(clients)),
         use_case_mcp=use_case_mcp,
     )
     executor.bind_mcp_resolver(McpMarkerResolver(host, observability=None))
@@ -226,7 +225,9 @@ class TestAServerSharedByAnAgentAndAUseCase:
         session = RecordingMcpSession(tools=("search", "delete"))
         clients = {_SERVER: StubMcpClient(label="a", session=session, log=lifecycle_log)}
         factory = CountingMcpClientFactory(clients)
-        plan = make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER, include=("search",)),))
+        plan = scripted_plan(
+            _AGENT, capabilities=(make_mcp_capability(_SERVER, include=("search",)),)
+        )
         executor, host = _mcp_wired(
             use_case_types=(_AgentToolUseCase, _GatewayUseCase),
             clients=clients,
@@ -255,7 +256,9 @@ class TestTheUseCaseReachesWhatTheAgentExcludes:
     ) -> None:
         session = RecordingMcpSession(tools=("search", "delete"), results={"delete": {"ok": True}})
         clients = {_SERVER: StubMcpClient(label="a", session=session, log=lifecycle_log)}
-        plan = make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER, include=("search",)),))
+        plan = scripted_plan(
+            _AGENT, capabilities=(make_mcp_capability(_SERVER, include=("search",)),)
+        )
         executor, host = _mcp_wired(
             use_case_types=(_AgentToolUseCase, _WideningGatewayUseCase),
             clients=clients,

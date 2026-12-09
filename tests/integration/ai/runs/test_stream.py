@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from loom.core.execution import current_execution
 from loom.core.identity import current_caller
-from tests.helpers.agent_apps import AgentAppFactory
+from tests.helpers.agent_apps import AGENTS_PREFIX, AgentAppFactory
 
-from .doubles import AGENT, ALICE, PLANS, PREFIX, AcmeActingEngine, MakeRuntime
+from .doubles import AGENT, ALICE, PLANS, AcmeActingEngine, MakeRuntime
 
 
 class TestARun:
@@ -45,7 +45,9 @@ class TestTheHttpStream:
         engine = AcmeActingEngine()
 
         async with agent_app(plans=PLANS, engines={AGENT: engine}) as served:
-            response = await served.client.post(f"{PREFIX}/{AGENT}/stream", json={"prompt": "p"})
+            response = await served.client.post(
+                f"{AGENTS_PREFIX}/{AGENT}/stream", json={"prompt": "p"}
+            )
 
         assert response.status_code == 200
         assert "event: final" in response.text

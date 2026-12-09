@@ -244,7 +244,7 @@ def _host(url: str, plan: AgentPlan, model: ScriptedToolModel) -> Any:
         plans=[plan],
         config=_config(url),
         engine_plugin=provider,
-        deps=CapabilityDepsFactory(),  # type: ignore[arg-type]
+        deps=CapabilityDepsFactory(),
         container=LoomContainer(),
         # Read off the provider, as ``create_app`` does: the start-up session
         # and the run's toolset are then one shared connection per server.

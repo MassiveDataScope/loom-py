@@ -21,12 +21,12 @@ from loom.core.di import LoomContainer
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from tests.helpers.agents import (
+    CountingMcpClientFactory,
     RecordingMcpSession,
     StubMcpClient,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    mcp_client_factory,
+    scripted_plan,
 )
 from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
 
@@ -68,10 +68,10 @@ def _host(
         config=make_ai_config(
             mcp_servers=make_mcp_servers(*clients), remote_clients=remote_clients
         ),
-        engine_plugin=CountingEngineProvider(),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(),
         deps=deps,
         container=container,
-        mcp_client_factory=mcp_client_factory(clients),  # type: ignore[arg-type]
+        mcp_client_factory=CountingMcpClientFactory(clients),
         use_case_mcp=use_case_mcp,
     )
 
@@ -188,10 +188,10 @@ class TestServerDeclaredOnlyByAUseCase:
         host = AgentHost(
             plans=[],
             config=make_ai_config(mcp_servers=make_mcp_servers(_SERVER_A), startup_timeout_ms=10),
-            engine_plugin=CountingEngineProvider(),  # type: ignore[arg-type]
+            engine_plugin=CountingEngineProvider(),
             deps=deps,
             container=container,
-            mcp_client_factory=mcp_client_factory(clients),  # type: ignore[arg-type]
+            mcp_client_factory=CountingMcpClientFactory(clients),
             use_case_mcp=(_grant(_SERVER_A, include=("search",)),),
         )
 
@@ -212,7 +212,7 @@ class TestServerSharedWithAnAgent:
     ) -> None:
         session = RecordingMcpSession(tools=("search", "delete"))
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
-        plan = make_plan(capabilities=(make_mcp_capability(_SERVER_A, include=("search",)),))
+        plan = scripted_plan(capabilities=(make_mcp_capability(_SERVER_A, include=("search",)),))
         host = _host(
             plans=(plan,),
             clients=clients,
@@ -239,7 +239,7 @@ class TestServerSharedWithAnAgent:
             tools=("search", "delete"), schemas=("delete",), results={"delete": {"ok": True}}
         )
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
-        plan = make_plan(capabilities=(make_mcp_capability(_SERVER_A, include=("search",)),))
+        plan = scripted_plan(capabilities=(make_mcp_capability(_SERVER_A, include=("search",)),))
         binding = _grant(_SERVER_A, include=("delete",))
         host = _host(
             plans=(plan,),
@@ -452,7 +452,7 @@ class TestAgentsOnlyDeployment:
     ) -> None:
         session = RecordingMcpSession(tools=("search",))
         clients = {_SERVER_A: StubMcpClient(label="a", session=session, log=lifecycle_log)}
-        plan = make_plan(capabilities=(make_mcp_capability(_SERVER_A, include=("search",)),))
+        plan = scripted_plan(capabilities=(make_mcp_capability(_SERVER_A, include=("search",)),))
         host = _host(
             plans=(plan,), clients=clients, use_case_mcp=(), deps=deps, container=container
         )

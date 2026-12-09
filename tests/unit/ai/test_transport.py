@@ -18,8 +18,7 @@ import loom.http.fastapi.agents.endpoints as endpoints_module
 import loom.http.fastapi.agents.streaming as streaming_module
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.transport import failure_event, with_heartbeats
-from tests.helpers.ai import TimeoutWithContext
-from tests.helpers.sse import drain
+from tests.helpers.ai import TimeoutWithContext, drain
 
 
 class TestAgentRunErrorSubclass:
@@ -57,23 +56,27 @@ class TestSharedHeartbeats:
         assert await drain(with_heartbeats(frames(), heartbeat_ms=1000)) == [b"one", b"two"]
 
 
-def _a2a_transport_source() -> str:
-    """Return every module of the A2A transport package, concatenated.
-
-    The transport is split across ``server``, ``_rpc``, ``_handlers`` and
-    ``_binding``; scanning only the entry module would let a copy of a shared
-    rule reappear in a sibling and pass unnoticed.
-    """
-    package = Path(str(a2a_server.__file__)).parent
-    return "\n".join(module.read_text(encoding="utf-8") for module in sorted(package.glob("*.py")))
-
-
 class TestSingleOwnership:
     """Neither surface owns the shared rules, and neither reaches into the other."""
 
+    @staticmethod
+    def _a2a_transport_source() -> str:
+        """Return every module of the A2A transport package, concatenated.
+
+        The transport is split across ``server``, ``_rpc``, ``_handlers`` and
+        ``_binding``; scanning only the entry module would let a copy of a shared
+        rule reappear in a sibling and pass unnoticed.
+        """
+        package = Path(str(a2a_server.__file__)).parent
+        return "\n".join(
+            module.read_text(encoding="utf-8") for module in sorted(package.glob("*.py"))
+        )
+
     def test_the_a2a_server_does_not_import_the_http_surfaces_private_names(self) -> None:
         """A leading underscore is a boundary; the A2A module must not cross it."""
-        assert "from loom.http.fastapi.agents.endpoints import" not in _a2a_transport_source()
+        forbidden = "from loom.http.fastapi.agents.endpoints import"
+
+        assert forbidden not in self._a2a_transport_source()
 
     def test_both_transports_use_the_same_race_when_they_beat(self) -> None:
         """One heartbeat generator, not a copy per surface."""
@@ -95,4 +98,4 @@ class TestSingleOwnership:
 
     def test_the_a2a_server_defines_no_terminal_failure_mapping_of_its_own(self) -> None:
         """Nor does the A2A one: a single definition, imported by both."""
-        assert "def _failure_event(" not in _a2a_transport_source()
+        assert "def _failure_event(" not in self._a2a_transport_source()

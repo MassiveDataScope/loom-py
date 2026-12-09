@@ -32,12 +32,12 @@ from loom.core.di import LoomContainer
 from loom.core.identity import Identity
 from loom.core.log_names import LogField
 from tests.helpers.agents import (
+    CountingMcpClientFactory,
     RecordingMcpSession,
     StubMcpClient,
     make_mcp_capability,
     make_mcp_servers,
-    make_plan,
-    mcp_client_factory,
+    scripted_plan,
     until,
 )
 from tests.helpers.ai import CountingEngineProvider, StubDepsFactory, make_ai_config
@@ -100,10 +100,10 @@ def _host(
             startup_timeout_ms=startup_timeout_ms,
             health_cache_ttl_ms=health_cache_ttl_ms,
         ),
-        engine_plugin=CountingEngineProvider(),  # type: ignore[arg-type]
+        engine_plugin=CountingEngineProvider(),
         deps=deps,
         container=container,
-        mcp_client_factory=mcp_client_factory(mcp) if with_mcp_factory else None,  # type: ignore[arg-type]
+        mcp_client_factory=CountingMcpClientFactory(mcp) if with_mcp_factory else None,
         a2a_client_factory=_a2a_client_factory(a2a) if with_a2a_factory else None,
     )
 
@@ -136,7 +136,7 @@ class TestRequiredStartup:
     ) -> None:
         """A refused MCP connection still aborts start-up with its stable code."""
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients={_SERVER_A: _refusing_client(_SERVER_A, lifecycle_log)},
             deps=deps,
             container=container,
@@ -152,7 +152,7 @@ class TestRequiredStartup:
     ) -> None:
         """A refused A2A connection still aborts start-up with its stable code."""
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(_make_a2a_capability(),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(_make_a2a_capability(),)),),
             a2a_clients={_REMOTE: _refusing_client(_REMOTE, lifecycle_log)},
             deps=deps,
             container=container,
@@ -168,7 +168,7 @@ class TestRequiredStartup:
     ) -> None:
         """A hang past the budget still aborts start-up under ``required`` (AC8)."""
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients={_SERVER_A: _hanging_client(_SERVER_A, lifecycle_log)},
             deps=deps,
             container=container,
@@ -192,7 +192,7 @@ class TestOptionalStartup:
     ) -> None:
         """The host boots with no network behind the declared grant."""
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients={_SERVER_A: _refusing_client(_SERVER_A, lifecycle_log)},
             deps=deps,
             container=container,
@@ -207,7 +207,7 @@ class TestOptionalStartup:
     ) -> None:
         """The tolerance covers the A2A clients too, not only MCP."""
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(_make_a2a_capability(),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(_make_a2a_capability(),)),),
             a2a_clients={_REMOTE: _refusing_client(_REMOTE, lifecycle_log)},
             deps=deps,
             container=container,
@@ -226,7 +226,7 @@ class TestOptionalStartup:
     ) -> None:
         """A tolerated failure is a WARNING carrying the code and the server."""
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients={_SERVER_A: _refusing_client(_SERVER_A, lifecycle_log)},
             deps=deps,
             container=container,
@@ -256,7 +256,7 @@ class TestOptionalStartup:
     ) -> None:
         """The transport's reason can carry a URL, so no record at any level repeats it."""
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients={_SERVER_A: _refusing_client(_SERVER_A, lifecycle_log)},
             deps=deps,
             container=container,
@@ -276,7 +276,7 @@ class TestOptionalStartup:
     ) -> None:
         """The health probe names the missing dependency once its first pass ran."""
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients={_SERVER_A: _refusing_client(_SERVER_A, lifecycle_log)},
             deps=deps,
             container=container,
@@ -299,7 +299,7 @@ class TestOptionalStartup:
                 label=_SERVER_B, session=RecordingMcpSession(), log=lifecycle_log
             ),
         }
-        plan = make_plan(
+        plan = scripted_plan(
             _AGENT,
             capabilities=(make_mcp_capability(_SERVER_A), make_mcp_capability(_SERVER_B)),
         )
@@ -331,7 +331,7 @@ class TestBudgetAfterTolerating:
             _SERVER_A: _hanging_client(_SERVER_A, log),
             _SERVER_B: StubMcpClient(label=_SERVER_B, session=session, log=log),
         }
-        plan = make_plan(
+        plan = scripted_plan(
             _AGENT,
             capabilities=(
                 make_mcp_capability(_SERVER_A),
@@ -415,7 +415,9 @@ class TestDownServerFilter:
         """A filter on a server that never opened does not fail start-up."""
         host = _host(
             plans=(
-                make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A, include=("x",)),)),
+                scripted_plan(
+                    _AGENT, capabilities=(make_mcp_capability(_SERVER_A, include=("x",)),)
+                ),
             ),
             clients={_SERVER_A: _refusing_client(_SERVER_A, lifecycle_log)},
             deps=deps,
@@ -442,7 +444,7 @@ class TestDownServerFilter:
                 log=lifecycle_log,
             ),
         }
-        plan = make_plan(
+        plan = scripted_plan(
             _AGENT,
             capabilities=(
                 make_mcp_capability(_SERVER_A, include=("x",)),
@@ -472,7 +474,7 @@ class TestMissingFactory:
     ) -> None:
         """An ``mcp`` grant with no factory aborts under both values."""
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
             deps=deps,
             container=container,
             remote_clients=remote_clients,
@@ -490,7 +492,7 @@ class TestMissingFactory:
     ) -> None:
         """An ``a2a`` grant with no factory aborts under both values."""
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(_make_a2a_capability(),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(_make_a2a_capability(),)),),
             deps=deps,
             container=container,
             remote_clients=remote_clients,
@@ -506,7 +508,7 @@ class TestMissingFactory:
         self, lifecycle_log: list[str], deps: StubDepsFactory, container: LoomContainer
     ) -> None:
         """The wiring bug is reported apart from the tolerated connection failure."""
-        plan = make_plan(
+        plan = scripted_plan(
             _AGENT,
             capabilities=(make_mcp_capability(_SERVER_A), _make_a2a_capability()),
         )
@@ -545,7 +547,7 @@ class TestRunningWithoutAStartupClient:
         """
         client = _refusing_client(_SERVER_A, lifecycle_log)
         host = _host(
-            plans=(make_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
+            plans=(scripted_plan(_AGENT, capabilities=(make_mcp_capability(_SERVER_A),)),),
             clients={_SERVER_A: client},
             deps=deps,
             container=container,
