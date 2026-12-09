@@ -484,11 +484,26 @@ class TestMisdeclaredHttpStatus:
         )
 
     @pytest.mark.parametrize(
-        ("error", "error_class", "code", "owned_field"),
+        ("error", "error_class", "code", "problem"),
         [
-            (OverridesMessage(), "OverridesMessage", "system_error", "message"),
-            (OverridesEntity("User", id=1), "OverridesEntity", "not_found", "entity"),
-            (MissingAndRefused(), "MissingAndRefused", "not_found", "reason"),
+            (
+                OverridesMessage(),
+                "OverridesMessage",
+                "system_error",
+                "public_detail overrides a field the mapper owns: message",
+            ),
+            (
+                OverridesEntity("User", id=1),
+                "OverridesEntity",
+                "not_found",
+                "public_detail overrides a field the mapper owns: entity",
+            ),
+            (
+                MissingAndRefused(),
+                "MissingAndRefused",
+                "not_found",
+                "public_detail overrides a field the mapper owns: reason",
+            ),
         ],
         ids=["message", "entity", "second-typed-field"],
     )
@@ -497,7 +512,7 @@ class TestMisdeclaredHttpStatus:
         error: CodedError,
         error_class: str,
         code: str,
-        owned_field: str,
+        problem: str,
         mapper: HttpErrorMapper,
         misdeclaration_log: CapturedLog,
     ) -> None:
@@ -505,12 +520,12 @@ class TestMisdeclaredHttpStatus:
         response = mapper.response_for(error)
 
         self._assert_internal_fallback(response, code)
-        assert misdeclaration_log.failures == [
+        assert misdeclaration_log.entries == [
             (
                 HttpEvent.HTTP_ERROR_MISDECLARED,
                 logging.ERROR,
                 {HttpKey.ERROR_CLASS: error_class},
-                f"public_detail overrides a field the mapper owns: {owned_field}",
+                problem,
             )
         ]
 
@@ -546,7 +561,7 @@ class TestMisdeclaredHttpStatus:
         response = mapper.response_for(error)
 
         self._assert_internal_fallback(response, "conflict")
-        assert misdeclaration_log.failures == [
+        assert misdeclaration_log.entries == [
             (
                 HttpEvent.HTTP_ERROR_MISDECLARED,
                 logging.ERROR,
@@ -573,7 +588,7 @@ class TestMisdeclaredHttpStatus:
         response = mapper.response_for(error)
 
         self._assert_internal_fallback(response, "system_error")
-        assert misdeclaration_log.failures == [
+        assert misdeclaration_log.entries == [
             (
                 HttpEvent.HTTP_ERROR_MISDECLARED,
                 logging.ERROR,

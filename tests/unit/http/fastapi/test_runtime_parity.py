@@ -222,7 +222,7 @@ class TestDeclaredStatusAcrossRuntimes:
         }
         assert leak not in reply.text
         assert LEAKY not in reply.text
-        assert misdeclaration_log.failures == [
+        assert misdeclaration_log.entries == [
             (
                 HttpEvent.HTTP_ERROR_MISDECLARED,
                 logging.ERROR,

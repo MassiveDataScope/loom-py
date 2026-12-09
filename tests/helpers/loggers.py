@@ -195,8 +195,8 @@ class CapturedLog:
         ]
 
     @property
-    def failures(self) -> list[tuple[str, int, dict[str, Any], str]]:
-        """Each record as event, level, fields and the message of the exception it carries."""
+    def entries(self) -> list[tuple[str, int, dict[str, Any], str]]:
+        """Each record as event, level, fields and the message of its exception, if any."""
         return [
             (
                 record.getMessage(),
