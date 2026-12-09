@@ -29,7 +29,7 @@ def _validate_sql_endpoint_auth(sql_cfg: SqlConfig, auth: ResolvedAuth) -> None:
         authenticator = auth.require_authenticator(subject)
         auth.require_jwt_audience(subject)
         connection.require_identity_binding(name, authenticator)
-        auth.refuse_excluded(subject, endpoint.mount_path(name))
+        auth.exclusions.refuse(subject, endpoint.mount_path(name))
 
 
 def _warn_sql_endpoints(sql_cfg: SqlConfig, auth: ResolvedAuth) -> None:

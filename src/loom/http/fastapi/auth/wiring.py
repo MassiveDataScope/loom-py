@@ -10,9 +10,10 @@ from starlette.applications import Starlette
 from loom.core.checks import silenced_checks
 from loom.core.config.errors import ConfigError
 from loom.http.auth.abc import Authenticator
-from loom.http.auth.config import DEFAULT_EXCLUDE_PATHS, JwtAuthConfig, RestAuthConfig
+from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
 
 if TYPE_CHECKING:
@@ -27,18 +28,19 @@ class ResolvedAuth:
     Args:
         authenticator: Mechanism authenticating callers, or ``None`` when the
             application configures none.
-        exclude_paths: Paths served without authentication.
+        exclusions: Paths served without authentication; the one list the
+            middleware, every surface and the startup checks read.
         jwt_config: JWT settings when the built-in mechanism is the one in use.
     """
 
     authenticator: Authenticator | None
-    exclude_paths: tuple[str, ...]
+    exclusions: AuthExclusions
     jwt_config: JwtAuthConfig | None
 
     @classmethod
     def unauthenticated(cls) -> ResolvedAuth:
         """The resolution of an application that declares no authentication mechanism."""
-        return cls(authenticator=None, exclude_paths=(), jwt_config=None)
+        return cls(authenticator=None, exclusions=AuthExclusions(()), jwt_config=None)
 
     @classmethod
     def from_config(
@@ -66,18 +68,21 @@ class ResolvedAuth:
         jwt_cfg = auth_cfg.jwt
         auth_cfg.require_declared_mechanism(authenticator)
         if authenticator is not None:
-            return cls(
+            resolved = cls(
                 authenticator=authenticator,
-                exclude_paths=_effective_exclusions(auth_cfg.exclude_paths, documentation_paths),
+                exclusions=AuthExclusions.from_config(auth_cfg.exclude_paths),
                 jwt_config=None,
             )
-        if jwt_cfg is not None:
-            return cls(
+        elif jwt_cfg is not None:
+            resolved = cls(
                 authenticator=JwtAuthenticator(jwt_cfg),
-                exclude_paths=_effective_exclusions(jwt_cfg.exclude_paths, documentation_paths),
+                exclusions=AuthExclusions.from_config(jwt_cfg.exclude_paths),
                 jwt_config=jwt_cfg,
             )
-        return cls.unauthenticated()
+        else:
+            return cls.unauthenticated()
+        resolved.exclusions.open_by_default(*documentation_paths)
+        return resolved
 
     def mount(self, app: Starlette) -> None:
         """Mount :class:`AuthenticationMiddleware` when a mechanism is configured.
@@ -91,7 +96,7 @@ class ResolvedAuth:
         app.add_middleware(
             AuthenticationMiddleware,
             authenticator=self.authenticator,
-            exclude_paths=self.exclude_paths,
+            exclude_paths=self.exclusions,
         )
 
     def require_deployed_claims(self, ctx: ConfigContext, environment: Environment) -> None:
@@ -162,20 +167,6 @@ class ResolvedAuth:
             "claims it carries."
         )
 
-    def refuse_excluded(self, subject: str, path: str) -> None:
-        """Refuse serving ``path`` while it is excluded from authentication.
-
-        Raises:
-            ConfigError: When ``path`` is one of the excluded paths.
-        """
-        if path not in self.exclude_paths:
-            return
-        raise ConfigError(
-            f"{subject}: the endpoint path {path!r} is listed in the "
-            "authentication 'exclude_paths', which would serve it without "
-            "authentication. Remove it from the exclusion list."
-        )
-
     def roles_source_detail(self, bound_mechanism: str | None) -> str:
         """Name the JWT claim carrying the roles, when the JWT mechanism binds them.
 
@@ -190,19 +181,3 @@ class ResolvedAuth:
         if bound_mechanism is None or jwt_cfg is None or jwt_cfg.roles_claim is None:
             return ""
         return f" (JWT roles claim: {jwt_cfg.roles_claim!r})"
-
-
-def _effective_exclusions(
-    configured: tuple[str, ...],
-    documentation_paths: tuple[str, ...],
-) -> tuple[str, ...]:
-    """Resolve which paths are served without authentication.
-
-    Left at its default, the exclusion list follows the paths the application
-    actually publishes: a hardcoded ``/docs`` excludes nothing when the operator
-    moved Swagger elsewhere, while still opening a hole if a route captures it.
-    An explicit list is honoured as written.
-    """
-    if configured != DEFAULT_EXCLUDE_PATHS:
-        return tuple(dict.fromkeys(configured))
-    return documentation_paths

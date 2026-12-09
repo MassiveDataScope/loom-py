@@ -12,7 +12,7 @@ TLS without touching a single authorization rule.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable
 from http import HTTPStatus
 from typing import Any
 
@@ -92,7 +92,7 @@ class AuthenticationMiddleware:
         app: _ASGIApp,
         *,
         authenticator: Authenticator,
-        exclude_paths: Sequence[str] = (),
+        exclude_paths: Iterable[str] = (),
     ) -> None:
         self._app = app
         self._authenticator = authenticator
@@ -135,7 +135,9 @@ class JwtAuthMiddleware:
 
     Thin composition over :class:`AuthenticationMiddleware` and
     :class:`~loom.http.auth.jwt.JwtAuthenticator`: it exists so applications
-    that only need JWT wire one class instead of two.
+    that only need JWT wire one class instead of two. A standalone helper for
+    hand-built applications: loom compositions do not mount it, and
+    ``AuthExclusions.verify`` does not see the exclusions it holds.
 
     Args:
         app: The ASGI application to wrap.

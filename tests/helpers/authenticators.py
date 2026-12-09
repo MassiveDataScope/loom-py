@@ -12,6 +12,13 @@ SUBJECT_HEADER = "x-subject"
 ROLES_HEADER = "x-roles"
 """The header :class:`HeaderAuthenticator` reads the caller's comma-separated roles from."""
 
+FOREIGN_EXCLUSIONS_REFUSAL = (
+    "The mounted 'AuthenticationMiddleware' was not given the application's AuthExclusions, "
+    "so the paths it serves without credentials are not the ones verified. Mount it through "
+    "create_app(), or pass that object as its 'exclude_paths'."
+)
+"""Why startup aborts when the authentication middleware was given another exclusion list."""
+
 
 class RefusingAuthenticator:
     """Authenticator that never accepts anyone, to prove preflights bypass it."""

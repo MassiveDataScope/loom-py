@@ -59,7 +59,6 @@ from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import RestAuthConfig
 from loom.http.cors import CorsConfig
 from loom.http.fastapi.agents.publication import _bind_agent_surfaces
-from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.health import HEALTH_PATH, mount_health, reject_health_collision
@@ -389,7 +388,7 @@ class RestDeclaration:
         anonymous = [
             path
             for path in (self.rest.openapi_url, self.rest.docs_url, self.rest.redoc_url)
-            if path and path in self.auth.exclude_paths
+            if path and path in self.auth.exclusions
         ]
         if not anonymous:
             return
@@ -499,6 +498,7 @@ class FastAPIRuntime:
         self._metrics_registry = metrics_registry
         self._authenticator = authenticator
         self._declared: RestDeclaration | None = None
+        self._is_mounted = False
 
     def recipe(self, project: Project) -> Recipe:
         """Validate ``app.rest`` and discover the served routes and their use cases.
@@ -528,12 +528,18 @@ class FastAPIRuntime:
         """Mount routes, authentication, health, SQL and agent endpoints on *application*.
 
         Raises:
-            CompositionStateError: When :meth:`recipe` has not run on this instance.
+            CompositionStateError: When :meth:`recipe` has not run on this
+                instance, or when this instance already mounted its application.
         """
         if self._declared is None:
             raise CompositionStateError(
                 CompositionErrorCode.RUNTIME_RECIPE_MISSING.issue(component="FastAPIRuntime")
             )
+        if self._is_mounted:
+            raise CompositionStateError(
+                CompositionErrorCode.RUNTIME_ALREADY_MOUNTED.issue(component="FastAPIRuntime")
+            )
+        self._is_mounted = True
         declared = self._declared
         rest_cfg, auth = declared.rest, declared.auth
 
@@ -570,6 +576,6 @@ class FastAPIRuntime:
             declared.build_introspection(application.ai),
         )
         reject_health_collision(app)
-        AuthExclusions(app).verify()
+        auth.exclusions.verify(app)
         declared.warn_anonymous_schema()
         return app

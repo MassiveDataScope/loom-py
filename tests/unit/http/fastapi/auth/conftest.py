@@ -7,42 +7,64 @@ from pathlib import Path
 import pytest
 from fastapi import FastAPI
 
+from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.testing import make
 from tests.helpers.authenticators import RefusingAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory, signed_cursors
 from tests.unit.http.doubles import JwtSection
-from tests.unit.http.fastapi.auth.doubles import (
-    METRICS_PATH,
-    ExcludingApp,
-    UnresolvedClaimsProject,
-)
+from tests.unit.http.fastapi.auth.doubles import METRICS_PATH, UnresolvedClaimsProject
 
 
 @pytest.fixture
-def excluding_app() -> ExcludingApp:
-    def build(*excluded: str) -> FastAPI:
-        app = FastAPI()
-        make(
-            ResolvedAuth,
-            authenticator=RefusingAuthenticator(),
-            exclude_paths=excluded,
-            jwt_config=None,
-        ).mount(app)
-        return app
-
-    return build
+def exclusions() -> AuthExclusions:
+    """The exclusions of an operator who lists :data:`METRICS_PATH`."""
+    return AuthExclusions((METRICS_PATH,))
 
 
 @pytest.fixture
-def tenant_route_app(excluding_app: ExcludingApp) -> FastAPI:
+def guarded_app(exclusions: AuthExclusions) -> FastAPI:
+    """An application authenticating every request but :func:`exclusions`."""
+    app = FastAPI()
+    make(
+        ResolvedAuth, authenticator=RefusingAuthenticator(), exclusions=exclusions, jwt_config=None
+    ).mount(app)
+    return app
+
+
+@pytest.fixture
+def tenant_route_app(guarded_app: FastAPI) -> FastAPI:
     """``GET /{tenant}`` behind authentication that excludes :data:`METRICS_PATH`."""
-    app = excluding_app(METRICS_PATH)
 
-    @app.get("/{tenant}")
+    @guarded_app.get("/{tenant}")
     async def tenant(tenant: str) -> dict[str, str]:
         return {"tenant": tenant}
 
+    return guarded_app
+
+
+@pytest.fixture
+def authentication_class() -> type[AuthenticationMiddleware]:
+    """The authentication middleware class a hand-built application mounts."""
+    return AuthenticationMiddleware
+
+
+@pytest.fixture
+def unguarded_app() -> FastAPI:
+    """An application that mounts no authentication middleware."""
+    return FastAPI()
+
+
+@pytest.fixture
+def copied_list_app(authentication_class: type[AuthenticationMiddleware]) -> FastAPI:
+    """An application whose authentication was given a copy of the paths, not the object."""
+    app = FastAPI()
+    app.add_middleware(
+        authentication_class,
+        authenticator=RefusingAuthenticator(),
+        exclude_paths=(METRICS_PATH,),
+    )
     return app
 
 

@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from typing import Any, cast
 
 import msgspec
 import pytest
 from a2a.compat.v0_3.types import AgentCard
 from fastapi import FastAPI
+from starlette.middleware import Middleware
 from starlette.types import ASGIApp
 
 from loom.ai.a2a.card import card_path
@@ -57,6 +58,7 @@ from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
 from loom.http.fastapi.a2a.server import mount_a2a_endpoints
+from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.testing import make
 from tests.helpers.agent_apps import (
     A2A_BASE_URL,
@@ -67,7 +69,6 @@ from tests.helpers.agent_apps import (
     AgentAppFactory,
     AgentHostFactory,
     AgentsSurface,
-    AuthenticationExcluding,
 )
 from tests.helpers.agents import (
     ACTIVE_ENDPOINT,
@@ -88,6 +89,7 @@ from tests.helpers.ai import (
     make_ai_config,
 )
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
+from tests.helpers.authenticators import FOREIGN_EXCLUSIONS_REFUSAL
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.openapi import AppSurface
@@ -209,7 +211,7 @@ class TestOptionality:
     """With no ``ai.a2a`` section nothing at all is published (T149, FR-041)."""
 
     async def test_mounts_no_routes_when_there_is_no_a2a_section(
-        self, agent_host: AgentHostFactory
+        self, agent_host: AgentHostFactory, agent_exclusions: AuthExclusions
     ) -> None:
         """No section means no card route and no invocation route."""
         config = make_ai_config(endpoints={AGENT: ACTIVE_ENDPOINT})
@@ -218,7 +220,9 @@ class TestOptionality:
 
         async with host:
             app = FastAPI()
-            mount_a2a_endpoints(app, host=host, config=config, plans=plans)
+            mount_a2a_endpoints(
+                app, host=host, config=config, plans=plans, exclusions=agent_exclusions
+            )
 
         assert not AppSurface(app).paths_under(A2A_PREFIX)
 
@@ -1016,74 +1020,74 @@ class TestResponseProtocol:
 
 
 class TestEffectiveExclusions:
-    """Only the card may be excluded from authentication, wherever the exclusion is read from.
-
-    The guard reads the exclusions actually mounted on the middleware, so a
-    deployment cannot open an invocation path by not repeating it in
-    ``exclude_paths`` (T141, T151 B3, M1, FR-041b).
-    """
+    """Only the card may be excluded from authentication (T141, T151 B3, M1, FR-041b)."""
 
     @pytest.mark.parametrize(
-        ("excluded", "surface"),
+        ("excluded_paths", "surface"),
         [
-            (A2A_PREFIX, make(A2ASurface, exclusions=(A2A_PREFIX,))),
-            (f"{A2A_PREFIX}/{AGENT}", make(A2ASurface, exclusions=(f"{A2A_PREFIX}/{AGENT}",))),
-            (AGENTS_PREFIX, make(A2ASurface, exclusions=(AGENTS_PREFIX,))),
-            (
-                f"{AGENTS_PREFIX}/{AGENT}/run",
-                make(A2ASurface, exclusions=(f"{AGENTS_PREFIX}/{AGENT}/run",)),
-            ),
-            (f"{A2A_PREFIX}/{AGENT}", make(A2ASurface)),
-            ("/bots/analyst/run", make(A2ASurface, agents_prefix="/bots")),
+            ((A2A_PREFIX,), make(A2ASurface)),
+            ((f"{A2A_PREFIX}/{AGENT}",), make(A2ASurface)),
+            ((AGENTS_PREFIX,), make(A2ASurface)),
+            ((f"{AGENTS_PREFIX}/{AGENT}/run",), make(A2ASurface)),
+            (("/bots/analyst/run",), make(A2ASurface, agents_prefix="/bots")),
         ],
         ids=[
             "a2a-prefix",
             "a2a-invocation",
             "agents-prefix",
             "agents-invocation",
-            "mounted-only",
             "moved-agents-prefix",
         ],
     )
     async def test_fails_to_start_when_the_exclusion_covers_an_invocation(
-        self,
-        agent_app: AgentAppFactory,
-        authentication_excluding: AuthenticationExcluding,
-        excluded: str,
-        surface: A2ASurface,
+        self, agent_app: AgentAppFactory, excluded_paths: tuple[str, ...], surface: A2ASurface
     ) -> None:
         """Any exclusion under the A2A or the mounted agents prefix other than a card aborts."""
-        with pytest.raises(AgentCompilationError, match=re.escape(excluded)) as raised:
-            async with agent_app(
-                middleware=authentication_excluding(excluded), surfaces=(surface,)
-            ):
+        with pytest.raises(AgentCompilationError, match=re.escape(excluded_paths[0])) as raised:
+            async with agent_app(surfaces=(surface,)):
                 pass  # pragma: no cover
 
         assert raised.value.issues[0].code is AgentErrorCode.AUTH_EXCLUSION_OVERLAPS_AGENTS
 
+    async def test_fails_to_start_when_the_middleware_holds_another_list(
+        self, agent_app: AgentAppFactory, copied_list_middleware: Sequence[Middleware]
+    ) -> None:
+        """The guard reads what the middleware serves, so a list it was not given opens nothing."""
+        with pytest.raises(ConfigError, match=f"^{re.escape(FOREIGN_EXCLUSIONS_REFUSAL)}$"):
+            async with agent_app(middleware=copied_list_middleware):
+                pass  # pragma: no cover
+
+    async def test_fails_to_start_without_an_authentication_middleware(
+        self, agent_app: AgentAppFactory
+    ) -> None:
+        """A card cannot be served without credentials by a middleware nobody mounted."""
+        with pytest.raises(
+            ConfigError,
+            match="^"
+            + re.escape(
+                "No 'AuthenticationMiddleware' is mounted on the application, so "
+                "['/a2a/analyst/.well-known/agent-card.json'] cannot be excluded from "
+                "authentication. Mount it through create_app() before adding exclusions."
+            )
+            + "$",
+        ):
+            async with agent_app(middleware=()):
+                pass  # pragma: no cover
+
     @pytest.mark.parametrize(
-        ("excluded", "surface"),
+        ("excluded_paths", "surface"),
         [
-            (
-                ("/a2a/analyst/.well-known/agent-card.json",),
-                make(A2ASurface, exclusions=("/a2a/analyst/.well-known/agent-card.json",)),
-            ),
-            (("/health", "/docs"), make(A2ASurface, exclusions=("/health", "/docs"))),
+            (("/a2a/analyst/.well-known/agent-card.json",), make(A2ASurface)),
+            (("/health", "/docs"), make(A2ASurface)),
             (("/agents/analyst/run",), make(A2ASurface, agents_prefix="/bots")),
         ],
         ids=["card-only", "outside-both-prefixes", "unused-default-prefix"],
     )
     async def test_serves_the_card_when_no_exclusion_covers_an_invocation(
-        self,
-        agent_app: AgentAppFactory,
-        authentication_excluding: AuthenticationExcluding,
-        excluded: tuple[str, ...],
-        surface: A2ASurface,
+        self, agent_app: AgentAppFactory, excluded_paths: tuple[str, ...], surface: A2ASurface
     ) -> None:
         """Exclusions the surface accepts leave it started, serving its card anonymously."""
-        async with agent_app(
-            middleware=authentication_excluding(*excluded), surfaces=(surface,)
-        ) as served:
+        async with agent_app(surfaces=(surface,)) as served:
             response = await served.client.get(card_path(AGENT, prefix=A2A_PREFIX))
 
         assert response.status_code == 200
