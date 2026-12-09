@@ -33,8 +33,11 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.11", "3.12", "3.13", "3.14"]
+    # sys.monitoring adds about a sixth of the C tracer's overhead to the
+    # coverage run; on Python 3.11 nothing measures coverage, so it is unused.
     env:
       UV_PYTHON: ${{ matrix.python }}
+      COVERAGE_CORE: sysmon
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
