@@ -10,7 +10,7 @@ import pytest
 
 from loom.core.stores.sql.abc import SqlExecutionOptions
 from tests.helpers.sql import FakeSqlExecutor, make_connection_config
-from tests.unit.core.sql.conftest import ServiceFactory
+from tests.unit.core.sql.doubles import ServiceFactory
 
 
 class TestPaginationLimits:

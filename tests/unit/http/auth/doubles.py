@@ -15,15 +15,6 @@ from fastapi import FastAPI
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig
 
-AUDIENCE = "unit-test-api"
-"""The audience an :class:`IssuerConfig` mints its tokens for."""
-
-ISSUER = "unit-test-gateway"
-"""The issuer an :class:`IssuerConfig` names."""
-
-ROLES_CLAIM = "loom_sql_roles"
-"""The claim an :class:`IssuerConfig` writes the caller's roles to."""
-
 KID = "2026-08"
 """The key id an :class:`IssuerConfig` stamps on its tokens."""
 
@@ -32,9 +23,6 @@ GUARDED_PATH = "/who"
 
 OPEN_PATH = "/health"
 """The route of a guarded app that answers with the caller's subject only."""
-
-TRACE_ID = "trace-auth-1"
-"""The trace id a :class:`GuardedCall` serves its request under."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,12 +125,6 @@ class GuardedCall(Protocol):
     async def __call__(
         self, authenticator: Authenticator, *headers: tuple[bytes, bytes]
     ) -> list[dict[str, Any]]: ...
-
-
-class HmacConfig(Protocol):
-    """A :class:`JwtAuthConfig` verifying HS256 with the shared test secret, with *overrides*."""
-
-    def __call__(self, **overrides: Any) -> JwtAuthConfig: ...
 
 
 class JwtGet(Protocol):

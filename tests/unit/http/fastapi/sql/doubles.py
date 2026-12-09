@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 import httpx
@@ -11,16 +12,34 @@ from fastapi.testclient import TestClient
 
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
-from loom.core.stores.sql.abc import SqlQueryResult
-from loom.core.stores.sql.config import SqlConfig
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 from loom.http.auth.abc import Authenticator
-from tests.helpers.sql import FakeSqlExecutor
+from loom.testing import make
+from tests.helpers.authenticators import AcceptingAuthenticator
+from tests.helpers.sql import READER_ROLE, FakeSqlExecutor
 
-ROLES_CLAIM = "loom_sql_roles"
-"""The claim the SQL tests' tokens carry the caller's roles in."""
+ROLE_BINDING = AcceptingAuthenticator(make(Identity, subject="stub-user"))
+"""A mechanism supplied in code that binds the caller's roles."""
 
-ROLE_A = "role_viz_reader"
-ROLE_B = "role_viz_sales"
+ROLELESS = AcceptingAuthenticator(make(Identity, subject="stub-user"), provides_roles=False)
+"""A mechanism supplied in code that binds no role."""
+
+SQL_PATH = "/sql/analytics"
+"""The route the ``analytics`` connection is served on."""
+
+SELECT_ONE = {"sql": "SELECT 1"}
+"""The smallest body the SQL endpoint accepts."""
+
+EXTERNAL_ENDPOINT = make(SqlEndpointConfig, enabled=True, auth="external")
+"""An endpoint in the single-role ``auth: external`` shape."""
+
+EXTERNAL_CONNECTION = make(
+    SqlConnectionConfig,
+    allowed_roles=(),
+    default_role=READER_ROLE,
+    sql_endpoint=EXTERNAL_ENDPOINT,
+)
+"""A connection serving that endpoint: an empty allowlist plus ``default_role``."""
 
 
 class SqlApp(Protocol):
@@ -68,12 +87,40 @@ class RolesClient(Protocol):
 
 
 class PostedResult(Protocol):
-    """The response of the ``auth: external`` endpoint whose executor answers *result*."""
+    """The response of the ``auth: external`` endpoint whose executor answers one *value*.
 
-    def __call__(self, result: SqlQueryResult) -> httpx.Response: ...
+    The value fills the single row of a single ``v`` column of *column_type*.
+    """
+
+    def __call__(self, value: Any, column_type: str = ...) -> httpx.Response: ...
 
 
 class AuthenticatedClient(Protocol):
     """A client of a :class:`RolesApp` whose callers *authenticator* verifies."""
 
     def __call__(self, executor: FakeSqlExecutor, authenticator: Authenticator) -> TestClient: ...
+
+
+@dataclass(frozen=True, slots=True)
+class RolelessMechanism:
+    """An authentication mechanism that binds no role: its config, its code and its refusal."""
+
+    rest_auth: dict[str, Any]
+    authenticator: Authenticator | None
+    reason: str
+
+
+class SqlSection(Protocol):
+    """The YAML ``sql`` section of one ``analytics`` connection serving *endpoint*.
+
+    The connection is single-role (an empty allowlist plus ``default_role``)
+    unless *overrides* say otherwise.
+    """
+
+    def __call__(self, endpoint: dict[str, Any], **overrides: Any) -> dict[str, Any]: ...
+
+
+class PostSql(Protocol):
+    """``client``'s answer to :data:`SELECT_ONE` posted to :data:`SQL_PATH`, *body* on top."""
+
+    def __call__(self, client: TestClient, **body: Any) -> httpx.Response: ...

@@ -15,7 +15,7 @@ from tests.helpers.sql import (
     make_connection_config,
     make_sql_config,
 )
-from tests.unit.core.sql.conftest import ServiceFactory
+from tests.unit.core.sql.doubles import ServiceFactory
 
 
 class TestSqlCallIsolation:

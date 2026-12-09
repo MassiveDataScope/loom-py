@@ -12,12 +12,11 @@ from loom.composition import AiWiring
 from loom.core.config.errors import ConfigError
 from loom.core.model.redaction import Dsn
 from loom.core.observability.observability import Observability
-from loom.http.auth.config import JwtAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.fastapi.agents.publication import _bind_agent_surfaces
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.testing import make
-from tests.unit.http.doubles import SecretFile
+from tests.unit.http.doubles import HmacConfig
 
 
 class TestAgentSurfaceAudience:
@@ -42,9 +41,9 @@ class TestAgentSurfaceAudience:
         ids=["http", "a2a"],
     )
     def test_a_verified_agent_without_audience_is_refused(
-        self, ai_config: AiConfig, secret_file: SecretFile
+        self, ai_config: AiConfig, hmac_config: HmacConfig
     ) -> None:
-        jwt_config = JwtAuthConfig(secret_path=secret_file("k" * 32), algorithms=("HS256",))
+        jwt_config = hmac_config()
         auth = make(ResolvedAuth, authenticator=JwtAuthenticator(jwt_config), jwt_config=jwt_config)
         wiring = AiWiring(config=ai_config, agent_host=cast(Any, object()))
 

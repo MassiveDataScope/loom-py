@@ -18,7 +18,7 @@ from loom.core.log_names import LogField
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.event import HttpEvent
 from loom.testing import make
-from tests.helpers.asgi import AsgiRecorder, http_scope, ok_app
+from tests.helpers.asgi import AsgiRecorder, RecordingApp, http_scope
 from tests.helpers.authenticators import AcceptingAuthenticator, RefusingAuthenticator
 
 _REFUSED_CALL: dict[str, Any] = {"path": "/v1/catalog/search", "client": ("203.0.113.7", 54321)}
@@ -63,7 +63,9 @@ class TestAuthRejectionLogging:
     ) -> None:
         """Otherwise the signal drowns: every request would look like a refusal."""
         identity = make(Identity, subject="a@b.c", roles=("r",))
-        accepted = AuthenticationMiddleware(ok_app, authenticator=AcceptingAuthenticator(identity))
+        accepted = AuthenticationMiddleware(
+            RecordingApp(), authenticator=AcceptingAuthenticator(identity)
+        )
 
         with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
             await AsgiRecorder().call(accepted, http_scope(**_REFUSED_CALL))
@@ -72,7 +74,7 @@ class TestAuthRejectionLogging:
 
     async def test_an_excluded_path_is_not_logged(self, caplog: pytest.LogCaptureFixture) -> None:
         excluded = AuthenticationMiddleware(
-            ok_app, authenticator=RefusingAuthenticator(), exclude_paths=("/health",)
+            RecordingApp(), authenticator=RefusingAuthenticator(), exclude_paths=("/health",)
         )
 
         with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):

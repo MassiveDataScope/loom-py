@@ -18,6 +18,7 @@ from loom.rest.selection import InterfaceCompilationError
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.serverless.aws.lambda_.triggers.sqs import SQSBatch
+from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.lambda_jobs import jobs_trigger
 from tests.unit.serverless.aws.lambda_.http._clients import lambda_client
@@ -29,7 +30,6 @@ from tests.unit.serverless.aws.lambda_.http.doubles import (
     PUBLIC_AND_ADMIN,
     ContractProject,
     FunctionSecrets,
-    HeaderAuthenticator,
     NamedProject,
     OpenNamedProject,
     Serve,

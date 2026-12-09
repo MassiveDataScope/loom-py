@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,9 +20,11 @@ from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.composition import SQLITE_STORE, dynamodb_store, write_project
-
-if TYPE_CHECKING:
-    from tests.unit.rest.conftest import ComposeRest, InstallCapabilityDiscovery, RestrictedRecord
+from tests.unit.rest.doubles import (
+    ComposeRest,
+    InstallCapabilityDiscovery,
+    RestrictedRecord,
+)
 
 _DYNAMODB_STORE = dynamodb_store("capability_records")
 _LIST_REFUSAL = (
@@ -80,7 +82,7 @@ class TestGeneratedContracts:
     def test_default_dynamodb_crud_refuses_the_list_contract(
         self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
-        discover(RecordInterface)
+        discover(RecordInterface, models=(CapabilityRecord,))
 
         with pytest.raises(BootstrapError, match=_LIST_REFUSAL):
             compose_rest(_DYNAMODB_STORE)
@@ -90,7 +92,7 @@ class TestCompositionsAreIndependent:
     def test_sql_serves_all_routes_after_dynamodb_refuses(
         self, discover: InstallCapabilityDiscovery, compose_rest: ComposeRest
     ) -> None:
-        discover(RecordInterface)
+        discover(RecordInterface, models=(CapabilityRecord,))
 
         with pytest.raises(BootstrapError, match=_LIST_REFUSAL):
             compose_rest(_DYNAMODB_STORE)
@@ -128,7 +130,7 @@ class TestHandWrittenCapabilityDependency:
     def test_fails_at_create_app_on_a_backend_without_it(
         self, tmp_path: Path, discover: InstallCapabilityDiscovery, capability_scan_config: str
     ) -> None:
-        discover(_CountInterface)
+        discover(_CountInterface, models=(CapabilityRecord,))
         config_path = write_project(tmp_path, store=_DYNAMODB_STORE)
 
         with pytest.raises(BootstrapError, match="_CountRecords") as exc_info:
@@ -140,7 +142,7 @@ class TestHandWrittenCapabilityDependency:
     def test_boots_on_a_backend_that_binds_it(
         self, tmp_path: Path, discover: InstallCapabilityDiscovery, capability_scan_config: str
     ) -> None:
-        discover(_CountInterface)
+        discover(_CountInterface, models=(CapabilityRecord,))
         config_path = write_project(tmp_path, store=SQLITE_STORE)
 
         assert create_app(config_path, capability_scan_config) is not None
@@ -164,7 +166,7 @@ class TestModelBoundUseCaseWithoutARepository:
     ) -> None:
         """The implicit ``main_repo`` has no provider on ``none``; refuse at boot, not per
         request."""
-        discover(_EchoInterface)
+        discover(_EchoInterface, models=(CapabilityRecord,))
         config_path = write_project(tmp_path, store={"backend": "none"})
 
         with pytest.raises(ResolutionError, match="_EchoRecord") as exc_info:

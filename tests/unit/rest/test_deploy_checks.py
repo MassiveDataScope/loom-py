@@ -22,11 +22,10 @@ from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.config.overrides import load_application_config
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
-from loom.core.identity import Identity
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
-from loom.http.auth.abc import RequestCredentials
 from loom.http.fastapi.app import create_app
 from loom.rest.checks import AUDIENCE_CHECK, AUTHENTICATION_CHECK, ISSUER_CHECK, SCHEMA_CHECK
+from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import NO_DOCS, rest_check_ids, signed_cursors, write_project
 from tests.helpers.deploy_checks import write_failing_check_module
 from tests.helpers.loggers import CapturedLog
@@ -35,21 +34,8 @@ _CUSTOM_AUTH: dict[str, Any] = {**NO_DOCS, "auth": {"custom": True}}
 _PRODUCTION = "production"
 _TOKEN_SCOPE: dict[str, str] = {"audience": "demo-api", "issuer": "demo-idp"}
 _CHECKS_LOGGER = "loom.core.checks"
-
-
-class AcmeCodeHeaderAuthenticator:
-    """A mechanism supplied in code, unknown to the configuration."""
-
-    name = "header"
-    provides_roles = False
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        subject = credentials.header("x-subject")
-        return None if subject is None else Identity(subject=subject, mechanism=self.name)
-
-
-def _http(*interfaces: str, **options: Any) -> dict[str, Any]:
-    return {"trigger": {"source": "http", "interfaces": list(interfaces), **options}}
+_SILENCED_AUTHENTICATION = {"checks": {"silenced": [AUTHENTICATION_CHECK]}}
+_SILENCED_CURSOR_SIGNING = {"checks": {"silenced": [CURSOR_SIGNING_CHECK]}}
 
 
 class TestRestChecks:
@@ -105,7 +91,10 @@ class TestRestChecks:
     def test_a_function_auth_replacing_the_api_one_with_none_fails_e001(
         self, auth: dict[str, Any]
     ) -> None:
-        functions = {"public": _http("Orders"), "admin": _http("Admin", auth=auth)}
+        functions = {
+            "public": {"trigger": {"source": "http", "interfaces": ["Orders"]}},
+            "admin": {"trigger": {"source": "http", "interfaces": ["Admin"], "auth": auth}},
+        }
         document = {"app": {"rest": _CUSTOM_AUTH}, "lambda": {"functions": functions}}
 
         report = run_deploy_checks(ConfigContext.from_dict(document))
@@ -114,7 +103,12 @@ class TestRestChecks:
         assert result.message.endswith("is set in lambda.functions.admin.trigger.auth.")
 
     def test_a_function_auth_naming_a_mechanism_passes_e001(self) -> None:
-        functions = {"admin": _http("Admin", auth={"jwt": {"secret_path": "/k"}})}
+        trigger = {
+            "source": "http",
+            "interfaces": ["Admin"],
+            "auth": {"jwt": {"secret_path": "/k"}},
+        }
+        functions = {"admin": {"trigger": trigger}}
         document = {"app": {"rest": _CUSTOM_AUTH}, "lambda": {"functions": functions}}
 
         report = run_deploy_checks(ConfigContext.from_dict(document))
@@ -157,9 +151,7 @@ class TestCreateAppInADeployedEnvironment:
     def test_an_authenticator_declared_as_custom_starts_in_production(self, tmp_path: Path) -> None:
         config = write_project(tmp_path, rest=_CUSTOM_AUTH, settings=signed_cursors(tmp_path))
 
-        app = create_app(
-            config, environment=_PRODUCTION, authenticator=AcmeCodeHeaderAuthenticator()
-        )
+        app = create_app(config, environment=_PRODUCTION, authenticator=HeaderAuthenticator())
 
         assert app.title == "Loom API"
 
@@ -171,15 +163,19 @@ class TestCreateAppInADeployedEnvironment:
         )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
-            create_app(config, environment="staging", authenticator=AcmeCodeHeaderAuthenticator())
+            create_app(config, environment="staging", authenticator=HeaderAuthenticator())
 
         assert any(SCHEMA_CHECK in text for text in CapturedLog(caplog).rendered())
 
     def test_a_silenced_error_lets_the_app_start_and_is_logged(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        config = write_project(tmp_path, rest=NO_DOCS, settings=signed_cursors(tmp_path))
-        _merge_yaml(Path(config), {"checks": {"silenced": [AUTHENTICATION_CHECK]}})
+        config = write_project(
+            tmp_path,
+            rest=NO_DOCS,
+            settings=signed_cursors(tmp_path),
+            sections={"checks": {"silenced": [AUTHENTICATION_CHECK]}},
+        )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
             create_app(config, environment=_PRODUCTION)
@@ -197,18 +193,19 @@ class TestCursorSigningCheck:
         config = write_project(tmp_path, rest=_CUSTOM_AUTH)
 
         with pytest.raises(DeployCheckError) as caught:
-            create_app(config, environment=_PRODUCTION, authenticator=AcmeCodeHeaderAuthenticator())
+            create_app(config, environment=_PRODUCTION, authenticator=HeaderAuthenticator())
 
         assert [result.id for result in caught.value.results] == [CURSOR_SIGNING_CHECK]
 
     def test_silencing_the_check_lets_the_app_start_and_is_logged(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        config = write_project(tmp_path, rest=_CUSTOM_AUTH)
-        _merge_yaml(Path(config), {"checks": {"silenced": [CURSOR_SIGNING_CHECK]}})
+        config = write_project(
+            tmp_path, rest=_CUSTOM_AUTH, sections={"checks": {"silenced": [CURSOR_SIGNING_CHECK]}}
+        )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
-            create_app(config, environment=_PRODUCTION, authenticator=AcmeCodeHeaderAuthenticator())
+            create_app(config, environment=_PRODUCTION, authenticator=HeaderAuthenticator())
 
         silenced = CapturedLog(caplog).rendered(ChecksEvent.DEPLOY_SILENCED)
         assert any(CURSOR_SIGNING_CHECK in text for text in silenced)
@@ -217,7 +214,7 @@ class TestCursorSigningCheck:
 class TestAuthenticationSuppliedInCode:
     def test_an_authenticator_without_custom_true_is_refused(self, tmp_path: Path) -> None:
         config = write_project(tmp_path, rest=NO_DOCS)
-        authenticator = AcmeCodeHeaderAuthenticator()
+        authenticator = HeaderAuthenticator()
 
         with pytest.raises(ConfigError, match=r"app\.rest\.auth\.custom"):
             create_app(config, environment="development", authenticator=authenticator)
@@ -232,7 +229,7 @@ class TestAuthenticationSuppliedInCode:
         jwt = {"secret_path": "/k", "algorithms": ["HS256"], "audience": "demo"}
         rest = {**NO_DOCS, "auth": {"custom": True, "jwt": jwt}}
         config = write_project(tmp_path, rest=rest)
-        authenticator = AcmeCodeHeaderAuthenticator()
+        authenticator = HeaderAuthenticator()
 
         with pytest.raises(ConfigError, match="Exactly one"):
             create_app(config, environment="development", authenticator=authenticator)
@@ -292,25 +289,22 @@ class TestOverridesFromVariables:
 
 
 class TestCreateAppFromAConfigDirectory:
-    def test_the_overlay_of_the_environment_overrides_the_base(self, tmp_path: Path) -> None:
-        config_dir = _config_dir(tmp_path)
+    def test_the_overlay_of_the_environment_overrides_the_base(self, config_dir: Path) -> None:
 
         app = create_app(config_dir=str(config_dir), environment="development")
 
         assert app.title == "Local API"
 
     def test_the_variable_selects_the_overlay(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, config_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        config_dir = _config_dir(tmp_path)
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "development")
 
         app = create_app(config_dir=str(config_dir))
 
         assert app.title == "Local API"
 
-    def test_files_and_a_directory_together_are_refused(self, tmp_path: Path) -> None:
-        config_dir = _config_dir(tmp_path)
+    def test_files_and_a_directory_together_are_refused(self, config_dir: Path) -> None:
         base = str(config_dir / "base.yaml")
 
         with pytest.raises(ConfigError, match="config_dir"):
@@ -360,31 +354,16 @@ class EnvironmentInterface(RestInterface[str]):
 '''
 
 
-def _merge_yaml(path: Path, extra: dict[str, Any]) -> None:
-    document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    document.update(extra)
-    path.write_text(yaml.safe_dump(document), encoding="utf-8")
-
-
-def _config_dir(tmp_path: Path) -> Path:
-    """Turn the fixture project into ``base.yaml`` plus a development overlay."""
-    base = Path(write_project(tmp_path, rest={**NO_DOCS, "title": "Base API"}))
-    base.rename(tmp_path / "base.yaml")
-    (tmp_path / "development.yaml").write_text(
-        yaml.safe_dump({"app": {"rest": {"title": "Local API"}}}), encoding="utf-8"
-    )
-    return tmp_path
-
-
 class TestApplicationModuleChecks:
     def test_the_checks_of_the_application_modules_run_from_its_code_path(
         self, tmp_path: Path
     ) -> None:
         check = write_failing_check_module(tmp_path)
         area, key = check.trigger.split(".")
-        config = write_project(tmp_path, rest=NO_DOCS)
         checks = {**check.checks_section(), "silenced": [AUTHENTICATION_CHECK]}
-        _merge_yaml(Path(config), {"checks": checks, area: {key: True}})
+        config = write_project(
+            tmp_path, rest=NO_DOCS, sections={"checks": checks, area: {key: True}}
+        )
 
         with pytest.raises(DeployCheckError, match=check.check_id):
             create_app(config, environment=_PRODUCTION)
@@ -399,8 +378,9 @@ class TestUnknownConfigurationKeys:
             create_app(config, environment="development")
 
     def test_a_misspelt_celery_key_stops_startup(self, tmp_path: Path) -> None:
-        config = write_project(tmp_path, rest=NO_DOCS)
-        _merge_yaml(Path(config), {"celery": {"broker_urll": "memory://"}})
+        config = write_project(
+            tmp_path, rest=NO_DOCS, sections={"celery": {"broker_urll": "memory://"}}
+        )
 
         with pytest.raises(ConfigError, match="broker_urll"):
             create_app(config, environment="development")

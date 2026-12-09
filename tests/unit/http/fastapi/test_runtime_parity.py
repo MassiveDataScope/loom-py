@@ -3,26 +3,22 @@
 from __future__ import annotations
 
 import logging
+from contextlib import closing
 from http import HTTPStatus
 
 import pytest
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from loom.composition import create_app
+from loom.http.event import HttpEvent, HttpKey
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
-from loom.testing import LambdaTestClient
-from tests.unit.http.error_doubles import (
-    FAILED_QUERY,
-    FIXED_500,
-    LEAKY,
-    QUERY_MESSAGE,
-    TRACE_ID,
-    assert_misdeclaration_logged,
-)
-from tests.unit.http.fastapi.doubles import SourceProject
+from tests.helpers.asgi import TRACE_ID
+from tests.helpers.composition import ProjectFactory
+from tests.helpers.loggers import CapturedLog
+from tests.unit.http.error_doubles import FAILED_QUERY, FIXED_500, LEAKY, QUERY_MESSAGE
+from tests.unit.http.fastapi.doubles import ServeSource
 
 _APP_SOURCE = '''\
 """Application that answers a failed pricing query with its own HTTP declaration."""
@@ -149,75 +145,78 @@ class QueryInterface(RestInterface[str]):
     )
 '''
 
-_MISDECLARED = (
-    ("/queries/collide", "LEAKED-COLLISION", "CollidingQuery", "public_detail"),
-    ("/queries/bad-status", "LEAKED-STATUS", "BadStatusQuery", "http_status"),
-    ("/queries/raising-detail", "LEAKED-RAISE", "RaisingDetailQuery", "public_detail"),
-)
-
 
 class TestDeclaredStatusAcrossRuntimes:
-    def test_fastapi_and_lambda_answer_a_declared_error_the_same(
-        self, source_project: SourceProject
-    ) -> None:
-        """Both transports serve the use case through the same mapper."""
-        config = source_project("loom_declared_http", _APP_SOURCE)
-        fastapi_app = create_app(config, runtime=FastAPIRuntime(), environment="test")
-        handler = create_app(config, runtime=LambdaRuntime(), environment="test")
-        assert isinstance(fastapi_app, FastAPI)
-        assert isinstance(handler, LambdaHTTPHandler)
-        expected = {
-            "detail": {
-                "trace_id": TRACE_ID,
-                "code": "bad_gateway",
-                "message": QUERY_MESSAGE,
-                "failed": FAILED_QUERY,
-            }
-        }
-        try:
-            with (
-                TestClient(fastapi_app) as fastapi_client,
-                LambdaTestClient(handler) as lambda_client,
-            ):
-                headers = {"x-request-id": TRACE_ID}
-                fastapi_reply = fastapi_client.get("/queries/tasar-venta", headers=headers)
-                lambda_reply = lambda_client.get("/queries/tasar-venta", headers=headers)
-            assert (fastapi_reply.status_code, fastapi_reply.json()) == (502, expected)
-            assert (lambda_reply.status_code, lambda_reply.json()) == (502, expected)
-        finally:
-            handler.close()
+    def test_create_app_builds_a_fastapi_app(self, fixture_project: ProjectFactory) -> None:
+        app = create_app(
+            fixture_project(source=_APP_SOURCE), runtime=FastAPIRuntime(), environment="test"
+        )
 
-    def test_fastapi_and_lambda_answer_a_misdeclared_error_as_json_500(
-        self, source_project: SourceProject, caplog: pytest.LogCaptureFixture
+        assert isinstance(app, FastAPI)
+
+    def test_create_app_builds_a_lambda_handler(self, fixture_project: ProjectFactory) -> None:
+        config = fixture_project(source=_APP_SOURCE)
+
+        with closing(create_app(config, runtime=LambdaRuntime(), environment="test")) as handler:
+            assert isinstance(handler, LambdaHTTPHandler)
+
+    def test_a_declared_error_is_answered_through_the_mapper(self, serve: ServeSource) -> None:
+        client = serve(_APP_SOURCE)
+
+        reply = client.get("/queries/tasar-venta", headers={"x-request-id": TRACE_ID})
+
+        assert (reply.status_code, reply.json()) == (
+            502,
+            {
+                "detail": {
+                    "trace_id": TRACE_ID,
+                    "code": "bad_gateway",
+                    "message": QUERY_MESSAGE,
+                    "failed": FAILED_QUERY,
+                }
+            },
+        )
+
+    @pytest.mark.parametrize(
+        ("path", "leak", "class_name", "problem"),
+        [
+            ("/queries/collide", "LEAKED-COLLISION", "CollidingQuery", "public_detail"),
+            ("/queries/bad-status", "LEAKED-STATUS", "BadStatusQuery", "http_status"),
+            ("/queries/raising-detail", "LEAKED-RAISE", "RaisingDetailQuery", "public_detail"),
+        ],
+        ids=["colliding-key", "bad-status", "raising-detail"],
+    )
+    def test_a_misdeclared_error_is_a_logged_json_500(
+        self,
+        serve: ServeSource,
+        misdeclaration_log: CapturedLog,
+        caplog: pytest.LogCaptureFixture,
+        path: str,
+        leak: str,
+        class_name: str,
+        problem: str,
     ) -> None:
         """A bad declaration stays JSON, on both transports, and is logged once."""
-        config = source_project("loom_misdeclared_http", _MISDECLARED_APP_SOURCE)
-        fastapi_app = create_app(config, runtime=FastAPIRuntime(), environment="test")
-        handler = create_app(config, runtime=LambdaRuntime(), environment="test")
-        assert isinstance(fastapi_app, FastAPI)
-        assert isinstance(handler, LambdaHTTPHandler)
-        expected = {
-            "detail": {
-                "trace_id": TRACE_ID,
-                "code": "bad_gateway",
-                "message": FIXED_500,
-            }
+        client = serve(_MISDECLARED_APP_SOURCE)
+        caplog.clear()
+
+        with caplog.at_level(logging.ERROR, logger="loom.http.errors"):
+            reply = client.get(path, headers={"x-request-id": TRACE_ID})
+
+        assert reply.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+        assert reply.headers["content-type"].startswith("application/json")
+        assert reply.json() == {
+            "detail": {"trace_id": TRACE_ID, "code": "bad_gateway", "message": FIXED_500}
         }
-        try:
-            with (
-                TestClient(fastapi_app) as fastapi_client,
-                LambdaTestClient(handler) as lambda_client,
-                caplog.at_level(logging.ERROR, logger="loom.http.errors"),
-            ):
-                for client in (fastapi_client, lambda_client):
-                    for path, leak, class_name, problem in _MISDECLARED:
-                        caplog.clear()
-                        reply = client.get(path, headers={"x-request-id": TRACE_ID})
-                        assert reply.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-                        assert reply.headers["content-type"].startswith("application/json")
-                        assert reply.json() == expected
-                        assert leak not in reply.text
-                        assert LEAKY not in reply.text
-                        assert_misdeclaration_logged(caplog, class_name, problem, leak, LEAKY)
-        finally:
-            handler.close()
+        assert leak not in reply.text
+        assert LEAKY not in reply.text
+        assert misdeclaration_log.messages == [HttpEvent.HTTP_ERROR_MISDECLARED]
+        assert misdeclaration_log.levels(HttpEvent.HTTP_ERROR_MISDECLARED) == [logging.ERROR]
+        assert None not in misdeclaration_log.exception_types(HttpEvent.HTTP_ERROR_MISDECLARED)
+        assert misdeclaration_log.named(HttpEvent.HTTP_ERROR_MISDECLARED) == [
+            {HttpKey.ERROR_CLASS: class_name}
+        ]
+        [raised] = misdeclaration_log.exception_messages(HttpEvent.HTTP_ERROR_MISDECLARED)
+        assert problem in raised
+        assert leak not in f"{misdeclaration_log.rendered_text} {raised}"
+        assert LEAKY not in f"{misdeclaration_log.rendered_text} {raised}"

@@ -22,7 +22,7 @@ from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.app import create_app
-from tests.helpers.asgi import AsgiRecorder, ok_app
+from tests.helpers.asgi import TRACE_ID, AsgiRecorder, RecordingApp
 from tests.helpers.authenticators import (
     ROLES_HEADER,
     SUBJECT_HEADER,
@@ -33,7 +33,6 @@ from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.unit.http.auth.doubles import (
     GUARDED_PATH,
     OPEN_PATH,
-    TRACE_ID,
     GuardedApp,
     GuardedCall,
     GuardedGet,
@@ -145,7 +144,7 @@ class TestHeaderAuthentication:
 
     async def test_non_http_scopes_are_passed_through_untouched(self) -> None:
         """Lifespan and websocket scopes carry no credentials to authenticate."""
-        middleware = AuthenticationMiddleware(ok_app, authenticator=HeaderAuthenticator())
+        middleware = AuthenticationMiddleware(RecordingApp(), authenticator=HeaderAuthenticator())
 
         sent = await AsgiRecorder().call(middleware, {"type": "lifespan"})
 
@@ -158,7 +157,7 @@ class TestHeaderAuthentication:
         body = (
             b'{"detail":{"code":"unauthenticated",'
             b'"message":"Authentication required: missing or invalid credentials.",'
-            b'"trace_id":"trace-auth-1"}}'
+            b'"trace_id":"trace-0001"}}'
         )
         assert await guarded_call(HeaderAuthenticator()) == [
             {

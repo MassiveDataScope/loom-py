@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from typing import Any, ClassVar, Protocol
 
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
@@ -13,6 +14,10 @@ from loom.core.observability.event import LifecycleEvent
 from loom.core.stores import NullStorePlugin, StoreWiring
 from loom.core.stores.catalog import NO_CAPABILITIES, StoreCapabilities, StoreSpec
 from loom.core.stores.profile import StorePluginContext
+from loom.testing import LambdaTestClient
+
+HEALTH_PATH = "/health"
+"""Where every composed app answers its health probe."""
 
 
 class RecordingLifecycleObserver:
@@ -80,7 +85,16 @@ class FixedClock:
         return "2026-01-01T00:00:00Z"
 
 
-class SourceProject(Protocol):
-    """Write *source* as the importable *package* of a SQLite project; return its config path."""
+class ServeSource(Protocol):
+    """A client of an app serving *source*, composed for the runtime under test."""
 
-    def __call__(self, package: str, source: str) -> str: ...
+    def __call__(self, source: str) -> TestClient | LambdaTestClient: ...
+
+
+class GetHealth(Protocol):
+    """The status code and JSON body *app* answers ``GET`` :data:`HEALTH_PATH` with.
+
+    The probe runs inside the app lifespan.
+    """
+
+    def __call__(self, app: FastAPI) -> tuple[int, Any]: ...

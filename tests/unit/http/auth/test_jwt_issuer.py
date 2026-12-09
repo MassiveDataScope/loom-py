@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta
-from typing import Any
 
 import jwt as pyjwt
 import msgspec
@@ -29,29 +29,26 @@ from loom.http.auth.config import (
 from loom.http.auth.issuer import JwtIssuer
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.event import HttpEvent
+from loom.testing import make
+from loom.testing.jwt_auth import TEST_AUDIENCE, TEST_ISSUER, JwtTestAuth
 from tests.helpers.loggers import CapturedLog, install_subject_key, user_hash
 from tests.unit.http.auth.doubles import (
-    AUDIENCE,
-    ISSUER,
     KID,
-    ROLES_CLAIM,
     IssuerConfig,
     KeyMaterial,
 )
+from tests.unit.http.doubles import ROLES_CLAIM
 
-_SHARED_SECRET = "shared-secret-of-thirty-two-bytes"
 _BROKEN_PEM = "-----BEGIN PRIVATE KEY-----\nnot base64 at all\n-----END PRIVATE KEY-----"
 
 
-def _identity(**overrides: Any) -> Identity:
-    params: dict[str, Any] = {
-        "subject": "ada@example.com",
-        "roles": ("role_biz_sales", "role_biz_market"),
-        "attributes": {"store": "madrid"},
-        "mechanism": "jwt",
-    }
-    params.update(overrides)
-    return Identity(**params)
+_ADA = make(
+    Identity,
+    subject="ada@example.com",
+    roles=("role_biz_sales", "role_biz_market"),
+    attributes={"store": "madrid"},
+    mechanism="jwt",
+)
 
 
 class TestForIssuer:
@@ -65,8 +62,8 @@ class TestForIssuer:
         assert config.public_keys == {KID: JwtPublicKey(alg="EdDSA", pem=public)}
         assert config.algorithms == ()
         assert (config.audience, config.issuer, config.roles_claim) == (
-            AUDIENCE,
-            ISSUER,
+            TEST_AUDIENCE,
+            TEST_ISSUER,
             ROLES_CLAIM,
         )
         assert config.accepted_types == ("at+jwt",)
@@ -76,7 +73,7 @@ class TestForIssuer:
     ) -> None:
         private = KeyMaterial.ed25519().private_pem
         issuing = issuer_config(private, typ="at+jwt")
-        issued = JwtIssuer(issuing).issue(_identity())
+        issued = JwtIssuer(issuing).issue(_ADA)
         verifier = JwtAuthenticator(JwtAuthConfig.for_issuer(issuing))
         recovered = await verifier.authenticate(bearer(issued.token))
         assert recovered is not None
@@ -123,17 +120,19 @@ class TestForIssuer:
         with pytest.raises(ConfigError, match="reuses the issuer kid"):
             JwtAuthConfig.for_issuer(issuer, previous_keys=previous)
 
-    def test_a_symmetric_issuer_shares_its_secret(self, issuer_config: IssuerConfig) -> None:
-        issuer = issuer_config(_SHARED_SECRET, algorithm="HS256")
+    def test_a_symmetric_issuer_shares_its_secret(
+        self, issuer_config: IssuerConfig, jwt_auth: JwtTestAuth
+    ) -> None:
+        issuer = issuer_config(jwt_auth.secret, algorithm="HS256")
         config = JwtAuthConfig.for_issuer(issuer)
         assert config.secret is issuer.signing_key
         assert config.algorithms == ("HS256",)
 
     def test_previous_keys_are_refused_for_a_symmetric_issuer(
-        self, issuer_config: IssuerConfig
+        self, issuer_config: IssuerConfig, jwt_auth: JwtTestAuth
     ) -> None:
         previous_public = KeyMaterial.ed25519().public_pem
-        issuer = issuer_config(_SHARED_SECRET, algorithm="HS256")
+        issuer = issuer_config(jwt_auth.secret, algorithm="HS256")
         previous = {"old": JwtPublicKey(alg="EdDSA", pem=previous_public)}
         with pytest.raises(ConfigError, match="asymmetric issuer only"):
             JwtAuthConfig.for_issuer(issuer, previous_keys=previous)
@@ -154,7 +153,7 @@ class TestIssuerContract:
         private = KeyMaterial.ed25519().private_pem
         before = time.time()
 
-        issued = JwtIssuer(issuer_config(private)).issue(_identity())
+        issued = JwtIssuer(issuer_config(private)).issue(_ADA)
 
         assert isinstance(issued, IssuedToken)
         assert issued.token.count(".") == 2
@@ -166,7 +165,7 @@ class TestIssuerContract:
     ) -> None:
         install_subject_key()
         private = KeyMaterial.ed25519().private_pem
-        identity = _identity()
+        identity = _ADA
 
         JwtIssuer(issuer_config(private)).issue(identity)
 
@@ -177,8 +176,8 @@ class TestIssuerContract:
         private = KeyMaterial.ed25519().private_pem
         issuer = JwtIssuer(issuer_config(private))
 
-        first = issuer.issue(_identity())
-        second = issuer.issue(_identity())
+        first = issuer.issue(_ADA)
+        second = issuer.issue(_ADA)
 
         assert first.jti != second.jti
 
@@ -190,13 +189,13 @@ class TestIssuerRoundTrip:
         """Without this, the attributes projection can break and nobody notices."""
         key = KeyMaterial.ed25519()
         private, public = key.private_pem, key.public_pem
-        issued = JwtIssuer(issuer_config(private)).issue(_identity())
+        issued = JwtIssuer(issuer_config(private)).issue(_ADA)
         authenticator = JwtAuthenticator(
             JwtAuthConfig(
                 public_keys={KID: public},
                 algorithms=("EdDSA",),
-                audience=AUDIENCE,
-                issuer=ISSUER,
+                audience=TEST_AUDIENCE,
+                issuer=TEST_ISSUER,
                 roles_claim=ROLES_CLAIM,
             )
         )
@@ -240,8 +239,10 @@ class TestIssuerRefusesUnsafeIdentities:
         private = KeyMaterial.ed25519().private_pem
         issuer = JwtIssuer(issuer_config(private))
 
-        issued = issuer.issue(_identity(attributes={"sub": "someone-else"}))
-        claims = pyjwt.decode(issued.token, options={"verify_signature": False}, audience=AUDIENCE)
+        issued = issuer.issue(replace(_ADA, attributes={"sub": "someone-else"}))
+        claims = pyjwt.decode(
+            issued.token, options={"verify_signature": False}, audience=TEST_AUDIENCE
+        )
 
         assert claims["sub"] == "ada@example.com"
         assert claims[f"{ATTRIBUTE_CLAIM_PREFIX}sub"] == "someone-else"
@@ -252,14 +253,16 @@ class TestIssuerRefusesUnsafeIdentities:
         key = KeyMaterial.ed25519()
         private, public = key.private_pem, key.public_pem
         issued = JwtIssuer(issuer_config(private)).issue(
-            _identity(roles=("role_biz_sales",), attributes={ROLES_CLAIM: "role_data_developer"})
+            replace(
+                _ADA, roles=("role_biz_sales",), attributes={ROLES_CLAIM: "role_data_developer"}
+            )
         )
         authenticator = JwtAuthenticator(
             JwtAuthConfig(
                 public_keys={KID: public},
                 algorithms=("EdDSA",),
-                audience=AUDIENCE,
-                issuer=ISSUER,
+                audience=TEST_AUDIENCE,
+                issuer=TEST_ISSUER,
                 roles_claim=ROLES_CLAIM,
             )
         )
@@ -275,7 +278,7 @@ class TestIssuerRefusesUnsafeIdentities:
         private = KeyMaterial.ed25519().private_pem
         issuer = JwtIssuer(issuer_config(private))
 
-        roleless = _identity(roles=())
+        roleless = replace(_ADA, roles=())
 
         with pytest.raises(InternalError, match="roles"):
             issuer.issue(roleless)
@@ -284,7 +287,7 @@ class TestIssuerRefusesUnsafeIdentities:
         private = KeyMaterial.ed25519().private_pem
         issuer = JwtIssuer(issuer_config(private))
 
-        anonymous = _identity(subject="")
+        anonymous = replace(_ADA, subject="")
 
         with pytest.raises(ValueError, match="subject"):
             issuer.issue(anonymous)
@@ -296,10 +299,10 @@ class TestIssuerRefusesUnsafeIdentities:
         private = KeyMaterial.ed25519().private_pem
         issuer = JwtIssuer(issuer_config(private, ttl_seconds=900))
 
-        shorter = issuer.issue(_identity(), ttl=timedelta(seconds=60))
+        shorter = issuer.issue(_ADA, ttl=timedelta(seconds=60))
         assert shorter.expires_at.timestamp() <= time.time() + 60 + 1
 
-        identity = _identity()
+        identity = _ADA
         a_year = timedelta(days=365)
 
         with pytest.raises(ValueError, match="ttl"):
@@ -307,8 +310,10 @@ class TestIssuerRefusesUnsafeIdentities:
 
 
 class TestIssuerSigningConfiguration:
-    def test_symmetric_signing_takes_a_shared_secret(self, issuer_config: IssuerConfig) -> None:
-        config = issuer_config(_SHARED_SECRET, algorithm="HS256")
+    def test_symmetric_signing_takes_a_shared_secret(
+        self, issuer_config: IssuerConfig, jwt_auth: JwtTestAuth
+    ) -> None:
+        config = issuer_config(jwt_auth.secret, algorithm="HS256")
 
         assert config.algorithm == "HS256"
 
@@ -328,10 +333,10 @@ class TestIssuerSigningConfiguration:
             issuer_config(private, algorithm="HS256")
 
     def test_a_shared_secret_cannot_sign_with_an_asymmetric_algorithm(
-        self, issuer_config: IssuerConfig
+        self, issuer_config: IssuerConfig, jwt_auth: JwtTestAuth
     ) -> None:
         with pytest.raises(ConfigError, match="EdDSA needs a PEM private key"):
-            issuer_config(_SHARED_SECRET, algorithm="EdDSA")
+            issuer_config(jwt_auth.secret, algorithm="EdDSA")
 
     def test_a_public_key_cannot_sign(self, issuer_config: IssuerConfig) -> None:
         public = KeyMaterial.ed25519().public_pem
@@ -345,8 +350,8 @@ class TestIssuerSigningConfiguration:
             {
                 "signing_key": private,
                 "algorithm": "EdDSA",
-                "audience": AUDIENCE,
-                "issuer": ISSUER,
+                "audience": TEST_AUDIENCE,
+                "issuer": TEST_ISSUER,
                 "roles_claim": ROLES_CLAIM,
             },
             JwtIssuerConfig,
@@ -373,14 +378,14 @@ class TestIssuerKeyRotation:
         old_private, old_public = old_key.private_pem, old_key.public_pem
         new_key = KeyMaterial.ed25519()
         new_private, new_public = new_key.private_pem, new_key.public_pem
-        old_token = JwtIssuer(issuer_config(old_private, kid="2026-07")).issue(_identity())
-        new_token = JwtIssuer(issuer_config(new_private, kid="2026-08")).issue(_identity())
+        old_token = JwtIssuer(issuer_config(old_private, kid="2026-07")).issue(_ADA)
+        new_token = JwtIssuer(issuer_config(new_private, kid="2026-08")).issue(_ADA)
         authenticator = JwtAuthenticator(
             JwtAuthConfig(
                 public_keys={"2026-07": old_public, "2026-08": new_public},
                 algorithms=("EdDSA",),
-                audience=AUDIENCE,
-                issuer=ISSUER,
+                audience=TEST_AUDIENCE,
+                issuer=TEST_ISSUER,
                 roles_claim=ROLES_CLAIM,
             )
         )
@@ -396,18 +401,16 @@ class TestIssuerKeyRotation:
         rsa_private, rsa_public = rsa_key.private_pem, rsa_key.public_pem
         ed_key = KeyMaterial.ed25519()
         ed_private, ed_public = ed_key.private_pem, ed_key.public_pem
-        rsa_token = JwtIssuer(issuer_config(rsa_private, algorithm="RS256", kid="rsa")).issue(
-            _identity()
-        )
-        ed_token = JwtIssuer(issuer_config(ed_private, kid="ed")).issue(_identity())
+        rsa_token = JwtIssuer(issuer_config(rsa_private, algorithm="RS256", kid="rsa")).issue(_ADA)
+        ed_token = JwtIssuer(issuer_config(ed_private, kid="ed")).issue(_ADA)
         authenticator = JwtAuthenticator(
             JwtAuthConfig(
                 public_keys={
                     "rsa": JwtPublicKey(alg="RS256", pem=rsa_public),
                     "ed": JwtPublicKey(alg="EdDSA", pem=ed_public),
                 },
-                audience=AUDIENCE,
-                issuer=ISSUER,
+                audience=TEST_AUDIENCE,
+                issuer=TEST_ISSUER,
                 roles_claim=ROLES_CLAIM,
             )
         )
@@ -421,14 +424,12 @@ class TestIssuerKeyRotation:
         """RFC 8725 section 3.1: a PS256 token is refused by a key published for RS256."""
         rsa_key = KeyMaterial.rsa()
         rsa_private, rsa_public = rsa_key.private_pem, rsa_key.public_pem
-        ps_token = JwtIssuer(issuer_config(rsa_private, algorithm="PS256", kid="rsa")).issue(
-            _identity()
-        )
+        ps_token = JwtIssuer(issuer_config(rsa_private, algorithm="PS256", kid="rsa")).issue(_ADA)
         authenticator = JwtAuthenticator(
             JwtAuthConfig(
                 public_keys={"rsa": JwtPublicKey(alg="RS256", pem=rsa_public)},
-                audience=AUDIENCE,
-                issuer=ISSUER,
+                audience=TEST_AUDIENCE,
+                issuer=TEST_ISSUER,
                 roles_claim=ROLES_CLAIM,
             )
         )
@@ -441,13 +442,13 @@ class TestIssuerKeyRotation:
         """Try-all-keys would break the algorithm-to-key-family binding."""
         private = KeyMaterial.ed25519().private_pem
         other_public = KeyMaterial.ed25519().public_pem
-        token = JwtIssuer(issuer_config(private, kid="unregistered")).issue(_identity())
+        token = JwtIssuer(issuer_config(private, kid="unregistered")).issue(_ADA)
         authenticator = JwtAuthenticator(
             JwtAuthConfig(
                 public_keys={"2026-08": other_public},
                 algorithms=("EdDSA",),
-                audience=AUDIENCE,
-                issuer=ISSUER,
+                audience=TEST_AUDIENCE,
+                issuer=TEST_ISSUER,
                 roles_claim=ROLES_CLAIM,
             )
         )
@@ -459,7 +460,7 @@ class TestIssuerKeyRotation:
     ) -> None:
         private = KeyMaterial.ed25519().private_pem
 
-        issued = JwtIssuer(issuer_config(private)).issue(_identity())
+        issued = JwtIssuer(issuer_config(private)).issue(_ADA)
 
         assert pyjwt.get_unverified_header(issued.token)["kid"] == KID
 
@@ -469,9 +470,13 @@ class TestIssuerAttributeClaims:
         """The issuer cannot know the verifier's roles claim, so no attribute may
         land as a top-level name: prefixing makes the injection impossible."""
         private = KeyMaterial.ed25519().private_pem
-        issued = JwtIssuer(issuer_config(private)).issue(_identity(attributes={"store": "madrid"}))
+        issued = JwtIssuer(issuer_config(private)).issue(
+            replace(_ADA, attributes={"store": "madrid"})
+        )
 
-        claims = pyjwt.decode(issued.token, options={"verify_signature": False}, audience=AUDIENCE)
+        claims = pyjwt.decode(
+            issued.token, options={"verify_signature": False}, audience=TEST_AUDIENCE
+        )
 
         assert "store" not in claims
         assert claims[f"{ATTRIBUTE_CLAIM_PREFIX}store"] == "madrid"
@@ -483,13 +488,13 @@ class TestIssuerAttributeClaims:
         key = KeyMaterial.ed25519()
         private, public = key.private_pem, key.public_pem
         issuer = JwtIssuer(issuer_config(private, roles_claim="other_claim"))
-        issued = issuer.issue(_identity(attributes={ROLES_CLAIM: "role_data_developer"}))
+        issued = issuer.issue(replace(_ADA, attributes={ROLES_CLAIM: "role_data_developer"}))
         authenticator = JwtAuthenticator(
             JwtAuthConfig(
                 public_keys={KID: public},
                 algorithms=("EdDSA",),
-                audience=AUDIENCE,
-                issuer=ISSUER,
+                audience=TEST_AUDIENCE,
+                issuer=TEST_ISSUER,
                 roles_claim=ROLES_CLAIM,
             )
         )
@@ -504,7 +509,7 @@ class TestIssuerAttributeClaims:
         private = KeyMaterial.ed25519().private_pem
         issuer = JwtIssuer(issuer_config(private))
 
-        listed = _identity(attributes={"store": ["madrid", "role_data_developer"]})
+        listed = replace(_ADA, attributes={"store": ["madrid", "role_data_developer"]})
 
         with pytest.raises(ValueError, match="string"):
             issuer.issue(listed)
@@ -513,7 +518,7 @@ class TestIssuerAttributeClaims:
         private = KeyMaterial.ed25519().private_pem
         issuer = JwtIssuer(issuer_config(private))
 
-        prefixed = _identity(attributes={f"{ATTRIBUTE_CLAIM_PREFIX}store": "madrid"})
+        prefixed = replace(_ADA, attributes={f"{ATTRIBUTE_CLAIM_PREFIX}store": "madrid"})
 
         with pytest.raises(ValueError, match=ATTRIBUTE_CLAIM_PREFIX):
             issuer.issue(prefixed)
@@ -521,13 +526,13 @@ class TestIssuerAttributeClaims:
 
 class TestIssuerSymmetricSecret:
     def test_a_symmetric_secret_is_shown_by_no_serializer(
-        self, issuer_config: IssuerConfig
+        self, issuer_config: IssuerConfig, jwt_auth: JwtTestAuth
     ) -> None:
-        config = issuer_config(_SHARED_SECRET, algorithm="HS256")
+        config = issuer_config(jwt_auth.secret, algorithm="HS256")
 
-        assert _SHARED_SECRET not in repr(config)
+        assert jwt_auth.secret not in repr(config)
         assert dump_config(config)["signing_key"] == "***"
-        assert config.signing_key.reveal() == _SHARED_SECRET
+        assert config.signing_key.reveal() == jwt_auth.secret
 
 
 class TestIssuerStartupChecks:
@@ -564,12 +569,12 @@ class TestIssuerStartupChecks:
         config = JwtAuthConfig(
             public_keys={KID: public},
             algorithms=("EdDSA",),
-            audience=AUDIENCE,
-            issuer=ISSUER,
+            audience=TEST_AUDIENCE,
+            issuer=TEST_ISSUER,
             roles_claim=ROLES_CLAIM,
         )
         authenticator = JwtAuthenticator(config)
-        foreign = JwtIssuer(issuer_config(private, kid="injected")).issue(_identity())
+        foreign = JwtIssuer(issuer_config(private, kid="injected")).issue(_ADA)
 
         config.public_keys["injected"] = foreign_public
 
@@ -579,7 +584,10 @@ class TestIssuerStartupChecks:
         """A config a dump cannot encode breaks every diagnostic that reports it."""
         public = KeyMaterial.ed25519().public_pem
         config = JwtAuthConfig(
-            public_keys={KID: public}, algorithms=("EdDSA",), audience=AUDIENCE, issuer=ISSUER
+            public_keys={KID: public},
+            algorithms=("EdDSA",),
+            audience=TEST_AUDIENCE,
+            issuer=TEST_ISSUER,
         )
 
         assert msgspec.json.encode(config)
@@ -610,13 +618,13 @@ class TestIssuerConstructionFailures:
         key = KeyMaterial.ed25519()
         private, public = key.private_pem, key.public_pem
         other_public = KeyMaterial.ed25519().public_pem
-        issued = JwtIssuer(issuer_config(private, kid=None)).issue(_identity())
+        issued = JwtIssuer(issuer_config(private, kid=None)).issue(_ADA)
         authenticator = JwtAuthenticator(
             JwtAuthConfig(
                 public_keys={"2026-07": other_public, "2026-08": public},
                 algorithms=("EdDSA",),
-                audience=AUDIENCE,
-                issuer=ISSUER,
+                audience=TEST_AUDIENCE,
+                issuer=TEST_ISSUER,
                 roles_claim=ROLES_CLAIM,
             )
         )
@@ -655,16 +663,15 @@ class TestIssuedType:
     async def test_the_issuer_stamps_the_type_the_verifier_requires(
         self, bearer: Callable[[str], RequestCredentials], issuer_config: IssuerConfig
     ) -> None:
-
         config = issuer_config("k" * 32, "HS256", typ="at+jwt")
         issuer = JwtIssuer(config)
         verifier = JwtAuthenticator(JwtAuthConfig.for_issuer(config))
-        token = issuer.issue(Identity(subject="ada", roles=("r",), mechanism="jwt")).token
+        token = issuer.issue(_ADA).token
 
         assert pyjwt.get_unverified_header(token)["typ"] == "at+jwt"
         identity = await verifier.authenticate(bearer(token))
         assert identity is not None
-        assert identity.subject == "ada"
+        assert identity.subject == "ada@example.com"
 
 
 class TestIssuerFields:
@@ -737,9 +744,8 @@ class TestIssuingFailureLog:
             raise ValueError("backend detail")
 
         monkeypatch.setattr(issuer._jwt, "encode", broken)
-        identity = Identity(subject="u", roles=("r",), mechanism="jwt")
         with caplog.at_level("ERROR"), pytest.raises(RuntimeError):
-            issuer.issue(identity)
+            issuer.issue(_ADA)
 
         record = next(r for r in caplog.records if r.msg == HttpEvent.TOKEN_SIGNING_FAILED)
         assert record.exc_info is None

@@ -16,7 +16,7 @@ from loom.core.stores.sql.abc import (
 from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.testing import make
 from tests.helpers.sql import FakeSqlExecutor
-from tests.unit.core.sql.conftest import ServiceFactory
+from tests.unit.core.sql.doubles import ServiceFactory
 
 
 class TestSqlRolePolicy:

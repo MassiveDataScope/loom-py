@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import Callable
 from typing import Any
 
-import pydantic
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -28,13 +27,8 @@ from loom.testing import make
 from tests.helpers.compiled_routes import (
     MountedApp,
     SelectRoutes,
-    compile_columns,
-    mounted_app,
-    select_routes,
 )
-from tests.unit.http.fastapi.rest.doubles import ItemsClient
-
-__all__ = ["compile_columns", "mounted_app", "select_routes"]
+from tests.unit.http.fastapi.rest.doubles import ItemsClient, NamedPayload
 
 
 @pytest.fixture
@@ -84,17 +78,13 @@ def items_client(select_routes: SelectRoutes) -> ItemsClient:
     return build
 
 
-class _Payload(pydantic.BaseModel):
-    name: str
-
-
 @pytest.fixture
 def validated_body_client() -> TestClient:
     app = FastAPI()
     register_error_handlers(app)
 
     @app.post("/payload")
-    async def payload(body: _Payload) -> dict[str, str]:
+    async def payload(body: NamedPayload) -> dict[str, str]:
         return {"name": body.name}
 
     return TestClient(app)

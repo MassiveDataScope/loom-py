@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 import msgspec
 import pytest
@@ -33,8 +33,6 @@ from loom.core.stores import SERVER_PROFILE
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.abc import UnitOfWorkFactory
 from loom.testing.jobs import RecordingJobTransport
-
-ProjectFactory = Callable[..., str]
 
 NO_DOCS: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
 """An ``app.rest`` section publishing no schema and no docs, as a deployed API does."""
@@ -205,6 +203,8 @@ def write_project(
     route_path: str = "/",
     id_field: str = _AUTOINCREMENT_ID_FIELD,
     with_cached_model: bool = False,
+    source: str | None = None,
+    sections: Mapping[str, Any] | None = None,
 ) -> str:
     """Write the fixture module plus a YAML config and return the config path.
 
@@ -227,6 +227,8 @@ def write_project(
         with_cached_model: Add a second model served by a ``@cached``
             SQLAlchemy repository that counts its reads in ``CACHED_READS``,
             with auto-CRUD routes under ``CACHED_RECORDS_PREFIX``.
+        source: The module source to write instead of the generated fixture app.
+        sections: Further top-level sections, such as ``checks`` or ``celery``.
 
     Returns:
         Path of the written YAML config file.
@@ -234,7 +236,8 @@ def write_project(
     module = (
         f"{_MODULE_PREFIX}_{_NON_IDENTIFIER.sub('_', f'{tmp_path.parent.name}_{tmp_path.name}')}"
     )
-    source = _APP_SOURCE.format(prefix=prefix, route_path=route_path, id_field=id_field)
+    if source is None:
+        source = _APP_SOURCE.format(prefix=prefix, route_path=route_path, id_field=id_field)
     if with_cached_model:
         source += _CACHED_MODEL_SOURCE.format(cached_prefix=CACHED_RECORDS_PREFIX)
     package = tmp_path / module
@@ -260,9 +263,33 @@ def write_project(
         config["sql"] = sql
     if observability is not None:
         config["observability"] = observability
+    config.update(sections or {})
     config_path = tmp_path / "app.yaml"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     return str(config_path)
+
+
+class ProjectFactory(Protocol):
+    """Write a fixture project in its own directory *name*; see :func:`write_project`."""
+
+    def __call__(
+        self,
+        name: str = ...,
+        *,
+        rest: dict[str, Any] | None = ...,
+        sql: dict[str, Any] | None = ...,
+        observability: dict[str, Any] | None = ...,
+        settings: dict[str, Any] | None = ...,
+        store: Mapping[str, object] | None = ...,
+        cache: dict[str, Any] | None = ...,
+        identity: dict[str, Any] | None = ...,
+        prefix: str = ...,
+        route_path: str = ...,
+        id_field: str = ...,
+        with_cached_model: bool = ...,
+        source: str | None = ...,
+        sections: Mapping[str, Any] | None = ...,
+    ) -> str: ...
 
 
 def composition_project(

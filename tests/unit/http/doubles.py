@@ -13,12 +13,10 @@ from starlette.requests import Request
 
 from loom.core.tracing import get_trace_id
 from loom.http.auth.abc import Authenticator
+from loom.http.auth.config import JwtAuthConfig
 
-HS256_SECRET = "unit-test-secret-of-thirty-two-bytes"
-"""The shared HS256 key a :class:`SecretFile` holds unless told otherwise."""
-
-JWT_AUDIENCE = "loom-api"
-"""The audience the HTTP tests' JWT sections and tokens name."""
+ROLES_CLAIM = "loom_sql_roles"
+"""The claim the HTTP tests' tokens carry the caller's roles in."""
 
 
 class CorsClient(Protocol):
@@ -40,7 +38,7 @@ class SecretFile(Protocol):
 
 
 class JwtSection(Protocol):
-    """An ``app.rest.auth.jwt`` section verifying :data:`HS256_SECRET`, with *overrides*."""
+    """An ``app.rest.auth.jwt`` section verifying the ``jwt_auth`` secret, with *overrides*."""
 
     def __call__(self, **overrides: Any) -> dict[str, Any]: ...
 
@@ -84,3 +82,12 @@ class TraceCapturingApp:
         logging.getLogger("tests.middleware").info("rest.request_seen")
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b""})
+
+
+class HmacConfig(Protocol):
+    """A :class:`JwtAuthConfig` verifying HS256 with a file holding *secret*, with *overrides*.
+
+    The secret defaults to the ``jwt_auth`` one, which ``sign`` signs with.
+    """
+
+    def __call__(self, secret: str | bytes = ..., /, **overrides: Any) -> JwtAuthConfig: ...

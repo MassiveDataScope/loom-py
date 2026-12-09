@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -12,6 +11,7 @@ from prometheus_client import CollectorRegistry
 from starlette.responses import PlainTextResponse
 
 from loom.prometheus import PrometheusMiddleware
+from tests.helpers.asgi import AsgiRecorder, RecordingApp
 
 _UNMATCHED_PATH_TEMPLATE = "__unmatched__"
 RecordedSamples = Callable[[str], list[tuple[dict[str, str], float]]]
@@ -98,18 +98,10 @@ class TestPrometheusMiddlewareHTTP:
 class TestPrometheusMiddlewareNonHTTP:
     @pytest.mark.asyncio
     async def test_non_http_scope_passed_through(self) -> None:
-        called: list[bool] = []
+        app = RecordingApp()
 
-        async def app(scope: Any, receive: Any, send: Any) -> None:
-            called.append(True)
+        await AsgiRecorder().call(
+            PrometheusMiddleware(app, registry=CollectorRegistry()), {"type": "lifespan"}
+        )
 
-        async def _null_receive() -> dict[str, Any]:
-            return {}
-
-        async def _null_send(message: Any) -> None:
-            pass
-
-        registry = CollectorRegistry()
-        mw = PrometheusMiddleware(app, registry=registry)
-        await mw({"type": "lifespan"}, _null_receive, _null_send)
-        assert called == [True]
+        assert app.scopes == [{"type": "lifespan"}]

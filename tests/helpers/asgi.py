@@ -11,9 +11,13 @@ from starlette.responses import Response
 
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.http.asgi import BodySizeLimitMiddleware, BodyTooLarge
+from loom.testing import make
 from tests.helpers.authenticators import SUBJECT_HEADER
 
 _ASGIApp = Callable[[Any, Any, Any], Awaitable[None]]
+
+TRACE_ID = "trace-0001"
+"""The trace id a test serves its requests under, so an expected body is a literal."""
 
 
 def http_scope(**overrides: Any) -> dict[str, Any]:
@@ -21,23 +25,40 @@ def http_scope(**overrides: Any) -> dict[str, Any]:
     return {"type": "http", "method": "GET", "path": "/", "headers": [], **overrides}
 
 
-async def ok_app(scope: Any, receive: Any, send: Any) -> None:
-    """ASGI app starting a ``200`` response, the route a middleware lets through."""
-    await send({"type": "http.response.start", "status": 200, "headers": []})
+class RecordingApp:
+    """ASGI app that keeps every scope it serves and starts a *status* response for each.
+
+    Args:
+        status: The status every response starts with.
+    """
+
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+        self.scopes: list[dict[str, Any]] = []
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        """Keep *scope* and start the response."""
+        self.scopes.append(scope)
+        await send({"type": "http.response.start", "status": self.status, "headers": []})
 
 
 class AsgiRecorder:
     """Drives an ASGI app directly and keeps every message it sends.
 
-    Its ``receive`` never yields a body: the apps driven through it read none.
+    Args:
+        body: The whole request body ``receive`` delivers; without one it
+            reports the client gone, for apps that read no body.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, body: bytes | None = None) -> None:
         self.sent: list[dict[str, Any]] = []
+        self._body = body
 
     async def receive(self) -> dict[str, Any]:
-        """Report the client gone: there is no request body to deliver."""
-        return {"type": "http.disconnect"}
+        """Deliver the request body in one message, or report the client gone."""
+        if self._body is None:
+            return {"type": "http.disconnect"}
+        return {"type": "http.request", "body": self._body, "more_body": False}
 
     async def send(self, message: dict[str, Any]) -> None:
         """Keep *message*."""
@@ -114,7 +135,7 @@ class HeaderIdentityMiddleware:
             await self._app(scope, receive, send)
             return
         await FixedIdentityMiddleware(
-            self._app, identity=Identity(subject=subject, mechanism="header")
+            self._app, identity=make(Identity, subject=subject, mechanism="header")
         )(scope, receive, send)
 
 

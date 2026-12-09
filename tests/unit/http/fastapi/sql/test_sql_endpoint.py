@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from http import HTTPStatus
 from typing import Any
 
+import msgspec
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -31,12 +32,16 @@ from tests.helpers.deep_json import assert_too_deep_for_msgspec, fixed_thread_st
 from tests.helpers.sql import (
     FakeSqlExecutor,
     make_connection_config,
-    make_external_connection,
     make_sql_config,
 )
 from tests.unit.http.doubles import AsgiClient
 from tests.unit.http.fastapi.doubles import RecordingLifecycleObserver
-from tests.unit.http.fastapi.sql.doubles import ExternalClient, SqlApp
+from tests.unit.http.fastapi.sql.doubles import (
+    EXTERNAL_CONNECTION,
+    SQL_PATH,
+    ExternalClient,
+    SqlApp,
+)
 
 _MALFORMED_BODY_MESSAGE = "Request body is not valid JSON"
 
@@ -47,7 +52,7 @@ class TestSqlEndpointEnvelope:
     ) -> None:
         """A successful SELECT responds the single envelope with columns, rows, paging."""
         client = external_client(FakeSqlExecutor())
-        response = client.post("/sql/analytics", json={"sql": "SELECT id, name FROM t"})
+        response = client.post(SQL_PATH, json={"sql": "SELECT id, name FROM t"})
         assert (response.status_code, response.json()) == (
             200,
             {
@@ -80,7 +85,7 @@ class TestSqlEndpointEnvelope:
         executor = FakeSqlExecutor()
         client = external_client(executor)
         client.post(
-            "/sql/analytics",
+            SQL_PATH,
             json={
                 "sql": "SELECT {x:Int64}",
                 "parameters": {"x": 1},
@@ -102,7 +107,7 @@ class TestSqlEndpointMounting:
     def test_does_not_mount_connections_with_endpoint_disabled(self, sql_app: SqlApp) -> None:
         """A connection without ``enabled: true`` exposes no HTTP route (double opt-in)."""
         config = make_sql_config(
-            analytics=make_external_connection(),
+            analytics=EXTERNAL_CONNECTION,
             reporting=make_connection_config(),
         )
         app = sql_app(config, {"analytics": FakeSqlExecutor(), "reporting": FakeSqlExecutor()})
@@ -113,7 +118,7 @@ class TestSqlEndpointMounting:
     def test_does_not_mount_enabled_connections_without_auth_field(self, sql_app: SqlApp) -> None:
         """``enabled: true`` without an explicit ``auth`` does NOT mount (B2 resolved)."""
         config = make_sql_config(
-            analytics=make_external_connection(),
+            analytics=EXTERNAL_CONNECTION,
             reporting=make_connection_config(
                 allowed_roles=(), sql_endpoint=SqlEndpointConfig(enabled=True)
             ),
@@ -130,9 +135,7 @@ class TestSqlEndpointRoleGate:
     ) -> None:
         """A role outside the allowlist responds 403 with the HttpErrorMapper body."""
         client = external_client(FakeSqlExecutor())
-        response = client.post(
-            "/sql/analytics", json={"sql": "SELECT 1", "roles": ["role_intruder"]}
-        )
+        response = client.post(SQL_PATH, json={"sql": "SELECT 1", "roles": ["role_intruder"]})
         detail = response.json()["detail"]
         assert (response.status_code, detail["code"], "trace_id" in detail) == (
             403,
@@ -146,7 +149,7 @@ class TestSqlEndpointRoleGate:
         """With no allowlist every query runs with the one pinned ``default_role``."""
         executor = FakeSqlExecutor()
         client = external_client(executor)
-        client.post("/sql/analytics", json={"sql": "SELECT 1"})
+        client.post(SQL_PATH, json={"sql": "SELECT 1"})
         assert executor.calls[0].options.roles == ("role_viz_reader",)
 
 
@@ -156,7 +159,7 @@ class TestSqlEndpointErrorBodies:
     ) -> None:
         """A backend SqlExecutionError responds 422 with the rule_violation code."""
         client = external_client(FakeSqlExecutor(error=SqlExecutionError("ClickHouse error 62")))
-        response = client.post("/sql/analytics", json={"sql": "SELEC 1"})
+        response = client.post(SQL_PATH, json={"sql": "SELEC 1"})
         detail = response.json()["detail"]
         assert (response.status_code, detail["code"]) == (422, "rule_violation")
 
@@ -167,7 +170,7 @@ class TestSqlEndpointErrorBodies:
             FakeSqlExecutor(error=LoomSystemError("clickhouse.internal:9000 refused"))
         )
 
-        response = client.post("/sql/analytics", json={"sql": "SELECT 1"})
+        response = client.post(SQL_PATH, json={"sql": "SELECT 1"})
 
         assert (response.status_code, response.json()) == (
             500,
@@ -191,16 +194,14 @@ class TestSqlEndpointErrorBodies:
                 set_trace_id("changed-by-the-log-handler")
 
         recorder = HttpExceptionRecorder()
-        config = make_sql_config(analytics=make_external_connection())
+        config = make_sql_config(analytics=EXTERNAL_CONNECTION)
         executor = FakeSqlExecutor(error=LoomSystemError("clickhouse.internal:9000 refused"))
         app = sql_app(config, {"analytics": executor})
         app.add_exception_handler(HTTPException, recorder)
         handler = _ChangesTrace()
         logging.getLogger("loom.rest").addHandler(handler)
         try:
-            TestClient(app, raise_server_exceptions=False).post(
-                "/sql/analytics", json={"sql": "SELECT 1"}
-            )
+            TestClient(app, raise_server_exceptions=False).post(SQL_PATH, json={"sql": "SELECT 1"})
         finally:
             logging.getLogger("loom.rest").removeHandler(handler)
 
@@ -215,7 +216,7 @@ class TestSqlEndpointErrorBodies:
     ) -> None:
         """An unhandled failure after the body was read answers the generic 500, byte for byte."""
         client = external_client(FakeSqlExecutor(error=error))
-        response = client.post("/sql/analytics", json={"sql": "SELECT 1"})
+        response = client.post(SQL_PATH, json={"sql": "SELECT 1"})
         assert (response.status_code, response.content) == (
             HTTPStatus.INTERNAL_SERVER_ERROR,
             b'{"code":"internal_error","message":"An unexpected error occurred","trace_id":""}',
@@ -229,7 +230,7 @@ class TestSqlEndpointBodyCap:
         """SQL larger than ``max_sql_bytes`` is rejected at the input edge (413/422)."""
         executor = FakeSqlExecutor()
         client = external_client(executor, max_sql_bytes=64)
-        response = client.post("/sql/analytics", json={"sql": "SELECT '" + "x" * 200 + "'"})
+        response = client.post(SQL_PATH, json={"sql": "SELECT '" + "x" * 200 + "'"})
         assert (response.status_code in (413, 422), executor.calls) == (True, [])
 
     def test_the_413_body_is_the_standard_payload_too_large_body(
@@ -239,7 +240,7 @@ class TestSqlEndpointBodyCap:
         executor = FakeSqlExecutor()
         client = external_client(executor, max_sql_bytes=64)
         response = client.post(
-            "/sql/analytics",
+            SQL_PATH,
             content=b"x" * (128 * 1024),
             headers={"content-type": "application/json"},
         )
@@ -274,11 +275,11 @@ class TestSqlEndpointBodyCap:
             for _ in range(3):
                 yield b"x" * 10
 
-        app = sql_app(make_sql_config(analytics=make_external_connection()), {})
+        app = sql_app(make_sql_config(analytics=EXTERNAL_CONNECTION), {})
         app.add_exception_handler(HTTPException, failing_http_exception_handler)
         app.add_middleware(wrapper, **options)
         async with asgi_client(app, raise_app_exceptions=False) as client:
-            response = await client.post("/sql/analytics", content=chunked())
+            response = await client.post(SQL_PATH, content=chunked())
 
         errors = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
         assert (response.status_code, errors) == (status, [HttpEvent.SQL_ENDPOINT_UNHANDLED])
@@ -288,9 +289,10 @@ class TestSqlEndpointBodyCap:
     ) -> None:
         """The endpoint's own 413 is raised on its own, its detail keyed like a mapped error."""
         recorder = HttpExceptionRecorder()
-        app = sql_app(make_sql_config(analytics=make_external_connection(max_sql_bytes=64)), {})
+        connection = msgspec.structs.replace(EXTERNAL_CONNECTION, max_sql_bytes=64)
+        app = sql_app(make_sql_config(analytics=connection), {})
         app.add_exception_handler(HTTPException, recorder)
-        TestClient(app).post("/sql/analytics", content=b"x" * (128 * 1024))
+        TestClient(app).post(SQL_PATH, content=b"x" * (128 * 1024))
         [refusal] = recorder.seen
         assert ([type(key) for key in refusal.detail], refusal.__cause__, refusal.__context__) == (
             [ErrorField] * 3,
@@ -317,9 +319,7 @@ class TestSqlEndpointRequestBody:
         """A body that is not well-formed JSON → 400 ``bad_request``, never executed nor echoed."""
         executor = FakeSqlExecutor()
         client = external_client(executor)
-        response = client.post(
-            "/sql/analytics", content=body, headers={"content-type": "application/json"}
-        )
+        response = client.post(SQL_PATH, content=body, headers={"content-type": "application/json"})
         detail = response.json()["detail"]
         assert (response.status_code, executor.calls) == (HTTPStatus.BAD_REQUEST, [])
         assert detail.keys() == {"code", "message", "trace_id"}
@@ -329,9 +329,9 @@ class TestSqlEndpointRequestBody:
     def test_the_400_reaches_a_custom_handler_keyed_by_error_field(self, sql_app: SqlApp) -> None:
         """The endpoint's malformed-body refusal keys its detail like a mapped error."""
         recorder = HttpExceptionRecorder()
-        app = sql_app(make_sql_config(analytics=make_external_connection()), {})
+        app = sql_app(make_sql_config(analytics=EXTERNAL_CONNECTION), {})
         app.add_exception_handler(HTTPException, recorder)
-        TestClient(app).post("/sql/analytics", content=b"{not json")
+        TestClient(app).post(SQL_PATH, content=b"{not json")
         [refusal] = recorder.seen
         assert [type(key) for key in refusal.detail] == [ErrorField] * 3
 
@@ -346,7 +346,7 @@ class TestSqlEndpointRequestBody:
 
         with fixed_thread_stack():
             response = client.post(
-                "/sql/analytics", content=body, headers={"content-type": "application/json"}
+                SQL_PATH, content=body, headers={"content-type": "application/json"}
             )
 
         detail = response.json()["detail"]
@@ -359,7 +359,7 @@ class TestSqlEndpointRequestBody:
         """Valid JSON that does not fit the schema keeps the ``rule_violation`` 422."""
         executor = FakeSqlExecutor()
         client = external_client(executor)
-        response = client.post("/sql/analytics", json={"sql": 1})
+        response = client.post(SQL_PATH, json={"sql": 1})
         detail = response.json()["detail"]
         assert (response.status_code, detail["code"], executor.calls) == (
             HTTPStatus.UNPROCESSABLE_ENTITY,
@@ -374,7 +374,7 @@ class TestSqlEndpointRequestBody:
         executor = FakeSqlExecutor()
         client = external_client(executor)
         response = client.post(
-            "/sql/analytics",
+            SQL_PATH,
             json={"sql": "SELECT 1", "settings": {"role": "role_admin_evil"}},
         )
         assert (response.status_code, executor.calls) == (422, [])
@@ -387,7 +387,7 @@ class TestSqlEndpointOpenApi:
         """``include_in_schema`` defaults to False: the endpoint is absent from OpenAPI."""
         client = external_client(FakeSqlExecutor())
         paths = client.get("/openapi.json").json()["paths"]
-        assert "/sql/analytics" not in paths
+        assert SQL_PATH not in paths
 
     def test_endpoint_enters_openapi_when_opted_in(self, external_client: ExternalClient) -> None:
         """``include_in_schema: true`` publishes the endpoint in the OpenAPI schema."""
@@ -396,14 +396,14 @@ class TestSqlEndpointOpenApi:
             sql_endpoint=SqlEndpointConfig(enabled=True, auth="external", include_in_schema=True),
         )
         paths = client.get("/openapi.json").json()["paths"]
-        assert "/sql/analytics" in paths
+        assert SQL_PATH in paths
 
 
 class TestSqlEndpointSpan:
     def test_emits_the_router_runtime_equivalent_span_per_request(self) -> None:
         """Each request emits one START/END span with the router runtime labels (spec §3)."""
         observer = RecordingLifecycleObserver()
-        config = make_sql_config(analytics=make_external_connection())
+        config = make_sql_config(analytics=EXTERNAL_CONNECTION)
         app = FastAPI()
         service = SqlQueryService(executors={"analytics": FakeSqlExecutor()}, config=config)
         mount_sql_endpoints(
@@ -414,14 +414,14 @@ class TestSqlEndpointSpan:
         )
         client = TestClient(app, raise_server_exceptions=False)
 
-        response = client.post("/sql/analytics", json={"sql": "SELECT 1"})
+        response = client.post(SQL_PATH, json={"sql": "SELECT 1"})
 
         assert response.status_code == 200
         assert [event.kind for event in observer.events] == [EventKind.START, EventKind.END]
         start = observer.events[0]
         assert (start.scope, start.name) == (Scope.USE_CASE, "execute_sql_analytics")
         assert (start.meta["route"], start.meta["method"], start.meta["read_only"]) == (
-            "/sql/analytics",
+            SQL_PATH,
             "POST",
             True,
         )

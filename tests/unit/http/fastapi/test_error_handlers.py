@@ -50,8 +50,7 @@ _ORDER = (
     ("ErrorField", "trace_id"),
 )
 _FALLBACK_BODY = (
-    b'{"detail":{"trace_id":"equivalence-trace","code":"%s",'
-    b'"message":"An unexpected error occurred"}}'
+    b'{"detail":{"trace_id":"trace-0001","code":"%s","message":"An unexpected error occurred"}}'
 )
 _MISDECLARED = {
     "colliding-key": (OverridesEntity("User", id=1), b"not_found"),
@@ -65,7 +64,7 @@ _CASES = [
         HTTPStatus.NOT_FOUND,
         None,
         (*_ORDER, ("ErrorField", "entity"), ("ErrorField", "id")),
-        b'{"detail":{"trace_id":"equivalence-trace","code":"not_found",'
+        b'{"detail":{"trace_id":"trace-0001","code":"not_found",'
         b'"message":"User with id=1 not found","entity":"User","id":1}}',
         id="typed",
     ),
@@ -74,7 +73,7 @@ _CASES = [
         HTTPStatus.CONFLICT,
         None,
         (*_ORDER, ("str", "hint"), ("AppKey", "tenant"), ("ErrorField", "reason")),
-        b'{"detail":{"trace_id":"equivalence-trace","code":"conflict","message":"locked",'
+        b'{"detail":{"trace_id":"trace-0001","code":"conflict","message":"locked",'
         b'"hint":"retry","tenant":"acme","reason":"held"}}',
         id="public-detail",
     ),
@@ -83,7 +82,7 @@ _CASES = [
         HTTPStatus.UNAUTHORIZED,
         ("WWW-Authenticate", "Bearer"),
         _ORDER,
-        b'{"detail":{"trace_id":"equivalence-trace","code":"unauthenticated",'
+        b'{"detail":{"trace_id":"trace-0001","code":"unauthenticated",'
         b'"message":"Authentication required"}}',
         id="bearer-challenge",
     ),
@@ -92,7 +91,7 @@ _CASES = [
         HTTPStatus.UNAUTHORIZED,
         ("WWW-Authenticate", _STEP_UP),
         _ORDER,
-        b'{"detail":{"trace_id":"equivalence-trace","code":"insufficient_authentication",'
+        b'{"detail":{"trace_id":"trace-0001","code":"insufficient_authentication",'
         b'"message":"Step up."}}',
         id="step-up",
     ),
@@ -101,7 +100,7 @@ _CASES = [
         HTTPStatus.TOO_MANY_REQUESTS,
         ("Retry-After", "2"),
         _ORDER,
-        b'{"detail":{"trace_id":"equivalence-trace","code":"rate_limited",'
+        b'{"detail":{"trace_id":"trace-0001","code":"rate_limited",'
         b'"message":"Too many requests."}}',
         id="rate-limited",
     ),

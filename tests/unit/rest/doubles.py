@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from typing import Any, Protocol, TypedDict, Unpack
 
 from httpx2 import Response
 
+from loom.composition import Application
 from loom.core.identity import Identity
 from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationField
 from loom.core.use_case.use_case import UseCase
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import DeclaredFields, PaginationMode, RestInterface, RestRoute
 
@@ -130,3 +133,21 @@ class ListUsersUseCase(UseCase[Any, str]):
 class UncompiledUseCase(UseCase[Any, str]):
     async def execute(self, **kwargs: Any) -> str:
         return "ok"
+
+
+class InstallCapabilityDiscovery(Protocol):
+    """Make *interfaces* and *models* what the capability scan discovers."""
+
+    def __call__(self, *interfaces: type, models: tuple[type[BaseModel], ...]) -> None: ...
+
+
+class ComposeRest(Protocol):
+    """Compose the capability scan app over *store*."""
+
+    def __call__(
+        self, store: Mapping[str, object], *, runtime: FastAPIRuntime | None = None
+    ) -> Application: ...
+
+
+RestrictedRecord = Callable[[str], tuple[type[BaseModel], type[RestInterface[Any]]]]
+"""A model and its interface restricted to one capability."""

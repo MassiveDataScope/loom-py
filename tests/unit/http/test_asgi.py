@@ -22,7 +22,7 @@ from loom.http.asgi import (
     _extract_header,
 )
 from loom.testing import make
-from tests.helpers.asgi import AsgiRecorder, http_scope, ok_app
+from tests.helpers.asgi import AsgiRecorder, RecordingApp, http_scope
 from tests.helpers.loggers import CapturingHandler
 from tests.unit.http.doubles import AsgiClient, EchoApp, StreamedRequest, TraceCapturingApp
 
@@ -75,12 +75,11 @@ class TestRequestBodySize:
 
     async def test_non_http_scopes_pass_through_the_body_cap(self) -> None:
         """Lifespan and websocket scopes carry no body to measure."""
-        middleware = BodySizeLimitMiddleware(ok_app, max_bytes=1)
+        app = RecordingApp()
 
-        recorder = AsgiRecorder()
-        await recorder.call(middleware, {"type": "lifespan"})
+        await AsgiRecorder().call(BodySizeLimitMiddleware(app, max_bytes=1), {"type": "lifespan"})
 
-        assert recorder.statuses == [200]
+        assert app.scopes == [{"type": "lifespan"}]
 
     @pytest.mark.parametrize(
         ("max_bytes", "headers"),
@@ -101,12 +100,12 @@ class TestRequestBodySize:
         self, max_bytes: int, headers: list[tuple[bytes, bytes]]
     ) -> None:
         """A header ``int`` cannot read, or a cap no received byte crossed, refuses nothing."""
-        middleware = BodySizeLimitMiddleware(ok_app, max_bytes=max_bytes)
+        middleware = BodySizeLimitMiddleware(RecordingApp(204), max_bytes=max_bytes)
 
         recorder = AsgiRecorder()
         await recorder.call(middleware, http_scope(headers=headers))
 
-        assert recorder.statuses == [200]
+        assert recorder.statuses == [204]
 
 
 class TestRequestBodyLimit:
@@ -194,21 +193,15 @@ class TestExtractHeader:
 
 class TestTraceIdMiddlewarePassThrough:
     async def test_non_http_scope_passed_through(self) -> None:
-        called: list[bool] = []
+        app = RecordingApp()
 
-        async def inner_app(scope: Any, receive: Any, send: Any) -> None:
-            called.append(True)
+        await AsgiRecorder().call(TraceIdMiddleware(app), {"type": "lifespan"})
 
-        mw = TraceIdMiddleware(inner_app)
-        await AsgiRecorder().call(mw, {"type": "lifespan"})
-        assert called == [True]
+        assert app.scopes == [{"type": "lifespan"}]
 
     async def test_non_http_does_not_set_trace_id(self) -> None:
-        async def inner_app(scope: Any, receive: Any, send: Any) -> None:
-            pass
+        await AsgiRecorder().call(TraceIdMiddleware(RecordingApp()), {"type": "lifespan"})
 
-        mw = TraceIdMiddleware(inner_app)
-        await AsgiRecorder().call(mw, {"type": "lifespan"})
         assert get_trace_id() is None
 
 

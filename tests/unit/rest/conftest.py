@@ -8,9 +8,10 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
-from typing import TYPE_CHECKING, Any, Protocol, Unpack
+from typing import TYPE_CHECKING, Any, Unpack
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from httpx2 import Response as ClientResponse
 
@@ -38,45 +39,33 @@ from loom.testing import make
 from tests.helpers.compiled_routes import (
     CompileColumns,
     MountedApp,
-    compile_columns,
-    mounted_app,
-    select_routes,
 )
 from tests.helpers.composition import (
-    application_openings,
+    NO_DOCS,
     composition_project,
-    fixture_project,
     store_context,
     write_project,
 )
-from tests.helpers.served_error import served_error
 from tests.unit.rest.doubles import (
     BUILDS,
     Book,
     CompileBooks,
     CompileRoute,
+    ComposeRest,
     CreateUserUseCase,
     GetReport,
     GetUserUseCase,
+    InstallCapabilityDiscovery,
     ListUsersUseCase,
     PrepareRoute,
     ReportUseCase,
     RestInterfaceFactory,
     RestInterfaceOptions,
+    RestrictedRecord,
 )
 
 if TYPE_CHECKING:
     from tests.unit.rest.test_fastapi_auto_persistence import _RecordingBackend
-
-
-__all__ = [
-    "application_openings",
-    "compile_columns",
-    "fixture_project",
-    "mounted_app",
-    "select_routes",
-    "served_error",
-]
 
 
 @pytest.fixture
@@ -178,20 +167,13 @@ def compile_route(
 _CAPABILITY_SCAN = "rest_capability_scan"
 
 
-class InstallCapabilityDiscovery(Protocol):
-    def __call__(self, *interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> None: ...
-
-
 @pytest.fixture
 def discover(monkeypatch: pytest.MonkeyPatch) -> InstallCapabilityDiscovery:
     """Provide the capability tests with an explicit discovery result."""
-    from tests.unit.rest.test_autocrud_capabilities import CapabilityRecord
 
-    def install(*interfaces: type, models: tuple[type[BaseModel], ...] = ()) -> None:
+    def install(*interfaces: type, models: tuple[type[BaseModel], ...]) -> None:
         module = types.ModuleType(interfaces[0].__module__)
-        module.__dict__.update(
-            {cls.__name__: cls for cls in (*interfaces, *(models or (CapabilityRecord,)))}
-        )
+        module.__dict__.update({cls.__name__: cls for cls in (*interfaces, *models)})
         monkeypatch.setitem(sys.modules, _CAPABILITY_SCAN, module)
 
     return install
@@ -205,12 +187,6 @@ def capability_scan_config(tmp_path: Path) -> str:
     return str(path)
 
 
-class ComposeRest(Protocol):
-    def __call__(
-        self, store: Mapping[str, object], *, runtime: FastAPIRuntime | None = None
-    ) -> Application: ...
-
-
 @pytest.fixture
 def compose_rest() -> ComposeRest:
     """Compose the capability test app with the selected default store."""
@@ -222,9 +198,6 @@ def compose_rest() -> ComposeRest:
         return composition_project(config).compose(runtime or FastAPIRuntime())
 
     return compose
-
-
-RestrictedRecord = Callable[[str], tuple[type[BaseModel], type[RestInterface[Any]]]]
 
 
 @pytest.fixture
@@ -349,3 +322,14 @@ def get_report(mounted_app: MountedApp) -> GetReport:
         return TestClient(app, raise_server_exceptions=False).get("/reports/")
 
     return get
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path) -> Path:
+    """The fixture project as ``base.yaml`` plus a development overlay renaming its API."""
+    base = Path(write_project(tmp_path, rest={**NO_DOCS, "title": "Base API"}))
+    base.rename(tmp_path / "base.yaml")
+    (tmp_path / "development.yaml").write_text(
+        yaml.safe_dump({"app": {"rest": {"title": "Local API"}}}), encoding="utf-8"
+    )
+    return tmp_path

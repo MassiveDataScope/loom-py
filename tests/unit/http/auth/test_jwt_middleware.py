@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import base64
-import json
 import sys
 import time
 from collections.abc import Callable
@@ -22,24 +20,13 @@ from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.config import JwtAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import JwtAuthMiddleware
-from tests.helpers.asgi import ok_app
+from loom.testing.jwt_auth import TEST_AUDIENCE, JwtTestAuth
+from tests.helpers.asgi import RecordingApp
 from tests.helpers.extras import without_extra
-from tests.unit.http.auth.doubles import HmacConfig, JwtGet
-from tests.unit.http.doubles import HS256_SECRET, SecretFile, SignToken
+from tests.unit.http.auth.doubles import JwtGet
+from tests.unit.http.doubles import ROLES_CLAIM, HmacConfig, SecretFile, SignToken
 
-_ROLES_CLAIM = "loom_roles"
 _EMAIL = "ada@example.com"
-
-
-def _unsigned_token(**claims: Any) -> str:
-    """Craft an ``alg: none`` token by hand, since pyjwt refuses to."""
-
-    def _b64(part: dict[str, Any]) -> str:
-        return base64.urlsafe_b64encode(json.dumps(part).encode()).rstrip(b"=").decode()
-
-    payload: dict[str, Any] = {"sub": "user-1", "exp": int(time.time()) + 3600}
-    payload.update(claims)
-    return f"{_b64({'alg': 'none', 'typ': 'JWT'})}.{_b64(payload)}."
 
 
 class TestJwtConfigValidation:
@@ -126,21 +113,21 @@ class TestJwtRequestAuthentication:
         self, hmac_config: HmacConfig, jwt_get: JwtGet, sign: SignToken
     ) -> None:
         """When ``audience`` is configured, a mismatching ``aud`` claim is rejected."""
-        response = jwt_get(hmac_config(audience="loom-api"), f"Bearer {sign(aud='other-api')}")
+        response = jwt_get(hmac_config(audience=TEST_AUDIENCE), f"Bearer {sign(aud='other-api')}")
         assert response.status_code == 401
 
     def test_matching_audience_passes(
         self, hmac_config: HmacConfig, jwt_get: JwtGet, sign: SignToken
     ) -> None:
         """When ``audience`` is configured, a matching ``aud`` claim is accepted."""
-        response = jwt_get(hmac_config(audience="loom-api"), f"Bearer {sign(aud='loom-api')}")
+        response = jwt_get(hmac_config(audience=TEST_AUDIENCE), f"Bearer {sign(aud=TEST_AUDIENCE)}")
         assert response.status_code == 200
 
     def test_token_without_subject_returns_401(
-        self, hmac_config: HmacConfig, jwt_get: JwtGet
+        self, hmac_config: HmacConfig, jwt_get: JwtGet, jwt_auth: JwtTestAuth
     ) -> None:
         """A token with no ``sub`` carries no identity to bind or audit: rejected."""
-        token = pyjwt.encode({"exp": int(time.time()) + 3600}, HS256_SECRET, algorithm="HS256")
+        token = pyjwt.encode({"exp": int(time.time()) + 3600}, jwt_auth.secret, algorithm="HS256")
         response = jwt_get(hmac_config(), f"Bearer {token}")
         assert response.status_code == 401
 
@@ -163,9 +150,11 @@ class TestJwtRequestAuthentication:
         response = jwt_get(hmac_config(), header_value, "/claims")
         assert response.status_code == 401
 
-    def test_alg_none_token_is_rejected(self, hmac_config: HmacConfig, jwt_get: JwtGet) -> None:
+    def test_alg_none_token_is_rejected(
+        self, hmac_config: HmacConfig, jwt_get: JwtGet, sign: SignToken
+    ) -> None:
         """An unsigned ``alg: none`` token is always rejected with 401."""
-        response = jwt_get(hmac_config(), f"Bearer {_unsigned_token()}")
+        response = jwt_get(hmac_config(), f"Bearer {sign(None, 'none')}")
         assert response.status_code == 401
 
     def test_default_exclude_paths_bypass_authentication(
@@ -195,33 +184,35 @@ class TestJwtRequestAuthentication:
 
 
 class TestJwtConfigHidesTheSecret:
-    def test_the_config_never_holds_the_shared_secret(self, hmac_config: HmacConfig) -> None:
+    def test_the_config_never_holds_the_shared_secret(
+        self, hmac_config: HmacConfig, jwt_auth: JwtTestAuth
+    ) -> None:
         """The released ``secret_path`` form keeps the value out of the struct entirely."""
         config = hmac_config()
 
-        assert HS256_SECRET not in repr(config)
-        assert HS256_SECRET.encode() not in msgspec.json.encode(config)
-        assert HS256_SECRET not in str(msgspec.to_builtins(config))
+        assert jwt_auth.secret not in repr(config)
+        assert jwt_auth.secret.encode() not in msgspec.json.encode(config)
+        assert jwt_auth.secret not in str(msgspec.to_builtins(config))
         key = config.keyring().pick(None)
         assert key is not None
-        assert key.material == HS256_SECRET
-        assert HS256_SECRET not in repr(key)
+        assert key.material == jwt_auth.secret
+        assert jwt_auth.secret not in repr(key)
 
-    def test_a_secret_in_the_config_is_shown_by_no_serializer(self) -> None:
+    def test_a_secret_in_the_config_is_shown_by_no_serializer(self, jwt_auth: JwtTestAuth) -> None:
         """``secret`` holds the value as a ``Secret``: a repr and a dump mask it, and an
         encoder that does not know the type refuses it instead of publishing it."""
-        config = JwtAuthConfig(secret=Secret(HS256_SECRET), algorithms=("HS256",))
+        config = JwtAuthConfig(secret=Secret(jwt_auth.secret), algorithms=("HS256",))
 
-        assert HS256_SECRET not in repr(config)
+        assert jwt_auth.secret not in repr(config)
         assert dump_config(config)["secret"] == "***"
         with pytest.raises(TypeError):
             msgspec.json.encode(config)
         with pytest.raises(TypeError):
             msgspec.to_builtins(config)
 
-    def test_a_secret_given_as_plain_text_is_refused(self) -> None:
+    def test_a_secret_given_as_plain_text_is_refused(self, jwt_auth: JwtTestAuth) -> None:
         with pytest.raises(TypeError, match="secret must be Secret"):
-            JwtAuthConfig(secret=HS256_SECRET, algorithms=("HS256",))  # type: ignore[arg-type]
+            JwtAuthConfig(secret=jwt_auth.secret, algorithms=("HS256",))  # type: ignore[arg-type]
 
     def test_an_unreadable_secret_path_fails_without_naming_the_path(self, tmp_path: Path) -> None:
         """A missing secret file is a ConfigError whose message carries no filesystem detail.
@@ -252,7 +243,7 @@ class TestMissingPyjwtExtra:
         jwt_modules = [name for name in sys.modules if name == "jwt" or name.startswith("jwt.")]
         without_extra(monkeypatch, ["jwt", *jwt_modules], ())
         with pytest.raises(ImportError, match=r"loom-kernel\[jwt\]"):
-            JwtAuthMiddleware(ok_app, config=config)
+            JwtAuthMiddleware(RecordingApp(), config=config)
 
 
 class TestJwtClaimsProjection:
@@ -274,9 +265,9 @@ class TestJwtClaimsProjection:
         self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
     ) -> None:
         """Roles are read from the configured claim, never from a fixed name."""
-        config = hmac_config(roles_claim=_ROLES_CLAIM)
+        config = hmac_config(roles_claim=ROLES_CLAIM)
         identity = await JwtAuthenticator(config).authenticate(
-            bearer(sign(**{_ROLES_CLAIM: ["a", "b"]}))
+            bearer(sign(**{ROLES_CLAIM: ["a", "b"]}))
         )
         assert identity.roles == ("a", "b")
 
@@ -284,8 +275,8 @@ class TestJwtClaimsProjection:
         self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
     ) -> None:
         """A string claim is the single-role shape of the same contract."""
-        config = hmac_config(roles_claim=_ROLES_CLAIM)
-        identity = await JwtAuthenticator(config).authenticate(bearer(sign(**{_ROLES_CLAIM: "a"})))
+        config = hmac_config(roles_claim=ROLES_CLAIM)
+        identity = await JwtAuthenticator(config).authenticate(bearer(sign(**{ROLES_CLAIM: "a"})))
         assert identity.roles == ("a",)
 
     @pytest.mark.parametrize(
@@ -301,10 +292,8 @@ class TestJwtClaimsProjection:
         bearer: Callable[[str], RequestCredentials],
     ) -> None:
         """A broken claim is not a partially authorized caller: it grants nothing."""
-        config = hmac_config(roles_claim=_ROLES_CLAIM)
-        identity = await JwtAuthenticator(config).authenticate(
-            bearer(sign(**{_ROLES_CLAIM: value}))
-        )
+        config = hmac_config(roles_claim=ROLES_CLAIM)
+        identity = await JwtAuthenticator(config).authenticate(bearer(sign(**{ROLES_CLAIM: value})))
         assert identity.roles == ()
 
     async def test_no_configured_roles_claim_yields_no_roles(
@@ -312,7 +301,7 @@ class TestJwtClaimsProjection:
     ) -> None:
         """Without a declared claim the mechanism binds no role, whatever the token says."""
         identity = await JwtAuthenticator(hmac_config()).authenticate(
-            bearer(sign(**{_ROLES_CLAIM: ["a"]}))
+            bearer(sign(**{ROLES_CLAIM: ["a"]}))
         )
         assert identity.roles == ()
 
@@ -327,8 +316,8 @@ class TestJwtClaimsProjection:
         self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
     ) -> None:
         """``exp``/``iat``/``sub`` describe the token, not the caller."""
-        identity = await JwtAuthenticator(hmac_config(audience="loom-api")).authenticate(
-            bearer(sign(aud="loom-api"))
+        identity = await JwtAuthenticator(hmac_config(audience=TEST_AUDIENCE)).authenticate(
+            bearer(sign(aud=TEST_AUDIENCE))
         )
         assert set(identity.attributes) == set()
 
@@ -336,9 +325,9 @@ class TestJwtClaimsProjection:
         self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
     ) -> None:
         """Roles have their own field; duplicating them invites divergent checks."""
-        config = hmac_config(roles_claim=_ROLES_CLAIM)
-        identity = await JwtAuthenticator(config).authenticate(bearer(sign(**{_ROLES_CLAIM: "a"})))
-        assert _ROLES_CLAIM not in identity.attributes
+        config = hmac_config(roles_claim=ROLES_CLAIM)
+        identity = await JwtAuthenticator(config).authenticate(bearer(sign(**{ROLES_CLAIM: "a"})))
+        assert ROLES_CLAIM not in identity.attributes
 
     async def test_non_string_custom_claims_are_dropped(
         self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
@@ -365,6 +354,6 @@ class TestJwtClaimsProjection:
         self, hmac_config: HmacConfig
     ) -> None:
         """Startup gates rely on this flag to refuse role-based endpoints."""
-        with_roles = JwtAuthenticator(hmac_config(roles_claim=_ROLES_CLAIM)).provides_roles
+        with_roles = JwtAuthenticator(hmac_config(roles_claim=ROLES_CLAIM)).provides_roles
         without_roles = JwtAuthenticator(hmac_config()).provides_roles
         assert (with_roles, without_roles) == (True, False)

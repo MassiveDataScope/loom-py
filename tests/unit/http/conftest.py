@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import tempfile
 import time
 from collections.abc import Iterator, Mapping
@@ -16,28 +17,27 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from loom.core.errors import CodedError
-from loom.core.errors.codes import ErrorCode
 from loom.core.tracing import active_trace_id, get_trace_id
 from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http.auth.abc import Authenticator
+from loom.http.auth.config import JwtAuthConfig
 from loom.http.errors import HttpErrorMapper
 from loom.http.fastapi.app import create_app
-from tests.helpers.composition import ProjectFactory, fixture_project
+from loom.testing import make
+from loom.testing.jwt_auth import TEST_AUDIENCE, JwtTestAuth, jwt_test_auth
+from tests.helpers.asgi import TRACE_ID
+from tests.helpers.composition import ProjectFactory
+from tests.helpers.loggers import CapturedLog
 from tests.unit.http.doubles import (
-    HS256_SECRET,
-    JWT_AUDIENCE,
     AsgiClient,
     CorsClient,
     EchoApp,
+    HmacConfig,
     JwtSection,
     SecretFile,
     SignToken,
     StreamedRequest,
 )
-from tests.unit.http.error_doubles import TRACE_ID, DeclaredError
-
-__all__ = ["fixture_project"]
 
 _NO_HEADERS: Mapping[str, Any] = MappingProxyType({})
 
@@ -68,8 +68,14 @@ def asgi_client() -> AsgiClient:
 
 
 @pytest.fixture
-def secret_file(tmp_path: Path) -> SecretFile:
-    def write(content: str | bytes = HS256_SECRET) -> str:
+def jwt_auth() -> JwtTestAuth:
+    """A fresh compliant JWT setup; its secret is the one the HTTP tests sign with."""
+    return jwt_test_auth()
+
+
+@pytest.fixture
+def secret_file(tmp_path: Path, jwt_auth: JwtTestAuth) -> SecretFile:
+    def write(content: str | bytes = jwt_auth.secret) -> str:
         handle, path = tempfile.mkstemp(dir=tmp_path, suffix=".key")
         with open(handle, "wb") as file:
             file.write(content.encode() if isinstance(content, str) else content)
@@ -84,7 +90,7 @@ def jwt_section(secret_file: SecretFile) -> JwtSection:
         return {
             "secret_path": secret_file(),
             "algorithms": ["HS256"],
-            "audience": JWT_AUDIENCE,
+            "audience": TEST_AUDIENCE,
             **overrides,
         }
 
@@ -92,9 +98,18 @@ def jwt_section(secret_file: SecretFile) -> JwtSection:
 
 
 @pytest.fixture
-def sign() -> SignToken:
+def hmac_config(secret_file: SecretFile, jwt_auth: JwtTestAuth) -> HmacConfig:
+    def config(secret: str | bytes = jwt_auth.secret, /, **overrides: Any) -> JwtAuthConfig:
+        settings: dict[str, Any] = {"secret_path": secret_file(secret), "algorithms": ("HS256",)}
+        return make(JwtAuthConfig, **{**settings, **overrides})
+
+    return config
+
+
+@pytest.fixture
+def sign(jwt_auth: JwtTestAuth) -> SignToken:
     def encode(
-        key: Any = HS256_SECRET,
+        key: Any = jwt_auth.secret,
         algorithm: str = "HS256",
         *,
         headers: Mapping[str, Any] = _NO_HEADERS,
@@ -113,34 +128,17 @@ def mapper() -> HttpErrorMapper:
 
 
 @pytest.fixture
+def misdeclaration_log(caplog: pytest.LogCaptureFixture) -> CapturedLog:
+    """What the error mapper logged, at ERROR, while the test ran."""
+    caplog.set_level(logging.ERROR, logger="loom.http.errors")
+    return CapturedLog(caplog, "loom.http.errors")
+
+
+@pytest.fixture
 def trace_id() -> Iterator[str]:
     """Serve the test under :data:`TRACE_ID`, so an expected error body is a literal."""
     with active_trace_id(TRACE_ID):
         yield TRACE_ID
-
-
-@pytest.fixture
-def declared_error() -> DeclaredError:
-    def build(
-        http_status: object = None,
-        *,
-        message: str = "secret-host",
-        code: str = ErrorCode.SYSTEM_ERROR,
-        public_message: object = False,
-        detail: Mapping[str, Any] | None = None,
-    ) -> CodedError:
-        error = CodedError(message, code=code)
-        if http_status is not None:
-            declared: Any = http_status
-            error.http_status = declared
-        flag: Any = public_message
-        error.public_message = flag
-        if detail is not None:
-            published = dict(detail)
-            error.public_detail = lambda: published  # type: ignore[method-assign]
-        return error
-
-    return build
 
 
 @pytest.fixture

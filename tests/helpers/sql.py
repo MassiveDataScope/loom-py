@@ -17,10 +17,13 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.sql.abc import SqlColumn, SqlExecutionOptions, SqlQueryResult
-from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.testing import make
 
 DEFAULT_URL = "http://clickhouse.test:8123"
-DEFAULT_ROLES: tuple[str, ...] = ("role_viz_reader", "role_viz_sales")
+READER_ROLE = "role_viz_reader"
+SALES_ROLE = "role_viz_sales"
+DEFAULT_ROLES: tuple[str, ...] = (READER_ROLE, SALES_ROLE)
 
 
 def make_connection_config(**overrides: Any) -> SqlConnectionConfig:
@@ -48,25 +51,12 @@ def make_connection_config(**overrides: Any) -> SqlConnectionConfig:
     settings = params.get("settings")
     if isinstance(settings, dict):
         params["settings"] = RedactedMap(settings)
-    return SqlConnectionConfig(**params)
-
-
-def make_external_connection(**overrides: Any) -> SqlConnectionConfig:
-    """A connection whose endpoint is enabled in the single-role ``auth: external`` shape.
-
-    ``auth: external`` admits only an empty allowlist plus ``default_role``.
-    """
-    params: dict[str, Any] = {
-        "allowed_roles": (),
-        "sql_endpoint": SqlEndpointConfig(enabled=True, auth="external"),
-        **overrides,
-    }
-    return make_connection_config(**params)
+    return make(SqlConnectionConfig, **params)
 
 
 def make_sql_config(**connections: SqlConnectionConfig) -> SqlConfig:
     """Build a ``SqlConfig`` from named connections."""
-    return SqlConfig(connections=dict(connections))
+    return make(SqlConfig, connections=dict(connections))
 
 
 def make_query_result(**overrides: Any) -> SqlQueryResult:
@@ -84,7 +74,7 @@ def make_query_result(**overrides: Any) -> SqlQueryResult:
         "elapsed_ms": 1.5,
     }
     params.update(overrides)
-    return SqlQueryResult(**params)
+    return make(SqlQueryResult, **params)
 
 
 @dataclass(frozen=True)

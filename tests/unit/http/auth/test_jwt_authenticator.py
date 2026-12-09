@@ -24,7 +24,7 @@ from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.config import JwtAuthConfig, JwtPublicKey
 from loom.http.auth.jwt import JwtAuthenticator
 from tests.unit.http.auth.doubles import IssuerConfig, KeyMaterial
-from tests.unit.http.doubles import SecretFile, SignToken
+from tests.unit.http.doubles import HmacConfig, SignToken
 
 
 class TestHmacKeyStrength:
@@ -32,29 +32,24 @@ class TestHmacKeyStrength:
         ("algorithm", "minimum"), [("HS256", 32), ("HS384", 48), ("HS512", 64)]
     )
     def test_a_verifier_key_shorter_than_its_hash_is_refused(
-        self, algorithm: str, minimum: int, secret_file: SecretFile
+        self, algorithm: str, minimum: int, hmac_config: HmacConfig
     ) -> None:
-        config = JwtAuthConfig(
-            secret_path=secret_file("k" * (minimum - 1)), algorithms=(algorithm,)
-        )
+        config = hmac_config("k" * (minimum - 1), algorithms=(algorithm,))
 
         with pytest.raises(ConfigError, match=f"at least {minimum} bytes"):
             JwtAuthenticator(config)
 
-    def test_a_verifier_key_of_the_hash_size_is_accepted(self, secret_file: SecretFile) -> None:
-        config = JwtAuthConfig(secret_path=secret_file("k" * 32), algorithms=("HS256",))
+    def test_a_verifier_key_of_the_hash_size_is_accepted(self, hmac_config: HmacConfig) -> None:
+        assert JwtAuthenticator(hmac_config("k" * 32)).name == "jwt"
 
-        assert JwtAuthenticator(config).name == "jwt"
-
-    def test_a_secret_signs_with_exactly_one_algorithm(self, secret_file: SecretFile) -> None:
-        path = secret_file("k" * 64)
+    def test_a_secret_signs_with_exactly_one_algorithm(self, hmac_config: HmacConfig) -> None:
         with pytest.raises(ConfigError, match="exactly one algorithm"):
-            JwtAuthConfig(secret_path=path, algorithms=("HS256", "HS512"))
+            hmac_config("k" * 64, algorithms=("HS256", "HS512"))
 
     def test_a_trailing_line_break_does_not_count_toward_the_size(
-        self, secret_file: SecretFile
+        self, hmac_config: HmacConfig
     ) -> None:
-        config = JwtAuthConfig(secret_path=secret_file(b"k" * 31 + b"\n"), algorithms=("HS256",))
+        config = hmac_config(b"k" * 31 + b"\n")
 
         with pytest.raises(ConfigError, match="at least 32 bytes"):
             JwtAuthenticator(config)
@@ -77,8 +72,8 @@ class TestHmacKeyStrength:
         with pytest.raises(ConfigError, match="not a shared secret"):
             JwtAuthConfig(secret=pem, algorithms=("HS256",))
 
-    def test_the_refusal_never_echoes_the_key(self, secret_file: SecretFile) -> None:
-        config = JwtAuthConfig(secret_path=secret_file("short-secret-value"), algorithms=("HS256",))
+    def test_the_refusal_never_echoes_the_key(self, hmac_config: HmacConfig) -> None:
+        config = hmac_config("short-secret-value")
 
         with pytest.raises(ConfigError) as refused:
             JwtAuthenticator(config)
@@ -93,17 +88,12 @@ class TestHmacKeyStrength:
 
 
 class TestLeeway:
-    def test_a_leeway_above_five_minutes_is_refused(self, secret_file: SecretFile) -> None:
-        path = secret_file("k" * 32)
+    def test_a_leeway_above_five_minutes_is_refused(self, hmac_config: HmacConfig) -> None:
         with pytest.raises(ConfigError, match="leeway_seconds"):
-            JwtAuthConfig(secret_path=path, algorithms=("HS256",), leeway_seconds=301)
+            hmac_config(leeway_seconds=301)
 
-    def test_a_leeway_of_five_minutes_is_accepted(self, secret_file: SecretFile) -> None:
-        config = JwtAuthConfig(
-            secret_path=secret_file("k" * 32), algorithms=("HS256",), leeway_seconds=300
-        )
-
-        assert config.leeway_seconds == 300
+    def test_a_leeway_of_five_minutes_is_accepted(self, hmac_config: HmacConfig) -> None:
+        assert hmac_config(leeway_seconds=300).leeway_seconds == 300
 
 
 class TestTokenType:
@@ -111,17 +101,13 @@ class TestTokenType:
     async def test_a_listed_type_is_accepted(
         self,
         typ: str,
-        secret_file: SecretFile,
+        hmac_config: HmacConfig,
         sign: SignToken,
         bearer: Callable[[str], RequestCredentials],
     ) -> None:
-        config = JwtAuthConfig(
-            secret_path=secret_file("k" * 32), algorithms=("HS256",), accepted_types=("at+jwt",)
-        )
+        authenticator = JwtAuthenticator(hmac_config(accepted_types=("at+jwt",)))
 
-        identity = await JwtAuthenticator(config).authenticate(
-            bearer(sign("k" * 32, headers={"typ": typ}))
-        )
+        identity = await authenticator.authenticate(bearer(sign(headers={"typ": typ})))
 
         assert identity is not None
 
@@ -129,38 +115,41 @@ class TestTokenType:
     async def test_another_or_missing_type_is_refused(
         self,
         typ: str | None,
-        secret_file: SecretFile,
+        hmac_config: HmacConfig,
         sign: SignToken,
         bearer: Callable[[str], RequestCredentials],
     ) -> None:
-        config = JwtAuthConfig(
-            secret_path=secret_file("k" * 32), algorithms=("HS256",), accepted_types=("at+jwt",)
-        )
-        authenticator = JwtAuthenticator(config)
-        token = sign("k" * 32, headers={"typ": typ})
+        authenticator = JwtAuthenticator(hmac_config(accepted_types=("at+jwt",)))
 
-        assert pyjwt.get_unverified_header(token).get("typ") == typ
-        assert await authenticator.authenticate(bearer(token)) is None
+        identity = await authenticator.authenticate(bearer(sign(headers={"typ": typ})))
+
+        assert identity is None
+
+    @pytest.mark.parametrize("typ", ["JWT", None])
+    def test_the_refused_token_names_the_type_it_was_signed_with(
+        self, typ: str | None, sign: SignToken
+    ) -> None:
+        assert pyjwt.get_unverified_header(sign(headers={"typ": typ})).get("typ") == typ
 
     async def test_no_listed_type_accepts_any(
-        self, secret_file: SecretFile, sign: SignToken, bearer: Callable[[str], RequestCredentials]
+        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
     ) -> None:
-        config = JwtAuthConfig(secret_path=secret_file("k" * 32), algorithms=("HS256",))
+        identity = await JwtAuthenticator(hmac_config()).authenticate(
+            bearer(sign(headers={"typ": None}))
+        )
 
-        token = sign("k" * 32, headers={"typ": None})
-        assert await JwtAuthenticator(config).authenticate(bearer(token))
+        assert identity is not None
 
-    def test_a_blank_listed_type_is_refused(self, secret_file: SecretFile) -> None:
-        path = secret_file("k" * 32)
+    def test_a_blank_listed_type_is_refused(self, hmac_config: HmacConfig) -> None:
         with pytest.raises(ConfigError, match="accepted_types"):
-            JwtAuthConfig(secret_path=path, algorithms=("HS256",), accepted_types=(" ",))
+            hmac_config(accepted_types=(" ",))
 
 
 class TestKeyMaterialStaysOut:
     """No configuration object may carry or print key material."""
 
-    def test_the_loaded_secret_never_appears_in_a_repr(self, secret_file: SecretFile) -> None:
-        config = JwtAuthConfig(secret_path=secret_file("S" * 31 + "Z"), algorithms=("HS256",))
+    def test_the_loaded_secret_never_appears_in_a_repr(self, hmac_config: HmacConfig) -> None:
+        config = hmac_config("S" * 31 + "Z")
 
         assert "S" * 31 not in repr(config.keyring())
 
@@ -244,11 +233,8 @@ class TestPublicKeyFit:
 class TestReadErrorsKeepNothing:
     """``from None`` hides a cause but keeps ``__context__``: the bytes must not travel."""
 
-    def test_an_undecodable_secret_file_keeps_no_context(self, secret_file: SecretFile) -> None:
-        config = JwtAuthConfig(
-            secret_path=secret_file(b"\xff\xfe-binary-secret-of-many-bytes-long-enough"),
-            algorithms=("HS256",),
-        )
+    def test_an_undecodable_secret_file_keeps_no_context(self, hmac_config: HmacConfig) -> None:
+        config = hmac_config(b"\xff\xfe-binary-secret-of-many-bytes-long-enough")
 
         with pytest.raises(ConfigError, match="Could not read") as refused:
             JwtAuthenticator(config)

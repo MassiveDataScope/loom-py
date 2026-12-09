@@ -9,7 +9,6 @@ catch-all route that would capture it, or an interface that would replace it.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -22,40 +21,39 @@ from loom.rest.selection import InterfaceCompilationError
 from tests.helpers.authenticators import RefusingAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.unit.http.doubles import JwtSection
-from tests.unit.http.fastapi.doubles import ProbedBackend
+from tests.unit.http.fastapi.doubles import HEALTH_PATH, GetHealth, ProbedBackend
 
-_HEALTH = "/health"
 _PING = "/ping/"
 
 
-def _get(app: FastAPI, path: str) -> tuple[int, Any]:
-    """Return the status code and JSON body of ``GET path`` inside the app lifespan."""
-    with TestClient(app) as client:
-        response = client.get(path)
-        return response.status_code, response.json()
-
-
 class TestHealthResponse:
-    def test_a_reachable_sqlalchemy_backend_is_ok(self, fixture_project: ProjectFactory) -> None:
-        status, body = _get(create_app(fixture_project()), _HEALTH)
+    def test_a_reachable_sqlalchemy_backend_is_ok(
+        self, fixture_project: ProjectFactory, get_health: GetHealth
+    ) -> None:
+        status, body = get_health(create_app(fixture_project()))
 
         assert status == 200
         assert body == {"status": "ok", "backends": {"sqlalchemy": True}}
 
     def test_a_backend_that_is_not_ready_degrades_the_application(
-        self, fixture_project: ProjectFactory, probed_backend: type[ProbedBackend]
+        self,
+        fixture_project: ProjectFactory,
+        probed_backend: type[ProbedBackend],
+        get_health: GetHealth,
     ) -> None:
         probed_backend.ready = False
 
-        status, body = _get(create_app(fixture_project(store={"backend": "probed"})), _HEALTH)
+        status, body = get_health(create_app(fixture_project(store={"backend": "probed"})))
 
         assert status == 503
         assert body == {"status": "degraded", "backends": {"probed": False}}
 
-    def test_the_none_backend_reports_no_backends(self, fixture_project: ProjectFactory) -> None:
+    def test_the_none_backend_reports_no_backends(
+        self, fixture_project: ProjectFactory, get_health: GetHealth
+    ) -> None:
         config_path = fixture_project(store={"backend": "none"})
 
-        status, body = _get(create_app(config_path), _HEALTH)
+        status, body = get_health(create_app(config_path))
 
         assert status == 200
         assert body == {"status": "ok", "backends": {}}
@@ -68,7 +66,7 @@ class TestHealthAuthentication:
         app = create_app(fixture_project(rest={**NO_DOCS, "auth": {"jwt": jwt_section()}}))
 
         with TestClient(app) as client:
-            assert client.get(_HEALTH).status_code == 200
+            assert client.get(HEALTH_PATH).status_code == 200
             assert client.get(_PING).status_code == 401
 
     def test_health_is_served_without_credentials_under_a_custom_authenticator(
@@ -78,30 +76,30 @@ class TestHealthAuthentication:
         app = create_app(fixture_project(rest=rest), authenticator=RefusingAuthenticator())
 
         with TestClient(app) as client:
-            assert client.get(_HEALTH).status_code == 200
+            assert client.get(HEALTH_PATH).status_code == 200
             assert client.get(_PING).status_code == 401
 
     def test_an_explicit_exclusion_list_is_honoured_verbatim(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection, get_health: GetHealth
     ) -> None:
         """An operator's own list must name ``/health`` to keep it anonymous."""
         app = create_app(
             fixture_project(rest={**NO_DOCS, "auth": {"jwt": jwt_section(exclude_paths=["/docs"])}})
         )
 
-        status, _body = _get(app, _HEALTH)
+        status, _body = get_health(app)
 
         assert status == 401
 
 
 class TestHealthMounting:
     def test_health_answers_before_a_catch_all_interface(
-        self, fixture_project: ProjectFactory
+        self, fixture_project: ProjectFactory, get_health: GetHealth
     ) -> None:
         """``GET /{tenant}`` is registered after the route, so it never captures it."""
         config_path = fixture_project(prefix="/", route_path="/{tenant}")
 
-        _status, body = _get(create_app(config_path), _HEALTH)
+        _status, body = get_health(create_app(config_path))
 
         assert body == {"status": "ok", "backends": {"sqlalchemy": True}}
 
@@ -118,9 +116,9 @@ class TestHealthMounting:
     def test_an_interface_declaring_health_is_a_compilation_error(
         self, fixture_project: ProjectFactory
     ) -> None:
-        config_path = fixture_project(prefix=_HEALTH, route_path="")
+        config_path = fixture_project(prefix=HEALTH_PATH, route_path="")
 
-        with pytest.raises(InterfaceCompilationError, match=_HEALTH):
+        with pytest.raises(InterfaceCompilationError, match=HEALTH_PATH):
             create_app(config_path)
 
     def test_a_trailing_slash_is_not_excluded_from_auth(
@@ -130,7 +128,7 @@ class TestHealthMounting:
         app = create_app(fixture_project(rest={**NO_DOCS, "auth": {"jwt": jwt_section()}}))
 
         with TestClient(app) as client:
-            assert client.get(f"{_HEALTH}/", follow_redirects=False).status_code == 401
+            assert client.get(f"{HEALTH_PATH}/", follow_redirects=False).status_code == 401
 
 
 class _GatedProbe:
@@ -160,16 +158,12 @@ class _CountingProbe:
         return True
 
 
-async def _sleeping_probe() -> bool:
-    await asyncio.sleep(1)
-    return True
+class _SleepingProbe:
+    """Readiness probe that answers only after a second, past any probe timeout."""
 
-
-def _frozen_clock(monkeypatch: pytest.MonkeyPatch, start: float = 100.0) -> list[float]:
-    """Pin the module clock to a mutable cell and return it."""
-    now = [start]
-    monkeypatch.setattr(health_module, "monotonic", lambda: now[0])
-    return now
+    async def __call__(self) -> bool:
+        await asyncio.sleep(1)
+        return True
 
 
 class TestCachedProbe:
@@ -186,9 +180,9 @@ class TestCachedProbe:
         assert probe.calls == 1
 
     async def test_a_call_within_the_ttl_does_not_probe_again(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, health_clock: list[float]
     ) -> None:
-        now = _frozen_clock(monkeypatch)
+        now = health_clock
         probe = _CountingProbe()
         cached = health_module._CachedProbe(probe)
 
@@ -198,8 +192,8 @@ class TestCachedProbe:
 
         assert probe.calls == 1
 
-    async def test_a_call_after_the_ttl_probes_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        now = _frozen_clock(monkeypatch)
+    async def test_a_call_after_the_ttl_probes_again(self, health_clock: list[float]) -> None:
+        now = health_clock
         probe = _CountingProbe()
         cached = health_module._CachedProbe(probe)
 
@@ -212,27 +206,29 @@ class TestCachedProbe:
 
 class TestHealthProbeBudget:
     def test_a_probe_exceeding_the_timeout_degrades_the_application(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, get_health: GetHealth
     ) -> None:
         monkeypatch.setattr(health_module, "PROBE_TIMEOUT_SECONDS", 0.01)
         app = FastAPI()
-        health_module.mount_health(app, {"slow": _sleeping_probe})
+        health_module.mount_health(app, {"slow": _SleepingProbe()})
 
-        status, body = _get(app, _HEALTH)
+        status, body = get_health(app)
 
         assert status == 503
         assert body == {"status": "degraded", "backends": {"slow": False}}
 
-    def test_a_slow_store_does_not_hide_a_ready_one(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_slow_store_does_not_hide_a_ready_one(
+        self, monkeypatch: pytest.MonkeyPatch, get_health: GetHealth
+    ) -> None:
         monkeypatch.setattr(health_module, "PROBE_TIMEOUT_SECONDS", 0.01)
 
         async def ready() -> bool:
             return True
 
         app = FastAPI()
-        health_module.mount_health(app, {"slow": _sleeping_probe, "ready": ready})
+        health_module.mount_health(app, {"slow": _SleepingProbe(), "ready": ready})
 
-        status, body = _get(app, _HEALTH)
+        status, body = get_health(app)
 
         assert status == 503
         assert body == {"status": "degraded", "backends": {"slow": False, "ready": True}}

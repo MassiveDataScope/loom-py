@@ -2,18 +2,14 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Iterator, Mapping
 from enum import StrEnum
 from http import HTTPStatus
-from typing import Any, Protocol
-
-import pytest
+from typing import Any
 
 from loom.core.errors import CodedError, Forbidden, NotFound, RateLimited
 from loom.core.errors.codes import ErrorCode
 from loom.http.asgi import ErrorField
-from loom.http.event import HttpEvent, HttpKey
 
 LEAKY = "postgresql://db.internal:5432/orders"
 """A connection string no error body may show."""
@@ -26,9 +22,6 @@ FAILED_QUERY = "query/tasar-venta"
 
 FIXED_500 = "An unexpected error occurred"
 """The message loom sends for a 5xx whose own message is not public."""
-
-TRACE_ID = "error-trace-0001"
-"""The trace id the ``trace_id`` fixture serves every mapped error under."""
 
 
 class QueryCode(StrEnum):
@@ -232,32 +225,23 @@ class Recoding(CodedError):
         return {}
 
 
-class DeclaredError(Protocol):
-    """A ``CodedError`` carrying *message* and *code*, declaring *http_status* when given."""
+class DeclaredError(CodedError):
+    """A system error declaring *http_status*, *public_message* and a public *detail*."""
 
-    def __call__(
+    def __init__(
         self,
-        http_status: object = ...,
+        http_status: object = None,
         *,
-        message: str = ...,
-        code: str = ...,
-        public_message: object = ...,
-        detail: Mapping[str, Any] | None = ...,
-    ) -> CodedError: ...
+        message: str = "secret-host",
+        public_message: object = False,
+        detail: Mapping[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message, code=ErrorCode.SYSTEM_ERROR)
+        declared: Any = http_status
+        self.http_status = declared
+        flag: Any = public_message
+        self.public_message = flag
+        self._detail = dict(detail or {})
 
-
-def assert_misdeclaration_logged(
-    caplog: pytest.LogCaptureFixture, class_name: str, problem: str, *hidden: str
-) -> None:
-    """Assert the mapper logged one misdeclaration of *class_name* showing none of *hidden*."""
-    records = [record for record in caplog.records if record.name == "loom.http.errors"]
-    assert len(records) == 1
-    record = records[0]
-    assert record.levelno == logging.ERROR
-    assert record.exc_info is not None
-    assert record.msg == HttpEvent.HTTP_ERROR_MISDECLARED
-    assert getattr(record, HttpKey.ERROR_CLASS) == class_name
-    assert problem in str(record.exc_info[1])
-    logged = f"{record.getMessage()} {record.exc_info[1]}"
-    for secret in hidden:
-        assert secret not in logged
+    def public_detail(self) -> Mapping[str, Any]:
+        return self._detail

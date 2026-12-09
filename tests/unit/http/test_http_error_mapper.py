@@ -38,13 +38,15 @@ from loom.etl import Format, UnsupportedFormatError
 from loom.http.asgi import ErrorField, HttpErrorResponse
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.errors import HttpErrorMapper
+from loom.http.event import HttpEvent, HttpKey
 from loom.testing import make
+from tests.helpers.asgi import TRACE_ID
+from tests.helpers.loggers import CapturedLog
 from tests.unit.http.error_doubles import (
     FAILED_QUERY,
     FIXED_500,
     LEAKY,
     QUERY_MESSAGE,
-    TRACE_ID,
     DeclaredError,
     HiddenUpstream,
     MissingAndRefused,
@@ -57,7 +59,6 @@ from tests.unit.http.error_doubles import (
     Recoding,
     ReservedRaisingDetail,
     ShiftingDetail,
-    assert_misdeclaration_logged,
 )
 
 _LEAKY = "store 'orders' (postgresql://db.internal:5432/orders)"
@@ -466,9 +467,9 @@ class TestDeclaredPublicErrorBody:
         }
 
     def test_a_truthy_non_bool_public_message_keeps_the_fixed_5xx_message(
-        self, declared_error: DeclaredError, mapper: HttpErrorMapper
+        self, mapper: HttpErrorMapper
     ) -> None:
-        error = declared_error(HTTPStatus.BAD_GATEWAY, public_message="no")
+        error = DeclaredError(HTTPStatus.BAD_GATEWAY, public_message="no")
 
         assert mapper.response_for(error).detail()["message"] == FIXED_500
 
@@ -483,25 +484,36 @@ class TestMisdeclaredHttpStatus:
         )
 
     @pytest.mark.parametrize(
-        "error",
-        [OverridesMessage(), OverridesEntity("User", id=1), MissingAndRefused()],
+        ("error", "error_class", "code"),
+        [
+            (OverridesMessage(), "OverridesMessage", "system_error"),
+            (OverridesEntity("User", id=1), "OverridesEntity", "not_found"),
+            (MissingAndRefused(), "MissingAndRefused", "not_found"),
+        ],
         ids=["message", "entity", "second-typed-field"],
     )
     def test_a_public_detail_that_overrides_a_mapper_field_answers_500(
-        self, error: CodedError, caplog: pytest.LogCaptureFixture, mapper: HttpErrorMapper
+        self,
+        error: CodedError,
+        error_class: str,
+        code: str,
+        mapper: HttpErrorMapper,
+        misdeclaration_log: CapturedLog,
     ) -> None:
         """A colliding key is logged and dropped; the client gets the fixed 500."""
-        with caplog.at_level(logging.ERROR, logger="loom.http.errors"):
-            response = mapper.response_for(error)
+        response = mapper.response_for(error)
 
-        self._assert_internal_fallback(response, error.code)
-        assert_misdeclaration_logged(
-            caplog,
-            type(error).__qualname__,
-            "public_detail",
-            "leaked-field-value",
-            "leaked-message-host",
-        )
+        self._assert_internal_fallback(response, code)
+        assert misdeclaration_log.messages == [HttpEvent.HTTP_ERROR_MISDECLARED]
+        assert misdeclaration_log.levels(HttpEvent.HTTP_ERROR_MISDECLARED) == [logging.ERROR]
+        assert None not in misdeclaration_log.exception_types(HttpEvent.HTTP_ERROR_MISDECLARED)
+        assert misdeclaration_log.named(HttpEvent.HTTP_ERROR_MISDECLARED) == [
+            {HttpKey.ERROR_CLASS: error_class}
+        ]
+        [raised] = misdeclaration_log.exception_messages(HttpEvent.HTTP_ERROR_MISDECLARED)
+        assert "public_detail" in raised
+        assert "leaked-field-value" not in f"{misdeclaration_log.rendered_text} {raised}"
+        assert "leaked-message-host" not in f"{misdeclaration_log.rendered_text} {raised}"
 
     def test_a_reserved_key_is_refused_before_its_value_is_read(
         self, mapper: HttpErrorMapper
@@ -517,18 +529,29 @@ class TestMisdeclaredHttpStatus:
         assert response.fields == (("hint", "visible"),)
 
     @pytest.mark.parametrize(
-        "error", [RaisingDetail(), NonMappingDetail()], ids=["raises", "not-a-mapping"]
+        ("error", "error_class"),
+        [(RaisingDetail(), "RaisingDetail"), (NonMappingDetail(), "NonMappingDetail")],
+        ids=["raises", "not-a-mapping"],
     )
     def test_a_broken_public_detail_answers_the_internal_error(
-        self, error: CodedError, caplog: pytest.LogCaptureFixture, mapper: HttpErrorMapper
+        self,
+        error: CodedError,
+        error_class: str,
+        mapper: HttpErrorMapper,
+        misdeclaration_log: CapturedLog,
     ) -> None:
-        with caplog.at_level(logging.ERROR, logger="loom.http.errors"):
-            response = mapper.response_for(error)
+        response = mapper.response_for(error)
 
-        self._assert_internal_fallback(response, error.code)
-        assert_misdeclaration_logged(
-            caplog, type(error).__qualname__, "public_detail", "secret-raise-value"
-        )
+        self._assert_internal_fallback(response, "conflict")
+        assert misdeclaration_log.messages == [HttpEvent.HTTP_ERROR_MISDECLARED]
+        assert misdeclaration_log.levels(HttpEvent.HTTP_ERROR_MISDECLARED) == [logging.ERROR]
+        assert None not in misdeclaration_log.exception_types(HttpEvent.HTTP_ERROR_MISDECLARED)
+        assert misdeclaration_log.named(HttpEvent.HTTP_ERROR_MISDECLARED) == [
+            {HttpKey.ERROR_CLASS: error_class}
+        ]
+        [raised] = misdeclaration_log.exception_messages(HttpEvent.HTTP_ERROR_MISDECLARED)
+        assert "public_detail" in raised
+        assert "secret-raise-value" not in f"{misdeclaration_log.rendered_text} {raised}"
 
     @pytest.mark.parametrize(
         "status",
@@ -536,37 +559,34 @@ class TestMisdeclaredHttpStatus:
         ids=["200", "308", "499", "600", "700", "bool", "str", "float"],
     )
     def test_an_invalid_http_status_answers_the_internal_error(
-        self,
-        status: object,
-        caplog: pytest.LogCaptureFixture,
-        declared_error: DeclaredError,
-        mapper: HttpErrorMapper,
+        self, status: object, mapper: HttpErrorMapper, misdeclaration_log: CapturedLog
     ) -> None:
-        error = declared_error(
+        error = DeclaredError(
             status,
             message="secret-status-host",
             public_message=True,
             detail={"failed": "secret-status-field"},
         )
-        with caplog.at_level(logging.ERROR, logger="loom.http.errors"):
-            response = mapper.response_for(error)
 
-        self._assert_internal_fallback(response, error.code)
-        assert_misdeclaration_logged(
-            caplog,
-            type(error).__qualname__,
-            "http_status",
-            "secret-status-host",
-            "secret-status-field",
-        )
+        response = mapper.response_for(error)
+
+        self._assert_internal_fallback(response, "system_error")
+        assert misdeclaration_log.messages == [HttpEvent.HTTP_ERROR_MISDECLARED]
+        assert misdeclaration_log.levels(HttpEvent.HTTP_ERROR_MISDECLARED) == [logging.ERROR]
+        assert None not in misdeclaration_log.exception_types(HttpEvent.HTTP_ERROR_MISDECLARED)
+        assert misdeclaration_log.named(HttpEvent.HTTP_ERROR_MISDECLARED) == [
+            {HttpKey.ERROR_CLASS: "DeclaredError"}
+        ]
+        [raised] = misdeclaration_log.exception_messages(HttpEvent.HTTP_ERROR_MISDECLARED)
+        assert "http_status" in raised
+        assert "secret-status-host" not in f"{misdeclaration_log.rendered_text} {raised}"
+        assert "secret-status-field" not in f"{misdeclaration_log.rendered_text} {raised}"
 
 
 class TestDeclaredStatusAcceptance:
-    def test_a_bare_status_int_is_accepted(
-        self, declared_error: DeclaredError, mapper: HttpErrorMapper
-    ) -> None:
+    def test_a_bare_status_int_is_accepted(self, mapper: HttpErrorMapper) -> None:
         """``http_status = 502`` type-checks as ``int`` and is ``HTTPStatus.BAD_GATEWAY``."""
-        response = mapper.response_for(declared_error(502, message="no"))
+        response = mapper.response_for(DeclaredError(502, message="no"))
 
         assert response.status is HTTPStatus.BAD_GATEWAY
         assert response.detail() == {
@@ -575,11 +595,9 @@ class TestDeclaredStatusAcceptance:
             "trace_id": TRACE_ID,
         }
 
-    def test_a_bare_401_is_the_unauthorized_status(
-        self, declared_error: DeclaredError, mapper: HttpErrorMapper
-    ) -> None:
+    def test_a_bare_401_is_the_unauthorized_status(self, mapper: HttpErrorMapper) -> None:
         """Normalising matters: the challenge compares with ``is``, not equality."""
-        response = mapper.response_for(declared_error(401, message="sign in"))
+        response = mapper.response_for(DeclaredError(401, message="sign in"))
 
         assert response.status is HTTPStatus.UNAUTHORIZED
         assert response.headers == (("WWW-Authenticate", "Bearer"),)
@@ -587,9 +605,9 @@ class TestDeclaredStatusAcceptance:
 
     @pytest.mark.parametrize("status", [400, 451, 511])
     def test_the_registered_4xx_and_5xx_bounds_are_accepted(
-        self, status: int, declared_error: DeclaredError, mapper: HttpErrorMapper
+        self, status: int, mapper: HttpErrorMapper
     ) -> None:
-        error = declared_error(status, message="bound")
+        error = DeclaredError(status, message="bound")
 
         assert mapper.response_for(error).status is HTTPStatus(status)
 

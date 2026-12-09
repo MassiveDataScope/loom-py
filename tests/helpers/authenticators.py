@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from loom.core.identity import Identity
 from loom.http.auth.abc import RequestCredentials
+from loom.testing import make
 
 SUBJECT_HEADER = "x-subject"
 """The header :class:`HeaderAuthenticator` reads the caller's subject from."""
@@ -42,7 +43,8 @@ class HeaderAuthenticator:
         if subject is None:
             return None
         roles = tuple(role for role in (credentials.header(ROLES_HEADER) or "").split(",") if role)
-        return Identity(
+        return make(
+            Identity,
             subject=subject,
             roles=roles,
             attributes={"email": f"{subject}@example.com"},

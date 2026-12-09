@@ -10,7 +10,6 @@ from uuid import UUID
 
 import pytest
 
-from loom.core.stores.sql.abc import SqlColumn, SqlQueryResult
 from tests.unit.http.fastapi.sql.doubles import PostedResult
 
 
@@ -19,18 +18,6 @@ class _ExoticPoint:
 
     def __str__(self) -> str:
         return "point(1,2)"
-
-
-def _single_value_result(value: Any, column_type: str = "Dynamic") -> SqlQueryResult:
-    return SqlQueryResult(
-        columns=(SqlColumn(name="v", type=column_type),),
-        rows=((value,),),
-        row_count=1,
-        limit=10,
-        offset=0,
-        has_more=False,
-        elapsed_ms=0.1,
-    )
 
 
 class TestSqlResultSerialization:
@@ -61,17 +48,15 @@ class TestSqlResultSerialization:
         self, value: Any, expected: Any, posted_result: PostedResult
     ) -> None:
         """Every type of the spec matrix produces the expected JSON in ``rows``."""
-        response = posted_result(_single_value_result(value))
+        response = posted_result(value)
         assert response.json()["rows"][0][0] == expected
 
     def test_exotic_type_falls_back_to_str_without_a_500(self, posted_result: PostedResult) -> None:
         """An unknown type never breaks the response: the enc_hook falls back to ``str()``."""
-        response = posted_result(_single_value_result(_ExoticPoint(), column_type="Point"))
+        response = posted_result(_ExoticPoint(), column_type="Point")
         assert (response.status_code, response.json()["rows"][0][0]) == (200, "point(1,2)")
 
     def test_columns_keep_backend_native_name_and_type(self, posted_result: PostedResult) -> None:
         """``columns`` exposes the backend native name and type verbatim (spec §3)."""
-        response = posted_result(
-            _single_value_result(datetime(2024, 1, 2, 3, 4, 5), column_type="DateTime64(3)")
-        )
+        response = posted_result(datetime(2024, 1, 2, 3, 4, 5), column_type="DateTime64(3)")
         assert response.json()["columns"] == [{"name": "v", "type": "DateTime64(3)"}]
