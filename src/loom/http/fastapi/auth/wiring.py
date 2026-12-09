@@ -24,8 +24,6 @@ if TYPE_CHECKING:
 class ResolvedAuth:
     """Authentication resolved once for one HTTP application.
 
-    The defaults describe an application that configures no authentication.
-
     Args:
         authenticator: Mechanism authenticating callers, or ``None`` when the
             application configures none.
@@ -33,9 +31,14 @@ class ResolvedAuth:
         jwt_config: JWT settings when the built-in mechanism is the one in use.
     """
 
-    authenticator: Authenticator | None = None
-    exclude_paths: tuple[str, ...] = ()
-    jwt_config: JwtAuthConfig | None = None
+    authenticator: Authenticator | None
+    exclude_paths: tuple[str, ...]
+    jwt_config: JwtAuthConfig | None
+
+    @classmethod
+    def unauthenticated(cls) -> ResolvedAuth:
+        """The resolution of an application that declares no authentication mechanism."""
+        return cls(authenticator=None, exclude_paths=(), jwt_config=None)
 
     @classmethod
     def from_config(
@@ -66,6 +69,7 @@ class ResolvedAuth:
             return cls(
                 authenticator=authenticator,
                 exclude_paths=_effective_exclusions(auth_cfg.exclude_paths, documentation_paths),
+                jwt_config=None,
             )
         if jwt_cfg is not None:
             return cls(
@@ -73,7 +77,7 @@ class ResolvedAuth:
                 exclude_paths=_effective_exclusions(jwt_cfg.exclude_paths, documentation_paths),
                 jwt_config=jwt_cfg,
             )
-        return cls()
+        return cls.unauthenticated()
 
     def mount(self, app: Starlette) -> None:
         """Mount :class:`AuthenticationMiddleware` when a mechanism is configured.

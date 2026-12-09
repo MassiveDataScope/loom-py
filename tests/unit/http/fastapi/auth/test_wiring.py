@@ -7,13 +7,12 @@ from fastapi import FastAPI
 
 from loom.core.config.errors import ConfigError
 from loom.http.fastapi.app import create_app
-from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
 from tests.unit.http.doubles import HmacConfig
-from tests.unit.http.fastapi.auth.doubles import UnresolvedAudienceProject
+from tests.unit.http.fastapi.auth.doubles import UnresolvedClaimsProject
 
 
 class TestJwtClaimSettings:
-    @pytest.mark.parametrize("field", ["audience", "issuer"])
+    @pytest.mark.parametrize("field", ["audience", "issuer"], ids=["audience", "issuer"])
     def test_a_blank_audience_or_issuer_is_refused(
         self, field: str, hmac_config: HmacConfig
     ) -> None:
@@ -24,27 +23,29 @@ class TestJwtClaimSettings:
 class TestDeployedClaims:
     """The composed environment, never ``LOOM_ENV``, decides whether the app is deployed."""
 
-    @pytest.mark.parametrize("environment", ["production", "staging"])
-    def test_an_audience_resolved_to_nothing_refuses_a_deployed_start(
-        self, environment: str, unresolved_audience_project: UnresolvedAudienceProject
+    @pytest.mark.parametrize(
+        "environment", ["production", "staging"], ids=["production", "staging"]
+    )
+    def test_claims_resolved_to_nothing_refuse_a_deployed_start(
+        self, environment: str, unresolved_claims_project: UnresolvedClaimsProject
     ) -> None:
-        config = unresolved_audience_project()
+        config = unresolved_claims_project()
 
-        with pytest.raises(ConfigError, match=AUDIENCE_CHECK):
+        with pytest.raises(ConfigError, match=r"loom\.rest\.E002"):
             create_app(config, environment=environment)
 
     @pytest.mark.parametrize(
         ("environment", "silenced"),
-        [("development", ()), ("production", (AUDIENCE_CHECK, ISSUER_CHECK))],
+        [("development", ()), ("production", ("loom.rest.E002", "loom.rest.E003"))],
         ids=["development", "silenced"],
     )
-    def test_an_audience_resolved_to_nothing_starts_where_no_check_applies(
+    def test_claims_resolved_to_nothing_start_where_no_check_applies(
         self,
         environment: str,
         silenced: tuple[str, ...],
-        unresolved_audience_project: UnresolvedAudienceProject,
+        unresolved_claims_project: UnresolvedClaimsProject,
     ) -> None:
-        config = unresolved_audience_project(silenced)
+        config = unresolved_claims_project(silenced)
 
         app = create_app(config, environment=environment)
 

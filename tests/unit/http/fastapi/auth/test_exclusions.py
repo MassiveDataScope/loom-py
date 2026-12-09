@@ -107,3 +107,29 @@ class TestAuthExclusionsVerify:
     def test_an_exclusion_matching_no_route_is_accepted(self, excluding_app: ExcludingApp) -> None:
         """Excluding a path nothing serves is useless but not dangerous; no raise is the claim."""
         AuthExclusions(excluding_app("/nothing-here")).verify()
+
+    def test_an_added_exclusion_a_templated_route_captures_aborts_startup(
+        self, excluding_app: ExcludingApp
+    ) -> None:
+        """A path added after mounting, such as an agent card, is verified like a mounted one."""
+        app = excluding_app("/health")
+
+        @app.get("/health")
+        async def health() -> str:
+            return "ok"
+
+        @app.get("/a2a/{agent}/.well-known/agent-card.json")
+        async def card(agent: str) -> str:
+            return agent
+
+        AuthExclusions(app).add(("/a2a/analyst/.well-known/agent-card.json",))
+
+        with pytest.raises(
+            ConfigError,
+            match=re.escape(
+                "Authentication excludes '/a2a/analyst/.well-known/agent-card.json', but that "
+                "path is served by the route '/a2a/{agent}/.well-known/agent-card.json': the "
+                "exclusion would answer a business route without any credentials."
+            ),
+        ):
+            AuthExclusions(app).verify()

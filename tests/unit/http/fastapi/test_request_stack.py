@@ -32,7 +32,7 @@ class TestRequestObservabilityStack:
         return make(
             RestDeclaration,
             rest=make(RestConfig, cors=cors),
-            auth=make(ResolvedAuth),
+            auth=ResolvedAuth.unauthenticated(),
             metrics=PrometheusMetrics(
                 make(PrometheusObservabilityConfig, enabled=True), CollectorRegistry()
             ),

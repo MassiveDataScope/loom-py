@@ -15,7 +15,7 @@ from tests.unit.http.doubles import JwtSection
 from tests.unit.http.fastapi.auth.doubles import (
     METRICS_PATH,
     ExcludingApp,
-    UnresolvedAudienceProject,
+    UnresolvedClaimsProject,
 )
 
 
@@ -23,7 +23,12 @@ from tests.unit.http.fastapi.auth.doubles import (
 def excluding_app() -> ExcludingApp:
     def build(*excluded: str) -> FastAPI:
         app = FastAPI()
-        make(ResolvedAuth, authenticator=RefusingAuthenticator(), exclude_paths=excluded).mount(app)
+        make(
+            ResolvedAuth,
+            authenticator=RefusingAuthenticator(),
+            exclude_paths=excluded,
+            jwt_config=None,
+        ).mount(app)
         return app
 
     return build
@@ -42,18 +47,19 @@ def tenant_route_app(excluding_app: ExcludingApp) -> FastAPI:
 
 
 @pytest.fixture
-def unresolved_audience_project(
+def unresolved_claims_project(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     jwt_section: JwtSection,
     fixture_project: ProjectFactory,
-) -> UnresolvedAudienceProject:
-    """Projects composed while the process says ``LOOM_ENV=development``."""
+) -> UnresolvedClaimsProject:
+    """Projects whose JWT claims resolve to nothing, composed under ``LOOM_ENV=development``."""
     monkeypatch.setenv("LOOM_ENV", "development")
     monkeypatch.delenv("NOPE_AUD", raising=False)
+    monkeypatch.delenv("NOPE_ISS", raising=False)
 
     def write(silenced: tuple[str, ...] = ()) -> str:
-        jwt = jwt_section(audience="${oc.env:NOPE_AUD,null}", issuer="idp")
+        jwt = jwt_section(audience="${oc.env:NOPE_AUD,null}", issuer="${oc.env:NOPE_ISS,null}")
         return fixture_project(
             rest={**NO_DOCS, "auth": {"jwt": jwt}},
             settings=signed_cursors(tmp_path),

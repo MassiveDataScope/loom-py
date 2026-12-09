@@ -16,7 +16,7 @@ class ExcludingApp(Protocol):
     def __call__(self, *excluded: str) -> FastAPI: ...
 
 
-class UnresolvedAudienceProject(Protocol):
-    """A project whose JWT audience resolves to nothing, with *silenced* deploy checks."""
+class UnresolvedClaimsProject(Protocol):
+    """A project whose JWT audience and issuer resolve to nothing, with *silenced* deploy checks."""
 
     def __call__(self, silenced: tuple[str, ...] = ...) -> str: ...
