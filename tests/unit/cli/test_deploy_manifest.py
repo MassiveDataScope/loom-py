@@ -100,6 +100,29 @@ class NotesInterface(RestInterface[Note]):
     auto = True
 """
 
+_UNRESOLVABLE_ANNOTATION_SOURCE = """\
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from loom.core.use_case.use_case import UseCase
+from loom.rest.model import RestInterface, RestRoute
+from PACKAGE.api import Order
+
+if TYPE_CHECKING:
+    from uuid import UUID
+
+
+class GetOrderByReference(UseCase[Order, int]):
+    async def execute(self, reference: UUID) -> int:
+        return 0
+
+
+class ReferencesInterface(RestInterface[Order]):
+    prefix = "/references"
+    routes = (RestRoute(use_case=GetOrderByReference, method="GET", path="/{reference}"),)
+"""
+
 _QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-jobs"
 _ALERTS_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-alerts"
 _SENTINEL = "resolved-secret-value"
@@ -549,6 +572,13 @@ class TestDeployManifest:
                 "",
                 "Line has the composite primary key (order_id, position)",
                 id="id-operation-over-composite-key",
+            ),
+            pytest.param(
+                None,
+                None,
+                _UNRESOLVABLE_ANNOTATION_SOURCE,
+                "GetOrderByReference.execute annotations cannot be resolved",
+                id="unresolvable-execute-annotation",
             ),
         ],
     )

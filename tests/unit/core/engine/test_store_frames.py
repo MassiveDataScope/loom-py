@@ -18,7 +18,8 @@ import pytest
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.engine.compiler import CompilationError, UseCaseCompiler
+from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.errors import CompilationError
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey

@@ -13,6 +13,7 @@ import pydantic
 import pytest
 
 from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.errors import CompilationError
 from loom.core.log_names import LogField
 from loom.core.model import JSON, BaseModel, ColumnField, String
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
@@ -490,7 +491,7 @@ class TestCreatedResult:
     ) -> None:
         compiler, interface = prepare_route(use_case)
 
-        with pytest.raises(InterfaceCompilationError, match=r"Created\[T\]"):
+        with pytest.raises(CompilationError, match=r"Created\[T\]"):
             compiler.compile_selection(select_routes(interface))
 
 

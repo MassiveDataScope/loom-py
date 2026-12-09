@@ -14,7 +14,7 @@ from loom.core.bootstrap.kernel import KernelRecipe
 from loom.core.di.container import LoomContainer
 from loom.core.di.graph import KeyNode
 from loom.core.di.scope import Scope
-from loom.core.engine.compiler import CompilationError
+from loom.core.engine.errors import CompilationError
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.environment import Environment
 from loom.core.execution import ExecutionScope

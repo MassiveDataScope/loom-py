@@ -60,7 +60,7 @@ class GetOrder(UseCase[Order, Order]):
 ```
 
 ```
-InterfaceCompilationError: GetOrder.execute annotations cannot be resolved;
+CompilationError: GetOrder.execute annotations cannot be resolved;
 import the names they use at runtime, not only under TYPE_CHECKING
 ```
 

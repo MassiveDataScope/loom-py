@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import inspect
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from loom.core.engine.errors import CompilationError
+from loom.core.engine.signature import ExecuteParameter
 from loom.core.model import BaseModel, ColumnField
 from loom.core.model.struct import StrictStruct
 from loom.core.stores.repository.query import PageResult, QuerySpec
 from loom.core.use_case import Created, Query
 from loom.core.use_case.use_case import UseCase
 from loom.rest.selection import InterfaceCompilationError
+from loom.testing import make
 from tests.unit.rest.doubles import CompileRoute
 
 if TYPE_CHECKING:
@@ -74,7 +78,11 @@ class TestCompiledUseCaseSignature:
     ) -> None:
         route = compile_route(GetParcel)
 
-        assert route.signature.param_types == (("parcel_id", int),)
+        assert route.signature.parameters == (
+            make(
+                ExecuteParameter, name="parcel_id", annotation=int, default=inspect.Parameter.empty
+            ),
+        )
 
     @pytest.mark.parametrize(
         "use_case", [ListParcels, ListParcelIds], ids=["full-first", "id-first"]
@@ -95,7 +103,7 @@ class TestCompiledUseCaseSignature:
     def test_an_unresolvable_annotation_is_refused_at_compile(
         self, compile_route: CompileRoute
     ) -> None:
-        with pytest.raises(InterfaceCompilationError) as error:
+        with pytest.raises(CompilationError) as error:
             compile_route(GetParcelByReference)
 
         assert (str(error.value), type(error.value.__cause__)) == (

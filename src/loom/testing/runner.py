@@ -844,7 +844,7 @@ class UseCaseTest(Generic[ResultT]):
                 matching :meth:`with_agent` call registered a double for
                 *name*, or declares ``Mcp(server, ...)`` and no matching
                 :meth:`with_mcp` call registered a double for *server*.
-            loom.core.engine.compiler.CompilationError: If the UseCase fails
+            loom.core.engine.errors.CompilationError: If the UseCase fails
                 structural validation.
         """
         declarer = f"{type(self._use_case).__qualname__}.execute"

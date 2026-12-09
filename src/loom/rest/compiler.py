@@ -38,6 +38,7 @@ import msgspec
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.execution_observer import ExecutionObserver
 from loom.core.engine.plan import ExecutionPlan
+from loom.core.engine.signature import ExecuteSignature
 from loom.core.errors import InvalidValue, UnsupportedBoundaryType
 from loom.core.log_names import LogField
 from loom.core.model import ModelDeclaration, is_pydantic_model, loom_type, msgspec_type
@@ -57,7 +58,6 @@ from loom.rest.model import (
     RestRoute,
 )
 from loom.rest.selection import (
-    ExecuteSignature,
     InterfaceCompilationError,
     KeyedRoute,
     RouteKey,

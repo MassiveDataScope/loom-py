@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from loom.core.engine.compiler import CompilationError
+from loom.core.engine.errors import CompilationError
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.observation import UseCaseEvent, UseCaseKey

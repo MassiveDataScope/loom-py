@@ -117,12 +117,14 @@ class RouteOpenAPI:
         execute = self._route.signature
         params: list[JsonSchema] = []
 
-        if any(Annotation(annotation).admits(QuerySpec) for _, annotation in execute.param_types):
+        if any(
+            Annotation(parameter.annotation).admits(QuerySpec) for parameter in execute.parameters
+        ):
             params.extend(self._query_spec_parameters())
 
         params.extend(self._declared_query_parameter(field) for field in self._route.query_fields)
 
-        if execute.has_profile_parameter() and self._route.effective_expose_profile:
+        if execute.annotates(QueryParam.PROFILE) and self._route.effective_expose_profile:
             profile_param: JsonSchema = {
                 _PARAM_NAME: QueryParam.PROFILE,
                 _PARAM_IN: _PARAM_IN_QUERY,
