@@ -1,4 +1,4 @@
-"""The authentication exclusions mounted on one application.
+"""The request paths one HTTP application serves without credentials.
 
 Authentication excludes paths by exact string, but Starlette routes by
 *template*: a route declared as ``/{tenant}`` matches ``/metrics`` just as
@@ -7,84 +7,100 @@ serving a business route with no credentials at all, and nothing at request
 time would say so. :meth:`AuthExclusions.verify` closes that gap where it can
 still be fixed: at startup, by asking the router itself which routes each
 exclusion reaches.
-
-The list read and extended here is the one recorded on the mounted
-:class:`~loom.http.auth.middleware.AuthenticationMiddleware`, never a copy a
-caller chose to repeat, so every check fails closed.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
-from typing import Any, cast
+from collections.abc import Iterator, Sequence
+from typing import cast
 
 from starlette.applications import Starlette
-from starlette.middleware import Middleware
 from starlette.routing import Match
 
 from loom.core.config.errors import ConfigError
+from loom.http.auth.config import DEFAULT_EXCLUDE_PATHS
 from loom.http.auth.middleware import AuthenticationMiddleware
 
 _PROBE_METHOD = "GET"
 
 
-@dataclass(frozen=True, slots=True)
 class AuthExclusions:
-    """The paths the authentication middleware of *app* serves without credentials.
+    """The request paths one HTTP application serves without credentials.
+
+    Built once at composition from the operator's ``exclude_paths``. Each
+    surface adds the public paths it mounts. The authentication middleware is
+    given this object and copies it when the ASGI stack is built. :meth:`verify`
+    checks it against the mounted routes and closes it.
+
+    An explicit ``exclude_paths`` is honoured as written: paths opened by
+    default are then ignored. Left at its default, the list is exactly what
+    the mounted surfaces opened.
 
     Args:
-        app: Application whose authentication middleware records the exclusions.
+        configured: The operator's explicit list; ``None`` when the setting
+            keeps its default.
     """
 
-    app: Starlette
+    __slots__ = ("_is_closed", "_is_explicit", "_paths")
 
-    @property
-    def paths(self) -> tuple[str, ...]:
-        """The exclusions every mounted authentication middleware runs with.
+    def __init__(self, configured: Sequence[str] | None) -> None:
+        self._is_explicit = configured is not None
+        self._paths = dict.fromkeys(configured or ())
+        self._is_closed = False
 
-        Empty when no authentication middleware is mounted.
+    @classmethod
+    def from_config(cls, exclude_paths: tuple[str, ...]) -> AuthExclusions:
+        """Read the setting: :data:`DEFAULT_EXCLUDE_PATHS` means "follow the surfaces"."""
+        return cls(None if exclude_paths == DEFAULT_EXCLUDE_PATHS else exclude_paths)
+
+    def open(self, *paths: str) -> None:
+        """Serve *paths* without credentials whatever the operator listed (an agent card).
 
         Raises:
-            ConfigError: When a mounted middleware records an ``exclude_paths``
-                argument that is not a list of paths.
+            ConfigError: After :meth:`verify`.
         """
-        return tuple(path for entry in self._entries() for path in _declared_paths(entry))
+        self._refuse_when_closed(paths)
+        self._paths.update(dict.fromkeys(paths))
 
-    def add(self, paths: Sequence[str]) -> None:
-        """Extend the exclusions of every mounted authentication middleware with *paths*.
+    def open_by_default(self, *paths: str) -> None:
+        """Serve *paths* without credentials unless the operator wrote an explicit list.
 
-        The middleware is mounted before the routes exist, so an exclusion that
-        depends on a route cannot be passed at construction time. The ASGI
-        stack is not built yet, which is what makes extending the recorded
-        keyword argument sound.
+        Raises:
+            ConfigError: After :meth:`verify`.
+        """
+        self._refuse_when_closed(paths)
+        if not self._is_explicit:
+            self._paths.update(dict.fromkeys(paths))
+
+    def __contains__(self, path: object) -> bool:
+        """Whether *path* is served without credentials."""
+        return path in self._paths
+
+    def __iter__(self) -> Iterator[str]:
+        """The excluded paths, in the order they were opened."""
+        return iter(self._paths)
+
+    def refuse(self, subject: str, path: str) -> None:
+        """Refuse serving *path* while it is excluded.
 
         Args:
-            paths: Paths to serve without credentials.
+            subject: What is being mounted, formatted for the message, for
+                example ``"SQL connection 'analytics'"``.
+            path: The path the subject is mounted at.
 
         Raises:
-            ConfigError: When the ASGI stack is already built, when no
-                authentication middleware is mounted, or when a mounted one
-                records an unreadable ``exclude_paths`` argument.
+            ConfigError: When *path* is excluded.
         """
-        if self.app.middleware_stack is not None:
-            raise ConfigError(
-                "Authentication exclusions must be added before the ASGI middleware stack "
-                f"is built: {list(paths)!r} can no longer be excluded."
-            )
-        entries = self._entries()
-        if not entries:
-            raise ConfigError(
-                "No 'AuthenticationMiddleware' is mounted on the application, so "
-                f"{list(paths)!r} cannot be excluded from authentication. Mount it through "
-                "create_app() before adding exclusions."
-            )
-        for entry in entries:
-            kwargs = cast(dict[str, object], entry.kwargs)
-            kwargs["exclude_paths"] = (*_declared_paths(entry), *paths)
+        if path not in self._paths:
+            return
+        raise ConfigError(
+            f"{subject}: the endpoint path {path!r} is listed in the "
+            "authentication 'exclude_paths', which would serve it without "
+            "authentication. Remove it from the exclusion list."
+        )
 
-    def verify(self) -> None:
-        """Refuse to start when an excluded path reaches a templated route.
+    def verify(self, app: Starlette) -> None:
+        """Check every exclusion against the routes *app* mounts, then accept no more.
 
         An exclusion is safe only when every route it matches declares that exact
         literal path: the documentation, schema, metrics or card endpoint it was
@@ -92,11 +108,14 @@ class AuthExclusions:
         business route, so startup aborts instead of shipping an unauthenticated hole.
 
         Raises:
-            ConfigError: When an exclusion matches a route declared with a
+            ConfigError: When the ASGI stack of *app* is already built, when *app*
+                mounts an ``AuthenticationMiddleware`` that was not given this
+                object, or when an exclusion matches a route declared with a
                 different path template.
         """
-        for path in self.paths:
-            captured = self._capturing_templates(path)
+        self._require_mounted_on(app)
+        for path in self._paths:
+            captured = _templates_capturing(app, path)
             if not captured:
                 continue
             raise ConfigError(
@@ -106,55 +125,54 @@ class AuthExclusions:
                 "Remove it from 'exclude_paths', or declare the route under a prefix that "
                 "cannot capture it."
             )
+        self._is_closed = True
 
-    def _entries(self) -> list[Middleware]:
-        """The recorded middleware entries that are the authentication one.
+    def _require_mounted_on(self, app: Starlette) -> None:
+        """Refuse an *app* whose authentication may not serve exactly these exclusions.
 
-        ``Middleware.cls`` is typed as a generic ASGI factory protocol, so the
-        identity test needs the cast to be expressible at all.
+        The middleware copies the exclusions when the ASGI stack is built, so a
+        stack built before the check may run with fewer. ``Middleware.cls`` is
+        typed as a generic ASGI factory protocol, so the identity test needs the
+        cast to be expressible at all.
         """
-        return [
-            entry
-            for entry in self.app.user_middleware
-            if cast(object, entry.cls) is AuthenticationMiddleware
-        ]
+        if app.middleware_stack is not None:
+            raise ConfigError(
+                "Authentication exclusions must be verified before the ASGI middleware "
+                "stack is built: the authentication middleware has already copied them."
+            )
+        for entry in app.user_middleware:
+            is_authentication = cast(object, entry.cls) is AuthenticationMiddleware
+            if is_authentication and entry.kwargs.get("exclude_paths") is not self:
+                raise ConfigError(
+                    "The mounted 'AuthenticationMiddleware' was not given the application's "
+                    "AuthExclusions, so the paths it serves without credentials are not the "
+                    "ones verified. Mount it through create_app(), or pass that object as "
+                    "its 'exclude_paths'."
+                )
 
-    def _capturing_templates(self, path: str) -> list[str]:
-        """The route templates matching *path* that are not *path* itself."""
-        scope = _probe_scope(path)
-        matched: list[str] = []
-        for route in self.app.router.routes:
-            template = getattr(route, "path", None)
-            if template is None or template == path:
-                continue
-            if route.matches(scope)[0] != Match.NONE:
-                matched.append(template)
-        return matched
-
-
-def _declared_paths(entry: Middleware) -> tuple[str, ...]:
-    """Read the exclusion list one recorded middleware entry was given.
-
-    Raises:
-        ConfigError: When the recorded ``exclude_paths`` argument is not a list
-            of paths, since no exclusion could then be read or extended.
-    """
-    declared = entry.kwargs.get("exclude_paths", ())
-    if not isinstance(declared, Sequence) or isinstance(declared, str):
-        raise ConfigError(
-            "The mounted 'AuthenticationMiddleware' declares an unrecognisable "
-            "'exclude_paths' argument, so its authentication exclusions cannot be read "
-            "or extended."
-        )
-    return tuple(str(path) for path in declared)
+    def _refuse_when_closed(self, paths: tuple[str, ...]) -> None:
+        """Refuse opening *paths* once :meth:`verify` has run."""
+        if self._is_closed:
+            raise ConfigError(
+                "Authentication exclusions are closed once verified: "
+                f"{list(paths)!r} can no longer be served without credentials."
+            )
 
 
-def _probe_scope(path: str) -> dict[str, Any]:
-    """Build the minimal ASGI scope ``Route.matches`` needs."""
-    return {
+def _templates_capturing(app: Starlette, path: str) -> list[str]:
+    """The route templates of *app* matching *path* that are not *path* itself."""
+    scope = {
         "type": "http",
         "method": _PROBE_METHOD,
         "path": path,
         "root_path": "",
         "headers": [],
     }
+    matched: list[str] = []
+    for route in app.router.routes:
+        template = getattr(route, "path", None)
+        if template is None or template == path:
+            continue
+        if route.matches(scope)[0] != Match.NONE:
+            matched.append(template)
+    return matched

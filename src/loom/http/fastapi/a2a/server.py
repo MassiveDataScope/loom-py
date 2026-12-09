@@ -133,7 +133,7 @@ def mount_a2a_endpoints(
     config: AiConfig,
     plans: Sequence[AgentPlan],
     authenticator: Authenticator | None = None,
-    exclude_paths: Sequence[str] = (),
+    exclusions: AuthExclusions,
     observability: Observability | None = None,
     prefix: str = DEFAULT_A2A_PREFIX,
     agents_prefix: str = DEFAULT_AGENTS_PREFIX,
@@ -154,10 +154,9 @@ def mount_a2a_endpoints(
             back out of the host.
         authenticator: Mechanism authenticating callers; its name selects the
             security scheme the card advertises.
-        exclude_paths: Extra authentication exclusions to validate against the
-            invocation surface. The exclusions mounted on the
-            application's :class:`AuthenticationMiddleware` are read directly
-            and always validated; this argument only adds to them.
+        exclusions: The paths the application serves without credentials,
+            the very object its :class:`AuthenticationMiddleware` was given;
+            validated against the invocation surface, then the cards are opened.
         observability: Runtime emitting one span per run.
         prefix: Path prefix the A2A surface is mounted under.
         agents_prefix: Path prefix the HTTP agent surface is mounted under,
@@ -168,12 +167,12 @@ def mount_a2a_endpoints(
             exclusion covers an invocation path.
         ConfigError: When an agent is published without a usable authenticator
             and without an explicit anonymous opt-out, or when the card paths
-            cannot be excluded from authentication.
+            are opened after the exclusions were verified.
 
     Example::
 
         mount_a2a_endpoints(app, host=host, config=ai_config, plans=plans,
-                           authenticator=authenticator, exclude_paths=("/health",))
+                           authenticator=auth.authenticator, exclusions=auth.exclusions)
     """
     if config.a2a is None:
         return
@@ -190,15 +189,14 @@ def mount_a2a_endpoints(
     for agent in agents:
         require_usable_authenticator(agent, authenticator)
     cards = [card_path(agent.name, prefix=prefix) for agent in agents]
-    exclusions = AuthExclusions(app)
     verify_exclusions(
-        (*exclude_paths, *exclusions.paths),
+        tuple(exclusions),
         frozenset(cards),
         prefix=prefix,
         agents_prefix=agents_prefix,
     )
     if authenticator is not None:
-        exclusions.add(cards)
+        exclusions.open(*cards)
     handlers = make_handlers(
         host,
         config,

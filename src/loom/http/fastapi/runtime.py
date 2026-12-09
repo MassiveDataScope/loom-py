@@ -59,7 +59,6 @@ from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import RestAuthConfig
 from loom.http.cors import CorsConfig
 from loom.http.fastapi.agents.publication import _bind_agent_surfaces
-from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.health import HEALTH_PATH, mount_health, reject_health_collision
@@ -389,7 +388,7 @@ class RestDeclaration:
         anonymous = [
             path
             for path in (self.rest.openapi_url, self.rest.docs_url, self.rest.redoc_url)
-            if path and path in self.auth.exclude_paths
+            if path and path in self.auth.exclusions
         ]
         if not anonymous:
             return
@@ -570,6 +569,6 @@ class FastAPIRuntime:
             declared.build_introspection(application.ai),
         )
         reject_health_collision(app)
-        AuthExclusions(app).verify()
+        auth.exclusions.verify(app)
         declared.warn_anonymous_schema()
         return app

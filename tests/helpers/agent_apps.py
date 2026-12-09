@@ -27,6 +27,7 @@ from loom.core.observability.observability import Observability
 from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.a2a.server import mount_a2a_endpoints
 from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
+from loom.http.fastapi.auth.exclusions import AuthExclusions
 from tests.helpers.agents import ScriptedToolModel, StubClients
 
 AGENTS_PREFIX = "/agents"
@@ -82,6 +83,7 @@ class AgentDeployment:
     config: AiConfig
     plans: Sequence[AgentPlan]
     authenticator: Authenticator | None
+    exclusions: AuthExclusions
     observability: Observability
 
 
@@ -106,12 +108,9 @@ class A2ASurface:
     """The inbound A2A surface: the card and the JSON-RPC endpoint of every exposed agent.
 
     Attributes:
-        exclusions: The exclusions the caller repeats in ``exclude_paths``;
-            the ones the middleware really mounts belong to the middleware.
         agents_prefix: Prefix the deployment mounts the HTTP agent surface under.
     """
 
-    exclusions: tuple[str, ...] = ()
     agents_prefix: str = AGENTS_PREFIX
 
     def mount(self, app: FastAPI, deployment: AgentDeployment) -> None:
@@ -122,7 +121,7 @@ class A2ASurface:
             config=deployment.config,
             plans=deployment.plans,
             authenticator=deployment.authenticator,
-            exclude_paths=self.exclusions,
+            exclusions=deployment.exclusions,
             observability=deployment.observability,
             prefix=A2A_PREFIX,
             agents_prefix=self.agents_prefix,
@@ -245,12 +244,4 @@ class AgentAppFactory(Protocol):
         **config: Unpack[AgentConfigFields],
     ) -> AbstractAsyncContextManager[ServedAgents]:
         """Enter the host, mount the surfaces and yield the app with its client."""
-        ...
-
-
-class AuthenticationExcluding(Protocol):
-    """Builds the authentication middleware a deployment mounts, with its exclusions."""
-
-    def __call__(self, *excluded: str) -> Sequence[Middleware]:
-        """Return the middleware refusing every request but those under *excluded*."""
         ...

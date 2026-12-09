@@ -56,7 +56,7 @@ def _bind_agent_surfaces(
         config=config,
         plans=ai.plans,
         authenticator=auth.authenticator,
-        exclude_paths=auth.exclude_paths,
+        exclusions=auth.exclusions,
         observability=observability,
         agents_prefix=_AGENTS_PREFIX,
     )

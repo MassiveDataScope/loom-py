@@ -4,16 +4,11 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from fastapi import FastAPI
-
 METRICS_PATH = "/metrics"
 """The path an operator excludes so the metrics scrape needs no credentials."""
 
-
-class ExcludingApp(Protocol):
-    """An application whose authentication middleware serves *excluded* without credentials."""
-
-    def __call__(self, *excluded: str) -> FastAPI: ...
+CARD_PATH = "/a2a/analyst/.well-known/agent-card.json"
+"""The path an agent card is opened at, whatever the operator listed."""
 
 
 class UnresolvedClaimsProject(Protocol):

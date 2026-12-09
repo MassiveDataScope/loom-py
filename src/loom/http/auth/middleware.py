@@ -12,7 +12,7 @@ TLS without touching a single authorization rule.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable
 from http import HTTPStatus
 from typing import Any
 
@@ -92,7 +92,7 @@ class AuthenticationMiddleware:
         app: _ASGIApp,
         *,
         authenticator: Authenticator,
-        exclude_paths: Sequence[str] = (),
+        exclude_paths: Iterable[str] = (),
     ) -> None:
         self._app = app
         self._authenticator = authenticator
