@@ -9,31 +9,24 @@ family and its strength.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final
-
-import msgspec
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.file import read_file
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
+from loom.http.auth.abc import Authenticator
 from loom.http.auth.keys import (
     SUPPORTED_ALGORITHMS,
     FixedKey,
     JwtAlgorithm,
+    JwtKeyMaterial,
     JwtPublicKey,
     Key,
     Keyring,
     KeySet,
-    derived_public_key,
-    is_symmetric,
-    public_key,
-    require_family,
-    require_hmac_strength,
-    require_signing_key,
-    require_supported,
 )
 
 DEFAULT_EXCLUDE_PATHS: tuple[str, ...] = (
@@ -84,14 +77,6 @@ def _require_usable_roles_claim(roles_claim: str) -> None:
         )
 
 
-def _one_algorithm(algorithms: tuple[str, ...], *, case: str) -> str:
-    """The single HS algorithm a shared secret is used with (RFC 8725 §3.1)."""
-    if len(algorithms) != 1:
-        raise ConfigError(f"JWT auth {case} signs with exactly one algorithm.")
-    require_family(algorithms[0], symmetric=True, case=case, instead="'public_keys'")
-    return algorithms[0]
-
-
 @dataclass(frozen=True, slots=True)
 class _SharedSecret:
     """A symmetric key already in memory, used with exactly one HS algorithm."""
@@ -99,8 +84,10 @@ class _SharedSecret:
     secret: Secret[str]
 
     def check(self, algorithms: tuple[str, ...]) -> None:
-        algorithm = _one_algorithm(algorithms, case="'secret'")
-        require_hmac_strength(self.secret.reveal(), algorithm, setting="JWT auth 'secret'")
+        algorithm = JwtAlgorithm.for_shared_secret(algorithms, case="'secret'")
+        JwtKeyMaterial(self.secret.reveal(), setting="JWT auth 'secret'").require_hmac_strength(
+            algorithm
+        )
 
     def load(self, algorithms: tuple[str, ...]) -> Keyring:
         self.check(algorithms)
@@ -114,7 +101,7 @@ class _SecretFile:
     path: str
 
     def check(self, algorithms: tuple[str, ...]) -> None:
-        _one_algorithm(algorithms, case="'secret_path'")
+        JwtAlgorithm.for_shared_secret(algorithms, case="'secret_path'")
 
     def load(self, algorithms: tuple[str, ...]) -> Keyring:
         self.check(algorithms)
@@ -141,37 +128,39 @@ class _PublicKeys:
         self.load(algorithms)
 
     def load(self, algorithms: tuple[str, ...]) -> KeySet:
-        _require_one_form(self.keys.values(), algorithms)
+        self._require_one_form(algorithms)
         for algorithm in algorithms:
-            require_family(algorithm, symmetric=False, case="'public_keys'", instead="'secret'")
-        return KeySet({kid: _as_key(kid, entry, algorithms) for kid, entry in self.keys.items()})
-
-
-def _require_one_form(entries: Iterable[str | JwtPublicKey], algorithms: tuple[str, ...]) -> None:
-    """Exactly one place names the algorithms: each ``{alg, pem}`` entry, or the shared list."""
-    if _all_typed(entries):
-        if algorithms:
-            raise ConfigError(
-                "JWT auth 'algorithms' is set by each 'public_keys' entry's 'alg'; remove it."
+            JwtAlgorithm(algorithm).require_family(
+                symmetric=False, case="'public_keys'", instead="'secret'"
             )
-    elif not algorithms:
-        raise ConfigError("JWT auth requires a non-empty 'algorithms' allowlist.")
+        return KeySet({kid: self._key(kid, algorithms) for kid in self.keys})
 
+    def _require_one_form(self, algorithms: tuple[str, ...]) -> None:
+        """Exactly one place names the algorithms: each ``{alg, pem}`` entry, or the shared list."""
+        if self._is_typed():
+            if algorithms:
+                raise ConfigError(
+                    "JWT auth 'algorithms' is set by each 'public_keys' entry's 'alg'; remove it."
+                )
+        elif not algorithms:
+            raise ConfigError("JWT auth requires a non-empty 'algorithms' allowlist.")
 
-def _all_typed(entries: Iterable[str | JwtPublicKey]) -> bool:
-    """Whether every entry is a ``JwtPublicKey``, refusing a mix of the two forms."""
-    forms = {isinstance(entry, JwtPublicKey) for entry in entries}
-    if len(forms) > 1:
-        raise ConfigError(
-            "JWT auth 'public_keys' entries are all '{alg, pem}' or all PEM text, not both."
+    def _is_typed(self) -> bool:
+        """Whether every entry is a ``JwtPublicKey``, refusing a mix of the two forms."""
+        forms = {isinstance(entry, JwtPublicKey) for entry in self.keys.values()}
+        if len(forms) > 1:
+            raise ConfigError(
+                "JWT auth 'public_keys' entries are all '{alg, pem}' or all PEM text, not both."
+            )
+        return forms == {True}
+
+    def _key(self, key_id: str, algorithms: tuple[str, ...]) -> Key:
+        """The checked key of entry *key_id*: its own algorithm, or those of *algorithms*."""
+        entry = self.keys[key_id]
+        text, accepted = (
+            (entry.pem, (entry.alg,)) if isinstance(entry, JwtPublicKey) else (entry, algorithms)
         )
-    return forms == {True}
-
-
-def _as_key(key_id: str, entry: str | JwtPublicKey, algorithms: tuple[str, ...]) -> Key:
-    if isinstance(entry, JwtPublicKey):
-        return public_key(key_id, entry.pem, (entry.alg,))
-    return public_key(key_id, entry, algorithms)
+        return JwtKeyMaterial.from_public_keys_entry(key_id, text).verifying_key(accepted)
 
 
 class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -291,7 +280,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
                 never chained or kept as context.
         """
         return cls(
-            **_verifier_keys(issuer, previous_keys or {}),
+            **issuer.verifier_keys(previous_keys or {}),
             audience=issuer.audience,
             issuer=issuer.issuer,
             roles_claim=issuer.roles_claim,
@@ -327,7 +316,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
                 "JWT auth requires exactly one of 'secret', 'secret_path' or 'public_keys'."
             )
         for algorithm in self.algorithms:
-            require_supported(algorithm, setting="JWT auth 'algorithms' entry")
+            JwtAlgorithm.from_setting(algorithm, setting="JWT auth 'algorithms' entry")
         self._key_source.check(self.algorithms)
 
     def keyring(self) -> Keyring:
@@ -340,25 +329,6 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
                 key shorter than its algorithm's hash.
         """
         return self._key_source.load(self.algorithms)
-
-
-def _verifier_keys(issuer: JwtIssuerConfig, previous: Mapping[str, JwtPublicKey]) -> dict[str, Any]:
-    """The verifier's key settings for *issuer*: the same secret, or the derived public key."""
-    if is_symmetric(issuer.algorithm):
-        if previous:
-            raise ConfigError("previous_keys apply to an asymmetric issuer only.")
-        return {"secret": issuer.signing_key, "algorithms": (issuer.algorithm,)}
-    if issuer.kid is None:
-        raise ConfigError("for_issuer needs the issuer 'kid' to publish its public key.")
-    if issuer.kid in previous:
-        raise ConfigError(
-            f"previous_keys reuses the issuer kid {issuer.kid!r}; "
-            "the derived key cannot be overridden."
-        )
-    derived = JwtPublicKey(
-        alg=issuer.algorithm, pem=derived_public_key(issuer.signing_key.reveal())
-    )
-    return {"public_keys": {issuer.kid: derived, **previous}}
 
 
 class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -402,7 +372,7 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
 
         config = JwtIssuerConfig(
             signing_key=Secret(Path("/run/secrets/jwt.pem").read_text()),
-            algorithm="EdDSA",
+            algorithm=JwtAlgorithm.EDDSA,
             audience="my-api",
             issuer="my-gateway",
             roles_claim="loom_sql_roles",
@@ -420,9 +390,34 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
     typ: str | None = None
 
     def __post_init__(self) -> None:
-        require_supported(self.algorithm, setting="JWT issuer 'algorithm'")
-        require_signing_key(self.signing_key.reveal(), self.algorithm)
+        algorithm = JwtAlgorithm.from_setting(self.algorithm, setting="JWT issuer 'algorithm'")
+        JwtKeyMaterial.from_signing_key(self.signing_key).require_signs_with(algorithm)
         self._validate_claims()
+
+    def verifier_keys(self, previous: Mapping[str, JwtPublicKey]) -> dict[str, Any]:
+        """The key settings of the verifier of these tokens: the secret, or the public half.
+
+        Args:
+            previous: Public keys of earlier ``kid`` values, kept published.
+
+        Raises:
+            ConfigError: When *previous* comes with a symmetric key, an
+                asymmetric issuer has no ``kid``, or *previous* reuses it.
+        """
+        algorithm = JwtAlgorithm(self.algorithm)
+        if algorithm.is_symmetric:
+            if previous:
+                raise ConfigError("previous_keys apply to an asymmetric issuer only.")
+            return {"secret": self.signing_key, "algorithms": (self.algorithm,)}
+        if self.kid is None:
+            raise ConfigError("for_issuer needs the issuer 'kid' to publish its public key.")
+        if self.kid in previous:
+            raise ConfigError(
+                f"previous_keys reuses the issuer kid {self.kid!r}; "
+                "the derived key cannot be overridden."
+            )
+        derived_pem = JwtKeyMaterial.from_signing_key(self.signing_key).derived_public_key()
+        return {"public_keys": {self.kid: JwtPublicKey(alg=algorithm, pem=derived_pem), **previous}}
 
     def _validate_claims(self) -> None:
         if not self.audience.strip() or not self.issuer.strip():
@@ -433,12 +428,49 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
             raise ConfigError(f"JWT issuer 'ttl_seconds' must be in 1..{MAX_ISSUER_TTL_SECONDS}.")
 
 
-class RestAuthConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
-    """The ``app.rest.auth`` section: a JWT verifier, a custom authenticator, or neither."""
+class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """The ``app.rest.auth`` section: a JWT verifier, a custom authenticator, or neither.
+
+    Attributes:
+        jwt: The built-in JWT verifier's settings.
+        custom: Whether the authenticator is supplied in code, to ``create_app``.
+        exclude_paths: Exact request paths served without authentication.
+    """
 
     jwt: JwtAuthConfig | None = None
     custom: bool = False
     exclude_paths: tuple[str, ...] = DEFAULT_EXCLUDE_PATHS
+
+    def require_declared_mechanism(self, authenticator: Authenticator | None) -> None:
+        """Refuse a mechanism this section does not name, or names twice.
+
+        The section names the mechanism, so ``loom check --deploy`` sees what
+        ``create_app`` builds: ``jwt`` for the built-in one, ``custom: true``
+        for *authenticator*.
+
+        Args:
+            authenticator: Mechanism supplied by the composition root, if any.
+
+        Raises:
+            ConfigError: When ``custom: true`` and ``jwt`` are both declared, or
+                when *authenticator* and ``custom: true`` do not come together.
+        """
+        if self.custom and self.jwt is not None:
+            raise ConfigError(
+                "'app.rest.auth.custom: true' and 'app.rest.auth.jwt' are both configured. "
+                "Exactly one authentication mechanism may be active: drop one of them."
+            )
+        if authenticator is not None and not self.custom:
+            raise ConfigError(
+                "create_app received an 'authenticator' but 'app.rest.auth.custom' is not "
+                "true. Set 'app.rest.auth.custom: true' so the configuration says "
+                "authentication is supplied in code, and drop any 'app.rest.auth.jwt'."
+            )
+        if self.custom and authenticator is None:
+            raise ConfigError(
+                "'app.rest.auth.custom' is true but create_app received no 'authenticator': "
+                "pass create_app(authenticator=...) or drop 'custom: true'."
+            )
 
 
 __all__ = [

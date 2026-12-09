@@ -55,7 +55,7 @@ class TestCorsResponseHeaders:
     @pytest.mark.parametrize(
         ("cors", "origin", "allowed"),
         [
-            pytest.param(None, _ORIGIN, None, id="absent"),
+            pytest.param({}, _ORIGIN, None, id="absent"),
             pytest.param(_CORS, _ORIGIN, _ORIGIN, id="allowed"),
             pytest.param(_CORS, _OTHER_ORIGIN, None, id="unlisted"),
         ],
@@ -63,7 +63,7 @@ class TestCorsResponseHeaders:
     def test_origin_header(
         self,
         cors_client: CorsClient,
-        cors: dict[str, list[str]] | None,
+        cors: dict[str, list[str]],
         origin: str,
         allowed: str | None,
     ) -> None:
@@ -79,12 +79,14 @@ class TestCorsResponseHeaders:
     def test_a_preflight_is_answered_even_with_authentication_enabled(
         self, cors_client: CorsClient
     ) -> None:
-        response = cors_client(_CORS, RefusingAuthenticator()).options(_PATH, headers=_PREFLIGHT)
+        response = cors_client(_CORS, authenticator=RefusingAuthenticator()).options(
+            _PATH, headers=_PREFLIGHT
+        )
 
         assert (response.status_code, response.headers[_ALLOW_ORIGIN]) == (200, _ORIGIN)
 
     def test_the_real_request_is_still_authenticated(self, cors_client: CorsClient) -> None:
-        response = cors_client(_CORS, RefusingAuthenticator()).get(
+        response = cors_client(_CORS, authenticator=RefusingAuthenticator()).get(
             _PATH, headers={"Origin": _ORIGIN}
         )
 

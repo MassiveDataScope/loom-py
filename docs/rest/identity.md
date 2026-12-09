@@ -258,12 +258,14 @@ read once at startup, so rotating one takes a restart.
 
 `signing_key` is the key itself, as a `Secret`: a PEM private key for RS*, PS*, ES* and
 EdDSA, a secret of at least the hash size for HS*. Bound from configuration, a
-placeholder resolves it; built in code, wrap it:
+placeholder resolves it; built in code, wrap it. In code the algorithm is a
+`JwtAlgorithm` member (`from loom.http.auth.keys import JwtAlgorithm`); configuration
+writes its value, such as `EdDSA`:
 
 ```python
 config = JwtIssuerConfig(
     signing_key=Secret(Path("/run/secrets/jwt.pem").read_text()),
-    algorithm="EdDSA",
+    algorithm=JwtAlgorithm.EDDSA,
     audience="my-api",
     issuer="my-gateway",
     roles_claim="loom_sql_roles",
@@ -285,7 +287,7 @@ does not fail loudly. Derive it instead:
 ```python
 issuer = JwtIssuerConfig(
     signing_key=Secret(signing_pem),
-    algorithm="EdDSA",
+    algorithm=JwtAlgorithm.EDDSA,
     kid="2026-09",
     audience="orders-api",
     issuer="https://auth.example.com",
@@ -293,7 +295,7 @@ issuer = JwtIssuerConfig(
     typ="at+jwt",
 )
 auth = JwtAuthConfig.for_issuer(
-    issuer, previous_keys={"2026-08": JwtPublicKey(alg="EdDSA", pem=previous_public_pem)}
+    issuer, previous_keys={"2026-08": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=previous_public_pem)}
 )
 ```
 

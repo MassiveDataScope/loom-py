@@ -55,7 +55,7 @@ class JwtIssuer:
     Example::
 
         issuer = JwtIssuer(JwtIssuerConfig(
-            signing_key=Secret(private_pem), algorithm="EdDSA",
+            signing_key=Secret(private_pem), algorithm=JwtAlgorithm.EDDSA,
             audience="my-api", issuer="my-gateway", roles_claim="loom_sql_roles",
         ))
         issued = issuer.issue(identity)

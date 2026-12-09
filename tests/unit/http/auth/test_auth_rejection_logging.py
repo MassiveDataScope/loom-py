@@ -15,80 +15,70 @@ import pytest
 
 from loom.core.identity import Identity
 from loom.core.log_names import LogField
+from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.event import HttpEvent
 from loom.testing import make
 from tests.helpers.asgi import AsgiRecorder, RecordingApp, http_scope
 from tests.helpers.authenticators import AcceptingAuthenticator, RefusingAuthenticator
+from tests.helpers.loggers import CapturedLog
+from tests.unit.http.auth.doubles import OPEN_PATH
 
 _REFUSED_CALL: dict[str, Any] = {"path": "/v1/catalog/search", "client": ("203.0.113.7", 54321)}
 
+_REFUSAL = (
+    HttpEvent.AUTHENTICATION_REFUSED,
+    logging.INFO,
+    {LogField.HTTP_REQUEST_METHOD: "GET"},
+    "",
+)
+
 
 class TestAuthRejectionLogging:
-    async def test_a_refusal_is_logged_above_debug(
-        self, middleware: AuthenticationMiddleware, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize(
+        "client", [_REFUSED_CALL["client"], None], ids=["with-address", "without-address"]
+    )
+    async def test_a_refusal_logs_the_event_and_the_method_at_info(
+        self,
+        client: tuple[str, int] | None,
+        middleware: AuthenticationMiddleware,
+        auth_log: CapturedLog,
     ) -> None:
-        """At DEBUG it does not survive a production log level, which is where it matters."""
-        with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
-            await AsgiRecorder().call(middleware, http_scope(**_REFUSED_CALL))
+        """At DEBUG it would not survive a production log level, which is where it matters.
 
-        assert caplog.records
-        assert all(record.levelno >= logging.INFO for record in caplog.records)
+        A refusal names what was attempted by its method, never the raw path or the
+        client, and ASGI allows ``client`` to be absent without losing the event.
+        """
+        await AsgiRecorder().call(middleware, http_scope(path=_REFUSED_CALL["path"], client=client))
 
-    async def test_a_refusal_logs_the_event_and_the_method(
-        self, middleware: AuthenticationMiddleware, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """A refusal names what was attempted by its method, never the raw path or the client."""
-        with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
-            await AsgiRecorder().call(middleware, http_scope(**_REFUSED_CALL))
-
-        (record,) = caplog.records
-        assert record.msg == HttpEvent.AUTHENTICATION_REFUSED
-        assert getattr(record, LogField.HTTP_REQUEST_METHOD) == "GET"
+        assert auth_log.entries == [_REFUSAL]
 
     async def test_the_log_never_carries_the_credential(
-        self, middleware: AuthenticationMiddleware, caplog: pytest.LogCaptureFixture
+        self, middleware: AuthenticationMiddleware, auth_log: CapturedLog
     ) -> None:
         """A log that holds the bearer token turns log access into API access."""
-        token = "eyJhbGciOiJFZERTQSJ9.c3VwZXItc2VjcmV0.c2lnbmF0dXJl"
-        with caplog.at_level(logging.DEBUG, logger="loom.http.auth.middleware"):
-            headers = [(b"authorization", f"Bearer {token}".encode())]
-            await AsgiRecorder().call(middleware, http_scope(**_REFUSED_CALL, headers=headers))
+        headers = [(b"authorization", b"Bearer eyJhbGciOiJFZERTQSJ9.c3VwZXItc2VjcmV0.c2lnbmF0dXJl")]
 
-        assert token not in caplog.text
-        assert "c3VwZXItc2VjcmV0" not in caplog.text
+        await AsgiRecorder().call(middleware, http_scope(**_REFUSED_CALL, headers=headers))
 
-    async def test_an_accepted_request_is_not_logged_as_a_refusal(
-        self, caplog: pytest.LogCaptureFixture
+        assert "c3VwZXItc2VjcmV0" not in auth_log.rendered_text
+
+    @pytest.mark.parametrize(
+        ("authenticator", "path"),
+        [
+            (AcceptingAuthenticator(make(Identity, subject="a@b.c", roles=("r",))), "/v1/catalog"),
+            (RefusingAuthenticator(), OPEN_PATH),
+        ],
+        ids=["accepted", "excluded-path"],
+    )
+    async def test_a_request_that_is_not_refused_is_not_logged(
+        self, authenticator: Authenticator, path: str, auth_log: CapturedLog
     ) -> None:
         """Otherwise the signal drowns: every request would look like a refusal."""
-        identity = make(Identity, subject="a@b.c", roles=("r",))
-        accepted = AuthenticationMiddleware(
-            RecordingApp(), authenticator=AcceptingAuthenticator(identity)
+        served = AuthenticationMiddleware(
+            RecordingApp(), authenticator=authenticator, exclude_paths=(OPEN_PATH,)
         )
 
-        with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
-            await AsgiRecorder().call(accepted, http_scope(**_REFUSED_CALL))
+        await AsgiRecorder().call(served, http_scope(path=path))
 
-        assert not caplog.records
-
-    async def test_an_excluded_path_is_not_logged(self, caplog: pytest.LogCaptureFixture) -> None:
-        excluded = AuthenticationMiddleware(
-            RecordingApp(), authenticator=RefusingAuthenticator(), exclude_paths=("/health",)
-        )
-
-        with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
-            await AsgiRecorder().call(excluded, http_scope(path="/health"))
-
-        assert not caplog.records
-
-    async def test_a_client_without_an_address_still_logs(
-        self, middleware: AuthenticationMiddleware, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """ASGI allows `client` to be absent; a missing address must not lose the event."""
-        with caplog.at_level(logging.INFO, logger="loom.http.auth.middleware"):
-            await AsgiRecorder().call(
-                middleware, http_scope(path="/v1/catalog/search", client=None)
-            )
-
-        assert caplog.records
+        assert auth_log.entries == []

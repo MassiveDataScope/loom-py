@@ -149,7 +149,7 @@ class JwtAuthMiddleware:
         from loom.http.auth.config import JwtAuthConfig
         from loom.http.auth.middleware import JwtAuthMiddleware
 
-        config = JwtAuthConfig(secret_path="/run/secrets/jwt", algorithms=("HS256",))
+        config = JwtAuthConfig(secret_path="/run/secrets/jwt", algorithms=(JwtAlgorithm.HS256,))
         app.add_middleware(JwtAuthMiddleware, config=config)
     """
 

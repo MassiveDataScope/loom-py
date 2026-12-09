@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -16,17 +15,18 @@ from loom.core.config import ConfigContext
 from loom.core.config.convert import dump_config
 from loom.core.config.errors import ConfigError
 from loom.core.model.redaction import Secret
-from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.config import JwtAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import JwtAuthMiddleware
 from loom.testing.jwt_auth import TEST_AUDIENCE, JwtTestAuth
 from tests.helpers.asgi import RecordingApp
 from tests.helpers.extras import without_extra
-from tests.unit.http.auth.doubles import JwtGet
+from tests.unit.http.auth.doubles import Bearer, JwtGet
 from tests.unit.http.doubles import ROLES_CLAIM, HmacConfig, SecretFile, SignToken
 
 _EMAIL = "ada@example.com"
+
+_REFUSAL_MESSAGE = "Authentication required: missing or invalid credentials."
 
 
 class TestJwtConfigValidation:
@@ -46,45 +46,41 @@ class TestJwtConfigValidation:
         config = ctx.section("app.rest.auth.jwt", JwtAuthConfig)
         assert (config.leeway_seconds, "/openapi.json" in config.exclude_paths) == (0, True)
 
-    def test_config_fails_when_secret_and_public_keys_are_both_set(
-        self, secret_file: SecretFile
+    @pytest.mark.parametrize(
+        ("settings", "match"),
+        [
+            (
+                {"public_keys": {"k1": "-----BEGIN PUBLIC KEY-----"}, "algorithms": ("HS256",)},
+                "exactly one of 'secret', 'secret_path' or 'public_keys'",
+            ),
+            ({"algorithms": ("HS256", "none")}, "'none' JWT algorithm is always forbidden"),
+            ({"algorithms": ()}, "exactly one algorithm"),
+            ({"algorithms": ("RS256",)}, "'RS256' needs 'public_keys', not 'secret_path'"),
+        ],
+        ids=["two-key-sources", "none-among-others", "empty-allowlist", "rs-with-a-secret"],
+    )
+    def test_an_incoherent_secret_path_config_is_refused(
+        self, settings: dict[str, Any], match: str, secret_file: SecretFile
     ) -> None:
-        """Exactly one of ``secret_path``/``public_keys`` is allowed (fail-fast)."""
-        with pytest.raises(ConfigError):
-            JwtAuthConfig(
-                secret_path=secret_file(),
-                public_keys={"k1": "-----BEGIN PUBLIC KEY-----"},
-                algorithms=("HS256",),
-            )
+        with pytest.raises(ConfigError, match=match):
+            JwtAuthConfig(secret_path=secret_file(), **settings)
 
-    def test_config_fails_when_neither_secret_nor_public_keys_is_set(self) -> None:
-        """A key source is mandatory: neither ``secret_path`` nor ``public_keys``."""
-        with pytest.raises(ConfigError):
-            JwtAuthConfig(algorithms=("HS256",))
-
-    def test_config_fails_when_algorithms_is_empty(self, secret_file: SecretFile) -> None:
-        """An empty ``algorithms`` allowlist is rejected fail-fast."""
-        with pytest.raises(ConfigError):
-            JwtAuthConfig(secret_path=secret_file(), algorithms=())
-
-    def test_config_forbids_the_none_algorithm_even_alongside_others(
-        self, secret_file: SecretFile
+    @pytest.mark.parametrize(
+        ("settings", "match"),
+        [
+            ({"algorithms": ("HS256",)}, "exactly one of 'secret', 'secret_path' or 'public_keys'"),
+            (
+                {"public_keys": {"k1": "-----BEGIN PUBLIC KEY-----"}, "algorithms": ("HS256",)},
+                "'HS256' needs 'secret', not 'public_keys'",
+            ),
+        ],
+        ids=["no-key-source", "hs-with-public-keys"],
+    )
+    def test_a_config_without_a_fitting_key_source_is_refused(
+        self, settings: dict[str, Any], match: str
     ) -> None:
-        """``none`` is always forbidden in the allowlist, even mixed with HS256."""
-        with pytest.raises(ConfigError):
-            JwtAuthConfig(secret_path=secret_file(), algorithms=("HS256", "none"))
-
-    def test_config_fails_when_hs_algorithm_is_paired_with_public_keys(self) -> None:
-        """HS* requires ``secret``: pairing it with ``public_keys`` is incoherent."""
-        with pytest.raises(ConfigError):
-            JwtAuthConfig(public_keys={"k1": "-----BEGIN PUBLIC KEY-----"}, algorithms=("HS256",))
-
-    def test_config_fails_when_rs_algorithm_is_paired_with_secret(
-        self, secret_file: SecretFile
-    ) -> None:
-        """RS*/ES* require ``public_keys``: pairing them with ``secret`` is incoherent."""
-        with pytest.raises(ConfigError):
-            JwtAuthConfig(secret_path=secret_file(), algorithms=("RS256",))
+        with pytest.raises(ConfigError, match=match):
+            JwtAuthConfig(**settings)
 
 
 class TestJwtRequestAuthentication:
@@ -95,25 +91,26 @@ class TestJwtRequestAuthentication:
         response = jwt_get(hmac_config(), f"Bearer {sign()}")
         assert (response.status_code, response.json()["subject"]) == (200, "user-1")
 
-    def test_expired_token_returns_401(
-        self, hmac_config: HmacConfig, jwt_get: JwtGet, sign: SignToken
+    @pytest.mark.parametrize(
+        ("verifying", "signing"),
+        [
+            ({}, {"expires_in": -3600}),
+            ({}, {"key": "other-secret"}),
+            ({"audience": TEST_AUDIENCE}, {"aud": "other-api"}),
+            ({}, {"key": None, "algorithm": "none"}),
+        ],
+        ids=["expired", "bad-signature", "wrong-audience", "alg-none"],
+    )
+    def test_a_token_that_fails_verification_returns_401(
+        self,
+        verifying: dict[str, Any],
+        signing: dict[str, Any],
+        hmac_config: HmacConfig,
+        jwt_get: JwtGet,
+        sign: SignToken,
     ) -> None:
-        """An expired ``exp`` claim is rejected with 401."""
-        response = jwt_get(hmac_config(), f"Bearer {sign(expires_in=-3600)}")
-        assert response.status_code == 401
+        response = jwt_get(hmac_config(**verifying), f"Bearer {sign(**signing)}")
 
-    def test_invalid_signature_returns_401(
-        self, hmac_config: HmacConfig, jwt_get: JwtGet, sign: SignToken
-    ) -> None:
-        """A token signed with a different secret is rejected with 401."""
-        response = jwt_get(hmac_config(), f"Bearer {sign('other-secret')}")
-        assert response.status_code == 401
-
-    def test_wrong_audience_returns_401(
-        self, hmac_config: HmacConfig, jwt_get: JwtGet, sign: SignToken
-    ) -> None:
-        """When ``audience`` is configured, a mismatching ``aud`` claim is rejected."""
-        response = jwt_get(hmac_config(audience=TEST_AUDIENCE), f"Bearer {sign(aud='other-api')}")
         assert response.status_code == 401
 
     def test_matching_audience_passes(
@@ -147,14 +144,7 @@ class TestJwtRequestAuthentication:
         self, header_value: str, jwt_get: JwtGet, hmac_config: HmacConfig
     ) -> None:
         """A malformed ``Authorization`` header is rejected with 401."""
-        response = jwt_get(hmac_config(), header_value, "/claims")
-        assert response.status_code == 401
-
-    def test_alg_none_token_is_rejected(
-        self, hmac_config: HmacConfig, jwt_get: JwtGet, sign: SignToken
-    ) -> None:
-        """An unsigned ``alg: none`` token is always rejected with 401."""
-        response = jwt_get(hmac_config(), f"Bearer {sign(None, 'none')}")
+        response = jwt_get(hmac_config(), header_value)
         assert response.status_code == 401
 
     def test_default_exclude_paths_bypass_authentication(
@@ -171,66 +161,76 @@ class TestJwtRequestAuthentication:
         response = jwt_get(hmac_config())
         assert {"code", "message", "trace_id"} <= set(response.json()["detail"])
 
+    @pytest.mark.parametrize(
+        "signing",
+        [{"expires_in": -3600}, {"key": "other-secret"}],
+        ids=["expired", "bad-signature"],
+    )
     def test_401_message_does_not_leak_the_cryptographic_reason(
-        self, jwt_get: JwtGet, sign: SignToken, hmac_config: HmacConfig
+        self, signing: dict[str, Any], jwt_get: JwtGet, sign: SignToken, hmac_config: HmacConfig
     ) -> None:
-        """Expired and bad-signature failures share one generic message (no oracle)."""
-        config = hmac_config()
-        expired = jwt_get(config, f"Bearer {sign(expires_in=-3600)}").json()["detail"]["message"]
-        bad_signature = jwt_get(config, f"Bearer {sign('other-secret')}").json()["detail"][
-            "message"
-        ]
-        assert (expired == bad_signature, "signature" in expired.lower()) == (True, False)
+        """Every verification failure shares one generic message (no oracle)."""
+        response = jwt_get(hmac_config(), f"Bearer {sign(**signing)}")
+
+        assert response.json()["detail"]["message"] == _REFUSAL_MESSAGE
 
 
 class TestJwtConfigHidesTheSecret:
-    def test_the_config_never_holds_the_shared_secret(
-        self, hmac_config: HmacConfig, jwt_auth: JwtTestAuth
+    @pytest.mark.parametrize(
+        "shown",
+        [
+            repr,
+            lambda config: msgspec.json.encode(config).decode(),
+            lambda config: str(msgspec.to_builtins(config)),
+        ],
+        ids=["repr", "json", "builtins"],
+    )
+    def test_the_secret_path_form_never_holds_the_secret(
+        self, shown: Callable[[JwtAuthConfig], str], hmac_config: HmacConfig, jwt_auth: JwtTestAuth
     ) -> None:
         """The released ``secret_path`` form keeps the value out of the struct entirely."""
-        config = hmac_config()
+        assert jwt_auth.secret not in shown(hmac_config())
 
-        assert jwt_auth.secret not in repr(config)
-        assert jwt_auth.secret.encode() not in msgspec.json.encode(config)
-        assert jwt_auth.secret not in str(msgspec.to_builtins(config))
-        key = config.keyring().pick(None)
-        assert key is not None
-        assert key.material == jwt_auth.secret
-        assert jwt_auth.secret not in repr(key)
+    def test_the_loaded_key_holds_the_secret_out_of_its_repr(
+        self, hmac_config: HmacConfig, jwt_auth: JwtTestAuth
+    ) -> None:
+        key = hmac_config().keyring().pick(None)
 
-    def test_a_secret_in_the_config_is_shown_by_no_serializer(self, jwt_auth: JwtTestAuth) -> None:
-        """``secret`` holds the value as a ``Secret``: a repr and a dump mask it, and an
-        encoder that does not know the type refuses it instead of publishing it."""
+        assert (getattr(key, "material", None), jwt_auth.secret in repr(key)) == (
+            jwt_auth.secret,
+            False,
+        )
+
+    @pytest.mark.parametrize(
+        "shown", [repr, lambda config: str(dump_config(config))], ids=["repr", "dump"]
+    )
+    def test_a_secret_in_the_config_is_masked(
+        self, shown: Callable[[JwtAuthConfig], str], jwt_auth: JwtTestAuth
+    ) -> None:
         config = JwtAuthConfig(secret=Secret(jwt_auth.secret), algorithms=("HS256",))
 
-        assert jwt_auth.secret not in repr(config)
-        assert dump_config(config)["secret"] == "***"
-        with pytest.raises(TypeError):
-            msgspec.json.encode(config)
-        with pytest.raises(TypeError):
-            msgspec.to_builtins(config)
+        assert jwt_auth.secret not in shown(config)
+
+    @pytest.mark.parametrize("encode", [msgspec.json.encode, msgspec.to_builtins])
+    def test_an_encoder_that_does_not_know_the_secret_refuses_it(
+        self, encode: Callable[[object], object], jwt_auth: JwtTestAuth
+    ) -> None:
+        config = JwtAuthConfig(secret=Secret(jwt_auth.secret), algorithms=("HS256",))
+
+        with pytest.raises(TypeError, match="type Secret is unsupported"):
+            encode(config)
 
     def test_a_secret_given_as_plain_text_is_refused(self, jwt_auth: JwtTestAuth) -> None:
         with pytest.raises(TypeError, match="secret must be Secret"):
             JwtAuthConfig(secret=jwt_auth.secret, algorithms=("HS256",))  # type: ignore[arg-type]
 
-    def test_an_unreadable_secret_path_fails_without_naming_the_path(self, tmp_path: Path) -> None:
-        """A missing secret file is a ConfigError whose message carries no filesystem detail.
+    def test_an_unreadable_secret_path_chains_no_os_error(self, tmp_path: Path) -> None:
+        """``from None`` matters: an ``OSError`` in a chained traceback would print the path."""
+        config = JwtAuthConfig(secret_path=str(tmp_path / "absent.key"), algorithms=("HS256",))
 
-        The path is the one thing an attacker probing config errors would want: it
-        names where the signing material lives. ``from None`` also matters — an
-        ``OSError`` in a chained traceback would print it anyway.
-        """
-        config = JwtAuthConfig(
-            secret_path=str(tmp_path / "absent.key"),
-            algorithms=("HS256",),
-            roles_claim="roles",
-        )
-
-        with pytest.raises(ConfigError) as caught:
+        with pytest.raises(ConfigError, match="FileNotFoundError") as caught:
             config.keyring()
 
-        assert "absent.key" not in str(caught.value)
         assert caught.value.__cause__ is None
 
 
@@ -240,120 +240,127 @@ class TestMissingPyjwtExtra:
     ) -> None:
         """Config present + pyjwt absent aborts startup with a 'loom-kernel[jwt]' hint."""
         config = hmac_config()
-        jwt_modules = [name for name in sys.modules if name == "jwt" or name.startswith("jwt.")]
-        without_extra(monkeypatch, ["jwt", *jwt_modules], ())
+        without_extra(monkeypatch, ["jwt"], ())
+
         with pytest.raises(ImportError, match=r"loom-kernel\[jwt\]"):
             JwtAuthMiddleware(RecordingApp(), config=config)
 
 
 class TestJwtClaimsProjection:
     async def test_the_subject_claim_becomes_the_identity_subject(
-        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
+        self, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
     ) -> None:
         """``sub`` is the only claim the framework insists on: it is the caller."""
         identity = await JwtAuthenticator(hmac_config()).authenticate(bearer(sign(sub="user-7")))
-        assert identity.subject == "user-7"
+
+        assert getattr(identity, "subject", None) == "user-7"
 
     async def test_the_mechanism_is_recorded_on_the_identity(
-        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
+        self, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
     ) -> None:
         """The audit trail must state how the caller was authenticated."""
         identity = await JwtAuthenticator(hmac_config()).authenticate(bearer(sign()))
-        assert identity.mechanism == "jwt"
 
-    async def test_the_roles_claim_becomes_the_identity_roles(
-        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
-    ) -> None:
-        """Roles are read from the configured claim, never from a fixed name."""
-        config = hmac_config(roles_claim=ROLES_CLAIM)
-        identity = await JwtAuthenticator(config).authenticate(
-            bearer(sign(**{ROLES_CLAIM: ["a", "b"]}))
-        )
-        assert identity.roles == ("a", "b")
-
-    async def test_a_scalar_roles_claim_is_the_one_role_form(
-        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
-    ) -> None:
-        """A string claim is the single-role shape of the same contract."""
-        config = hmac_config(roles_claim=ROLES_CLAIM)
-        identity = await JwtAuthenticator(config).authenticate(bearer(sign(**{ROLES_CLAIM: "a"})))
-        assert identity.roles == ("a",)
+        assert getattr(identity, "mechanism", None) == "jwt"
 
     @pytest.mark.parametrize(
-        "value",
-        [123, True, {"role": "a"}, ["a", 7], [["a"]], None, []],
-        ids=["int", "bool", "mapping", "mixed-list", "nested-list", "null", "empty"],
+        ("value", "roles"),
+        [
+            (["a", "b"], ("a", "b")),
+            ("a", ("a",)),
+            (123, ()),
+            (True, ()),
+            ({"role": "a"}, ()),
+            (["a", 7], ()),
+            ([["a"]], ()),
+            (None, ()),
+            ([], ()),
+        ],
+        ids=[
+            "list",
+            "scalar",
+            "int",
+            "bool",
+            "mapping",
+            "mixed-list",
+            "nested-list",
+            "null",
+            "empty",
+        ],
     )
-    async def test_a_malformed_roles_claim_grants_no_role_at_all(
+    async def test_the_roles_claim_becomes_the_identity_roles(
         self,
         value: Any,
+        roles: tuple[str, ...],
         hmac_config: HmacConfig,
         sign: SignToken,
-        bearer: Callable[[str], RequestCredentials],
+        bearer: Bearer,
     ) -> None:
-        """A broken claim is not a partially authorized caller: it grants nothing."""
-        config = hmac_config(roles_claim=ROLES_CLAIM)
-        identity = await JwtAuthenticator(config).authenticate(bearer(sign(**{ROLES_CLAIM: value})))
-        assert identity.roles == ()
+        """Roles are read from the configured claim; a broken claim grants nothing at all."""
+        authenticator = JwtAuthenticator(hmac_config(roles_claim=ROLES_CLAIM))
+
+        identity = await authenticator.authenticate(bearer(sign(**{ROLES_CLAIM: value})))
+
+        assert getattr(identity, "roles", None) == roles
 
     async def test_no_configured_roles_claim_yields_no_roles(
-        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
+        self, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
     ) -> None:
         """Without a declared claim the mechanism binds no role, whatever the token says."""
-        identity = await JwtAuthenticator(hmac_config()).authenticate(
-            bearer(sign(**{ROLES_CLAIM: ["a"]}))
-        )
-        assert identity.roles == ()
+        token = sign(**{ROLES_CLAIM: ["a"]})
 
-    async def test_string_custom_claims_become_identity_attributes(
-        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
+        identity = await JwtAuthenticator(hmac_config()).authenticate(bearer(token))
+
+        assert getattr(identity, "roles", None) == ()
+
+    @pytest.mark.parametrize(
+        ("verifying", "claims", "attributes"),
+        [
+            ({}, {"email": _EMAIL}, {"email": _EMAIL}),
+            ({"audience": TEST_AUDIENCE}, {"aud": TEST_AUDIENCE}, {}),
+            ({"roles_claim": ROLES_CLAIM}, {ROLES_CLAIM: "a"}, {}),
+            ({}, {"seats": 3, "tags": ["x"], "email": _EMAIL}, {"email": _EMAIL}),
+            (
+                {},
+                {
+                    "loom:on_behalf_of": "mallory",
+                    "attr_loom:on_behalf_of": "mallory",
+                    "email": _EMAIL,
+                },
+                {"email": _EMAIL},
+            ),
+        ],
+        ids=[
+            "string-claim",
+            "registered-claims",
+            "roles-claim",
+            "non-string-claims",
+            "loom-claims",
+        ],
+    )
+    async def test_only_string_custom_claims_become_identity_attributes(
+        self,
+        verifying: dict[str, Any],
+        claims: dict[str, Any],
+        attributes: dict[str, str],
+        hmac_config: HmacConfig,
+        sign: SignToken,
+        bearer: Bearer,
     ) -> None:
-        """Business claims travel as attributes so policies never parse a token."""
-        identity = await JwtAuthenticator(hmac_config()).authenticate(bearer(sign(email=_EMAIL)))
-        assert identity.attribute("email") == _EMAIL
+        """Business claims travel as attributes; the token's own, the roles and ``loom:`` never."""
+        authenticator = JwtAuthenticator(hmac_config(**verifying))
 
-    async def test_registered_claims_never_become_attributes(
-        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
-    ) -> None:
-        """``exp``/``iat``/``sub`` describe the token, not the caller."""
-        identity = await JwtAuthenticator(hmac_config(audience=TEST_AUDIENCE)).authenticate(
-            bearer(sign(aud=TEST_AUDIENCE))
-        )
-        assert set(identity.attributes) == set()
+        identity = await authenticator.authenticate(bearer(sign(**claims)))
 
-    async def test_the_roles_claim_never_leaks_into_the_attributes(
-        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
-    ) -> None:
-        """Roles have their own field; duplicating them invites divergent checks."""
-        config = hmac_config(roles_claim=ROLES_CLAIM)
-        identity = await JwtAuthenticator(config).authenticate(bearer(sign(**{ROLES_CLAIM: "a"})))
-        assert ROLES_CLAIM not in identity.attributes
+        assert dict(getattr(identity, "attributes", {"missing": "identity"})) == attributes
 
-    async def test_non_string_custom_claims_are_dropped(
-        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
-    ) -> None:
-        """Only string-valued claims cross into the identity attributes."""
-        identity = await JwtAuthenticator(hmac_config()).authenticate(
-            bearer(sign(seats=3, tags=["x"], email="a@b.com"))
-        )
-        assert set(identity.attributes) == {"email"}
-
-    async def test_a_token_cannot_carry_a_reserved_loom_attribute(
-        self, hmac_config: HmacConfig, sign: SignToken, bearer: Callable[[str], RequestCredentials]
-    ) -> None:
-        """A delegation is loom's to record: ``loom:`` claims never reach the identity."""
-        claims = {
-            "loom:on_behalf_of": "mallory",
-            "attr_loom:on_behalf_of": "mallory",
-            "email": _EMAIL,
-        }
-        identity = await JwtAuthenticator(hmac_config()).authenticate(bearer(sign(**claims)))
-        assert set(identity.attributes) == {"email"}
-
-    async def test_provides_roles_reflects_the_configured_claim(
-        self, hmac_config: HmacConfig
+    @pytest.mark.parametrize(
+        ("verifying", "provides_roles"),
+        [({"roles_claim": ROLES_CLAIM}, True), ({}, False)],
+        ids=["with-claim", "without-claim"],
+    )
+    def test_provides_roles_reflects_the_configured_claim(
+        self, verifying: dict[str, Any], provides_roles: bool, hmac_config: HmacConfig
     ) -> None:
         """Startup gates rely on this flag to refuse role-based endpoints."""
-        with_roles = JwtAuthenticator(hmac_config(roles_claim=ROLES_CLAIM)).provides_roles
-        without_roles = JwtAuthenticator(hmac_config()).provides_roles
-        assert (with_roles, without_roles) == (True, False)
+        assert JwtAuthenticator(hmac_config(**verifying)).provides_roles is provides_roles

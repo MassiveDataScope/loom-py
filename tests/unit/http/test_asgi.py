@@ -6,6 +6,11 @@ unbounded body, or a trace identifier the caller wrote themselves.
 
 from __future__ import annotations
 
+import copy
+import dataclasses
+import pickle
+from collections.abc import Callable
+from http import HTTPStatus
 from typing import Any
 
 import msgspec
@@ -19,14 +24,30 @@ from loom.http.asgi import (
     HttpErrorResponse,
     RequestBodyLimit,
     TraceIdMiddleware,
-    _extract_header,
 )
 from loom.testing import make
 from tests.helpers.asgi import AsgiRecorder, RecordingApp, http_scope
 from tests.helpers.loggers import CapturingHandler
-from tests.unit.http.doubles import AsgiClient, EchoApp, StreamedRequest, TraceCapturingApp
+from tests.unit.http.doubles import (
+    AsgiClient,
+    EchoApp,
+    FailingApp,
+    StreamedRequest,
+    TraceCapturingApp,
+)
 
 _TRACE_HEADER = "x-request-id"
+
+_ERROR_RESPONSES = [
+    HttpErrorResponse.malformed_body(),
+    HttpErrorResponse(
+        HTTPStatus.TOO_MANY_REQUESTS,
+        "rate_limited",
+        "Too many requests.",
+        headers=(("Retry-After", "2"),),
+        fields=(("retry_after", 1.2),),
+    ),
+]
 
 
 class TestRequestBodySize:
@@ -137,10 +158,39 @@ class TestRequestBodyLimit:
         assert (body, len(unread)) == expected
 
 
-class TestClientTraceId:
+class TestHttpErrorResponseIsAValue:
+    @pytest.mark.parametrize("key", ["code", "message", "trace_id"], ids=str)
+    def test_construction_rejects_reserved_fields(self, key: str) -> None:
+        with pytest.raises(ValueError, match=key):
+            HttpErrorResponse(HTTPStatus.FORBIDDEN, "forbidden", "denied", fields=((key, "x"),))
+
+    @pytest.mark.parametrize(
+        "copied",
+        [copy.deepcopy, lambda response: pickle.loads(pickle.dumps(response))],
+        ids=["deepcopy", "pickle"],
+    )
+    @pytest.mark.parametrize("response", _ERROR_RESPONSES, ids=["malformed-body", "rate-limited"])
+    def test_a_copy_equals_the_original(
+        self,
+        response: HttpErrorResponse,
+        copied: Callable[[HttpErrorResponse], HttpErrorResponse],
+    ) -> None:
+        assert copied(response) == response
+
+    @pytest.mark.parametrize(
+        ("response", "code"),
+        [(_ERROR_RESPONSES[0], "bad_request"), (_ERROR_RESPONSES[1], "rate_limited")],
+        ids=["malformed-body", "rate-limited"],
+    )
+    def test_it_converts_to_a_dict(self, response: HttpErrorResponse, code: str) -> None:
+        assert dataclasses.asdict(response)["code"] == code
+
+
+class TestTraceIdMiddleware:
     def test_a_well_formed_client_trace_id_is_honoured(self, trace_client: TestClient) -> None:
         """Correlating with an upstream system is the point of accepting the header."""
         response = trace_client.get("/trace", headers={_TRACE_HEADER: "req-42_ab.cd"})
+
         assert response.json()["trace_id"] == "req-42_ab.cd"
 
     @pytest.mark.parametrize(
@@ -153,6 +203,7 @@ class TestClientTraceId:
     ) -> None:
         """The trace id reaches every log line: a caller must not be able to write it."""
         response = trace_client.get("/trace", headers={_TRACE_HEADER: candidate})
+
         assert response.json()["trace_id"] != candidate
 
     async def test_a_non_ascii_trace_id_is_replaced(self) -> None:
@@ -168,88 +219,53 @@ class TestClientTraceId:
     ) -> None:
         """The response header must carry the accepted id, not the caller's."""
         response = trace_client.get("/trace", headers={_TRACE_HEADER: "bad value"})
+
         assert response.headers[_TRACE_HEADER] != "bad value"
 
-
-class TestExtractHeader:
     @pytest.mark.parametrize(
-        ("key", "header", "expected"),
+        ("header", "sent", "seen"),
         [
-            pytest.param(b"x-request-id", b"abc123", "abc123", id="returns_value_when_present"),
-            pytest.param(b"X-Request-ID", b"tid", "tid", id="case_insensitive_key"),
+            ("x-request-id", (b"x-request-id", b"existing-tid"), "existing-tid"),
+            ("x-request-id", (b"X-Request-ID", b"tid"), "tid"),
+            ("x-correlation-id", (b"x-correlation-id", b"corr-001"), "corr-001"),
         ],
+        ids=["present", "case-insensitive-name", "custom-header"],
     )
-    def test_returns_value_when_present(self, key: bytes, header: bytes, expected: str) -> None:
-        headers = [(key, header)]
-        assert _extract_header(headers, b"x-request-id") == expected
-
-    def test_returns_none_when_absent(self) -> None:
-        assert _extract_header([], b"x-request-id") is None
-
-    def test_returns_none_for_empty_value(self) -> None:
-        headers = [(b"x-request-id", b"  ")]
-        assert _extract_header(headers, b"x-request-id") is None
-
-
-class TestTraceIdMiddlewarePassThrough:
-    async def test_non_http_scope_passed_through(self) -> None:
-        app = RecordingApp()
-
-        await AsgiRecorder().call(TraceIdMiddleware(app), {"type": "lifespan"})
-
-        assert app.scopes == [{"type": "lifespan"}]
-
-    async def test_non_http_does_not_set_trace_id(self) -> None:
-        await AsgiRecorder().call(TraceIdMiddleware(RecordingApp()), {"type": "lifespan"})
-
-        assert get_trace_id() is None
-
-
-class TestTraceIdMiddlewareExtraction:
-    async def test_uses_existing_header(self) -> None:
+    async def test_the_request_runs_under_the_trace_id_it_carries(
+        self, header: str, sent: tuple[bytes, bytes], seen: str
+    ) -> None:
         app = TraceCapturingApp()
-        mw = TraceIdMiddleware(app, header="x-request-id")
-        await AsgiRecorder().call(mw, http_scope(headers=[(b"x-request-id", b"existing-tid")]))
 
-        assert app.seen_trace_id == "existing-tid"
+        await AsgiRecorder().call(TraceIdMiddleware(app, header=header), http_scope(headers=[sent]))
 
-    async def test_generates_id_when_header_missing(self) -> None:
+        assert app.seen_trace_id == seen
+
+    @pytest.mark.parametrize("headers", [[], [(b"x-request-id", b"  ")]], ids=["absent", "blank"])
+    async def test_a_request_without_a_trace_id_gets_a_generated_one(
+        self, headers: list[tuple[bytes, bytes]]
+    ) -> None:
         app = TraceCapturingApp()
-        mw = TraceIdMiddleware(app)
-        await AsgiRecorder().call(mw, http_scope())
 
-        assert app.seen_trace_id is not None
-        assert len(app.seen_trace_id) == 32
+        await AsgiRecorder().call(TraceIdMiddleware(app), http_scope(headers=headers))
 
-    async def test_custom_header_name(self) -> None:
+        assert len(app.seen_trace_id or "") == 32
+
+    @pytest.mark.parametrize(
+        ("headers", "length"),
+        [([(b"x-request-id", b"resp-tid")], 8), ([], 32)],
+        ids=["accepted", "generated"],
+    )
+    async def test_the_response_carries_the_trace_id_it_ran_under(
+        self, headers: list[tuple[bytes, bytes]], length: int
+    ) -> None:
         app = TraceCapturingApp()
-        mw = TraceIdMiddleware(app, header="x-correlation-id")
-        await AsgiRecorder().call(mw, http_scope(headers=[(b"x-correlation-id", b"corr-001")]))
-
-        assert app.seen_trace_id == "corr-001"
-
-
-class TestTraceIdMiddlewareResponseHeader:
-    async def test_injects_trace_id_in_response(self) -> None:
-        app = TraceCapturingApp()
-        mw = TraceIdMiddleware(app, header="x-request-id")
         recorder = AsgiRecorder()
-        await recorder.call(mw, http_scope(headers=[(b"x-request-id", b"resp-tid")]))
 
-        assert dict(recorder.start_headers).get(b"x-request-id") == b"resp-tid"
+        await recorder.call(TraceIdMiddleware(app), http_scope(headers=headers))
 
-    async def test_generated_id_also_in_response(self) -> None:
-        app = TraceCapturingApp()
-        mw = TraceIdMiddleware(app)
-        recorder = AsgiRecorder()
-        await recorder.call(mw, http_scope())
+        echoed = recorder.start_headers.get(b"x-request-id", b"")
+        assert (echoed.decode(), len(echoed)) == (app.seen_trace_id, length)
 
-        header_dict = dict(recorder.start_headers)
-        assert b"x-request-id" in header_dict
-        assert len(header_dict[b"x-request-id"]) == 32
-
-
-class TestTraceIdMiddlewareLogs:
     async def test_a_record_emitted_during_the_request_carries_its_trace_id(
         self, rendering: CapturingHandler
     ) -> None:
@@ -260,21 +276,22 @@ class TestTraceIdMiddlewareLogs:
         [(_, fields)] = rendering.rendered
         assert fields["trace_id"] == "log-tid"
 
-
-class TestTraceIdMiddlewareContextReset:
-    async def test_trace_id_cleared_after_request(self) -> None:
+    async def test_a_non_http_scope_is_passed_through_without_a_trace_id(self) -> None:
         app = TraceCapturingApp()
-        mw = TraceIdMiddleware(app)
-        await AsgiRecorder().call(mw, http_scope())
+
+        await AsgiRecorder().call(TraceIdMiddleware(app), {"type": "lifespan"})
+
+        assert (app.scopes, app.seen_trace_id) == ([{"type": "lifespan"}], None)
+
+    async def test_the_trace_id_is_cleared_after_the_request(self) -> None:
+        await AsgiRecorder().call(TraceIdMiddleware(TraceCapturingApp()), http_scope())
 
         assert get_trace_id() is None
 
-    async def test_trace_id_cleared_even_on_exception(self) -> None:
-        async def failing_app(scope: Any, receive: Any, send: Any) -> None:
-            raise RuntimeError("boom")
+    async def test_the_trace_id_is_cleared_even_when_the_app_raises(self) -> None:
+        middleware = TraceIdMiddleware(FailingApp(RuntimeError("boom")))
 
-        mw = TraceIdMiddleware(failing_app)
         with pytest.raises(RuntimeError, match="boom"):
-            await AsgiRecorder().call(mw, http_scope())
+            await AsgiRecorder().call(middleware, http_scope())
 
         assert get_trace_id() is None
