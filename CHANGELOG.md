@@ -24,8 +24,8 @@
   - `loom.ai.fastapi.{endpoints,response,streaming}` →
     `loom.http.fastapi.agents.{endpoints,response,streaming}`; the names
     `loom.ai.fastapi` re-exported (`mount_agent_endpoints`, `AgentJSONResponse`,
-    `HEARTBEAT_FRAME`, `encode_sse_event`, `stream_sse`) are imported from
-    those modules;
+    `encode_sse_event`, `stream_sse`) are imported from those modules, and
+    `HEARTBEAT_FRAME` from `loom.ai.transport`, which defines it;
   - `loom.ai.a2a.server` → `loom.http.fastapi.a2a.server`;
   - `loom.ai.a2a._binding`, `._handlers`, `._rpc` →
     `loom.http.fastapi.a2a.binding`, `.handlers`, `.rpc`.

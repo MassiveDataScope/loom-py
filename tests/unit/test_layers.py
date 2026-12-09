@@ -189,7 +189,7 @@ _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         (("loom.http.fastapi.a2a",), ()),
     ),
     # The agent pillar is served by the adapter, never the other way round.
-    "loom.ai": (("loom.rest", "loom.http.fastapi", "fasta2a"), ()),
+    "loom.ai": (("loom.rest", "loom.http.fastapi", "fasta2a", "fastapi", "starlette"), ()),
     # A job transport raises its own errors; the composition root maps them.
     "loom.jobs": (("loom.composition",), ()),
 }
@@ -276,24 +276,31 @@ def test_the_check_sees_function_local_and_relative_imports() -> None:
 
 
 class TestFrameworkImporters:
-    def test_outside_the_fastapi_adapter_only_the_named_modules_import_fastapi_or_starlette(
-        self,
+    @pytest.mark.parametrize(
+        ("frameworks", "adapter", "named"),
+        [
+            pytest.param(
+                ("fastapi", "starlette"),
+                "loom.http.fastapi",
+                ["loom.serverless.aws.lambda_.triggers.http", "loom.testing.http_harness"],
+                id="fastapi",
+            ),
+            pytest.param(("fasta2a",), "loom.http.fastapi.a2a", [], id="fasta2a"),
+        ],
+    )
+    def test_outside_its_adapter_only_the_named_modules_import_a_framework(
+        self, frameworks: tuple[str, ...], adapter: str, named: list[str]
     ) -> None:
         importers = []
         for path in source_files():
             module, package = _module_of(path)
             imported = imported_modules(parsed(path), package=package)
-            if not _within(module, "loom.http.fastapi") and any(
-                _within(name, framework)
-                for name in imported
-                for framework in ("fastapi", "starlette")
+            if not _within(module, adapter) and any(
+                _within(name, framework) for name in imported for framework in frameworks
             ):
                 importers.append(module)
 
-        assert importers == [
-            "loom.serverless.aws.lambda_.triggers.http",
-            "loom.testing.http_harness",
-        ]
+        assert importers == named
 
 
 _NAMED_TRANSPORTS = ("loom.http", "loom.rest", "loom.serverless")
