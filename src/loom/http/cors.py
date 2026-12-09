@@ -1,4 +1,4 @@
-"""Validated CORS settings for the REST layer.
+"""Validated CORS settings for every HTTP surface.
 
 The framework exposes CORS as configuration, not for convenience but because
 the combination every tutorial suggests is unsafe and Starlette does not refuse

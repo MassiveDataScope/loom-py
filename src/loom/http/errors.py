@@ -1,4 +1,4 @@
-"""HTTP error mapping for REST endpoints."""
+"""Maps a coded error to the HTTP reply every inbound surface serves."""
 
 from __future__ import annotations
 

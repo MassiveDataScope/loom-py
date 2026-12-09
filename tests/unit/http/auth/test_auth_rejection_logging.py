@@ -17,11 +17,7 @@ from loom.core.log_names import LogField
 from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.event import HttpEvent
-
-
-class RefusingAuthenticator:
-    async def authenticate(self, credentials: RequestCredentials) -> None:
-        return None
+from tests.helpers.authenticators import RefusingAuthenticator
 
 
 class AcceptingAuthenticator:
