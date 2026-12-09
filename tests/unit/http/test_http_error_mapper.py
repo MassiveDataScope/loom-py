@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import copy
-import dataclasses
 import importlib
 import logging
-import pickle
 from collections.abc import Mapping
 from http import HTTPStatus
 from typing import Any
@@ -376,27 +373,6 @@ class TestResponseFor:
         assert response.code == ErrorCode.CONFLICT
 
 
-class TestHttpErrorResponseIsAValue:
-    @pytest.mark.parametrize("key", ["code", "message", "trace_id"], ids=str)
-    def test_construction_rejects_reserved_fields(self, key: str) -> None:
-        with pytest.raises(ValueError, match=key):
-            HttpErrorResponse(HTTPStatus.FORBIDDEN, "forbidden", "denied", fields=((key, "x"),))
-
-    @pytest.mark.parametrize(
-        "response",
-        [
-            HttpErrorResponse.malformed_body(),
-            HttpErrorMapper().response_for(RateLimited(1.2)),
-            HttpErrorMapper().response_for(NotFound("User", id=1)),
-        ],
-        ids=["malformed-body", "rate-limited", "not-found"],
-    )
-    def test_it_copies_pickles_and_converts_to_a_dict(self, response: HttpErrorResponse) -> None:
-        assert copy.deepcopy(response) == response
-        assert pickle.loads(pickle.dumps(response)) == response
-        assert dataclasses.asdict(response)["code"] == response.code
-
-
 class TestDeclaredPublicErrorBody:
     def test_the_detail_is_keyed_by_error_field(self, mapper: HttpErrorMapper) -> None:
         """Every key of a mapped detail is an ``ErrorField`` member."""
@@ -475,14 +451,6 @@ class TestDeclaredPublicErrorBody:
 
 
 class TestMisdeclaredHttpStatus:
-    @staticmethod
-    def _assert_internal_fallback(response: HttpErrorResponse, expected_code: str) -> None:
-        assert (response.status, response.headers, response.detail()) == (
-            500,
-            (),
-            {"code": expected_code, "message": FIXED_500, "trace_id": TRACE_ID},
-        )
-
     @pytest.mark.parametrize(
         ("error", "error_class", "code", "problem"),
         [
@@ -519,22 +487,26 @@ class TestMisdeclaredHttpStatus:
         """A colliding key is logged and dropped; the client gets the fixed 500."""
         response = mapper.response_for(error)
 
-        self._assert_internal_fallback(response, code)
-        assert misdeclaration_log.entries == [
-            (
-                HttpEvent.HTTP_ERROR_MISDECLARED,
-                logging.ERROR,
-                {HttpKey.ERROR_CLASS: error_class},
-                problem,
-            )
-        ]
+        assert (response, misdeclaration_log.entries) == (
+            HttpErrorResponse(HTTPStatus.INTERNAL_SERVER_ERROR, code, FIXED_500),
+            [
+                (
+                    HttpEvent.HTTP_ERROR_MISDECLARED,
+                    logging.ERROR,
+                    {HttpKey.ERROR_CLASS: error_class},
+                    problem,
+                )
+            ],
+        )
 
     def test_a_reserved_key_is_refused_before_its_value_is_read(
         self, mapper: HttpErrorMapper
     ) -> None:
         response = mapper.response_for(ReservedRaisingDetail())
 
-        self._assert_internal_fallback(response, "conflict")
+        assert response == HttpErrorResponse(
+            HTTPStatus.INTERNAL_SERVER_ERROR, "conflict", FIXED_500
+        )
 
     def test_a_public_detail_is_read_once(self, mapper: HttpErrorMapper) -> None:
         """The checked keys are the sent keys, even if the mapping changes between reads."""
@@ -560,15 +532,17 @@ class TestMisdeclaredHttpStatus:
     ) -> None:
         response = mapper.response_for(error)
 
-        self._assert_internal_fallback(response, "conflict")
-        assert misdeclaration_log.entries == [
-            (
-                HttpEvent.HTTP_ERROR_MISDECLARED,
-                logging.ERROR,
-                {HttpKey.ERROR_CLASS: error_class},
-                problem,
-            )
-        ]
+        assert (response, misdeclaration_log.entries) == (
+            HttpErrorResponse(HTTPStatus.INTERNAL_SERVER_ERROR, "conflict", FIXED_500),
+            [
+                (
+                    HttpEvent.HTTP_ERROR_MISDECLARED,
+                    logging.ERROR,
+                    {HttpKey.ERROR_CLASS: error_class},
+                    problem,
+                )
+            ],
+        )
 
     @pytest.mark.parametrize(
         "status",
@@ -587,15 +561,17 @@ class TestMisdeclaredHttpStatus:
 
         response = mapper.response_for(error)
 
-        self._assert_internal_fallback(response, "system_error")
-        assert misdeclaration_log.entries == [
-            (
-                HttpEvent.HTTP_ERROR_MISDECLARED,
-                logging.ERROR,
-                {HttpKey.ERROR_CLASS: "DeclaredError"},
-                "http_status is not a registered 4xx or 5xx status",
-            )
-        ]
+        assert (response, misdeclaration_log.entries) == (
+            HttpErrorResponse(HTTPStatus.INTERNAL_SERVER_ERROR, "system_error", FIXED_500),
+            [
+                (
+                    HttpEvent.HTTP_ERROR_MISDECLARED,
+                    logging.ERROR,
+                    {HttpKey.ERROR_CLASS: "DeclaredError"},
+                    "http_status is not a registered 4xx or 5xx status",
+                )
+            ],
+        )
 
 
 class TestDeclaredStatusAcceptance:

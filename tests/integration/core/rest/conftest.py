@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Protocol
 
 import pytest
 from fastapi.testclient import TestClient
@@ -35,6 +34,11 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import HttpTestHarness, make
 from tests.helpers.composition import WithOverrides, composition_project
 from tests.helpers.persistence import open_session_manager_at
+from tests.integration.core.rest.doubles import (
+    FailingProductClient,
+    ObservedClient,
+    RestProject,
+)
 from tests.integration.core.rest.test_auto_interface_integration import AutoProduct
 from tests.integration.fake_repo.product.fake import InMemoryProductRepository
 from tests.integration.fake_repo.product.interface import ProductRestInterface
@@ -48,7 +52,7 @@ class TaskViewInterface(RestInterface[TaskView]):
 
 
 @pytest.fixture
-def sqlite_rest_project(tmp_path: Path) -> Callable[[str | None], Project]:
+def sqlite_rest_project(tmp_path: Path) -> RestProject:
     """Provide each REST client with an isolated SQLite project."""
 
     def project(signing: str | None) -> Project:
@@ -77,7 +81,7 @@ def sqlite_rest_project(tmp_path: Path) -> Callable[[str | None], Project]:
 
 @pytest.fixture
 async def auto_product_client(
-    sqlite_rest_project: Callable[[str | None], Project],
+    sqlite_rest_project: RestProject,
     request: pytest.FixtureRequest,
 ) -> AsyncIterator[AsyncClient]:
     """Serve auto CRUD against a schema managed for this fixture's lifetime."""
@@ -174,15 +178,6 @@ class FailingReadProductRepository(InMemoryProductRepository):
         raise self._error
 
 
-class ObservedClient(Protocol):
-    def __call__(
-        self,
-        *,
-        read_error: Exception | None = None,
-        observer: LifecycleObserver | None = None,
-    ) -> TestClient: ...
-
-
 @pytest.fixture
 def observed_client() -> ObservedClient:
     """Build a product client with trace IDs and an optional lifecycle observer."""
@@ -205,5 +200,24 @@ def observed_client() -> ObservedClient:
             observability=observability,
             middleware=[TraceIdMiddleware],
         )
+
+    return build
+
+
+@pytest.fixture
+def product_client() -> TestClient:
+    """A product API over an empty in-memory repository."""
+    harness = HttpTestHarness()
+    harness.inject_repo(Product, InMemoryProductRepository())
+    return harness.build_app(interfaces=[ProductRestInterface])
+
+
+@pytest.fixture
+def failing_product_client() -> FailingProductClient:
+    def build(method: str, error: Exception) -> TestClient:
+        harness = HttpTestHarness()
+        harness.inject_repo(Product, InMemoryProductRepository())
+        harness.force_error(Product, method, error)
+        return harness.build_app(interfaces=[ProductRestInterface])
 
     return build

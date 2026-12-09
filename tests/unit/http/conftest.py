@@ -40,16 +40,17 @@ from tests.unit.http.doubles import (
 )
 
 _NO_HEADERS: Mapping[str, Any] = MappingProxyType({})
+"""An empty mapping default: no extra token headers, no CORS section."""
 
 
 @pytest.fixture
 def cors_client(fixture_project: ProjectFactory) -> CorsClient:
     def client(
-        cors: dict[str, Any] | None = None, authenticator: Authenticator | None = None
+        cors: Mapping[str, Any] = _NO_HEADERS, *, authenticator: Authenticator | None = None
     ) -> TestClient:
         rest: dict[str, Any] = {}
-        if cors is not None:
-            rest["cors"] = cors
+        if cors:
+            rest["cors"] = dict(cors)
         if authenticator is not None:
             rest["auth"] = {"custom": True}
         path = fixture_project(rest=rest, route_path="")

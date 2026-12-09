@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from types import ModuleType
 from typing import Any
 
 from loom.core.errors.summary import ErrorSummary
@@ -45,23 +46,27 @@ class JwtAuthenticator:
 
     Args:
         config: Validated JWT settings.
+        codec: The token codec that reads and checks tokens; the ``jwt``
+            module of ``pyjwt`` when omitted. Any error its ``decode`` raises
+            refuses the token and is logged by type only.
 
     Raises:
-        ImportError: If the optional ``pyjwt`` dependency is not installed.
+        ImportError: If ``codec`` is omitted and the optional ``pyjwt``
+            dependency is not installed.
 
     Example::
 
         authenticator = JwtAuthenticator(
             JwtAuthConfig(
-                public_keys={"2026-08": JwtPublicKey(alg="EdDSA", pem=public_pem)},
+                public_keys={"2026-08": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=public_pem)},
                 roles_claim="loom_sql_roles",
             )
         )
     """
 
-    def __init__(self, config: JwtAuthConfig) -> None:
+    def __init__(self, config: JwtAuthConfig, *, codec: ModuleType | None = None) -> None:
         self._config = config
-        self._jwt = load_pyjwt()
+        self._jwt = codec or load_pyjwt()
         self._roles_claim = config.roles_claim
         self._keys = config.keyring()
         self._accepted_types = frozenset(_media_type(kind) for kind in config.accepted_types)

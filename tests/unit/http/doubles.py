@@ -20,8 +20,13 @@ ROLES_CLAIM = "loom_sql_roles"
 
 
 class CorsClient(Protocol):
+    """A client of a fixture project with the *cors* section, none when empty.
+
+    With *authenticator*, the project declares ``custom`` authentication and uses it.
+    """
+
     def __call__(
-        self, cors: dict[str, Any] | None = None, authenticator: Authenticator | None = None
+        self, cors: Mapping[str, Any] = ..., *, authenticator: Authenticator | None = ...
     ) -> TestClient: ...
 
 
@@ -72,16 +77,28 @@ class StreamedRequest(Protocol):
 
 
 class TraceCapturingApp:
-    """ASGI app that keeps the trace id it ran under and logs one record while it runs."""
+    """ASGI app that keeps each scope and the trace id it ran under, and logs one record."""
 
     def __init__(self) -> None:
         self.seen_trace_id: str | None = None
+        self.scopes: list[Any] = []
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        self.scopes.append(scope)
         self.seen_trace_id = get_trace_id()
         logging.getLogger("tests.middleware").info("rest.request_seen")
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b""})
+
+
+class FailingApp:
+    """ASGI app that raises *error* before sending anything."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        raise self._error
 
 
 class HmacConfig(Protocol):

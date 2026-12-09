@@ -110,7 +110,7 @@ def _resolve_authentication(
             when *authenticator* and ``custom: true`` do not come together.
     """
     jwt_cfg = auth_cfg.jwt
-    _require_declared_mechanism(auth_cfg, authenticator)
+    auth_cfg.require_declared_mechanism(authenticator)
     if authenticator is not None:
         return ResolvedAuth(
             authenticator=authenticator,
@@ -124,28 +124,6 @@ def _resolve_authentication(
             jwt_config=jwt_cfg,
         )
     return ResolvedAuth(authenticator=None, exclude_paths=(), jwt_config=None)
-
-
-def _require_declared_mechanism(
-    auth_cfg: RestAuthConfig, authenticator: Authenticator | None
-) -> None:
-    """Refuse a mechanism the configuration does not name, or names twice."""
-    if auth_cfg.custom and auth_cfg.jwt is not None:
-        raise ConfigError(
-            "'app.rest.auth.custom: true' and 'app.rest.auth.jwt' are both configured. "
-            "Exactly one authentication mechanism may be active: drop one of them."
-        )
-    if authenticator is not None and not auth_cfg.custom:
-        raise ConfigError(
-            "create_app received an 'authenticator' but 'app.rest.auth.custom' is not "
-            "true. Set 'app.rest.auth.custom: true' so the configuration says "
-            "authentication is supplied in code, and drop any 'app.rest.auth.jwt'."
-        )
-    if auth_cfg.custom and authenticator is None:
-        raise ConfigError(
-            "'app.rest.auth.custom' is true but create_app received no 'authenticator': "
-            "pass create_app(authenticator=...) or drop 'custom: true'."
-        )
 
 
 def _effective_exclusions(

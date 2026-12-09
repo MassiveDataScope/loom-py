@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from loom.core.errors import NotFound
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
-from tests.integration.core.rest.conftest import ObservedClient
+from tests.integration.core.rest.doubles import ObservedClient
 
 
 class _RecordingObserver:

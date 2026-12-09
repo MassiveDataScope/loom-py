@@ -3,17 +3,26 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import ModuleType
 from typing import Any, Protocol, cast
 
 import httpx
+import jwt as pyjwt
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, rsa
 from cryptography.hazmat.primitives.asymmetric.types import PrivateKeyTypes
 from fastapi import FastAPI
 
-from loom.http.auth.abc import Authenticator
-from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig
+from loom.core.identity import Identity
+from loom.http.auth.abc import Authenticator, RequestCredentials
+from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
+from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.keys import JwtAlgorithm
+from loom.testing import make
+from loom.testing.jwt_auth import TEST_AUDIENCE
+from tests.helpers.asgi import AsgiRecorder
 
 KID = "2026-08"
 """The key id an :class:`IssuerConfig` stamps on its tokens."""
@@ -23,6 +32,27 @@ GUARDED_PATH = "/who"
 
 OPEN_PATH = "/health"
 """The route of a guarded app that answers with the caller's subject only."""
+
+AUTH_LOGGER = "loom.http.auth.middleware"
+"""The logger the authentication middleware writes its refusals and outages to."""
+
+JWT_LOGGER = "loom.http.auth.jwt"
+"""The logger the JWT authenticator writes the tokens it refuses to."""
+
+OUTAGE = "https://idp.internal/jwks unreachable"
+"""The reason an unavailable mechanism gives, which only the operator's log may show."""
+
+ADA = make(
+    Identity,
+    subject="ada@example.com",
+    roles=("role_biz_sales", "role_biz_market"),
+    attributes={"store": "madrid"},
+    mechanism="jwt",
+)
+"""The caller the issuer tests mint tokens for."""
+
+BROKEN_PEM = "-----BEGIN PRIVATE KEY-----\nnot base64 at all\n-----END PRIVATE KEY-----"
+"""A PEM private key whose body does not parse."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +127,11 @@ class KeyMaterial:
         return cast(Any, self.private_key).public_key().public_bytes(encoding, form)
 
 
+def unverified_claims(token: str) -> dict[str, Any]:
+    """The claims *token* carries for the test audience, its signature left unchecked."""
+    return pyjwt.decode(token, options={"verify_signature": False}, audience=TEST_AUDIENCE)
+
+
 class IssuerConfig(Protocol):
     """A :class:`JwtIssuerConfig` signing with *key*; *overrides* replace any setting."""
 
@@ -120,11 +155,11 @@ class GuardedGet(Protocol):
 
 
 class GuardedCall(Protocol):
-    """Drive the bare authentication middleware with *headers* and return what it sent."""
+    """Drive the bare authentication middleware with *headers*; the recorder keeps what it sent."""
 
     async def __call__(
         self, authenticator: Authenticator, *headers: tuple[bytes, bytes]
-    ) -> list[dict[str, Any]]: ...
+    ) -> AsgiRecorder: ...
 
 
 class JwtGet(Protocol):
@@ -133,3 +168,43 @@ class JwtGet(Protocol):
     def __call__(
         self, config: JwtAuthConfig, authorization: str | None = ..., path: str = ...
     ) -> httpx.Response: ...
+
+
+class IdentityApp(Protocol):
+    """A fresh app whose :data:`GUARDED_PATH` answers with the identity it ran as."""
+
+    def __call__(self) -> FastAPI: ...
+
+
+class Bearer(Protocol):
+    """What a request carrying *token* as its bearer credential shows an authenticator."""
+
+    def __call__(self, token: str) -> RequestCredentials: ...
+
+
+class Verifier(Protocol):
+    """An authenticator reading roles from the tests' roles claim, verifying with *public_keys*.
+
+    *algorithms* is the shared allowlist of PEM-text entries; pass ``()`` for
+    ``{alg, pem}`` entries, which name their own.
+    """
+
+    def __call__(
+        self,
+        public_keys: Mapping[str, str | JwtPublicKey],
+        /,
+        algorithms: tuple[JwtAlgorithm, ...] = ...,
+    ) -> JwtAuthenticator: ...
+
+
+class FailingCodec(ModuleType):
+    """A token codec whose ``decode`` raises *error*, as a broken backend would."""
+
+    PyJWTError = pyjwt.PyJWTError
+
+    def __init__(self, error: Exception) -> None:
+        super().__init__("failing_codec")
+        self._error = error
+
+    def decode(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+        raise self._error
