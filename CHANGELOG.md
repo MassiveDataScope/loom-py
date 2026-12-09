@@ -18,23 +18,65 @@
   HTTP deployment manifests can build their route keys without FastAPI.
   Use `HttpFunction.from_config` to read a Lambda HTTP function's configuration.
 - **Generated CRUD:** Strict startup refuses an operation its model's own
-  repository cannot serve and names the missing contract. Use an explicit
-  `include`, disable a Python HTTP route, or provide a repository that serves
-  the contract. This also applies to routes written with `GeneratedCrud.routes()`.
-  HTTP route use cases enter composition through served routes or package discovery.
-  `RouteSources` refuses a disable target that names no declared Python route
-  when it is built, before store composition. A disabled route is still checked
+  repository cannot serve and names the missing contract, in every composition.
+  Use an explicit `include` or provide a repository that serves the contract;
+  disabling the route only hides it. This also applies to routes written with
+  `GeneratedCrud.routes()`.
+  `RouteSources.select_routes()` refuses a disable target that names no declared
+  Python route, before store composition. A disabled route is still checked
   as a declaration (method, duplicate, status 201 with `Created`) but is not
   compiled, so its plan-dependent options are no longer checked.
   The Lambda deploy manifest lists declared routes without checking repository
   capabilities. Compose the selected function to verify that its store serves them.
   `GeneratedCrud.use_cases()` returns a read-only mapping. Use the use-case key
   when inspecting a generated operation. The backend pruning helpers were removed.
-- **Celery:** Pass `interfaces=` to serve their generated keys, for example
-  `order:list`. Workers also serve independently discovered and explicit use
-  cases. Workers require a `repository_for` registration for a model brought
-  in by a new interface use case outside `app.packages`. Use the interface's
-  `include` to choose operations for a worker.
+- **Composition:** Every composition of one application holds the same use-case
+  registry: FastAPI serving all or some interfaces, every Lambda function (HTTP,
+  `jobs`, schedule, event), the Celery worker. It holds the use cases
+  `app.packages` scans, every discovered job and the generated CRUD of every
+  declared interface (Python and `app.rest.interfaces`, disabled routes
+  included). A composition only chooses what it exposes. A broken declaration
+  anywhere now stops every function. A job that does not compile, or reads an
+  undeclared or unservable model, now stops FastAPI and HTTP Lambda functions
+  too. A job with `@use_case_key` is in every registry, so a key it shares with
+  a use case is refused in HTTP applications that used to boot.
+- **REST:** `RestInterface.routes` holds only written routes; read
+  `declared_routes()`. `auto_crud_model()` and `model()` are classmethods.
+  Nothing is written on the class when it is defined: generation errors (a
+  composite key with an `/{id}` operation) are raised when the application is
+  composed, and a subclass reads `auto`, `include` and the model itself instead
+  of inheriting its parent's generated routes.
+- **REST:** `RestInterfaceCompiler.compile` and `compile_sources` are replaced by
+  `RouteSources.from_interfaces(...).select_routes()` and `compile_selection`.
+  `RestRoutes(project)` takes no selector; call `select_routes(selector)`.
+  Import `RouteKey`, `RouteSources`, `RouteSelection` and
+  `InterfaceCompilationError` from `loom.rest.selection`.
+  `CompiledApi.from_kernel` takes a `RouteSelection`; its diagnostic is now
+  `REST routes must be a RouteSelection instance, got <type>. Pass RouteSources.from_interfaces(python=[...]).select_routes().`
+- **Celery:** `CeleryRuntime(interfaces=)` and `bootstrap_worker(interfaces=)`
+  are removed: the worker serves the generated keys of every declared
+  interface, such as `order:list`. `jobs=` marks only the jobs this worker
+  consumes; every discovered job stays executable by key. Use the interface's
+  `include` to leave an operation out.
+- **Jobs:** `use_cases=` is removed from `bootstrap_worker`, `CeleryRuntime` and
+  `LambdaRuntime`: list the package of those use cases in `app.packages`. A job
+  named in `jobs=` must be one `app.packages` discovers; otherwise the
+  composition raises `UndiscoveredJob`, naming the job. Two jobs sharing a
+  qualname are refused when `app.packages` is scanned, in every composition.
+  Import `DuplicateJobName`, `UndiscoveredJob` and `DiscoveryEvent` from
+  `loom.core.discovery.base`; `loom.core.discovery.worker` and
+  `WorkerComponents` are removed. The `loom.discovery.no_jobs_discovered`
+  warning is logged by the `loom.core.discovery.base` logger.
+- **Lambda:** A `jobs`, schedule or event function compiles the generated CRUD
+  of every declared interface; the `loom.serverless.autocrud_ignored` warning
+  is removed. The deploy manifest reports a broken REST declaration as
+  `app.rest declarations cannot be composed: ...` for every function.
+- **REST:** A route with status 201 whose use case returns `Created` is refused
+  when its interface's declarations are read, disabled or not.
+  `RouteSources.from_interfaces` no longer takes `disabled`; pass it to
+  `select_routes(served, disabled)`. An application declaring only
+  `app.rest.interfaces` in YAML is served instead of refused as "Nothing
+  discovered".
 - **Hand-wired repositories:** Generated CRUD requires capability aliases.
   Migrate from `container.register_repo` alone to
   `RepositoryBindingSpec.serving(RepositoryRegistration(model=M, repository_type=R)).bind(container, provider)`.
@@ -48,8 +90,7 @@
 
 - **REST:** Build FastAPI applications from configuration with `create_app`.
   The `create_fastapi_app` factory and export are removed. Tests can pass explicit
-  interfaces to `HttpTestHarness`. The invalid route-source diagnostic is now
-  `REST route sources must be a RouteSources instance, got <type>. Pass RouteSources(python=[...]).`
+  interfaces to `HttpTestHarness`.
 
 - **Composition:** `Recipe.log_runtime` requires a concrete `LogRuntime`. Read
   `Observability.log_runtime` to carry the current runtime into a recipe.
@@ -426,8 +467,8 @@
   must declare `repository_type`, using `None` when they serve no repositories.
 - **rest:** `full_path` and `published_routes` (`loom.rest.compiler`) are removed, with no alias.
   **Migration:** `full_path(interface, route)` is `RouteKey.from_route(interface, route).full_path`;
-  `published_routes(sources)` is `sources.published_keys()`, a list of `RouteKey`, which unpacks and
-  compares as the `(method, full_path)` tuple did.
+  `published_routes(sources)` is `sources.select_routes().published_keys`, a tuple of `RouteKey`,
+  which unpacks and compares as the `(method, full_path)` tuple did.
 
 - **discovery:** `DiscoveryResult` is now `AppComponents` (`loom.core.discovery`), with no alias.
   **Migration:** replace every use of `DiscoveryResult` with `AppComponents`, including imports,

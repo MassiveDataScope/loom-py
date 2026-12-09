@@ -13,7 +13,6 @@ from loom.composition.errors import CompositionErrorCode, ReservedBindingError
 from loom.connections.aws import AwsClients
 from loom.core.config import ConfigContext
 from loom.core.discovery.base import AppComponents
-from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.resources import ResourceKind
 from loom.core.stores import SERVER_PROFILE
@@ -23,13 +22,6 @@ from tests.helpers import acme_aws_installer
 from tests.helpers.composition import composition_project
 
 _QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/default"
-
-
-class _PingJob(Job[int]):
-    __queue__ = "default"
-
-    def execute(self) -> int:
-        return 1
 
 
 class AcmeOwnerNote(BaseModel):
@@ -62,7 +54,11 @@ def _worker_project(tmp_path: Path, packages: list[str] | None = None) -> Projec
     }
     return composition_project(
         ConfigContext.from_dict(config),
-        app=AppConfig(name="worker", job_service="sqs", packages=packages or []),
+        app=AppConfig(
+            name="worker",
+            job_service="sqs",
+            packages=packages or [],
+        ),
         code_path=tmp_path,
         config_root=tmp_path,
     )
@@ -73,7 +69,7 @@ class TestOneAwsClientsOwner:
         self, tmp_path: Path
     ) -> None:
         aws = RecordingAwsClients()
-        runtime = OverrideRuntime(CeleryRuntime(jobs=[_PingJob]), (), aws=aws)
+        runtime = OverrideRuntime(CeleryRuntime(), (), aws=aws)
 
         application = _worker_project(tmp_path).compose(runtime)
 
@@ -84,7 +80,7 @@ class TestOneAwsClientsOwner:
         self, tmp_path: Path
     ) -> None:
         aws = RecordingAwsClients()
-        runtime = OverrideRuntime(CeleryRuntime(jobs=[_PingJob]), (), aws=aws)
+        runtime = OverrideRuntime(CeleryRuntime(), (), aws=aws)
         application = _worker_project(tmp_path).compose(runtime)
 
         async with application.running(check=False):
@@ -128,7 +124,7 @@ class TestAwsClientsIsReserved:
         self, tmp_path: Path
     ) -> None:
         runtime = OverrideRuntime(
-            CeleryRuntime(jobs=[_PingJob]), (Override.instance(AwsClients, RecordingAwsClients()),)
+            CeleryRuntime(), (Override.instance(AwsClients, RecordingAwsClients()),)
         )
 
         with pytest.raises(ReservedBindingError, match="aws parameter") as caught:
@@ -141,7 +137,7 @@ class TestAwsClientsIsReserved:
         project = _worker_project(tmp_path, packages=[acme_aws_installer.MODULE])
 
         with pytest.raises(ReservedBindingError, match="AcmeAwsInstaller") as caught:
-            project.compose(CeleryRuntime(jobs=[_PingJob]))
+            project.compose(CeleryRuntime())
 
         assert caught.value.issue.code is CompositionErrorCode.RESERVED_AWS_CLIENTS
 

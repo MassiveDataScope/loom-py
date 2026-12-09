@@ -27,6 +27,7 @@ from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestInterface, RestRoute
+from tests.unit.rest.doubles import SelectRoutes
 
 _CUSTOMER = "12345678-1234-5678-1234-567812345678"
 
@@ -137,15 +138,15 @@ def factory() -> _RecordingFactory:
 
 
 @pytest.fixture
-def client(factory: _RecordingFactory) -> TestClient:
+def client(factory: _RecordingFactory, select_routes: SelectRoutes) -> TestClient:
     compiler = UseCaseCompiler()
-    for route in AcmeOrderQueryApi.routes:
+    for route in AcmeOrderQueryApi.declared_routes():
         compiler.compile(route.use_case)
         factory.register(route.use_case)
     app = FastAPI()
     register_error_handlers(app)
     registry = FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-        RestInterfaceCompiler(compiler).compile(AcmeOrderQueryApi)
+        RestInterfaceCompiler(compiler).compile_selection(select_routes(AcmeOrderQueryApi))
     )
     CompiledApi._register_openapi_components(app, registry)
     return TestClient(app)

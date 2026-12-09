@@ -12,7 +12,7 @@ from __future__ import annotations
 import time
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, TypeVar, cast
+from typing import TYPE_CHECKING, TypeVar
 
 from loom.composition._ai import AiWiring, MarkerDeclarations
 from loom.composition._jobs import configure_job_service
@@ -30,7 +30,6 @@ from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.di.container import ResolutionError
 from loom.core.di.graph import GraphAnalysis
 from loom.core.di.installer import Installer
-from loom.core.engine.compilable import Compilable
 from loom.core.engine.declared_observers import build_execution_observers
 from loom.core.engine.execution_observer import FanOutExecutionObserver
 from loom.core.environment import Environment
@@ -285,7 +284,7 @@ def register(
         if sink is not None:
             container.register_instance(ElevationSink, sink)
         kernel = KernelRecipe(
-            recipe.discovered.use_cases,
+            recipe.discovered.compilables,
             execution_observer=execution_observer,
             coordinator=coordinator,
         ).install(container)
@@ -431,7 +430,7 @@ def seal(
     declares a kind no resolver is bound for. A lenient recipe defers the
     agent and MCP kinds (such a singleton is not built and fails at its first
     resolve) and stops after building the singletons. The model
-    reads verified are those of the use cases; a job's are not.
+    reads of every use case and job are verified, in every composition.
 
     Args:
         kernel: The kernel to seal.
@@ -458,11 +457,9 @@ def seal(
     if recipe.lenient:
         return
     discovered = recipe.discovered
-    use_cases = frozenset(discovered.use_cases)
     reads: list[ModelRead] = []
-    for component in (*discovered.use_cases, *discovered.jobs):
-        compiled = kernel.compiler.compile(cast(type[Compilable], component))
+    for component in discovered.compilables:
+        compiled = kernel.compiler.compile(component)
         compiled.refuse_unservable(catalog, factories)
-        if component in use_cases:
-            reads.extend(compiled.model_reads())
+        reads.extend(compiled.model_reads())
     kernel.factory.verify(reads=reads)

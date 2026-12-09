@@ -15,6 +15,7 @@ from loom.core.use_case.use_case import UseCase
 from loom.rest.auth import Authenticator, RequestCredentials
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import DeclaredFields, PaginationMode, RestInterface, RestRoute
+from loom.rest.selection import RouteSelection
 
 
 class CorsClient(Protocol):
@@ -107,6 +108,20 @@ class GetReport(Protocol):
         route_roles: tuple[str, ...] = (),
         interface_roles: tuple[str, ...] = (),
     ) -> Response: ...
+
+
+class CompositeKeyed(BaseModel):
+    __tablename__ = "test_composite_model_autocrud"
+
+    account_id: int = ColumnField(primary_key=True)
+    id: int = ColumnField(primary_key=True)
+    name: str = ColumnField(length=100)
+
+
+class SelectRoutes(Protocol):
+    """Select every route of Python *interfaces*, as one composition serving them all."""
+
+    def __call__(self, *interfaces: type[RestInterface[Any]]) -> RouteSelection: ...
 
 
 class CompileColumns(Protocol):

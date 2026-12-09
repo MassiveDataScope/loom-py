@@ -451,33 +451,17 @@ result = bootstrap_worker(
 celery_app = result.celery_app
 ```
 
-A callback is found only through `app.packages`. Without it, a worker whose jobs
-need `ApplicationInvoker` passes the interfaces whose routes they interact with:
+A worker serves every use case the application declares, the same set the
+HTTP entry points serve: use cases `app.packages` scans, every discovered job,
+and the generated CRUD of every interface in `app.packages` or
+`app.rest.interfaces`, routes listed in `app.rest.disable_routes` included.
+`jobs=` only chooses which jobs this worker consumes; the other discovered jobs
+stay callable by key. An interface's `include` is the only way to leave a
+generated operation out.
 
-```python
-from app.product.interface import ProductInterface
-
-result = bootstrap_worker(
-    "config/worker.yaml",
-    jobs=[SendRestockEmailJob],
-    interfaces=[ProductInterface],  # auto-extracts use-cases from routes (including AutoCRUD)
-)
-```
-
-Or pass use-case classes directly for non-AutoCRUD scenarios:
-
-```python
-from app.product.use_cases import GetProductUseCase, UpdateProductUseCase
-
-result = bootstrap_worker(
-    "config/worker.yaml",
-    jobs=[SendRestockEmailJob],
-    use_cases=[GetProductUseCase, UpdateProductUseCase],
-)
-```
-
-`interfaces=` and `use_cases=` can be combined. Both are additive on top of any
-discovered compilables — they never disable discovery.
+Every job named in `jobs=` must be one `app.packages` discovers; a job outside
+it is refused at start-up with `UndiscoveredJob`, so every composition executes
+the same jobs and use cases.
 
 ### Secrets in YAML (`resolvers=`)
 
@@ -542,10 +526,9 @@ its constructor, the container provides an `AppInvoker` backed by the worker's
 the registry. **The use-case must be compiled in the worker process** — if it is not,
 a `KeyError` is raised at callback execution time.
 
-The three ways to ensure this are described in {ref}`worker-bootstrap`:
-1. Use discovery — all use cases are included automatically
-2. Pass `interfaces=` — use cases are extracted from interface route declarations
-3. Pass `use_cases=` — declare use cases explicitly
+Declare it, as described in {ref}`worker-bootstrap`: a scanned use case, a discovered
+job, or the generated CRUD of a declared interface is compiled in every
+composition.
 
 When using the `jobs=` explicit bootstrap **and** `worker.yaml` inherits
 `app.packages` from a base config, the framework supplements the registry

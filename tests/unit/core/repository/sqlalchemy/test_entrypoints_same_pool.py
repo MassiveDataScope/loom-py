@@ -49,11 +49,6 @@ def _worker_manager(database: dict[str, Any]) -> SessionManager:
     pytest.importorskip("celery")
     from loom.celery.runtime import CeleryRuntime
     from loom.composition import AppConfig
-    from loom.core.job.job import Job
-
-    class _PingJob(Job[int]):
-        def execute(self) -> int:
-            return 1
 
     celery = {"broker_url": "memory://", "result_backend": "cache+memory://"}
     project = composition_project(
@@ -62,7 +57,7 @@ def _worker_manager(database: dict[str, Any]) -> SessionManager:
         ),
         app=AppConfig(name="worker"),
     )
-    factory: Any = uow_factory(project.compose(CeleryRuntime(jobs=[_PingJob])))
+    factory: Any = uow_factory(project.compose(CeleryRuntime()))
     return factory._session_manager
 
 

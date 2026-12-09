@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 from celery import Celery
@@ -38,6 +38,7 @@ from tests.helpers.aws import OTHER_REGION
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.package_writer import ScanPackage
 from tests.unit.core.cache._doubles import SERIALIZED_BACKEND
 
 _CELERY = {"broker_url": "memory://", "result_backend": "cache+memory://"}
@@ -58,6 +59,11 @@ class _SecondJob(Job[int]):
         return 2
 
 
+class _Lookup(UseCase[object, object]):
+    async def execute(self) -> object:
+        return None
+
+
 class _OtherCallback(JobCallback):
     pass
 
@@ -72,22 +78,24 @@ class _KnowledgeUseCase(UseCase[object, object]):
         return gateway
 
 
-def _project(tmp_path: Path, config: dict[str, Any], *modules: str) -> Project:
-    return composition_project(
-        ConfigContext.from_dict({"celery": _CELERY, **config}),
-        app=AppConfig(name="worker", packages=list(modules)),
-        code_path=tmp_path,
-        config_root=tmp_path,
-    )
+class WorkerProject(Protocol):
+    def __call__(self, config: dict[str, Any], *modules: str) -> Project: ...
 
 
-def _application(
-    tmp_path: Path,
-    config: dict[str, Any],
-    adapter: CeleryRuntime,
-    *modules: str,
-) -> Application:
-    return _project(tmp_path, config, *modules).compose(adapter)
+@pytest.fixture
+def worker_project(tmp_path: Path, scanned_package: ScanPackage) -> WorkerProject:
+    """The worker project over *config*, scanning ``_PingJob``, ``_SecondJob`` and *modules*."""
+    jobs = scanned_package(_PingJob, _SecondJob)
+
+    def build(config: dict[str, Any], *modules: str) -> Project:
+        return composition_project(
+            ConfigContext.from_dict({"celery": _CELERY, **config}),
+            app=AppConfig(name="worker", packages=[jobs, *modules]),
+            code_path=tmp_path,
+            config_root=tmp_path,
+        )
+
+    return build
 
 
 def _default_backend(project: Project, recipe: Recipe) -> str:
@@ -101,27 +109,29 @@ class TestBackendRule:
 
     @pytest.mark.parametrize("backend", ["none", "mongo", "dynamodb"])
     def test_an_explicit_backend_wins_over_the_database_section(
-        self, tmp_path: Path, backend: str
+        self, worker_project: WorkerProject, backend: str
     ) -> None:
         config = {"stores": {"default": {"backend": backend, "url": _SQLITE}}}
 
-        project = _project(tmp_path, config)
+        project = worker_project(config)
         recipe = CeleryRuntime(jobs=[_PingJob]).recipe(project)
 
         assert _default_backend(project, recipe) == backend
 
-    def test_a_database_url_without_backend_serves_sqlalchemy(self, tmp_path: Path) -> None:
+    def test_a_database_url_without_backend_serves_sqlalchemy(
+        self, worker_project: WorkerProject
+    ) -> None:
         stores = {"default": {"backend": "sqlalchemy", "url": _SQLITE}}
-        project = _project(tmp_path, {"stores": stores})
+        project = worker_project({"stores": stores})
         recipe = CeleryRuntime(jobs=[_PingJob]).recipe(project)
 
         assert _default_backend(project, recipe) == "sqlalchemy"
 
     def test_credentials_without_url_are_the_workers_own_section_decoded_strictly(
-        self, tmp_path: Path
+        self, worker_project: WorkerProject
     ) -> None:
-        project = _project(
-            tmp_path, {"stores": {"default": {"backend": "sqlalchemy", "username": "app"}}}
+        project = worker_project(
+            {"stores": {"default": {"backend": "sqlalchemy", "username": "app"}}}
         )
 
         recipe = CeleryRuntime(jobs=[_PingJob]).recipe(project)
@@ -133,44 +143,53 @@ class TestBackendRule:
 
 
 class TestRecipe:
-    def test_the_worker_declares_its_profile_checks_and_no_agents(self, tmp_path: Path) -> None:
-        recipe = CeleryRuntime(jobs=[_PingJob]).recipe(_project(tmp_path, {}))
+    def test_the_worker_declares_its_profile_checks_and_no_agents(
+        self, worker_project: WorkerProject
+    ) -> None:
+        recipe = CeleryRuntime(jobs=[_PingJob]).recipe(worker_project({}))
 
         assert recipe.profile is WORKER_PROFILE
         assert recipe.check_scope == CheckScope.without_rest()
         assert recipe.agents is False
 
-    def test_jobs_and_use_cases_are_compiled(self, tmp_path: Path) -> None:
-        class _Lookup(UseCase[object, object]):
-            async def execute(self) -> object:
-                return None
+    def test_every_scanned_job_and_use_case_is_composed(
+        self, scanned_package: ScanPackage, worker_project: WorkerProject
+    ) -> None:
+        project = worker_project({}, scanned_package(_PingJob, _SecondJob, _Lookup))
 
-        recipe = CeleryRuntime(jobs=[_PingJob], use_cases=[_Lookup]).recipe(_project(tmp_path, {}))
+        recipe = CeleryRuntime(jobs=[_PingJob]).recipe(project)
 
-        assert set(recipe.discovered.use_cases) == {_PingJob, _Lookup}
+        assert (recipe.discovered.use_cases, recipe.discovered.jobs) == (
+            (_Lookup,),
+            (_PingJob, _SecondJob),
+        )
 
-    def test_the_discovered_callbacks_reach_the_recipe_as_graph_roots(self, tmp_path: Path) -> None:
+    def test_the_discovered_callbacks_reach_the_recipe_as_graph_roots(
+        self, worker_project: WorkerProject
+    ) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob])
 
-        recipe = adapter.recipe(_project(tmp_path, {}, acme_callbacks.MODULE))
+        recipe = adapter.recipe(worker_project({}, acme_callbacks.MODULE))
 
         assert AcmePingCallback in recipe.discovered.callbacks
         assert AcmePingCallback not in recipe.discovered.use_cases
 
-    def test_the_metrics_reach_the_recipe(self, tmp_path: Path) -> None:
+    def test_the_metrics_reach_the_recipe(self, worker_project: WorkerProject) -> None:
         observer: Any = object()
 
         recipe = CeleryRuntime(jobs=[_PingJob], execution_observer=observer).recipe(
-            _project(tmp_path, {})
+            worker_project({})
         )
 
         assert recipe.execution_observer is observer
 
-    def test_a_second_recipe_on_the_same_runtime_is_refused(self, tmp_path: Path) -> None:
+    def test_a_second_recipe_on_the_same_runtime_is_refused(
+        self, worker_project: WorkerProject
+    ) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob])
-        adapter.recipe(_project(tmp_path, {}))
+        adapter.recipe(worker_project({}))
 
-        project = _project(tmp_path, {})
+        project = worker_project({})
         with pytest.raises(
             CompositionStateError, match="one runtime instance composes one application"
         ) as raised:
@@ -184,22 +203,22 @@ class TestRecipe:
         with pytest.raises(CompositionStateError, match="CeleryRuntime.mount .* call recipe first"):
             adapter.mount(application)
 
-    def test_a_failed_recipe_can_be_retried(self, tmp_path: Path) -> None:
+    def test_a_failed_recipe_can_be_retried(self, worker_project: WorkerProject) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob])
-        project = _project(tmp_path, {"celery": {"broker_url": 5}})
+        project = worker_project({"celery": {"broker_url": 5}})
         with pytest.raises(ConfigError):
             adapter.recipe(project)
 
-        assert adapter.recipe(_project(tmp_path, {})).profile is WORKER_PROFILE
+        assert adapter.recipe(worker_project({})).profile is WORKER_PROFILE
 
 
 class TestBind:
     def test_bind_returns_a_celery_app_with_jobs_and_discovered_callbacks(
-        self, tmp_path: Path
+        self, worker_project: WorkerProject
     ) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob])
 
-        app = adapter.mount(_application(tmp_path, {}, adapter, acme_callbacks.MODULE))
+        app = adapter.mount(worker_project({}, acme_callbacks.MODULE).compose(adapter))
 
         assert isinstance(app, Celery)
         assert JobEnvelope.wire_name_for(_PingJob) in app.tasks
@@ -207,11 +226,11 @@ class TestBind:
         assert f"{TASK_CALLBACK_ERROR_PREFIX}.{AcmePingCallback.__qualname__}" in app.tasks
 
     def test_bind_logs_one_policy_line_for_all_its_jobs_as_celery(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, worker_project: WorkerProject, caplog: pytest.LogCaptureFixture
     ) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob, _SecondJob])
 
-        adapter.mount(_application(tmp_path, {}, adapter))
+        adapter.mount(worker_project({}).compose(adapter))
 
         (line,) = CapturedLog(caplog).named(JobEvent.RETRY_POLICIES_DESCRIBED)
         policies = line[JobKey.RETRY_POLICIES]
@@ -221,45 +240,45 @@ class TestBind:
         ]
         assert "max_attempts=3" in policies[0]
 
-    def test_mount_without_recipe_is_refused(self, tmp_path: Path) -> None:
+    def test_mount_without_recipe_is_refused(self, worker_project: WorkerProject) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob])
-        application = _application(tmp_path, {}, adapter)
+        application = worker_project({}).compose(adapter)
 
         unbound = CeleryRuntime(jobs=[_PingJob])
         with pytest.raises(RuntimeError, match="recipe"):
             unbound.mount(application)
 
-    def test_an_ai_section_is_ignored(self, tmp_path: Path) -> None:
+    def test_an_ai_section_is_ignored(self, worker_project: WorkerProject) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob])
 
-        application = _application(tmp_path, {"ai": {"agents": {}}}, adapter)
+        application = worker_project({"ai": {"agents": {}}}).compose(adapter)
 
         assert application.ai.agent_host is None
 
 
 class TestServices:
     def test_the_job_service_dispatches_the_discovered_callbacks_and_refuses_others(
-        self, tmp_path: Path
+        self, worker_project: WorkerProject
     ) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob])
-        container = _application(tmp_path, {}, adapter, acme_callbacks.MODULE).kernel.container
+        container = worker_project({}, acme_callbacks.MODULE).compose(adapter).kernel.container
         service = container.resolve(JobService)
 
         service.dispatch_after_commit(_PingJob, on_success=AcmePingCallback)
         with pytest.raises(ValueError, match="_OtherCallback was not discovered"):
             service.dispatch_after_commit(_PingJob, on_success=_OtherCallback)
 
-    def test_job_and_sql_services_are_resolvable(self, tmp_path: Path) -> None:
+    def test_job_and_sql_services_are_resolvable(self, worker_project: WorkerProject) -> None:
         adapter = CeleryRuntime(jobs=[_PingJob])
 
-        container = _application(tmp_path, {}, adapter).kernel.container
+        container = worker_project({}).compose(adapter).kernel.container
 
         assert container.resolve(JobService) is not None
         assert isinstance(container.resolve(SqlQueryService), SqlQueryService)
         assert isinstance(container.resolve(CallerBoundSql), CallerBoundSql)
 
     async def test_the_cache_gateways_close_when_the_worker_closes(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, worker_project: WorkerProject, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         closed: list[CacheGateway] = []
 
@@ -268,7 +287,7 @@ class TestServices:
 
         monkeypatch.setattr(CacheGateway, "close", _close)
         config = {"cache": {"aiocache_config": {"default": dict(SERIALIZED_BACKEND)}}}
-        application = _application(tmp_path, config, CeleryRuntime(jobs=[_PingJob]))
+        application = worker_project(config).compose(CeleryRuntime(jobs=[_PingJob]))
 
         async with application.running():
             assert closed == []
@@ -278,16 +297,16 @@ class TestServices:
 
 class TestAwsClientsLifecycle:
     @staticmethod
-    def _dynamodb_application(tmp_path: Path) -> Application:
+    def _dynamodb_application(worker_project: WorkerProject) -> Application:
         stores = {
             "stores": {"default": {"backend": "dynamodb", "region": OTHER_REGION, "table": "t"}}
         }
-        return _application(tmp_path, stores, CeleryRuntime(jobs=[_PingJob]))
+        return worker_project(stores).compose(CeleryRuntime(jobs=[_PingJob]))
 
     async def test_the_parent_check_builds_no_further_aws_client_and_calls_none(
-        self, tmp_path: Path, island: FakeAwsIsland
+        self, worker_project: WorkerProject, island: FakeAwsIsland
     ) -> None:
-        application = self._dynamodb_application(tmp_path)
+        application = self._dynamodb_application(worker_project)
         composed = len(island.built)
 
         await application.check()
@@ -296,9 +315,9 @@ class TestAwsClientsLifecycle:
         assert all(client.method_calls == [] for client in island.created)
 
     async def test_a_worker_without_aws_builds_no_client_across_check_and_close(
-        self, tmp_path: Path, island: FakeAwsIsland
+        self, worker_project: WorkerProject, island: FakeAwsIsland
     ) -> None:
-        application = _application(tmp_path, {}, CeleryRuntime(jobs=[_PingJob]))
+        application = worker_project({}).compose(CeleryRuntime(jobs=[_PingJob]))
 
         await application.check()
         async with application.running(check=False):
@@ -307,9 +326,9 @@ class TestAwsClientsLifecycle:
         assert island.built == []
 
     async def test_running_the_application_releases_the_aws_clients_on_exit(
-        self, tmp_path: Path, island: FakeAwsIsland
+        self, worker_project: WorkerProject, island: FakeAwsIsland
     ) -> None:
-        application = self._dynamodb_application(tmp_path)
+        application = self._dynamodb_application(worker_project)
 
         async with application.running():
             assert [client.close.call_count for client in island.created] == [0]

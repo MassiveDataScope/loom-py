@@ -42,6 +42,7 @@ from tests.helpers.acme_callbacks import AcmeSyncCallback
 from tests.helpers.celery import WorkerDouble, isolated_signals
 from tests.helpers.composition import TaskAffine, application_of, composition_project
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.package_writer import ScanPackage
 
 _SIGNALS = (worker_init, worker_process_init, worker_process_shutdown, worker_shutdown)
 
@@ -254,7 +255,7 @@ class _PingJob(Job[int]):
 class TestFailedChildOpen:
     """Celery swallows a failure in ``worker_process_init``; the child must not serve."""
 
-    def _worker(self, tmp_path: Path) -> Any:
+    def _worker(self, tmp_path: Path, scanned_package: ScanPackage) -> Any:
         adapter = CeleryRuntime(jobs=[_PingJob])
         project = composition_project(
             ConfigContext.from_dict(
@@ -266,7 +267,9 @@ class TestFailedChildOpen:
                     }
                 }
             ),
-            app=AppConfig(name="worker", packages=[acme_callbacks.MODULE]),
+            app=AppConfig(
+                name="worker", packages=[scanned_package(_PingJob), acme_callbacks.MODULE]
+            ),
             code_path=tmp_path,
             config_root=tmp_path,
         )
@@ -282,9 +285,9 @@ class TestFailedChildOpen:
         return adapter.mount(application)
 
     def test_every_task_fails_fast_naming_the_failure_to_open(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, scanned_package: ScanPackage, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        task = self._worker(tmp_path).tasks[JobEnvelope.wire_name_for(_PingJob)]
+        task = self._worker(tmp_path, scanned_package).tasks[JobEnvelope.wire_name_for(_PingJob)]
 
         with caplog.at_level(logging.ERROR, logger="loom.celery.runtime"):
             worker_process_init.send(sender=None)
@@ -307,9 +310,9 @@ class TestFailedChildOpen:
         ids=["on_success", "on_failure"],
     )
     def test_a_sync_callback_task_refuses_too(
-        self, tmp_path: Path, prefix: str, kwargs: dict[str, Any]
+        self, scanned_package: ScanPackage, tmp_path: Path, prefix: str, kwargs: dict[str, Any]
     ) -> None:
-        celery_app = self._worker(tmp_path)
+        celery_app = self._worker(tmp_path, scanned_package)
         task = celery_app.tasks[f"{prefix}.{AcmeSyncCallback.__qualname__}"]
         AcmeSyncCallback.calls.clear()
 

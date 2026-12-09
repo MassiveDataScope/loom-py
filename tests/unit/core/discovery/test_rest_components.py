@@ -26,9 +26,9 @@ class TestRestComponentsOfAScan:
     def test_discovers_the_interfaces_in_scanned_classes(
         self, rest_scan_project: Project, expected: list[str]
     ) -> None:
-        routes = RestRoutes(rest_scan_project)
+        selection = RestRoutes(rest_scan_project).select_routes()
 
-        assert [cls.__name__ for cls in routes.sources.python] == expected
+        assert [served.interface.__name__ for served in selection.python] == expected
 
     def test_the_scan_does_not_collect_route_only_use_cases(
         self, rest_scan_project: Project

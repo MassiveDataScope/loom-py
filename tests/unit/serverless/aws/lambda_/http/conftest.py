@@ -162,7 +162,7 @@ def serve() -> Iterator[Serve]:
 def dynamodb_sibling_project(
     tmp_path: Path, mocked_aws: None, request: pytest.FixtureRequest
 ) -> str:
-    """Write a DynamoDB app with two functions serving interfaces over one model."""
+    """Write a DynamoDB app with two functions; the sibling's interface lists the model."""
     table = MotoTable.create(build_moto_client("dynamodb"), "records")
     table.client.put_item(TableName=table.name, Item={"id": {"N": "12"}, "name": {"S": "Sample"}})
     module = f"lambda_records_{tmp_path.name}"

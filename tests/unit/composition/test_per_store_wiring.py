@@ -405,7 +405,7 @@ class TestPerStoreWiring:
 
         application = project.compose(FastAPIRuntime())
 
-        assert {route.path for route in _Entries.routes} >= {"/", "/{id}"}
+        assert {route.path for route in _Entries.declared_routes()} >= {"/", "/{id}"}
         assert application.kernel.container.resolve_repo(AcmeLedgerStoreEntry) is not None
 
     def test_autocrud_routes_of_a_model_in_a_store_without_repositories_are_refused(

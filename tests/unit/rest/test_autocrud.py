@@ -21,6 +21,7 @@ from loom.rest.autocrud import GeneratedCrud
 from loom.rest.model import RestRoute
 from loom.rest.parser import PydanticCommandParser
 from loom.testing import InMemoryRepository
+from tests.unit.rest.doubles import CompositeKeyed
 
 
 class _IntItem(LoomStruct):
@@ -68,14 +69,6 @@ class _CallerKeyModel(BaseModel):
     created_at: datetime = ColumnField(server_default=ServerDefault.NOW)
 
 
-class _CompositeModel(BaseModel):
-    __tablename__ = "test_composite_model_autocrud"
-
-    account_id: int = ColumnField(primary_key=True)
-    id: int = ColumnField(primary_key=True)
-    name: str = ColumnField(length=100)
-
-
 class TestGeneratedRoutes:
     def test_default_routes_cover_all_operations(self) -> None:
         routes = GeneratedCrud(_IntItem).routes(())
@@ -113,13 +106,13 @@ class TestGeneratedRoutes:
 
 class TestCompositeKeyRoutes:
     def test_default_routes_leave_out_the_by_id_operations(self) -> None:
-        routes = GeneratedCrud(_CompositeModel).routes(include=())
+        routes = GeneratedCrud(CompositeKeyed).routes(include=())
 
         assert {(route.method, route.path) for route in routes} == {("POST", "/"), ("GET", "/")}
 
     def test_requested_by_id_operation_is_refused(self) -> None:
         with pytest.raises(ValueError, match=r"\(account_id, id\)"):
-            GeneratedCrud(_CompositeModel).routes(include=("list", "get"))
+            GeneratedCrud(CompositeKeyed).routes(include=("list", "get"))
 
 
 class TestGeneratedUseCases:

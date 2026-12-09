@@ -8,16 +8,10 @@ import pytest
 
 from loom.celery.bootstrap import bootstrap_worker
 from loom.core.config import ConfigError
-from loom.core.job.job import Job
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.unit._resolver_stubs import MappingResolver
 
 pytestmark = pytest.mark.usefixtures("clear_builtin_resolvers")
-
-
-class _SyncJob(Job[int]):
-    def execute(self, value: int = 0) -> int:
-        return value * 2
 
 
 def _write_worker_yaml(tmp_path: Path, broker_url: str) -> str:
@@ -44,7 +38,6 @@ class TestBootstrapResolvers:
 
         result = bootstrap_worker(
             config_path,
-            jobs=[_SyncJob],
             resolvers=[MappingResolver("stub", {"broker": "memory://"})],
         )
 
@@ -56,14 +49,14 @@ class TestBootstrapResolvers:
         config_path = _write_worker_yaml(tmp_path, "${secrets:/worker/broker}")
 
         with pytest.raises(ConfigError, match=r"loom-kernel\[aws\]"):
-            bootstrap_worker(config_path, jobs=[_SyncJob])
+            bootstrap_worker(config_path)
 
     def test_no_aws_client_without_placeholders(
         self, tmp_path: Path, island: FakeAwsIsland
     ) -> None:
         config_path = _write_worker_yaml(tmp_path, "memory://")
 
-        result = bootstrap_worker(config_path, jobs=[_SyncJob])
+        result = bootstrap_worker(config_path)
 
         assert result.celery_app.conf.broker_url == "memory://"
         assert island.sessions == []
@@ -75,7 +68,6 @@ class TestBootstrapResolvers:
 
         result = bootstrap_worker(
             config_path,
-            jobs=[_SyncJob],
             resolvers=[MappingResolver("secrets", {"/worker/broker": "memory://"})],
         )
 
@@ -93,6 +85,6 @@ class TestBootstrapWorkerDefaultConfig:
         monkeypatch.delenv("LOOM_CONFIG_DIR", raising=False)
         monkeypatch.chdir(tmp_path)
 
-        result = bootstrap_worker(jobs=[_SyncJob])
+        result = bootstrap_worker()
 
         assert result.celery_app.conf.broker_url == "memory://"

@@ -1,10 +1,9 @@
-"""Worker projects with explicit interfaces and controlled package discovery."""
+"""Projects whose compositions read the same REST declarations, with controlled discovery."""
 
 from __future__ import annotations
 
 import sys
 import types
-from collections.abc import Callable
 from typing import Any, NamedTuple, Protocol
 
 import pytest
@@ -17,15 +16,14 @@ from loom.composition import Project
 from loom.core.config import ConfigContext
 from loom.core.job.service import JobService
 from loom.core.model import BaseModel, ColumnField
-from loom.core.stores.repository.registry import repository_for
 from loom.core.use_case.keys import set_use_case_key
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
-from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.testing import make
 from tests.helpers.aws import REGION, build_moto_client
 from tests.helpers.composition import composition_project
 from tests.helpers.dynamodb import MotoTable
+from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 
 
 @pytest.fixture
@@ -44,12 +42,11 @@ def bridge_runtime() -> tuple[type[CeleryRuntime], list[CeleryRuntimeConfig]]:
 
 
 class WorkerProject(Protocol):
-    def __call__(self, *discovered: type[Any]) -> Project: ...
+    def __call__(self, *discovered: type[Any], disable_list: bool = ...) -> Project: ...
 
 
 class WorkerInterfaces(NamedTuple):
     project: WorkerProject
-    register_repository: Callable[[], None]
     record: type[BaseModel]
     label: type[UseCase[Any, Any, Any]]
     full: type[RestInterface[Any]]
@@ -89,10 +86,7 @@ def worker_interfaces(mocked_aws: None, monkeypatch: pytest.MonkeyPatch) -> Work
         prefix = "/labels"
         routes = (make(RestRoute, use_case=Label, method="GET", path="/"),)
 
-    def register_repository() -> None:
-        repository_for(Record)(DynamoDBRepository)
-
-    def project(*discovered: type[Any]) -> Project:
+    def project(*discovered: type[Any], disable_list: bool = False) -> Project:
         package = "_worker_interface_scan"
         module = types.ModuleType(__name__)
         module.__dict__.update({cls.__name__: cls for cls in discovered})
@@ -104,9 +98,21 @@ def worker_interfaces(mocked_aws: None, monkeypatch: pytest.MonkeyPatch) -> Work
                         "name": "worker",
                         "packages": [package],
                         "job_service": "inline",
-                        "rest": {"disable_routes": [{"method": "GET", "path": "/records/"}]},
+                        "rest": {
+                            "disable_routes": [{"method": "GET", "path": "/records/"}]
+                            if disable_list
+                            else []
+                        },
                     },
                     "celery": {"broker_url": "memory://", "result_backend": "cache+memory://"},
+                    "lambda": {
+                        "handler": "entry.handler",
+                        "functions": {
+                            "api": {"trigger": {"source": "http", "interfaces": ["RecordLabels"]}},
+                            "worker": {"trigger": jobs_trigger()},
+                        },
+                    },
+                    **jobs_queue(),
                     "stores": {
                         "default": {"backend": "dynamodb", "region": REGION, "table": table.name},
                         "settings": {"cursors": {"signing": "ephemeral"}},
@@ -115,9 +121,7 @@ def worker_interfaces(mocked_aws: None, monkeypatch: pytest.MonkeyPatch) -> Work
             )
         )
 
-    return WorkerInterfaces(
-        project, register_repository, Record, Label, Records, RecordReads, RecordLabels
-    )
+    return WorkerInterfaces(project, Record, Label, Records, RecordReads, RecordLabels)
 
 
 @pytest.fixture

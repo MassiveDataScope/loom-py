@@ -74,12 +74,39 @@ class ImportInvoice(Job[None]):
         return None
 """
 
+_OUTSIDE_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+
+
+class Note(BaseModel):
+    __tablename__ = "manifest_notes"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+
+
+class Line(BaseModel):
+    __tablename__ = "manifest_lines"
+    order_id: int = ColumnField(primary_key=True)
+    position: int = ColumnField(primary_key=True)
+"""
+"""Models of a sibling module ``app.packages`` does not scan."""
+
+_UNDISCOVERED_MODEL_SOURCE = """\
+from loom.rest.model import RestInterface
+from PACKAGE_outside import Note
+
+
+class NotesInterface(RestInterface[Note]):
+    prefix = "/notes"
+    auto = True
+"""
+
 _QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-jobs"
 _ALERTS_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-alerts"
 _SENTINEL = "resolved-secret-value"
 
 Project = Callable[..., Path]
 Edit = Callable[[dict[str, Any]], dict[str, Any]]
+Declare = Callable[[str | None, dict[str, Any] | None, str], Edit]
 
 
 def _config(package: str) -> dict[str, Any]:
@@ -278,6 +305,28 @@ def project(tmp_path: Path, package: str) -> Project:
     return write
 
 
+@pytest.fixture
+def declare(project: Project, tmp_path: Path, package: str) -> Declare:
+    """Write *python* into the application package; return the edit adding YAML *interface*.
+
+    ``PACKAGE`` in either names the application package; the sibling module
+    ``PACKAGE_outside``, holding models ``app.packages`` does not scan, is
+    written too.
+    """
+    del project
+    code = tmp_path / "src"
+
+    def write(name: str | None, interface: dict[str, Any] | None, python: str) -> Edit:
+        (code / f"{package}_outside.py").write_text(_OUTSIDE_SOURCE, encoding="utf-8")
+        (code / package / "declared.py").write_text(python.replace("PACKAGE", package))
+        if name is None:
+            return lambda config: config
+        rendered = json.loads(json.dumps(interface).replace("PACKAGE", package))
+        return _set(f"app.rest.interfaces.{name}", rendered)
+
+    return write
+
+
 def _serve_placeholders(monkeypatch: pytest.MonkeyPatch, resolve: Callable[..., str]) -> None:
     """Serve every ``secrets`` and ``ssm`` placeholder through *resolve*."""
     monkeypatch.setattr(SecretsManagerResolver, "resolve", resolve)
@@ -466,6 +515,70 @@ class TestDeployManifest:
         assert result.exit_code == 1
         assert result.stdout == ""
         assert message in result.stderr
+
+    @pytest.mark.parametrize(
+        ("name", "interface", "python", "message"),
+        [
+            pytest.param(
+                "tenants",
+                {
+                    "prefix": "/{tenant}",
+                    "routes": [
+                        {"use_case": "PACKAGE.api:ListOrders", "method": "GET", "path": "/"}
+                    ],
+                },
+                "",
+                "'/{tenant}' contains a path placeholder",
+                id="placeholder-prefix",
+            ),
+            pytest.param(
+                None,
+                None,
+                _UNDISCOVERED_MODEL_SOURCE,
+                "NotesInterface generates CRUD routes over Note, which discovery did not find",
+                id="auto-crud-over-undiscovered-model",
+            ),
+            pytest.param(
+                "lines",
+                {
+                    "prefix": "/lines",
+                    "auto": True,
+                    "model": "PACKAGE_outside:Line",
+                    "include": ["get"],
+                },
+                "",
+                "Line has the composite primary key (order_id, position)",
+                id="id-operation-over-composite-key",
+            ),
+        ],
+    )
+    def test_a_broken_declaration_refuses_the_manifest_as_an_app_fault(
+        self,
+        project: Project,
+        declare: Declare,
+        name: str | None,
+        interface: dict[str, Any] | None,
+        python: str,
+        message: str,
+    ) -> None:
+        broken = declare(name, interface, python)
+
+        result = _manifest(project(broken))
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "app.rest declarations cannot be composed" in result.stderr
+        assert message in result.stderr
+
+    @pytest.mark.parametrize("function", ["public", "admin", "worker", "invoices_in", "alerts"])
+    def test_a_broken_declaration_refuses_the_manifest_of_every_function(
+        self, project: Project, declare: Declare, function: str
+    ) -> None:
+        broken = declare(None, None, _UNDISCOVERED_MODEL_SOURCE)
+
+        result = _manifest(project(broken), "--function", function)
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "app.rest declarations cannot be composed" in result.stderr
 
     def test_no_skip_hides_an_event_trigger_naming_no_job(self, project: Project) -> None:
         missing = _set("lambda.functions.invoices_in.trigger.job", "MissingJob")

@@ -17,12 +17,12 @@ import yaml
 
 import loom.celery.bootstrap as boot
 from loom.core.config import ConfigError
-from loom.core.job.job import Job
 
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
 _CREATE_APP_SCRIPT = """
 import sys
+import types
 sys.modules["sqlalchemy"] = None
 
 from loom.celery.auto import create_app
@@ -34,14 +34,12 @@ class PureJob(Job[int]):
         return value * 2
 
 
+package = types.ModuleType(__name__)
+package.PureJob = PureJob
+sys.modules["_pure_jobs"] = package
 app = create_app(sys.argv[1], jobs=[PureJob])
 assert any(name.endswith("PureJob") for name in app.tasks), sorted(app.tasks)
 """
-
-
-class _PureJob(Job[int]):
-    def execute(self, value: int = 0) -> int:
-        return value * 2
 
 
 def _run_in_clean_interpreter(script: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -77,7 +75,9 @@ class TestBootstrapWithoutSqlAlchemy:
         self, tmp_path: Path
     ) -> None:
         """A worker whose config has no ``database`` section boots with ``sqlalchemy`` hidden."""
-        config_path = _write_worker_config(tmp_path)
+        config_path = _write_worker_config(
+            tmp_path, {"app": {"name": "worker", "packages": ["_pure_jobs"]}}
+        )
 
         result = _run_in_clean_interpreter(_CREATE_APP_SCRIPT, str(config_path))
 
@@ -99,4 +99,4 @@ class TestBootstrapWithoutSqlAlchemy:
         )
 
         with pytest.raises(ConfigError, match=r"loom-kernel\[sqlalchemy\]"):
-            boot.bootstrap_worker(str(config_path), jobs=[_PureJob])
+            boot.bootstrap_worker(str(config_path))

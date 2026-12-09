@@ -58,7 +58,6 @@ from loom.rest.auth import (
     JwtAuthConfig,
 )
 from loom.rest.auth.config import DEFAULT_EXCLUDE_PATHS
-from loom.rest.compiler import RouteSources
 from loom.rest.cors import CorsConfig
 from loom.rest.fastapi._auto_ai import _bind_agent_surfaces
 from loom.rest.fastapi._auto_auth import (
@@ -76,6 +75,7 @@ from loom.rest.fastapi.sql import (
 )
 from loom.rest.middleware import TraceIdMiddleware
 from loom.rest.model import RestApiDefaults
+from loom.rest.selection import RouteSelection
 
 _logger = logging.getLogger(__name__)
 
@@ -222,7 +222,7 @@ class RestDeclaration:
     rest: _RestConfig
     auth: _AuthWiring
     metrics: _RestMetrics
-    routes: RouteSources
+    routes: RouteSelection
     middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
 
     def compile(self, kernel: Kernel) -> CompiledApi:
@@ -317,9 +317,10 @@ class RestDeclaration:
         auth_section: str | None = None,
         select_interfaces: discovery.InterfaceSelector | None = None,
     ) -> tuple[Recipe, RestDeclaration]:
-        """Validate ``app.rest`` and discover the served routes and their use cases.
+        """Validate ``app.rest``, read every declared route and select the served ones.
 
-        The one composition of every HTTP runtime, so the configuration, the
+        The kernel holds the use cases of every declared route, whatever this
+        composition serves. The one composition of every HTTP runtime, so the configuration, the
         authentication and route discovery have one source of truth.
 
         Args:
@@ -358,18 +359,18 @@ class RestDeclaration:
         )
         _require_deployed_jwt_claims(ctx, project.environment, auth.jwt_config)
         _check_sql_section(ctx, auth)
-        served = discovery.RestRoutes(project, select_interfaces)
+        routes = discovery.RestRoutes(project)
         declared = cls(
             name=project.app.name,
             rest=rest_cfg,
             auth=auth,
             metrics=metrics,
-            routes=served.sources,
+            routes=routes.select_routes(select_interfaces),
             middleware=middleware,
         )
         recipe = Recipe(
             profile=SERVER_PROFILE,
-            discovered=served.components,
+            discovered=routes.components,
             default_store_plugin=SQLALCHEMY_BACKEND,
             check_scope=CheckScope(required=frozenset({ConfigSection.APP_REST})),
             agents=True,

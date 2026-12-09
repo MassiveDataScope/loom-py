@@ -25,6 +25,7 @@ from loom.testing import make
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
 from tests.helpers.loops import event_loops
+from tests.helpers.package_writer import ScanPackage
 from tests.helpers.sqs import FakeSqs, queue_url
 from tests.unit.serverless.aws.lambda_._probe import Probe
 from tests.unit.serverless.aws.lambda_._records import (
@@ -94,14 +95,20 @@ def fifo() -> bool:
 
 
 @pytest.fixture
-def project(tmp_path: Path, island: FakeAwsIsland, fifo: bool) -> Project:
-    """The jobs function ``worker``, consuming a FIFO queue when ``fifo`` is true."""
+def project(
+    tmp_path: Path,
+    island: FakeAwsIsland,
+    fifo: bool,
+    probe: tuple[type[Job[None]], Probe],
+    scanned_package: ScanPackage,
+) -> Project:
+    """The jobs function ``worker`` over the probe job, consuming FIFO when ``fifo`` is true."""
     document = with_worker({"app": {"name": "lambda-sqs"}}, batch_size=5)
     if fifo:
         document["sqs"]["queues"]["jobs"]["url"] = f"{queue_url('jobs')}.fifo"
     return composition_project(
         ConfigContext.from_dict(document),
-        app=AppConfig(name="lambda-sqs", entry=WORKER),
+        app=AppConfig(name="lambda-sqs", entry=WORKER, packages=[scanned_package(probe[0])]),
         code_path=tmp_path,
         config_root=tmp_path,
     )

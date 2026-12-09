@@ -2,19 +2,39 @@
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, fields
 from typing import Any, Final
 
+from loom.core.config import ConfigError
 from loom.core.di.installer import Installer
+from loom.core.engine.compilable import Compilable
 from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
+from loom.core.log_names import LogEvent
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.use_case.use_case import UseCase
 
 _KINDS: Final[tuple[type[Any], ...]] = (UseCase, Job, Installer, JobCallback)
+
+_logger = logging.getLogger(__name__)
+
+
+class DiscoveryEvent(LogEvent):
+    """What component discovery logs."""
+
+    NO_JOBS_DISCOVERED = "loom.discovery.no_jobs_discovered"
+
+
+class DuplicateJobName(ConfigError):
+    """Two jobs have the same qualified name."""
+
+
+class UndiscoveredJob(ConfigError):
+    """An entry point names a job that ``app.packages`` does not discover."""
 
 
 @dataclass(frozen=True)
@@ -54,6 +74,10 @@ class AppComponents:
 
         Returns:
             The components, with *classes* unchanged in ``classes``.
+
+        Raises:
+            DuplicateJobName: Two jobs share a qualified name, which names the
+                task every composition dispatches and consumes.
         """
         found = tuple(classes)
         groups: defaultdict[type[Any], dict[type[Any], None]] = defaultdict(dict)
@@ -61,6 +85,11 @@ class AppComponents:
             kind = cls._kind_of(candidate)
             if kind is not None:
                 groups[kind].setdefault(candidate)
+        names: set[str] = set()
+        for job in groups[Job]:
+            if job.__qualname__ in names:
+                raise DuplicateJobName(f"Duplicate job qualname {job.__qualname__!r}")
+            names.add(job.__qualname__)
         return cls(
             models=tuple(groups[BaseModel]),
             use_cases=tuple(groups[UseCase]),
@@ -76,6 +105,31 @@ class AppComponents:
         if ModelDeclaration(candidate).persistible_model is not None:
             return BaseModel
         return next((kind for kind in _KINDS if issubclass(candidate, kind)), None)
+
+    @property
+    def compilables(self) -> tuple[type[Compilable], ...]:
+        """Every use case and every job, the set every composition compiles."""
+        return (*self.use_cases, *self.jobs)
+
+    def consumed_jobs(self, explicit: Sequence[type[Job[Any]]]) -> tuple[type[Job[Any]], ...]:
+        """The jobs an entry point consumes: *explicit* ones, or every job when empty.
+
+        Every job stays executable either way; *explicit* only selects.
+
+        Raises:
+            UndiscoveredJob: An explicit job is not among the discovered jobs.
+        """
+        undiscovered = [job.__qualname__ for job in explicit if job not in self.jobs]
+        if undiscovered:
+            raise UndiscoveredJob(
+                f"jobs= names {', '.join(undiscovered)}, which app.packages does not "
+                "discover. Every composition executes the same jobs: add its package "
+                "to app.packages."
+            )
+        consumed = tuple(explicit) or self.jobs
+        if not consumed:
+            _logger.warning(DiscoveryEvent.NO_JOBS_DISCOVERED)
+        return consumed
 
     def with_additional_use_cases(
         self, use_cases: Iterable[type[UseCase[Any, Any, Any]]]

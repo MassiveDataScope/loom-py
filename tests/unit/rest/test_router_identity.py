@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
+import pytest
 from fastapi import FastAPI
 
 from loom.core.di.container import LoomContainer
@@ -27,6 +28,7 @@ from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestInterface, RestRoute
+from tests.unit.rest.doubles import SelectRoutes
 
 _SUBJECT_HEADER = "x-test-subject"
 
@@ -72,14 +74,16 @@ def _header(headers: list[tuple[bytes, bytes]], name: str) -> str | None:
     return next((value.decode() for key, value in headers if key.lower() == wanted), None)
 
 
-def _app() -> FastAPI:
+@pytest.fixture
+def app(select_routes: SelectRoutes) -> FastAPI:
+    """An app serving ``WhoAmIInterface`` behind the header identity middleware."""
     compiler = UseCaseCompiler()
     compiler.compile(WhoAmIUseCase)
     factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
     factory.register(WhoAmIUseCase)
     app = FastAPI()
     FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-        RestInterfaceCompiler(compiler).compile(WhoAmIInterface)
+        RestInterfaceCompiler(compiler).compile_selection(select_routes(WhoAmIInterface))
     )
     app.add_middleware(_HeaderIdentityMiddleware)
     return app
@@ -100,25 +104,21 @@ async def _whoami(client: httpx.AsyncClient, subject: str | None) -> dict[str, s
 
 
 class TestRouterIdentity:
-    async def test_the_verified_caller_reaches_the_use_case(
-        self,
-    ) -> None:
+    async def test_the_verified_caller_reaches_the_use_case(self, app: FastAPI) -> None:
         """The declared identity parameter is filled from the request context."""
-        async with _async_client(_app()) as client:
+        async with _async_client(app) as client:
             assert await _whoami(client, "alice") == {"subject": "alice", "mechanism": "header"}
 
     async def test_an_unauthenticated_request_yields_the_anonymous_caller(
-        self,
+        self, app: FastAPI
     ) -> None:
         """The router always delivers an identity; without one it is explicitly anonymous."""
-        async with _async_client(_app()) as client:
+        async with _async_client(app) as client:
             assert await _whoami(client, None) == {"subject": "", "mechanism": ""}
 
-    async def test_concurrent_requests_never_cross_callers(
-        self,
-    ) -> None:
+    async def test_concurrent_requests_never_cross_callers(self, app: FastAPI) -> None:
         """Two in-flight requests with different callers must not leak into each other."""
-        async with _async_client(_app()) as client:
+        async with _async_client(app) as client:
             alice, bob = await asyncio.gather(
                 _whoami(client, "alice"),
                 _whoami(client, "bob"),
@@ -126,11 +126,9 @@ class TestRouterIdentity:
 
         assert (alice["subject"], bob["subject"]) == ("alice", "bob")
 
-    async def test_the_identity_is_reset_between_requests(
-        self,
-    ) -> None:
+    async def test_the_identity_is_reset_between_requests(self, app: FastAPI) -> None:
         """A reused context must not inherit the previous caller."""
-        async with _async_client(_app()) as client:
+        async with _async_client(app) as client:
             await _whoami(client, "alice")
             anonymous = await _whoami(client, None)
 

@@ -12,7 +12,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.use_case.use_case import UseCase
 
 if TYPE_CHECKING:
-    from loom.rest.compiler import RouteSources
+    from loom.rest.model import RestInterface
 
 
 class _SimpleUseCase(UseCase[Any, None]):
@@ -36,7 +36,9 @@ class TestKernelCarriesExecutionObserver:
 
 
 class TestHttpRuntimeWiresExecutionObserver:
-    def test_executor_receives_execution_observer(self, observer_routes: RouteSources) -> None:
+    def test_executor_receives_execution_observer(
+        self, observer_interface: type[RestInterface[Any]]
+    ) -> None:
         from loom.testing.http_harness import HttpTestHarness
 
         class Observer:
@@ -48,7 +50,7 @@ class TestHttpRuntimeWiresExecutionObserver:
 
         observer = Observer()
         client = HttpTestHarness().build_app(
-            interfaces=observer_routes.python, execution_observer=observer
+            interfaces=[observer_interface], execution_observer=observer
         )
 
         response = client.get("/test/")
@@ -56,13 +58,18 @@ class TestHttpRuntimeWiresExecutionObserver:
         assert response.status_code == 200
         assert observer.kinds[-2:] == [EventKind.EXEC_START, EventKind.EXEC_DONE]
 
-    def test_reuses_registered_executor_when_present(self, observer_routes: RouteSources) -> None:
+    def test_reuses_registered_executor_when_present(
+        self, observer_interface: type[RestInterface[Any]]
+    ) -> None:
         from loom.rest.fastapi.app import CompiledApi
+        from loom.rest.selection import RouteSources
 
         kernel = create_kernel(config=object(), use_cases=[_SimpleUseCase])
         shared_executor = kernel.container.resolve(UseCaseExecutor)
 
-        app = CompiledApi.from_kernel(kernel, observer_routes).mount_fastapi()
+        routes = RouteSources.from_interfaces(python=[observer_interface]).select_routes()
+
+        app = CompiledApi.from_kernel(kernel, routes).mount_fastapi()
 
         assert app is not None
         assert kernel.container.resolve(UseCaseExecutor) is shared_executor

@@ -448,12 +448,13 @@ section:
 | `sqlalchemy` | `stores.default` (`url`, `pool`, `schema`, ...) | unit of work, repositories with every capability (`create_many` included) and compiled tables for every discovered model; needs the `sqlalchemy` extra, a driver and a reachable database even with zero models |
 | `dynamodb` | `stores.default` (`region`, `table`, ...) | key-value repositories (`Readable`, `Creatable`, `BulkCreatable`, `Updatable`, `Deletable`); use `include` to select get, create, update and delete for auto-CRUD. A lookup by another field requires `FieldReadable`; no relational tables |
 | `mongo` | `stores.default` (`url`, `database`, ...) | one collection per model in one database, repositories with every capability (`create_many` included), offset and cursor pagination, `QuerySpec` filters and sorts; unit of work is a no-op unless `transactions: true` (needs a replica set); ids minted by loom (`uuid4`, or `objectid` per config), `autoincrement` refused at startup; needs the `mongo` extra |
-| `none` | nothing | no unit of work, no repositories; discovered models are accepted but not compiled, the rest of the section is ignored, deferred job dispatch never fires, and an interface with `auto_crud_model` refuses to boot |
+| `none` | nothing | no unit of work, no repositories; discovered models are accepted but not compiled, the rest of the section is ignored, deferred job dispatch never fires, and an interface that generates CRUD routes refuses to boot |
 
 Each generated operation declares the capability its model's repository must
 serve. Startup names the missing contract if the repository cannot serve an
-operation. Choose supported operations with `include` or disable a Python HTTP
-route in `app.rest.disable_routes`.
+operation. Choose supported operations with `include`, the only remedy:
+disabling a route in `app.rest.disable_routes` only hides it, and its use case
+is still composed and checked.
 An unknown backend name fails at startup listing the registered ones. Writing a
 backend, the capability gate, the cursor contract, the `mongo` keys and the
 recipe for a model that runs unchanged on every backend are described in

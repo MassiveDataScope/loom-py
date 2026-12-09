@@ -25,9 +25,9 @@ from loom.core.model import BaseModel
 from loom.core.stores import NullStorePlugin, StoreWiring
 from loom.core.stores.catalog import NO_CAPABILITIES, StoreCapabilities, StoreSpec
 from loom.core.stores.profile import StorePluginContext
-from loom.rest.compiler import InterfaceCompilationError
 from loom.rest.fastapi import health as health_module
 from loom.rest.fastapi.auto import create_app
+from loom.rest.selection import InterfaceCompilationError
 from tests.unit.rest._fixture_app import write_project
 from tests.unit.rest.doubles import RefusingAuthenticator
 

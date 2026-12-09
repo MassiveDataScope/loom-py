@@ -69,7 +69,7 @@ class TestRegisteredJobService:
     def test_composing_celery_service_preserves_current_app(self, tmp_path: Path) -> None:
         before = current_app._get_current_object()
 
-        job_project(tmp_path, _CELERY).compose(CeleryRuntime(jobs=[AcmePingJob]))
+        job_project(tmp_path, _CELERY).compose(CeleryRuntime())
 
         assert current_app._get_current_object() is before
 
@@ -82,7 +82,7 @@ class TestRegisteredJobService:
         self, tmp_path: Path, config: dict[str, Any], job_service: str | None
     ) -> None:
         project = job_project(tmp_path, config, job_service)
-        application = project.compose(CeleryRuntime(jobs=[AcmePingJob]))
+        application = project.compose(CeleryRuntime())
         assert [resource.kind for resource in application.resources].count(ResourceKind.CELERY) == 1
 
         with patch.object(CeleryJobTransport, "close", autospec=True) as close:
@@ -92,7 +92,7 @@ class TestRegisteredJobService:
 
     def test_caller_service_has_no_celery_resource(self, tmp_path: Path) -> None:
         application = job_project(tmp_path, _CELERY).compose(
-            WithOverrides(CeleryRuntime(jobs=[AcmePingJob]), _own_job_service)
+            WithOverrides(CeleryRuntime(), _own_job_service)
         )
 
         assert all(resource.kind != ResourceKind.CELERY for resource in application.resources)
@@ -116,9 +116,7 @@ class TestRegisteredJobService:
         # A celery section would otherwise register the Celery service.
         project = job_project(tmp_path, _CELERY)
 
-        application = project.compose(
-            WithOverrides(CeleryRuntime(jobs=[AcmePingJob]), _own_job_service)
-        )
+        application = project.compose(WithOverrides(CeleryRuntime(), _own_job_service))
 
         assert isinstance(application.kernel.container.resolve(JobService), _OwnJobService)
 

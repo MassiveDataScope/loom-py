@@ -1,7 +1,7 @@
 """Integration tests for auto=True RestInterface discovery and CRUD endpoints.
 
 These tests verify that:
-- ``__init_subclass__`` populates routes when ``auto=True``
+- ``declared_routes()`` generates the routes when ``auto=True``
 - All three discovery engines pick up auto-generated UseCases
 - Generated HTTP endpoints behave correctly end-to-end
 """
@@ -43,21 +43,18 @@ class AutoProductInterface(RestInterface[AutoProduct]):
 
 
 class TestAutoInterfaceDiscovery:
-    def test_interface_routes_are_populated_by_init_subclass(self) -> None:
-        assert len(AutoProductInterface.routes) == 5
+    def test_declared_routes_are_generated_for_auto(self) -> None:
+        assert len(AutoProductInterface.declared_routes()) == 5
 
     def test_use_cases_have_correct_names(self) -> None:
-        names = {r.use_case.__name__ for r in AutoProductInterface.routes}
+        names = {r.use_case.__name__ for r in AutoProductInterface.declared_routes()}
         assert any("AutoProduct" in n for n in names)
 
     def test_generated_routes_reuse_the_interfaces_use_cases(self) -> None:
         direct = GeneratedCrud(AutoProduct).routes(include=())
-        from_iface = AutoProductInterface.routes
+        from_iface = AutoProductInterface.declared_routes()
         direct_ucs = {r.use_case for r in direct}
         iface_ucs = {r.use_case for r in from_iface}
-        # Since __init_subclass__ already generated routes with the
-        # same model and include=(), the UC classes should be the same objects
-        # (cached by model).
         assert direct_ucs == iface_ucs
 
 
@@ -147,8 +144,8 @@ class TestAutoInterfaceInclude:
             auto = True
             include = ("get", "list")
 
-        assert len(ReadOnlyInterface.routes) == 2
-        methods = {r.method for r in ReadOnlyInterface.routes}
+        assert len(ReadOnlyInterface.declared_routes()) == 2
+        methods = {r.method for r in ReadOnlyInterface.declared_routes()}
         assert "POST" not in methods
         assert "DELETE" not in methods
 

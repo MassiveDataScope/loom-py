@@ -31,6 +31,7 @@ from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import make
 from tests.unit.rest._composition import SQLITE_STORE, dynamodb_store
 from tests.unit.rest._fixture_app import write_project
+from tests.unit.rest.doubles import SelectRoutes
 
 if TYPE_CHECKING:
     from tests.unit.rest.conftest import ComposeRest, InstallCapabilityDiscovery, RestrictedRecord
@@ -201,18 +202,17 @@ class TestModelBoundUseCaseWithoutARepository:
 
 
 class TestUnsupportedQueryResponse:
-    def test_unsupported_query_answers_400_with_its_code(
-        self,
-    ) -> None:
+    def test_unsupported_query_answers_400_with_its_code(self, select_routes: SelectRoutes) -> None:
         compiler = UseCaseCompiler()
         compiler.compile(_LookupByName)
         factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
         factory.register(_LookupByName)
         app = FastAPI()
         register_error_handlers(app)
+        routes = select_routes(_LookupInterface)
         FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-            RestInterfaceCompiler(compiler, defaults=make(RestApiDefaults)).compile(
-                _LookupInterface
+            RestInterfaceCompiler(compiler, defaults=make(RestApiDefaults)).compile_selection(
+                routes
             )
         )
         client = TestClient(app, raise_server_exceptions=False)

@@ -12,7 +12,6 @@ from starlette.middleware.cors import CORSMiddleware
 from loom.core.observability.config import PrometheusObservabilityConfig
 from loom.http.asgi import BodySizeLimitMiddleware
 from loom.prometheus.middleware import PrometheusMiddleware
-from loom.rest.compiler import RouteSources
 from loom.rest.cors import CorsConfig
 from loom.rest.fastapi._auto_auth import _AuthWiring
 from loom.rest.fastapi.auto import create_app
@@ -22,6 +21,7 @@ from loom.rest.fastapi.runtime import (
     _RestMetrics,
 )
 from loom.rest.middleware import TraceIdMiddleware
+from loom.rest.selection import RouteSelection
 from loom.testing import make
 from tests.unit.rest._fixture_app import write_project
 
@@ -36,7 +36,7 @@ class TestRequestObservabilityStack:
             metrics=_RestMetrics(
                 make(PrometheusObservabilityConfig, enabled=True), CollectorRegistry()
             ),
-            routes=make(RouteSources),
+            routes=make(RouteSelection),
         )
 
     def test_the_request_stack_always_mounts_the_trace_middleware(

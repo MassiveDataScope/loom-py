@@ -38,6 +38,7 @@ from tests.unit.composition.phases.test_refusals import REFUSALS
 _WRAPPED = {
     "failing-module": "RuntimeError",
     "use-case-compilation": "CompilationError",
+    "job-compilation": "CompilationError",
     "store-beside-main-model": "CompilationError",
     "failing-application-provider": "ResolutionError",
     "unbound-dependency": "DependencyGraphError",
@@ -66,9 +67,6 @@ _RAW = {
     "mcp-marker": "AgentCompilationError",
 }
 """Refusals raised as is on every path, with their type."""
-
-_JOB_COMPILATION_WRAPPED = {"celery", "lambda_jobs", "lambda_events"}
-"""The paths compiling jobs inside the wrapper; the others raise ``CompilationError`` as is."""
 
 
 def _recorded(refusal: str) -> list[tuple[str, dict[str, Any]]]:
@@ -106,7 +104,7 @@ def _unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestStartupErrors:
     def test_the_recordings_cover_every_refusal(self) -> None:
         recorded = {path.name.split(".")[0] for path in (SNAPSHOTS / "refusals").iterdir()}
-        assert recorded == {*_WRAPPED, *_RAW, "job-compilation"}
+        assert recorded == {*_WRAPPED, *_RAW}
 
     @pytest.mark.parametrize("refusal", list(_WRAPPED))
     def test_a_wrapped_refusal_chains_its_cause(self, refusal: str) -> None:
@@ -127,12 +125,6 @@ class TestStartupErrors:
     def test_a_bootstrap_error_subclass_passes_through_unwrapped(self) -> None:
         assert issubclass(ReservedBindingError, BootstrapError)
         assert all(recorded["cause"] is None for _, recorded in _recorded("reserved-binding"))
-
-    def test_a_job_compilation_error_keeps_its_type_per_path(self) -> None:
-        for path, recorded in _recorded("job-compilation"):
-            assert recorded["wrapped"] == (path in _JOB_COMPILATION_WRAPPED), path
-            compilation = recorded["cause"] if recorded["wrapped"] else recorded
-            assert _type(compilation["type"]) == "CompilationError", path
 
     @pytest.mark.parametrize(
         ("overrides", "setup", "message"),

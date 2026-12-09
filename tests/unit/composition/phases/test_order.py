@@ -3,7 +3,7 @@
 The order: the seed keys, the caller's modules, the recipe's overrides, each
 store's repositories, the framework's keys. The use cases compile inside the
 kernel's construction, among the framework's keys, never in a second pass;
-a job compiles at seal, as before.
+a job compiles there too, right after the use cases.
 """
 
 from __future__ import annotations
@@ -116,8 +116,8 @@ class TestRegistrationOrder:
             "repositories",
             "framework",
             "compile",
-            "framework",
             "jobs",
+            "framework",
         ]
         # Neither the repository module nor the job service default replaced the override.
         assert container.resolve_repo(AcmeRecord) is FAKE_RECORDS

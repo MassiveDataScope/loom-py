@@ -22,7 +22,6 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreSpec
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from tests.helpers.composition import ProjectFactory, composition_project
 from tests.helpers.persistence import record_catalogs
-from tests.unit.composition.doubles import AcmePingJob
 from tests.unit.core.repository.mongo._fake import FakeMongoClient
 from tests.unit.rest._fixture_app import UUID4_ID_FIELD
 
@@ -87,7 +86,7 @@ class TestStoreCatalog:
             {DEFAULT_STORE: {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}}
         )
 
-        application = project.compose(CeleryRuntime(jobs=[AcmePingJob]))
+        application = project.compose(CeleryRuntime())
 
         assert len(catalogs) == 1
         assert application.kernel.container.resolve(StoreCatalog) is project.catalog is catalogs[0]
@@ -97,7 +96,7 @@ class TestStoreCatalog:
             {DEFAULT_STORE: {"backend": "clickhouse", "url": "clickhouse://ch"}}
         )
 
-        adapter = CeleryRuntime(jobs=[AcmePingJob])
+        adapter = CeleryRuntime()
         with pytest.raises(ConfigError, match=r"stores\.default\.backend is 'clickhouse'"):
             project.compose(adapter)
 

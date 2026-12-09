@@ -81,27 +81,32 @@ class _PageThroughOrdersJob(Job[list[list[str]]]):
 
 _isolated_signals = isolated_signals(worker_init, worker_shutdown)
 
+_WITH_MODELS = "acme_worker_models"
+_JOB_WITHOUT_MODEL = "acme_job_without_model"
+_USE_CASE_WITHOUT_MODEL = "acme_use_case_without_model"
+
 
 @pytest.fixture(autouse=True)
 def _reset_registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    discovered = AppComponents(
-        models=(_Order,),
-        use_cases=(_CountOrders, _PageThroughOrders),
-        jobs=(_LoadOrderJob, _PageThroughOrdersJob),
-    )
-    empty = AppComponents(models=(), use_cases=())
+    by_package = {
+        _WITH_MODELS: AppComponents(
+            models=(_Order,),
+            use_cases=(_CountOrders, _PageThroughOrders),
+            jobs=(_LoadOrderJob, _PageThroughOrdersJob),
+        ),
+        _JOB_WITHOUT_MODEL: AppComponents(models=(), use_cases=(), jobs=(_LoadOrderJob,)),
+        _USE_CASE_WITHOUT_MODEL: AppComponents(models=(), use_cases=(_CountOrders,)),
+    }
     monkeypatch.setattr(
-        PackageScanner,
-        "discover",
-        lambda self, agents=None: discovered if self._packages else empty,
+        PackageScanner, "discover", lambda self, agents=None: by_package[self._packages[0]]
     )
     yield
     reset_registry()
 
 
-def _config(tmp_path: Path, *, discover: bool) -> str:
+def _config(tmp_path: Path, package: str) -> str:
     document: dict[str, Any] = {
-        "app": {"name": "worker"},
+        "app": {"name": "worker", "packages": [package]},
         "celery": {
             "broker_url": "memory://",
             "result_backend": "cache+memory://",
@@ -115,8 +120,6 @@ def _config(tmp_path: Path, *, discover: bool) -> str:
             "settings": {"cursors": {"signing": "ephemeral"}},
         },
     }
-    if discover:
-        document["app"]["packages"] = ["acme_worker_models"]
     path = tmp_path / "worker.yaml"
     path.write_text(yaml.safe_dump(document))
     return str(path)
@@ -124,7 +127,7 @@ def _config(tmp_path: Path, *, discover: bool) -> str:
 
 class TestWorkerModels:
     def test_a_job_loading_an_undeclared_model_fails_the_start_up(self, tmp_path: Path) -> None:
-        config = _config(tmp_path, discover=False)
+        config = _config(tmp_path, _JOB_WITHOUT_MODEL)
         with pytest.raises(UnservedModelError) as caught:
             bootstrap_worker(config, jobs=[_LoadOrderJob], environment="test")
 
@@ -137,9 +140,9 @@ class TestWorkerModels:
     def test_a_main_repository_over_an_undeclared_model_fails_the_start_up(
         self, tmp_path: Path
     ) -> None:
-        config = _config(tmp_path, discover=False)
+        config = _config(tmp_path, _USE_CASE_WITHOUT_MODEL)
         with pytest.raises(UnservedModelError) as caught:
-            bootstrap_worker(config, use_cases=[_CountOrders], environment="test")
+            bootstrap_worker(config, environment="test")
 
         issue = caught.value.issue
         assert issue.code is UseCaseErrorCode.UNSERVED_MODEL
@@ -147,7 +150,7 @@ class TestWorkerModels:
         assert caught.value.model is _Order
 
     def test_a_declared_model_serves_cursor_pagination_to_a_job(self, tmp_path: Path) -> None:
-        result = bootstrap_worker(_config(tmp_path, discover=True), environment="test")
+        result = bootstrap_worker(_config(tmp_path, _WITH_MODELS), environment="test")
         task = result.celery_app.tasks[JobEnvelope.wire_name_for(_PageThroughOrdersJob)]
 
         worker_init.send(sender=WorkerDouble())

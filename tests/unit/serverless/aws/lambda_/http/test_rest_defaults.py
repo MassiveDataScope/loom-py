@@ -7,8 +7,8 @@ from collections.abc import Callable
 import pytest
 
 from loom.core.config import ConfigError
-from loom.rest.compiler import InterfaceCompilationError
 from loom.rest.model import RestApiDefaults
+from loom.rest.selection import InterfaceCompilationError
 from loom.testing import make
 from tests.unit.serverless.aws.lambda_.http._clients import Client
 from tests.unit.serverless.aws.lambda_.http.doubles import REST_DEFAULTS, DefaultsCase

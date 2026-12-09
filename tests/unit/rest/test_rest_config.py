@@ -10,10 +10,8 @@ import msgspec
 import pytest
 
 from loom.core.config import ConfigContext
-from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.model import BaseModel, ColumnField, LoomStruct
 from loom.core.use_case.use_case import UseCase
-from loom.rest.compiler import InterfaceCompilationError, RestInterfaceCompiler, RouteSources
 from loom.rest.config import (
     RestInterfaceConfig,
     RestInterfaceConfigError,
@@ -23,6 +21,7 @@ from loom.rest.config import (
 )
 from loom.rest.discovery import RestRoutes
 from loom.rest.model import ALL, RestInterface, RestRoute
+from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
 from tests.helpers.composition import composition_project
 from tests.unit.core._doubles import RecordEvent
@@ -115,6 +114,16 @@ class TestModelsOfConfigInterfaces:
 
         assert (components.models, components.use_cases) == (models, tuple(use_cases))
 
+    def test_an_app_declaring_only_yaml_auto_interfaces_is_served(self) -> None:
+        interfaces = {"tickets": {"prefix": "/tickets", "auto": True, "model": f"{_MODULE}:Ticket"}}
+        app = {"name": "demo", "rest": {"interfaces": interfaces}}
+
+        selection = RestRoutes(
+            composition_project(ConfigContext.from_dict({"app": app}))
+        ).select_routes()
+
+        assert ("GET", "/tickets/") in selection.published_keys
+
 
 class TestBuildInterfacesFromConfig:
     def test_produces_a_real_rest_interface_subclass(self) -> None:
@@ -135,10 +144,10 @@ class TestBuildInterfacesFromConfig:
 
         built = RestRoutes(
             composition_project(ConfigContext.from_dict({"app": app}))
-        ).sources.config
+        ).select_routes()
 
-        assert len(built) == 1
-        (interface,) = built
+        (served,) = built.config
+        interface = served.interface
         assert issubclass(interface, RestInterface)
         assert interface.prefix == "/pings"
         assert len(interface.routes) == 1
@@ -150,8 +159,8 @@ class TestBuildInterfacesFromConfig:
 
         interface = cfg.build_interface("tickets")
 
-        assert interface.auto_crud_model is Ticket
-        assert len(interface.routes) == 5
+        assert interface.auto_crud_model() is Ticket
+        assert len(interface.declared_routes()) == 5
 
     def test_explicit_routes_take_precedence_over_auto(
         self, ping_route_config: RestRouteConfig
@@ -166,8 +175,8 @@ class TestBuildInterfacesFromConfig:
 
         interface = cfg.build_interface("tickets")
 
-        assert len(interface.routes) == 1
-        assert interface.auto_crud_model is None
+        assert len(interface.declared_routes()) == 1
+        assert interface.auto_crud_model() is None
 
 
 class TestReferenceErrors:
@@ -241,7 +250,7 @@ class TestStructuralErrorsNameTheConfigEntry:
 
         interface = cfg.build_interface("tickets")
 
-        assert len(interface.routes) == 5
+        assert len(interface.declared_routes()) == 5
 
     def test_partial_include_typo_names_the_unknown_operation(self) -> None:
         """M2: a typo among otherwise-valid names must not be silently dropped."""
@@ -430,9 +439,6 @@ class TestGeneratedClassNamesAreDistinct:
         self, ping_route_config: RestRouteConfig
     ) -> None:
         """A collision between the two now-distinct classes names both, not one twice."""
-        uc_compiler = UseCaseCompiler()
-        uc_compiler.compile(PingUseCase)
-        compiler = RestInterfaceCompiler(uc_compiler)
 
         cfg = {
             "my_widgets": make(
@@ -449,9 +455,9 @@ class TestGeneratedClassNamesAreDistinct:
         first = cfg["my_widgets"].build_interface("my_widgets")
         second = cfg["my-widgets"].build_interface("my-widgets")
 
-        sources = make(RouteSources, config=(first, second))
+        sources = RouteSources.from_interfaces(config=(first, second))
         with pytest.raises(InterfaceCompilationError) as excinfo:
-            compiler.compile_sources(sources)
+            sources.select_routes()
         message = str(excinfo.value)
         assert first.__qualname__ in message
         assert second.__qualname__ in message

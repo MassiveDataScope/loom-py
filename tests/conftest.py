@@ -44,7 +44,12 @@ if TYPE_CHECKING:
     from tests.helpers.persistence import CheckStoreAt, SessionManagerAt
     from tests.unit.core.repository.contract._doubles import BackendCase
 
-pytest_plugins = ["pytester", "tests.helpers.delegation", "tests.helpers.log_standard"]
+pytest_plugins = [
+    "pytester",
+    "tests.helpers.delegation",
+    "tests.helpers.log_standard",
+    "tests.helpers.package_writer",
+]
 
 settings.register_profile("default", derandomize=True, max_examples=25, database=None)
 settings.register_profile("ci", derandomize=True, max_examples=100, database=None)

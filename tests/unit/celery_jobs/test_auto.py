@@ -11,6 +11,7 @@ from loom.core.engine.events import EventKind
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from tests.helpers.jobs import RecordingExecutionObserver
+from tests.helpers.package_writer import ScanPackage
 
 WORKER_CONFIG = """\
 app:
@@ -32,9 +33,13 @@ class AutoJob(Job[int]):
 
 
 @pytest.fixture
-def config_path(tmp_path: Path) -> str:
+def config_path(tmp_path: Path, scanned_package: ScanPackage) -> str:
     path = tmp_path / "worker.yaml"
-    path.write_text(WORKER_CONFIG, encoding="utf-8")
+    package = scanned_package(AutoJob)
+    path.write_text(
+        WORKER_CONFIG.replace("  name: worker\n", f"  name: worker\n  packages: [{package}]\n"),
+        encoding="utf-8",
+    )
     return str(path)
 
 

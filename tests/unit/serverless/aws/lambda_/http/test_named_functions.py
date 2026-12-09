@@ -9,11 +9,12 @@ from typing import cast
 import pytest
 from fastapi import FastAPI
 
+from loom.core.bootstrap import BootstrapError
 from loom.core.checks import DeployCheckError
 from loom.core.config import ConfigError
 from loom.rest.auth.abc import Authenticator
-from loom.rest.compiler import InterfaceCompilationError
 from loom.rest.fastapi import FastAPIRuntime
+from loom.rest.selection import InterfaceCompilationError
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.serverless.aws.lambda_.triggers.sqs import SQSBatch
@@ -41,14 +42,14 @@ _CUSTOM_AUTH_ITEM = NamedProject.http("ItemInterface", auth={"custom": True})
 
 
 class TestNamedFunctions:
-    def test_a_dynamodb_function_serves_records_with_a_sibling_interface(
+    def test_a_dynamodb_function_refuses_what_a_sibling_interface_lists(
         self, dynamodb_sibling_project: str, serve: Serve
     ) -> None:
-        call = lambda_client(cast(LambdaHTTPHandler, serve(dynamodb_sibling_project)))
-
-        reply = call("GET", "/records/12")
-
-        assert (reply.status, reply.json()) == (200, {"id": 12, "name": "Sample"})
+        with pytest.raises(
+            BootstrapError,
+            match=r"main_repo: Listable\[Record\] is not served by the repository of Record",
+        ):
+            serve(dynamodb_sibling_project)
 
     def test_an_http_function_serves_only_its_interfaces(
         self, project: OpenNamedProject, serve: Serve

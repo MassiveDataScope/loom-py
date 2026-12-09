@@ -30,6 +30,7 @@ from loom.rest.fastapi.openapi import _SchemaComponents
 from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
+from tests.unit.rest.doubles import SelectRoutes
 
 _COMPONENT_PREFIX = "#/components/schemas/"
 _DISCRIMINATOR = "discriminator"
@@ -138,15 +139,17 @@ class Payments(RestInterface[Any]):
     )
 
 
-def _openapi() -> dict[str, Any]:
+@pytest.fixture
+def document(select_routes: SelectRoutes) -> dict[str, Any]:
+    """The OpenAPI document of the ``Payments`` interface."""
     compiler = UseCaseCompiler()
     factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
-    for route in Payments.routes:
+    for route in Payments.declared_routes():
         compiler.compile(route.use_case)
         factory.register(route.use_case)
     app = FastAPI()
     registry = FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-        RestInterfaceCompiler(compiler).compile(Payments)
+        RestInterfaceCompiler(compiler).compile_selection(select_routes(Payments))
     )
     CompiledApi._register_openapi_components(app, registry)
     document: dict[str, Any] = TestClient(app).get("/openapi.json").json()
@@ -214,20 +217,14 @@ class TestOpenApiDocumentReferences:
     @_OPERATIONS
     @pytest.mark.parametrize("field", ["method", "fallback"])
     def test_each_tag_of_a_union_maps_to_an_existing_component(
-        self, operation: tuple[str, str], field: str
+        self, document: dict[str, Any], operation: tuple[str, str], field: str
     ) -> None:
-        document = _openapi()
-
         mapping = _mapping(document, operation, field)
 
         assert set(mapping) == {"card", "transfer"}
         assert all(_resolves(document, target) for target in mapping.values())
 
-    def test_every_reference_in_the_document_resolves(
-        self,
-    ) -> None:
-        document = _openapi()
-
+    def test_every_reference_in_the_document_resolves(self, document: dict[str, Any]) -> None:
         references = list(_references(document))
 
         assert references

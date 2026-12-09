@@ -3,25 +3,31 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import sys
 import types
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 import pytest_asyncio
+import yaml
 
 from loom.composition import Project
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
 from loom.rest.model import RestInterface
+from loom.testing import LambdaTestClient
 from tests.helpers.composition import (
     ProjectFactory,
     application_openings,
     composition_project,
     fixture_project,
 )
+from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
+from tests.helpers.package_writer import PackageWriter
 
 __all__ = ["application_openings", "event_loops", "fixture_project"]
 
@@ -93,3 +99,223 @@ def generated_catalog_project(
         )
 
     return project
+
+
+_CATALOGUE_SOURCE = """\
+from loom.core.command import Command
+from loom.core.job.job import Job
+from loom.core.model import BaseModel, ColumnField
+from loom.core.stores.repository.query import QuerySpec
+from loom.core.use_case.invoker import ApplicationInvoker
+from loom.core.use_case.keys import use_case_key
+from loom.core.use_case.markers import Input
+from loom.core.use_case.use_case import UseCase
+from loom.rest.model import RestInterface, RestRoute
+
+from catalogue_extra import ArchiveOrders
+
+
+class Order(BaseModel):
+    __tablename__ = "catalogue_orders"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    total: int = ColumnField()
+
+
+class Customer(BaseModel):
+    __tablename__ = "catalogue_customers"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=40)
+
+
+class Product(BaseModel):
+    __tablename__ = "catalogue_products"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=40)
+
+
+class NewProduct(Command, frozen=True):
+    name: str
+
+
+class Note(Command, frozen=True):
+    text: str
+
+
+class CountOrders(UseCase[Order, int]):
+    read_only = True
+
+    async def execute(self) -> int:
+        return 0
+
+
+class Ping(UseCase[object, str]):
+    async def execute(self) -> str:
+        return "pong"
+
+
+@use_case_key("catalogue-stock")
+class StockProduct(UseCase[Product, Product]):
+    async def execute(self, cmd: NewProduct = Input()) -> Product:
+        return await self.main_repo.create(cmd)
+
+
+class Orders(RestInterface[Order]):
+    prefix = "/orders"
+    routes = (
+        RestRoute(use_case=CountOrders, method="GET", path="/count"),
+        RestRoute(use_case=ArchiveOrders, method="POST", path="/archive"),
+    )
+
+
+class Customers(RestInterface[Customer]):
+    prefix = "/customers"
+    auto = True
+
+
+class Products(RestInterface[Product]):
+    prefix = "/products"
+    auto = True
+    include = ("list", "get")
+
+
+class NoteJob(Job[None]):
+    async def execute(self, note: Note = Input()) -> None:
+        return None
+
+
+@use_case_key("catalogue-tally")
+class TallyJob(Job[int]):
+    def __init__(self, app: ApplicationInvoker) -> None:
+        self._app = app
+
+    async def execute(self) -> int:
+        params = {"query": QuerySpec(), "profile": "default"}
+        page = await self._app.invoke_name("product:list", params=params)
+        return len(page.items)
+"""
+
+_CATALOGUE_EXTRA_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+from loom.core.use_case.keys import use_case_key
+from loom.core.use_case.use_case import UseCase
+
+
+class Supplier(BaseModel):
+    __tablename__ = "catalogue_suppliers"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=40)
+
+
+@use_case_key("catalogue-archive")
+class ArchiveOrders(UseCase[object, int]):
+    async def execute(self) -> int:
+        return 0
+"""
+
+
+@pytest.fixture
+def mount_function(catalogue_config: str) -> Iterator[Callable[[str], LambdaTestClient]]:
+    """Serve one HTTP function of the catalogue through its client; close each after the test."""
+    clients: list[LambdaTestClient] = []
+
+    def mount(function: str) -> LambdaTestClient:
+        clients.append(LambdaTestClient(catalogue_config, function=function, environment="test"))
+        return clients[-1]
+
+    yield mount
+    for client in clients:
+        client.close()
+
+
+@pytest.fixture
+def catalogue_config(tmp_path: Path, write_package: PackageWriter) -> str:
+    """The configuration of an application whose compositions all read the same declarations.
+
+    Orders writes two routes, ``/orders/archive`` disabled, whose use case
+    lives outside ``app.packages``; Customers generates every operation and has
+    its list disabled, Products generates only list and get, ``ping`` is
+    declared in YAML, and so is ``suppliers``, generating only list over a model
+    outside ``app.packages``. ``catalogue-stock`` is a keyed use case no route
+    serves, and two jobs are discovered. Lambda declares one HTTP function per
+    grouping, a ``jobs`` function, an event function and a schedule function.
+    """
+    write_package("catalogue_extra", {"__init__.py": _CATALOGUE_EXTRA_SOURCE})
+    write_package("catalogue_app", {"__init__.py": _CATALOGUE_SOURCE})
+    document = {
+        "app": {
+            "name": "catalogue",
+            "packages": ["catalogue_app"],
+            "job_service": "inline",
+            "rest": {
+                "disable_routes": [
+                    {"method": "GET", "path": "/customers/"},
+                    {"method": "POST", "path": "/orders/archive"},
+                ],
+                "interfaces": {
+                    "ping": {
+                        "prefix": "/ping",
+                        "routes": [
+                            {"use_case": "catalogue_app:Ping", "method": "GET", "path": "/"}
+                        ],
+                    },
+                    "suppliers": {
+                        "prefix": "/suppliers",
+                        "auto": True,
+                        "model": "catalogue_extra:Supplier",
+                        "include": ["list"],
+                    },
+                },
+            },
+        },
+        "stores": {
+            "default": {
+                "backend": "sqlalchemy",
+                "url": f"sqlite+aiosqlite:///{tmp_path / 'catalogue.db'}",
+            }
+        },
+        "celery": {"broker_url": "memory://", "result_backend": "cache+memory://"},
+        "lambda": {
+            "handler": "entry.handler",
+            "functions": {
+                "orders": {"trigger": {"source": "http", "interfaces": ["Orders"]}},
+                "catalogue": {
+                    "trigger": {
+                        "source": "http",
+                        "interfaces": ["Customers", "Products", "ping", "suppliers"],
+                    }
+                },
+                "worker": {"trigger": jobs_trigger()},
+                "notify": {
+                    "trigger": {
+                        "source": "eventbridge",
+                        "job": "NoteJob",
+                        "identity": {"subject": "catalogue-system"},
+                    }
+                },
+                "nightly": {
+                    "trigger": {
+                        "source": "schedule",
+                        "job": "NoteJob",
+                        "identity": {"subject": "catalogue-system"},
+                    }
+                },
+            },
+        },
+        **jobs_queue(),
+    }
+    config = tmp_path / "app.yaml"
+    config.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return str(config)
+
+
+@pytest.fixture
+def catalogue_project(catalogue_config: str) -> Project:
+    """The catalogue application, loaded once for the test."""
+    return Project.load(catalogue_config, environment="test")
+
+
+@pytest.fixture
+def catalogue_app(catalogue_project: Project) -> ModuleType:
+    """The ``catalogue_app`` package the catalogue application scans, to reach its models."""
+    del catalogue_project
+    return importlib.import_module("catalogue_app")

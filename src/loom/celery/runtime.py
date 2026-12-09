@@ -69,23 +69,18 @@ from loom.composition import (
 from loom.core.async_bridge import build_backend_options
 from loom.core.checks import CheckScope
 from loom.core.config import ConfigError, ConfigSection
-from loom.core.discovery.base import AppComponents
-from loom.core.discovery.worker import WorkerComponents
-from loom.core.engine.compilable import Compilable
-from loom.core.errors import InvalidUse
 from loom.core.job.callback import CallbackOutcome
 from loom.core.job.event import JobEvent, JobKey
 from loom.core.log_names import LogField
 from loom.core.logger import LogRuntime
 from loom.core.runner import shutdown_runner
 from loom.core.stores import WORKER_PROFILE
-from loom.core.stores.repository.registry import get_repository_registration
+from loom.rest.discovery import RestRoutes
 
 if TYPE_CHECKING:
     from loom.core.engine.execution_observer import ExecutionObserver
     from loom.core.job.job import Job
     from loom.core.job.service import JobService
-    from loom.rest.model import RestInterface
 
 _log = logging.getLogger(__name__)
 
@@ -279,12 +274,9 @@ class CeleryRuntime:
     :meth:`mount`.
 
     Args:
-        jobs: ``Job`` subclasses to register as tasks; when empty, they are
-            discovered from ``app.packages``.
-        use_cases: Use cases to compile alongside the jobs, so a callback or
-            a job can invoke them.
-        interfaces: ``RestInterface`` subclasses whose route use cases are
-            compiled in the worker.
+        jobs: Discovered ``Job`` subclasses to register as tasks; when empty,
+            every job discovered from ``app.packages``. Every discovered job
+            stays executable either way.
         execution_observer: Observer of use-case and job events, or ``None``.
     """
 
@@ -292,24 +284,27 @@ class CeleryRuntime:
         self,
         *,
         jobs: Sequence[type[Job[Any]]] = (),
-        use_cases: Sequence[type[Compilable]] = (),
-        interfaces: Sequence[type[RestInterface[Any]]] = (),
         execution_observer: ExecutionObserver | None = None,
     ) -> None:
         self._jobs = tuple(jobs)
-        self._use_cases = tuple(use_cases)
-        self._interfaces = tuple(interfaces)
         self._execution_observer = execution_observer
         self._declared: _Declared | None = None
 
     def recipe(self, project: Project) -> Recipe:
-        """Decode ``celery`` and discover the worker's components; the composition applies ``jobs``.
+        """Decode ``celery`` and compose the application's components; register ``jobs`` as tasks.
+
+        The worker composes the use cases of every declared REST route, as every
+        composition of the application does. It reads ``app.rest.interfaces``,
+        never ``app.rest.disable_routes`` nor the authentication.
 
         Raises:
             ConfigError: When ``celery`` or ``stores`` is misdeclared, or no
                 backend is registered under the name the worker resolves.
-            RuntimeError: When no job is passed and no ``app.packages`` is
-                configured.
+            UndiscoveredJob: When ``jobs`` names a job ``app.packages`` does not
+                discover.
+            RestInterfaceConfigError: When a YAML interface is malformed.
+            InterfaceCompilationError: When a REST declaration is invalid.
+            InvalidUse: When an interface generates CRUD over an undiscovered model.
             CompositionStateError: When this instance already composed an
                 application.
         """
@@ -319,19 +314,14 @@ class CeleryRuntime:
             )
         ctx = project.config
         celery_cfg = ctx.section(ConfigSection.CELERY, CeleryConfig)
-        discovered = project.discovered
-        resolved = WorkerComponents.resolve_worker_components(
-            discovered, self._jobs, self._use_cases
-        )
-        components = discovered.with_changes(use_cases=resolved.compilables, jobs=resolved.jobs)
-        for interface in self._interfaces:
-            components = self._with_interface(components, interface)
+        components = RestRoutes(project).components
+        consumed = components.consumed_jobs(self._jobs)
         _log.info(
             CeleryEvent.WORKER_GRAPH_INITIALIZED,
-            extra={LogField.USE_CASE_COUNT: len(components.use_cases) - len(components.jobs)},
+            extra={LogField.USE_CASE_COUNT: len(components.use_cases)},
         )
 
-        self._declared = _Declared(celery=celery_cfg, jobs=resolved.jobs)
+        self._declared = _Declared(celery=celery_cfg, jobs=consumed)
         return Recipe(
             profile=WORKER_PROFILE,
             discovered=components,
@@ -341,22 +331,6 @@ class CeleryRuntime:
             execution_observer=self._execution_observer,
             connection_only=not components.models,
         )
-
-    def _with_interface(
-        self, components: AppComponents, interface: type[RestInterface[Any]]
-    ) -> AppComponents:
-        """Add an interface and require registrations for the models it brings."""
-        extended = components.with_new_use_cases_and_models(
-            route.use_case for route in interface.routes
-        )
-        for model in extended.models[len(components.models) :]:
-            if get_repository_registration(model) is None:
-                raise InvalidUse(
-                    f"{interface.__name__} reaches {model.__name__}, which app.packages does not "
-                    "scan and no repository_for registers. "
-                    "Add its package to app.packages so its repository is registered."
-                )
-        return extended
 
     @staticmethod
     def _build_process_bridge(

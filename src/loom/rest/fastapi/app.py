@@ -16,15 +16,11 @@ from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.cursor import CURSORS_SECTION
 from loom.core.stores.repository.query import PaginationMode
 from loom.core.use_case.factory import UseCaseFactory
-from loom.rest.compiler import (
-    CompiledRoute,
-    InterfaceCompilationError,
-    RestInterfaceCompiler,
-    RouteSources,
-)
+from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.fastapi._errors import register_error_handlers
 from loom.rest.fastapi.router import FastAPIRouter
 from loom.rest.model import RestApiDefaults
+from loom.rest.selection import InterfaceCompilationError, RouteSelection
 
 _MiddlewareClass = Any
 
@@ -49,25 +45,26 @@ class CompiledApi:
     def from_kernel(
         cls,
         kernel: Kernel,
-        routes: RouteSources,
+        routes: RouteSelection,
         *,
         defaults: RestApiDefaults | None = None,
     ) -> CompiledApi:
         """Compile *routes* against *kernel*, as every HTTP transport serves them.
 
         Raises:
-            TypeError: If *routes* is not a ``RouteSources``.
-            InterfaceCompilationError: If any interface fails structural validation,
-                or a route declares ``pagination: cursor`` while no cursor key is
+            TypeError: If *routes* is not a ``RouteSelection``.
+            InterfaceCompilationError: If a served route fails a check that needs
+                its plan, or a route declares ``pagination: cursor`` while no cursor key is
                 configured under ``stores.settings.cursors``.
         """
-        if not isinstance(routes, RouteSources):
+        if not isinstance(routes, RouteSelection):
             raise InvalidType(
-                "REST route sources must be a RouteSources instance, "
-                f"got {type(routes).__name__}. Pass RouteSources(python=[...])."
+                "REST routes must be a RouteSelection instance, "
+                f"got {type(routes).__name__}. Pass "
+                "RouteSources.from_interfaces(python=[...]).select_routes()."
             )
         policy = defaults if defaults is not None else RestApiDefaults()
-        compiled = RestInterfaceCompiler(kernel.compiler, defaults=policy).compile_sources(routes)
+        compiled = RestInterfaceCompiler(kernel.compiler, defaults=policy).compile_selection(routes)
         codec = kernel.container.resolve_or_none(CursorCodec) or CursorCodec.disabled()
         if not codec.is_enabled:
             for route in compiled:

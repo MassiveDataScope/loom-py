@@ -237,7 +237,7 @@ TRANSPORTS: dict[str, Callable[[], Runtime[Any]]] = {
     "fastapi": lambda: FastAPIRuntime(authenticator=AcmeKeys()),
     "lambda-http": lambda: LambdaRuntime(function=API_FUNCTION, authenticator=AcmeKeys()),
     "lambda-jobs": lambda: LambdaRuntime(function=WORKER_FUNCTION, jobs=(TrackShipmentJob,)),
-    "celery": lambda: CeleryRuntime(jobs=(TrackShipmentJob,), use_cases=(TrackShipment,)),
+    "celery": lambda: CeleryRuntime(jobs=(TrackShipmentJob,)),
     "inline-jobs": lambda: Serving(use_cases=(TrackShipment,), jobs=(TrackShipmentJob,)),
 }
 """Each entry point's own adapter, as acme builds it; ``inline-jobs`` mounts no transport."""

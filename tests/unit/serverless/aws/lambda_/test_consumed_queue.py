@@ -19,6 +19,7 @@ from tests.helpers.aws import ACCOUNT, OTHER_REGION
 from tests.helpers.aws_island import FakeAwsIsland, FakeSdkError
 from tests.helpers.composition import composition_project
 from tests.helpers.loggers import CapturedLog
+from tests.helpers.package_writer import ScanPackage
 from tests.helpers.sqs import FakeSqs, queue_url
 from tests.unit.serverless.aws.lambda_._probe import Probe
 from tests.unit.serverless.aws.lambda_._records import WORKER, with_worker
@@ -36,7 +37,7 @@ Mount = Callable[..., Application]
 
 
 @pytest.fixture
-def mount(monkeypatch: pytest.MonkeyPatch) -> Mount:
+def mount(monkeypatch: pytest.MonkeyPatch, scanned_package: ScanPackage) -> Mount:
     """Compose, mount and close a jobs function over *client*.
 
     A ``None`` client leaves AWS as is.
@@ -56,7 +57,7 @@ def mount(monkeypatch: pytest.MonkeyPatch) -> Mount:
         document["sqs"] = {"queues": {} if unmapped else {"jobs": {"url": _JOBS, **(queue or {})}}}
         project = composition_project(
             ConfigContext.from_dict(document),
-            app=AppConfig(name="lambda-sqs", entry=WORKER),
+            app=AppConfig(name="lambda-sqs", entry=WORKER, packages=[scanned_package(probe[0])]),
             code_path=tmp_path,
             config_root=tmp_path,
         )

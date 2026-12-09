@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import dataclasses
 import secrets
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -24,6 +25,7 @@ from loom.core.observability.observability import Observability
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.core.use_case import Agent, Mcp
 from loom.core.use_case.use_case import UseCase
+from tests.helpers.package_writer import ScanPackage
 
 # ---------------------------------------------------------------------------
 # Jobs used in tests
@@ -74,25 +76,35 @@ class _LookUpKnowledgeUseCase(UseCase[object, object]):
 
 
 @pytest.fixture
-def worker_config(tmp_path: Path) -> str:
-    """Write a minimal worker YAML with task_always_eager enabled."""
-    cfg: dict[str, Any] = {
-        "app": {"name": "worker"},
-        "celery": {
-            "broker_url": "memory://",
-            "result_backend": "cache+memory://",
-            "task_always_eager": True,
-        },
-        "stores": {
-            "default": {
-                "backend": "sqlalchemy",
-                "url": f"sqlite+aiosqlite:///{tmp_path / 'test_worker.db'}",
-            }
-        },
-    }
-    config_file = tmp_path / "worker.yaml"
-    config_file.write_text(yaml.dump(cfg))
-    return str(config_file)
+def write_worker_config(tmp_path: Path) -> Callable[[str], str]:
+    """Write a minimal eager worker YAML scanning the given package; return its path."""
+
+    def write(package: str) -> str:
+        cfg: dict[str, Any] = {
+            "app": {"name": "worker", "packages": [package]},
+            "celery": {
+                "broker_url": "memory://",
+                "result_backend": "cache+memory://",
+                "task_always_eager": True,
+            },
+            "stores": {
+                "default": {
+                    "backend": "sqlalchemy",
+                    "url": f"sqlite+aiosqlite:///{tmp_path / 'test_worker.db'}",
+                }
+            },
+        }
+        config_file = tmp_path / "worker.yaml"
+        config_file.write_text(yaml.dump(cfg))
+        return str(config_file)
+
+    return write
+
+
+@pytest.fixture
+def worker_config(write_worker_config: Callable[[str], str], scanned_package: ScanPackage) -> str:
+    """The minimal eager worker YAML scanning this module's jobs."""
+    return write_worker_config(scanned_package(_DoubleSyncJob, _UpperJob))
 
 
 # ---------------------------------------------------------------------------
@@ -187,7 +199,7 @@ class TestBootstrapWorkerResult:
             classmethod(_fake_from_config),
         )
 
-        result = bootstrap_worker(str(config_file), jobs=[_DoubleSyncJob], environment="staging")
+        result = bootstrap_worker(str(config_file), environment="staging")
         assert isinstance(result, WorkerBootstrapResult)
         assert captured["config"].log.enabled is False
         assert captured["environment"] is Environment.STAGING
@@ -210,7 +222,7 @@ class TestBootstrapWorkerResult:
         config_file.write_text(yaml.dump(cfg))
 
         with pytest.raises(DeployCheckError) as caught:
-            bootstrap_worker(str(config_file), jobs=[_DoubleSyncJob], environment="production")
+            bootstrap_worker(str(config_file), environment="production")
 
         assert [result.id for result in caught.value.results] == [CURSOR_SIGNING_CHECK]
 
@@ -242,9 +254,12 @@ class TestBootstrapWorkerTaskExecution:
 class TestBootstrapWorkerRejectsAgentMarkers:
     """T402: a task worker never builds an AI runtime, so it refuses at start-up."""
 
-    def test_a_use_case_declaring_agent_aborts_bootstrap(self, worker_config: str) -> None:
+    def test_a_use_case_declaring_agent_aborts_bootstrap(
+        self, write_worker_config: Callable[[str], str], scanned_package: ScanPackage
+    ) -> None:
+        config = write_worker_config(scanned_package(_NotifyIncidentUseCase))
         with pytest.raises(AgentCompilationError) as excinfo:
-            bootstrap_worker(worker_config, use_cases=[_NotifyIncidentUseCase])
+            bootstrap_worker(config)
 
         message = str(excinfo.value)
         assert "_NotifyIncidentUseCase" in message
@@ -260,9 +275,12 @@ class TestBootstrapWorkerRejectsMcpMarkers:
     green.
     """
 
-    def test_a_use_case_declaring_mcp_aborts_bootstrap(self, worker_config: str) -> None:
+    def test_a_use_case_declaring_mcp_aborts_bootstrap(
+        self, write_worker_config: Callable[[str], str], scanned_package: ScanPackage
+    ) -> None:
+        config = write_worker_config(scanned_package(_LookUpKnowledgeUseCase))
         with pytest.raises(AgentCompilationError) as excinfo:
-            bootstrap_worker(worker_config, use_cases=[_LookUpKnowledgeUseCase])
+            bootstrap_worker(config)
 
         message = str(excinfo.value)
         assert "_LookUpKnowledgeUseCase" in message

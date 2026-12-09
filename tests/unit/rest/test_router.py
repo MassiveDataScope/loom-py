@@ -40,17 +40,14 @@ from loom.core.stores.repository.query import (
 from loom.core.use_case.field_ref import F
 from loom.core.use_case.markers import Exists, Input
 from loom.core.use_case.use_case import UseCase
-from loom.rest.compiler import (
-    InterfaceCompilationError,
-    RouteSources,
-)
 from loom.rest.fastapi.app import CompiledApi
 from loom.rest.fastapi.router import path_param_annotation
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
+from loom.rest.selection import InterfaceCompilationError, RouteSelection
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.testing import HttpTestHarness, Override, make
-from tests.unit.rest.doubles import MountedApp
+from tests.unit.rest.doubles import MountedApp, SelectRoutes
 
 # ---------------------------------------------------------------------------
 # Dummy use cases
@@ -1106,25 +1103,25 @@ class TestCompiledApi:
         kernel = _FakeConfig.build_kernel(AcmePingUseCase)
 
         with pytest.raises(InvalidType) as error:
-            CompiledApi.from_kernel(kernel, routes=cast(RouteSources, []))
+            CompiledApi.from_kernel(kernel, routes=cast(RouteSelection, []))
 
         assert str(error.value) == (
-            "REST route sources must be a RouteSources instance, got list. "
-            "Pass RouteSources(python=[...])."
+            "REST routes must be a RouteSelection instance, got list. "
+            "Pass RouteSources.from_interfaces(python=[...]).select_routes()."
         )
 
     def test_a_bare_sequence_names_route_sources(self) -> None:
         kernel = _FakeConfig.build_kernel(AcmePingUseCase)
 
-        with pytest.raises(TypeError, match="RouteSources"):
-            CompiledApi.from_kernel(kernel, cast(RouteSources, [_PingInterface]))
+        with pytest.raises(TypeError, match="RouteSelection"):
+            CompiledApi.from_kernel(kernel, cast(RouteSelection, [_PingInterface]))
 
-    def test_an_uncompiled_use_case_raises(self) -> None:
+    def test_an_uncompiled_use_case_raises(self, select_routes: SelectRoutes) -> None:
         kernel = _FakeConfig.build_kernel()
-        route_sources = make(RouteSources, python=[_PingInterface])
+        routes = select_routes(_PingInterface)
 
-        with pytest.raises(InterfaceCompilationError, match="not been compiled"):
-            CompiledApi.from_kernel(kernel, route_sources)
+        with pytest.raises(InterfaceCompilationError, match="the kernel did not compile"):
+            CompiledApi.from_kernel(kernel, routes)
 
     @pytest.mark.parametrize(
         "codec_bindings",

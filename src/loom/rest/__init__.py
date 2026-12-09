@@ -9,12 +9,7 @@ factory) see :mod:`loom.rest.fastapi`.
 """
 
 from loom.rest.checks import AUTHENTICATION_CHECK, SCHEMA_CHECK
-from loom.rest.compiler import (
-    CompiledRoute,
-    InterfaceCompilationError,
-    RestInterfaceCompiler,
-    RouteSources,
-)
+from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.config import RestInterfaceConfigError
 from loom.rest.errors import HttpErrorMapper
 from loom.rest.middleware import TraceIdMiddleware
@@ -25,6 +20,7 @@ from loom.rest.model import (
     RestInterface,
     RestRoute,
 )
+from loom.rest.selection import InterfaceCompilationError, RouteSelection, RouteSources
 
 __all__ = [
     "ALL",
@@ -39,6 +35,7 @@ __all__ = [
     "RestInterfaceCompiler",
     "RestInterfaceConfigError",
     "RestRoute",
+    "RouteSelection",
     "RouteSources",
     "TraceIdMiddleware",
 ]

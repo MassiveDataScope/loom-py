@@ -20,6 +20,7 @@ Usage::
     routes = GeneratedCrud(User).routes(include=("create", "get", "list"))
 """
 
+import functools
 from collections.abc import Awaitable, Callable, Mapping
 from types import MappingProxyType
 from typing import Any, ClassVar, cast, get_type_hints
@@ -80,33 +81,23 @@ CRUD_OP_CAPABILITY: dict[CrudOp, type] = {
 class GeneratedCrud:
     """The commands, use cases and routes generated from one model declaration."""
 
-    __slots__ = ("_model",)
-
     _use_case_cache: ClassVar[dict[type[Any], Mapping[str, Any]]] = {}
 
     def __init__(self, model: type[Any]) -> None:
         self._model = model
 
-    def _id_coerce(self) -> Callable[[Any], Any]:
-        """Return ``int`` coercer when model declares ``id: int``, else identity.
+    @functools.cached_property
+    def _type_hints(self) -> dict[str, Any]:
+        """The model's resolved annotations, read once for every generated piece."""
+        return get_type_hints(self._model)
 
-        Returns:
-            ``int`` builtin if the ``id`` field annotation is ``int``,
-            otherwise an identity callable that returns the value unchanged.
-        """
-        try:
-            hints = get_type_hints(self._model)
-        except Exception:
-            return lambda x: x
-        return int if hints.get("id") is int else (lambda x: x)
+    def _id_coerce(self) -> Callable[[Any], Any]:
+        """Return ``int`` coercer when model declares ``id: int``, else identity."""
+        return int if self._type_hints.get("id") is int else (lambda x: x)
 
     def _id_annotation(self) -> Any:
         """Return the declared ``id`` annotation for path-parameter typing."""
-        try:
-            hints = get_type_hints(self._model)
-        except Exception:
-            return str
-        annotation = hints.get("id", str)
+        annotation = self._type_hints.get("id", str)
         return annotation if annotation is not Any else str
 
     def create_input(self) -> type[Command]:
@@ -121,7 +112,7 @@ class GeneratedCrud:
         model = self._model
         schema = WriteSchema.of(model)
         writable_names = schema.create_input_names
-        hints = get_type_hints(model)
+        hints = self._type_hints
         field_defs: list[tuple[str, Any, Any]] = []
         for field in msgspec.structs.fields(model):
             name = field.name
