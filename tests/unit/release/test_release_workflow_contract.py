@@ -53,7 +53,13 @@ def _pyproject() -> dict[str, Any]:
 
 
 def _run_step(
-    workflow: str, job: str, step_id: str, env: dict[str, str], tmp_path: Path
+    workflow: str,
+    job: str,
+    step_id: str,
+    env: dict[str, str],
+    tmp_path: Path,
+    *,
+    cwd: Path = ROOT,
 ) -> tuple[bool, str]:
     """Runs a step's own script, as the runner would, and returns (passed, output)."""
     step = _step(workflow, job, step_id)
@@ -61,7 +67,7 @@ def _run_step(
     run = subprocess.run(
         ["bash", "-e", "-c", step["run"]],
         env={**os.environ, **step.get("env", {}), **env, "GITHUB_OUTPUT": str(output)},
-        cwd=ROOT,
+        cwd=cwd,
         capture_output=True,
         text=True,
         check=False,
@@ -75,8 +81,13 @@ def _title_check(title: str, tmp_path: Path) -> tuple[bool, str]:
 
 
 class TestReleasePleaseWritesTheRelease:
-    def test_it_runs_on_every_push_to_master_and_nothing_else(self) -> None:
-        assert _triggers("release.yml") == {"push": {"branches": ["master"]}}
+    def test_it_runs_on_every_push_to_master_or_a_release_branch(self) -> None:
+        assert _triggers("release.yml") == {"push": {"branches": ["master", "release/**"]}}
+
+    def test_each_branch_keeps_its_own_release_pull_request(self) -> None:
+        release = _step_using("release.yml", "release-please", RELEASE_PLEASE)
+        assert release["with"]["target-branch"] == "${{ github.ref_name }}"
+        assert _workflow("release.yml")["concurrency"]["group"] == "release-${{ github.ref_name }}"
 
     def test_the_action_is_pinned_to_a_commit(self) -> None:
         uses = cast(str, _step_using("release.yml", "release-please", RELEASE_PLEASE)["uses"])
@@ -101,6 +112,26 @@ class TestReleasePleaseWritesTheRelease:
         config = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
         assert config["include-component-in-tag"] is False
         assert config["packages"]["."]["release-type"] == "simple"
+
+
+class TestOnlyMasterMakesTheLatestRelease:
+    def test_master_leaves_the_latest_release_to_github(self) -> None:
+        config = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
+        assert "make-latest" not in config
+
+    def test_a_release_branch_that_would_make_the_latest_is_refused(self, tmp_path: Path) -> None:
+        passed, output = _run_step("release.yml", "release-please", "latest", {}, tmp_path)
+        assert not passed, output
+        assert _step("release.yml", "release-please", "latest")["if"] == (
+            "${{ github.ref_name != 'master' }}"
+        )
+
+    def test_a_release_branch_that_is_not_the_latest_releases(self, tmp_path: Path) -> None:
+        (tmp_path / "release-please-config.json").write_text('{"make-latest": false}')
+        passed, output = _run_step(
+            "release.yml", "release-please", "latest", {}, tmp_path, cwd=tmp_path
+        )
+        assert passed, output
 
 
 class TestTheBuildShipsTheTagOrTheCommit:
@@ -217,10 +248,11 @@ class TestOneCiForEveryChange:
     def test_it_is_the_only_test_workflow(self) -> None:
         assert not (WORKFLOWS / "ci-main.yml").exists()
 
-    def test_the_title_check_reports_in_the_merge_queue(self) -> None:
+    def test_the_title_check_skips_the_merge_queue_and_release_please(self) -> None:
         assert "merge_group" in _triggers("pr-title.yml")
-        assert (
-            _job("pr-title.yml", "pr-title")["if"] == "${{ github.event_name == 'pull_request' }}"
+        assert _job("pr-title.yml", "pr-title")["if"] == (
+            "${{ github.event_name == 'pull_request'"
+            " && !startsWith(github.head_ref, 'release-please--') }}"
         )
 
 
@@ -230,7 +262,9 @@ class TestEveryOtherPushShipsADevBuild:
     def test_it_ships_only_when_no_release_was_created(self) -> None:
         job = _job("release.yml", "dev-publish")
         assert job["needs"] == ["release-please", "build"]
-        assert job["if"] == "${{ needs.release-please.outputs.created != 'true' }}"
+        assert job["if"] == (
+            "${{ needs.release-please.outputs.created != 'true' && github.ref_name == 'master' }}"
+        )
 
     def test_it_uploads_to_testpypi_with_the_oidc_identity(self) -> None:
         upload = _step_using("release.yml", "dev-publish", "pypa/gh-action-pypi-publish")
