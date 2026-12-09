@@ -70,7 +70,7 @@ class TestAuthExclusions:
         with pytest.raises(ConfigError, match=f"^{re.escape(FOREIGN_EXCLUSIONS_REFUSAL)}$"):
             exclusions.verify(copied_list_app)
 
-    def test_exclusions_no_middleware_serves_abort_startup(
+    def test_exclusions_without_a_middleware_abort_startup(
         self, exclusions: AuthExclusions, unguarded_app: FastAPI
     ) -> None:
         with pytest.raises(
