@@ -433,7 +433,7 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
             raise ConfigError(f"JWT issuer 'ttl_seconds' must be in 1..{MAX_ISSUER_TTL_SECONDS}.")
 
 
-class _RestAuthConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
+class RestAuthConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     """The ``app.rest.auth`` section: a JWT verifier, a custom authenticator, or neither."""
 
     jwt: JwtAuthConfig | None = None
@@ -451,4 +451,5 @@ __all__ = [
     "JwtAuthConfig",
     "JwtIssuerConfig",
     "JwtPublicKey",
+    "RestAuthConfig",
 ]

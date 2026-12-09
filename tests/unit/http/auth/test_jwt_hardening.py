@@ -32,9 +32,9 @@ from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.event import HttpEvent
 from loom.http.fastapi.agents.publication import _bind_agent_surfaces
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.auth.wiring import _AuthWiring, _require_deployed_jwt_claims
+from loom.http.fastapi.auth.wiring import ResolvedAuth, _require_deployed_jwt_claims
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
-from loom.testing import jwt_test_auth
+from loom.testing import jwt_test_auth, make
 from tests.unit.rest._fixture_app import write_project
 from tests.unit.rest.test_deploy_checks import _signed_cursors
 
@@ -854,9 +854,7 @@ class TestAgentSurfaceAudience:
         self, tmp_path: Path, ai_config: AiConfig
     ) -> None:
         jwt_config = JwtAuthConfig(secret_path=_secret_file(tmp_path, 32), algorithms=("HS256",))
-        auth = _AuthWiring(
-            authenticator=JwtAuthenticator(jwt_config), exclude_paths=(), jwt_config=jwt_config
-        )
+        auth = make(ResolvedAuth, authenticator=JwtAuthenticator(jwt_config), jwt_config=jwt_config)
         wiring = AiWiring(config=ai_config, agent_host=cast(Any, object()))
 
         with pytest.raises(ConfigError, match=r"Agent 'analyst'.*audience"):

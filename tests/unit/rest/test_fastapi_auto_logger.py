@@ -13,11 +13,11 @@ from loom.core.observability.config import PrometheusObservabilityConfig
 from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http.cors import CorsConfig
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.auth.wiring import _AuthWiring
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.runtime import (
+    PrometheusMetrics,
+    RestConfig,
     RestDeclaration,
-    _RestConfig,
-    _RestMetrics,
 )
 from loom.prometheus.middleware import PrometheusMiddleware
 from loom.rest.selection import RouteSelection
@@ -30,9 +30,9 @@ class TestRequestObservabilityStack:
     def _declaration(cors: CorsConfig | None = None) -> RestDeclaration:
         return make(
             RestDeclaration,
-            rest=make(_RestConfig, cors=cors),
-            auth=make(_AuthWiring, authenticator=None, exclude_paths=(), jwt_config=None),
-            metrics=_RestMetrics(
+            rest=make(RestConfig, cors=cors),
+            auth=make(ResolvedAuth, authenticator=None, exclude_paths=(), jwt_config=None),
+            metrics=PrometheusMetrics(
                 make(PrometheusObservabilityConfig, enabled=True), CollectorRegistry()
             ),
             routes=make(RouteSelection),

@@ -36,8 +36,8 @@ from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.auth.exclusions import verify_exclusion_paths
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.rest.router import (
-    _ResolvedRoute,
-    _RouteHandler,
+    RouteBinding,
+    RouteHandler,
     path_param_annotation,
 )
 from loom.http.fastapi.runtime import CompiledApi, RestDeclaration
@@ -55,12 +55,12 @@ class _RouteEndpoint:
         self, compiled: CompiledRoute, api: CompiledApi, observability: Observability
     ) -> None:
         self._compiled = compiled
-        runtime = _ResolvedRoute.from_compiled_route(compiled)
-        self._handler = _RouteHandler(runtime, api.factory, api.executor, observability)
+        binding = RouteBinding.from_compiled_route(compiled)
+        self._handler = RouteHandler(binding, api.factory, api.executor, observability)
         param_types = dict(compiled.execute_param_types)
         self._coercers: dict[str, TypeAdapter[Any]] = {
             name: TypeAdapter(path_param_annotation(name, param_types))
-            for name in runtime.path_params
+            for name in binding.path_params
         }
 
     def as_route(self) -> Route:

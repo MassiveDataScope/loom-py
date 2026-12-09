@@ -8,7 +8,7 @@ from fastapi import FastAPI
 
 from loom.composition import AiWiring
 from loom.core.observability.observability import Observability
-from loom.http.fastapi.auth.wiring import _AuthWiring
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 
 if TYPE_CHECKING:
     from loom.ai.config import AiConfig
@@ -20,7 +20,7 @@ _AGENTS_PREFIX = "/agents"
 def _bind_agent_surfaces(
     app: FastAPI,
     ai: AiWiring,
-    auth: _AuthWiring,
+    auth: ResolvedAuth,
     observability: Observability,
 ) -> None:
     """Mount the HTTP surface of every opted-in agent and the A2A surface of every exposed one.
@@ -62,7 +62,7 @@ def _bind_agent_surfaces(
     )
 
 
-def _validate_agent_endpoint_auth(ai_cfg: AiConfig, auth: _AuthWiring) -> None:
+def _validate_agent_endpoint_auth(ai_cfg: AiConfig, auth: ResolvedAuth) -> None:
     """Apply the JWT start-up gates to every agent bound to a verified caller.
 
     Raises:

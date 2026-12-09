@@ -7,10 +7,10 @@ import warnings
 from loom.core.config import ConfigContext, ConfigSection
 from loom.core.stores.sql import SqlConfig
 from loom.core.stores.sql.config import reject_retired_sql_keys
-from loom.http.fastapi.auth.wiring import _AuthWiring
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 
 
-def _check_sql_section(ctx: ConfigContext, auth: _AuthWiring) -> None:
+def _check_sql_section(ctx: ConfigContext, auth: ResolvedAuth) -> None:
     """Refuse an ``sql:`` section whose endpoints the authentication cannot guard."""
     reject_retired_sql_keys(ctx.raw(ConfigSection.SQL))
     sql_cfg = ctx.section_optional(ConfigSection.SQL, SqlConfig)
@@ -18,7 +18,7 @@ def _check_sql_section(ctx: ConfigContext, auth: _AuthWiring) -> None:
         _validate_sql_endpoint_auth(sql_cfg, auth)
 
 
-def _validate_sql_endpoint_auth(sql_cfg: SqlConfig, auth: _AuthWiring) -> None:
+def _validate_sql_endpoint_auth(sql_cfg: SqlConfig, auth: ResolvedAuth) -> None:
     """Enforce the startup gates of every mounted identity-bound endpoint."""
     for name in sql_cfg.mounted_endpoints():
         connection = sql_cfg.connections[name]
@@ -32,7 +32,7 @@ def _validate_sql_endpoint_auth(sql_cfg: SqlConfig, auth: _AuthWiring) -> None:
         auth.refuse_excluded(subject, endpoint.mount_path(name))
 
 
-def _warn_sql_endpoints(sql_cfg: SqlConfig, auth: _AuthWiring) -> None:
+def _warn_sql_endpoints(sql_cfg: SqlConfig, auth: ResolvedAuth) -> None:
     """Emit the startup warnings for enabled SQL endpoints."""
     for name, connection in sql_cfg.connections.items():
         endpoint = connection.sql_endpoint
@@ -60,7 +60,7 @@ def _warn_sql_endpoints(sql_cfg: SqlConfig, auth: _AuthWiring) -> None:
         )
 
 
-def _roles_source_detail(auth: _AuthWiring, bound_mechanism: str | None) -> str:
+def _roles_source_detail(auth: ResolvedAuth, bound_mechanism: str | None) -> str:
     """Name the JWT claim carrying the roles, when the JWT mechanism is in use."""
     jwt_cfg = auth.jwt_config
     if bound_mechanism is None or jwt_cfg is None or jwt_cfg.roles_claim is None:

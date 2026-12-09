@@ -806,6 +806,20 @@
 
 ## Changed
 
+- **http:** The names that cross modules in `loom.http.fastapi` and
+  `loom.http.auth` are public and say what they hold. Behaviour and config keys
+  are unchanged; the Prometheus scrape path still comes from
+  `observability.prometheus.config.path`.
+  - `_AuthWiring` → `ResolvedAuth` (`loom.http.fastapi.auth.wiring`);
+  - `_RestConfig` → `RestConfig` and `_RestMetrics` → `PrometheusMetrics`
+    (`loom.http.fastapi.runtime`), with `PrometheusMetrics.path` →
+    `scrape_path`, `build_execution_observer` → `execution_observer` and
+    `build_pool_metrics` → `pool_metrics`;
+  - `_RestAuthConfig` → `RestAuthConfig` (`loom.http.auth.config`);
+  - `_ResolvedRoute` → `RouteBinding` and `_RouteHandler` → `RouteHandler`
+    (`loom.http.fastapi.rest.router`);
+  - `RestConfig.documentation_paths` → `default_auth_exclusions`.
+
 - **REST:** Route compilation resolves pagination, profiles, roles, and query
   fields in one place. Route keys own the labels used in compiler diagnostics.
 

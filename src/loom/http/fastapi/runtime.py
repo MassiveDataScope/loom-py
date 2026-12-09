@@ -56,12 +56,12 @@ from loom.core.symbols import import_symbol
 from loom.core.use_case.factory import UseCaseFactory
 from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http.auth.abc import Authenticator
-from loom.http.auth.config import _RestAuthConfig
+from loom.http.auth.config import RestAuthConfig
 from loom.http.cors import CorsConfig
 from loom.http.fastapi.agents.publication import _bind_agent_surfaces
 from loom.http.fastapi.auth.exclusions import verify_exclusion_paths
 from loom.http.fastapi.auth.wiring import (
-    _AuthWiring,
+    ResolvedAuth,
     _mount_authentication,
     _require_deployed_jwt_claims,
     _resolve_authentication,
@@ -91,7 +91,9 @@ _AGENTS_CONTRIBUTOR = "loom.ai.describe:describe_agents"
 _REST_SECTION = "app.rest"
 
 
-class _RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fields=True):
+class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fields=True):
+    """The ``app.rest`` section of one HTTP application."""
+
     backend: str = "fastapi"
     title: str = "Loom API"
     version: str = "0.1.0"
@@ -99,13 +101,13 @@ class _RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fie
     redoc_url: str | None = "/redoc"
     openapi_url: str | None = "/openapi.json"
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
-    auth: _RestAuthConfig = msgspec.field(default_factory=_RestAuthConfig)
+    auth: RestAuthConfig = msgspec.field(default_factory=RestAuthConfig)
     cors: CorsConfig | None = None
     middleware: tuple[str, ...] = ()
     defaults: RestApiDefaults = msgspec.field(default_factory=RestApiDefaults)
 
     @classmethod
-    def from_context(cls, ctx: ConfigContext) -> _RestConfig:
+    def from_context(cls, ctx: ConfigContext) -> RestConfig:
         """Decode ``app.rest`` or use its defaults when the section is absent.
 
         Raises:
@@ -139,11 +141,11 @@ class _RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fie
             classes.append(cast(Callable[[ASGIApp], ASGIApp], middleware))
         return tuple(classes)
 
-    def documentation_paths(self, metrics: _RestMetrics) -> tuple[str, ...]:
-        """Return the effective docs, schema, metrics and health paths of the application."""
+    def default_auth_exclusions(self, metrics: PrometheusMetrics) -> tuple[str, ...]:
+        """Return the docs, schema, metrics and health paths excluded from auth by default."""
         candidates = [self.docs_url, self.redoc_url, self.openapi_url]
         if metrics.is_enabled:
-            candidates.append(metrics.path)
+            candidates.append(metrics.scrape_path)
         candidates.append(HEALTH_PATH)
         return tuple(dict.fromkeys(path for path in candidates if path))
 
@@ -153,7 +155,7 @@ class _RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fie
             app.add_middleware(CORSMiddleware, **self.cors.middleware_options())
 
 
-class _RestMetrics:
+class PrometheusMetrics:
     """Build and mount the Prometheus metrics that share a registry and scrape path."""
 
     def __init__(
@@ -168,18 +170,18 @@ class _RestMetrics:
         return self._config.enabled
 
     @property
-    def path(self) -> str:
+    def scrape_path(self) -> str:
         """Return the configured scrape path."""
         config = self._config.config
         return config.path if config is not None else "/metrics"
 
-    def build_execution_observer(self) -> PrometheusExecutionObserver | None:
+    def execution_observer(self) -> PrometheusExecutionObserver | None:
         """Build the lifecycle observer when metrics are enabled."""
         if not self.is_enabled:
             return None
         return PrometheusExecutionObserver(registry=self._registry)
 
-    def build_pool_metrics(self, application: str) -> PoolMetricsSink | None:
+    def pool_metrics(self, application: str) -> PoolMetricsSink | None:
         """Build the pool metrics sink when metrics are enabled."""
         if not self.is_enabled:
             return None
@@ -191,7 +193,7 @@ class _RestMetrics:
         """Mount the middleware and scrape endpoint when metrics are enabled."""
         if not self.is_enabled:
             return
-        path = self.path
+        path = self.scrape_path
         if "{" in path:
             raise InvalidValue("metrics.path must not contain path parameters")
         app.add_middleware(PrometheusMiddleware, registry=self._registry)
@@ -318,9 +320,9 @@ class RestDeclaration:
     """The routes, authentication and request stack resolved for one HTTP application."""
 
     name: str
-    rest: _RestConfig
-    auth: _AuthWiring
-    metrics: _RestMetrics
+    rest: RestConfig
+    auth: ResolvedAuth
+    metrics: PrometheusMetrics
     routes: RouteSelection
     middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
 
@@ -445,16 +447,16 @@ class RestDeclaration:
                 interface's model is undiscovered.
         """
         ctx = project.config
-        rest_cfg = _RestConfig.from_context(ctx)
+        rest_cfg = RestConfig.from_context(ctx)
         middleware = rest_cfg.resolve_middleware()
-        metrics = _RestMetrics(project.observability_config.prometheus, metrics_registry)
+        metrics = PrometheusMetrics(project.observability_config.prometheus, metrics_registry)
         auth_cfg = (
-            rest_cfg.auth if auth_section is None else ctx.section(auth_section, _RestAuthConfig)
+            rest_cfg.auth if auth_section is None else ctx.section(auth_section, RestAuthConfig)
         )
         auth = _resolve_authentication(
             auth_cfg,
             authenticator,
-            rest_cfg.documentation_paths(metrics) if serves_documentation else (),
+            rest_cfg.default_auth_exclusions(metrics) if serves_documentation else (),
         )
         _require_deployed_jwt_claims(ctx, project.environment, auth.jwt_config)
         _check_sql_section(ctx, auth)
@@ -474,8 +476,8 @@ class RestDeclaration:
             check_scope=CheckScope(required=frozenset({ConfigSection.APP_REST})),
             agents=True,
             log_runtime=LogRuntime.FASTAPI,
-            execution_observer=metrics.build_execution_observer(),
-            pool_metrics=metrics.build_pool_metrics(project.app.name),
+            execution_observer=metrics.execution_observer(),
+            pool_metrics=metrics.pool_metrics(project.app.name),
         )
         return recipe, declared
 
