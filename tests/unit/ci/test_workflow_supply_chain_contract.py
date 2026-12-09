@@ -136,20 +136,19 @@ class TestSupplyChainContract:
         assert workflows_installing_uv
         assert all(specifiers == {PINNED_UV} for specifiers in workflows_installing_uv.values())
 
-    def test_a_job_that_delegates_pins_what_it_calls(self) -> None:
-        """A called workflow runs commands this repository cannot audit, so it is pinned."""
-        delegating = {
-            (path.name, name): cast(str, job["uses"])
-            for path in _workflow_paths()
-            for name, job in cast(
-                dict[str, Any],
-                cast(dict[str, Any], yaml.safe_load(path.read_text(encoding="utf-8")))["jobs"],
-            ).items()
-            if "uses" in cast(dict[str, Any], job)
-        }
+    @pytest.mark.parametrize("workflow_path", _workflow_paths(), ids=lambda path: path.name)
+    def test_every_action_and_called_workflow_is_pinned_to_a_commit(
+        self, workflow_path: Path
+    ) -> None:
+        """A tag can be moved to other code; a commit cannot."""
+        workflow = cast(dict[str, Any], yaml.safe_load(workflow_path.read_text(encoding="utf-8")))
+        references = [
+            cast(str, entry["uses"])
+            for job in cast(dict[str, Any], workflow["jobs"]).values()
+            for entry in [cast(dict[str, Any], job), *cast(dict[str, Any], job).get("steps", [])]
+            if "uses" in entry and not cast(str, entry["uses"]).startswith("./")
+        ]
 
-        assert delegating, "no job delegates; drop this test with the last caller"
-        for (workflow, job), uses in delegating.items():
-            _, separator, revision = uses.partition("@")
-            assert separator, f"{workflow}:{job} calls {uses} without a revision"
-            assert len(revision) == 40, f"{workflow}:{job} pins {revision}, not a commit"
+        unpinned = [uses for uses in references if len(uses.partition("@")[2]) != 40]
+
+        assert unpinned == []
