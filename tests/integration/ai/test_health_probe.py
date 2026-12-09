@@ -17,6 +17,7 @@ from tests.helpers.ai import ScriptedEngine
 
 _FAILING = "brittle"
 _HEALTHY = "sturdy"
+_EVERY_ROUND = 1_000
 
 
 class TestFailureResistantProbe:
@@ -26,7 +27,7 @@ class TestFailureResistantProbe:
         self, engine_host: EngineHostFactory
     ) -> None:
         """A raising ``health`` is recorded as a state carrying none of the provider's text."""
-        engines = {_FAILING: ScriptedEngine(health_failures=1000)}
+        engines = {_FAILING: ScriptedEngine(health_failures=_EVERY_ROUND)}
 
         async with engine_host(engines) as host:
             await host.probe_health()
@@ -41,7 +42,10 @@ class TestFailureResistantProbe:
         self, engine_host: EngineHostFactory
     ) -> None:
         """The round moves on to the next agent instead of ending."""
-        engines = {_FAILING: ScriptedEngine(health_failures=1000), _HEALTHY: ScriptedEngine()}
+        engines = {
+            _FAILING: ScriptedEngine(health_failures=_EVERY_ROUND),
+            _HEALTHY: ScriptedEngine(),
+        }
 
         async with engine_host(engines) as host:
             await host.probe_health()

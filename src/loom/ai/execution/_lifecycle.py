@@ -498,15 +498,16 @@ class AgentHost:
 
         The background probe runs one round per ``health_cache_ttl_ms``; a caller
         runs one now. It reaches each engine, so it does I/O. An agent whose
-        probe raises is recorded as ``unavailable``.
+        probe raises is recorded as ``unavailable``. Rounds that overlap may
+        interleave; the last to finish is what :meth:`health` reads.
 
         Raises:
             InvalidUse: When the host was not entered.
         """
         if self._stack is None:
             raise InvalidUse(_NOT_ENTERED)
-        for name in tuple(self._slots):
-            self._health[name] = await self._probe_or_unavailable(name)
+        for name, slot in tuple(self._slots.items()):
+            self._health[name] = await self._probe_or_unavailable(name, slot)
 
     def _admit_sql_grants(self) -> None:
         """Mark every SQL grant live, aborting start-up when one's read-only state drifted.
@@ -824,16 +825,15 @@ class AgentHost:
             await self.probe_health()
             await asyncio.sleep(period)
 
-    async def _probe_or_unavailable(self, name: str) -> AgentHealth:
+    async def _probe_or_unavailable(self, name: str, slot: _AgentSlot) -> AgentHealth:
         """Probe one agent, reporting a failing probe as ``unavailable``."""
         try:
-            return await self._probe(name)
+            return await self._probe(slot)
         except Exception:
             _logger.exception(AiEvent.HEALTH_PROBE_FAILED, extra={AiKey.AGENT: name})
             return AgentHealth(status=HealthState.UNAVAILABLE, detail=_PROBE_FAILED)
 
-    async def _probe(self, name: str) -> AgentHealth:
-        slot = self._slots[name]
+    async def _probe(self, slot: _AgentSlot) -> AgentHealth:
         engine_status = await slot.engine.health()
         checks: dict[str, HealthState] = {"model": engine_status.status}
         for capability in slot.plan.capabilities:
