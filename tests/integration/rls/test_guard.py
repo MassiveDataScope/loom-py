@@ -43,14 +43,14 @@ class TestGuard:
         assert await scalar(database.superuser, triggers) == 2
 
     async def test_the_bootstrap_is_idempotent(
-        self, scoped_database: BootstrapFactory, module_database_uri: str
+        self, scoped_database: BootstrapFactory, database_uri: str
     ) -> None:
         database = await scoped_database("guard_b")
         roles = "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'guard_b%'"
         before = await scalar(database.superuser, roles)
 
         await apply_bootstrap(
-            DatabaseConfig(url=Dsn(module_database_uri)),
+            DatabaseConfig(url=Dsn(database_uri)),
             BootstrapConfig(
                 schema="guard_b",
                 roles=DatabaseRoles(owner="guard_b_owner", migrator="guard_b_migrator"),
@@ -68,12 +68,10 @@ class TestGuard:
         assert await scalar(database.read, "SELECT 1") == 1
 
     async def test_an_existing_role_is_never_adopted(
-        self, module_database_uri: str, created_roles: set[str]
+        self, database_uri: str, created_roles: set[str]
     ) -> None:
         created_roles.add("guard_c_ro")
-        engine = create_async_engine(
-            module_database_uri, poolclass=NullPool, isolation_level="AUTOCOMMIT"
-        )
+        engine = create_async_engine(database_uri, poolclass=NullPool, isolation_level="AUTOCOMMIT")
         try:
             async with engine.connect() as conn:
                 await conn.execute(text("DROP ROLE IF EXISTS guard_c_ro"))
@@ -90,13 +88,13 @@ class TestGuard:
 
         with pytest.raises(asyncpg.PostgresError) as failure:
             await apply_bootstrap(
-                DatabaseConfig(url=Dsn(module_database_uri)), bootstrap_config, passwords={}
+                DatabaseConfig(url=Dsn(database_uri)), bootstrap_config, passwords={}
             )
 
         assert failure.value.sqlstate == "42501"
         assert "never adopts a role" in str(failure.value)
         guard = "SELECT to_regnamespace('loom_guard_guard_c')"
-        assert await scalar(module_database_uri, guard) is None
+        assert await scalar(database_uri, guard) is None
 
     async def test_a_recorded_role_whose_attributes_changed_is_refused_on_rerun(
         self,

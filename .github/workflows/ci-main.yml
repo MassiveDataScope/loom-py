@@ -106,16 +106,6 @@ jobs:
         run: |
           pip install --only-binary :all: "uv==0.10.2"
 
-      - name: Quality report (strict)
-        uses: MassiveDataScope/loom-actions/actions/python/quality-report@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
-        with:
-          src-dir: src
-          test-dir: tests
-          coverage-threshold: "90"
-          fail-on-quality: "any"
-          fail-on-security: "high"
-          include-security: "true"
-
       # --no-build is unusable: antlr4-python3-runtime, required by omegaconf,
       # ships no wheel.
       # Deselected rather than skipped: a skipped test reads as approved.
@@ -134,7 +124,21 @@ jobs:
         run: |
           set -euo pipefail
           uv run --frozen --group mcp-tests --with "pytest-cov==7.1.0" \
-            pytest -m "not integration and not live" --cov --junitxml=junit.xml -o junit_family=legacy
+            pytest -m "not integration and not live" --cov \
+            --cov-report=json:coverage.json --cov-report=xml:coverage.xml \
+            --junitxml=junit.xml -o junit_family=legacy
+
+      # test-results-dir points at the run above, so the suite is not re-run.
+      - name: Quality report (strict)
+        uses: MassiveDataScope/loom-actions/actions/python/quality-report@033ef60f1830af7fcbe06e116513a95d47c4f3b9 # v1.15.0
+        with:
+          src-dir: src
+          test-dir: tests
+          coverage-threshold: "90"
+          fail-on-quality: "any"
+          fail-on-security: "high"
+          include-security: "true"
+          test-results-dir: "."
 
       - name: Upload coverage to Codecov
         if: ${{ hashFiles('coverage.xml') != '' }}

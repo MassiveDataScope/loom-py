@@ -82,16 +82,16 @@ async def _seed(dsn: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def guarded(module_database_uri: str, created_roles: set[str]) -> Guarded:
+def guarded(module_database_uri: str, module_created_roles: set[str]) -> Guarded:
     suffixes = ("owner", "migrator", "readers", "writers", "ro", "rw", "ops")
     for schema in SCHEMAS:
-        created_roles.update(f"{schema}_{suffix}" for suffix in suffixes)
+        module_created_roles.update(f"{schema}_{suffix}" for suffix in suffixes)
         asyncio.run(
             apply_bootstrap(
                 DatabaseConfig(url=Dsn(module_database_uri)), _config(schema), passwords={}
             )
         )
-    created_roles.add("notes_new")
+    module_created_roles.add("notes_new")
     url = make_url(module_database_uri).set(drivername="postgresql")
     dsn = url.render_as_string(hide_password=False)
     asyncio.run(_seed(dsn))

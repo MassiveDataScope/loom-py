@@ -83,15 +83,15 @@ _SITES: dict[str, Site] = {
 
 
 @pytest.fixture
-def refusing_store(module_database_uri: str, tmp_path: Path) -> tuple[StoreSchema, Path]:
+def refusing_store(database_uri: str, tmp_path: Path) -> tuple[StoreSchema, Path]:
     """The notes store whose driver arguments Postgres refuses, and its configuration file."""
     database = ScopedDatabase(
         schema=SCHEMA,
-        superuser=module_database_uri,
-        migrator=module_database_uri,
-        read=module_database_uri,
-        write=module_database_uri,
-        bypass=module_database_uri,
+        superuser=database_uri,
+        migrator=database_uri,
+        read=database_uri,
+        write=database_uri,
+        bypass=database_uri,
     )
     application = application_for(notes, database, tmp_path, schema=SCHEMA)
     config = tmp_path / f"{SCHEMA}.yaml"
@@ -105,12 +105,12 @@ def refusing_store(module_database_uri: str, tmp_path: Path) -> tuple[StoreSchem
 class TestEngineSites:
     @pytest.mark.parametrize("site", list(_SITES), ids=list(_SITES))
     async def test_the_site_connects_with_the_stores_server_settings(
-        self, module_database_uri: str, refusing_store: tuple[StoreSchema, Path], site: str
+        self, database_uri: str, refusing_store: tuple[StoreSchema, Path], site: str
     ) -> None:
         application, config = refusing_store
 
         with pytest.raises(DBAPIError, match="statement_timeout"):
-            await _SITES[site](application, module_database_uri, config)
+            await _SITES[site](application, database_uri, config)
 
 
 class TestIllFittingUrl:
