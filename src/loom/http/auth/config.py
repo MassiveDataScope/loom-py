@@ -66,17 +66,6 @@ def _require_not_blank(owner: str, **values: str | None) -> None:
             raise ConfigError(f"{owner} {name!r} must not be blank when set.")
 
 
-def _require_usable_roles_claim(roles_claim: str) -> None:
-    """Reject a roles claim that is blank or shadows a registered claim."""
-    if not roles_claim or not roles_claim.strip():
-        raise ConfigError("JWT issuer requires a non-blank 'roles_claim'.")
-    if roles_claim in RESERVED_CLAIMS:
-        raise ConfigError(
-            f"JWT issuer 'roles_claim' {roles_claim!r} is a registered claim: "
-            "the token would carry no roles and raise nothing."
-        )
-
-
 @dataclass(frozen=True, slots=True)
 class _SharedSecret:
     """A symmetric key already in memory, used with exactly one HS algorithm."""
@@ -419,10 +408,19 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
         derived_pem = JwtKeyMaterial.from_signing_key(self.signing_key).derived_public_key()
         return {"public_keys": {self.kid: JwtPublicKey(alg=algorithm, pem=derived_pem), **previous}}
 
+    def _require_usable_roles_claim(self) -> None:
+        if not self.roles_claim or not self.roles_claim.strip():
+            raise ConfigError("JWT issuer requires a non-blank 'roles_claim'.")
+        if self.roles_claim in RESERVED_CLAIMS:
+            raise ConfigError(
+                f"JWT issuer 'roles_claim' {self.roles_claim!r} is a registered claim: "
+                "the token would carry no roles and raise nothing."
+            )
+
     def _validate_claims(self) -> None:
         if not self.audience.strip() or not self.issuer.strip():
             raise ConfigError("JWT issuer requires a non-blank 'audience' and 'issuer'.")
-        _require_usable_roles_claim(self.roles_claim)
+        self._require_usable_roles_claim()
         _require_not_blank("JWT issuer", kid=self.kid, typ=self.typ)
         if not 0 < self.ttl_seconds <= MAX_ISSUER_TTL_SECONDS:
             raise ConfigError(f"JWT issuer 'ttl_seconds' must be in 1..{MAX_ISSUER_TTL_SECONDS}.")

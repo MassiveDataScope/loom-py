@@ -47,8 +47,8 @@ class JwtAuthenticator:
     Args:
         config: Validated JWT settings.
         codec: The token codec that reads and checks tokens; the ``jwt``
-            module of ``pyjwt`` when omitted. Any error it raises refuses
-            the token and is logged by type only.
+            module of ``pyjwt`` when omitted. Any error its ``decode`` raises
+            refuses the token and is logged by type only.
 
     Raises:
         ImportError: If ``codec`` is omitted and the optional ``pyjwt``
