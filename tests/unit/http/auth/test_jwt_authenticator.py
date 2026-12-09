@@ -48,10 +48,11 @@ _WEAK_RSA = KeyMaterial.rsa(1024)
 
 class TestHmacKeyStrength:
     @pytest.mark.parametrize(
-        ("algorithm", "minimum"), [("HS256", 32), ("HS384", 48), ("HS512", 64)]
+        ("algorithm", "minimum"),
+        [(JwtAlgorithm.HS256, 32), (JwtAlgorithm.HS384, 48), (JwtAlgorithm.HS512, 64)],
     )
     def test_a_verifier_key_shorter_than_its_hash_is_refused(
-        self, algorithm: str, minimum: int, hmac_config: HmacConfig
+        self, algorithm: JwtAlgorithm, minimum: int, hmac_config: HmacConfig
     ) -> None:
         config = hmac_config("k" * (minimum - 1), algorithms=(algorithm,))
 
@@ -59,10 +60,11 @@ class TestHmacKeyStrength:
             JwtAuthenticator(config)
 
     @pytest.mark.parametrize(
-        ("algorithm", "minimum"), [("HS256", 32), ("HS384", 48), ("HS512", 64)]
+        ("algorithm", "minimum"),
+        [(JwtAlgorithm.HS256, 32), (JwtAlgorithm.HS384, 48), (JwtAlgorithm.HS512, 64)],
     )
     def test_an_issuer_key_shorter_than_its_hash_is_refused(
-        self, algorithm: str, minimum: int, issuer_config: IssuerConfig
+        self, algorithm: JwtAlgorithm, minimum: int, issuer_config: IssuerConfig
     ) -> None:
         with pytest.raises(ConfigError, match=f"at least {minimum} bytes"):
             issuer_config("k" * (minimum - 1), algorithm)
@@ -72,7 +74,7 @@ class TestHmacKeyStrength:
 
     def test_a_secret_signs_with_exactly_one_algorithm(self, hmac_config: HmacConfig) -> None:
         with pytest.raises(ConfigError, match="exactly one algorithm"):
-            hmac_config("k" * 64, algorithms=("HS256", "HS512"))
+            hmac_config("k" * 64, algorithms=(JwtAlgorithm.HS256, JwtAlgorithm.HS512))
 
     def test_a_trailing_line_break_does_not_count_toward_the_size(
         self, hmac_config: HmacConfig
@@ -84,7 +86,7 @@ class TestHmacKeyStrength:
 
     def test_a_verifier_secret_is_judged_when_the_config_is_built(self) -> None:
         with pytest.raises(ConfigError, match="at least 32 bytes"):
-            JwtAuthConfig(secret=Secret("k" * 31), algorithms=("HS256",))
+            JwtAuthConfig(secret=Secret("k" * 31), algorithms=(JwtAlgorithm.HS256,))
 
     def test_the_refusal_never_echoes_the_key(self, hmac_config: HmacConfig) -> None:
         config = hmac_config("short-secret-value")
@@ -97,7 +99,7 @@ class TestHmacKeyStrength:
     def test_a_random_base64_secret_is_still_a_secret(self) -> None:
         secret = Secret(base64.b64encode(b"\x8f\x01\xd2" * 16).decode())
 
-        keys = JwtAuthConfig(secret=secret, algorithms=("HS256",)).keyring()
+        keys = JwtAuthConfig(secret=secret, algorithms=(JwtAlgorithm.HS256,)).keyring()
 
         assert getattr(keys.pick(None), "algorithms", None) == ("HS256",)
 
@@ -132,7 +134,7 @@ class TestKeyMaterialIsNeverASharedSecret:
     )
     def test_key_material_is_refused_as_a_secret(self, material: str) -> None:
         with pytest.raises(ConfigError, match="not a shared secret; HS256 needs the raw secret"):
-            JwtAuthConfig(secret=Secret(material), algorithms=("HS256",))
+            JwtAuthConfig(secret=Secret(material), algorithms=(JwtAlgorithm.HS256,))
 
 
 class TestLeeway:
@@ -203,9 +205,9 @@ class TestKeyMaterialStaysOut:
         [
             ("short-secret-value", lambda key: key.require_hmac_strength(JwtAlgorithm.HS256)),
             (_CURRENT.der_base64(), lambda key: key.require_hmac_strength(JwtAlgorithm.HS256)),
-            ("not-a-key-at-all", lambda key: key.verifying_key(("EdDSA",))),
-            (_CURRENT.private_pem, lambda key: key.verifying_key(("EdDSA",))),
-            (_WEAK_RSA.public_pem, lambda key: key.verifying_key(("RS256",))),
+            ("not-a-key-at-all", lambda key: key.verifying_key((JwtAlgorithm.EDDSA,))),
+            (_CURRENT.private_pem, lambda key: key.verifying_key((JwtAlgorithm.EDDSA,))),
+            (_WEAK_RSA.public_pem, lambda key: key.verifying_key((JwtAlgorithm.RS256,))),
             (_CURRENT.public_pem, lambda key: key.require_signs_with(JwtAlgorithm.EDDSA)),
         ],
         ids=[
@@ -230,11 +232,11 @@ class TestKeyMaterialStaysOut:
         private = "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEI\n-----END PRIVATE KEY-----"
 
         with pytest.raises(ConfigError, match="'k1' holds a private key"):
-            JwtAuthConfig(public_keys={"k1": private}, algorithms=("EdDSA",))
+            JwtAuthConfig(public_keys={"k1": private}, algorithms=(JwtAlgorithm.EDDSA,))
 
     def test_a_public_key_object_never_holds_private_material(self) -> None:
         with pytest.raises(ConfigError, match="A JWT public key holds a private key"):
-            JwtPublicKey(alg="EdDSA", pem=_CURRENT.private_pem)
+            JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.private_pem)
 
     async def test_an_unverifiable_token_logs_its_error_type_only(
         self, jwt_log: CapturedLog, sign: SignToken, verifier: Verifier, bearer: Bearer
@@ -278,15 +280,15 @@ class TestRsaKeySize:
     @pytest.mark.parametrize(
         ("public_keys", "algorithms"),
         [
-            ({"k1": _WEAK_RSA.public_pem}, ("RS256",)),
-            ({"k1": JwtPublicKey(alg="RS256", pem=_WEAK_RSA.public_pem)}, ()),
-            ({"k1": _WEAK_RSA.openssh()}, ("RS256",)),
-            ({"k1": JwtPublicKey(alg="RS256", pem=_WEAK_RSA.openssh())}, ()),
+            ({"k1": _WEAK_RSA.public_pem}, (JwtAlgorithm.RS256,)),
+            ({"k1": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=_WEAK_RSA.public_pem)}, ()),
+            ({"k1": _WEAK_RSA.openssh()}, (JwtAlgorithm.RS256,)),
+            ({"k1": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=_WEAK_RSA.openssh())}, ()),
         ],
         ids=["pem", "typed-pem", "openssh", "typed-openssh"],
     )
     def test_a_short_published_key_is_refused(
-        self, public_keys: dict[str, str | JwtPublicKey], algorithms: tuple[str, ...]
+        self, public_keys: dict[str, str | JwtPublicKey], algorithms: tuple[JwtAlgorithm, ...]
     ) -> None:
         with pytest.raises(ConfigError, match="1024-bit RSA"):
             JwtAuthConfig(public_keys=public_keys, algorithms=algorithms)
@@ -294,7 +296,7 @@ class TestRsaKeySize:
     @pytest.mark.parametrize("text", [_RSA.public_pem, _RSA.openssh()], ids=["pem", "openssh"])
     def test_a_2048_bit_key_loads(self, text: str) -> None:
         """The released verifier accepted OpenSSH lines through PyJWT; they still load."""
-        keys = JwtAuthConfig(public_keys={"k1": text}, algorithms=("RS256",)).keyring()
+        keys = JwtAuthConfig(public_keys={"k1": text}, algorithms=(JwtAlgorithm.RS256,)).keyring()
 
         assert getattr(keys.pick("k1"), "algorithms", None) == ("RS256",)
 
@@ -306,13 +308,17 @@ class TestPublicKeyFit:
         ("public_keys", "algorithms", "match"),
         [
             (
-                {"k1": JwtPublicKey(alg="RS256", pem=_CURRENT.public_pem)},
+                {"k1": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=_CURRENT.public_pem)},
                 (),
                 r"is a OKP key; none of \['RS256'\]",
             ),
-            ({"k1": _CURRENT.public_pem}, ("RS256",), r"is a OKP key; none of \['RS256'\]"),
             (
-                {"k1": JwtPublicKey(alg="ES256", pem=_P384.public_pem)},
+                {"k1": _CURRENT.public_pem},
+                (JwtAlgorithm.RS256,),
+                r"is a OKP key; none of \['RS256'\]",
+            ),
+            (
+                {"k1": JwtPublicKey(alg=JwtAlgorithm.ES256, pem=_P384.public_pem)},
                 (),
                 r"is a P-384 key; none of \['ES256'\]",
             ),
@@ -322,14 +328,16 @@ class TestPublicKeyFit:
     def test_a_key_that_fits_no_algorithm_is_refused(
         self,
         public_keys: dict[str, str | JwtPublicKey],
-        algorithms: tuple[str, ...],
+        algorithms: tuple[JwtAlgorithm, ...],
         match: str,
     ) -> None:
         with pytest.raises(ConfigError, match=match):
             JwtAuthConfig(public_keys=public_keys, algorithms=algorithms)
 
     def test_a_curve_verifies_its_own_algorithm(self) -> None:
-        config = JwtAuthConfig(public_keys={"k1": JwtPublicKey(alg="ES384", pem=_P384.public_pem)})
+        config = JwtAuthConfig(
+            public_keys={"k1": JwtPublicKey(alg=JwtAlgorithm.ES384, pem=_P384.public_pem)}
+        )
 
         assert getattr(config.keyring().pick("k1"), "algorithms", None) == ("ES384",)
 
@@ -337,7 +345,7 @@ class TestPublicKeyFit:
         """The released form shares one list: an RSA key never takes EdDSA, nor the reverse."""
         config = JwtAuthConfig(
             public_keys={"rsa": _RSA.public_pem, "ed": _CURRENT.public_pem},
-            algorithms=("RS256", "PS256", "EdDSA"),
+            algorithms=(JwtAlgorithm.RS256, JwtAlgorithm.PS256, JwtAlgorithm.EDDSA),
         )
 
         keys = config.keyring()
@@ -350,7 +358,9 @@ class TestPublicKeyFit:
     def test_the_keyring_holds_the_keys_as_checked(self) -> None:
         """Validation runs when the keyring is built, so a dict changed after
         construction cannot slip a weak key past the RSA floor."""
-        config = JwtAuthConfig(public_keys={"k1": _RSA.public_pem}, algorithms=("RS256",))
+        config = JwtAuthConfig(
+            public_keys={"k1": _RSA.public_pem}, algorithms=(JwtAlgorithm.RS256,)
+        )
         config.public_keys["k1"] = _WEAK_RSA.public_pem
 
         with pytest.raises(ConfigError, match="1024-bit RSA"):
@@ -358,7 +368,7 @@ class TestPublicKeyFit:
 
     def test_a_malformed_pem_is_refused_without_keeping_the_parser_error(self) -> None:
         broken = "-----BEGIN PUBLIC KEY-----\nnot base64\n-----END PUBLIC KEY-----"
-        entry = JwtPublicKey(alg="EdDSA", pem=broken)
+        entry = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=broken)
 
         with pytest.raises(ConfigError, match="is not a PEM or OpenSSH public key") as refused:
             JwtAuthConfig(public_keys={"k1": entry})
@@ -368,25 +378,29 @@ class TestPublicKeyFit:
 
 class TestPublicKeyForms:
     def test_the_two_forms_never_mix(self) -> None:
-        typed = JwtPublicKey(alg="EdDSA", pem=_CURRENT.public_pem)
+        typed = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.public_pem)
 
         with pytest.raises(ConfigError, match="not both"):
-            JwtAuthConfig(public_keys={"a": _CURRENT.public_pem, "b": typed}, algorithms=("EdDSA",))
+            JwtAuthConfig(
+                public_keys={"a": _CURRENT.public_pem, "b": typed}, algorithms=(JwtAlgorithm.EDDSA,)
+            )
 
     def test_algorithms_beside_typed_keys_is_refused(self) -> None:
-        typed = JwtPublicKey(alg="EdDSA", pem=_CURRENT.public_pem)
+        typed = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.public_pem)
 
         with pytest.raises(ConfigError, match="remove it"):
-            JwtAuthConfig(public_keys={"a": typed}, algorithms=("EdDSA",))
+            JwtAuthConfig(public_keys={"a": typed}, algorithms=(JwtAlgorithm.EDDSA,))
 
     @pytest.mark.parametrize(
         "public_keys",
         [{"  ": _CURRENT.public_pem}, {"k1": "  "}],
         ids=["blank-key-id", "blank-material"],
     )
-    def test_an_entry_needs_a_key_id_and_material(self, public_keys: dict[str, str]) -> None:
+    def test_an_entry_needs_a_key_id_and_material(
+        self, public_keys: dict[str, str | JwtPublicKey]
+    ) -> None:
         with pytest.raises(ConfigError, match="need a key id and material"):
-            JwtAuthConfig(public_keys=public_keys, algorithms=("EdDSA",))
+            JwtAuthConfig(public_keys=public_keys, algorithms=(JwtAlgorithm.EDDSA,))
 
     def test_pem_text_keys_need_algorithms(self) -> None:
         with pytest.raises(ConfigError, match="non-empty 'algorithms'"):
@@ -394,28 +408,30 @@ class TestPublicKeyForms:
 
     def test_a_public_key_never_takes_a_symmetric_algorithm(self) -> None:
         with pytest.raises(ConfigError, match="needs a 'secret'"):
-            JwtPublicKey(alg="HS256", pem=_CURRENT.public_pem)
+            JwtPublicKey(alg=JwtAlgorithm.HS256, pem=_CURRENT.public_pem)
 
     def test_the_typed_form_decodes_from_yaml_values(self) -> None:
         settings = {"public_keys": {"a": {"alg": "EdDSA", "pem": _CURRENT.public_pem}}}
 
         config = convert_config(settings, JwtAuthConfig, strict=True)
 
-        assert config.public_keys == {"a": JwtPublicKey(alg="EdDSA", pem=_CURRENT.public_pem)}
+        assert config.public_keys == {
+            "a": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.public_pem)
+        }
 
     def test_a_fido_sk_key_is_refused(self) -> None:
         """An ``sk-`` key signs another message format: it could never verify a JWT."""
         fido = "sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29t x"
 
         with pytest.raises(ConfigError, match="is not a PEM or OpenSSH public key"):
-            JwtAuthConfig(public_keys={"k": fido}, algorithms=("EdDSA",))
+            JwtAuthConfig(public_keys={"k": fido}, algorithms=(JwtAlgorithm.EDDSA,))
 
     async def test_a_comment_naming_a_private_key_is_still_a_public_key(
         self, sign: SignToken, bearer: Bearer
     ) -> None:
         """The released verifier accepted it: only a PEM private header is refused."""
         config = JwtAuthConfig(
-            public_keys={"k": _CURRENT.openssh("PRIVATE KEY")}, algorithms=("EdDSA",)
+            public_keys={"k": _CURRENT.openssh("PRIVATE KEY")}, algorithms=(JwtAlgorithm.EDDSA,)
         )
         token = sign(_CURRENT.private_key, "EdDSA", headers={"kid": "k"}, sub="u")
 
@@ -428,7 +444,7 @@ class TestPublicKeyForms:
     ) -> None:
         """The checked key object verifies, so padding cannot split check and use."""
         config = JwtAuthConfig(
-            public_keys={"k": "\n  " + _CURRENT.openssh()}, algorithms=("EdDSA",)
+            public_keys={"k": "\n  " + _CURRENT.openssh()}, algorithms=(JwtAlgorithm.EDDSA,)
         )
         token = sign(_CURRENT.private_key, "EdDSA", headers={"kid": "k"})
 
@@ -450,13 +466,13 @@ class TestJwtAuthenticatorKeySelection:
 
     @pytest.mark.parametrize(
         ("key", "algorithm", "kid"),
-        [(_RSA, "RS256", "rsa"), (_CURRENT, "EdDSA", "ed")],
+        [(_RSA, JwtAlgorithm.RS256, "rsa"), (_CURRENT, JwtAlgorithm.EDDSA, "ed")],
         ids=["rsa", "ed25519"],
     )
     async def test_a_rotation_can_change_the_key_type(
         self,
         key: KeyMaterial,
-        algorithm: str,
+        algorithm: JwtAlgorithm,
         kid: str,
         sign: SignToken,
         verifier: Verifier,
@@ -465,8 +481,8 @@ class TestJwtAuthenticatorKeySelection:
         """Each key names its algorithm, so RSA and EdDSA keys overlap under two kids."""
         authenticator = verifier(
             {
-                "rsa": JwtPublicKey(alg="RS256", pem=_RSA.public_pem),
-                "ed": JwtPublicKey(alg="EdDSA", pem=_CURRENT.public_pem),
+                "rsa": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=_RSA.public_pem),
+                "ed": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.public_pem),
             },
             (),
         )
@@ -479,7 +495,9 @@ class TestJwtAuthenticatorKeySelection:
         self, sign: SignToken, verifier: Verifier, bearer: Bearer
     ) -> None:
         """RFC 8725 section 3.1: a PS256 token is refused by a key published for RS256."""
-        authenticator = verifier({"rsa": JwtPublicKey(alg="RS256", pem=_RSA.public_pem)}, ())
+        authenticator = verifier(
+            {"rsa": JwtPublicKey(alg=JwtAlgorithm.RS256, pem=_RSA.public_pem)}, ()
+        )
 
         token = sign(_RSA.private_key, "PS256", headers={"kid": "rsa"})
 
@@ -510,7 +528,9 @@ class TestJwtAuthenticatorKeySelection:
     async def test_a_kid_that_is_not_a_string_matches_nothing(
         self, kid: object, sign: SignToken, verifier: Verifier, bearer: Bearer
     ) -> None:
-        authenticator = verifier({"1": JwtPublicKey(alg="EdDSA", pem=_CURRENT.public_pem)}, ())
+        authenticator = verifier(
+            {"1": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=_CURRENT.public_pem)}, ()
+        )
         _, payload, signature = sign(_CURRENT.private_key, "EdDSA").split(".")
         header = json.dumps({"alg": "EdDSA", "typ": "JWT", "kid": kid}).encode()
         forged = base64.urlsafe_b64encode(header).rstrip(b"=").decode()
@@ -521,7 +541,9 @@ class TestJwtAuthenticatorKeySelection:
         self, sign: SignToken, bearer: Bearer
     ) -> None:
         """The allowlist is copied on construction: frozen stops rebinding, not mutation."""
-        config = JwtAuthConfig(public_keys={KID: _CURRENT.public_pem}, algorithms=("EdDSA",))
+        config = JwtAuthConfig(
+            public_keys={KID: _CURRENT.public_pem}, algorithms=(JwtAlgorithm.EDDSA,)
+        )
         authenticator = JwtAuthenticator(config)
         config.public_keys["injected"] = _ROTATED.public_pem
 
@@ -534,7 +556,9 @@ class TestJwtAuthenticatorKeySelection:
         self, encode: Callable[[object], object]
     ) -> None:
         """A config a dump cannot encode breaks every diagnostic that reports it."""
-        config = JwtAuthConfig(public_keys={KID: _CURRENT.public_pem}, algorithms=("EdDSA",))
+        config = JwtAuthConfig(
+            public_keys={KID: _CURRENT.public_pem}, algorithms=(JwtAlgorithm.EDDSA,)
+        )
 
         assert encode(config)
 
@@ -557,13 +581,15 @@ class TestSecretPathErrors:
     def test_a_blank_file_is_a_config_error(self, tmp_path: Path) -> None:
         blank = tmp_path / "blank"
         blank.write_text("\n")
-        config = JwtAuthConfig(secret_path=str(blank), algorithms=("HS256",))
+        config = JwtAuthConfig(secret_path=str(blank), algorithms=(JwtAlgorithm.HS256,))
 
         with pytest.raises(ConfigError, match="'secret_path' is blank"):
             config.keyring()
 
     def test_an_unreadable_file_names_the_setting_not_the_path(self, tmp_path: Path) -> None:
-        config = JwtAuthConfig(secret_path=str(tmp_path / "absent.key"), algorithms=("HS256",))
+        config = JwtAuthConfig(
+            secret_path=str(tmp_path / "absent.key"), algorithms=(JwtAlgorithm.HS256,)
+        )
 
         with pytest.raises(ConfigError) as refused:
             config.keyring()
@@ -574,7 +600,7 @@ class TestSecretPathErrors:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         without_extra(monkeypatch, ["fsspec"], ())
-        config = JwtAuthConfig(secret_path="s3://keys/jwt", algorithms=("HS256",))
+        config = JwtAuthConfig(secret_path="s3://keys/jwt", algorithms=(JwtAlgorithm.HS256,))
 
         with pytest.raises(ConfigError, match=r"loom-kernel\[config\]"):
             config.keyring()

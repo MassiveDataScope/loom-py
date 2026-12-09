@@ -19,6 +19,7 @@ from loom.core.identity import Identity
 from loom.http.auth.abc import Authenticator, RequestCredentials
 from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
 from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.keys import JwtAlgorithm
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE
 from tests.helpers.asgi import AsgiRecorder
@@ -189,7 +190,10 @@ class Verifier(Protocol):
     """
 
     def __call__(
-        self, public_keys: Mapping[str, str | JwtPublicKey], /, algorithms: tuple[str, ...] = ...
+        self,
+        public_keys: Mapping[str, str | JwtPublicKey],
+        /,
+        algorithms: tuple[JwtAlgorithm, ...] = ...,
     ) -> JwtAuthenticator: ...
 
 

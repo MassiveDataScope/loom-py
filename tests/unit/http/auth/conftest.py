@@ -18,6 +18,7 @@ from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.issuer import JwtIssuer
 from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.keys import JwtAlgorithm
 from loom.http.auth.middleware import AuthenticationMiddleware, JwtAuthMiddleware
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE, TEST_ISSUER
@@ -158,7 +159,9 @@ def bearer() -> Bearer:
 
 @pytest.fixture
 def issuer_config() -> IssuerConfig:
-    def config(key: str, algorithm: str = "EdDSA", /, **overrides: Any) -> JwtIssuerConfig:
+    def config(
+        key: str, algorithm: str = JwtAlgorithm.EDDSA, /, **overrides: Any
+    ) -> JwtIssuerConfig:
         settings: dict[str, Any] = {
             "signing_key": Secret(key),
             "algorithm": algorithm,
@@ -197,7 +200,9 @@ def ed25519() -> KeyMaterial:
 @pytest.fixture
 def verifier() -> Verifier:
     def build(
-        public_keys: Mapping[str, str | JwtPublicKey], /, algorithms: tuple[str, ...] = ("EdDSA",)
+        public_keys: Mapping[str, str | JwtPublicKey],
+        /,
+        algorithms: tuple[JwtAlgorithm, ...] = (JwtAlgorithm.EDDSA,),
     ) -> JwtAuthenticator:
         config = make(
             JwtAuthConfig,

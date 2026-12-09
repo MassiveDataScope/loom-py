@@ -17,6 +17,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.model.redaction import Secret
 from loom.http.auth.config import JwtAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.keys import JwtAlgorithm
 from loom.http.auth.middleware import JwtAuthMiddleware
 from loom.testing.jwt_auth import TEST_AUDIENCE, JwtTestAuth
 from tests.helpers.asgi import RecordingApp
@@ -50,12 +51,21 @@ class TestJwtConfigValidation:
         ("settings", "match"),
         [
             (
-                {"public_keys": {"k1": "-----BEGIN PUBLIC KEY-----"}, "algorithms": ("HS256",)},
+                {
+                    "public_keys": {"k1": "-----BEGIN PUBLIC KEY-----"},
+                    "algorithms": (JwtAlgorithm.HS256,),
+                },
                 "exactly one of 'secret', 'secret_path' or 'public_keys'",
             ),
-            ({"algorithms": ("HS256", "none")}, "'none' JWT algorithm is always forbidden"),
+            (
+                {"algorithms": (JwtAlgorithm.HS256, "none")},
+                "'none' JWT algorithm is always forbidden",
+            ),
             ({"algorithms": ()}, "exactly one algorithm"),
-            ({"algorithms": ("RS256",)}, "'RS256' needs 'public_keys', not 'secret_path'"),
+            (
+                {"algorithms": (JwtAlgorithm.RS256,)},
+                "'RS256' needs 'public_keys', not 'secret_path'",
+            ),
         ],
         ids=["two-key-sources", "none-among-others", "empty-allowlist", "rs-with-a-secret"],
     )
@@ -68,9 +78,15 @@ class TestJwtConfigValidation:
     @pytest.mark.parametrize(
         ("settings", "match"),
         [
-            ({"algorithms": ("HS256",)}, "exactly one of 'secret', 'secret_path' or 'public_keys'"),
             (
-                {"public_keys": {"k1": "-----BEGIN PUBLIC KEY-----"}, "algorithms": ("HS256",)},
+                {"algorithms": (JwtAlgorithm.HS256,)},
+                "exactly one of 'secret', 'secret_path' or 'public_keys'",
+            ),
+            (
+                {
+                    "public_keys": {"k1": "-----BEGIN PUBLIC KEY-----"},
+                    "algorithms": (JwtAlgorithm.HS256,),
+                },
                 "'HS256' needs 'secret', not 'public_keys'",
             ),
         ],
@@ -207,7 +223,7 @@ class TestJwtConfigHidesTheSecret:
     def test_a_secret_in_the_config_is_masked(
         self, shown: Callable[[JwtAuthConfig], str], jwt_auth: JwtTestAuth
     ) -> None:
-        config = JwtAuthConfig(secret=Secret(jwt_auth.secret), algorithms=("HS256",))
+        config = JwtAuthConfig(secret=Secret(jwt_auth.secret), algorithms=(JwtAlgorithm.HS256,))
 
         assert jwt_auth.secret not in shown(config)
 
@@ -215,18 +231,20 @@ class TestJwtConfigHidesTheSecret:
     def test_an_encoder_that_does_not_know_the_secret_refuses_it(
         self, encode: Callable[[object], object], jwt_auth: JwtTestAuth
     ) -> None:
-        config = JwtAuthConfig(secret=Secret(jwt_auth.secret), algorithms=("HS256",))
+        config = JwtAuthConfig(secret=Secret(jwt_auth.secret), algorithms=(JwtAlgorithm.HS256,))
 
         with pytest.raises(TypeError, match="type Secret is unsupported"):
             encode(config)
 
     def test_a_secret_given_as_plain_text_is_refused(self, jwt_auth: JwtTestAuth) -> None:
         with pytest.raises(TypeError, match="secret must be Secret"):
-            JwtAuthConfig(secret=jwt_auth.secret, algorithms=("HS256",))  # type: ignore[arg-type]
+            JwtAuthConfig(secret=jwt_auth.secret, algorithms=(JwtAlgorithm.HS256,))  # type: ignore[arg-type]
 
     def test_an_unreadable_secret_path_chains_no_os_error(self, tmp_path: Path) -> None:
         """``from None`` matters: an ``OSError`` in a chained traceback would print the path."""
-        config = JwtAuthConfig(secret_path=str(tmp_path / "absent.key"), algorithms=("HS256",))
+        config = JwtAuthConfig(
+            secret_path=str(tmp_path / "absent.key"), algorithms=(JwtAlgorithm.HS256,)
+        )
 
         with pytest.raises(ConfigError, match="FileNotFoundError") as caught:
             config.keyring()

@@ -27,6 +27,7 @@ from loom.http.auth.config import (
 )
 from loom.http.auth.issuer import JwtIssuer
 from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.keys import JwtAlgorithm
 from loom.http.event import HttpEvent
 from loom.testing.jwt_auth import TEST_AUDIENCE, TEST_ISSUER, JwtTestAuth
 from tests.helpers.loggers import CapturedLog, install_subject_key, user_hash
@@ -59,7 +60,7 @@ class TestForIssuer:
             config.roles_claim,
             config.accepted_types,
         ) == (
-            {KID: JwtPublicKey(alg="EdDSA", pem=ed25519.public_pem)},
+            {KID: JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=ed25519.public_pem)},
             (),
             TEST_AUDIENCE,
             TEST_ISSUER,
@@ -69,11 +70,11 @@ class TestForIssuer:
 
     @pytest.mark.parametrize(
         ("key", "algorithm"),
-        [(KeyMaterial.ed25519().private_pem, "EdDSA"), (_HS256_KEY, "HS256")],
+        [(KeyMaterial.ed25519().private_pem, JwtAlgorithm.EDDSA), (_HS256_KEY, JwtAlgorithm.HS256)],
         ids=["ed25519", "hs256"],
     )
     async def test_verifies_what_the_issuer_mints(
-        self, key: str, algorithm: str, issuer_config: IssuerConfig, bearer: Bearer
+        self, key: str, algorithm: JwtAlgorithm, issuer_config: IssuerConfig, bearer: Bearer
     ) -> None:
         issuing = issuer_config(key, algorithm, typ="at+jwt")
         verifier = JwtAuthenticator(JwtAuthConfig.for_issuer(issuing))
@@ -93,14 +94,14 @@ class TestForIssuer:
     def test_previous_key_stays_published(
         self, issuer_config: IssuerConfig, ed25519: KeyMaterial
     ) -> None:
-        previous = JwtPublicKey(alg="EdDSA", pem=KeyMaterial.ed25519().public_pem)
+        previous = JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=KeyMaterial.ed25519().public_pem)
 
         config = JwtAuthConfig.for_issuer(
             issuer_config(ed25519.private_pem, kid="2026-09"), previous_keys={"2026-08": previous}
         )
 
         assert config.public_keys == {
-            "2026-09": JwtPublicKey(alg="EdDSA", pem=ed25519.public_pem),
+            "2026-09": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=ed25519.public_pem),
             "2026-08": previous,
         }
 
@@ -122,7 +123,7 @@ class TestForIssuer:
     def test_reusing_the_issuer_kid_is_refused(
         self, issuer_config: IssuerConfig, ed25519: KeyMaterial
     ) -> None:
-        previous = {KID: JwtPublicKey(alg="EdDSA", pem=KeyMaterial.ed25519().public_pem)}
+        previous = {KID: JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=KeyMaterial.ed25519().public_pem)}
 
         with pytest.raises(ConfigError, match="reuses the issuer kid"):
             JwtAuthConfig.for_issuer(issuer_config(ed25519.private_pem), previous_keys=previous)
@@ -130,7 +131,7 @@ class TestForIssuer:
     def test_a_symmetric_issuer_shares_its_secret(
         self, issuer_config: IssuerConfig, jwt_auth: JwtTestAuth
     ) -> None:
-        issuer = issuer_config(jwt_auth.secret, "HS256")
+        issuer = issuer_config(jwt_auth.secret, JwtAlgorithm.HS256)
 
         config = JwtAuthConfig.for_issuer(issuer)
 
@@ -139,11 +140,13 @@ class TestForIssuer:
     def test_previous_keys_are_refused_for_a_symmetric_issuer(
         self, issuer_config: IssuerConfig, jwt_auth: JwtTestAuth
     ) -> None:
-        previous = {"old": JwtPublicKey(alg="EdDSA", pem=KeyMaterial.ed25519().public_pem)}
+        previous = {
+            "old": JwtPublicKey(alg=JwtAlgorithm.EDDSA, pem=KeyMaterial.ed25519().public_pem)
+        }
 
         with pytest.raises(ConfigError, match="asymmetric issuer only"):
             JwtAuthConfig.for_issuer(
-                issuer_config(jwt_auth.secret, "HS256"), previous_keys=previous
+                issuer_config(jwt_auth.secret, JwtAlgorithm.HS256), previous_keys=previous
             )
 
 
@@ -193,7 +196,9 @@ class TestJwtIssuer:
         assert pyjwt.get_unverified_header(issued.token)["kid"] == KID
 
     def test_the_issuer_stamps_the_configured_type(self, issuer_config: IssuerConfig) -> None:
-        token = JwtIssuer(issuer_config(_HS256_KEY, "HS256", typ="at+jwt")).issue(ADA).token
+        token = (
+            JwtIssuer(issuer_config(_HS256_KEY, JwtAlgorithm.HS256, typ="at+jwt")).issue(ADA).token
+        )
 
         assert pyjwt.get_unverified_header(token)["typ"] == "at+jwt"
 
@@ -293,7 +298,7 @@ class TestIssuerKeepsTheKeySecret:
     )
     @pytest.mark.parametrize(
         ("key", "algorithm"),
-        [(KeyMaterial.ed25519().private_pem, "EdDSA"), (_HS256_KEY, "HS256")],
+        [(KeyMaterial.ed25519().private_pem, JwtAlgorithm.EDDSA), (_HS256_KEY, JwtAlgorithm.HS256)],
         ids=["ed25519", "hs256"],
     )
     def test_the_config_never_shows_the_key(
@@ -342,7 +347,7 @@ class TestJwtIssuerConfig:
     def test_symmetric_signing_takes_a_shared_secret(
         self, issuer_config: IssuerConfig, jwt_auth: JwtTestAuth
     ) -> None:
-        assert issuer_config(jwt_auth.secret, "HS256").algorithm == "HS256"
+        assert issuer_config(jwt_auth.secret, JwtAlgorithm.HS256).algorithm == "HS256"
 
     @pytest.mark.parametrize(
         ("overrides", "match"),
@@ -352,8 +357,8 @@ class TestJwtIssuerConfig:
             ({"algorithm": " HS256"}, "algorithm"),
             ({"algorithm": "RS257"}, "algorithm"),
             ({"algorithm": "not-an-algorithm"}, "algorithm"),
-            ({"algorithm": "HS256"}, "not a shared secret; HS256 needs the raw secret"),
-            ({"algorithm": "RS256"}, r"is a OKP key; none of \['RS256'\]"),
+            ({"algorithm": JwtAlgorithm.HS256}, "not a shared secret; HS256 needs the raw secret"),
+            ({"algorithm": JwtAlgorithm.RS256}, r"is a OKP key; none of \['RS256'\]"),
             ({"audience": "  "}, "audience"),
             ({"issuer": "  "}, "issuer"),
             ({"roles_claim": None}, "roles_claim"),
@@ -400,14 +405,14 @@ class TestJwtIssuerConfig:
     @pytest.mark.parametrize(
         ("key", "algorithm", "match"),
         [
-            (_HS256_KEY, "EdDSA", "EdDSA needs a PEM private key"),
-            (KeyMaterial.ed25519().public_pem, "EdDSA", "EdDSA needs a PEM private key"),
+            (_HS256_KEY, JwtAlgorithm.EDDSA, "EdDSA needs a PEM private key"),
+            (KeyMaterial.ed25519().public_pem, JwtAlgorithm.EDDSA, "EdDSA needs a PEM private key"),
             (
                 KeyMaterial.ec(ec.SECP384R1()).private_pem,
-                "ES256",
+                JwtAlgorithm.ES256,
                 r"is a P-384 key; none of \['ES256'\]",
             ),
-            (KeyMaterial.rsa(1024).private_pem, "RS256", "1024-bit RSA"),
+            (KeyMaterial.rsa(1024).private_pem, JwtAlgorithm.RS256, "1024-bit RSA"),
             ("short", "HS999", "algorithm"),
         ],
         ids=["shared-secret", "public-key", "curve-of-another-algorithm", "weak-rsa", "alg-first"],
@@ -429,7 +434,7 @@ class TestJwtIssuerConfig:
 
     def test_a_blank_secret_is_refused(self, issuer_config: IssuerConfig) -> None:
         with pytest.raises(ValueError, match="must not be empty"):
-            issuer_config(" " * 40, "HS256")
+            issuer_config(" " * 40, JwtAlgorithm.HS256)
 
     def test_the_mandatory_fields_have_no_empty_default(self) -> None:
         with pytest.raises(TypeError, match="Missing required argument 'algorithm'"):
