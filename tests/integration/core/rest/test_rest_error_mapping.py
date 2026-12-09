@@ -10,10 +10,10 @@ inject the failures. FastAPI wraps the error under the ``detail`` key.
 from __future__ import annotations
 
 from http import HTTPStatus
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from loom.core.errors import Conflict, Forbidden, NotFound
@@ -115,7 +115,7 @@ class TestMalformedBody:
     ) -> None:
         """The router's own refusal keys its detail like a mapped error."""
         recorder = HttpExceptionRecorder()
-        product_client.app.add_exception_handler(HTTPException, recorder)  # type: ignore[attr-defined]
+        cast(FastAPI, product_client.app).add_exception_handler(HTTPException, recorder)
 
         product_client.post("/products/", content=b"{not json")
 
