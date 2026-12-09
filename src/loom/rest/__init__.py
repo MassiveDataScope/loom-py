@@ -1,4 +1,4 @@
-"""Declared REST resources: interfaces, routes, discovery, selection and compilation.
+"""The REST layer: interface declarations, route selection and compilation, and their HTTP serving.
 
 Import each name from the module that defines it.
 """

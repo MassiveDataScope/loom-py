@@ -20,8 +20,9 @@ from loom.core.errors.codes import ErrorCode
 from loom.core.identity import reset_identity, set_identity
 from loom.core.log_names import LogField
 from loom.http.asgi import HttpErrorResponse
-from loom.rest.auth.abc import AuthenticationUnavailable, Authenticator, RequestCredentials
+from loom.rest.auth.abc import Authenticator, RequestCredentials
 from loom.rest.auth.config import JwtAuthConfig
+from loom.rest.auth.errors import AuthenticationUnavailable
 from loom.rest.auth.jwt import JwtAuthenticator
 from loom.rest.constants import BEARER_CHALLENGE
 from loom.rest.event import RestEvent
@@ -67,7 +68,7 @@ class AuthenticationMiddleware:
        and restores the previous one in a ``finally`` — without it, a reused
        worker task would inherit the previous caller.
     5. When the authenticator raises
-       :class:`~loom.rest.auth.abc.AuthenticationUnavailable`, answers ``503``
+       :class:`~loom.rest.auth.errors.AuthenticationUnavailable`, answers ``503``
        with the standard error body and a fixed message, and logs the cause at
        ``WARNING``.  Any other exception propagates unchanged.
 

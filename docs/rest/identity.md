@@ -349,7 +349,7 @@ without `custom: true`, `custom: true` without an `authenticator`, and
   whether the caller exists at all.
 - Returning `None` is a refusal. It carries no reason on purpose: the `401` must not
   say which part of the credentials failed.
-- Raising {class}`~loom.rest.auth.abc.AuthenticationUnavailable` means the credentials
+- Raising {class}`~loom.rest.auth.errors.AuthenticationUnavailable` means the credentials
   cannot be checked right now — the identity provider's key set, the key store or a
   revocation list is unreachable. The request answers `503` with
   `code: service_unavailable`, a fixed message and the `trace_id`, and no
