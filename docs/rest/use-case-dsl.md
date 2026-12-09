@@ -970,6 +970,10 @@ the Python route, declare the same `(method, path)` in YAML, and there is no
 collision because the Python route is no longer in the set by the time the
 check runs.
 
+Disabling only hides a route: its use case stays in the registry of every
+composition, runs by key, and is still checked against the store. An
+interface's `include` is the only way to leave a generated operation out.
+
 An entry matching no Python-declared route aborts startup instead of doing
 nothing: a silent no-op would leave an operator believing a route is gone
 when it is still being served.

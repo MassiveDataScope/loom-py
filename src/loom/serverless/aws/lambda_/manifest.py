@@ -10,7 +10,7 @@ from __future__ import annotations
 import contextlib
 import re
 from collections.abc import Generator, Iterator, Mapping
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
 import msgspec
 
@@ -34,9 +34,6 @@ from loom.serverless.aws.lambda_.functions import (
 )
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
 from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
-
-if TYPE_CHECKING:
-    from loom.rest.discovery import RestRoutes
 
 MANIFEST_VERSION: Final = 3
 """Version of the manifest's schema; a change a consumer must handle bumps it."""
@@ -101,11 +98,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         for queue, config in queues.items():
             _literal(f"sqs.queues.{queue}.url", config.url)
         check_triggers(project)
-        from loom.rest.discovery import RestRoutes
-
-        with _ManifestBuilder.composed("app.rest declarations"):
-            routes = RestRoutes(project)
-        builder = _ManifestBuilder(project, routes, declared.functions, queues)
+        builder = _ManifestBuilder(project, declared.functions, queues)
         return cls(
             manifest_version=MANIFEST_VERSION,
             environment=str(project.environment),
@@ -117,20 +110,30 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
 
 
 class _ManifestBuilder:
-    """Describe functions from one validated project and deployment configuration."""
+    """Describe functions from one validated project and deployment configuration.
+
+    The application's REST declarations are read once, when the builder is
+    made, as every function reads them when it starts.
+
+    Raises:
+        ConfigError: A REST declaration is invalid, reported against
+            ``app.rest declarations``.
+    """
 
     def __init__(
         self,
         project: Project,
-        routes: RestRoutes,
         functions: Mapping[str, LambdaFunction],
         queues: Mapping[str, QueueConfig],
     ) -> None:
+        from loom.rest.discovery import RestRoutes
+
         self._project = project
-        self._routes = routes
         self._functions = functions
         self._document = project.config.document()
         self._queues = queues
+        with self._composed("app.rest declarations"):
+            self._routes = RestRoutes(project)
 
     def function(self, name: str, function: LambdaFunction) -> FunctionManifest:
         """Describe the function *name* and the resources its trigger uses."""
@@ -139,7 +142,7 @@ class _ManifestBuilder:
         trigger = function.trigger
         event: dict[str, Any]
         if isinstance(trigger, HttpTrigger):
-            with self.composed(f"lambda.functions.{name}"):
+            with self._composed(f"lambda.functions.{name}"):
                 event = self._http_event(name)
         elif isinstance(trigger, EventTrigger) and not trigger.is_queued:
             event = self._direct_event(trigger)
@@ -201,9 +204,8 @@ class _ManifestBuilder:
             },
         }
 
-    @staticmethod
     @contextlib.contextmanager
-    def composed(where: str) -> Generator[None]:
+    def _composed(self, where: str) -> Generator[None]:
         """Report what startup would refuse as a ``ConfigError`` naming *where*."""
         from loom.rest.selection import InterfaceCompilationError
 

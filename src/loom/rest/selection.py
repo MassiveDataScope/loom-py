@@ -15,7 +15,7 @@ import operator
 import typing
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from http import HTTPStatus
 from typing import Any, NamedTuple, Self
 
@@ -77,6 +77,7 @@ class ExecuteSignature:
 
     use_case: type[UseCase[Any, Any, Any]]
 
+    @functools.cached_property
     def param_types(self) -> tuple[tuple[str, Any], ...]:
         """Named parameters in signature order, with raw annotations as fallback."""
         signature = inspect.signature(self.use_case.execute)
@@ -87,13 +88,12 @@ class ExecuteSignature:
             if name != "self" and param.kind not in variadic
         )
 
+    @functools.cached_property
     def result_types(self) -> tuple[Any, Any]:
-        """The result types for the route status and for ``201``.
+        """The result type answered with the route's status, and the one answered with ``201``.
 
-        Returns:
-            The result type without ``Created``, answered with the route's
-            status, and the type ``Created`` wraps, answered with ``201``; that
-            second item is ``None`` when the result names no ``Created``.
+        The first is the result without ``Created``; the second is the type
+        ``Created`` wraps, or ``None`` when the result names no ``Created``.
 
         Raises:
             InterfaceCompilationError: ``Created`` appears more than once, is not
@@ -142,7 +142,7 @@ class KeyedRoute:
                 declares status ``201`` while its use case returns ``Created``.
         """
         keyed = cls(RouteKey.from_route(interface, route), route, ExecuteSignature(route.use_case))
-        _, created_type = keyed.signature.result_types()
+        _, created_type = keyed.signature.result_types
         if created_type is not None and route.status_code == HTTPStatus.CREATED:
             raise InterfaceCompilationError(
                 f"{interface.__qualname__}: route {keyed.written_label} has status_code 201 "
@@ -202,6 +202,11 @@ class DeclaredInterface:
         return cls(interface, tuple(routes.values()))
 
     @property
+    def keys(self) -> frozenset[RouteKey]:
+        """The key of every declared route."""
+        return frozenset(keyed.key for keyed in self.routes)
+
+    @property
     def use_cases(self) -> tuple[type[UseCase[Any, Any, Any]], ...]:
         """The use cases of every declared route, each once, first seen first."""
         return tuple(dict.fromkeys(keyed.route.use_case for keyed in self.routes))
@@ -210,6 +215,9 @@ class DeclaredInterface:
 @dataclass(frozen=True, slots=True)
 class ServedInterface:
     """A declaration one composition serves, with the routes it disables.
+
+    *disabled* holds only keys the declaration declares, so two selections of
+    one declaration are equal when they serve the same routes.
 
     Attributes:
         served: The declared routes that are not disabled, in declaration order.
@@ -244,19 +252,21 @@ class RouteSelection:
     config: tuple[ServedInterface, ...] = ()
 
     def __post_init__(self) -> None:
+        pillars = ((_RouteOrigin.PYTHON, self.python), (_RouteOrigin.CONFIG, self.config))
+        routes = (
+            (origin, served, keyed)
+            for origin, interfaces in pillars
+            for served in interfaces
+            for keyed in served.served
+        )
         seen: dict[RouteKey, _SeenRoute] = {}
-        for origin, interfaces in (
-            (_RouteOrigin.PYTHON, self.python),
-            (_RouteOrigin.CONFIG, self.config),
-        ):
-            for served in interfaces:
-                incoming = _SeenRoute(origin, f"{origin.value} ({served.interface.__qualname__})")
-                for keyed in served.served:
-                    if keyed.key in seen:
-                        raise InterfaceCompilationError(
-                            seen[keyed.key].collision_message(keyed.key, incoming)
-                        )
-                    seen[keyed.key] = incoming
+        for origin, served, keyed in routes:
+            incoming = _SeenRoute(origin, served.interface.__qualname__)
+            if keyed.key in seen:
+                raise InterfaceCompilationError(
+                    seen[keyed.key].collision_message(keyed.key, incoming)
+                )
+            seen[keyed.key] = incoming
 
     @property
     def interfaces(self) -> tuple[ServedInterface, ...]:
@@ -269,7 +279,7 @@ class RouteSelection:
         return tuple(keyed.key for served in self.interfaces for keyed in served.served)
 
 
-class _RouteOrigin(Enum):
+class _RouteOrigin(StrEnum):
     """Which pillar declared a route — the label a collision error names.
 
     Python-declared interfaces are selected first, so they always win this
@@ -286,11 +296,16 @@ class _SeenRoute(NamedTuple):
     Args:
         origin: Origin that declared this route — used to pick the right
             advice when a later route collides with this one.
-        label: Human-readable ``"{origin} ({interface})"`` used in the error.
+        interface: The qualified name of the interface that declared it.
     """
 
     origin: _RouteOrigin
-    label: str
+    interface: str
+
+    @property
+    def label(self) -> str:
+        """The origin and the interface, as a collision error names them."""
+        return f"{self.origin} ({self.interface})"
 
     def collision_message(self, key: RouteKey, duplicate: _SeenRoute) -> str:
         """Describe a route collision and the resolution for its origins."""
@@ -376,7 +391,7 @@ class RouteSources:
         targets = self._disabled_targets(disabled)
         return RouteSelection(
             python=tuple(
-                ServedInterface(declared, targets)
+                ServedInterface(declared, targets & declared.keys)
                 for declared in self.python
                 if served is None or declared.interface in served
             ),
@@ -399,7 +414,7 @@ class RouteSources:
         targets = frozenset(RouteKey(method.upper(), path) for method, path in disabled)
         if not targets:
             return targets
-        declared = {keyed.key for interface in self.python for keyed in interface.routes}
+        declared = frozenset(key for interface in self.python for key in interface.keys)
         unmatched = targets - declared
         if unmatched:
             rendered = ", ".join(key.label for key in sorted(unmatched))

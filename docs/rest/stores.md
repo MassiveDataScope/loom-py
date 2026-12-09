@@ -242,9 +242,9 @@ protocol, and each auto-CRUD operation declares the protocol it needs.
 
 Startup verifies that the model's mapped repository serves each generated route's
 contract. An interface with an empty `include` declares every operation its primary
-key can address. For DynamoDB, use `include = ("get", "create", "update", "delete")`
-or disable the Python HTTP list route in `app.rest.disable_routes`. Use `include`
-when the interface also serves a Celery worker.
+key can address. For DynamoDB, use `include = ("get", "create", "update", "delete")`:
+`include` is the only remedy. Disabling the route in `app.rest.disable_routes`
+only hides it; its use case is still composed and checked in every composition.
 
 For this example, the detected protocols are `Readable`, `Creatable` and
 `BulkCreatable`, in that order.

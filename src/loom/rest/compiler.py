@@ -534,7 +534,7 @@ class RestInterfaceCompiler:
                 f"{where} references {route.use_case.__qualname__!r} which has not been "
                 "compiled.  Pass it to create_kernel(use_cases=[...]) first."
             )
-        result_type, created_type = keyed.signature.result_types()
+        result_type, created_type = keyed.signature.result_types
         settings = _RouteSettings(route, interface, self._defaults, plan, where)
         columns = _ColumnPolicy(
             where=where,
@@ -558,7 +558,7 @@ class RestInterfaceCompiler:
             effective_allow_pagination_override=settings.allow_pagination_override,
             read_only=mounted.method == "GET",
             interface_tags=interface.tags,
-            execute_param_types=keyed.signature.param_types(),
+            execute_param_types=keyed.signature.param_types,
             effective_requires_roles=settings.requires_roles,
             effective_max_limit=settings.max_limit,
             query_fields=settings.query_fields(),

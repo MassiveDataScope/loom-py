@@ -452,8 +452,9 @@ section:
 
 Each generated operation declares the capability its model's repository must
 serve. Startup names the missing contract if the repository cannot serve an
-operation. Choose supported operations with `include` or disable a Python HTTP
-route in `app.rest.disable_routes`.
+operation. Choose supported operations with `include`, the only remedy:
+disabling a route in `app.rest.disable_routes` only hides it, and its use case
+is still composed and checked.
 An unknown backend name fails at startup listing the registered ones. Writing a
 backend, the capability gate, the cursor contract, the `mongo` keys and the
 recipe for a model that runs unchanged on every backend are described in

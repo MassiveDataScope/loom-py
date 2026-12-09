@@ -55,10 +55,11 @@ class ProductInterface(RestInterface[Product]):
 Valid values: `"get"`, `"list"`, `"create"`, `"update"`, `"delete"`.
 
 Each generated use case declares its repository capability. Strict startup
-fails if the model's repository cannot serve an operation. For example, on
-DynamoDB use `include = ("get", "create", "update", "delete")` or disable the
-Python HTTP list route in `app.rest.disable_routes`. Celery workers read the
-explicit interface's `include`.
+fails, in every composition, if the model's repository cannot serve an
+operation. `include` is the only remedy: on DynamoDB use
+`include = ("get", "create", "update", "delete")`. Disabling the route in
+`app.rest.disable_routes` only hides it; its use case is still composed and
+checked.
 
 ## Filter and sort list routes
 

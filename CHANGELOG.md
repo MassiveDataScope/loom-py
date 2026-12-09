@@ -36,7 +36,10 @@
   `app.packages` scans, every discovered job and the generated CRUD of every
   declared interface (Python and `app.rest.interfaces`, disabled routes
   included). A composition only chooses what it exposes. A broken declaration
-  anywhere now stops every function.
+  anywhere now stops every function. A job that does not compile, or reads an
+  undeclared or unservable model, now stops FastAPI and HTTP Lambda functions
+  too. A job with `@use_case_key` is in every registry, so a key it shares with
+  a use case is refused in HTTP applications that used to boot.
 - **REST:** `RestInterface.routes` holds only written routes; read
   `declared_routes()`. `auto_crud_model()` and `model()` are classmethods.
   Nothing is written on the class when it is defined: generation errors (a
