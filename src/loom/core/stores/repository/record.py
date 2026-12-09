@@ -92,9 +92,9 @@ class RecordLayout:
         if isinstance(value, msgspec.Struct):
             return cls.from_struct(type(value)).validation_values(value)
         if isinstance(value, Mapping):
-            return {key: cls.validation_input(item) for key, item in value.items()}
+            return dict(zip(value.keys(), map(cls.validation_input, value.values()), strict=True))
         if isinstance(value, (list, tuple, set, frozenset)):
-            return [cls.validation_input(item) for item in value]
+            return list(map(cls.validation_input, value))
         return value
 
 

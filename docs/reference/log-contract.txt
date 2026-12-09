@@ -346,7 +346,10 @@ key loom.post_commit.dropped_actions number
 key loom.post_commit.interrupted boolean
 key loom.post_commit.sent_job string
 key loom.post_commit.sent_task_id string
+key loom.prefect.chunk_count number
+key loom.prefect.chunk_index number
 key loom.prefect.deployment string
+key loom.prefect.finalize_processes string
 key loom.prefect.flow string
 key loom.prefect.run string
 key loom.prefect.window string
