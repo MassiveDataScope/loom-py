@@ -4,46 +4,19 @@
 ``msgspec`` cannot encode natively, and an agent's answer is decoded from the
 model's output into whatever shape the artifact declared — including backend
 types that arrive through a capability. A bodyless 500 at the last moment of a
-paid run is the failure mode this module removes, exactly as
-``loom.http.fastapi.sql.endpoints`` had to for query results.
+paid run is the failure mode :mod:`loom.http.json` removes; this module
+encodes with its encoder.
 """
 
 from __future__ import annotations
 
-import base64
 from collections.abc import Mapping
-from ipaddress import IPv4Address, IPv6Address
-from typing import Any
 
-import msgspec
 from starlette.responses import Response
 
 from loom.ai.abc import AgentResult, FinalEvent
 from loom.http.fastapi.response import MsgspecJSONResponse
-
-
-def encode_exotic(obj: Any) -> str:
-    """Encode values ``msgspec`` does not handle natively.
-
-    ``msgspec`` already covers datetime, date, UUID and Decimal; this hook adds
-    IPv4/IPv6 addresses, bytes as base64, and a documented ``str()`` fallback so
-    an unexpected type degrades into a readable value instead of a bodyless 500.
-
-    Args:
-        obj: Value the encoder could not serialise on its own.
-
-    Returns:
-        The textual form written to the response body.
-    """
-    if isinstance(obj, (IPv4Address, IPv6Address)):
-        return str(obj)
-    if isinstance(obj, bytes):
-        return base64.b64encode(obj).decode("ascii")
-    return str(obj)
-
-
-ENCODER = msgspec.json.Encoder(enc_hook=encode_exotic)
-"""Module-level encoder shared by the JSON and the SSE surfaces: built once."""
+from loom.http.json import ENCODER
 
 
 def result_payload(result: AgentResult | FinalEvent) -> Mapping[str, object]:
@@ -71,7 +44,7 @@ def result_payload(result: AgentResult | FinalEvent) -> Mapping[str, object]:
 
 
 class AgentJSONResponse(MsgspecJSONResponse):
-    """Agent response encoded once by the module-level agent encoder.
+    """Agent response encoded once by the shared :data:`loom.http.json.ENCODER`.
 
     Example::
 

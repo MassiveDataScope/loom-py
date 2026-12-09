@@ -27,7 +27,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.log_names import LogField
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
-from loom.http.fastapi.agents.response import ENCODER
+from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
 

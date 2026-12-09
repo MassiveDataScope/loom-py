@@ -31,7 +31,8 @@ from loom.ai.abc import (
 )
 from loom.ai.event import AiEvent
 from loom.ai.transport import HEARTBEAT_FRAME, failure_event, with_heartbeats
-from loom.http.fastapi.agents.response import ENCODER, result_payload
+from loom.http.fastapi.agents.response import result_payload
+from loom.http.json import ENCODER
 
 __all__ = ["HEARTBEAT_FRAME", "encode_sse_event", "stream_sse"]
 
