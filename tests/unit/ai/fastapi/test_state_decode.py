@@ -12,9 +12,9 @@ import msgspec
 import pytest
 from pydantic import BaseModel, ConfigDict
 
-from loom.ai._transport import TransportError
 from loom.ai.abc import StateShape
 from loom.ai.fastapi.endpoints import _decode_state
+from loom.ai.transport import TransportError
 from loom.core.model import loom_type, msgspec_type
 
 _AGENT = "appraiser"

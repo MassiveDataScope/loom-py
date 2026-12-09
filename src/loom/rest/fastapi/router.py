@@ -65,10 +65,10 @@ from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.outcome import Created
 from loom.http.asgi import MALFORMED_BODY_ERRORS, BodyTooLarge, HttpErrorResponse
+from loom.http.errors import HttpErrorMapper
+from loom.http.event import HttpEvent
 from loom.rest.compiler import CompiledRoute
 from loom.rest.constants import QueryParam
-from loom.rest.errors import HttpErrorMapper
-from loom.rest.event import RestEvent
 from loom.rest.fastapi.openapi import (
     QUERY_SPEC_PARAMETER_NAMES,
     RouteOpenAPI,
@@ -553,7 +553,7 @@ class _RouteHandler:
         if not required_roles or any(identity.has_role(role) for role in required_roles):
             return
         _logger.warning(
-            RestEvent.AUTHORIZATION_DENIED,
+            HttpEvent.AUTHORIZATION_DENIED,
             extra={
                 LogField.HTTP_ROUTE: route,
                 **SubjectHasher.installed().fields(identity.subject),
@@ -599,7 +599,7 @@ class _RouteHandler:
             if refusal is not None:
                 raise _error_mapper.response_for(refusal).to_exception(HTTPException) from exc
             _logger.exception(
-                RestEvent.REQUEST_UNHANDLED,
+                HttpEvent.REQUEST_UNHANDLED,
                 extra={
                     LogField.USE_CASE: self._runtime.use_case_type.__name__,
                     LogField.HTTP_ROUTE: self._runtime.compiled_route.full_path,

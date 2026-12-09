@@ -12,31 +12,13 @@ from loom.core.identity import Identity
 from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationField
 from loom.core.observability.event import LifecycleEvent
 from loom.core.use_case.use_case import UseCase
-from loom.rest.auth.abc import Authenticator, RequestCredentials
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import DeclaredFields, PaginationMode, RestInterface, RestRoute
 from loom.rest.selection import RouteSelection
 
 
-class CorsClient(Protocol):
-    def __call__(
-        self, cors: dict[str, Any] | None = None, authenticator: Authenticator | None = None
-    ) -> TestClient: ...
-
-
 class ItemsClient(Protocol):
     def __call__(self, *, max_limit: int = ...) -> TestClient: ...
-
-
-class RefusingAuthenticator:
-    """Authenticator that never accepts anyone, to prove preflights bypass it."""
-
-    name = "never"
-    provides_roles = False
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        del credentials
-        return None
 
 
 class PaginationOptions(TypedDict, total=False):

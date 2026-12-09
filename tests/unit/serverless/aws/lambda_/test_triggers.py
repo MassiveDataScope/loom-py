@@ -21,8 +21,8 @@ from loom.core.job.outcome import JobPostponement
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.core.observability.observability import Observability
 from loom.core.use_case import Input
+from loom.http.auth.abc import RequestCredentials
 from loom.jobs.aws.queue import ABANDONMENT_REASON_ATTRIBUTE
-from loom.rest.auth.abc import RequestCredentials
 from loom.serverless.aws.lambda_ import LambdaRuntime, S3Object
 from loom.serverless.aws.lambda_.triggers import eventbridge, s3, schedule, sns
 from loom.serverless.event import ServerlessEvent

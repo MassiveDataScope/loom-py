@@ -59,7 +59,7 @@ if TYPE_CHECKING:
     from loom.composition import Application, Project
     from loom.core.engine.execution_observer import ExecutionObserver
     from loom.core.job.job import Job
-    from loom.rest.auth.abc import Authenticator
+    from loom.http.auth.abc import Authenticator
 
 _log = logging.getLogger(__name__)
 _DIRECT: Final[Mapping[str, Decoder]] = {

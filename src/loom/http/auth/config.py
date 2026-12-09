@@ -13,11 +13,13 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
+import msgspec
+
 from loom.core.config.errors import ConfigError
 from loom.core.config.file import read_file
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
-from loom.rest.auth.keys import (
+from loom.http.auth.keys import (
     SUPPORTED_ALGORITHMS,
     FixedKey,
     JwtAlgorithm,
@@ -173,7 +175,7 @@ def _as_key(key_id: str, entry: str | JwtPublicKey, algorithms: tuple[str, ...])
 
 
 class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """Validated settings for :class:`~loom.rest.auth.middleware.JwtAuthMiddleware`.
+    """Validated settings for :class:`~loom.http.auth.middleware.JwtAuthMiddleware`.
 
     Binds from the ``app.rest.auth.jwt`` config section.  Validation runs on
     construction (fail-fast): exactly one key source, each algorithm fit for
@@ -360,7 +362,7 @@ def _verifier_keys(issuer: JwtIssuerConfig, previous: Mapping[str, JwtPublicKey]
 
 
 class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """Validated settings for :class:`~loom.rest.auth.issuer.JwtIssuer`.
+    """Validated settings for :class:`~loom.http.auth.issuer.JwtIssuer`.
 
     Separate from :class:`JwtAuthConfig` on purpose, and not a few extra fields
     on it: a service that only verifies must have no configuration path through
@@ -429,6 +431,14 @@ class JwtIssuerConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
         _require_not_blank("JWT issuer", kid=self.kid, typ=self.typ)
         if not 0 < self.ttl_seconds <= MAX_ISSUER_TTL_SECONDS:
             raise ConfigError(f"JWT issuer 'ttl_seconds' must be in 1..{MAX_ISSUER_TTL_SECONDS}.")
+
+
+class _RestAuthConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
+    """The ``app.rest.auth`` section: a JWT verifier, a custom authenticator, or neither."""
+
+    jwt: JwtAuthConfig | None = None
+    custom: bool = False
+    exclude_paths: tuple[str, ...] = DEFAULT_EXCLUDE_PATHS
 
 
 __all__ = [

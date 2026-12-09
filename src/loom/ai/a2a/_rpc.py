@@ -32,7 +32,7 @@ from starlette.responses import Response
 
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.fastapi.response import AgentJSONResponse
-from loom.rest.errors import INTERNAL_ERROR_MESSAGE
+from loom.http.errors import INTERNAL_ERROR_MESSAGE
 
 _JSONRPC_VERSION: Final = "2.0"
 

@@ -26,8 +26,8 @@ from loom.ai.execution import AgentHost
 from loom.ai.fastapi.response import ENCODER
 from loom.core.config.errors import ConfigError
 from loom.core.log_names import LogField
-from loom.rest.auth.abc import Authenticator
-from loom.rest.auth.middleware import AuthenticationMiddleware
+from loom.http.auth.abc import Authenticator
+from loom.http.auth.middleware import AuthenticationMiddleware
 
 _logger = logging.getLogger(__name__)
 
@@ -126,7 +126,7 @@ def verify_exclusions(
     """Refuse to start when an exclusion opens an invocation path.
 
     Exclusions are matched as exact strings by
-    :class:`~loom.rest.auth.middleware.AuthenticationMiddleware`, so a
+    :class:`~loom.http.auth.middleware.AuthenticationMiddleware`, so a
     hand-written ``/a2a`` would not merely be useless — combined with a router
     that serves ``/a2a`` itself it opens the whole invocation surface.
 

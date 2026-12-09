@@ -32,7 +32,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
-from loom.ai._transport import always_closed
+from loom.ai.transport import always_closed
 from loom.core.config.observability import OtelConfig
 from loom.core.errors.summary import ErrorSummary
 from loom.core.model.redaction import Dsn

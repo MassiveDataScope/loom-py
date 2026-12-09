@@ -35,8 +35,8 @@ from loom.core.stores.uow.coordinator import Committed, InvocationOutcome
 from loom.core.tracing import get_trace_id
 from loom.etl import Format, UnsupportedFormatError
 from loom.http.asgi import ErrorField, HttpErrorResponse
-from loom.rest.auth.errors import AuthenticationUnavailable
-from loom.rest.errors import HttpErrorMapper
+from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.errors import HttpErrorMapper
 from loom.testing import make
 
 _LEAKY = "store 'orders' (postgresql://db.internal:5432/orders)"

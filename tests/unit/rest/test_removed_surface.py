@@ -15,8 +15,8 @@ class TestRemovedSurface:
         [
             "loom.rest.dispatcher",
             "loom.core.transport",
-            "loom.rest.errors:HttpErrorMapper.to_http",
-            "loom.rest.errors:HttpErrorMapper.http_exception_of",
+            "loom.http.errors:HttpErrorMapper.to_http",
+            "loom.http.errors:HttpErrorMapper.http_exception_of",
             "loom.rest.fastapi._errors:internal_error_response",
             "loom.rest.fastapi.response:created_response",
             "loom.rest:PydanticCommandParser",

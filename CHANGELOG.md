@@ -2,6 +2,25 @@
 
 ## 💥 Breaking
 
+- **http:** Authentication, the HTTP error mapper, CORS, the trace id middleware
+  and the HTTP header names move to the framework-free `loom.http` package.
+  Log event values, config keys (`app.rest.auth` stays), responses, statuses and
+  messages are unchanged.
+  **Migration:** change the import paths:
+  - `loom.rest.auth.*` → `loom.http.auth.*` (`abc`, `config`, `errors`, `issuer`,
+    `jwt`, `keys`, `middleware`);
+  - `loom.rest.errors` → `loom.http.errors`;
+  - `loom.rest.cors` → `loom.http.cors`;
+  - `loom.rest.middleware.TraceIdMiddleware` → `loom.http.asgi.TraceIdMiddleware`;
+  - `WWW_AUTHENTICATE_HEADER`, `RETRY_AFTER_HEADER`, `LOCATION_HEADER` and
+    `BEARER_CHALLENGE`: `loom.rest.constants` → `loom.http.asgi`;
+  - the authentication and HTTP error events (`TOKEN_*`, `AUTHENTICATION_*`,
+    `AUTHORIZATION_DENIED`, `REQUEST_UNHANDLED`, `HTTP_ERROR_*`) and the
+    `ERROR_CLASS` key: `RestEvent`/`RestKey` in `loom.rest.event` →
+    `HttpEvent`/`HttpKey` in `loom.http.event`, with the same values;
+  - `loom.ai._transport` → `loom.ai.transport`.
+  The loggers of the moved modules take their new module names, e.g.
+  `loom.http.auth.jwt` instead of `loom.rest.auth.jwt`.
 - **rest:** `loom.rest`, `loom.rest.auth` and `loom.rest.fastapi` no longer
   re-export names; each package holds only its docstring, so
   `import loom.rest.discovery` loads no web framework and no route compiler.

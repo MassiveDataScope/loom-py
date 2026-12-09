@@ -26,11 +26,11 @@ from loom.core.environment import Environment
 from loom.core.log_names import LogField
 from loom.core.model.redaction import Dsn, Secret
 from loom.core.observability.observability import Observability
-from loom.rest.auth.abc import RequestCredentials
-from loom.rest.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
-from loom.rest.auth.jwt import JwtAuthenticator
+from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
+from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.event import HttpEvent
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
-from loom.rest.event import RestEvent
 from loom.rest.fastapi._auto_ai import _bind_agent_surfaces
 from loom.rest.fastapi._auto_auth import _AuthWiring, _require_deployed_jwt_claims
 from loom.rest.fastapi.auto import create_app
@@ -280,7 +280,7 @@ class TestResolvedClaims:
 class TestIssuedType:
     async def test_the_issuer_stamps_the_type_the_verifier_requires(self) -> None:
         from loom.core.identity import Identity  # noqa: PLC0415
-        from loom.rest.auth.issuer import JwtIssuer
+        from loom.http.auth.issuer import JwtIssuer
 
         config = _issuer("k" * 32, typ="at+jwt")
         issuer = JwtIssuer(config)
@@ -631,7 +631,7 @@ class TestIssuerKeyFit:
             _issuer(weak, "RS256")
 
     def test_the_issuer_holds_its_key_as_a_secret(self) -> None:
-        from loom.rest.auth.issuer import JwtIssuer
+        from loom.http.auth.issuer import JwtIssuer
 
         private = _rsa_pem(2048)[0]
         issuer = JwtIssuer(_issuer(private, "RS256"))
@@ -730,7 +730,7 @@ class TestIssuingFailureLog:
     ) -> None:
         """The traceback's frames hold the revealed key: only the error type is logged."""
         from loom.core.identity import Identity  # noqa: PLC0415
-        from loom.rest.auth.issuer import JwtIssuer
+        from loom.http.auth.issuer import JwtIssuer
 
         issuer = JwtIssuer(_issuer("s" * 32, "HS256"))
 
@@ -742,7 +742,7 @@ class TestIssuingFailureLog:
         with caplog.at_level("ERROR"), pytest.raises(RuntimeError):
             issuer.issue(identity)
 
-        record = next(r for r in caplog.records if r.msg == RestEvent.TOKEN_SIGNING_FAILED)
+        record = next(r for r in caplog.records if r.msg == HttpEvent.TOKEN_SIGNING_FAILED)
         assert record.exc_info is None
         assert getattr(record, LogField.ERROR_TYPE) == "ValueError"
         assert "backend detail" not in caplog.text

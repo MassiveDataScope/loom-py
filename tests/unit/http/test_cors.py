@@ -12,9 +12,10 @@ from __future__ import annotations
 import pytest
 
 from loom.core.config.errors import ConfigError
-from loom.rest.cors import CorsConfig
+from loom.http.cors import CorsConfig
 from loom.testing import make
-from tests.unit.rest.doubles import CorsClient, RefusingAuthenticator
+from tests.helpers.authenticators import RefusingAuthenticator
+from tests.unit.http.doubles import CorsClient
 
 _ORIGIN = "https://app.example.com"
 _OTHER_ORIGIN = "https://evil.example.com"

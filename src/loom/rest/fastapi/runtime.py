@@ -48,14 +48,14 @@ from loom.core.stores import (
 )
 from loom.core.stores.catalog import SQLALCHEMY_BACKEND
 from loom.core.symbols import import_symbol
-from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware
+from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, TraceIdMiddleware
+from loom.http.auth.abc import Authenticator
+from loom.http.auth.config import _RestAuthConfig
+from loom.http.cors import CorsConfig
 from loom.prometheus import PrometheusExecutionObserver
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.prometheus.middleware import PrometheusMiddleware
 from loom.rest import discovery
-from loom.rest.auth.abc import Authenticator
-from loom.rest.auth.config import DEFAULT_EXCLUDE_PATHS, JwtAuthConfig
-from loom.rest.cors import CorsConfig
 from loom.rest.fastapi._auto_ai import _bind_agent_surfaces
 from loom.rest.fastapi._auto_auth import (
     _AuthWiring,
@@ -70,7 +70,6 @@ from loom.rest.fastapi.health import HEALTH_PATH, mount_health, reject_health_co
 from loom.rest.fastapi.sql import (
     mount_sql_endpoints,
 )
-from loom.rest.middleware import TraceIdMiddleware
 from loom.rest.model import RestApiDefaults
 from loom.rest.selection import RouteSelection
 
@@ -79,12 +78,6 @@ _logger = logging.getLogger(__name__)
 
 _AGENTS_SECTION = "agents"
 _AGENTS_CONTRIBUTOR = "loom.ai.describe:describe_agents"
-
-
-class _RestAuthConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
-    jwt: JwtAuthConfig | None = None
-    custom: bool = False
-    exclude_paths: tuple[str, ...] = DEFAULT_EXCLUDE_PATHS
 
 
 _REST_SECTION = "app.rest"

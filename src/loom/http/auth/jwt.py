@@ -18,11 +18,11 @@ from typing import Any
 
 from loom.core.errors.summary import ErrorSummary
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX, Identity
-from loom.rest.auth.abc import RequestCredentials
-from loom.rest.auth.config import ATTRIBUTE_CLAIM_PREFIX, RESERVED_CLAIMS, JwtAuthConfig
-from loom.rest.auth.issuer import JwtIssuer as JwtIssuer
-from loom.rest.auth.keys import FixedKey, Key, load_pyjwt
-from loom.rest.event import RestEvent
+from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.config import ATTRIBUTE_CLAIM_PREFIX, RESERVED_CLAIMS, JwtAuthConfig
+from loom.http.auth.issuer import JwtIssuer as JwtIssuer
+from loom.http.auth.keys import FixedKey, Key, load_pyjwt
+from loom.http.event import HttpEvent
 
 _logger = logging.getLogger(__name__)
 
@@ -116,7 +116,7 @@ class JwtAuthenticator:
                 options=self._decode_options,
             )
         except Exception as exc:  # noqa: BLE001
-            _logger.debug(RestEvent.TOKEN_INVALID, extra=ErrorSummary.of(exc).fields())
+            _logger.debug(HttpEvent.TOKEN_INVALID, extra=ErrorSummary.of(exc).fields())
             return None
         return claims
 
@@ -136,11 +136,11 @@ class JwtAuthenticator:
         if header is None:
             return None
         if self._accepted_types and not self._typed(header):
-            _logger.debug(RestEvent.TOKEN_TYPE_REFUSED)
+            _logger.debug(HttpEvent.TOKEN_TYPE_REFUSED)
             return None
         key = self._keys.pick(header.get("kid"))
         if key is None:
-            _logger.debug(RestEvent.TOKEN_KEY_UNKNOWN)
+            _logger.debug(HttpEvent.TOKEN_KEY_UNKNOWN)
         return key
 
     def _header(self, token: str) -> Mapping[str, Any] | None:
@@ -148,7 +148,7 @@ class JwtAuthenticator:
         try:
             header: Mapping[str, Any] = self._jwt.get_unverified_header(token)
         except self._jwt.PyJWTError as exc:
-            _logger.debug(RestEvent.TOKEN_INVALID, extra=ErrorSummary.of(exc).fields())
+            _logger.debug(HttpEvent.TOKEN_INVALID, extra=ErrorSummary.of(exc).fields())
             return None
         return header
 
@@ -173,7 +173,7 @@ class JwtAuthenticator:
         if self._roles_claim is None:
             return ()
         if self._roles_claim not in claims:
-            _logger.debug(RestEvent.TOKEN_ROLES_CLAIM_MISSING)
+            _logger.debug(HttpEvent.TOKEN_ROLES_CLAIM_MISSING)
             return ()
         return _roles_from_claim(claims[self._roles_claim])
 

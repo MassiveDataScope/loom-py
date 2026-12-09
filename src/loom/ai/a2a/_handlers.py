@@ -3,7 +3,7 @@
 One handler per method, over :class:`~loom.ai.execution.AgentHost`, reusing
 the pure event projection of :mod:`loom.ai.a2a.events`. The rules every agent
 transport shares — the span that survives a disconnect and the heartbeat race —
-come from :mod:`loom.ai._transport` rather than from the HTTP surface's private
+come from :mod:`loom.ai.transport` rather than from the HTTP surface's private
 names.
 
 ``fasta2a``'s ``TypedDict``s alias to camelCase only when routed through
@@ -21,15 +21,6 @@ from uuid import uuid4
 
 from starlette.responses import Response, StreamingResponse
 
-from loom.ai._transport import (
-    HEARTBEAT_MS,
-    always_closed,
-    annotate_usage,
-    failure_event,
-    project_output,
-    with_heartbeats,
-    with_projected_output,
-)
 from loom.ai.a2a._binding import PublishedAgent
 from loom.ai.a2a._rpc import (
     RpcFault,
@@ -47,6 +38,15 @@ from loom.ai.errors import AgentRunError
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
 from loom.ai.fastapi.response import ENCODER, AgentJSONResponse
+from loom.ai.transport import (
+    HEARTBEAT_MS,
+    always_closed,
+    annotate_usage,
+    failure_event,
+    project_output,
+    with_heartbeats,
+    with_projected_output,
+)
 from loom.core.identity import Identity
 from loom.core.log_names import LogField
 from loom.core.observability.event import Scope

@@ -14,7 +14,7 @@ Two request-path rules:
 * The body is capped **while it is read**. The declared ``Content-Length`` is a
   fast path for honest clients, never the cap.
 
-The caller check comes from :mod:`loom.ai._transport` and the cap from
+The caller check comes from :mod:`loom.ai.transport` and the cap from
 :class:`~loom.http.asgi.RequestBodyLimit`, both shared with the A2A surface:
 they are properties of an agent transport, not of this wire protocol.
 """
@@ -31,16 +31,6 @@ from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import Response, StreamingResponse
 
-from loom.ai._transport import (
-    BODY_OVERHEAD_BYTES,
-    HEARTBEAT_MS,
-    TransportError,
-    always_closed,
-    annotate_usage,
-    project_output,
-    require_caller,
-    with_projected_output,
-)
 from loom.ai.abc import (
     CONVERSATION_ID_MAX_LENGTH,
     AgentEvent,
@@ -56,6 +46,16 @@ from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
 from loom.ai.fastapi.response import AgentJSONResponse, error_response, result_payload
 from loom.ai.fastapi.streaming import encode_sse_event, stream_sse
+from loom.ai.transport import (
+    BODY_OVERHEAD_BYTES,
+    HEARTBEAT_MS,
+    TransportError,
+    always_closed,
+    annotate_usage,
+    project_output,
+    require_caller,
+    with_projected_output,
+)
 from loom.core.config.errors import ConfigError
 from loom.core.errors import BoundaryValidationError
 from loom.core.identity import Identity, current_identity
@@ -66,8 +66,8 @@ from loom.core.observability.observability import Observability
 from loom.core.observability.span import LoomSpan
 from loom.core.tracing import get_trace_id
 from loom.http.asgi import RequestBodyLimit
-from loom.rest.auth.abc import Authenticator
-from loom.rest.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
+from loom.http.auth.abc import Authenticator
+from loom.http.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
 
 _logger = logging.getLogger(__name__)
 
@@ -377,7 +377,7 @@ def _stream_frames(
     lasts for as long as the frames are pulled. Opening it here makes the span
     open on the first frame and close on generator exit — including the
     cancellation of a disconnected client, which
-    :func:`~loom.ai._transport.always_closed` turns into a terminal event.
+    :func:`~loom.ai.transport.always_closed` turns into a terminal event.
 
     The span carries no ``status_code``: the status line of a stream is
     committed to 200 before the run produces anything, so the field would be a

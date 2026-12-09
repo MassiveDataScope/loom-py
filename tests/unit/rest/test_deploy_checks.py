@@ -26,7 +26,7 @@ from loom.core.config.overrides import load_application_config
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.identity import Identity
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
-from loom.rest.auth.abc import RequestCredentials
+from loom.http.auth.abc import RequestCredentials
 from loom.rest.checks import AUTHENTICATION_CHECK, SCHEMA_CHECK
 from loom.rest.fastapi.auto import create_app
 from tests.helpers.deploy_checks import write_failing_check_module

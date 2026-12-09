@@ -8,7 +8,7 @@ reaches the wire (FR-030a), unsupported methods answer a named JSON-RPC error,
 and only the card is anonymous (FR-041b).
 
 The application is wired with the real
-:class:`~loom.rest.auth.middleware.AuthenticationMiddleware`, so the exclusion
+:class:`~loom.http.auth.middleware.AuthenticationMiddleware`, so the exclusion
 ``mount_a2a_endpoints`` registers is exercised end to end instead of simulated.
 Nothing here touches the network: engines replay a script and every request
 goes through an in-process ASGI transport.
@@ -28,7 +28,6 @@ import pytest
 from a2a.compat.v0_3.types import AgentCard
 from fastapi import FastAPI
 
-from loom.ai._transport import TransportError
 from loom.ai.a2a.card import card_path
 from loom.ai.a2a.server import mount_a2a_endpoints
 from loom.ai.abc import (
@@ -52,6 +51,7 @@ from loom.ai.errors import (
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
 from loom.ai.fastapi.endpoints import mount_agent_endpoints
+from loom.ai.transport import TransportError
 from loom.core.config.errors import ConfigError
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
@@ -61,8 +61,8 @@ from loom.core.model.redaction import Dsn
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
-from loom.rest.auth.abc import RequestCredentials
-from loom.rest.auth.middleware import AuthenticationMiddleware
+from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.middleware import AuthenticationMiddleware
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
 from tests.helpers.loggers import CapturedLog
 from tests.integration.ai.conftest import (

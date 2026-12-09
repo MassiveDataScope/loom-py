@@ -14,7 +14,7 @@ import json
 import pytest
 
 from loom.core.log_names import LogField
-from loom.rest.event import RestEvent
+from loom.http.event import HttpEvent
 from tests.helpers.loggers import CapturedLog, install_subject_key, logged_fields, user_hash
 from tests.unit.serverless.aws.lambda_.http._clients import TRACE_ID, Client
 from tests.unit.serverless.aws.lambda_.http._contract_app import (
@@ -130,7 +130,7 @@ class TestHttpContract:
                 }
             },
         )
-        denials = CapturedLog(caplog).named(RestEvent.AUTHORIZATION_DENIED)
+        denials = CapturedLog(caplog).named(HttpEvent.AUTHORIZATION_DENIED)
         assert [fields[LogField.USER_HASH] for fields in denials] == [user_hash("alice")]
 
     def test_a_caller_holding_the_route_role_is_served(

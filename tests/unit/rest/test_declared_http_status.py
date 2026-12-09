@@ -27,8 +27,8 @@ from loom.core.errors import (
 from loom.core.errors.codes import ErrorCode
 from loom.core.tracing import get_trace_id
 from loom.http.asgi import ErrorField, HttpErrorResponse
-from loom.rest.errors import HttpErrorMapper
-from loom.rest.event import RestEvent, RestKey
+from loom.http.errors import HttpErrorMapper
+from loom.http.event import HttpEvent, HttpKey
 from loom.rest.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
@@ -109,13 +109,13 @@ class _MissingAndRefused(NotFound, Forbidden):
 def _assert_misdeclaration_logged(
     caplog: pytest.LogCaptureFixture, class_name: str, problem: str, *hidden: str
 ) -> None:
-    records = [record for record in caplog.records if record.name == "loom.rest.errors"]
+    records = [record for record in caplog.records if record.name == "loom.http.errors"]
     assert len(records) == 1
     record = records[0]
     assert record.levelno == logging.ERROR
     assert record.exc_info is not None
-    assert record.msg == RestEvent.HTTP_ERROR_MISDECLARED
-    assert getattr(record, RestKey.ERROR_CLASS) == class_name
+    assert record.msg == HttpEvent.HTTP_ERROR_MISDECLARED
+    assert getattr(record, HttpKey.ERROR_CLASS) == class_name
     assert problem in str(record.exc_info[1])
     logged = f"{record.getMessage()} {record.exc_info[1]}"
     for secret in hidden:
@@ -362,7 +362,7 @@ class TestDeclaredPublicErrorBody:
 
         assert {type(key) for key in detail} == {ErrorField}
 
-    @pytest.mark.parametrize("module", ["loom.rest.errors", "loom.rest.constants"])
+    @pytest.mark.parametrize("module", ["loom.http.errors", "loom.rest.constants"])
     def test_error_field_is_gone_from_its_former_homes(self, module: str) -> None:
         """``ErrorField`` lives in ``loom.http.asgi`` alone; no REST module re-exports it."""
         assert not hasattr(importlib.import_module(module), "ErrorField")
@@ -450,7 +450,7 @@ class TestMisdeclaredHttpStatus:
         self, error: CodedError, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A colliding key is logged and dropped; the client gets the fixed 500."""
-        with caplog.at_level(logging.ERROR, logger="loom.rest.errors"):
+        with caplog.at_level(logging.ERROR, logger="loom.http.errors"):
             response = HttpErrorMapper().response_for(error)
 
         self._assert_internal_fallback(response, error.code)
@@ -479,7 +479,7 @@ class TestMisdeclaredHttpStatus:
     def test_a_broken_public_detail_answers_the_internal_error(
         self, error: CodedError, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.ERROR, logger="loom.rest.errors"):
+        with caplog.at_level(logging.ERROR, logger="loom.http.errors"):
             response = HttpErrorMapper().response_for(error)
 
         self._assert_internal_fallback(response, error.code)
@@ -507,7 +507,7 @@ class TestMisdeclaredHttpStatus:
         error = _Declared()
         declared: Any = status
         error.http_status = declared
-        with caplog.at_level(logging.ERROR, logger="loom.rest.errors"):
+        with caplog.at_level(logging.ERROR, logger="loom.http.errors"):
             response = HttpErrorMapper().response_for(error)
 
         self._assert_internal_fallback(response, error.code)
@@ -632,7 +632,7 @@ class TestDeclaredStatusAcrossRuntimes:
             with (
                 TestClient(fastapi_app) as fastapi_client,
                 LambdaTestClient(handler) as lambda_client,
-                caplog.at_level(logging.ERROR, logger="loom.rest.errors"),
+                caplog.at_level(logging.ERROR, logger="loom.http.errors"),
             ):
                 for client in (fastapi_client, lambda_client):
                     for path, leak, class_name, problem in _MISDECLARED:

@@ -36,7 +36,7 @@ FastAPI or know about HTTP, so it cannot return a `Response` either.
 ### 2. No 429
 
 - `ErrorCode` has no rate-limit member (`src/loom/core/errors/codes.py:20-38`).
-- `HttpErrorMapper._STATUS` has no 429 (`src/loom/rest/errors.py:78-91`), and an
+- `HttpErrorMapper._STATUS` has no 429 (`src/loom/http/errors.py:78-91`), and an
   unknown code maps to 500: `self._STATUS.get(error.code, HTTPStatus.INTERNAL_SERVER_ERROR)`
   (`errors.py:105`).
 - The only response header the mapper sets is the `401` challenge
@@ -457,7 +457,7 @@ Unit:
   `BoundaryValidationError` with the field path.
 - `tests/unit/core/errors/test_errors.py`: `RateLimited` rounds 0.2 s up to 1
   and 1.5 s to 2; code `rate_limited`.
-- `tests/unit/rest/test_http_error_mapper.py` (`TestHttpErrorMapper`, where the
+- `tests/unit/http/test_http_error_mapper.py` (`TestHttpErrorMapper`, where the
   mapper tests live): `rate_limited` → 429 with `Retry-After`; 401
   still carries only the challenge; an unknown code is still 500.
 - `tests/unit/rest/test_rest_compiler.py`: `Query()` with `QuerySpec`, a field

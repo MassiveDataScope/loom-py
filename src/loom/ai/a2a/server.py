@@ -6,7 +6,7 @@ Serves the A2A protocol on top of
 the card or the event mapping: this module is transport only. The body cap is
 :class:`~loom.http.asgi.RequestBodyLimit`, and the rules every agent transport
 shares — the caller check, the span that survives a disconnect and the heartbeat
-race — come from :mod:`loom.ai._transport` rather than from the HTTP surface's
+race — come from :mod:`loom.ai.transport` rather than from the HTTP surface's
 private names.
 
 ``fasta2a.schema`` supplies the wire contract and the error taxonomy; the
@@ -32,11 +32,6 @@ from fastapi import FastAPI
 from starlette.requests import Request
 from starlette.responses import Response
 
-from loom.ai._transport import (
-    BODY_OVERHEAD_BYTES,
-    TransportError,
-    require_caller,
-)
 from loom.ai.a2a._binding import (
     DEFAULT_AGENTS_PREFIX,
     PublishedAgent,
@@ -63,10 +58,15 @@ from loom.ai.config import AiConfig
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
 from loom.ai.fastapi.response import error_response as flat_error_response
+from loom.ai.transport import (
+    BODY_OVERHEAD_BYTES,
+    TransportError,
+    require_caller,
+)
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
 from loom.http.asgi import RequestBodyLimit
-from loom.rest.auth.abc import Authenticator
+from loom.http.auth.abc import Authenticator
 
 _logger = logging.getLogger(__name__)
 

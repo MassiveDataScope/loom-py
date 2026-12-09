@@ -11,7 +11,7 @@ Two properties are deliberate and load-bearing:
   pillar.
 * Encoding is all this module owns. The heartbeat race that interleaves comment
   frames is the same one the A2A surface needs over a different frame encoding,
-  so it lives in :mod:`loom.ai._transport` and :func:`stream_sse` is the
+  so it lives in :mod:`loom.ai.transport` and :func:`stream_sse` is the
   composition of the two.
 """
 
@@ -21,7 +21,6 @@ import logging
 from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any, Final
 
-from loom.ai._transport import HEARTBEAT_FRAME, failure_event, with_heartbeats
 from loom.ai.abc import (
     AgentEvent,
     ErrorEvent,
@@ -32,6 +31,7 @@ from loom.ai.abc import (
 )
 from loom.ai.event import AiEvent
 from loom.ai.fastapi.response import ENCODER, result_payload
+from loom.ai.transport import HEARTBEAT_FRAME, failure_event, with_heartbeats
 
 __all__ = ["HEARTBEAT_FRAME", "encode_sse_event", "stream_sse"]
 
@@ -114,7 +114,7 @@ def stream_sse(events: AsyncIterator[AgentEvent], *, heartbeat_ms: int) -> Async
     """Encode an agent event stream as SSE frames, with heartbeats.
 
     Composition of this module's encoder with the transport-wide heartbeat
-    race of :func:`~loom.ai._transport.with_heartbeats`: encoding is what the
+    race of :func:`~loom.ai.transport.with_heartbeats`: encoding is what the
     HTTP contract owns, the race is not.
 
     Args:

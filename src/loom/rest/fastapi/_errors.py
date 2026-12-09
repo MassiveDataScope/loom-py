@@ -30,8 +30,8 @@ from loom.core.errors.codes import ErrorCode
 from loom.core.log_names import LogField
 from loom.core.tracing import get_trace_id
 from loom.http.asgi import ErrorField
-from loom.rest.errors import HttpErrorMapper
-from loom.rest.event import RestEvent
+from loom.http.errors import HttpErrorMapper
+from loom.http.event import HttpEvent
 from loom.rest.fastapi.response import MsgspecJSONResponse
 
 _VALIDATION_MESSAGE = "Request validation failed"
@@ -88,7 +88,7 @@ async def _handle_http_exception(request: Request, exc: Exception) -> Response:
         message = raw_detail if isinstance(raw_detail, str) else str(raw_detail)
         if exc.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
             _logger.error(
-                RestEvent.HTTP_ERROR_SERVED,
+                HttpEvent.HTTP_ERROR_SERVED,
                 extra={LogField.HTTP_RESPONSE_STATUS_CODE: exc.status_code},
                 exc_info=exc,
             )
