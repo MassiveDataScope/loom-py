@@ -24,17 +24,57 @@ permissions:
 jobs:
   # Squash merges use the pull request title as the commit on master, and
   # release-please reads that commit, so the title must be a Conventional Commit.
+  # Its scope groups the line in the changelog, so a scope is a package under
+  # src/loom or one of OTHER_SCOPES: logging, the repository's own (ci, docs) and
+  # the ones dependabot (deps, deps-dev) and release-please (master) write.
+  # The commit body is left blank, so a breaking change (!) is explained only in
+  # the upgrade guide, which the pull request must therefore update.
   pr-title:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      pull-requests: read
     steps:
-      - name: PR title is a Conventional Commit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: src/loom
+
+      - name: PR title is a Conventional Commit with a known scope
+        id: title
         env:
           TITLE: ${{ github.event.pull_request.title }}
+          OTHER_SCOPES: logging ci docs deps deps-dev master
         run: |
-          pattern='^(feat|fix|perf|refactor|docs|test|ci|build|chore|revert|style)(\([a-z0-9_,-]+\))?!?: .+'
+          SCOPES="$OTHER_SCOPES"
+          for package in src/loom/*/; do
+            package="${package%/}"
+            SCOPES+=" ${package##*/}"
+          done
+          pattern='^(feat|fix|perf|refactor|docs|test|ci|build|chore|revert|style)(\(([a-z0-9_,-]+)\))?(!)?: .+'
           if [[ ! "$TITLE" =~ $pattern ]]; then
             echo "::error::PR title is not a Conventional Commit: $TITLE"
+            exit 1
+          fi
+          breaking="${BASH_REMATCH[4]}"
+          for scope in ${BASH_REMATCH[3]//,/ }; do
+            if [[ " $SCOPES " != *" $scope "* ]]; then
+              echo "::error::Unknown scope '$scope'. Known scopes: $SCOPES"
+              exit 1
+            fi
+          done
+          echo "breaking=${breaking:+true}" >> "${GITHUB_OUTPUT:-/dev/null}"
+
+      - name: A breaking change updates the upgrade guide
+        id: guide
+        if: steps.title.outputs.breaking == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILES_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          files="$(gh api --paginate "$FILES_URL" --jq '.[].filename')"
+          if ! grep -q '^docs/migration/' <<< "$files"; then
+            echo "::error::A breaking change (!) must update its upgrade guide under docs/migration/."
             exit 1
           fi
 
