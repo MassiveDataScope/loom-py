@@ -22,7 +22,7 @@ from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import NullSqlQueryService, SqlQueryService
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog, install_subject_key, user_hash
-from tests.unit.core.sql._fakes import FakeSqlExecutor, make_connection_config, make_sql_config
+from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
 
 
 class AcmeSqlRecordingObserver:

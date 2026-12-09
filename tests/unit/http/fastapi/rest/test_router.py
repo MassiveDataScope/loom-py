@@ -23,7 +23,7 @@ from pydantic.alias_generators import to_camel
 from loom.core.bootstrap import Kernel, create_kernel
 from loom.core.command import Command, Internal
 from loom.core.environment import Environment
-from loom.core.errors import InvalidType
+from loom.core.errors import InvalidType, UnsupportedQuery
 from loom.core.logger import LogIdentity, LogRuntime
 from loom.core.model import BaseModel, ColumnField, LoomStruct, String
 from loom.core.observability.event import EventKind as ObservabilityEventKind
@@ -40,6 +40,7 @@ from loom.core.stores.repository.query import (
 from loom.core.use_case.field_ref import F
 from loom.core.use_case.markers import Exists, Input
 from loom.core.use_case.use_case import UseCase
+from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.rest.router import path_param_annotation
 from loom.http.fastapi.runtime import CompiledApi
 from loom.rest.model import ALL, RestApiDefaults, RestInterface, RestRoute
@@ -344,19 +345,13 @@ class TestRoutesArgument:
 
 
 class TestMountInterfacesRouting:
-    def test_mount_interfaces_registers_route(
-        self,
-        mounted_app: MountedApp,
-    ) -> None:
+    def test_mount_interfaces_registers_route(self, mounted_app: MountedApp) -> None:
         client = TestClient(mounted_app(_PingInterface))
         response = client.get("/ping/")
         assert response.status_code == 200
         assert response.json() == "pong"
 
-    def test_mount_interfaces_content_type_is_json(
-        self,
-        mounted_app: MountedApp,
-    ) -> None:
+    def test_mount_interfaces_content_type_is_json(self, mounted_app: MountedApp) -> None:
         client = TestClient(mounted_app(_PingInterface))
         response = client.get("/ping/")
         assert "application/json" in response.headers["content-type"]
@@ -376,10 +371,7 @@ class TestMountInterfacesRouting:
     ) -> None:
         assert path_param_annotation("id", {"id": annotation}) is expected
 
-    def test_mount_interfaces_path_param_extracted(
-        self,
-        mounted_app: MountedApp,
-    ) -> None:
+    def test_mount_interfaces_path_param_extracted(self, mounted_app: MountedApp) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
             routes = (make(RestRoute, use_case=ItemUseCase, method="GET", path="/{item_id}"),)
@@ -397,9 +389,7 @@ class TestMountInterfacesRouting:
         ],
     )
     def test_mount_interfaces_path_param_typed_from_execute_signature(
-        self,
-        mounted_app: MountedApp,
-        use_case: type[UseCase[Any, dict[str, Any]]],
+        self, mounted_app: MountedApp, use_case: type[UseCase[Any, dict[str, Any]]]
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/typed-items"
@@ -418,9 +408,7 @@ class TestMountInterfacesRouting:
         ],
     )
     def test_mount_interfaces_path_param_validation_uses_typed_signature(
-        self,
-        mounted_app: MountedApp,
-        use_case: type[UseCase[Any, dict[str, Any]]],
+        self, mounted_app: MountedApp, use_case: type[UseCase[Any, dict[str, Any]]]
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/typed-items"
@@ -429,10 +417,7 @@ class TestMountInterfacesRouting:
         client = TestClient(mounted_app(IFace))
         assert client.get("/typed-items/not-an-int").status_code == 422
 
-    def test_mount_interfaces_status_code_respected(
-        self,
-        mounted_app: MountedApp,
-    ) -> None:
+    def test_mount_interfaces_status_code_respected(self, mounted_app: MountedApp) -> None:
         class IFace(RestInterface[str]):
             prefix = "/things"
             routes = (
@@ -443,10 +428,7 @@ class TestMountInterfacesRouting:
         response = client.post("/things/")
         assert response.status_code == 201
 
-    def test_mount_interfaces_multiple_routes(
-        self,
-        mounted_app: MountedApp,
-    ) -> None:
+    def test_mount_interfaces_multiple_routes(self, mounted_app: MountedApp) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/v1"
             routes = (
@@ -460,10 +442,7 @@ class TestMountInterfacesRouting:
 
 
 class TestMountInterfacesRequestBody:
-    def test_mount_interfaces_request_body_decoded(
-        self,
-        mounted_app: MountedApp,
-    ) -> None:
+    def test_mount_interfaces_request_body_decoded(self, mounted_app: MountedApp) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/echo"
             routes = (make(RestRoute, use_case=EchoUseCase, method="POST", path="/"),)
@@ -473,10 +452,7 @@ class TestMountInterfacesRequestBody:
         assert response.status_code == 200
         assert response.json() == {"status": "received"}
 
-    def test_mount_interfaces_empty_body_no_payload(
-        self,
-        mounted_app: MountedApp,
-    ) -> None:
+    def test_mount_interfaces_empty_body_no_payload(self, mounted_app: MountedApp) -> None:
         client = TestClient(mounted_app(_PingInterface))
         response = client.get("/ping/")
         assert response.status_code == 200
@@ -484,8 +460,7 @@ class TestMountInterfacesRequestBody:
 
 class TestMountInterfacesProfile:
     def test_mount_interfaces_rejects_profile_query_when_not_exposed(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         client = TestClient(mounted_app(_PingInterface))
         response = client.get("/ping/?profile=detail")
@@ -493,8 +468,7 @@ class TestMountInterfacesProfile:
         assert "not allowed" in response.json()["detail"]
 
     def test_mount_interfaces_passes_default_profile_when_use_case_accepts_it(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -507,8 +481,7 @@ class TestMountInterfacesProfile:
         assert response.json() == {"profile": "summary"}
 
     def test_mount_interfaces_accepts_profile_query_when_exposed(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -523,8 +496,7 @@ class TestMountInterfacesProfile:
         assert response.json() == {"profile": "detail"}
 
     def test_mount_interfaces_rejects_disallowed_profile_query(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -540,8 +512,7 @@ class TestMountInterfacesProfile:
 
 class TestMountInterfacesPagination:
     def test_mount_interfaces_builds_query_spec_from_offset_url_params(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -563,8 +534,7 @@ class TestMountInterfacesPagination:
         }
 
     def test_mount_interfaces_builds_query_spec_from_cursor_url_params(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -586,8 +556,7 @@ class TestMountInterfacesPagination:
         }
 
     def test_mount_interfaces_refuses_a_page_whose_offset_overflows(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -603,8 +572,7 @@ class TestMountInterfacesPagination:
         assert [violation["field"] for violation in detail["violations"]] == ["page"]
 
     def test_mount_interfaces_uses_compiled_default_pagination_mode(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -617,8 +585,7 @@ class TestMountInterfacesPagination:
         assert response.json()["pagination"] == PaginationMode.CURSOR.value
 
     def test_mount_interfaces_rejects_pagination_override_when_disabled(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -684,9 +651,7 @@ class TestMountInterfacesFilters:
         return {key: value for key, value in detail.items() if key != "trace_id"}
 
     def test_mount_interfaces_answers_400_when_the_repository_refuses_a_filter_field(
-        self,
-        mounted_app: MountedApp,
-        ephemeral_cursor_codec: CursorCodec,
+        self, mounted_app: MountedApp, ephemeral_cursor_codec: CursorCodec
     ) -> None:
         class IdOnlyFilterUseCase(CompiledFilterUseCase):
             allowed_fields = frozenset({"id"})
@@ -715,10 +680,7 @@ class TestMountInterfacesFilters:
         ],
     )
     def test_mount_interfaces_sorts_by_a_declared_column_or_the_primary_key(
-        self,
-        mounted_app: MountedApp,
-        query: str,
-        expected: list[list[str]],
+        self, mounted_app: MountedApp, query: str, expected: list[list[str]]
     ) -> None:
         SORTS_SEEN.clear()
         response = self._entry_client(mounted_app, EntrySortUseCase).get(f"/entries/?{query}")
@@ -727,8 +689,7 @@ class TestMountInterfacesFilters:
         assert [expected] == SORTS_SEEN
 
     def test_mount_interfaces_refuses_a_sort_on_any_undeclared_column_alike(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         client = self._entry_client(mounted_app, EntrySortUseCase)
 
@@ -739,9 +700,7 @@ class TestMountInterfacesFilters:
 
     @pytest.mark.parametrize("query", ["id=1", "id__like=1%25", "id__is_null=true"])
     def test_mount_interfaces_refuses_a_filter_on_an_undeclared_field_for_every_operator(
-        self,
-        mounted_app: MountedApp,
-        query: str,
+        self, mounted_app: MountedApp, query: str
     ) -> None:
         detail = self._refusal(self._entry_client(mounted_app).get(f"/entries/?{query}"))
 
@@ -757,10 +716,7 @@ class TestMountInterfacesFilters:
         ],
     )
     def test_mount_interfaces_refuses_an_operator_the_declared_field_cannot_take(
-        self,
-        mounted_app: MountedApp,
-        query: str,
-        message: str,
+        self, mounted_app: MountedApp, query: str, message: str
     ) -> None:
         assert (
             self._refusal(self._entry_client(mounted_app).get(f"/entries/?{query}"))["message"]
@@ -783,10 +739,7 @@ class TestMountInterfacesFilters:
         ],
     )
     def test_mount_interfaces_converts_a_filter_value_by_its_field_type(
-        self,
-        mounted_app: MountedApp,
-        query: str,
-        expected: dict[str, Any],
+        self, mounted_app: MountedApp, query: str, expected: dict[str, Any]
     ) -> None:
         assert self._filters_seen(mounted_app, query) == expected
 
@@ -795,16 +748,12 @@ class TestMountInterfacesFilters:
         [("nickname=ann", {"nickname": "ann"}), ("nickname__like=an%25", {"nickname": "an%"})],
     )
     def test_mount_interfaces_filters_an_unset_text_column_by_value_and_pattern(
-        self,
-        mounted_app: MountedApp,
-        query: str,
-        expected: dict[str, Any],
+        self, mounted_app: MountedApp, query: str, expected: dict[str, Any]
     ) -> None:
         assert self._filters_seen(mounted_app, query) == expected
 
     def test_mount_interfaces_builds_enum_and_temporal_filter_values(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         seen = self._filters_seen(
             mounted_app,
@@ -815,8 +764,7 @@ class TestMountInterfacesFilters:
         assert seen == {"tone": "_Tone", "due": "date", "seen_at": "datetime"}
 
     def test_mount_interfaces_filters_a_str_enum_column_declared_filterable_by_its_value(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         assert self._filters_seen(mounted_app, "phase=closed") == {"phase": "closed"}
         assert self._filters_seen(mounted_app, "phase=closed", EntryFilterTypesUseCase) == {
@@ -828,10 +776,7 @@ class TestMountInterfacesFilters:
         [("rank=s3cr3t", "rank"), ("active=1", "active"), ("rank__in=1,s3cr3t", "rank")],
     )
     def test_mount_interfaces_answers_400_when_a_filter_value_is_not_its_field_type(
-        self,
-        mounted_app: MountedApp,
-        query: str,
-        field: str,
+        self, mounted_app: MountedApp, query: str, field: str
     ) -> None:
         response = self._entry_client(mounted_app).get(f"/entries/?{query}")
 
@@ -849,19 +794,13 @@ class TestMountInterfacesFilters:
         ],
     )
     def test_mount_interfaces_converts_each_in_filter_item_by_its_field_type(
-        self,
-        mounted_app: MountedApp,
-        query: str,
-        expected: dict[str, Any],
+        self, mounted_app: MountedApp, query: str, expected: dict[str, Any]
     ) -> None:
         assert self._filters_seen(mounted_app, query) == expected
 
 
 class TestMountInterfacesOpenApi:
-    def test_mount_interfaces_tags_on_routes(
-        self,
-        mounted_app: MountedApp,
-    ) -> None:
+    def test_mount_interfaces_tags_on_routes(self, mounted_app: MountedApp) -> None:
         class IFace(_PingInterface):
             tags = ("Pings",)
 
@@ -885,8 +824,7 @@ class TestMountInterfacesOpenApi:
         assert all(iscoroutinefunction(endpoint) for endpoint in endpoints)
 
     def test_mount_interfaces_uses_use_case_docstring_for_route_docs(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[str]):
             prefix = "/docs"
@@ -899,8 +837,7 @@ class TestMountInterfacesOpenApi:
         assert "Extended documentation" in operation["description"]
 
     def test_openapi_response_schema_inferred_from_use_case_return_type(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         client = TestClient(mounted_app(_PingInterface))
         schema = client.get("/openapi.json").json()
@@ -910,8 +847,7 @@ class TestMountInterfacesOpenApi:
         assert response_schema["type"] == "string"
 
     def test_openapi_request_schema_from_command_excludes_internal_fields(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -927,10 +863,7 @@ class TestMountInterfacesOpenApi:
         assert "fullName" in properties
         assert "tenant_id" not in properties
 
-    def test_openapi_request_schema_for_plain_command_type(
-        self,
-        mounted_app: MountedApp,
-    ) -> None:
+    def test_openapi_request_schema_for_plain_command_type(self, mounted_app: MountedApp) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/plain"
             routes = (make(RestRoute, use_case=PlainCreateUseCase, method="POST", path="/"),)
@@ -947,8 +880,7 @@ class TestMountInterfacesOpenApi:
 
 class TestMountInterfacesBoundaryValidation:
     def test_mount_interfaces_bad_body_field_maps_to_422_boundary_validation(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -964,8 +896,7 @@ class TestMountInterfacesBoundaryValidation:
         ]
 
     def test_mount_interfaces_missing_body_field_reports_that_field(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[dict[str, Any]]):
             prefix = "/items"
@@ -979,8 +910,7 @@ class TestMountInterfacesBoundaryValidation:
 
 class TestMountInterfacesBaseModelResult:
     def test_mount_interfaces_basemodel_result_renders_as_json_object(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/model"
@@ -994,8 +924,7 @@ class TestMountInterfacesBaseModelResult:
 
 class TestOpenApiPydanticSchemas:
     def test_openapi_response_schema_for_basemodel_return_type(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/model"
@@ -1011,8 +940,7 @@ class TestOpenApiPydanticSchemas:
         assert "title" not in response_schema
 
     def test_openapi_response_schema_for_basemodel_list_return_type(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/models"
@@ -1028,8 +956,7 @@ class TestOpenApiPydanticSchemas:
         assert "fullName" in items_schema["properties"]
 
     def test_openapi_response_schema_for_root_model_return_type(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[Any]):
             prefix = "/root"
@@ -1044,8 +971,7 @@ class TestOpenApiPydanticSchemas:
         assert "fullName" in response_schema["properties"]
 
     def test_openapi_autocrud_list_has_response_schema_and_query_parameters(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[_AutoItem]):
             prefix = "/auto-items"
@@ -1064,8 +990,7 @@ class TestOpenApiPydanticSchemas:
         assert expected_params <= parameter_names
 
     def test_openapi_autocrud_summary_uses_generated_docstring(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[_AutoItem]):
             prefix = "/auto-docs"
@@ -1078,8 +1003,7 @@ class TestOpenApiPydanticSchemas:
         assert operation["summary"] == "List _AutoItem with filtering, sorting and pagination."
 
     def test_openapi_autocrud_get_path_param_uses_model_id_type(
-        self,
-        mounted_app: MountedApp,
+        self, mounted_app: MountedApp
     ) -> None:
         class IFace(RestInterface[_AutoItem]):
             prefix = "/auto-item"
@@ -1234,9 +1158,7 @@ class TestHttpApp:
 
 
 class TestUseCaseSpans:
-    def test_a_request_emits_a_use_case_span(
-        self,
-    ) -> None:
+    def test_a_request_emits_a_use_case_span(self) -> None:
         observer = RecordingObservabilityObserver()
         runtime = Observability([observer])
         client = HttpTestHarness().build_app(interfaces=[_PingInterface], observability=runtime)
@@ -1252,9 +1174,7 @@ class TestUseCaseSpans:
         assert observer.events[0].meta["route"] == "/ping/"
         assert observer.events[1].meta["status_code"] == 200
 
-    def test_use_case_span_nests_under_the_request_span_of_a_host_sdk(
-        self,
-    ) -> None:
+    def test_use_case_span_nests_under_the_request_span_of_a_host_sdk(self) -> None:
         """A host's request span parents the use case span, in the host's own trace.
 
         The ASGI middleware stands in for what an OTEL HTTP instrumentation does in
@@ -1303,3 +1223,32 @@ class TestUseCaseSpans:
         assert use_case_parent is not None
         assert use_case_parent.span_id == request_context.span_id
         assert use_case_context.trace_id == request_context.trace_id
+
+
+class _LookupByName(UseCase[Any, str]):
+    read_only = True
+
+    async def execute(self) -> str:
+        raise UnsupportedQuery(
+            "only the key 'id' can be queried", backend="dynamodb", model="LookupRecord"
+        )
+
+
+class _LookupInterface(RestInterface[str]):
+    prefix = "/lookups"
+    routes = (make(RestRoute, use_case=_LookupByName, method="GET", path="/"),)
+
+
+class TestUnsupportedQueryResponse:
+    def test_unsupported_query_answers_400_with_its_code(self, mounted_app: MountedApp) -> None:
+        app = mounted_app(_LookupInterface)
+        register_error_handlers(app)
+
+        response = TestClient(app, raise_server_exceptions=False).get("/lookups/")
+
+        assert response.status_code == 400
+        body = response.json()["detail"]
+        assert body["code"] == "unsupported_query"
+        # Which store serves a model is not the client's business.
+        assert "dynamodb" not in body["message"]
+        assert "LookupRecord" in body["message"]

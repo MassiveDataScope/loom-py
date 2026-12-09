@@ -1,4 +1,4 @@
-"""Typed fakes and builders shared by the SQL subsystem unit tests.
+"""Typed fakes and builders shared by the SQL subsystem tests, in core and at the HTTP edge.
 
 The contracts consumed here (``loom.core.stores.sql.abc``, ``loom.core.stores.sql.config``)
 are the ones defined in ``specs/sql_api_clickhouse_spec.md`` §3. This module
@@ -17,7 +17,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.sql.abc import SqlColumn, SqlExecutionOptions, SqlQueryResult
-from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
 
 DEFAULT_URL = "http://clickhouse.test:8123"
 DEFAULT_ROLES: tuple[str, ...] = ("role_viz_reader", "role_viz_sales")
@@ -49,6 +49,19 @@ def make_connection_config(**overrides: Any) -> SqlConnectionConfig:
     if isinstance(settings, dict):
         params["settings"] = RedactedMap(settings)
     return SqlConnectionConfig(**params)
+
+
+def make_external_connection(**overrides: Any) -> SqlConnectionConfig:
+    """A connection whose endpoint is enabled in the single-role ``auth: external`` shape.
+
+    ``auth: external`` admits only an empty allowlist plus ``default_role``.
+    """
+    params: dict[str, Any] = {
+        "allowed_roles": (),
+        "sql_endpoint": SqlEndpointConfig(enabled=True, auth="external"),
+        **overrides,
+    }
+    return make_connection_config(**params)
 
 
 def make_sql_config(**connections: SqlConnectionConfig) -> SqlConfig:

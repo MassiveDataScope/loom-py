@@ -410,16 +410,6 @@ class ProductWithExternalRelation(AutoProduct):
     )
 
 
-MEMORY_BACKEND: dict[str, Any] = {"cache": "aiocache.SimpleMemoryCache"}
-"""aiocache entry for a raw memory alias: no serializer, native increment."""
-
-SERIALIZED_BACKEND: dict[str, Any] = {
-    **MEMORY_BACKEND,
-    "serializer": {"class": "loom.core.cache.serializer.MsgspecSerializer"},
-}
-"""aiocache entry for a memory alias that carries entity data, msgpack-encoded."""
-
-
 class AcmeCacheWidget(BaseModel):
     """Row with an integer primary key."""
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from typing import Any, Protocol, TypedDict, Unpack
 
-from fastapi.testclient import TestClient
 from httpx2 import Response
 
 from loom.core.identity import Identity
@@ -12,10 +11,6 @@ from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationF
 from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import DeclaredFields, PaginationMode, RestInterface, RestRoute
-
-
-class ItemsClient(Protocol):
-    def __call__(self, *, max_limit: int = ...) -> TestClient: ...
 
 
 class PaginationOptions(TypedDict, total=False):

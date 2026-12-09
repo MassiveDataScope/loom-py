@@ -33,9 +33,9 @@ from loom.core.cache import CacheConfig, CachedCalls, cached_calls  # noqa: E402
 from loom.core.cache.event import CacheEvent
 from loom.core.cache.wiring import cache_module  # noqa: E402
 from loom.core.di.container import LoomContainer  # noqa: E402
+from tests.helpers.composition import SERIALIZED_BACKEND  # noqa: E402
 from tests.helpers.loggers import CapturedLog
 
-from ._doubles import SERIALIZED_BACKEND  # noqa: E402
 from ._toolset_module import AcmeToolsetDoc, CursorTools, SearchTools  # noqa: E402
 
 

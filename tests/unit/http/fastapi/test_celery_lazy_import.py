@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from tests.integration.rest.conftest import write_project
+from tests.helpers.composition import ProjectFactory
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -29,18 +29,19 @@ assert any("Celery config section is missing" in str(w.message) for w in caught)
 
 class TestCeleryStaysUnimported:
     def test_create_app_without_a_celery_section_leaves_celery_unimported(
-        self, tmp_path: Path
+        self, fixture_project: ProjectFactory
     ) -> None:
-        config_path, _module = write_project(tmp_path)
+        config_path = fixture_project()
+        project = Path(config_path).parent
         env = {
             **os.environ,
             "LOOM_ENV": "development",
-            "PYTHONPATH": os.pathsep.join([str(tmp_path), str(_REPO_ROOT)]),
+            "PYTHONPATH": os.pathsep.join([str(project), str(_REPO_ROOT)]),
         }
 
         result = subprocess.run(
             [sys.executable, "-c", _CHILD, config_path],
-            cwd=tmp_path,
+            cwd=project,
             env=env,
             capture_output=True,
             text=True,

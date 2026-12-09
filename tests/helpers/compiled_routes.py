@@ -5,13 +5,12 @@ from __future__ import annotations
 from typing import Any, Protocol
 
 import pytest
-from fastapi import FastAPI, Request, Response
-from starlette.middleware.base import RequestResponseEndpoint
+from fastapi import FastAPI
 
 from loom.core.di.container import LoomContainer
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
@@ -20,6 +19,7 @@ from loom.http.fastapi.runtime import CompiledApi
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import RestInterface
 from loom.rest.selection import RouteSelection, RouteSources
+from tests.helpers.asgi import FixedIdentityMiddleware
 
 
 class SelectRoutes(Protocol):
@@ -84,14 +84,7 @@ def mounted_app(compile_columns: CompileColumns) -> MountedApp:
         if components:
             CompiledApi._register_openapi_components(app, components)
         if identity is not None:
-
-            @app.middleware("http")
-            async def acting_as(request: Request, call_next: RequestResponseEndpoint) -> Response:
-                token = set_identity(identity)
-                try:
-                    return await call_next(request)
-                finally:
-                    reset_identity(token)
+            app.add_middleware(FixedIdentityMiddleware, identity=identity)
 
         return app
 

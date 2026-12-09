@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,9 +18,14 @@ from fastapi.testclient import TestClient
 from loom.core.cache.event import CacheEvent
 from loom.core.cache.gateway import CacheGateway
 from loom.http.fastapi.app import create_app
+from tests.helpers.composition import (
+    CACHED_READS,
+    CACHED_RECORDS_PREFIX,
+    MEMORY_BACKEND,
+    SERIALIZED_BACKEND,
+    ProjectFactory,
+)
 from tests.helpers.loggers import CapturedLog
-from tests.unit.core.cache._doubles import MEMORY_BACKEND, SERIALIZED_BACKEND
-from tests.unit.rest._fixture_app import CACHED_READS, CACHED_RECORDS_PREFIX, write_project
 
 _SINGLE_ALIAS: dict[str, Any] = {"aiocache_config": {"default": dict(SERIALIZED_BACKEND)}}
 _TWO_ALIASES: dict[str, Any] = {
@@ -61,9 +65,9 @@ def _get_twice(client: TestClient) -> tuple[dict[str, Any], dict[str, Any]]:
 
 class TestReadsThroughTheCache:
     def test_a_second_read_never_reaches_the_database_with_the_section(
-        self, tmp_path: Path
+        self, fixture_project: ProjectFactory
     ) -> None:
-        app = create_app(write_project(tmp_path, cache=_SINGLE_ALIAS, with_cached_model=True))
+        app = create_app(fixture_project(cache=_SINGLE_ALIAS, with_cached_model=True))
 
         with TestClient(app) as client:
             first, second = _get_twice(client)
@@ -72,10 +76,10 @@ class TestReadsThroughTheCache:
         assert CACHED_READS.calls == 1
 
     def test_every_read_reaches_the_database_and_boot_warns_without_the_section(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, fixture_project: ProjectFactory, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.WARNING, logger="loom.core.cache.wiring"):
-            app = create_app(write_project(tmp_path, with_cached_model=True))
+            app = create_app(fixture_project(with_cached_model=True))
 
         with TestClient(app) as client:
             first, second = _get_twice(client)
@@ -90,9 +94,9 @@ class TestReadsThroughTheCache:
 
 class TestShutdownClosesTheGateways:
     def test_a_single_alias_is_closed_once(
-        self, tmp_path: Path, close_calls: list[CacheGateway]
+        self, fixture_project: ProjectFactory, close_calls: list[CacheGateway]
     ) -> None:
-        app = create_app(write_project(tmp_path, cache=_SINGLE_ALIAS, with_cached_model=True))
+        app = create_app(fixture_project(cache=_SINGLE_ALIAS, with_cached_model=True))
 
         with TestClient(app):
             assert close_calls == []
@@ -100,9 +104,9 @@ class TestShutdownClosesTheGateways:
         assert len(close_calls) == 1
 
     def test_a_counter_alias_is_closed_beside_the_data_one(
-        self, tmp_path: Path, close_calls: list[CacheGateway]
+        self, fixture_project: ProjectFactory, close_calls: list[CacheGateway]
     ) -> None:
-        app = create_app(write_project(tmp_path, cache=_TWO_ALIASES, with_cached_model=True))
+        app = create_app(fixture_project(cache=_TWO_ALIASES, with_cached_model=True))
 
         with TestClient(app):
             assert close_calls == []
@@ -111,9 +115,9 @@ class TestShutdownClosesTheGateways:
         assert close_calls[0] is not close_calls[1]
 
     def test_nothing_is_closed_without_the_section(
-        self, tmp_path: Path, close_calls: list[CacheGateway]
+        self, fixture_project: ProjectFactory, close_calls: list[CacheGateway]
     ) -> None:
-        app = create_app(write_project(tmp_path, with_cached_model=True))
+        app = create_app(fixture_project(with_cached_model=True))
 
         with TestClient(app):
             pass

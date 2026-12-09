@@ -42,9 +42,10 @@ from loom.core.cache.result_codec import EncodedResult
 from loom.core.di.container import LoomContainer
 from loom.core.model.redaction import RedactedMap
 from loom.testing import make
+from tests.helpers.composition import SERIALIZED_BACKEND
 from tests.helpers.loggers import CapturedLog
 
-from ._doubles import SERIALIZED_BACKEND, CountingCacheStore
+from ._doubles import CountingCacheStore
 
 TTL = 100
 

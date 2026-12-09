@@ -6,32 +6,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import loom.core.stores.repository as repository_package
 from loom.core.bootstrap import BootstrapError
-from loom.core.di.container import LoomContainer, ResolutionError
+from loom.core.di.container import ResolutionError
 from loom.core.di.graph import DependencyGraphError
-from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import UseCaseExecutor
-from loom.core.errors import UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField
-from loom.core.observability.observability import Observability
 from loom.core.stores.repository import Listable
-from loom.core.stores.repository.registration import classify_key
-from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.runtime import FastAPIRuntime
-from loom.rest.compiler import RestInterfaceCompiler
-from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
+from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
-from tests.helpers.compiled_routes import SelectRoutes
-from tests.unit.rest._composition import SQLITE_STORE, dynamodb_store
-from tests.unit.rest._fixture_app import write_project
+from tests.helpers.composition import SQLITE_STORE, dynamodb_store, write_project
 
 if TYPE_CHECKING:
     from tests.unit.rest.conftest import ComposeRest, InstallCapabilityDiscovery, RestrictedRecord
@@ -170,20 +158,6 @@ class _EchoInterface(RestInterface[str]):
     routes = (make(RestRoute, use_case=_EchoRecord, method="GET", path="/"),)
 
 
-class _LookupByName(UseCase[Any, str]):
-    read_only = True
-
-    async def execute(self) -> str:
-        raise UnsupportedQuery(
-            "only the key 'id' can be queried", backend="dynamodb", model="CapabilityRecord"
-        )
-
-
-class _LookupInterface(RestInterface[str]):
-    prefix = "/lookups"
-    routes = (make(RestRoute, use_case=_LookupByName, method="GET", path="/"),)
-
-
 class TestModelBoundUseCaseWithoutARepository:
     def test_model_bound_use_case_on_backend_none_fails_at_create_app(
         self, tmp_path: Path, discover: InstallCapabilityDiscovery, capability_scan_config: str
@@ -199,32 +173,6 @@ class TestModelBoundUseCaseWithoutARepository:
         message = str(exc_info.value)
         assert "main_repo" in message
         assert "CapabilityRecord" in message
-
-
-class TestUnsupportedQueryResponse:
-    def test_unsupported_query_answers_400_with_its_code(self, select_routes: SelectRoutes) -> None:
-        compiler = UseCaseCompiler()
-        compiler.compile(_LookupByName)
-        factory = UseCaseFactory(LoomContainer(classify_key=classify_key, implicit=main_repository))
-        factory.register(_LookupByName)
-        app = FastAPI()
-        register_error_handlers(app)
-        routes = select_routes(_LookupInterface)
-        FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
-            RestInterfaceCompiler(compiler, defaults=make(RestApiDefaults)).compile_selection(
-                routes
-            )
-        )
-        client = TestClient(app, raise_server_exceptions=False)
-
-        response = client.get("/lookups/")
-
-        assert response.status_code == 400
-        body = response.json()["detail"]
-        assert body["code"] == "unsupported_query"
-        # Which store serves a model is not the client's business.
-        assert "dynamodb" not in body["message"]
-        assert "CapabilityRecord" in body["message"]
 
 
 class TestRepositoryPackageNeverRaisesNotImplemented:

@@ -1,11 +1,13 @@
-"""The ``write_package`` and ``scanned_package`` fixtures and their types.
+"""Fixtures that write packages and install entry points, and their types.
 
-The root conftest registers both fixtures.
+The root conftest registers ``write_package``, ``scanned_package`` and ``installed_entry_points``.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib
+import itertools
 import sys
 import types
 from collections.abc import Callable, Iterator
@@ -19,6 +21,12 @@ PackageWriter = Callable[[str, dict[str, str]], Path]
 
 DistributionWriter = Callable[[str, dict[str, list[str]]], Path]
 """Installs the distribution named by the first argument, with its modules by entry-point group."""
+
+
+class EntryPointInstaller(Protocol):
+    """Installs a distribution registering *targets* (name to ``module:attribute``) in *group*."""
+
+    def __call__(self, group: str, **targets: str) -> None: ...
 
 
 class ScanPackage(Protocol):
@@ -70,3 +78,28 @@ def write_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
     for name in tuple(sys.modules):
         if name.split(".")[0] in written:
             sys.modules.pop(name)
+
+
+@pytest.fixture
+def installed_entry_points(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> EntryPointInstaller:
+    """Install distributions whose entry points the stdlib reads, until the test ends.
+
+    Each call writes one ``.dist-info`` on a directory of ``sys.path``: the only
+    boundary touched is the one ``importlib.metadata`` scans.
+    """
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    monkeypatch.syspath_prepend(str(site))
+    numbers = itertools.count()
+
+    def install(group: str, **targets: str) -> None:
+        dist_info = site / f"installed_{next(numbers)}-0.1.0.dist-info"
+        dist_info.mkdir()
+        (dist_info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {dist_info.stem}\nVersion: 0.1.0\n"
+        )
+        lines = "".join(f"{name} = {target}\n" for name, target in targets.items())
+        (dist_info / "entry_points.txt").write_text(f"[{group}]\n{lines}")
+        importlib.invalidate_caches()
+
+    return install

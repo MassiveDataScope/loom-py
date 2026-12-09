@@ -9,43 +9,23 @@ catch-all route that would capture it, or an interface that would replace it.
 from __future__ import annotations
 
 import asyncio
-import tempfile
-from collections.abc import Sequence
-from pathlib import Path
-from typing import Any, ClassVar
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-import loom.core.plugins.entrypoints as entrypoints_module
-from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
-from loom.core.model import BaseModel
-from loom.core.stores import NullStorePlugin, StoreWiring
-from loom.core.stores.catalog import NO_CAPABILITIES, StoreCapabilities, StoreSpec
-from loom.core.stores.profile import StorePluginContext
 from loom.http.fastapi import health as health_module
 from loom.http.fastapi.app import create_app
 from loom.rest.selection import InterfaceCompilationError
 from tests.helpers.authenticators import RefusingAuthenticator
-from tests.unit.rest._fixture_app import write_project
+from tests.helpers.composition import NO_DOCS, ProjectFactory
+from tests.unit.http.doubles import JwtSection
+from tests.unit.http.fastapi.doubles import ProbedBackend
 
 _HEALTH = "/health"
 _PING = "/ping/"
-_NO_DOCS: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
-
-_SECRET_PATH = str(Path(tempfile.mkdtemp()) / "hs.key")
-Path(_SECRET_PATH).write_text("unit-test-secret-of-thirty-two-bytes")
-_JWT_SECTION: dict[str, Any] = {
-    "secret_path": _SECRET_PATH,
-    "algorithms": ["HS256"],
-    "audience": "loom-api",
-}
-
-
-def _jwt_rest(**jwt_overrides: Any) -> dict[str, Any]:
-    return {"auth": {"jwt": {**_JWT_SECTION, **jwt_overrides}}, **_NO_DOCS}
 
 
 def _get(app: FastAPI, path: str) -> tuple[int, Any]:
@@ -55,77 +35,25 @@ def _get(app: FastAPI, path: str) -> tuple[int, Any]:
         return response.status_code, response.json()
 
 
-class _ProbedBackend:
-    """Backend delegating to ``none`` with a readiness result set by the test."""
-
-    name: ClassVar[str] = "probed"
-    repository_type: ClassVar[type[Any] | None] = None
-    ready: ClassVar[bool | None] = None
-
-    def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
-        del spec
-        return NO_CAPABILITIES
-
-    def build(
-        self, ctx: ConfigContext, models: Sequence[type[BaseModel]], context: StorePluginContext
-    ) -> StoreWiring:
-        wiring = NullStorePlugin().build(ctx, models, context)
-        readiness = None if self.ready is None else self._probe
-        return StoreWiring(
-            uow_factory=wiring.uow_factory,
-            repo_registration_module=wiring.repo_registration_module,
-            lifespan_init=wiring.lifespan_init,
-            prepare_models=wiring.prepare_models,
-            readiness=readiness,
-        )
-
-    async def _probe(self) -> bool:
-        return bool(self.ready)
-
-
-class _ProbedEntryPoint:
-    name = _ProbedBackend.name
-    group = "loom.stores.plugins"
-
-    def load(self) -> type[_ProbedBackend]:
-        return _ProbedBackend
-
-
-class _ProbedEntryPoints:
-    def select(self, *, group: str) -> tuple[_ProbedEntryPoint, ...]:
-        return (_ProbedEntryPoint(),) if group == _ProbedEntryPoint.group else ()
-
-
-@pytest.fixture
-def probed_backend(monkeypatch: pytest.MonkeyPatch) -> type[_ProbedBackend]:
-    monkeypatch.setattr(entrypoints_module, "entry_points", lambda: _ProbedEntryPoints())
-    monkeypatch.setattr(_ProbedBackend, "ready", None)
-    return _ProbedBackend
-
-
-def _probed_app(tmp_path: Path) -> FastAPI:
-    return create_app(write_project(tmp_path, store={"backend": "probed"}))
-
-
 class TestHealthResponse:
-    def test_a_reachable_sqlalchemy_backend_is_ok(self, tmp_path: Path) -> None:
-        status, body = _get(create_app(write_project(tmp_path)), _HEALTH)
+    def test_a_reachable_sqlalchemy_backend_is_ok(self, fixture_project: ProjectFactory) -> None:
+        status, body = _get(create_app(fixture_project()), _HEALTH)
 
         assert status == 200
         assert body == {"status": "ok", "backends": {"sqlalchemy": True}}
 
     def test_a_backend_that_is_not_ready_degrades_the_application(
-        self, tmp_path: Path, probed_backend: type[_ProbedBackend]
+        self, fixture_project: ProjectFactory, probed_backend: type[ProbedBackend]
     ) -> None:
         probed_backend.ready = False
 
-        status, body = _get(_probed_app(tmp_path), _HEALTH)
+        status, body = _get(create_app(fixture_project(store={"backend": "probed"})), _HEALTH)
 
         assert status == 503
         assert body == {"status": "degraded", "backends": {"probed": False}}
 
-    def test_the_none_backend_reports_no_backends(self, tmp_path: Path) -> None:
-        config_path = write_project(tmp_path, store={"backend": "none"})
+    def test_the_none_backend_reports_no_backends(self, fixture_project: ProjectFactory) -> None:
+        config_path = fixture_project(store={"backend": "none"})
 
         status, body = _get(create_app(config_path), _HEALTH)
 
@@ -134,26 +62,32 @@ class TestHealthResponse:
 
 
 class TestHealthAuthentication:
-    def test_health_is_served_without_credentials_under_jwt(self, tmp_path: Path) -> None:
-        app = create_app(write_project(tmp_path, rest=_jwt_rest()))
+    def test_health_is_served_without_credentials_under_jwt(
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+    ) -> None:
+        app = create_app(fixture_project(rest={**NO_DOCS, "auth": {"jwt": jwt_section()}}))
 
         with TestClient(app) as client:
             assert client.get(_HEALTH).status_code == 200
             assert client.get(_PING).status_code == 401
 
     def test_health_is_served_without_credentials_under_a_custom_authenticator(
-        self, tmp_path: Path
+        self, fixture_project: ProjectFactory
     ) -> None:
-        rest = {**_NO_DOCS, "auth": {"custom": True}}
-        app = create_app(write_project(tmp_path, rest=rest), authenticator=RefusingAuthenticator())
+        rest = {**NO_DOCS, "auth": {"custom": True}}
+        app = create_app(fixture_project(rest=rest), authenticator=RefusingAuthenticator())
 
         with TestClient(app) as client:
             assert client.get(_HEALTH).status_code == 200
             assert client.get(_PING).status_code == 401
 
-    def test_an_explicit_exclusion_list_is_honoured_verbatim(self, tmp_path: Path) -> None:
+    def test_an_explicit_exclusion_list_is_honoured_verbatim(
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+    ) -> None:
         """An operator's own list must name ``/health`` to keep it anonymous."""
-        app = create_app(write_project(tmp_path, rest=_jwt_rest(exclude_paths=["/docs"])))
+        app = create_app(
+            fixture_project(rest={**NO_DOCS, "auth": {"jwt": jwt_section(exclude_paths=["/docs"])}})
+        )
 
         status, _body = _get(app, _HEALTH)
 
@@ -161,31 +95,39 @@ class TestHealthAuthentication:
 
 
 class TestHealthMounting:
-    def test_health_answers_before_a_catch_all_interface(self, tmp_path: Path) -> None:
+    def test_health_answers_before_a_catch_all_interface(
+        self, fixture_project: ProjectFactory
+    ) -> None:
         """``GET /{tenant}`` is registered after the route, so it never captures it."""
-        config_path = write_project(tmp_path, prefix="/", route_path="/{tenant}")
+        config_path = fixture_project(prefix="/", route_path="/{tenant}")
 
         _status, body = _get(create_app(config_path), _HEALTH)
 
         assert body == {"status": "ok", "backends": {"sqlalchemy": True}}
 
     def test_a_catch_all_route_capturing_health_aborts_an_authenticated_startup(
-        self, tmp_path: Path
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection
     ) -> None:
-        config_path = write_project(tmp_path, rest=_jwt_rest(), prefix="/", route_path="/{tenant}")
+        config_path = fixture_project(
+            rest={**NO_DOCS, "auth": {"jwt": jwt_section()}}, prefix="/", route_path="/{tenant}"
+        )
 
         with pytest.raises(ConfigError, match=r"'/health'.*business route"):
             create_app(config_path)
 
-    def test_an_interface_declaring_health_is_a_compilation_error(self, tmp_path: Path) -> None:
-        config_path = write_project(tmp_path, prefix=_HEALTH, route_path="")
+    def test_an_interface_declaring_health_is_a_compilation_error(
+        self, fixture_project: ProjectFactory
+    ) -> None:
+        config_path = fixture_project(prefix=_HEALTH, route_path="")
 
         with pytest.raises(InterfaceCompilationError, match=_HEALTH):
             create_app(config_path)
 
-    def test_a_trailing_slash_is_not_excluded_from_auth(self, tmp_path: Path) -> None:
+    def test_a_trailing_slash_is_not_excluded_from_auth(
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+    ) -> None:
         """Only the literal ``/health`` is anonymous; its slash variant needs credentials."""
-        app = create_app(write_project(tmp_path, rest=_jwt_rest()))
+        app = create_app(fixture_project(rest={**NO_DOCS, "auth": {"jwt": jwt_section()}}))
 
         with TestClient(app) as client:
             assert client.get(f"{_HEALTH}/", follow_redirects=False).status_code == 401

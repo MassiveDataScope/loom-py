@@ -9,7 +9,7 @@ import pytest
 from loom.core.stores.sql.abc import SqlExecutionOptions
 from loom.stores.clickhouse import ClickHouseConnectionRegistry
 from loom.testing import make
-from tests.unit.core.sql._fakes import (
+from tests.helpers.sql import (
     FakeSqlExecutor,
     RecordingClientFactory,
     make_connection_config,

@@ -36,10 +36,9 @@ from tests.helpers import acme_callbacks
 from tests.helpers.acme_callbacks import AcmePingCallback
 from tests.helpers.aws import OTHER_REGION
 from tests.helpers.aws_island import FakeAwsIsland
-from tests.helpers.composition import composition_project
+from tests.helpers.composition import SERIALIZED_BACKEND, composition_project
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.package_writer import ScanPackage
-from tests.unit.core.cache._doubles import SERIALIZED_BACKEND
 
 _CELERY = {"broker_url": "memory://", "result_backend": "cache+memory://"}
 _SQLITE = "sqlite+aiosqlite:///:memory:"

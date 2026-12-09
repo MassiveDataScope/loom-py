@@ -23,6 +23,7 @@ from loom.core.stores.repository import (
 )
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
+from tests.helpers.composition import MEMORY_BACKEND, SERIALIZED_BACKEND
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 from tests.unit.core.conftest import SessionManagerFactory
 
@@ -30,9 +31,7 @@ from . import _doubles
 from ._doubles import (
     _KEYS,
     CACHE_CONFIG,
-    MEMORY_BACKEND,
     ROW_A,
-    SERIALIZED_BACKEND,
     AcmeCachedEntry,
     AcmeCacheWidget,
     AcmeCompositeCacheEnv,

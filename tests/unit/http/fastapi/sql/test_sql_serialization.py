@@ -9,18 +9,9 @@ from typing import Any
 from uuid import UUID
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
 from loom.core.stores.sql.abc import SqlColumn, SqlQueryResult
-from loom.core.stores.sql.config import SqlEndpointConfig
-from loom.core.stores.sql.service import SqlQueryService
-from loom.http.fastapi.sql.endpoints import mount_sql_endpoints
-from tests.unit.core.sql._fakes import (
-    FakeSqlExecutor,
-    make_connection_config,
-    make_sql_config,
-)
+from tests.unit.http.fastapi.sql.doubles import PostedResult
 
 
 class _ExoticPoint:
@@ -40,23 +31,6 @@ def _single_value_result(value: Any, column_type: str = "Dynamic") -> SqlQueryRe
         has_more=False,
         elapsed_ms=0.1,
     )
-
-
-def _post(result: SqlQueryResult) -> Any:
-    """Mount the endpoint with a fake executor returning *result* and POST to it."""
-    config = make_sql_config(
-        analytics=make_connection_config(
-            allowed_roles=(),
-            sql_endpoint=SqlEndpointConfig(enabled=True, auth="external"),
-        )
-    )
-    app = FastAPI()
-    service = SqlQueryService(
-        executors={"analytics": FakeSqlExecutor(result=result)}, config=config
-    )
-    mount_sql_endpoints(app, service=service, config=config)
-    client = TestClient(app, raise_server_exceptions=False)
-    return client.post("/sql/analytics", json={"sql": "SELECT v"})
 
 
 class TestSqlResultSerialization:
@@ -83,23 +57,21 @@ class TestSqlResultSerialization:
             pytest.param(b"\x01\x02", "AQI=", id="bytes-base64"),
         ],
     )
-    def test_serializes_each_matrix_type_inside_a_row(self, value: Any, expected: Any) -> None:
+    def test_serializes_each_matrix_type_inside_a_row(
+        self, value: Any, expected: Any, posted_result: PostedResult
+    ) -> None:
         """Every type of the spec matrix produces the expected JSON in ``rows``."""
-        response = _post(_single_value_result(value))
+        response = posted_result(_single_value_result(value))
         assert response.json()["rows"][0][0] == expected
 
-    def test_exotic_type_falls_back_to_str_without_a_500(
-        self,
-    ) -> None:
+    def test_exotic_type_falls_back_to_str_without_a_500(self, posted_result: PostedResult) -> None:
         """An unknown type never breaks the response: the enc_hook falls back to ``str()``."""
-        response = _post(_single_value_result(_ExoticPoint(), column_type="Point"))
+        response = posted_result(_single_value_result(_ExoticPoint(), column_type="Point"))
         assert (response.status_code, response.json()["rows"][0][0]) == (200, "point(1,2)")
 
-    def test_columns_keep_backend_native_name_and_type(
-        self,
-    ) -> None:
+    def test_columns_keep_backend_native_name_and_type(self, posted_result: PostedResult) -> None:
         """``columns`` exposes the backend native name and type verbatim (spec §3)."""
-        response = _post(
+        response = posted_result(
             _single_value_result(datetime(2024, 1, 2, 3, 4, 5), column_type="DateTime64(3)")
         )
         assert response.json()["columns"] == [{"name": "v", "type": "DateTime64(3)"}]

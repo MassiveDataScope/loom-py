@@ -9,9 +9,7 @@ staging, and hands the environment to the use cases through the container.
 
 from __future__ import annotations
 
-import base64
 import logging
-import secrets
 from pathlib import Path
 from typing import Any
 
@@ -28,13 +26,12 @@ from loom.core.identity import Identity
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.http.auth.abc import RequestCredentials
 from loom.http.fastapi.app import create_app
-from loom.rest.checks import AUTHENTICATION_CHECK, SCHEMA_CHECK
+from loom.rest.checks import AUDIENCE_CHECK, AUTHENTICATION_CHECK, ISSUER_CHECK, SCHEMA_CHECK
+from tests.helpers.composition import NO_DOCS, rest_check_ids, signed_cursors, write_project
 from tests.helpers.deploy_checks import write_failing_check_module
 from tests.helpers.loggers import CapturedLog
-from tests.unit.rest._fixture_app import write_project
 
-_NO_DOCS: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
-_CUSTOM_AUTH: dict[str, Any] = {**_NO_DOCS, "auth": {"custom": True}}
+_CUSTOM_AUTH: dict[str, Any] = {**NO_DOCS, "auth": {"custom": True}}
 _PRODUCTION = "production"
 _TOKEN_SCOPE: dict[str, str] = {"audience": "demo-api", "issuer": "demo-idp"}
 _CHECKS_LOGGER = "loom.core.checks"
@@ -51,32 +48,19 @@ class AcmeCodeHeaderAuthenticator:
         return None if subject is None else Identity(subject=subject, mechanism=self.name)
 
 
-def _signed_cursors(tmp_path: Path) -> dict[str, Any]:
-    """A ``stores.settings`` section signing cursors with a mounted key, as a deployment does."""
-    key = tmp_path / "cursor.key"
-    key.write_text(base64.b64encode(secrets.token_bytes(32)).decode(), encoding="utf-8")
-    keys = {"k1": {"path": str(key)}}
-    return {"cursors": {"signing": "signed", "current_key_id": "k1", "keys": keys}}
-
-
-def _rest_ids(app: dict[str, Any]) -> list[str]:
-    report = run_deploy_checks(ConfigContext.from_dict({"app": app}))
-    return [r.id for r in report.results if r.id.startswith("loom.rest.")]
-
-
 def _http(*interfaces: str, **options: Any) -> dict[str, Any]:
     return {"trigger": {"source": "http", "interfaces": list(interfaces), **options}}
 
 
 class TestRestChecks:
     def test_an_api_without_authentication_fails_e001(self) -> None:
-        assert _rest_ids({"name": "demo", "rest": _NO_DOCS}) == [AUTHENTICATION_CHECK]
+        assert rest_check_ids({"name": "demo", "rest": NO_DOCS}) == [AUTHENTICATION_CHECK]
 
     def test_a_configured_jwt_section_passes_e001(self) -> None:
         jwt = {"secret_path": "${oc.env:UNSET_SECRET}", **_TOKEN_SCOPE}
-        rest = {**_NO_DOCS, "auth": {"jwt": jwt}}
+        rest = {**NO_DOCS, "auth": {"jwt": jwt}}
 
-        assert _rest_ids({"name": "demo", "rest": rest}) == []
+        assert rest_check_ids({"name": "demo", "rest": rest}) == []
 
     @pytest.mark.parametrize("shared_jwt", [{"secret_path": "/k"}, None])
     def test_a_jwt_given_by_a_placeholder_fails_e001_whatever_it_resolves_to(
@@ -84,7 +68,7 @@ class TestRestChecks:
     ) -> None:
         document = {
             "shared": {"jwt": shared_jwt},
-            "app": {"name": "demo", "rest": {**_NO_DOCS, "auth": {"jwt": "${shared.jwt}"}}},
+            "app": {"name": "demo", "rest": {**NO_DOCS, "auth": {"jwt": "${shared.jwt}"}}},
         }
         path = tmp_path / "app.yaml"
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
@@ -98,7 +82,7 @@ class TestRestChecks:
     ) -> None:
         document = {
             "shared": {"jwt": {"secret_path": "/k"}},
-            "app": {"name": "demo", "rest": {**_NO_DOCS, "auth": {"jwt": "${shared.jwt}"}}},
+            "app": {"name": "demo", "rest": {**NO_DOCS, "auth": {"jwt": "${shared.jwt}"}}},
         }
         path = tmp_path / "app.yaml"
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
@@ -108,12 +92,12 @@ class TestRestChecks:
             load_application_config(str(path))
 
     def test_authentication_declared_as_custom_passes_e001(self) -> None:
-        assert _rest_ids({"name": "demo", "rest": _CUSTOM_AUTH}) == []
+        assert rest_check_ids({"name": "demo", "rest": _CUSTOM_AUTH}) == []
 
     def test_custom_set_to_false_still_fails_e001(self) -> None:
-        rest = {**_NO_DOCS, "auth": {"custom": False}}
+        rest = {**NO_DOCS, "auth": {"custom": False}}
 
-        assert _rest_ids({"name": "demo", "rest": rest}) == [AUTHENTICATION_CHECK]
+        assert rest_check_ids({"name": "demo", "rest": rest}) == [AUTHENTICATION_CHECK]
 
     @pytest.mark.parametrize(
         "auth", [{}, {"jwt": None}, {"custom": False}], ids=["empty", "null-jwt", "custom-false"]
@@ -140,11 +124,11 @@ class TestRestChecks:
     def test_the_default_documentation_urls_publish_the_schema(self) -> None:
         rest = {"auth": {"jwt": {"secret_path": "/k", **_TOKEN_SCOPE}}}
 
-        assert _rest_ids({"name": "demo", "rest": rest}) == [SCHEMA_CHECK]
+        assert rest_check_ids({"name": "demo", "rest": rest}) == [SCHEMA_CHECK]
 
     @pytest.mark.parametrize("still_published", ["docs_url", "redoc_url", "openapi_url"])
     def test_any_documentation_url_left_on_warns_naming_it(self, still_published: str) -> None:
-        rest = {**_NO_DOCS, still_published: "/somewhere", "auth": {"jwt": {"secret_path": "/k"}}}
+        rest = {**NO_DOCS, still_published: "/somewhere", "auth": {"jwt": {"secret_path": "/k"}}}
 
         report = run_deploy_checks(ConfigContext.from_dict({"app": {"rest": rest}}))
 
@@ -156,7 +140,7 @@ class TestCreateAppInADeployedEnvironment:
     def test_without_a_selector_the_app_starts_as_production_and_fails_loudly(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        config = write_project(tmp_path, rest=_NO_DOCS)
+        config = write_project(tmp_path, rest=NO_DOCS)
         monkeypatch.delenv(ENVIRONMENT_VARIABLE, raising=False)
 
         with pytest.raises(DeployCheckError) as caught:
@@ -171,7 +155,7 @@ class TestCreateAppInADeployedEnvironment:
         assert app.title == "Loom API"
 
     def test_an_authenticator_declared_as_custom_starts_in_production(self, tmp_path: Path) -> None:
-        config = write_project(tmp_path, rest=_CUSTOM_AUTH, settings=_signed_cursors(tmp_path))
+        config = write_project(tmp_path, rest=_CUSTOM_AUTH, settings=signed_cursors(tmp_path))
 
         app = create_app(
             config, environment=_PRODUCTION, authenticator=AcmeCodeHeaderAuthenticator()
@@ -183,7 +167,7 @@ class TestCreateAppInADeployedEnvironment:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         config = write_project(
-            tmp_path, rest={"auth": {"custom": True}}, settings=_signed_cursors(tmp_path)
+            tmp_path, rest={"auth": {"custom": True}}, settings=signed_cursors(tmp_path)
         )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
@@ -194,7 +178,7 @@ class TestCreateAppInADeployedEnvironment:
     def test_a_silenced_error_lets_the_app_start_and_is_logged(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        config = write_project(tmp_path, rest=_NO_DOCS, settings=_signed_cursors(tmp_path))
+        config = write_project(tmp_path, rest=NO_DOCS, settings=signed_cursors(tmp_path))
         _merge_yaml(Path(config), {"checks": {"silenced": [AUTHENTICATION_CHECK]}})
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
@@ -232,7 +216,7 @@ class TestCursorSigningCheck:
 
 class TestAuthenticationSuppliedInCode:
     def test_an_authenticator_without_custom_true_is_refused(self, tmp_path: Path) -> None:
-        config = write_project(tmp_path, rest=_NO_DOCS)
+        config = write_project(tmp_path, rest=NO_DOCS)
         authenticator = AcmeCodeHeaderAuthenticator()
 
         with pytest.raises(ConfigError, match=r"app\.rest\.auth\.custom"):
@@ -246,7 +230,7 @@ class TestAuthenticationSuppliedInCode:
 
     def test_custom_true_beside_a_jwt_section_is_refused(self, tmp_path: Path) -> None:
         jwt = {"secret_path": "/k", "algorithms": ["HS256"], "audience": "demo"}
-        rest = {**_NO_DOCS, "auth": {"custom": True, "jwt": jwt}}
+        rest = {**NO_DOCS, "auth": {"custom": True, "jwt": jwt}}
         config = write_project(tmp_path, rest=rest)
         authenticator = AcmeCodeHeaderAuthenticator()
 
@@ -258,7 +242,7 @@ class TestOverridesFromVariables:
     def test_an_override_switching_off_authentication_stops_startup(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        config = write_project(tmp_path, rest={**_NO_DOCS, "auth": {"custom": True}})
+        config = write_project(tmp_path, rest={**NO_DOCS, "auth": {"custom": True}})
         monkeypatch.setenv("LOOM__APP__REST__AUTH__CUSTOM", "false")
 
         with pytest.raises(
@@ -384,7 +368,7 @@ def _merge_yaml(path: Path, extra: dict[str, Any]) -> None:
 
 def _config_dir(tmp_path: Path) -> Path:
     """Turn the fixture project into ``base.yaml`` plus a development overlay."""
-    base = Path(write_project(tmp_path, rest={**_NO_DOCS, "title": "Base API"}))
+    base = Path(write_project(tmp_path, rest={**NO_DOCS, "title": "Base API"}))
     base.rename(tmp_path / "base.yaml")
     (tmp_path / "development.yaml").write_text(
         yaml.safe_dump({"app": {"rest": {"title": "Local API"}}}), encoding="utf-8"
@@ -398,7 +382,7 @@ class TestApplicationModuleChecks:
     ) -> None:
         check = write_failing_check_module(tmp_path)
         area, key = check.trigger.split(".")
-        config = write_project(tmp_path, rest=_NO_DOCS)
+        config = write_project(tmp_path, rest=NO_DOCS)
         checks = {**check.checks_section(), "silenced": [AUTHENTICATION_CHECK]}
         _merge_yaml(Path(config), {"checks": checks, area: {key: True}})
 
@@ -415,7 +399,7 @@ class TestUnknownConfigurationKeys:
             create_app(config, environment="development")
 
     def test_a_misspelt_celery_key_stops_startup(self, tmp_path: Path) -> None:
-        config = write_project(tmp_path, rest=_NO_DOCS)
+        config = write_project(tmp_path, rest=NO_DOCS)
         _merge_yaml(Path(config), {"celery": {"broker_urll": "memory://"}})
 
         with pytest.raises(ConfigError, match="broker_urll"):
@@ -452,3 +436,35 @@ class TestUseCaseReceivesTheResolvedEnvironment:
             response = client.get("/environment/")
 
         assert response.json() == "development"
+
+
+class TestAudienceAndIssuerChecks:
+    def test_a_jwt_without_audience_or_issuer_fails_both_checks(self) -> None:
+        rest = {**NO_DOCS, "auth": {"jwt": {"secret_path": "/k"}}}
+
+        assert rest_check_ids({"name": "d", "rest": rest}) == [AUDIENCE_CHECK, ISSUER_CHECK]
+
+    def test_a_jwt_naming_both_passes(self) -> None:
+        jwt = {"secret_path": "/k", "audience": "api", "issuer": "${oc.env:ISSUER}"}
+
+        assert rest_check_ids({"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}}) == []
+
+    def test_a_custom_authenticator_is_not_judged(self) -> None:
+        assert rest_check_ids({"name": "d", "rest": {**NO_DOCS, "auth": {"custom": True}}}) == []
+
+    def test_a_lambda_function_jwt_is_judged_too(self) -> None:
+        jwt = {"secret_path": "/k", "audience": "api", "issuer": "gw"}
+        function = {
+            "trigger": {
+                "source": "http",
+                "interfaces": ["a"],
+                "auth": {"jwt": {"secret_path": "/k"}},
+            }
+        }
+
+        ids = rest_check_ids(
+            {"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
+            **{"lambda": {"functions": {"f": function}}},
+        )
+
+        assert ids == [AUDIENCE_CHECK, ISSUER_CHECK]

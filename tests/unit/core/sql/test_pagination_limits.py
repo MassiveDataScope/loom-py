@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.stores.sql.abc import SqlExecutionOptions
-from tests.unit.core.sql._fakes import FakeSqlExecutor, make_connection_config
+from tests.helpers.sql import FakeSqlExecutor, make_connection_config
 from tests.unit.core.sql.conftest import ServiceFactory
 
 

@@ -9,8 +9,8 @@ import pytest
 from loom.core.config import ConfigError
 from loom.http.fastapi.app import create_app
 from tests.helpers.aws_island import FakeAwsIsland
+from tests.helpers.composition import write_project
 from tests.unit._resolver_stubs import MappingResolver
-from tests.unit.rest._fixture_app import write_project
 
 pytestmark = pytest.mark.usefixtures("clear_builtin_resolvers")
 
