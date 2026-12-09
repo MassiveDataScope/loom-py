@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import dataclasses
+import functools
 from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
@@ -72,18 +72,16 @@ class RestRoutes:
                 did not find.
         """
         self._project = project
-        self._configured = {
+        configured = {
             name: cfg.build_interface(name) for name, cfg in self._interface_config().items()
         }
         discovered = project.discovered
-        self._sources = RouteSources.from_interfaces(
-            python=self._discover_interfaces(discovered), config=self._configured.values()
-        )
+        python = self._discover_interfaces(discovered)
+        self._sources = RouteSources.from_interfaces(python=python, config=configured.values())
+        self._by_name = self._interfaces_by_name(python, configured)
         self.components = discovered.with_additional_use_cases(
-            use_case for declared in self._sources.python for use_case in declared.use_cases
-        ).with_new_use_cases_and_models(
-            use_case for declared in self._sources.config for use_case in declared.use_cases
-        )
+            self._sources.python_use_cases
+        ).with_new_use_cases_and_models(self._sources.config_use_cases)
         self._reject_autocrud_without_model()
 
     def select_routes(self, select_interfaces: InterfaceSelector | None = None) -> RouteSelection:
@@ -98,17 +96,15 @@ class RestRoutes:
             InterfaceCompilationError: As
                 :meth:`~loom.rest.selection.RouteSources.select_routes`.
         """
-        discovered = self._project.discovered
-        if not discovered.use_cases and not self._sources.python and not discovered.agent_specs:
+        if not self.components.use_cases and not self.components.agent_specs:
             raise InvalidUse(
                 "Nothing discovered: no UseCase, no RestInterface and no agents. "
                 "Set app.packages or app.agents."
             )
         served = None
         if select_interfaces is not None:
-            served = frozenset(select_interfaces(self._interfaces_by_name()))
-        sources = dataclasses.replace(self._sources, disabled=self._disabled_routes())
-        return sources.select_routes(served)
+            served = frozenset(select_interfaces(self._by_name))
+        return self._sources.select_routes(served, self._disabled_routes)
 
     @staticmethod
     def _discover_interfaces(discovered: AppComponents) -> tuple[type[RestInterface[Any]], ...]:
@@ -127,8 +123,9 @@ class RestRoutes:
         validate_interfaces_config(raw)
         return convert_section(raw, _INTERFACES_KEY, dict[str, RestInterfaceConfig])
 
+    @functools.cached_property
     def _disabled_routes(self) -> tuple[tuple[str, str], ...]:
-        """Validate and decode ``app.rest.disable_routes`` as ``(method, path)`` pairs."""
+        """Validate and decode ``app.rest.disable_routes`` once, as ``(method, path)`` pairs."""
         raw = convert_section(
             self._project.config.raw(_DISABLE_ROUTES_KEY, ()),
             _DISABLE_ROUTES_KEY,
@@ -138,11 +135,16 @@ class RestRoutes:
         decoded = convert_section(raw, _DISABLE_ROUTES_KEY, tuple[DisableRouteConfig, ...])
         return tuple((entry.method, entry.path) for entry in decoded)
 
-    def _interfaces_by_name(self) -> dict[str, tuple[type[RestInterface[Any]], ...]]:
+    @staticmethod
+    def _interfaces_by_name(
+        python: tuple[type[RestInterface[Any]], ...],
+        configured: Mapping[str, type[RestInterface[Any]]],
+    ) -> dict[str, tuple[type[RestInterface[Any]], ...]]:
+        """Every interface by the name a selector reads: class name, or YAML key."""
         named: dict[str, list[type[RestInterface[Any]]]] = {}
-        for declared in self._sources.python:
-            named.setdefault(declared.interface.__name__, []).append(declared.interface)
-        for key, interface in self._configured.items():
+        for interface in python:
+            named.setdefault(interface.__name__, []).append(interface)
+        for key, interface in configured.items():
             named.setdefault(key, []).append(interface)
         return {name: tuple(found) for name, found in named.items()}
 

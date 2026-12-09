@@ -412,25 +412,23 @@ class TestCompileSelection:
     def test_disable_routes_removes_the_named_route(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
     ) -> None:
-        sources = RouteSources.from_interfaces(
-            python=[rest_interface(_POST, _GET)], disabled=[("GET", "/users/{user_id}")]
-        )
+        sources = RouteSources.from_interfaces(python=[rest_interface(_POST, _GET)])
 
-        result = rest_compiler.compile_selection(sources.select_routes())
+        result = rest_compiler.compile_selection(
+            sources.select_routes(disabled=[("GET", "/users/{user_id}")])
+        )
 
         assert [r.full_path for r in result] == ["/users/"]
 
     def test_one_compiler_serves_each_selection_of_one_interface(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
     ) -> None:
-        users = rest_interface(_POST, _GET)
-        hiding_get = RouteSources.from_interfaces(
-            python=[users], disabled=[("GET", "/users/{user_id}")]
-        )
-        serving_all = RouteSources.from_interfaces(python=[users])
+        sources = RouteSources.from_interfaces(python=[rest_interface(_POST, _GET)])
 
-        first = rest_compiler.compile_selection(hiding_get.select_routes())
-        second = rest_compiler.compile_selection(serving_all.select_routes())
+        first = rest_compiler.compile_selection(
+            sources.select_routes(disabled=[("GET", "/users/{user_id}")])
+        )
+        second = rest_compiler.compile_selection(sources.select_routes())
 
         assert ([r.key for r in first], [r.key for r in second]) == (
             [("POST", "/users/")],
@@ -469,17 +467,16 @@ class TestCreatedResult:
         with pytest.raises(InterfaceCompilationError, match="201"):
             compiler.compile_selection(select_routes(interface))
 
-    def test_a_disabled_route_whose_status_is_201_is_still_refused(
-        self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory
+    def test_a_201_route_is_refused_when_its_declaration_is_read(
+        self, rest_interface: RestInterfaceFactory
     ) -> None:
         route = make(
             RestRoute, use_case=self.CreatesOrReturns, method="POST", path="/", status_code=201
         )
         orders = rest_interface(route, prefix="/orders")
-        sources = RouteSources.from_interfaces(python=[orders], disabled=[("POST", "/orders/")])
 
         with pytest.raises(InterfaceCompilationError, match="has status_code 201"):
-            rest_compiler.compile_selection(sources.select_routes())
+            RouteSources.from_interfaces(python=[orders])
 
     @pytest.mark.parametrize(
         "use_case",

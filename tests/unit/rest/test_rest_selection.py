@@ -157,9 +157,11 @@ class TestSelection:
         sources = RouteSources.from_interfaces(
             python=[orders, reports],
             config=[home],
+        )
+        selection = sources.select_routes(
+            served={orders, home},
             disabled=[("get", "/orders/drafts"), ("get", "/reports/private")],
         )
-        selection = sources.select_routes(served={orders, home})
 
         mounted = rest_compiler.compile_selection(selection)
 
@@ -183,31 +185,29 @@ class TestSelection:
     ) -> None:
         orders = rest_interface(_GET_ROOT, prefix="/orders", name="Orders")
         notices = rest_interface(_UNCOMPILED, prefix="/notices", name="Notices")
-        sources = RouteSources.from_interfaces(
-            python=[orders, notices], disabled=[("get", "/notices")]
-        )
+        sources = RouteSources.from_interfaces(python=[orders, notices])
 
-        selection = sources.select_routes(served={orders})
+        selection = sources.select_routes(served={orders}, disabled=[("get", "/notices")])
 
         assert selection.published_keys == (("GET", "/orders"),)
 
-    def test_a_duplicate_declaration_is_refused_even_when_its_key_is_disabled(
+    def test_a_duplicate_declaration_is_refused_before_any_route_is_disabled(
         self, rest_interface: RestInterfaceFactory
     ) -> None:
         users = rest_interface(_POST, dataclasses.replace(_POST, use_case=GetUserUseCase))
 
         with pytest.raises(InterfaceCompilationError, match=r"duplicate route \(POST, '/'\)"):
-            RouteSources.from_interfaces(python=[users], disabled=[("POST", "/users/")])
+            RouteSources.from_interfaces(python=[users])
 
     def test_an_interface_with_every_route_disabled_is_selected(
         self, rest_interface: RestInterfaceFactory
     ) -> None:
         users = rest_interface(_GET)
-        sources = RouteSources.from_interfaces(
-            python=[users], disabled=[("GET", "/users/{user_id}")]
-        )
+        sources = RouteSources.from_interfaces(python=[users])
 
-        assert sources.select_routes().published_keys == ()
+        selection = sources.select_routes(disabled=[("GET", "/users/{user_id}")])
+
+        assert selection.published_keys == ()
 
     def test_a_yaml_interface_may_redeclare_a_disabled_python_route(
         self, rest_interface: RestInterfaceFactory
@@ -215,10 +215,11 @@ class TestSelection:
         sources = RouteSources.from_interfaces(
             python=[rest_interface(_POST, _GET)],
             config=[rest_interface(_GET, name="Yaml")],
-            disabled=[("GET", "/users/{user_id}")],
         )
 
-        assert sources.select_routes().published_keys == (
+        selection = sources.select_routes(disabled=[("GET", "/users/{user_id}")])
+
+        assert selection.published_keys == (
             ("POST", "/users/"),
             ("GET", "/users/{user_id}"),
         )
@@ -227,12 +228,12 @@ class TestSelection:
         self, rest_interface: RestInterfaceFactory
     ) -> None:
         items = rest_interface(prefix="/items", model=SelectionItem, auto=True, include=("get",))
-        sources = RouteSources.from_interfaces(python=[items], disabled=[("GET", "/items/")])
+        sources = RouteSources.from_interfaces(python=[items])
 
         with pytest.raises(
             InterfaceCompilationError, match=r"eligible routes are: \(GET, '/items/\{id\}'\)\.$"
         ):
-            sources.select_routes()
+            sources.select_routes(disabled=[("GET", "/items/")])
 
     @pytest.mark.parametrize(
         ("first_origin", "second_origin", "first_label", "second_label", "advice"),
@@ -351,10 +352,10 @@ class TestSelection:
         candidates: str,
     ) -> None:
         orders = rest_interface(*routes, prefix="/orders", name="Orders")
-        sources = RouteSources.from_interfaces(python=[orders] * copies, disabled=missing)
+        sources = RouteSources.from_interfaces(python=[orders] * copies)
 
         with pytest.raises(InterfaceCompilationError) as error:
-            sources.select_routes(served)
+            sources.select_routes(served, missing)
 
         assert str(error.value) == (
             f"app.rest.disable_routes names {named}, "
@@ -369,13 +370,11 @@ class TestSelection:
     def test_disabling_a_config_route_is_refused(
         self, rest_interface: RestInterfaceFactory
     ) -> None:
-        sources = RouteSources.from_interfaces(
-            config=[rest_interface(_GET)], disabled=[("GET", "/users/{user_id}")]
-        )
+        sources = RouteSources.from_interfaces(config=[rest_interface(_GET)])
 
         with pytest.raises(
             InterfaceCompilationError,
             match="matches no route declared by a Python interface.*"
             "no Python-declared route is eligible for disablement",
         ):
-            sources.select_routes()
+            sources.select_routes(disabled=[("GET", "/users/{user_id}")])

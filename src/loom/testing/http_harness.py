@@ -41,9 +41,10 @@ from loom.core.job.service import JobService
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.stores import SERVER_PROFILE
+from loom.core.use_case.use_case import UseCase
 from loom.rest.fastapi.app import CompiledApi
 from loom.rest.model import RestApiDefaults, RestInterface
-from loom.rest.selection import RouteSources
+from loom.rest.selection import RouteSelection, RouteSources
 from loom.testing.golden import _ErrorProxy
 from loom.testing.overrides import Override
 
@@ -67,14 +68,14 @@ class _JobsIdleAfterRequest:
 
 
 class _HarnessRuntime:
-    """Compose the use cases *sources* declare, with *overrides*, leniently; mount what they serve.
+    """Compose *use_cases* with *overrides*, leniently; mount the *routes* selected.
 
     Discovers no model, so no store registers a repository: *overrides* bind
-    the fakes. The routes are selected once, before the recipe.
+    the fakes.
 
     Args:
-        sources: The interfaces to serve; every declared route's use case is
-            composed, disabled ones included.
+        routes: The routes to mount, selected once before the recipe.
+        use_cases: Every declared route's use case, disabled ones included.
         overrides: DI modules binding the fake repositories.
         aws: The AWS clients the composition uses; a fresh set without it.
         observability: The runtime shared by composition and HTTP handlers.
@@ -86,7 +87,8 @@ class _HarnessRuntime:
 
     def __init__(
         self,
-        sources: RouteSources,
+        routes: RouteSelection,
+        use_cases: tuple[type[UseCase[Any, Any, Any]], ...],
         *,
         overrides: tuple[Callable[[LoomContainer], None], ...],
         aws: AwsClients | None = None,
@@ -96,8 +98,8 @@ class _HarnessRuntime:
         middleware: Sequence[Callable[..., Any]] = (),
         **fastapi_kwargs: Any,
     ) -> None:
-        self._sources = sources
-        self._routes = sources.select_routes()
+        self._routes = routes
+        self._use_cases = use_cases
         self._overrides = overrides
         self._aws = AwsClients() if aws is None else aws
         self._observability = Observability.noop() if observability is None else observability
@@ -129,9 +131,7 @@ class _HarnessRuntime:
         """The declared routes' use cases over no model, leniently."""
         return Recipe(
             profile=SERVER_PROFILE,
-            discovered=project.discovered.with_changes(
-                models=(), use_cases=self._sources.use_cases
-            ),
+            discovered=project.discovered.with_changes(models=(), use_cases=self._use_cases),
             aws=self._aws,
             overrides=self._overrides,
             lenient=True,
@@ -330,10 +330,10 @@ class HttpTestHarness:
             resp = client.post("/products/", json={"name": "Widget"})
             assert resp.status_code == 201
         """
+        sources = RouteSources.from_interfaces(python=interfaces, config=config_interfaces)
         runtime = _HarnessRuntime(
-            RouteSources.from_interfaces(
-                python=interfaces, config=config_interfaces, disabled=disable_routes
-            ),
+            sources.select_routes(disabled=disable_routes),
+            sources.use_cases,
             overrides=(self._build_module(),),
             aws=self._aws,
             observability=observability,

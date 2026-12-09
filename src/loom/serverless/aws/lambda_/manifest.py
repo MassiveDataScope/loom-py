@@ -8,7 +8,6 @@ placeholder appears by the name of the secret or parameter.
 from __future__ import annotations
 
 import contextlib
-import functools
 import re
 from collections.abc import Generator, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Final
@@ -72,10 +71,10 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
     def from_project(cls, project: Project, function: str | None = None) -> DeployManifest:
         """The manifest of every function of ``lambda.functions``, or of *function* alone.
 
-        Every function reads the application's REST declarations once, as
-        each one does when it starts; HTTP functions list the routes their
-        trigger and ``app.rest.disable_routes`` select. Repository contracts
-        are checked when the function starts.
+        The application's REST declarations are read once, before any
+        function, as every function reads them when it starts; HTTP functions
+        list the routes their trigger and ``app.rest.disable_routes`` select.
+        Repository contracts are checked when the function starts.
 
         Args:
             project: The configuration as written, from ``CheckedProject.project``;
@@ -86,8 +85,9 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
             ConfigError: When ``lambda.handler`` is missing or malformed, no
                 function is declared, a function or a placeholder cannot be
                 named, a section the functions read is misdeclared, an event
-                trigger names a job startup would refuse, or a REST
-                declaration or an HTTP route selection is invalid.
+                trigger names a job startup would refuse, a REST declaration
+                is invalid (reported against ``app.rest``), or an HTTP route
+                selection is invalid (reported against its function).
         """
         ctx = project.config
         declared = declared_lambda(ctx)
@@ -101,7 +101,11 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         for queue, config in queues.items():
             _literal(f"sqs.queues.{queue}.url", config.url)
         check_triggers(project)
-        builder = _ManifestBuilder(project, declared.functions, queues)
+        from loom.rest.discovery import RestRoutes
+
+        with _ManifestBuilder.composed("app.rest declarations"):
+            routes = RestRoutes(project)
+        builder = _ManifestBuilder(project, routes, declared.functions, queues)
         return cls(
             manifest_version=MANIFEST_VERSION,
             environment=str(project.environment),
@@ -118,10 +122,12 @@ class _ManifestBuilder:
     def __init__(
         self,
         project: Project,
+        routes: RestRoutes,
         functions: Mapping[str, LambdaFunction],
         queues: Mapping[str, QueueConfig],
     ) -> None:
         self._project = project
+        self._routes = routes
         self._functions = functions
         self._document = project.config.document()
         self._queues = queues
@@ -131,11 +137,10 @@ class _ManifestBuilder:
         if not _FUNCTION.fullmatch(name):
             raise ConfigError(f"lambda.functions.{name} must be named by a Python identifier")
         trigger = function.trigger
-        with self._composed(name):
-            routes = self._routes
         event: dict[str, Any]
         if isinstance(trigger, HttpTrigger):
-            event = self._http_event(name, routes)
+            with self.composed(f"lambda.functions.{name}"):
+                event = self._http_event(name)
         elif isinstance(trigger, EventTrigger) and not trigger.is_queued:
             event = self._direct_event(trigger)
         else:
@@ -196,29 +201,21 @@ class _ManifestBuilder:
             },
         }
 
-    @functools.cached_property
-    def _routes(self) -> RestRoutes:
-        """The application's REST declarations, read once for every function."""
-        from loom.rest.discovery import RestRoutes
-
-        return RestRoutes(self._project)
-
     @staticmethod
     @contextlib.contextmanager
-    def _composed(name: str) -> Generator[None]:
-        """Report what startup of function *name* would refuse as its ``ConfigError``."""
+    def composed(where: str) -> Generator[None]:
+        """Report what startup would refuse as a ``ConfigError`` naming *where*."""
         from loom.rest.selection import InterfaceCompilationError
 
         try:
             yield
         except (InterfaceCompilationError, InvalidUse, InvalidValue) as exc:
-            raise ConfigError(f"lambda.functions.{name} cannot be composed: {exc}") from exc
+            raise ConfigError(f"{where} cannot be composed: {exc}") from exc
 
-    def _http_event(self, name: str, declared: RestRoutes) -> dict[str, Any]:
+    def _http_event(self, name: str) -> dict[str, Any]:
         """Publish the routes and authentication the HTTP function serves."""
         served = HttpFunction.from_config(self._project.config, name, self._functions)
-        with self._composed(name):
-            published = declared.select_routes(served.select).published_keys
+        published = self._routes.select_routes(served.select).published_keys
         routes = sorted(published, key=lambda route: (route.full_path, route.method))
         return {
             "routes": [{"method": route.method, "path": route.full_path} for route in routes],

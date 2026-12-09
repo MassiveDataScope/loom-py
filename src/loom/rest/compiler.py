@@ -8,9 +8,8 @@ targets).  No reflection or validation occurs after compilation.
 For each served :class:`~loom.rest.model.RestRoute`:
 
    - Verify a compiled :class:`~loom.core.engine.plan.ExecutionPlan`.
-   - Resolve the result type and the type a ``Created`` result wraps,
-     refusing a ``Created`` that does not wrap another member of the result
-     or sits on a route whose ``status_code`` is ``201``.
+   - Read the result type and the type a ``Created`` result wraps, both
+     checked when the selection read the declaration.
    - Resolve the pagination mode, the default and allowed profiles
      (route → interface → global), and profile exposure and the required
      roles (route → interface).
@@ -26,14 +25,10 @@ For each served :class:`~loom.rest.model.RestRoute`:
 
 from __future__ import annotations
 
-import functools
-import inspect
 import logging
-import operator
 import typing
 from collections.abc import Mapping
 from dataclasses import dataclass
-from http import HTTPStatus
 from typing import Any
 
 import msgspec
@@ -49,8 +44,6 @@ from loom.core.model.inference import Annotation
 from loom.core.stores.repository.cursor import cursor_carries
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
 from loom.core.use_case.field_ref import FieldRef
-from loom.core.use_case.outcome import Created
-from loom.core.use_case.use_case import UseCase
 from loom.rest.constants import LIMIT_DEFAULT, QueryParam
 from loom.rest.event import RestEvent
 from loom.rest.model import (
@@ -61,71 +54,9 @@ from loom.rest.model import (
     RestInterface,
     RestRoute,
 )
-from loom.rest.selection import (
-    InterfaceCompilationError,
-    KeyedRoute,
-    RouteKey,
-    RouteSelection,
-    ServedInterface,
-)
+from loom.rest.selection import InterfaceCompilationError, KeyedRoute, RouteKey, RouteSelection
 
 _logger = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True, slots=True)
-class _ExecuteSignature:
-    """The execute signature of a use case exposed through REST."""
-
-    use_case: type[UseCase[Any, Any, Any]]
-
-    def param_types(self) -> tuple[tuple[str, Any], ...]:
-        """Named parameters in signature order, with raw annotations as fallback."""
-        signature = inspect.signature(self.use_case.execute)
-        hints = self._hints()
-
-        result: list[tuple[str, Any]] = []
-        variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-        for name, param in signature.parameters.items():
-            if name == "self" or param.kind in variadic:
-                continue
-            annotation = hints.get(name, param.annotation)
-            result.append((name, annotation))
-        return tuple(result)
-
-    def result_types(self) -> tuple[Any, Any]:
-        """The result types for the route status and for ``201``.
-
-        Returns:
-            The result type without ``Created``, answered with the route's
-            status, and the type ``Created`` wraps, answered with ``201``; that
-            second item is ``None`` when the result names no ``Created``.
-
-        Raises:
-            InterfaceCompilationError: ``Created`` appears more than once, is not
-                parameterised, or wraps a type that is not another member of the
-                result union.
-        """
-        result_type = self._hints().get("return", Any)
-        members = Annotation(result_type).alternatives
-        created = [m for m in members if m is Created or typing.get_origin(m) is Created]
-        if not created:
-            return result_type, None
-        others = tuple(m for m in members if m not in created)
-        wrapped = typing.get_args(created[0])
-        if len(created) > 1 or not wrapped or wrapped[0] not in others:
-            raise InterfaceCompilationError(
-                f"{self.use_case.__qualname__}.execute returns {result_type!r}: a use case "
-                "that may create declares `T | Created[T]`, with one Created wrapping "
-                "one of the other members of the result."
-            )
-        return functools.reduce(operator.or_, others), wrapped[0]
-
-    def _hints(self) -> dict[str, Any]:
-        """Resolved annotations, or an empty mapping when resolution fails."""
-        try:
-            return typing.get_type_hints(self.use_case.execute)
-        except Exception:
-            return {}
 
 
 _SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
@@ -580,39 +511,30 @@ class RestInterfaceCompiler:
 
         The selection already refused what needs no plan. This adds the
         checks that need one: a compiled plan per use case, query fields,
-        filter and sort columns, profiles. The result and ``Created`` types
-        are checked on the disabled routes of a served interface too.
+        filter and sort columns, profiles.
 
         Raises:
             InterfaceCompilationError: A route fails one of those checks.
         """
         return [
-            compiled
+            self._compile_route(served.interface, keyed)
             for served in selection.interfaces
-            for keyed in served.declared.routes
-            if (compiled := self._compile_route(served, keyed)) is not None
+            for keyed in served.served
         ]
 
-    def _compile_route(self, served: ServedInterface, keyed: KeyedRoute) -> CompiledRoute | None:
-        """Compile *keyed* when it is served; check only its result shape when it is disabled."""
-        interface, route, mounted = served.interface, keyed.route, keyed.key
-        where = f"{interface.__qualname__}: route {RouteKey(mounted.method, route.path).label}"
-        is_served = mounted not in served.disabled
-        plan = self._uc_compiler.get_plan(route.use_case) if is_served else None
-        if is_served and plan is None:
+    def _compile_route(
+        self, interface: type[RestInterface[Any]], keyed: KeyedRoute
+    ) -> CompiledRoute:
+        """Compile one served route of *interface* against its use case's plan."""
+        route, mounted = keyed.route, keyed.key
+        where = f"{interface.__qualname__}: route {keyed.written_label}"
+        plan = self._uc_compiler.get_plan(route.use_case)
+        if plan is None:
             raise InterfaceCompilationError(
                 f"{where} references {route.use_case.__qualname__!r} which has not been "
                 "compiled.  Pass it to create_kernel(use_cases=[...]) first."
             )
-        signature = _ExecuteSignature(route.use_case)
-        result_type, created_type = signature.result_types()
-        if created_type is not None and route.status_code == HTTPStatus.CREATED:
-            raise InterfaceCompilationError(
-                f"{where} has status_code 201 and its use case returns Created, which "
-                "answers 201 itself; declare the status of the other result instead."
-            )
-        if plan is None:
-            return None
+        result_type, created_type = keyed.signature.result_types()
         settings = _RouteSettings(route, interface, self._defaults, plan, where)
         columns = _ColumnPolicy(
             where=where,
@@ -636,7 +558,7 @@ class RestInterfaceCompiler:
             effective_allow_pagination_override=settings.allow_pagination_override,
             read_only=mounted.method == "GET",
             interface_tags=interface.tags,
-            execute_param_types=signature.param_types(),
+            execute_param_types=keyed.signature.param_types(),
             effective_requires_roles=settings.requires_roles,
             effective_max_limit=settings.max_limit,
             query_fields=settings.query_fields(),

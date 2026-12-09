@@ -9,11 +9,18 @@ mount refuse the same input.
 
 from __future__ import annotations
 
+import functools
+import inspect
+import operator
+import typing
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
+from http import HTTPStatus
 from typing import Any, NamedTuple, Self
 
+from loom.core.model.inference import Annotation
+from loom.core.use_case.outcome import Created
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 
@@ -64,12 +71,90 @@ class RouteKey(NamedTuple):
         return f"({self.method}, {self.full_path!r})"
 
 
+@dataclass(frozen=True)
+class ExecuteSignature:
+    """The execute signature of a use case exposed through REST, resolved once."""
+
+    use_case: type[UseCase[Any, Any, Any]]
+
+    def param_types(self) -> tuple[tuple[str, Any], ...]:
+        """Named parameters in signature order, with raw annotations as fallback."""
+        signature = inspect.signature(self.use_case.execute)
+        variadic = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        return tuple(
+            (name, self._hints.get(name, param.annotation))
+            for name, param in signature.parameters.items()
+            if name != "self" and param.kind not in variadic
+        )
+
+    def result_types(self) -> tuple[Any, Any]:
+        """The result types for the route status and for ``201``.
+
+        Returns:
+            The result type without ``Created``, answered with the route's
+            status, and the type ``Created`` wraps, answered with ``201``; that
+            second item is ``None`` when the result names no ``Created``.
+
+        Raises:
+            InterfaceCompilationError: ``Created`` appears more than once, is not
+                parameterised, or wraps a type that is not another member of the
+                result union.
+        """
+        result_type = self._hints.get("return", Any)
+        members = Annotation(result_type).alternatives
+        created = [m for m in members if m is Created or typing.get_origin(m) is Created]
+        if not created:
+            return result_type, None
+        others = tuple(m for m in members if m not in created)
+        wrapped = typing.get_args(created[0])
+        if len(created) > 1 or not wrapped or wrapped[0] not in others:
+            raise InterfaceCompilationError(
+                f"{self.use_case.__qualname__}.execute returns {result_type!r}: a use case "
+                "that may create declares `T | Created[T]`, with one Created wrapping "
+                "one of the other members of the result."
+            )
+        return functools.reduce(operator.or_, others), wrapped[0]
+
+    @functools.cached_property
+    def _hints(self) -> dict[str, Any]:
+        """Resolved annotations, or an empty mapping when resolution fails."""
+        try:
+            return typing.get_type_hints(self.use_case.execute)
+        except Exception:
+            return {}
+
+
 @dataclass(frozen=True, slots=True)
 class KeyedRoute:
-    """A route of one interface, under the key it publishes."""
+    """A route of one interface, under the key it publishes, with its use case's signature."""
 
     key: RouteKey
     route: RestRoute
+    signature: ExecuteSignature
+
+    @classmethod
+    def from_route(cls, interface: type[RestInterface[Any]], route: RestRoute) -> Self:
+        """Key *route* under *interface* and check its result against its status.
+
+        Raises:
+            InterfaceCompilationError: The route declares no method, its result
+                is malformed (see :meth:`ExecuteSignature.result_types`), or it
+                declares status ``201`` while its use case returns ``Created``.
+        """
+        keyed = cls(RouteKey.from_route(interface, route), route, ExecuteSignature(route.use_case))
+        _, created_type = keyed.signature.result_types()
+        if created_type is not None and route.status_code == HTTPStatus.CREATED:
+            raise InterfaceCompilationError(
+                f"{interface.__qualname__}: route {keyed.written_label} has status_code 201 "
+                "and its use case returns Created, which answers 201 itself; declare the "
+                "status of the other result instead."
+            )
+        return keyed
+
+    @property
+    def written_label(self) -> str:
+        """The method and the path as the route declares it, without the prefix."""
+        return RouteKey(self.key.method, self.route.path).label
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,8 +170,8 @@ class DeclaredInterface:
 
         Raises:
             InterfaceCompilationError: The prefix is empty or holds a placeholder,
-                the interface declares no route, a route has no method, or one
-                method and path is written twice.
+                the interface declares no route, one method and path is written
+                twice, or a route fails :meth:`KeyedRoute.from_route`.
             InvalidValue: As :meth:`~loom.rest.model.RestInterface.declared_routes`.
         """
         name = interface.__qualname__
@@ -107,11 +192,10 @@ class DeclaredInterface:
             )
         routes: dict[RouteKey, KeyedRoute] = {}
         for route in declared:
-            keyed = KeyedRoute(RouteKey.from_route(interface, route), route)
+            keyed = KeyedRoute.from_route(interface, route)
             if keyed.key in routes:
-                written = RouteKey(keyed.key.method, route.path)
                 raise InterfaceCompilationError(
-                    f"{name}: duplicate route {written.label}.  "
+                    f"{name}: duplicate route {keyed.written_label}.  "
                     "Each (method, path) pair must be unique within a RestInterface."
                 )
             routes[keyed.key] = keyed
@@ -125,28 +209,54 @@ class DeclaredInterface:
 
 @dataclass(frozen=True, slots=True)
 class ServedInterface:
-    """A declaration one composition serves, with the routes it disables."""
+    """A declaration one composition serves, with the routes it disables.
+
+    Attributes:
+        served: The declared routes that are not disabled, in declaration order.
+    """
 
     declared: DeclaredInterface
     disabled: frozenset[RouteKey] = frozenset()
+    served: tuple[KeyedRoute, ...] = field(init=False)
+
+    def __post_init__(self) -> None:
+        served = tuple(k for k in self.declared.routes if k.key not in self.disabled)
+        object.__setattr__(self, "served", served)
 
     @property
     def interface(self) -> type[RestInterface[Any]]:
         """The interface class the declaration was read from."""
         return self.declared.interface
 
-    @property
-    def served(self) -> tuple[KeyedRoute, ...]:
-        """The declared routes that are not disabled, in declaration order."""
-        return tuple(keyed for keyed in self.declared.routes if keyed.key not in self.disabled)
-
 
 @dataclass(frozen=True, slots=True)
 class RouteSelection:
-    """The routes one composition serves; the mount and the manifest read this one value."""
+    """The routes one composition serves; the mount and the manifest read this one value.
+
+    No two served routes share a key: a selection refuses that when it is built.
+
+    Raises:
+        InterfaceCompilationError: Two served routes publish one key, naming
+            both origins.
+    """
 
     python: tuple[ServedInterface, ...] = ()
     config: tuple[ServedInterface, ...] = ()
+
+    def __post_init__(self) -> None:
+        seen: dict[RouteKey, _SeenRoute] = {}
+        for origin, interfaces in (
+            (_RouteOrigin.PYTHON, self.python),
+            (_RouteOrigin.CONFIG, self.config),
+        ):
+            for served in interfaces:
+                incoming = _SeenRoute(origin, f"{origin.value} ({served.interface.__qualname__})")
+                for keyed in served.served:
+                    if keyed.key in seen:
+                        raise InterfaceCompilationError(
+                            seen[keyed.key].collision_message(keyed.key, incoming)
+                        )
+                    seen[keyed.key] = incoming
 
     @property
     def interfaces(self) -> tuple[ServedInterface, ...]:
@@ -184,43 +294,37 @@ class _SeenRoute(NamedTuple):
 
     def collision_message(self, key: RouteKey, duplicate: _SeenRoute) -> str:
         """Describe a route collision and the resolution for its origins."""
-        header = f"route {key.label} is declared twice: {self.label} and {duplicate.label}."
-        if self.origin == duplicate.origin:
-            advice = (
-                " A route may be declared by only one origin; remove the duplicate declaration."
-            )
-        else:
-            advice = (
-                " A route may be declared by only one origin; disable the "
-                "Python route and redeclare it in app.rest.interfaces to "
-                "change it per environment instead."
-            )
-        return header + advice
+        remedy = (
+            "remove the duplicate declaration."
+            if self.origin == duplicate.origin
+            else "disable the Python route and redeclare it in app.rest.interfaces "
+            "to change it per environment instead."
+        )
+        return (
+            f"route {key.label} is declared twice: {self.label} and {duplicate.label}. "
+            f"A route may be declared by only one origin; {remedy}"
+        )
 
 
 @dataclass(frozen=True, slots=True)
 class RouteSources:
-    """Every declaration a composition may serve, and the Python routes it disables.
+    """Every declaration a composition may serve, read once per application.
 
     Args:
         python: Declarations of ``RestInterface`` subclasses written in code.
             Selected first, deterministically.
         config: Declarations of interfaces built from ``app.rest.interfaces``
             (see :mod:`loom.rest.config`). Selected after *python*.
-        disabled: ``(method, full_path)`` pairs of Python-declared routes that
-            are declared but not served; this never targets *config*.
     """
 
     python: tuple[DeclaredInterface, ...] = ()
     config: tuple[DeclaredInterface, ...] = ()
-    disabled: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_interfaces(
         cls,
         python: Iterable[type[RestInterface[Any]]] = (),
         config: Iterable[type[RestInterface[Any]]] = (),
-        disabled: Iterable[tuple[str, str]] = (),
     ) -> Self:
         """Read the declaration of every interface once.
 
@@ -231,40 +335,46 @@ class RouteSources:
         return cls(
             python=tuple(map(DeclaredInterface.from_interface, python)),
             config=tuple(map(DeclaredInterface.from_interface, config)),
-            disabled=tuple(disabled),
         )
 
     @property
+    def python_use_cases(self) -> tuple[type[UseCase[Any, Any, Any]], ...]:
+        """The use cases of every route a Python interface declares, disabled ones included."""
+        return self._use_cases_of(self.python)
+
+    @property
+    def config_use_cases(self) -> tuple[type[UseCase[Any, Any, Any]], ...]:
+        """The use cases of every route a YAML interface declares."""
+        return self._use_cases_of(self.config)
+
+    @property
     def use_cases(self) -> tuple[type[UseCase[Any, Any, Any]], ...]:
-        """The use cases of every declared route, disabled ones included, Python first."""
-        return tuple(
-            dict.fromkeys(
-                use_case
-                for declared in (*self.python, *self.config)
-                for use_case in declared.use_cases
-            )
-        )
+        """The use cases of both pillars, each once, Python first."""
+        return tuple(dict.fromkeys((*self.python_use_cases, *self.config_use_cases)))
 
     def select_routes(
-        self, served: Collection[type[RestInterface[Any]]] | None = None
+        self,
+        served: Collection[type[RestInterface[Any]]] | None = None,
+        disabled: Iterable[tuple[str, str]] = (),
     ) -> RouteSelection:
         """Select what one composition serves; call it once per composition.
 
-        Each ``disabled`` entry must name a route some Python declaration
+        Each *disabled* entry must name a route some Python declaration
         declares, served or not. YAML declarations follow the Python ones, so
-        one may redeclare a disabled Python route. Last, no two served routes
-        may share a key.
+        one may redeclare a disabled Python route.
 
         Args:
             served: The interfaces this composition serves; every one when ``None``.
+            disabled: ``(method, full_path)`` pairs of Python-declared routes
+                declared but not served; this never targets *config*.
 
         Raises:
             InterfaceCompilationError: A disabled entry names no Python-declared
                 route (a typo, an operation ``include`` leaves out, a YAML-only
                 route), or two served routes publish one key.
         """
-        targets = self._disabled_targets()
-        selection = RouteSelection(
+        targets = self._disabled_targets(disabled)
+        return RouteSelection(
             python=tuple(
                 ServedInterface(declared, targets)
                 for declared in self.python
@@ -276,11 +386,17 @@ class RouteSources:
                 if served is None or declared.interface in served
             ),
         )
-        self._refuse_collisions(selection)
-        return selection
 
-    def _disabled_targets(self) -> frozenset[RouteKey]:
-        targets = frozenset(RouteKey(method.upper(), path) for method, path in self.disabled)
+    @staticmethod
+    def _use_cases_of(
+        declarations: tuple[DeclaredInterface, ...],
+    ) -> tuple[type[UseCase[Any, Any, Any]], ...]:
+        return tuple(
+            dict.fromkeys(use_case for declared in declarations for use_case in declared.use_cases)
+        )
+
+    def _disabled_targets(self, disabled: Iterable[tuple[str, str]]) -> frozenset[RouteKey]:
+        targets = frozenset(RouteKey(method.upper(), path) for method, path in disabled)
         if not targets:
             return targets
         declared = {keyed.key for interface in self.python for keyed in interface.routes}
@@ -313,26 +429,10 @@ class RouteSources:
         suffix = f", and {omitted} more" if omitted else ""
         return f"eligible routes are: {rendered}{suffix}."
 
-    @staticmethod
-    def _refuse_collisions(selection: RouteSelection) -> None:
-        """Refuse two served routes under one key, naming both origins."""
-        seen: dict[RouteKey, _SeenRoute] = {}
-        for origin, interfaces in (
-            (_RouteOrigin.PYTHON, selection.python),
-            (_RouteOrigin.CONFIG, selection.config),
-        ):
-            for served in interfaces:
-                incoming = _SeenRoute(origin, f"{origin.value} ({served.interface.__qualname__})")
-                for keyed in served.served:
-                    if keyed.key in seen:
-                        raise InterfaceCompilationError(
-                            seen[keyed.key].collision_message(keyed.key, incoming)
-                        )
-                    seen[keyed.key] = incoming
-
 
 __all__ = [
     "DeclaredInterface",
+    "ExecuteSignature",
     "InterfaceCompilationError",
     "KeyedRoute",
     "RouteKey",

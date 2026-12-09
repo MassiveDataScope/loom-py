@@ -114,6 +114,16 @@ class TestModelsOfConfigInterfaces:
 
         assert (components.models, components.use_cases) == (models, tuple(use_cases))
 
+    def test_an_app_declaring_only_yaml_auto_interfaces_is_served(self) -> None:
+        interfaces = {"tickets": {"prefix": "/tickets", "auto": True, "model": f"{_MODULE}:Ticket"}}
+        app = {"name": "demo", "rest": {"interfaces": interfaces}}
+
+        selection = RestRoutes(
+            composition_project(ConfigContext.from_dict({"app": app}))
+        ).select_routes()
+
+        assert ("GET", "/tickets/") in selection.published_keys
+
 
 class TestBuildInterfacesFromConfig:
     def test_produces_a_real_rest_interface_subclass(self) -> None:

@@ -468,7 +468,7 @@ class TestDeployManifest:
         assert message in result.stderr
 
     @pytest.mark.parametrize("function", ["public", "admin", "worker", "invoices_in", "alerts"])
-    def test_a_broken_declaration_refuses_the_manifest_of_every_function(
+    def test_a_broken_declaration_refuses_the_manifest_of_every_function_as_an_app_fault(
         self, project: Project, package: str, function: str
     ) -> None:
         route = {"use_case": f"{package}.api:ListOrders", "method": "GET", "path": "/"}
@@ -477,7 +477,7 @@ class TestDeployManifest:
         result = _manifest(project(broken), "--function", function)
 
         assert (result.exit_code, result.stdout) == (1, "")
-        assert f"lambda.functions.{function} cannot be composed" in result.stderr
+        assert "app.rest declarations cannot be composed" in result.stderr
         assert "'/{tenant}' contains a path placeholder" in result.stderr
 
     def test_no_skip_hides_an_event_trigger_naming_no_job(self, project: Project) -> None:
