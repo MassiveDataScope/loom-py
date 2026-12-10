@@ -10,6 +10,7 @@ import yaml
 
 from loom.composition.checked import CheckedProject
 from loom.core.config import ConfigError
+from tests.helpers.deploy_checks import ONLY_BILLING
 
 _UNAUTHENTICATED = {
     "app": {"name": "acme", "rest": {"docs_url": None, "redoc_url": None, "openapi_url": None}}
@@ -29,6 +30,23 @@ class TestProjectCheck:
 
         assert checked.report.errors
         assert "app.rest" in checked.report.checked
+
+    def test_runs_the_check_sets_it_is_given(self, tmp_path: Path) -> None:
+        config = _write(tmp_path / "app.yaml", {"app": {"name": "acme"}, "billing": {}})
+
+        checked = CheckedProject.load(config, environment="test", installed=ONLY_BILLING)
+
+        assert checked.report.checked == ("billing",)
+
+    def test_its_projects_resolve_plugins_from_the_entry_points_it_was_given(
+        self, tmp_path: Path
+    ) -> None:
+        config = _write(tmp_path / "app.yaml", {"app": {"name": "acme"}})
+
+        checked = CheckedProject.load(config, environment="test", installed=ONLY_BILLING)
+
+        assert checked.project.installed is ONLY_BILLING
+        assert checked.startup_project().installed is ONLY_BILLING
 
     def test_leaves_out_the_excluded_path(self, tmp_path: Path) -> None:
         config = _write(tmp_path / "app.yaml", _UNAUTHENTICATED)

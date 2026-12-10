@@ -16,6 +16,7 @@ from loom.core.environment import Environment, confirm_environment, loom_variabl
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
 from loom.prefect._meta import FlowIdentity
@@ -116,6 +117,7 @@ class BackfillBody:
         window_start = getattr(params, self.window_start_field)
         window_end = getattr(params, self.window_end_field)
         windows = _chunk_windows(window_start, window_end, self.chunk, start_from)
+        installed = InstalledEntryPoints.read()
 
         actual_path = loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
         run_id_base = f"{self.identity.key}-{uuid4().hex[:8]}"
@@ -143,6 +145,7 @@ class BackfillBody:
                 run_id=f"{run_id_base}-{label}",
                 flow_run_id=flow_run_id,
                 environment=environment,
+                installed=installed,
             )
 
         finalize_params = msgspec.structs.replace(
@@ -165,6 +168,7 @@ class BackfillBody:
             run_id=f"{run_id_base}-finalize",
             flow_run_id=flow_run_id,
             environment=environment,
+            installed=installed,
         )
         set_run_summary(
             _backfill_summary(
@@ -182,6 +186,7 @@ class BackfillBody:
         run_id: str,
         flow_run_id: uuid.UUID | None,
         environment: Environment,
+        installed: InstalledEntryPoints,
     ) -> None:
         """Run one backfill slice (a chunk or the finalize pass) as an isolated unit.
 
@@ -191,7 +196,10 @@ class BackfillBody:
         manifest = load_or_init_manifest(self.manifest_store, correlation_id)
         observers = build_observers(flow_run_id, self.manifest_store, manifest)
         runner = ETLRunner.from_yaml(
-            config_path, extra_observers=observers, environment=environment
+            config_path,
+            extra_observers=observers,
+            environment=environment,
+            installed=installed,
         )
         runner.run(
             self.pipeline,

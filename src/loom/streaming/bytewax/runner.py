@@ -29,6 +29,7 @@ from loom.core.model.types import PositiveInt
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.runner import shutdown_runner
 from loom.core.tracing import generate_trace_id
 from loom.streaming.bytewax._adapter import build_dataflow_with_shutdown
@@ -189,6 +190,7 @@ class StreamingRunner:
         config: ConfigContext,
         observability: Observability | None = None,
         environment: Environment | str | None = None,
+        installed: InstalledEntryPoints | None = None,
     ) -> StreamingRunner:
         """Build a runner from a resolved config context.
 
@@ -197,12 +199,20 @@ class StreamingRunner:
         logger defaults, and in production and staging the deploy checks run
         against *config*, except the REST ones.
 
+        Args:
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
+
         Raises:
             DeployCheckError: When a deploy check of level error fails in
                 production or staging.
         """
+        if installed is None:
+            installed = InstalledEntryPoints.read()
         runner = cls()
-        runner._configure_from(flow, config, environment, observability)
+        runner._configure_from(flow, config, environment, observability, installed=installed)
         return runner
 
     def _configure_from(
@@ -211,6 +221,8 @@ class StreamingRunner:
         config: ConfigContext,
         environment: Environment | str | None,
         observability: Observability | None = None,
+        *,
+        installed: InstalledEntryPoints,
     ) -> None:
         resolved_environment = resolve_environment(environment)
         observability_cfg = config.section_or_default(
@@ -219,7 +231,9 @@ class StreamingRunner:
         obs = observability or Observability.from_config(
             observability_cfg, environment=resolved_environment
         )
-        enforce_deploy_checks(config, resolved_environment, scope=CheckScope.without_rest())
+        enforce_deploy_checks(
+            config, resolved_environment, installed=installed, scope=CheckScope.without_rest()
+        )
         plan = compile_flow(flow, config=config)
         runtime = config.section_or_default(
             ConfigSection.STREAMING_RUNTIME,
@@ -237,6 +251,7 @@ class StreamingRunner:
         resolvers: Sequence[ConfigResolver] = (),
         observability: Observability | None = None,
         environment: Environment | str | None = None,
+        installed: InstalledEntryPoints | None = None,
     ) -> StreamingRunner:
         """Load config from YAML or a config directory and build a runner.
 
@@ -249,6 +264,10 @@ class StreamingRunner:
                 resolver named like a default replaces it.
             observability: Optional runtime override.
             environment: Environment of the run; overrides ``LOOM_ENV``.
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
         """
         resolved_environment = resolve_environment(environment)
         return cls.from_context(
@@ -256,6 +275,7 @@ class StreamingRunner:
             config=_load_yaml(path, resolvers, resolved_environment),
             observability=observability,
             environment=resolved_environment,
+            installed=installed,
         )
 
     @classmethod
@@ -266,13 +286,22 @@ class StreamingRunner:
         *,
         observability: Observability | None = None,
         environment: Environment | str | None = None,
+        installed: InstalledEntryPoints | None = None,
     ) -> StreamingRunner:
-        """Build a runner from a plain Python config mapping; see :meth:`from_context`."""
+        """Build a runner from a plain Python config mapping; see :meth:`from_context`.
+
+        Args:
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
+        """
         return cls.from_context(
             flow,
             config=ConfigContext.from_dict(config),
             observability=observability,
             environment=environment,
+            installed=installed,
         )
 
     @property
@@ -352,6 +381,7 @@ class StreamingRunner:
         runtime: BytewaxRuntimeConfig | None = None,
         resolvers: Sequence[ConfigResolver] = (),
         environment: Environment | str | None = None,
+        installed: InstalledEntryPoints | None = None,
     ) -> None:
         """Execute the compiled dataflow with the real Bytewax runtime.
 
@@ -376,6 +406,11 @@ class StreamingRunner:
                 replaces it.  Only meaningful together with ``config_path``.
             environment: Environment used when ``flow`` reconfigures the
                 runner, as in :meth:`from_context`; overrides ``LOOM_ENV``.
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
+                Used only when ``flow`` reconfigures the runner.
 
         Raises:
             InvalidValue: If ``resolvers`` is given together with ``config``
@@ -392,7 +427,9 @@ class StreamingRunner:
         if config_path is not None:
             config = _load_yaml(str(config_path), resolvers, resolved_environment)
         if flow is not None and config is not None:
-            self._configure_from(flow, config, resolved_environment)
+            if installed is None:
+                installed = InstalledEntryPoints.read()
+            self._configure_from(flow, config, resolved_environment, installed=installed)
         if config is not None:
             bindings = self._sink_registry.resolve(config)
             self._resolved_error_sinks = {

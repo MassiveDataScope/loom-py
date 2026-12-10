@@ -11,10 +11,13 @@ from typing import Any, assert_type
 import pytest
 
 from loom.composition import Application, Project, Recipe, create_app
+from loom.composition.checked import CheckedProject
 from loom.core.authz.elevation import ElevationSink
+from loom.core.checks import DeployCheckError
 from loom.core.command import Command
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.model import BaseModel
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.resources import ResourceKind
 from loom.core.stores import StoreWiring
 from loom.core.stores.profile import (
@@ -26,6 +29,7 @@ from loom.core.stores.profile import (
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from tests.helpers.composition import ProjectFactory, coordinator_of
+from tests.helpers.deploy_checks import BILLING, ONLY_BILLING
 
 
 class AcmeTransportFreeAdapter:
@@ -192,6 +196,65 @@ class TestTransportFreeComposition:
 
         monkeypatch.setattr(SQLAlchemyStorePlugin, "build", recording)
         return recorded
+
+
+class TestInstalledEntryPoints:
+    def test_an_added_check_set_runs_beside_the_installed_ones(
+        self, fixture_project: ProjectFactory, installed: InstalledEntryPoints
+    ) -> None:
+        config = fixture_project(sections={"billing": {"gateway": "sandbox"}})
+
+        with pytest.raises(DeployCheckError) as caught:
+            create_app(
+                config,
+                runtime=AcmeTransportFreeAdapter(),
+                environment="production",
+                installed=installed.with_entries(BILLING),
+            )
+
+        assert [result.id for result in caught.value.results] == [
+            "billing.gateway.E001",
+            "loom.cursors.E001",
+        ]
+
+    def test_a_set_built_by_hand_runs_no_check_set_of_loom(
+        self, fixture_project: ProjectFactory
+    ) -> None:
+        config = fixture_project(sections={"billing": {"gateway": "sandbox"}})
+
+        with pytest.raises(DeployCheckError) as caught:
+            create_app(
+                config,
+                runtime=AcmeTransportFreeAdapter(),
+                environment="production",
+                installed=ONLY_BILLING,
+            )
+
+        assert [result.id for result in caught.value.results] == ["billing.gateway.E001"]
+
+    def test_the_default_read_sees_a_check_set_the_code_path_registers(
+        self, billing_in_the_code_path: str
+    ) -> None:
+        with pytest.raises(DeployCheckError) as caught:
+            create_app(
+                billing_in_the_code_path,
+                runtime=AcmeTransportFreeAdapter(),
+                environment="production",
+            )
+
+        assert [result.id for result in caught.value.results] == [
+            "billing.gateway.E001",
+            "loom.cursors.E001",
+        ]
+
+    def test_start_up_and_check_both_run_a_check_set_the_code_path_registers(
+        self, billing_in_the_code_path: str
+    ) -> None:
+        started = Project.load(billing_in_the_code_path, environment="production")
+        checked = CheckedProject.load(billing_in_the_code_path, environment="production")
+
+        assert "billing" in started.installed.names("loom.deploy_checks")
+        assert "billing" in checked.report.checked
 
 
 class TestLoadSource:

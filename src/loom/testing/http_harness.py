@@ -40,6 +40,7 @@ from loom.core.errors import InvalidUse
 from loom.core.job.service import JobService
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores import SERVER_PROFILE
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.runtime import CompiledApi
@@ -108,8 +109,11 @@ class _HarnessRuntime:
         self._middleware = middleware
         self._fastapi_kwargs = fastapi_kwargs
 
-    def project(self) -> Project:
+    def project(self, *, installed: InstalledEntryPoints) -> Project:
         """The ``test-harness`` application, its jobs inline, in the ``LOOM_ENV`` environment.
+
+        Args:
+            installed: The entry points plugins resolve from.
 
         Raises:
             ConfigError: When ``LOOM_ENV`` is not an environment.
@@ -125,6 +129,7 @@ class _HarnessRuntime:
             app=app,
             observability=self._observability,
             observability_config=ObservabilityConfig(),
+            installed=installed,
         )
 
     def recipe(self, project: Project) -> Recipe:
@@ -298,6 +303,7 @@ class HttpTestHarness:
         execution_observer: ExecutionObserver | None = None,
         defaults: RestApiDefaults | None = None,
         middleware: Sequence[Callable[..., Any]] = (),
+        installed: InstalledEntryPoints | None = None,
         **fastapi_kwargs: Any,
     ) -> TestClient:
         """Build a ``TestClient`` from REST interface declarations.
@@ -324,6 +330,10 @@ class HttpTestHarness:
             execution_observer: Optional observer for use-case and job execution.
             defaults: Policy applied during route compilation.
             middleware: ASGI middleware classes in outermost-first order.
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
             **fastapi_kwargs: Forwarded to the ``FastAPI`` constructor
                 (e.g. ``title``, ``version``).
 
@@ -348,6 +358,8 @@ class HttpTestHarness:
             middleware=middleware,
             **fastapi_kwargs,
         )
-        self.application = runtime.project().compose(runtime)
+        if installed is None:
+            installed = InstalledEntryPoints.read()
+        self.application = runtime.project(installed=installed).compose(runtime)
         app = runtime.mount(self.application)
         return TestClient(app, raise_server_exceptions=False)

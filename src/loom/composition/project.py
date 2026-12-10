@@ -6,7 +6,7 @@ import asyncio
 import functools
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, TypeVar
 
@@ -23,6 +23,7 @@ from loom.core.locator import add_code_path
 from loom.core.log_names import LogField
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.resources import Resource, ResourceKind, closing
 from loom.core.stores import resolve_store_plugin
 from loom.core.stores.catalog import StoreCatalog, StoreKey, load_catalog
@@ -39,6 +40,62 @@ T = TypeVar("T")
 
 
 @dataclass(frozen=True, kw_only=True)
+class _Declaration:
+    """What a loaded configuration declares before any plugin resolves.
+
+    The step of :meth:`Project.load` before the entry points are read. Decoding
+    it puts the application's code directory on ``sys.path`` (once; a directory
+    that does not exist is left out), so the entry points read afterwards
+    include the ones that directory registers.
+    """
+
+    loaded: LoadedConfig
+    app: AppConfig
+    observability_config: ObservabilityConfig
+    code_path: Path
+
+    @classmethod
+    def decode(cls, loaded: LoadedConfig, *, code_path: str | None) -> _Declaration:
+        """Decode the ``observability`` and ``app`` sections, then add the code directory.
+
+        Raises:
+            ConfigError: When either section is invalid.
+        """
+        observability_config = ObservabilityConfig.from_context(loaded.config)
+        app = AppConfig.from_config(loaded.config)
+        return cls(
+            loaded=loaded,
+            app=app,
+            observability_config=observability_config,
+            code_path=add_code_path(
+                code_path if code_path is not None else app.code_path, loaded.config_root
+            ),
+        )
+
+    def project(
+        self, *, installed: InstalledEntryPoints, log_stream: TextIO | None = None
+    ) -> Project:
+        """The project of this declaration, its observability configured."""
+        loaded = self.loaded
+        return Project(
+            config=loaded.config,
+            environment=loaded.environment,
+            code_path=self.code_path,
+            config_root=loaded.config_root,
+            app=self.app,
+            observability=Observability.from_config(
+                self.observability_config,
+                environment=loaded.environment,
+                service_name=self.app.name,
+                service_version=self.app.version,
+                log_stream=log_stream,
+            ),
+            observability_config=self.observability_config,
+            installed=installed,
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
 class Project:
     """What an application declares: configuration, environment and code, not yet composed.
 
@@ -52,6 +109,7 @@ class Project:
             anything else can fail.
         observability_config: The ``observability`` section *observability*
             was built from; a runtime reads its own keys there.
+        installed: The entry points plugins resolve from.
     """
 
     config: ConfigContext
@@ -61,6 +119,7 @@ class Project:
     app: AppConfig
     observability: Observability
     observability_config: ObservabilityConfig
+    installed: InstalledEntryPoints = field(compare=False, repr=False)
 
     @classmethod
     def load(
@@ -71,8 +130,12 @@ class Project:
         code_path: str | None = None,
         resolvers: Sequence[ConfigResolver] = (),
         caller: str = "Project.load",
+        installed: InstalledEntryPoints | None = None,
     ) -> Project:
         """Load the configuration, environment and code an application composes from.
+
+        ``app.code_path`` joins ``sys.path`` before the entry points are read, so
+        the default read includes the ones that directory registers.
 
         Args:
             *config_paths: See :func:`~loom.composition.create_app`.
@@ -82,6 +145,10 @@ class Project:
             resolvers: See :func:`~loom.composition.create_app`.
             caller: Entry point named when the paths are invalid. Loom's own entry
                 points pass their name; callers leave the default.
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
 
         Returns:
             The loaded project.
@@ -94,13 +161,17 @@ class Project:
             environment=environment,
             resolvers=with_built_in_resolvers(resolvers),
         )
-        return cls.from_loaded(loaded, code_path=code_path)
+        declaration = _Declaration.decode(loaded, code_path=code_path)
+        if installed is None:
+            installed = InstalledEntryPoints.read()
+        return declaration.project(installed=installed)
 
     @classmethod
     def from_loaded(
         cls,
         loaded: LoadedConfig,
         *,
+        installed: InstalledEntryPoints,
         code_path: str | None = None,
         log_stream: TextIO | None = None,
     ) -> Project:
@@ -108,31 +179,15 @@ class Project:
 
         Args:
             loaded: Configuration, environment and configuration root, as loaded.
+            installed: The entry points plugins resolve from.
             code_path: See :func:`~loom.composition.create_app`.
             log_stream: Where loom's log handler writes; stdout when omitted.
 
         Raises:
             ConfigError: When the configuration is incomplete or invalid.
         """
-        observability_config = ObservabilityConfig.from_context(loaded.config)
-        app_cfg = AppConfig.from_config(loaded.config)
-        observability = Observability.from_config(
-            observability_config,
-            environment=loaded.environment,
-            service_name=app_cfg.name,
-            service_version=app_cfg.version,
-            log_stream=log_stream,
-        )
-        return cls(
-            config=loaded.config,
-            environment=loaded.environment,
-            code_path=add_code_path(
-                code_path if code_path is not None else app_cfg.code_path, loaded.config_root
-            ),
-            config_root=loaded.config_root,
-            app=app_cfg,
-            observability=observability,
-            observability_config=observability_config,
+        return _Declaration.decode(loaded, code_path=code_path).project(
+            installed=installed, log_stream=log_stream
         )
 
     @functools.cached_property

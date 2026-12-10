@@ -15,6 +15,7 @@ from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
 from loom.core.observability.observability import Observability
 from loom.core.observability.protocol import LifecycleObserver
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE, store_binding
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec
@@ -179,7 +180,7 @@ class FailingReadProductRepository(InMemoryProductRepository):
 
 
 @pytest.fixture
-def observed_client() -> ObservedClient:
+def observed_client(installed: InstalledEntryPoints) -> ObservedClient:
     """Build a product client with trace IDs and an optional lifecycle observer."""
 
     def build(
@@ -199,25 +200,26 @@ def observed_client() -> ObservedClient:
             interfaces=[ProductRestInterface],
             observability=observability,
             middleware=[TraceIdMiddleware],
+            installed=installed,
         )
 
     return build
 
 
 @pytest.fixture
-def product_client() -> TestClient:
+def product_client(installed: InstalledEntryPoints) -> TestClient:
     """A product API over an empty in-memory repository."""
     harness = HttpTestHarness()
     harness.inject_repo(Product, InMemoryProductRepository())
-    return harness.build_app(interfaces=[ProductRestInterface])
+    return harness.build_app(interfaces=[ProductRestInterface], installed=installed)
 
 
 @pytest.fixture
-def failing_product_client() -> FailingProductClient:
+def failing_product_client(installed: InstalledEntryPoints) -> FailingProductClient:
     def build(method: str, error: Exception) -> TestClient:
         harness = HttpTestHarness()
         harness.inject_repo(Product, InMemoryProductRepository())
         harness.force_error(Product, method, error)
-        return harness.build_app(interfaces=[ProductRestInterface])
+        return harness.build_app(interfaces=[ProductRestInterface], installed=installed)
 
     return build
