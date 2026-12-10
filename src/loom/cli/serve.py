@@ -81,7 +81,8 @@ def serve(
             for name, value in exported.items():
                 if value is not None:
                     scope.enter_context(scoped_loom_variable(name, str(value)))
-            warn_when_workers_split_metrics(workers)
+            if not reload:
+                warn_when_workers_split_metrics(workers)
             uvicorn.run(
                 APPLICATION_FACTORY,
                 factory=True,
