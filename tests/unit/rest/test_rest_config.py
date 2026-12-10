@@ -10,6 +10,7 @@ import msgspec
 import pytest
 
 from loom.core.config import ConfigContext
+from loom.core.errors import InvalidValue
 from loom.core.model import BaseModel, ColumnField, LoomStruct
 from loom.core.use_case.use_case import UseCase
 from loom.rest.config import (
@@ -25,6 +26,7 @@ from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
 from tests.helpers.composition import composition_project
 from tests.unit.core._doubles import RecordEvent
+from tests.unit.rest.doubles import TicketConfig
 
 _MODULE = __name__
 _AGENTS_SO_THE_SCAN_IS_NOT_EMPTY = "agents/*.yaml"
@@ -154,38 +156,22 @@ class TestBuildInterfacesFromConfig:
         assert interface.routes[0].use_case is PingUseCase
         assert interface.routes[0].method == "GET"
 
-    def test_auto_crud_resolves_the_model_reference(self) -> None:
-        cfg = make(RestInterfaceConfig, prefix="/tickets", auto=True, model=f"{_MODULE}:Ticket")
-
-        interface = cfg.build_interface("tickets")
+    def test_auto_crud_resolves_the_model_reference(self, ticket_config: TicketConfig) -> None:
+        interface = ticket_config().build_interface("tickets")
 
         assert interface.auto_crud_model() is Ticket
         assert len(interface.declared_routes()) == 5
 
     def test_explicit_routes_take_precedence_over_auto(
-        self, ping_route_config: RestRouteConfig
+        self, ping_route_config: RestRouteConfig, ticket_config: TicketConfig
     ) -> None:
-        cfg = make(
-            RestInterfaceConfig,
-            prefix="/tickets",
-            auto=True,
-            model=f"{_MODULE}:Ticket",
-            routes=(ping_route_config,),
-        )
-
-        interface = cfg.build_interface("tickets")
+        interface = ticket_config(routes=(ping_route_config,)).build_interface("tickets")
 
         assert len(interface.declared_routes()) == 1
         assert interface.auto_crud_model() is None
 
-    def test_public_marks_the_named_generated_operations(self) -> None:
-        cfg = make(
-            RestInterfaceConfig,
-            prefix="/tickets",
-            auto=True,
-            model=f"{_MODULE}:Ticket",
-            public=("list", "get"),
-        )
+    def test_public_marks_the_named_generated_operations(self, ticket_config: TicketConfig) -> None:
+        cfg = ticket_config(public=("list", "get"))
 
         routes = cfg.build_interface("tickets").declared_routes()
 
@@ -225,14 +211,16 @@ class TestReferenceErrors:
         with pytest.raises(RestInterfaceConfigError, match="UseCase subclass"):
             cfg.build_interface("pings")
 
-    def test_auto_without_a_model_reference_raises(self) -> None:
-        cfg = make(RestInterfaceConfig, prefix="/tickets", auto=True)
+    def test_auto_without_a_model_reference_raises(self, ticket_config: TicketConfig) -> None:
+        cfg = ticket_config(model="")
 
         with pytest.raises(RestInterfaceConfigError, match="'model'"):
             cfg.build_interface("tickets")
 
-    def test_model_reference_resolving_to_a_non_type_raises(self) -> None:
-        cfg = make(RestInterfaceConfig, prefix="/tickets", auto=True, model=f"{_MODULE}:_MODULE")
+    def test_model_reference_resolving_to_a_non_type_raises(
+        self, ticket_config: TicketConfig
+    ) -> None:
+        cfg = ticket_config(model=f"{_MODULE}:_MODULE")
 
         with pytest.raises(RestInterfaceConfigError, match="does not resolve to a class"):
             cfg.build_interface("tickets")
@@ -267,23 +255,19 @@ class TestStructuralErrorsNameTheConfigEntry:
         assert "'routes'" in message
         assert "RestRoute" not in message  # no advice to declare a Python RestRoute
 
-    def test_auto_with_no_routes_and_a_model_is_not_rejected_here(self) -> None:
+    def test_auto_with_no_routes_and_a_model_is_not_rejected_here(
+        self, ticket_config: TicketConfig
+    ) -> None:
         """auto=True defers the emptiness question to CRUD generation, not this guard."""
-        cfg = make(RestInterfaceConfig, prefix="/tickets", auto=True, model=f"{_MODULE}:Ticket")
-
-        interface = cfg.build_interface("tickets")
+        interface = ticket_config().build_interface("tickets")
 
         assert len(interface.declared_routes()) == 5
 
-    def test_partial_include_typo_names_the_unknown_operation(self) -> None:
+    def test_partial_include_typo_names_the_unknown_operation(
+        self, ticket_config: TicketConfig
+    ) -> None:
         """M2: a typo among otherwise-valid names must not be silently dropped."""
-        cfg = make(
-            RestInterfaceConfig,
-            prefix="/tickets",
-            auto=True,
-            model=f"{_MODULE}:Ticket",
-            include=("craete", "get"),
-        )
+        cfg = ticket_config(include=("craete", "get"))
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
             cfg.build_interface("tickets")
@@ -293,15 +277,11 @@ class TestStructuralErrorsNameTheConfigEntry:
         assert "craete" in message
         assert "create" in message  # listed among the valid operations
 
-    def test_include_with_only_typos_names_the_unknown_operation(self) -> None:
+    def test_include_with_only_typos_names_the_unknown_operation(
+        self, ticket_config: TicketConfig
+    ) -> None:
         """M2: an all-typo 'include' must not fall through to the empty-routes advice."""
-        cfg = make(
-            RestInterfaceConfig,
-            prefix="/tickets",
-            auto=True,
-            model=f"{_MODULE}:Ticket",
-            include=("craete",),
-        )
+        cfg = ticket_config(include=("craete",))
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
             cfg.build_interface("tickets")
@@ -312,15 +292,10 @@ class TestStructuralErrorsNameTheConfigEntry:
         assert "RestInterface" not in message  # no generated-class name leaks in
 
     def test_model_without_auto_is_rejected_rather_than_silently_ignored(
-        self, ping_route_config: RestRouteConfig
+        self, ping_route_config: RestRouteConfig, ticket_config: TicketConfig
     ) -> None:
         """L4: 'model' has no effect unless 'auto' is set — reject instead of no-op."""
-        cfg = make(
-            RestInterfaceConfig,
-            prefix="/tickets",
-            model=f"{_MODULE}:Ticket",
-            routes=(ping_route_config,),
-        )
+        cfg = ticket_config(auto=False, routes=(ping_route_config,))
 
         with pytest.raises(RestInterfaceConfigError) as excinfo:
             cfg.build_interface("tickets")
@@ -331,60 +306,31 @@ class TestStructuralErrorsNameTheConfigEntry:
 
 
 class TestPublicOperationErrors:
-    @pytest.mark.parametrize(
-        ("include", "public", "message"),
-        [
-            (
-                ("create",),
-                ("get",),
-                "app.rest.interfaces.tickets: 'public' names ['get'], which 'include' does "
-                "not generate. Generated operations are: create.",
-            ),
-            (
-                (),
-                ("fetch",),
-                "app.rest.interfaces.tickets: 'public' names ['fetch'], which 'include' does "
-                "not generate. Generated operations are: create, get, list, update, delete.",
-            ),
-        ],
-        ids=["outside-include", "unknown"],
-    )
     def test_public_naming_an_operation_not_generated_is_refused(
-        self, include: tuple[str, ...], public: tuple[str, ...], message: str
+        self, ticket_config: TicketConfig
     ) -> None:
-        cfg = make(
-            RestInterfaceConfig,
-            prefix="/tickets",
-            auto=True,
-            model=f"{_MODULE}:Ticket",
-            include=include,
-            public=public,
-        )
+        interface = ticket_config(include=("create",), public=("get",)).build_interface("tickets")
 
-        with pytest.raises(RestInterfaceConfigError) as error:
-            cfg.build_interface("tickets")
-
-        assert str(error.value) == message
-
-    @pytest.mark.parametrize("auto", [False, True], ids=["auto-off", "written-routes"])
-    def test_public_on_an_entry_that_generates_no_crud_is_refused(
-        self, ping_route_config: RestRouteConfig, auto: bool
-    ) -> None:
-        cfg = make(
-            RestInterfaceConfig,
-            prefix="/tickets",
-            auto=auto,
-            routes=(ping_route_config,),
-            public=("list",),
-        )
-
-        with pytest.raises(RestInterfaceConfigError) as error:
-            cfg.build_interface("tickets")
+        with pytest.raises(InvalidValue) as error:
+            interface.declared_routes()
 
         assert str(error.value) == (
-            "app.rest.interfaces.tickets: 'public' names auto-CRUD operations, but this "
-            "entry generates none ('auto' is off or 'routes' are written). Set "
-            "'public: true' on each route instead."
+            "ticketsRestInterface: public names ['get'], which include does not generate; "
+            "the generated operations are create"
+        )
+
+    def test_public_on_an_entry_that_generates_no_crud_is_refused(
+        self, ping_route_config: RestRouteConfig, ticket_config: TicketConfig
+    ) -> None:
+        cfg = ticket_config(auto=False, model="", routes=(ping_route_config,), public=("list",))
+        interface = cfg.build_interface("tickets")
+
+        with pytest.raises(InvalidValue) as error:
+            interface.declared_routes()
+
+        assert str(error.value) == (
+            "ticketsRestInterface: public ('list',) names auto-CRUD operations, but no CRUD "
+            "route is generated: 'auto' is off; set `public` on each written route instead"
         )
 
 

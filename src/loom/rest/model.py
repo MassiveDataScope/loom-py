@@ -117,9 +117,9 @@ class RestRoute:
         public: Whether the route is served without credentials, its use
             case running as the anonymous caller.  A public route declares no
             ``requires_roles``, here or on its interface, and its use case no
-            ``Caller()``; route selection refuses either.  Declaration only:
-            the route is served without credentials from a later release, and
-            until then it answers ``401`` without a token like any other.
+            ``Caller()``; start-up refuses either.  Declaration only: a
+            declared public route is served without credentials from a later
+            release; until then it is authenticated like any other route.
 
     Example::
 
@@ -185,7 +185,8 @@ class RestInterface(Generic[T]):
         sortable: Columns a client may sort the ``QuerySpec`` routes of this
             interface by.  Overridden per-route by :attr:`RestRoute.sortable`.
         public: The auto-CRUD operations served without credentials, e.g.
-            ``("list", "get")``; each must be one ``include`` generates.  Each
+            ``("list", "get")``; each must be one ``include`` generates, or
+            :meth:`declared_routes` refuses it.  Each
             generated route carries it as :attr:`RestRoute.public`.  There is
             no interface-wide switch: a written route declares its own.
 
@@ -255,22 +256,39 @@ class RestInterface(Generic[T]):
 
         Raises:
             InvalidValue: ``include`` names a ``/{id}`` operation over a
-                composite primary key, ``public`` names an operation
-                ``include`` does not generate, or ``public`` is set while no
-                CRUD route is generated.
+                composite primary key, ``public`` names an operation that is
+                not generated, or ``public`` is set while no CRUD route is
+                generated.
         """
         model = cls.auto_crud_model()
-        if model is None and cls.public:
-            raise InvalidValue(
-                f"{cls.__qualname__}: public {cls.public!r} names auto-CRUD operations, "
-                "but no CRUD route is generated ('auto' is off or 'routes' are written); "
-                "declare public=True on each written route instead"
-            )
         if model is None:
+            if cls.public:
+                raise InvalidValue(
+                    f"{cls.__qualname__}: public {cls.public!r} names auto-CRUD operations, "
+                    f"but no CRUD route is generated: {cls._no_crud_reason()}; "
+                    "set `public` on each written route instead"
+                )
             return cls.routes
         from loom.rest.autocrud import GeneratedCrud
 
-        return GeneratedCrud(model).routes(cls.include, cls.public)
+        crud = GeneratedCrud(model)
+        generated = crud.operations(cls.include)
+        stray = [str(op) for op in cls.public if op not in generated]
+        if stray:
+            raise InvalidValue(
+                f"{cls.__qualname__}: public names {stray!r}, which include does not "
+                f"generate; the generated operations are {', '.join(generated)}"
+            )
+        return crud.routes(cls.include, cls.public)
+
+    @classmethod
+    def _no_crud_reason(cls) -> str:
+        """Why :meth:`auto_crud_model` finds no model to generate CRUD routes for."""
+        if not cls.auto:
+            return "'auto' is off"
+        if cls.routes:
+            return "'routes' are written"
+        return "the interface names no model (RestInterface[Model])"
 
 
 class RestApiDefaults(StrictStruct):

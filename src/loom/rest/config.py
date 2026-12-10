@@ -57,9 +57,8 @@ class RestInterfaceConfigError(ConfigError):
 
     Covers an unresolved ``module:Symbol`` reference (``use_case`` or
     ``model``), an ``auto`` interface with no ``model`` to derive its CRUD
-    routes from, a ``model`` given without ``auto``, an ``include``
-    entry that names no known CRUD operation, and a ``public`` entry that
-    names an operation the interface does not generate.
+    routes from, a ``model`` given without ``auto``, and an ``include``
+    entry that names no known CRUD operation.
 
     Args:
         message: Human-readable description naming the interface at fault.
@@ -202,10 +201,8 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
         filterable: Columns callers may filter the interface's routes on, or
             ``all`` for :data:`~loom.rest.model.ALL`.
         sortable: Columns callers may sort the interface's routes by, or ``all``.
-        public: The auto-CRUD operations served without credentials. Each
-            must be one ``include`` generates, and the entry must generate
-            CRUD routes (``auto`` set, no ``routes``); either fault aborts
-            startup.
+        public: The auto-CRUD operations served without credentials, as
+            :attr:`~loom.rest.model.RestInterface.public`.
     """
 
     prefix: str = ""
@@ -290,25 +287,6 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
             raise RestInterfaceConfigError(
                 f"app.rest.interfaces.{interface_name}: 'include' has unknown operation(s) "
                 f"{unknown_ops!r}. Valid operations are: {valid}."
-            )
-        self._validate_public(interface_name)
-
-    def _validate_public(self, interface_name: str) -> None:
-        """Reject a ``public`` entry that names an operation this entry does not generate."""
-        if not self.public:
-            return
-        if not self.auto or self.routes:
-            raise RestInterfaceConfigError(
-                f"app.rest.interfaces.{interface_name}: 'public' names auto-CRUD operations, "
-                "but this entry generates none ('auto' is off or 'routes' are written). "
-                "Set 'public: true' on each route instead."
-            )
-        generated = self.include or tuple(CrudOp)
-        stray = [op for op in self.public if op not in generated]
-        if stray:
-            raise RestInterfaceConfigError(
-                f"app.rest.interfaces.{interface_name}: 'public' names {stray!r}, which "
-                f"'include' does not generate. Generated operations are: {', '.join(generated)}."
             )
 
     def _interface_base(self, references: _InterfaceReferences) -> type[RestInterface[Any]]:

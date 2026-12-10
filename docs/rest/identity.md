@@ -198,13 +198,18 @@ app:
 - There is no interface-wide switch. Each public operation is named, so adding an
   operation to `include` later never publishes it by accident.
 - A public route has no caller. Start-up refuses one that requires roles (on the
-  route or its interface) or whose use case declares `Caller()`, and a `public`
-  entry naming an operation `include` does not generate, or set on an interface
-  that generates no CRUD route.
+  route or its interface) or whose use case's `execute` declares `Caller()`, and a
+  `public` entry naming an operation the interface does not generate, or set on an
+  interface that generates no CRUD route.
+- `Agent()`, `Mcp()` and `Input()` are accepted on a public route; the handle runs as
+  the anonymous caller.
+- Not detected at start-up: `Caller()` taken by a constructor (of the use case or of a
+  dependency) and `current_identity()` read in a use case body. Both see no caller and
+  fail closed at run time.
 
 ```{note}
-Declaration only for now: a declared public route is served without credentials
-from P2. Until then it answers `401` without a token, like any other route.
+Declaration only: a declared public route is served without credentials from a later
+release; until then it is authenticated like any other route.
 ```
 
 ---

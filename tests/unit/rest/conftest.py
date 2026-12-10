@@ -33,7 +33,7 @@ from loom.http.fastapi.app import create_app
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
-from loom.rest.config import RestRouteConfig
+from loom.rest.config import RestInterfaceConfig, RestRouteConfig
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.compiled_routes import (
@@ -62,6 +62,7 @@ from tests.unit.rest.doubles import (
     RestInterfaceFactory,
     RestInterfaceOptions,
     RestrictedRecord,
+    TicketConfig,
 )
 
 if TYPE_CHECKING:
@@ -75,6 +76,23 @@ def ping_route_config() -> RestRouteConfig:
 
     reference = f"{PingUseCase.__module__}:{PingUseCase.__name__}"
     return make(RestRouteConfig, use_case=reference, method="GET", path="/")
+
+
+@pytest.fixture
+def ticket_config() -> TicketConfig:
+    """Declare the auto-CRUD ``tickets`` entry the REST config tests build."""
+    from tests.unit.rest.test_rest_config import Ticket
+
+    def declare(**overrides: Any) -> RestInterfaceConfig:
+        options: dict[str, Any] = {
+            "prefix": "/tickets",
+            "auto": True,
+            "model": f"{Ticket.__module__}:{Ticket.__name__}",
+            **overrides,
+        }
+        return make(RestInterfaceConfig, **options)
+
+    return declare
 
 
 @pytest.fixture

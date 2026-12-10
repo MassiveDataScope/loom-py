@@ -841,22 +841,27 @@
   operations, `public = ("list", "get")`. YAML mirrors both
   (`app.rest.interfaces.<name>.public: [list, get]` and `public: true` on a
   route). There is no interface-wide switch: a later addition to `include` is
-  never published by accident. **Declaration only; served without credentials
-  from P2**: until then a public route answers `401` without a token, like any
-  other. Refused at start-up, in every composition:
-  - `public` naming an operation `include` does not generate, an unknown
-    operation, or `public` on an interface that generates no CRUD route;
+  never published by accident. **Declaration only: a declared public route is
+  served without credentials from a later release; until then it is
+  authenticated like any other route.** Refused at start-up:
+  - `public` naming an operation the interface does not generate (outside
+    `include`, unknown, or a `/{id}` operation over a composite key), or
+    `public` on an interface that generates no CRUD route;
   - a public route that requires roles, itself or through its interface:
     ```
     Products: route (GET, '/{id}') is public and requires roles ('admin',);
     a public route has no caller to hold a role
     ```
-  - a public route whose use case declares `Caller()`:
+  - a public route whose use case's `execute` declares `Caller()`:
     ```
     Products: route (GET, '/{id}') is public but ListMine.execute declares
     Caller(); a public route has no caller
     ```
-  `ExecuteSignature.declares_caller` says whether `execute` declares `Caller()`.
+  `Agent()`, `Mcp()` and `Input()` stay accepted on a public route; the handle
+  runs as the anonymous caller. Not detected: `Caller()` taken by a constructor
+  (of the use case or of a dependency) and `current_identity()` read in a body;
+  both fail closed at run time. `ExecuteSignature.declares_caller` says whether
+  `execute` declares `Caller()`.
 
 - **plugins:** `InstalledEntryPoints` (`loom.core.plugins.entrypoints`) holds a
   set of entry points grouped once and resolves plugins from it with the loader's

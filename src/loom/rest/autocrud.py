@@ -350,50 +350,55 @@ class GeneratedCrud:
             return None
         return names if len(names) > 1 else None
 
+    def operations(self, include: tuple[str, ...]) -> tuple[CrudOp, ...]:
+        """The operations generated for *include*, in its order.
+
+        Args:
+            include: Operation names to generate; unknown names are left out.
+                If empty, every operation the model's primary key can address.
+
+        Raises:
+            InvalidValue: If *include* names a ``/{id}`` operation and the model's
+                primary key is composite.
+        """
+        key = self._composite_key()
+        by_id = [str(op) for op in include if op in _BY_ID_OPS]
+        if key is not None and by_id:
+            raise InvalidValue(
+                f"{self._model.__name__} has the composite primary key ({', '.join(key)}); "
+                f"the /{{id}} path cannot address one row, so {', '.join(by_id)} "
+                "cannot be generated"
+            )
+        if not include:
+            return tuple(op for op in _ALL_OPS if key is None or op not in _BY_ID_OPS)
+        return tuple(CrudOp(op) for op in include if op in _OP_METHOD)
+
     def routes(
         self,
         include: tuple[str, ...],
         public: tuple[str, ...] = (),
     ) -> "tuple[Any, ...]":
-        """Return ``RestRoute`` objects for the requested CRUD operations.
+        """Return ``RestRoute`` objects for the operations generated for *include*.
 
         Lazily imports :class:`~loom.rest.model.RestRoute` to avoid circular
         imports at module load time.
 
         Args:
-            include: Subset of operation names to expose. If empty, generate
-                every operation the model's primary key can address.
+            include: As :meth:`operations`.
             public: Operations whose routes are served without credentials;
                 each generated route carries ``public`` accordingly.
+                :meth:`~loom.rest.model.RestInterface.declared_routes` refuses
+                a name that is not generated.
 
         Returns:
             Tuple of :class:`~loom.rest.model.RestRoute` instances, one per
-            requested operation.
+            generated operation.
 
         Raises:
-            InvalidValue: If *include* names a ``/{id}`` operation and the model's
-                primary key is composite, or *public* names an operation that is
-                not generated.
+            InvalidValue: As :meth:`operations`.
         """
         from loom.rest.model import RestRoute
 
-        model = self._model
-        key = self._composite_key()
-        by_id = [str(op) for op in include if op in _BY_ID_OPS]
-        if key is not None and by_id:
-            raise InvalidValue(
-                f"{model.__name__} has the composite primary key ({', '.join(key)}); "
-                f"the /{{id}} path cannot address one row, so {', '.join(by_id)} "
-                "cannot be generated"
-            )
-        requested = include or tuple(op for op in _ALL_OPS if key is None or op not in _BY_ID_OPS)
-        ops = tuple(op for op in requested if op in _OP_METHOD)
-        stray = [op for op in public if op not in ops]
-        if stray:
-            raise InvalidValue(
-                f"{model.__name__}: public names {stray!r}, which include does not "
-                f"generate; the generated operations are {', '.join(ops)}"
-            )
         use_cases = self.use_cases()
         return tuple(
             RestRoute(
@@ -403,5 +408,5 @@ class GeneratedCrud:
                 status_code=_OP_STATUS.get(op, 200),
                 public=op in public,
             )
-            for op in ops
+            for op in self.operations(include)
         )
