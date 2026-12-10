@@ -22,22 +22,6 @@ permissions:
   contents: read
 
 jobs:
-  # Squash merges use the pull request title as the commit on master, and
-  # release-please reads that commit, so the title must be a Conventional Commit.
-  pr-title:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: PR title is a Conventional Commit
-        env:
-          TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          pattern='^(feat|fix|perf|refactor|docs|test|ci|build|chore|revert|style)(\([a-z0-9_,-]+\))?!?: .+'
-          if [[ ! "$TITLE" =~ $pattern ]]; then
-            echo "::error::PR title is not a Conventional Commit: $TITLE"
-            exit 1
-          fi
-
   # Static security analysis of the workflows themselves: template injection,
   # token scope, credential persistence, unpinned actions, risky triggers.
   zizmor:
@@ -917,7 +901,6 @@ jobs:
   gate:
     if: ${{ always() }}
     needs:
-      - pr-title
       - zizmor
       - tests-fast
       - tests-spark

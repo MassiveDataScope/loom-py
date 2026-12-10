@@ -8,7 +8,9 @@ for PyPI's trusted publisher, and that a pull request title is what decides it a
 from __future__ import annotations
 
 import json
+import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any, cast
@@ -39,12 +41,38 @@ def _steps(workflow: str, job: str) -> list[dict[str, Any]]:
     return cast(list[dict[str, Any]], _job(workflow, job)["steps"])
 
 
+def _step(workflow: str, job: str, step_id: str) -> dict[str, Any]:
+    return next(s for s in _steps(workflow, job) if s.get("id") == step_id)
+
+
 def _step_using(workflow: str, job: str, action: str) -> dict[str, Any]:
     return next(s for s in _steps(workflow, job) if str(s.get("uses", "")).startswith(action))
 
 
 def _pyproject() -> dict[str, Any]:
     return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
+def _run_step(
+    workflow: str, job: str, step_id: str, env: dict[str, str], tmp_path: Path
+) -> tuple[bool, str]:
+    """Runs a step's own script, as the runner would, and returns (passed, output)."""
+    step = _step(workflow, job, step_id)
+    output = tmp_path / "github_output"
+    run = subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env={**os.environ, **step.get("env", {}), **env, "GITHUB_OUTPUT": str(output)},
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    written = output.read_text(encoding="utf-8") if output.exists() else ""
+    return run.returncode == 0, run.stdout + written
+
+
+def _title_check(title: str, tmp_path: Path) -> tuple[bool, str]:
+    return _run_step("pr-title.yml", "pr-title", "title", {"TITLE": title}, tmp_path)
 
 
 def _title_pattern(workflow: str, job: str) -> re.Pattern[str]:
@@ -128,20 +156,59 @@ class TestThePublishStaysHere:
 
 class TestTheTitleDecides:
     @pytest.mark.parametrize(
-        "title",
+        ("title", "breaking"),
         [
-            "feat!: loom 12",
-            "fix(ai,prefect,etl): x",
-            "chore(deps): bump a",
-            "chore(master): release 12.0.0",
+            ("feat!: loom 12", "true"),
+            ("refactor(http)!: x", "true"),
+            ("fix(ai,prefect,etl): x", ""),
+            ("perf(core,logging): x", ""),
+            ("chore(deps): bump a", ""),
+            ("chore(deps-dev): bump b", ""),
+            ("chore(master): release 12.0.0", ""),
         ],
     )
-    def test_a_conventional_title_passes(self, title: str) -> None:
-        assert _title_pattern("ci-pr.yml", "pr-title").match(title)
+    def test_a_conventional_title_with_known_scopes_passes(
+        self, title: str, breaking: str, tmp_path: Path
+    ) -> None:
+        passed, output = _title_check(title, tmp_path)
+        assert passed, output
+        assert f"breaking={breaking}\n" in output
 
-    @pytest.mark.parametrize("title", ["Feat: x", "Merge branch 'a' into b", "wip stuff"])
-    def test_any_other_title_is_refused(self, title: str) -> None:
-        assert not _title_pattern("ci-pr.yml", "pr-title").match(title)
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Feat: x",
+            "Merge branch 'a' into b",
+            "wip stuff",
+            "fix(logger): x",
+            "feat(ai,lambda): x",
+        ],
+    )
+    def test_any_other_title_or_scope_is_refused(self, title: str, tmp_path: Path) -> None:
+        passed, output = _title_check(title, tmp_path)
+        assert not passed, output
+
+    @pytest.mark.parametrize(("labels", "passes"), [("major docs", True), ("docs", False)])
+    def test_a_breaking_change_needs_the_major_label(
+        self, labels: str, passes: bool, tmp_path: Path
+    ) -> None:
+        passed, output = _run_step(
+            "pr-title.yml", "pr-title", "major", {"LABELS": labels}, tmp_path
+        )
+        assert passed is passes, output
+
+    def test_a_breaking_change_must_update_the_upgrade_guide(self) -> None:
+        guide = _step("pr-title.yml", "pr-title", "guide")
+        assert "docs/migration/" in guide["run"]
+        assert guide["if"] == "steps.title.outputs.breaking == 'true'"
+        assert _job("pr-title.yml", "pr-title")["permissions"] == {
+            "contents": "read",
+            "pull-requests": "read",
+        }
+
+    def test_an_edited_title_or_label_is_checked_again(self) -> None:
+        types = _triggers("pr-title.yml")["pull_request"]["types"]
+        assert {"edited", "labeled", "unlabeled", "synchronize"} <= set(types)
 
     @pytest.mark.parametrize(
         ("title", "ships"),
@@ -154,9 +221,6 @@ class TestTheTitleDecides:
     )
     def test_the_title_type_decides_the_prerelease(self, title: str, ships: bool) -> None:
         assert bool(_title_pattern("ci-pr.yml", "validate").match(title)) is ships
-
-    def test_the_gate_requires_the_title_check(self) -> None:
-        assert "pr-title" in _job("ci-pr.yml", "gate")["needs"]
 
     def test_no_workflow_reads_the_branch_name_calculator(self) -> None:
         for workflow in WORKFLOWS.glob("*.yml"):
@@ -176,7 +240,7 @@ class TestTheVersionComesFromTheTag:
         assert raw["local_scheme"] == "no-local-version"
 
     def test_the_prerelease_version_is_read_from_the_installed_metadata(self) -> None:
-        resolver = next(s for s in _steps("ci-pr.yml", "validate") if s.get("id") == "prerelease")
+        resolver = _step("ci-pr.yml", "validate", "prerelease")
         assert "importlib.metadata" in cast(str, resolver["run"])
 
     def test_the_describe_pattern_matches_only_full_versions(self) -> None:
