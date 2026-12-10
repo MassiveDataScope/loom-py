@@ -59,14 +59,19 @@ from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import RestAuthConfig
 from loom.http.cors import CorsConfig
 from loom.http.fastapi.agents.publication import _bind_agent_surfaces
+from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.health import HEALTH_PATH, mount_health, reject_health_collision
+from loom.http.fastapi.health import mount_health, reject_health_collision
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.sql.endpoints import (
     mount_sql_endpoints,
 )
-from loom.http.fastapi.sql.exposure import _check_sql_section, _warn_sql_endpoints
+from loom.http.fastapi.sql.exposure import (
+    _check_sql_section,
+    _validate_sql_endpoint_auth,
+    _warn_sql_endpoints,
+)
 from loom.prometheus import PrometheusExecutionObserver
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.prometheus.middleware import PrometheusMiddleware
@@ -135,13 +140,10 @@ class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fiel
             classes.append(cast(Callable[[ASGIApp], ASGIApp], middleware))
         return tuple(classes)
 
-    def default_auth_exclusions(self, metrics: PrometheusMetrics) -> tuple[str, ...]:
-        """Return the docs, schema, metrics and health paths excluded from auth by default."""
-        candidates = [self.docs_url, self.redoc_url, self.openapi_url]
-        if metrics.is_enabled:
-            candidates.append(metrics.scrape_path)
-        candidates.append(HEALTH_PATH)
-        return tuple(dict.fromkeys(path for path in candidates if path))
+    @property
+    def documentation_paths(self) -> tuple[str, ...]:
+        """The docs, redoc and schema paths FastAPI serves; a ``null`` URL serves none."""
+        return tuple(path for path in (self.docs_url, self.redoc_url, self.openapi_url) if path)
 
     def mount_cors(self, app: Starlette) -> None:
         """Mount CORS on the application when configured."""
@@ -183,13 +185,22 @@ class PrometheusMetrics:
             self._registry, application=application, entrypoint=SERVER_PROFILE.name
         )
 
-    def mount(self, app: FastAPI) -> None:
-        """Mount the middleware and scrape endpoint when metrics are enabled."""
+    def mount(self, app: FastAPI, exclusions: AuthExclusions) -> None:
+        """Mount the middleware and scrape endpoint when metrics are enabled.
+
+        The scrape path is served without credentials unless the operator wrote
+        an explicit ``exclude_paths``.
+
+        Raises:
+            InvalidValue: When the scrape path declares a path parameter.
+            ConfigError: When *exclusions* were already verified.
+        """
         if not self.is_enabled:
             return
         path = self.scrape_path
         if "{" in path:
             raise InvalidValue("metrics.path must not contain path parameters")
+        exclusions.open_by_default(path)
         app.add_middleware(PrometheusMiddleware, registry=self._registry)
         scrape_registry = self._registry or prometheus_client.REGISTRY
 
@@ -373,7 +384,7 @@ class RestDeclaration:
         app.add_middleware(BodySizeLimitMiddleware, max_bytes=self.rest.max_body_bytes)
         app.add_middleware(TraceIdMiddleware)
         if scrape_app is not None:
-            self.metrics.mount(scrape_app)
+            self.metrics.mount(scrape_app, self.auth.exclusions)
         self.rest.mount_cors(app)
 
     def warn_anonymous_schema(self) -> None:
@@ -408,7 +419,6 @@ class RestDeclaration:
         *,
         authenticator: Authenticator | None = None,
         metrics_registry: CollectorRegistry | None = None,
-        serves_documentation: bool = True,
         auth_section: str | None = None,
         select_interfaces: discovery.InterfaceSelector | None = None,
     ) -> tuple[Recipe, RestDeclaration]:
@@ -424,10 +434,6 @@ class RestDeclaration:
                 ``app.rest.auth.custom: true``.
             metrics_registry: Prometheus registry of the metrics; the global one
                 when ``None``.
-            serves_documentation: Whether the transport serves the docs, schema,
-                metrics and health paths. The default authentication exclusions
-                are those paths, so they are none when it does not; an explicit
-                ``exclude_paths`` is honoured as written either way.
             auth_section: Dot-path of a section with the ``app.rest.auth``
                 schema that replaces it.
             select_interfaces: Narrows the served interfaces; every one when ``None``.
@@ -447,11 +453,7 @@ class RestDeclaration:
         auth_cfg = (
             rest_cfg.auth if auth_section is None else ctx.section(auth_section, RestAuthConfig)
         )
-        auth = ResolvedAuth.from_config(
-            auth_cfg,
-            authenticator,
-            rest_cfg.default_auth_exclusions(metrics) if serves_documentation else (),
-        )
+        auth = ResolvedAuth.from_config(auth_cfg, authenticator)
         auth.require_deployed_claims(ctx, project.environment)
         _check_sql_section(ctx, auth)
         routes = discovery.RestRoutes(project)
@@ -527,6 +529,11 @@ class FastAPIRuntime:
     def mount(self, application: Application) -> FastAPI:
         """Mount routes, authentication, health, SQL and agent endpoints on *application*.
 
+        Each surface opens its public paths as it is mounted: documentation,
+        metrics, then health. The agent surfaces mount after all of them, so the
+        A2A guard checks every opened path, and :meth:`AuthExclusions.verify`
+        runs last.
+
         Raises:
             CompositionStateError: When :meth:`recipe` has not run on this
                 instance, or when this instance already mounted its application.
@@ -557,10 +564,12 @@ class FastAPIRuntime:
             openapi_url=rest_cfg.openapi_url,
             lifespan=lifespan,
         )
-        mount_health(app, application.readiness_probes())
+        auth.exclusions.open_by_default(*rest_cfg.documentation_paths)
         declared.mount_request_stack(app, scrape_app=app)
+        mount_health(app, application.readiness_probes(), auth.exclusions)
         sql = application.sql
         if sql.config is not None:
+            _validate_sql_endpoint_auth(sql.config, auth)
             mount_sql_endpoints(
                 app,
                 service=sql.service,

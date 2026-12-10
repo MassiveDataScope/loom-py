@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from loom.core.config.errors import ConfigError
 from loom.http.fastapi import health as health_module
 from loom.http.fastapi.app import create_app
+from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.rest.selection import InterfaceCompilationError
 from tests.helpers.authenticators import RefusingAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory
@@ -206,11 +207,14 @@ class TestCachedProbe:
 
 class TestHealthProbeBudget:
     def test_a_probe_exceeding_the_timeout_degrades_the_application(
-        self, monkeypatch: pytest.MonkeyPatch, get_health: GetHealth
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        get_health: GetHealth,
+        default_exclusions: AuthExclusions,
     ) -> None:
         monkeypatch.setattr(health_module, "PROBE_TIMEOUT_SECONDS", 0.01)
         app = FastAPI()
-        health_module.mount_health(app, {"slow": _SleepingProbe()})
+        health_module.mount_health(app, {"slow": _SleepingProbe()}, default_exclusions)
 
         status, body = get_health(app)
 
@@ -218,7 +222,10 @@ class TestHealthProbeBudget:
         assert body == {"status": "degraded", "backends": {"slow": False}}
 
     def test_a_slow_store_does_not_hide_a_ready_one(
-        self, monkeypatch: pytest.MonkeyPatch, get_health: GetHealth
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        get_health: GetHealth,
+        default_exclusions: AuthExclusions,
     ) -> None:
         monkeypatch.setattr(health_module, "PROBE_TIMEOUT_SECONDS", 0.01)
 
@@ -226,7 +233,9 @@ class TestHealthProbeBudget:
             return True
 
         app = FastAPI()
-        health_module.mount_health(app, {"slow": _SleepingProbe(), "ready": ready})
+        health_module.mount_health(
+            app, {"slow": _SleepingProbe(), "ready": ready}, default_exclusions
+        )
 
         status, body = get_health(app)
 

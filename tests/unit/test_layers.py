@@ -35,6 +35,7 @@ _FASTAPI_ROOT = sorted(entry.stem for entry in _FASTAPI.glob("*.py") if entry.na
 """Every shared module at the ``loom.http.fastapi`` root, named from the files."""
 
 _FASTAPI_ROOT_EDGES: dict[str, tuple[str, ...]] = {
+    "health": ("loom.http.fastapi.auth.exclusions",),
     "runtime": (
         "loom.http.fastapi.agents.publication",
         "loom.http.fastapi.auth.exclusions",
@@ -44,7 +45,7 @@ _FASTAPI_ROOT_EDGES: dict[str, tuple[str, ...]] = {
         "loom.http.fastapi.sql.exposure",
     ),
 }
-"""The surface modules a root module may import: only the runtime mounts surfaces."""
+"""The surface modules a root module may import: runtime mounts them; health opens its path."""
 
 _FASTAPI_FOLDER_EDGES: dict[str, tuple[str, ...]] = {
     "auth": (),

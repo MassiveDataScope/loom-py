@@ -47,7 +47,6 @@ class ResolvedAuth:
         cls,
         auth_cfg: RestAuthConfig,
         authenticator: Authenticator | None,
-        documentation_paths: tuple[str, ...],
     ) -> ResolvedAuth:
         """Pick the single authentication mechanism of the application.
 
@@ -58,8 +57,6 @@ class ResolvedAuth:
         Args:
             auth_cfg: Parsed ``app.rest.auth`` section.
             authenticator: Mechanism supplied by the composition root, if any.
-            documentation_paths: Docs, schema, metrics and health paths the
-                application serves, excluded when ``exclude_paths`` keeps its default.
 
         Raises:
             ConfigError: When ``custom: true`` and ``jwt`` are both declared, or
@@ -68,21 +65,18 @@ class ResolvedAuth:
         jwt_cfg = auth_cfg.jwt
         auth_cfg.require_declared_mechanism(authenticator)
         if authenticator is not None:
-            resolved = cls(
+            return cls(
                 authenticator=authenticator,
                 exclusions=AuthExclusions.from_config(auth_cfg.exclude_paths),
                 jwt_config=None,
             )
-        elif jwt_cfg is not None:
-            resolved = cls(
+        if jwt_cfg is not None:
+            return cls(
                 authenticator=JwtAuthenticator(jwt_cfg),
                 exclusions=AuthExclusions.from_config(jwt_cfg.exclude_paths),
                 jwt_config=jwt_cfg,
             )
-        else:
-            return cls.unauthenticated()
-        resolved.exclusions.open_by_default(*documentation_paths)
-        return resolved
+        return cls.unauthenticated()
 
     def mount(self, app: Starlette) -> None:
         """Mount :class:`AuthenticationMiddleware` when a mechanism is configured.

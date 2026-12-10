@@ -26,11 +26,11 @@ _PROBE_METHOD = "GET"
 class AuthExclusions:
     """The request paths one HTTP application serves without credentials.
 
-    Built once at composition from the operator's ``exclude_paths``, with the
-    default paths opened there too. A surface that mounts a public route of its
-    own opens it here (the agent cards). The authentication middleware is given
-    this object and copies it when the ASGI stack is built. :meth:`verify`
-    checks it against the mounted routes and closes it.
+    Built once at composition from the operator's ``exclude_paths``. Each
+    surface that mounts a public route opens its path here as it mounts it:
+    documentation, metrics, health, the agent cards. The authentication
+    middleware is given this object and copies it when the ASGI stack is
+    built. :meth:`verify` checks it against the mounted routes and closes it.
 
     An explicit ``exclude_paths`` is honoured as written: paths opened by
     default are then ignored. Left at its default, the list is exactly what
