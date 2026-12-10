@@ -178,6 +178,29 @@ class TestBuildInterfacesFromConfig:
         assert len(interface.declared_routes()) == 1
         assert interface.auto_crud_model() is None
 
+    def test_public_marks_the_named_generated_operations(self) -> None:
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="/tickets",
+            auto=True,
+            model=f"{_MODULE}:Ticket",
+            public=("list", "get"),
+        )
+
+        routes = cfg.build_interface("tickets").declared_routes()
+
+        assert tuple(route.public for route in routes) == (False, True, True, False, False)
+
+    def test_a_public_route_entry_builds_a_public_route(
+        self, ping_route_config: RestRouteConfig
+    ) -> None:
+        route = msgspec.structs.replace(ping_route_config, public=True)
+        cfg = make(RestInterfaceConfig, prefix="/pings", routes=(route,))
+
+        (built,) = cfg.build_interface("pings").routes
+
+        assert built.public is True
+
 
 class TestReferenceErrors:
     def test_unresolvable_use_case_module_raises(self) -> None:
@@ -305,6 +328,64 @@ class TestStructuralErrorsNameTheConfigEntry:
         assert "app.rest.interfaces.tickets" in message
         assert "'model'" in message
         assert "'auto'" in message
+
+
+class TestPublicOperationErrors:
+    @pytest.mark.parametrize(
+        ("include", "public", "message"),
+        [
+            (
+                ("create",),
+                ("get",),
+                "app.rest.interfaces.tickets: 'public' names ['get'], which 'include' does "
+                "not generate. Generated operations are: create.",
+            ),
+            (
+                (),
+                ("fetch",),
+                "app.rest.interfaces.tickets: 'public' names ['fetch'], which 'include' does "
+                "not generate. Generated operations are: create, get, list, update, delete.",
+            ),
+        ],
+        ids=["outside-include", "unknown"],
+    )
+    def test_public_naming_an_operation_not_generated_is_refused(
+        self, include: tuple[str, ...], public: tuple[str, ...], message: str
+    ) -> None:
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="/tickets",
+            auto=True,
+            model=f"{_MODULE}:Ticket",
+            include=include,
+            public=public,
+        )
+
+        with pytest.raises(RestInterfaceConfigError) as error:
+            cfg.build_interface("tickets")
+
+        assert str(error.value) == message
+
+    @pytest.mark.parametrize("auto", [False, True], ids=["auto-off", "written-routes"])
+    def test_public_on_an_entry_that_generates_no_crud_is_refused(
+        self, ping_route_config: RestRouteConfig, auto: bool
+    ) -> None:
+        cfg = make(
+            RestInterfaceConfig,
+            prefix="/tickets",
+            auto=auto,
+            routes=(ping_route_config,),
+            public=("list",),
+        )
+
+        with pytest.raises(RestInterfaceConfigError) as error:
+            cfg.build_interface("tickets")
+
+        assert str(error.value) == (
+            "app.rest.interfaces.tickets: 'public' names auto-CRUD operations, but this "
+            "entry generates none ('auto' is off or 'routes' are written). Set "
+            "'public: true' on each route instead."
+        )
 
 
 class TestValidateInterfacesConfig:

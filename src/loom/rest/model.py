@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
 
+from loom.core.errors import InvalidValue
 from loom.core.model.struct import StrictStruct
 from loom.core.model.types import PositiveInt
 from loom.core.stores.repository.query import PaginationMode
@@ -113,6 +114,12 @@ class RestRoute:
             column of a type a token can carry, or the route serves offset
             pages only (``pagination_mode`` offset and
             ``allow_pagination_override=False``).
+        public: Whether the route is served without credentials, its use
+            case running as the anonymous caller.  A public route declares no
+            ``requires_roles``, here or on its interface, and its use case no
+            ``Caller()``; route selection refuses either.  Declaration only:
+            the route is served without credentials from a later release, and
+            until then it answers ``401`` without a token like any other.
 
     Example::
 
@@ -140,6 +147,7 @@ class RestRoute:
     requires_roles: tuple[str, ...] = ()
     filterable: DeclaredFields | None = None
     sortable: DeclaredFields | None = None
+    public: bool = False
 
 
 class RestInterface(Generic[T]):
@@ -176,6 +184,10 @@ class RestInterface(Generic[T]):
             per-route by :attr:`RestRoute.filterable`.
         sortable: Columns a client may sort the ``QuerySpec`` routes of this
             interface by.  Overridden per-route by :attr:`RestRoute.sortable`.
+        public: The auto-CRUD operations served without credentials, e.g.
+            ``("list", "get")``; each must be one ``include`` generates.  Each
+            generated route carries it as :attr:`RestRoute.public`.  There is
+            no interface-wide switch: a written route declares its own.
 
     Example::
 
@@ -204,6 +216,7 @@ class RestInterface(Generic[T]):
     requires_roles: tuple[str, ...] = ()
     filterable: DeclaredFields | None = None
     sortable: DeclaredFields | None = None
+    public: tuple[str, ...] = ()
 
     @classmethod
     def model(cls) -> type[Any] | None:
@@ -242,14 +255,22 @@ class RestInterface(Generic[T]):
 
         Raises:
             InvalidValue: ``include`` names a ``/{id}`` operation over a
-                composite primary key.
+                composite primary key, ``public`` names an operation
+                ``include`` does not generate, or ``public`` is set while no
+                CRUD route is generated.
         """
         model = cls.auto_crud_model()
+        if model is None and cls.public:
+            raise InvalidValue(
+                f"{cls.__qualname__}: public {cls.public!r} names auto-CRUD operations, "
+                "but no CRUD route is generated ('auto' is off or 'routes' are written); "
+                "declare public=True on each written route instead"
+            )
         if model is None:
             return cls.routes
         from loom.rest.autocrud import GeneratedCrud
 
-        return GeneratedCrud(model).routes(cls.include)
+        return GeneratedCrud(model).routes(cls.include, cls.public)
 
 
 class RestApiDefaults(StrictStruct):

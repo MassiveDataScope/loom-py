@@ -353,6 +353,7 @@ class GeneratedCrud:
     def routes(
         self,
         include: tuple[str, ...],
+        public: tuple[str, ...] = (),
     ) -> "tuple[Any, ...]":
         """Return ``RestRoute`` objects for the requested CRUD operations.
 
@@ -362,14 +363,17 @@ class GeneratedCrud:
         Args:
             include: Subset of operation names to expose. If empty, generate
                 every operation the model's primary key can address.
+            public: Operations whose routes are served without credentials;
+                each generated route carries ``public`` accordingly.
 
         Returns:
             Tuple of :class:`~loom.rest.model.RestRoute` instances, one per
             requested operation.
 
         Raises:
-            ValueError: If *include* names a ``/{id}`` operation and the model's
-                primary key is composite.
+            InvalidValue: If *include* names a ``/{id}`` operation and the model's
+                primary key is composite, or *public* names an operation that is
+                not generated.
         """
         from loom.rest.model import RestRoute
 
@@ -382,7 +386,14 @@ class GeneratedCrud:
                 f"the /{{id}} path cannot address one row, so {', '.join(by_id)} "
                 "cannot be generated"
             )
-        ops = include or tuple(op for op in _ALL_OPS if key is None or op not in _BY_ID_OPS)
+        requested = include or tuple(op for op in _ALL_OPS if key is None or op not in _BY_ID_OPS)
+        ops = tuple(op for op in requested if op in _OP_METHOD)
+        stray = [op for op in public if op not in ops]
+        if stray:
+            raise InvalidValue(
+                f"{model.__name__}: public names {stray!r}, which include does not "
+                f"generate; the generated operations are {', '.join(ops)}"
+            )
         use_cases = self.use_cases()
         return tuple(
             RestRoute(
@@ -390,7 +401,7 @@ class GeneratedCrud:
                 method=_OP_METHOD[op],
                 path=_OP_PATH[op],
                 status_code=_OP_STATUS.get(op, 200),
+                public=op in public,
             )
             for op in ops
-            if op in _OP_METHOD
         )

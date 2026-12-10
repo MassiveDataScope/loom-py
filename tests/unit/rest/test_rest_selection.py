@@ -9,7 +9,10 @@ from typing import Any
 import pytest
 
 from loom.core.errors import InvalidValue
+from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
+from loom.core.use_case.markers import Caller
+from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.model import RestInterface, RestRoute
 from loom.rest.selection import InterfaceCompilationError, RouteSources
@@ -49,6 +52,11 @@ class SelectionItem(BaseModel):
 class Records(RestInterface[CompositeKeyed]):
     prefix = "/records"
     auto = True
+
+
+class ReadMine(UseCase[Any, str]):
+    async def execute(self, caller: Identity = Caller()) -> str:
+        return caller.subject
 
 
 class TestDeclaredRoutes:
@@ -116,6 +124,21 @@ class TestDeclaredRoutes:
         with pytest.raises(InvalidValue, match=r"\(account_id, id\)"):
             RouteSources.from_interfaces(python=[by_id])
 
+    @pytest.mark.parametrize("auto", [False, True], ids=["auto-off", "written-routes"])
+    def test_public_on_an_interface_that_generates_no_crud_is_refused(
+        self, rest_interface: RestInterfaceFactory, auto: bool
+    ) -> None:
+        items = rest_interface(_POST, model=SelectionItem, auto=auto, public=("list",))
+
+        with pytest.raises(InvalidValue) as error:
+            RouteSources.from_interfaces(python=[items])
+
+        assert str(error.value) == (
+            "IFace: public ('list',) names auto-CRUD operations, but no CRUD route is "
+            "generated ('auto' is off or 'routes' are written); declare public=True on "
+            "each written route instead"
+        )
+
 
 class TestSelection:
     def test_a_python_list_passed_in_is_copied_not_aliased(
@@ -136,6 +159,44 @@ class TestSelection:
 
         with pytest.raises(InterfaceCompilationError, match=r"is missing 'method'\.$"):
             RouteSources.from_interfaces(python=[rest_interface(route)])
+
+    @pytest.mark.parametrize(
+        ("route", "interface_roles", "message"),
+        [
+            (
+                dataclasses.replace(_GET, public=True, requires_roles=("admin",)),
+                (),
+                "IFace: route (GET, '/{user_id}') is public and requires roles ('admin',); "
+                "a public route has no caller to hold a role",
+            ),
+            (
+                dataclasses.replace(_GET, public=True),
+                ("admin",),
+                "IFace: route (GET, '/{user_id}') is public and requires roles ('admin',); "
+                "a public route has no caller to hold a role",
+            ),
+            (
+                dataclasses.replace(_GET, public=True, use_case=ReadMine),
+                (),
+                "IFace: route (GET, '/{user_id}') is public but ReadMine.execute declares "
+                "Caller(); a public route has no caller",
+            ),
+        ],
+        ids=["roles", "interface-roles", "caller"],
+    )
+    def test_a_public_route_with_a_caller_requirement_is_refused(
+        self,
+        rest_interface: RestInterfaceFactory,
+        route: RestRoute,
+        interface_roles: tuple[str, ...],
+        message: str,
+    ) -> None:
+        users = rest_interface(route, requires_roles=interface_roles)
+
+        with pytest.raises(InterfaceCompilationError) as error:
+            RouteSources.from_interfaces(python=[users])
+
+        assert str(error.value) == message
 
     def test_published_keys_match_mounted_keys_in_order(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory

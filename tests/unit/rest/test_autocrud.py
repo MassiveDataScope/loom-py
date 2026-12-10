@@ -103,6 +103,32 @@ class TestGeneratedRoutes:
 
         assert (route.path, route.status_code) == (path, status)
 
+    @pytest.mark.parametrize(
+        ("include", "public", "message"),
+        [
+            (
+                (CrudOp.CREATE,),
+                ("get",),
+                "_IntItem: public names ['get'], which include does not generate; "
+                "the generated operations are create",
+            ),
+            (
+                (),
+                ("fetch",),
+                "_IntItem: public names ['fetch'], which include does not generate; "
+                "the generated operations are create, get, list, update, delete",
+            ),
+        ],
+        ids=["outside-include", "unknown"],
+    )
+    def test_public_naming_an_operation_not_generated_is_refused(
+        self, include: tuple[str, ...], public: tuple[str, ...], message: str
+    ) -> None:
+        with pytest.raises(InvalidValue) as error:
+            GeneratedCrud(_IntItem).routes(include, public)
+
+        assert str(error.value) == message
+
 
 class TestCompositeKeyRoutes:
     def test_default_routes_leave_out_the_by_id_operations(self) -> None:
