@@ -10,14 +10,13 @@ strictness.
 
 from __future__ import annotations
 
-from typing import Any
-
 import msgspec
 import pytest
 
-from loom.core.cache import CacheConfig, CacheGateway
-from loom.core.model.redaction import RedactedMap
+from loom.testing import make
 from tests.helpers.composition import SERIALIZED_BACKEND
+
+from ._doubles import GatewayFactory
 
 pydantic = pytest.importorskip("pydantic")
 
@@ -34,34 +33,29 @@ class AcmeGatewayLaxStruct(msgspec.Struct):
     name: str
 
 
-def _gateway(alias: str, backend: dict[str, Any]) -> CacheGateway:
-    CacheGateway.apply_config(
-        CacheConfig(aiocache_alias=alias, aiocache_config=RedactedMap({alias: backend}))
-    )
-    return CacheGateway(alias=alias)
-
-
 class TestGetValue:
-    async def test_a_strict_pydantic_model_round_trips(self) -> None:
-        gateway = _gateway("typed-get-pydantic", SERIALIZED_BACKEND)
+    async def test_a_strict_pydantic_model_round_trips(self, open_gateway: GatewayFactory) -> None:
+        gateway = open_gateway("typed-get-pydantic", SERIALIZED_BACKEND)
         await gateway.set_value("k", {"name": "a"})
 
         value = await gateway.get_value("k", type=StrictModel)
 
         assert value == StrictModel(name="a")
 
-    async def test_a_non_strict_struct_round_trips(self) -> None:
-        gateway = _gateway("typed-get-lax-struct", SERIALIZED_BACKEND)
+    async def test_a_non_strict_struct_round_trips(self, open_gateway: GatewayFactory) -> None:
+        gateway = open_gateway("typed-get-lax-struct", SERIALIZED_BACKEND)
         await gateway.set_value("k", {"name": "a"})
 
         value = await gateway.get_value("k", type=AcmeGatewayLaxStruct)
 
-        assert value == AcmeGatewayLaxStruct(name="a")
+        assert value == make(AcmeGatewayLaxStruct, name="a")
 
 
 class TestMultiGetValues:
-    async def test_pydantic_values_round_trip_with_a_miss_kept_as_none(self) -> None:
-        gateway = _gateway("typed-multi-get-pydantic", SERIALIZED_BACKEND)
+    async def test_pydantic_values_round_trip_with_a_miss_kept_as_none(
+        self, open_gateway: GatewayFactory
+    ) -> None:
+        gateway = open_gateway("typed-multi-get-pydantic", SERIALIZED_BACKEND)
         await gateway.multi_set_values([("a", {"name": "x"}), ("b", {"name": "y"})])
 
         values = await gateway.multi_get_values(["a", "b", "missing"], type=StrictModel)

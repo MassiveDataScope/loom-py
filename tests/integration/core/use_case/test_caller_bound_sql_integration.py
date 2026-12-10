@@ -15,16 +15,18 @@ from __future__ import annotations
 import pytest
 
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
-from loom.core.stores.sql import CallerBoundSql, SqlQueryResult, SqlQueryService
+from loom.core.stores.sql import CallerBoundSql, SqlQueryResult
 from loom.core.stores.sql.abc import RolesNotBoundError
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
-from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
+from loom.testing import make
+from tests.helpers.sql import FakeSqlExecutor
 
-_VERIFIED = Identity(subject="alice", roles=("role_viz_sales",), mechanism="jwt")
-_FORGED = Identity(subject="root", roles=("role_viz_reader",), mechanism="jwt")
+from ._doubles import CompiledRun
+
+_VERIFIED = make(Identity, roles=("role_viz_sales",))
+_FORGED = make(Identity, roles=("role_viz_reader",))
 
 
 class ListSales(UseCase[object, SqlQueryResult]):
@@ -51,26 +53,6 @@ class ListSalesUnmarked(UseCase[object, SqlQueryResult]):
         )
 
 
-@pytest.fixture
-def fake_executor() -> FakeSqlExecutor:
-    """Fresh call-capturing fake executor per test."""
-    return FakeSqlExecutor()
-
-
-def _caller_bound(executor: FakeSqlExecutor) -> CallerBoundSql:
-    config = make_sql_config(analytics=make_connection_config())
-    service = SqlQueryService(executors={"analytics": executor}, config=config)
-    return CallerBoundSql(service, config)
-
-
-async def _run(use_case: UseCase[object, SqlQueryResult], **kwargs: object) -> SqlQueryResult:
-    compiler = UseCaseCompiler()
-    compiler.compile(type(use_case))
-    executor = UseCaseExecutor(compiler)
-    result: SqlQueryResult = await executor.execute(use_case, **kwargs)  # type: ignore[arg-type]
-    return result
-
-
 class TestCallerBoundSqlIntegration:
     async def test_the_marked_identity_parameter_is_not_a_caller_supplied_param(self) -> None:
         """``Caller()`` takes the parameter out of the params the caller writes."""
@@ -81,32 +63,38 @@ class TestCallerBoundSqlIntegration:
     async def test_the_query_runs_with_the_verified_identity_not_the_supplied_one(
         self,
         fake_executor: FakeSqlExecutor,
+        caller_bound: CallerBoundSql,
+        run_compiled: CompiledRun,
     ) -> None:
         """Params carrying an identity cannot displace the one the transport verified."""
-        use_case = ListSales(_caller_bound(fake_executor))
-        await _run(use_case, identity=_VERIFIED, params={"identity": _FORGED})
+        use_case = ListSales(caller_bound)
+        await run_compiled(use_case, identity=_VERIFIED, params={"identity": _FORGED})
         assert fake_executor.calls[0].options.roles == ("role_viz_sales",)
 
     async def test_an_unmarked_identity_parameter_runs_with_the_supplied_identity(
         self,
         fake_executor: FakeSqlExecutor,
+        caller_bound: CallerBoundSql,
+        run_compiled: CompiledRun,
     ) -> None:
         """Why the marker is mandatory: without it, the params decide who the caller is.
 
         This is the shape the docstring must never show. It is pinned here so the
         test above cannot pass for the wrong reason.
         """
-        use_case = ListSalesUnmarked(_caller_bound(fake_executor))
-        await _run(use_case, identity=_VERIFIED, params={"identity": _FORGED})
+        use_case = ListSalesUnmarked(caller_bound)
+        await run_compiled(use_case, identity=_VERIFIED, params={"identity": _FORGED})
         assert fake_executor.calls[0].options.roles == ("role_viz_reader",)
 
     async def test_the_verified_caller_is_still_refused_when_it_holds_no_allowlisted_role(
         self,
         fake_executor: FakeSqlExecutor,
+        caller_bound: CallerBoundSql,
+        run_compiled: CompiledRun,
     ) -> None:
         """The refusal follows the verified identity, whatever the params claim."""
-        use_case = ListSales(_caller_bound(fake_executor))
-        intruder = Identity(subject="mallory", roles=("role_intruder",), mechanism="jwt")
+        use_case = ListSales(caller_bound)
+        intruder = make(Identity, roles=("role_intruder",))
         with pytest.raises(RolesNotBoundError):
-            await _run(use_case, identity=intruder, params={"identity": _VERIFIED})
+            await run_compiled(use_case, identity=intruder, params={"identity": _VERIFIED})
         assert fake_executor.calls == []

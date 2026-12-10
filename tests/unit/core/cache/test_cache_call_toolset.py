@@ -18,63 +18,45 @@ only way the strings behave as they do in an artifact's own module.
 
 from __future__ import annotations
 
-import logging
-from typing import Any, get_args
+from typing import get_args
 
 import pytest
-
-from loom.core.model.redaction import RedactedMap
 
 pytest.importorskip("pydantic_ai", reason="requires the ai-pydantic extra")
 
 from pydantic_ai.toolsets import FunctionToolset  # noqa: E402
 
-from loom.core.cache import CacheConfig, CachedCalls, cached_calls  # noqa: E402
+from loom.core.cache import CachedCalls  # noqa: E402
 from loom.core.cache.event import CacheEvent
-from loom.core.cache.wiring import cache_module  # noqa: E402
-from loom.core.di.container import LoomContainer  # noqa: E402
-from tests.helpers.composition import SERIALIZED_BACKEND  # noqa: E402
 from tests.helpers.loggers import CapturedLog
 
 from ._toolset_module import AcmeToolsetDoc, CursorTools, SearchTools  # noqa: E402
 
 
-@pytest.fixture
-def calls() -> CachedCalls:
-    """The binder a booted container hands to a ``kind: python`` factory."""
-    container = LoomContainer()
-    cache_module(CacheConfig(aiocache_config=RedactedMap({"default": dict(SERIALIZED_BACKEND)})))(
-        container
-    )
-    return cached_calls(container)
-
-
-def _parameters(toolset: FunctionToolset[Any], name: str) -> dict[str, Any]:
-    """Return the JSON schema pydantic-ai generated for one tool's arguments."""
-    schema: dict[str, Any] = toolset.tools[name].tool_def.parameters_json_schema
-    return schema
-
-
 class TestBindingIntoAToolset:
-    def test_the_toolset_builds_and_keeps_the_declared_parameters(self, calls: CachedCalls) -> None:
-        toolset = FunctionToolset(calls.wrap_methods(SearchTools()))
+    def test_the_toolset_builds_and_keeps_the_declared_parameters(
+        self, booted_calls: CachedCalls
+    ) -> None:
+        toolset = FunctionToolset(booted_calls.wrap_methods(SearchTools()))
 
         assert set(toolset.tools) == {"search", "describe"}
-        properties = _parameters(toolset, "search")["properties"]
-        assert properties["query"]["type"] == "string"
-        assert properties["limit"]["type"] == "integer"
-        assert properties["limit"]["default"] == 10
-        assert _parameters(toolset, "search")["required"] == ["query"]
+        search = toolset.tools["search"].tool_def.parameters_json_schema
+        assert search["properties"]["query"]["type"] == "string"
+        assert search["properties"]["limit"]["type"] == "integer"
+        assert search["properties"]["limit"]["default"] == 10
+        assert search["required"] == ["query"]
 
-    def test_an_annotated_parameter_keeps_its_description(self, calls: CachedCalls) -> None:
+    def test_an_annotated_parameter_keeps_its_description(self, booted_calls: CachedCalls) -> None:
         """``include_extras=True`` is the difference between this and the docstring's text."""
-        toolset = FunctionToolset(calls.wrap_methods(SearchTools()))
+        toolset = FunctionToolset(booted_calls.wrap_methods(SearchTools()))
 
-        limit = _parameters(toolset, "search")["properties"]["limit"]
+        limit = toolset.tools["search"].tool_def.parameters_json_schema["properties"]["limit"]
 
         assert limit["description"] == "Never more than this many documents."
 
-    def test_the_wrapper_carries_resolved_annotations_of_its_own(self, calls: CachedCalls) -> None:
+    def test_the_wrapper_carries_resolved_annotations_of_its_own(
+        self, booted_calls: CachedCalls
+    ) -> None:
         """The wrapper answers for itself, without a resolver walking ``__wrapped__``.
 
         FR-082's invariant, asserted where it is written rather than through
@@ -85,7 +67,9 @@ class TestBindingIntoAToolset:
         straight sees only what is here.
         """
         search = next(
-            method for method in calls.wrap_methods(SearchTools()) if method.__name__ == "search"
+            method
+            for method in booted_calls.wrap_methods(SearchTools())
+            if method.__name__ == "search"
         )
 
         hints = search.__annotations__
@@ -98,20 +82,21 @@ class TestBindingIntoAToolset:
 
 class TestAnUnresolvableAnnotation:
     def test_the_method_comes_back_unwrapped_and_announced(
-        self, calls: CachedCalls, caplog: pytest.LogCaptureFixture
+        self, booted_calls: CachedCalls, call_warnings: CapturedLog
     ) -> None:
-        with caplog.at_level(logging.WARNING, logger="loom.core.cache.calls"):
-            bound = {method.__name__: method for method in calls.wrap_methods(CursorTools())}
+        bound = {method.__name__: method for method in booted_calls.wrap_methods(CursorTools())}
 
         assert bound["resume"].__func__ is CursorTools.resume  # type: ignore[attr-defined]
         assert not getattr(bound["resume"], "__cache_call_wrapped__", False)
         assert getattr(bound["latest"], "__cache_call_wrapped__", False)
-        (text,) = CapturedLog(caplog).rendered(CacheEvent.CALL_NOT_CACHEABLE)
+        (text,) = call_warnings.rendered(CacheEvent.CALL_NOT_CACHEABLE)
         assert "CursorTools.resume" in text
 
-    def test_the_cacheable_sibling_still_builds_a_toolset(self, calls: CachedCalls) -> None:
+    def test_the_cacheable_sibling_still_builds_a_toolset(self, booted_calls: CachedCalls) -> None:
         latest = next(
-            method for method in calls.wrap_methods(CursorTools()) if method.__name__ == "latest"
+            method
+            for method in booted_calls.wrap_methods(CursorTools())
+            if method.__name__ == "latest"
         )
 
         toolset = FunctionToolset([latest])
@@ -119,7 +104,7 @@ class TestAnUnresolvableAnnotation:
         assert set(toolset.tools) == {"latest"}
 
     def test_the_unresolvable_method_fails_exactly_as_it_would_undecorated(
-        self, calls: CachedCalls
+        self, booted_calls: CachedCalls
     ) -> None:
         """Returning it unwrapped means loom neither fixed nor worsened it.
 
@@ -129,7 +114,9 @@ class TestAnUnresolvableAnnotation:
         wrapper cannot carry the declaring module's ``__globals__``.
         """
         tools = CursorTools()
-        resume = next(method for method in calls.wrap_methods(tools) if method.__name__ == "resume")
+        resume = next(
+            method for method in booted_calls.wrap_methods(tools) if method.__name__ == "resume"
+        )
 
         with pytest.raises(NameError, match="Cursor"):
             FunctionToolset([resume])

@@ -21,7 +21,6 @@ import hashlib
 import logging
 import random
 import socket
-from collections.abc import Iterator
 from contextvars import ContextVar
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -33,21 +32,27 @@ import msgspec
 import pytest
 from pydantic import BaseModel
 
-from loom.core.cache import CacheConfig, CachedCalls, CacheGateway, CacheWriteError, cached_calls
-from loom.core.cache._single_flight import SingleFlight
-from loom.core.cache.calls import _ConfiguredCalls, _render, _UnconfiguredCalls
+from loom.core.cache import CachedCalls, cached_calls
+from loom.core.cache.calls import _render, _UnconfiguredCalls
 from loom.core.cache.decorators import cache_call
 from loom.core.cache.event import CacheEvent
-from loom.core.cache.result_codec import EncodedResult
 from loom.core.di.container import LoomContainer
-from loom.core.model.redaction import RedactedMap
 from loom.testing import make
-from tests.helpers.composition import SERIALIZED_BACKEND
 from tests.helpers.loggers import CapturedLog
 
-from ._doubles import CountingCacheStore
-
-TTL = 100
+from ._doubles import (
+    CALL_TTL,
+    QUERY_Q_KEY,
+    CallConfigFactory,
+    ConfiguredCallsFactory,
+    CountingCacheStore,
+    ExplodingCodec,
+    GatewayFactory,
+    RaisingBackend,
+    ReadOutageBackend,
+    RunsAndEntries,
+    WriteOutageBackend,
+)
 
 
 class AcmeCallDoc(msgspec.Struct):
@@ -98,113 +103,55 @@ class AcmeCallLooseDoc(BaseModel):
 @cache_call(version=3)
 async def known_call(query: str, limit: int = 10) -> AcmeCallDoc:
     """Call whose key the suite asserts as a literal string."""
-    return AcmeCallDoc(title=f"{query}:{limit}")
-
-
-def _config(**overrides: Any) -> CacheConfig:
-    """Cache configuration with an explicit TTL and no jitter by default."""
-    defaults: dict[str, Any] = {"default_ttl": TTL, "ttl_jitter": 0.0}
-    return CacheConfig(**{**defaults, **overrides})
-
-
-def _calls(
-    backend: Any,
-    *,
-    config: CacheConfig | None = None,
-    rng: random.Random | None = None,
-) -> _ConfiguredCalls:
-    """Build the configured implementation over *backend*."""
-    return _ConfiguredCalls(
-        config or _config(),
-        backend,
-        SingleFlight(),
-        rng or random.Random(),
-    )
-
-
-def _gateway(alias: str) -> CacheGateway:
-    """Open a serialized memory alias, as a deployment's data gateway is."""
-    CacheGateway.apply_config(
-        CacheConfig(aiocache_alias=alias, aiocache_config=RedactedMap({alias: SERIALIZED_BACKEND}))
-    )
-    return CacheGateway(alias=alias)
-
-
-def _expected_key(func: Any, **arguments: Any) -> str:
-    """Key a call of *func* with its string *arguments* is stored under.
-
-    The rendering is written out here rather than taken from the renderer, so
-    the digest still pins the format: every visited value is the two-element
-    list ``[qualified type name, rendering]``, and a mapping is a list of pairs
-    ordered by the encoding of the whole pair.
-    """
-    pairs = sorted(
-        (
-            [["builtins.str", name], ["builtins.str", value]]
-            for name, value in (arguments or {"query": "q"}).items()
-        ),
-        key=msgspec.json.encode,
-    )
-    digest = hashlib.sha256(msgspec.json.encode(["builtins.dict", pairs])).hexdigest()
-    return f"call:{func.__module__}.{func.__qualname__}:v1:{digest}"
-
-
-@pytest.fixture
-def _capture_call_warnings(caplog: pytest.LogCaptureFixture) -> None:
-    """Every warning this module asserts on comes from the calls module."""
-    caplog.set_level(logging.WARNING, logger="loom.core.cache.calls")
-
-
-@pytest.fixture
-def _restore_global_random() -> Iterator[None]:
-    """Give the process-wide generator back the state the test found it in."""
-    state = random.getstate()
-    try:
-        yield
-    finally:
-        random.setstate(state)
+    return make(AcmeCallDoc, title=f"{query}:{limit}")
 
 
 class TestWrappingIsIdempotent:
     """AC1: a wrapper is never wrapped again, so a call writes once."""
 
-    async def test_wrapping_a_wrapper_returns_the_very_same_object(self) -> None:
+    async def test_wrapping_a_wrapper_returns_the_very_same_object(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """``functools.wraps`` copies the policy, so the marker cannot tell them apart."""
 
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
-        calls = _calls(CountingCacheStore())
+        calls = configured_calls(CountingCacheStore())
         wrapped = calls.wrap(fetch)
 
         assert calls.wrap(wrapped) is wrapped
 
-    async def test_a_call_through_a_rewrapped_function_writes_once(self) -> None:
+    async def test_a_call_through_a_rewrapped_function_writes_once(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """A double wrap would store the same key twice, once per layer."""
 
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
         backend = CountingCacheStore()
-        calls = _calls(backend)
+        calls = configured_calls(backend)
         rewrapped = calls.wrap(calls.wrap(fetch))
 
         await rewrapped("q")
 
         assert len(backend.set_ttls) == 1
 
-    async def test_an_unmarked_coroutine_is_returned_unchanged(self) -> None:
+    async def test_an_unmarked_coroutine_is_returned_unchanged(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """Only a declared call is bound; everything else passes through."""
 
         async def fetch(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
-        assert _calls(CountingCacheStore()).wrap(fetch) is fetch
+        assert configured_calls(CountingCacheStore()).wrap(fetch) is fetch
 
     async def test_an_uncacheable_return_type_warns_once_and_returns_the_function(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         """A mapping return has no codec, so the coroutine runs uncached."""
 
@@ -212,51 +159,57 @@ class TestWrappingIsIdempotent:
         async def fetch(query: str) -> dict[str, Any]:
             return {"title": query}
 
-        calls = _calls(CountingCacheStore())
+        calls = configured_calls(CountingCacheStore())
 
         assert calls.wrap(fetch) is fetch
         calls.wrap(fetch)
 
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_NOT_CACHEABLE) == [logging.WARNING]
+        assert call_warnings.levels(CacheEvent.CALL_NOT_CACHEABLE) == [logging.WARNING]
 
 
 class TestTheKeyIsTheArguments:
     """AC2: equal arguments, however they were written, share one entry."""
 
-    async def test_equal_arguments_run_the_body_once(self) -> None:
+    async def test_equal_arguments_run_the_body_once(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         runs = 0
 
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
-        wrapped = _calls(_gateway("calls_equal_args")).wrap(fetch)
+        wrapped = configured_calls(open_gateway("calls_equal_args")).wrap(fetch)
 
         first = await wrapped("q")
         second = await wrapped("q")
 
         assert runs == 1
-        assert first == second == AcmeCallDoc(title="q")
+        assert first == second == make(AcmeCallDoc, title="q")
 
-    async def test_different_arguments_run_the_body_twice(self) -> None:
+    async def test_different_arguments_run_the_body_twice(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         runs = 0
 
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
-        wrapped = _calls(_gateway("calls_other_args")).wrap(fetch)
+        wrapped = configured_calls(open_gateway("calls_other_args")).wrap(fetch)
 
         await wrapped("a")
         await wrapped("b")
 
         assert runs == 2
 
-    async def test_an_omitted_default_and_an_explicit_one_share_the_key(self) -> None:
+    async def test_an_omitted_default_and_an_explicit_one_share_the_key(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         """``apply_defaults`` binds the default, so the two calls agree."""
         runs = 0
 
@@ -264,16 +217,18 @@ class TestTheKeyIsTheArguments:
         async def fetch(query: str, limit: int = 10) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title=f"{query}:{limit}")
+            return make(AcmeCallDoc, title=f"{query}:{limit}")
 
-        wrapped = _calls(_gateway("calls_defaults")).wrap(fetch)
+        wrapped = configured_calls(open_gateway("calls_defaults")).wrap(fetch)
 
         await wrapped("q")
         await wrapped("q", limit=10)
 
         assert runs == 1
 
-    async def test_a_positional_and_a_keyword_argument_share_the_key(self) -> None:
+    async def test_a_positional_and_a_keyword_argument_share_the_key(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         """Binding normalises both spellings onto one parameter."""
         runs = 0
 
@@ -281,16 +236,18 @@ class TestTheKeyIsTheArguments:
         async def fetch(query: str) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
-        wrapped = _calls(_gateway("calls_positional")).wrap(fetch)
+        wrapped = configured_calls(open_gateway("calls_positional")).wrap(fetch)
 
         await wrapped("q")
         await wrapped(query="q")
 
         assert runs == 1
 
-    async def test_keyword_arguments_in_a_different_order_share_the_key(self) -> None:
+    async def test_keyword_arguments_in_a_different_order_share_the_key(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         """The ``**kwargs`` mapping is sorted like every other mapping."""
         runs = 0
 
@@ -298,16 +255,18 @@ class TestTheKeyIsTheArguments:
         async def fetch(**criteria: int) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title=str(sorted(criteria.items())))
+            return make(AcmeCallDoc, title=str(sorted(criteria.items())))
 
-        wrapped = _calls(_gateway("calls_kwargs_order")).wrap(fetch)
+        wrapped = configured_calls(open_gateway("calls_kwargs_order")).wrap(fetch)
 
         await wrapped(a=1, b=2)
         await wrapped(b=2, a=1)
 
         assert runs == 1
 
-    async def test_a_frozenset_argument_is_cacheable(self) -> None:
+    async def test_a_frozenset_argument_is_cacheable(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         """A set has a rendering at all, so a call taking one is not skipped."""
         runs = 0
 
@@ -315,9 +274,9 @@ class TestTheKeyIsTheArguments:
         async def fetch(tags: frozenset[str]) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title=str(sorted(tags)))
+            return make(AcmeCallDoc, title=str(sorted(tags)))
 
-        wrapped = _calls(_gateway("calls_frozenset")).wrap(fetch)
+        wrapped = configured_calls(open_gateway("calls_frozenset")).wrap(fetch)
 
         await wrapped(frozenset({"a", "b"}))
         await wrapped(frozenset({"b", "a"}))
@@ -433,13 +392,13 @@ _ERASED_SCALAR_IDS = [
 ]
 
 _NESTED_ARGUMENTS: list[tuple[Any, Any]] = [
-    (Query(when=datetime(2020, 1, 1)), Query(when="2020-01-01T00:00:00")),
-    (Window(start=datetime(2020, 1, 1)), Window(start="2020-01-01T00:00:00")),
+    (make(Query, when=datetime(2020, 1, 1)), make(Query, when="2020-01-01T00:00:00")),
+    (make(Window, start=datetime(2020, 1, 1)), make(Window, start="2020-01-01T00:00:00")),
     ([datetime(2020, 1, 1)], ["2020-01-01T00:00:00"]),
     ({"when": datetime(2020, 1, 1)}, {"when": "2020-01-01T00:00:00"}),
     ({datetime(2020, 1, 1)}, {"2020-01-01T00:00:00"}),
-    (Query(when=AcmeCallColour.RED), Query(when="red")),
-    (Query(when={"a"}), Query(when=["a"])),
+    (make(Query, when=AcmeCallColour.RED), make(Query, when="red")),
+    (make(Query, when={"a"}), make(Query, when=["a"])),
 ]
 """A typed value and its erased twin, each nested one level down."""
 
@@ -454,44 +413,13 @@ _NESTED_ARGUMENT_IDS = [
 ]
 
 
-async def _runs_and_entries(*arguments: Any) -> tuple[int, int]:
-    """Call one wrapped coroutine once per argument, in order.
-
-    Args:
-        *arguments: The single argument of each successive call.
-
-    Returns:
-        How many times the body ran, and how many entries the backend holds.
-    """
-    runs = 0
-
-    @cache_call()
-    async def fetch(argument: Any) -> AcmeCallDoc:
-        nonlocal runs
-        runs += 1
-        return AcmeCallDoc(title="fetched")
-
-    backend = CountingCacheStore()
-    wrapped = _calls(backend).wrap(fetch)
-    for argument in arguments:
-        await wrapped(argument)
-    return runs, len(backend.data)
-
-
-async def _assert_separate_entries(first: Any, second: Any) -> None:
-    """Assert the two arguments are two entries, and that each one is cached.
-
-    The second half is the positive control, and it is what makes the first
-    half evidence: a renderer that refused every argument would run the body
-    twice for any pair at all, with nothing cached anywhere.
-    """
-    assert await _runs_and_entries(first, second) == (2, 2)
-    assert await _runs_and_entries(first, first) == (1, 1)
-    assert await _runs_and_entries(second, second) == (1, 1)
-
-
 class TestAValueDoesNotShareTheKeyOfWhatItRendersTo:
-    """AC1: the type of an argument separates entries, not only its content."""
+    """AC1: the type of an argument separates entries, not only its content.
+
+    Here and below, the two ``(1, 1)`` asserts beside each ``(2, 2)`` are the
+    positive control: a renderer that refused every argument would also run the
+    body twice for any pair, with nothing cached.
+    """
 
     def test_every_shape_renders_to_a_different_value(self) -> None:
         """Ten types whose renderings used to collapse onto four scalars."""
@@ -507,9 +435,11 @@ class TestAValueDoesNotShareTheKeyOfWhatItRendersTo:
 
     @pytest.mark.parametrize(("typed", "erased"), _ERASED_SCALARS, ids=_ERASED_SCALAR_IDS)
     async def test_the_two_are_two_entries_and_each_one_is_still_cached(
-        self, typed: Any, erased: Any
+        self, typed: Any, erased: Any, runs_and_entries: RunsAndEntries
     ) -> None:
-        await _assert_separate_entries(typed, erased)
+        assert await runs_and_entries(typed, erased) == (2, 2)
+        assert await runs_and_entries(typed, typed) == (1, 1)
+        assert await runs_and_entries(erased, erased) == (1, 1)
 
 
 class TestANestedValueKeepsItsType:
@@ -527,9 +457,11 @@ class TestANestedValueKeepsItsType:
 
     @pytest.mark.parametrize(("typed", "erased"), _NESTED_ARGUMENTS, ids=_NESTED_ARGUMENT_IDS)
     async def test_the_two_are_two_entries_and_each_one_is_still_cached(
-        self, typed: Any, erased: Any
+        self, typed: Any, erased: Any, runs_and_entries: RunsAndEntries
     ) -> None:
-        await _assert_separate_entries(typed, erased)
+        assert await runs_and_entries(typed, erased) == (2, 2)
+        assert await runs_and_entries(typed, typed) == (1, 1)
+        assert await runs_and_entries(erased, erased) == (1, 1)
 
 
 class TestTheShapeOfAContainerIsPartOfTheKey:
@@ -547,10 +479,14 @@ class TestTheShapeOfAContainerIsPartOfTheKey:
         assert _render(Endpoints("a", "b")) != _render(("a", "b"))
 
     def test_a_struct_and_a_mapping_with_the_same_fields_differ(self) -> None:
-        assert _render(Query(when="x")) != _render({"when": "x"})
+        assert _render(make(Query, when="x")) != _render({"when": "x"})
 
-    async def test_a_list_and_a_tuple_are_two_entries_and_each_one_is_still_cached(self) -> None:
-        await _assert_separate_entries(["a", "b"], ("a", "b"))
+    async def test_a_list_and_a_tuple_are_two_entries_and_each_one_is_still_cached(
+        self, runs_and_entries: RunsAndEntries
+    ) -> None:
+        assert await runs_and_entries(["a", "b"], ("a", "b")) == (2, 2)
+        assert await runs_and_entries(["a", "b"], ["a", "b"]) == (1, 1)
+        assert await runs_and_entries(("a", "b"), ("a", "b")) == (1, 1)
 
 
 class TestAMappingKeepsEveryPair:
@@ -565,8 +501,14 @@ class TestAMappingKeepsEveryPair:
     def test_the_mapping_differs_from_the_one_it_used_to_render_as(self) -> None:
         assert _render({AcmeCallColour.RED: 1, "red": 2}) != _render({"red": 2})
 
-    async def test_the_two_mappings_are_two_entries_and_each_one_is_still_cached(self) -> None:
-        await _assert_separate_entries({AcmeCallColour.RED: 1, "red": 2}, {"red": 2})
+    async def test_the_two_mappings_are_two_entries_and_each_one_is_still_cached(
+        self, runs_and_entries: RunsAndEntries
+    ) -> None:
+        mixed = {AcmeCallColour.RED: 1, "red": 2}
+
+        assert await runs_and_entries(mixed, {"red": 2}) == (2, 2)
+        assert await runs_and_entries(mixed, mixed) == (1, 1)
+        assert await runs_and_entries({"red": 2}, {"red": 2}) == (1, 1)
 
     def test_two_keys_with_identical_renderings_are_still_two_pairs(self) -> None:
         """A ``dict`` built from the pairs would keep one of them and lose the other.
@@ -574,7 +516,7 @@ class TestAMappingKeepsEveryPair:
         The type label separates most keys on its own; two keys of one type
         that render alike are what the pair list itself is for.
         """
-        first, second = IdentityKey("a"), IdentityKey("a")
+        first, second = make(IdentityKey, name="a"), make(IdentityKey, name="a")
 
         assert len(_render({first: 1, second: 2})[1]) == 2
 
@@ -587,10 +529,14 @@ class TestTheTypeLabelCannotBeForged:
 
         assert forged[0] == "builtins.list"
 
-    async def test_the_forged_pair_and_the_datetime_are_two_entries(self) -> None:
-        await _assert_separate_entries(
-            datetime(2020, 1, 1), ["datetime.datetime", "2020-01-01T00:00:00"]
-        )
+    async def test_the_forged_pair_and_the_datetime_are_two_entries(
+        self, runs_and_entries: RunsAndEntries
+    ) -> None:
+        forged = ["datetime.datetime", "2020-01-01T00:00:00"]
+
+        assert await runs_and_entries(datetime(2020, 1, 1), forged) == (2, 2)
+        assert await runs_and_entries(datetime(2020, 1, 1), datetime(2020, 1, 1)) == (1, 1)
+        assert await runs_and_entries(forged, forged) == (1, 1)
 
 
 class TestAnObjectMsgspecExpandsIsWalkedOnce:
@@ -620,8 +566,14 @@ class TestAnObjectMsgspecExpandsIsWalkedOnce:
             Sensor(name="a", reading="2020-01-01T00:00:00")
         )
 
-    async def test_two_attrs_arguments_are_two_entries_and_each_one_is_cached(self) -> None:
-        await _assert_separate_entries(Sensor(name="a", reading=1), Sensor(name="b", reading=1))
+    async def test_two_attrs_arguments_are_two_entries_and_each_one_is_cached(
+        self, runs_and_entries: RunsAndEntries
+    ) -> None:
+        first, second = Sensor(name="a", reading=1), Sensor(name="b", reading=1)
+
+        assert await runs_and_entries(first, second) == (2, 2)
+        assert await runs_and_entries(first, first) == (1, 1)
+        assert await runs_and_entries(second, second) == (1, 1)
 
 
 class TestThePairOrderOfAMappingIsTotal:
@@ -634,7 +586,7 @@ class TestThePairOrderOfAMappingIsTotal:
         ``TestAMappingKeepsEveryPair``, so this assertion cannot hold for an
         empty reason.
         """
-        first, second = IdentityKey("a"), IdentityKey("a")
+        first, second = make(IdentityKey, name="a"), make(IdentityKey, name="a")
 
         assert _render({first: 1, second: 2}) == _render({second: 2, first: 1})
 
@@ -642,13 +594,18 @@ class TestThePairOrderOfAMappingIsTotal:
 class TestTheKeyIsTheDocumentedString:
     """FR-083: the key format and the full digest, asserted as values."""
 
-    async def test_the_stored_key_is_the_documented_string(self) -> None:
+    async def test_the_stored_key_is_the_documented_string(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
+        """The digest covers the bound default too.
+
+        The rendered arguments are one labelled pair per parameter, ordered by
+        the encoding of the whole pair.
+        """
         backend = CountingCacheStore()
 
-        await _calls(backend).wrap(known_call)("q")
+        await configured_calls(backend).wrap(known_call)("q")
 
-        # The rendered arguments carry the bound default, one labelled pair per
-        # parameter, ordered by the encoding of the whole pair.
         rendered = [
             "builtins.dict",
             [
@@ -660,11 +617,13 @@ class TestTheKeyIsTheDocumentedString:
         expected = f"call:{known_call.__module__}.{known_call.__qualname__}:v3:{digest}"
         assert list(backend.data) == [expected]
 
-    async def test_the_digest_is_the_full_sha256(self) -> None:
+    async def test_the_digest_is_the_full_sha256(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """Not ``stable_hash``: these arguments are often chosen by a model."""
         backend = CountingCacheStore()
 
-        await _calls(backend).wrap(known_call)("q")
+        await configured_calls(backend).wrap(known_call)("q")
 
         digest = next(iter(backend.data)).rsplit(":", 1)[1]
         assert len(digest) == 64
@@ -674,7 +633,9 @@ class TestTheKeyIsTheDocumentedString:
 class TestConcurrentCallersShareOneLoad:
     """AC3: a burst on a cold key runs the body once."""
 
-    async def test_two_concurrent_calls_run_the_body_once(self) -> None:
+    async def test_two_concurrent_calls_run_the_body_once(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         runs = 0
 
         @cache_call()
@@ -682,49 +643,57 @@ class TestConcurrentCallersShareOneLoad:
             nonlocal runs
             runs += 1
             await asyncio.sleep(0.01)
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
-        wrapped = _calls(_gateway("calls_single_flight")).wrap(fetch)
+        wrapped = configured_calls(open_gateway("calls_single_flight")).wrap(fetch)
 
         first, second = await asyncio.gather(wrapped("q"), wrapped("q"))
 
         assert runs == 1
-        assert first == second == AcmeCallDoc(title="q")
+        assert first == second == make(AcmeCallDoc, title="q")
 
 
 class TestAHitAnswersWhatAMissAnswered:
     """AC4: the declared type survives the round trip on both paths."""
 
-    async def test_a_list_of_structs_round_trips(self) -> None:
+    async def test_a_list_of_structs_round_trips(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         @cache_call()
         async def fetch(query: str) -> list[AcmeCallDoc]:
-            return [AcmeCallDoc(title=query)]
+            return [make(AcmeCallDoc, title=query)]
 
-        wrapped = _calls(_gateway("calls_struct_list")).wrap(fetch)
+        wrapped = configured_calls(open_gateway("calls_struct_list")).wrap(fetch)
 
-        assert await wrapped("q") == await wrapped("q") == [AcmeCallDoc(title="q")]
+        assert await wrapped("q") == await wrapped("q") == [make(AcmeCallDoc, title="q")]
 
-    async def test_a_pydantic_model_round_trips(self) -> None:
+    async def test_a_pydantic_model_round_trips(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         """The L13 shape: a pydantic value used to raise on write and read as a miss."""
 
         @cache_call()
         async def fetch(query: str) -> AcmeCallPydanticDoc:
             return AcmeCallPydanticDoc(title=query)
 
-        wrapped = _calls(_gateway("calls_pydantic")).wrap(fetch)
+        wrapped = configured_calls(open_gateway("calls_pydantic")).wrap(fetch)
 
         assert await wrapped("q") == await wrapped("q") == AcmeCallPydanticDoc(title="q")
 
-    async def test_an_optional_list_of_models_round_trips(self) -> None:
+    async def test_an_optional_list_of_models_round_trips(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         @cache_call()
         async def fetch(query: str) -> list[AcmeCallPydanticDoc] | None:
             return [AcmeCallPydanticDoc(title=query)]
 
-        wrapped = _calls(_gateway("calls_optional_models")).wrap(fetch)
+        wrapped = configured_calls(open_gateway("calls_optional_models")).wrap(fetch)
 
         assert await wrapped("q") == await wrapped("q") == [AcmeCallPydanticDoc(title="q")]
 
-    async def test_the_wrapper_carries_resolved_annotations(self) -> None:
+    async def test_the_wrapper_carries_resolved_annotations(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """The wrapper answers for itself, with the metadata a schema needs.
 
         ``functools.wraps`` would leave the strings of the declaring module
@@ -734,9 +703,9 @@ class TestAHitAnswersWhatAMissAnswered:
 
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
-        wrapped = _calls(CountingCacheStore()).wrap(fetch)
+        wrapped = configured_calls(CountingCacheStore()).wrap(fetch)
 
         assert wrapped.__annotations__ == {"query": str, "return": AcmeCallDoc}
 
@@ -744,7 +713,9 @@ class TestAHitAnswersWhatAMissAnswered:
 class TestUnlessRefusesToStore:
     """AC5: an answer the caller calls worthless is returned but never stored."""
 
-    async def test_an_empty_answer_is_returned_and_not_stored(self) -> None:
+    async def test_an_empty_answer_is_returned_and_not_stored(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         runs = 0
 
         @cache_call(unless=lambda docs: not docs)
@@ -754,7 +725,7 @@ class TestUnlessRefusesToStore:
             return []
 
         backend = CountingCacheStore()
-        wrapped = _calls(backend).wrap(fetch)
+        wrapped = configured_calls(backend).wrap(fetch)
 
         assert await wrapped("q") == []
         assert await wrapped("q") == []
@@ -762,19 +733,23 @@ class TestUnlessRefusesToStore:
         assert backend.data == {}
         assert backend.set_ttls == []
 
-    async def test_a_non_empty_answer_is_stored(self) -> None:
+    async def test_a_non_empty_answer_is_stored(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         @cache_call(unless=lambda docs: not docs)
         async def fetch(query: str) -> list[AcmeCallDoc]:
-            return [AcmeCallDoc(title=query)]
+            return [make(AcmeCallDoc, title=query)]
 
         backend = CountingCacheStore()
-        wrapped = _calls(backend).wrap(fetch)
+        wrapped = configured_calls(backend).wrap(fetch)
 
         await wrapped("q")
 
         assert len(backend.data) == 1
 
-    async def test_a_skipped_result_is_the_body_own_object(self) -> None:
+    async def test_a_skipped_result_is_the_body_own_object(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """FR-086c: the one path where the caller is not handed a decoded value.
 
         ``moment`` is typed ``Any``, so the codec's JSON-mode dump would turn
@@ -788,7 +763,7 @@ class TestUnlessRefusesToStore:
             return AcmeCallLooseDoc(stale=stale, moment=moment)
 
         backend = CountingCacheStore()
-        wrapped = _calls(backend).wrap(fetch)
+        wrapped = configured_calls(backend).wrap(fetch)
 
         skipped = await wrapped(stale=True)
         stored = await wrapped(stale=False)
@@ -797,7 +772,9 @@ class TestUnlessRefusesToStore:
         assert isinstance(stored.moment, str)
         assert len(backend.data) == 1
 
-    async def test_a_predicate_that_raises_propagates_and_stores_nothing(self) -> None:
+    async def test_a_predicate_that_raises_propagates_and_stores_nothing(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """A broken predicate is a bug in the caller, not something to swallow."""
 
         def explode(_result: object) -> bool:
@@ -805,10 +782,10 @@ class TestUnlessRefusesToStore:
 
         @cache_call(unless=explode)
         async def fetch(query: str) -> list[AcmeCallDoc]:
-            return [AcmeCallDoc(title=query)]
+            return [make(AcmeCallDoc, title=query)]
 
         backend = CountingCacheStore()
-        wrapped = _calls(backend).wrap(fetch)
+        wrapped = configured_calls(backend).wrap(fetch)
 
         with pytest.raises(RuntimeError, match="broken predicate"):
             await wrapped("q")
@@ -819,39 +796,43 @@ class TestUnlessRefusesToStore:
 class TestTheKeyNamesTheFunctionAndItsVersion:
     """AC6: nothing but this function, at this version, reads its entries."""
 
-    async def test_bumping_the_version_changes_the_key(self) -> None:
+    async def test_bumping_the_version_changes_the_key(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         @cache_call(version=1)
         async def fetch_v1(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
         @cache_call(version=2)
         async def fetch_v2(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
         fetch_v2.__qualname__ = fetch_v1.__qualname__
         backend = CountingCacheStore()
-        calls = _calls(backend)
+        calls = configured_calls(backend)
 
         await calls.wrap(fetch_v1)("q")
         await calls.wrap(fetch_v2)("q")
 
         assert len(backend.data) == 2
 
-    async def test_the_same_qualname_in_two_modules_gives_two_keys(self) -> None:
+    async def test_the_same_qualname_in_two_modules_gives_two_keys(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """The module is in the key, so two homonyms never share an entry."""
 
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
         @cache_call()
         async def fetch_elsewhere(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
         fetch_elsewhere.__qualname__ = fetch.__qualname__
         fetch_elsewhere.__module__ = "another.module"
         backend = CountingCacheStore()
-        calls = _calls(backend)
+        calls = configured_calls(backend)
 
         await calls.wrap(fetch)("q")
         await calls.wrap(fetch_elsewhere)("q")
@@ -867,7 +848,7 @@ class _Base:
     @cache_call()
     async def search(self, query: str) -> AcmeCallDoc:
         type(self).calls_made += 1
-        return AcmeCallDoc(title=query)
+        return make(AcmeCallDoc, title=query)
 
     @property
     def broken(self) -> str:
@@ -889,10 +870,12 @@ class _Tools(_Base):
 
 
 class _SyncOverride(_Base):
-    """Subclass that shadows the base's coroutine with a property."""
+    """Subclass that shadows the base's coroutine with a property.
 
-    # The incompatible override is the fixture: a toolset that replaces an async
-    # base tool with a plain attribute is exactly what FR-087 must unpublish.
+    The incompatible override is the point: a toolset that replaces an async
+    base tool with a plain attribute is exactly what FR-087 must unpublish.
+    """
+
     @property
     def search(self) -> str:  # type: ignore[override]  # pyright: ignore[reportIncompatibleMethodOverride]
         """Not awaitable, so it cannot be published as a tool."""
@@ -903,45 +886,52 @@ class TestAnOverrideThatIsNotACoroutine:
     """FR-087: the method is unpublished, and the change is announced."""
 
     def test_the_shadowed_method_is_not_published_and_is_announced(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
-        calls = _calls(CountingCacheStore())
+        calls = configured_calls(CountingCacheStore())
 
         bound = calls.wrap_methods(_SyncOverride())
         calls.wrap_methods(_SyncOverride())
 
         assert bound == []
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_OVERRIDDEN_BY_SYNC) == [logging.WARNING]
-        (text,) = CapturedLog(caplog).rendered(CacheEvent.CALL_OVERRIDDEN_BY_SYNC)
+        assert call_warnings.levels(CacheEvent.CALL_OVERRIDDEN_BY_SYNC) == [logging.WARNING]
+        (text,) = call_warnings.rendered(CacheEvent.CALL_OVERRIDDEN_BY_SYNC)
         assert "_SyncOverride.search" in text
 
 
 class TestWrapMethodsPublishesTheCoroutineMethods:
     """AC7: binding an object yields its public coroutines, base first."""
 
-    def test_the_methods_are_published_in_declaration_order(self) -> None:
-        bound = _ConfiguredCalls(
-            _config(), CountingCacheStore(), SingleFlight(), random.Random()
-        ).wrap_methods(_Tools())
+    def test_the_methods_are_published_in_declaration_order(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
+        bound = configured_calls(CountingCacheStore()).wrap_methods(_Tools())
 
         assert [method.__name__ for method in bound] == ["search", "summarise"]
 
-    def test_a_property_is_never_evaluated(self) -> None:
+    def test_a_property_is_never_evaluated(self, configured_calls: ConfiguredCallsFactory) -> None:
         """Discovery reads the class attribute, so a raising getter is harmless."""
-        calls = _calls(CountingCacheStore())
+        calls = configured_calls(CountingCacheStore())
 
         assert calls.wrap_methods(_Tools())
 
-    async def test_an_unmarked_method_is_bound_and_unchanged(self) -> None:
-        bound = _calls(CountingCacheStore()).wrap_methods(_Tools())
+    async def test_an_unmarked_method_is_bound_and_unchanged(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
+        bound = configured_calls(CountingCacheStore()).wrap_methods(_Tools())
         summarise = bound[1]
 
         assert await summarise("hi") == "HI"
         assert not getattr(summarise, "__cache_call_wrapped__", False)
 
-    async def test_two_instances_share_one_entry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_two_instances_share_one_entry(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        configured_calls: ConfiguredCallsFactory,
+        open_gateway: GatewayFactory,
+    ) -> None:
         """The key is the arguments, so a stateless toolset caches across instances."""
-        calls = _calls(_gateway("calls_two_instances"))
+        calls = configured_calls(open_gateway("calls_two_instances"))
         first = calls.wrap_methods(_Tools())[0]
         second = calls.wrap_methods(_Tools())[0]
         monkeypatch.setattr(_Tools, "calls_made", 0)
@@ -968,13 +958,13 @@ class _StaticTools:
     @cache_call()
     async def cached_static(query: str) -> AcmeCallDoc:
         _StaticTools.static_calls += 1
-        return AcmeCallDoc(title=query)
+        return make(AcmeCallDoc, title=query)
 
     @classmethod
     @cache_call()
     async def cached_class(cls, query: str) -> AcmeCallDoc:
         cls.class_calls += 1
-        return AcmeCallDoc(title=query)
+        return make(AcmeCallDoc, title=query)
 
     @staticmethod
     async def plain_static(text: str) -> str:
@@ -991,8 +981,10 @@ class _StaticTools:
 class TestWrapMethodsPublishesStaticAndClassMethods:
     """FR-087: a descriptor holds a coroutine, so the tool must be published."""
 
-    def test_every_public_coroutine_is_published(self) -> None:
-        bound = _calls(CountingCacheStore()).wrap_methods(_StaticTools())
+    def test_every_public_coroutine_is_published(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
+        bound = configured_calls(CountingCacheStore()).wrap_methods(_StaticTools())
 
         assert [method.__name__ for method in bound] == [
             "cached_static",
@@ -1002,21 +994,33 @@ class TestWrapMethodsPublishesStaticAndClassMethods:
             "instance_method",
         ]
 
-    async def test_a_marked_static_method_is_cached(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        wrapped = _calls(_gateway("calls_static_method")).wrap_methods(_StaticTools())[0]
+    async def test_a_marked_static_method_is_cached(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        configured_calls: ConfiguredCallsFactory,
+        open_gateway: GatewayFactory,
+    ) -> None:
+        calls = configured_calls(open_gateway("calls_static_method"))
+        wrapped = calls.wrap_methods(_StaticTools())[0]
         monkeypatch.setattr(_StaticTools, "static_calls", 0)
 
-        assert await wrapped("q") == AcmeCallDoc(title="q")
-        assert await wrapped("q") == AcmeCallDoc(title="q")
+        assert await wrapped("q") == make(AcmeCallDoc, title="q")
+        assert await wrapped("q") == make(AcmeCallDoc, title="q")
 
         assert _StaticTools.static_calls == 1
 
-    async def test_a_marked_class_method_is_cached(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        wrapped = _calls(_gateway("calls_class_method")).wrap_methods(_StaticTools())[1]
+    async def test_a_marked_class_method_is_cached(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        configured_calls: ConfiguredCallsFactory,
+        open_gateway: GatewayFactory,
+    ) -> None:
+        calls = configured_calls(open_gateway("calls_class_method"))
+        wrapped = calls.wrap_methods(_StaticTools())[1]
         monkeypatch.setattr(_StaticTools, "class_calls", 0)
 
-        assert await wrapped("q") == AcmeCallDoc(title="q")
-        assert await wrapped("q") == AcmeCallDoc(title="q")
+        assert await wrapped("q") == make(AcmeCallDoc, title="q")
+        assert await wrapped("q") == make(AcmeCallDoc, title="q")
 
         assert _StaticTools.class_calls == 1
 
@@ -1030,16 +1034,18 @@ class TestWrapMethodsPublishesStaticAndClassMethods:
         ],
     )
     async def test_an_unmarked_static_or_class_method_is_bound_and_unchanged(
-        self, result: int, expected: str
+        self, result: int, expected: str, configured_calls: ConfiguredCallsFactory
     ) -> None:
-        bound = _calls(CountingCacheStore()).wrap_methods(_StaticTools())[result]
+        bound = configured_calls(CountingCacheStore()).wrap_methods(_StaticTools())[result]
 
         assert await bound("hi") == expected
         assert not getattr(bound, "__cache_call_wrapped__", False)
 
-    def test_a_static_property_is_still_never_evaluated(self) -> None:
+    def test_a_static_property_is_still_never_evaluated(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """Unwrapping the descriptors must not start reading the instance."""
-        assert _calls(CountingCacheStore()).wrap_methods(_Tools())
+        assert configured_calls(CountingCacheStore()).wrap_methods(_Tools())
 
 
 _TENANT: ContextVar[str] = ContextVar("tenant")
@@ -1055,12 +1061,14 @@ class TestAmbientStateLeaksBetweenCallers:
     ambient state starts reaching the key — which is the point.
     """
 
-    async def test_the_first_callers_tenant_is_served_to_the_second(self) -> None:
+    async def test_the_first_callers_tenant_is_served_to_the_second(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         @cache_call()
         async def whoami() -> str:
             return _TENANT.get()
 
-        wrapped = _calls(_gateway("calls_contextvar")).wrap(whoami)
+        wrapped = configured_calls(open_gateway("calls_contextvar")).wrap(whoami)
 
         _TENANT.set("tenant-a")
         first = await wrapped()
@@ -1075,7 +1083,7 @@ class TestWithoutASection:
     """AC9: an unconfigured deployment learns at boot, not from its bill."""
 
     async def test_a_marked_function_runs_uncached_and_warns_once(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog
     ) -> None:
         runs = 0
 
@@ -1083,7 +1091,7 @@ class TestWithoutASection:
         async def fetch(query: str) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
         calls = _UnconfiguredCalls()
         wrapped = calls.wrap(fetch)
@@ -1094,26 +1102,26 @@ class TestWithoutASection:
         await wrapped("q")
 
         assert runs == 2
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_NOT_CONFIGURED) == [logging.WARNING]
-        (text,) = CapturedLog(caplog).rendered(CacheEvent.CALL_NOT_CONFIGURED)
+        assert call_warnings.levels(CacheEvent.CALL_NOT_CONFIGURED) == [logging.WARNING]
+        (text,) = call_warnings.rendered(CacheEvent.CALL_NOT_CONFIGURED)
         assert f"{fetch.__module__}.{fetch.__qualname__}" in text
 
-    def test_an_unmarked_function_is_not_announced(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
-    ) -> None:
+    def test_an_unmarked_function_is_not_announced(self, call_warnings: CapturedLog) -> None:
         async def fetch(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
         assert _UnconfiguredCalls().wrap(fetch) is fetch
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_NOT_CONFIGURED) == []
+        assert call_warnings.levels(CacheEvent.CALL_NOT_CONFIGURED) == []
 
     def test_a_bare_container_answers_with_the_pass_through(self) -> None:
         """``cached_calls`` must not raise for a container built outside the bootstraps."""
         assert isinstance(cached_calls(LoomContainer()), _UnconfiguredCalls)
 
-    def test_a_registered_implementation_is_returned(self) -> None:
+    def test_a_registered_implementation_is_returned(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         container = LoomContainer()
-        calls = _calls(CountingCacheStore())
+        calls = configured_calls(CountingCacheStore())
         container.register_instance(CachedCalls, calls)
 
         assert cached_calls(container) is calls
@@ -1124,64 +1132,42 @@ class TestWithoutASection:
         assert [method.__name__ for method in bound] == ["search", "summarise"]
 
 
-class _RaisingBackend(CountingCacheStore):
-    """Backend whose writes fail the way a rejected serialization does.
-
-    Its message deliberately spells neither ``key`` nor the key itself, so an
-    assertion on the logged fields cannot be satisfied by the error's repr.
-    """
-
-    async def set_value(self, key: str, value: Any, ttl: int | None = None) -> None:
-        raise CacheWriteError("the serializer refused the value")
-
-
 class TestAFailedWriteNeverFailsTheCall:
     """AC10: the answer is already produced; the cache is the optional part."""
 
     async def test_a_write_error_is_logged_once_and_the_value_returned(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
-        wrapped = _calls(_RaisingBackend()).wrap(fetch)
+        wrapped = configured_calls(RaisingBackend()).wrap(fetch)
 
-        assert await wrapped("q") == AcmeCallDoc(title="q")
-        assert await wrapped("q") == AcmeCallDoc(title="q")
+        assert await wrapped("q") == make(AcmeCallDoc, title="q")
+        assert await wrapped("q") == make(AcmeCallDoc, title="q")
 
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_WRITE_FAILED) == [logging.WARNING]
-        (message,) = CapturedLog(caplog).rendered(CacheEvent.CALL_WRITE_FAILED)
+        assert call_warnings.levels(CacheEvent.CALL_WRITE_FAILED) == [logging.WARNING]
+        (message,) = call_warnings.rendered(CacheEvent.CALL_WRITE_FAILED)
         assert f"'loom.cache.function': '{fetch.__module__}.{fetch.__qualname__}'" in message
-        assert f"'loom.cache.key': '{_expected_key(fetch)}'" in message
+        key = QUERY_Q_KEY.format(module=fetch.__module__, qualname=fetch.__qualname__)
+        assert f"'loom.cache.key': '{key}'" in message
         assert "'loom.cache.result_type': 'AcmeCallDoc'" in message
 
-    async def test_an_error_from_the_body_propagates_and_stores_nothing(self) -> None:
+    async def test_an_error_from_the_body_propagates_and_stores_nothing(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
             raise RuntimeError("upstream down")
 
         backend = CountingCacheStore()
-        wrapped = _calls(backend).wrap(fetch)
+        wrapped = configured_calls(backend).wrap(fetch)
 
         with pytest.raises(RuntimeError, match="upstream down"):
             await wrapped("q")
 
         assert backend.data == {}
-
-
-class _ReadOutageBackend(CountingCacheStore):
-    """Backend whose reads fail the way an unreachable Redis does."""
-
-    async def get_value(self, key: str, *, type: Any = None) -> Any:
-        raise ConnectionError("redis is down")
-
-
-class _WriteOutageBackend(CountingCacheStore):
-    """Backend that reads a miss and whose writes fail at the transport."""
-
-    async def set_value(self, key: str, value: Any, ttl: int | None = None) -> None:
-        raise ConnectionError("redis is down")
 
 
 class TestABackendOutageDegradesToAnUncachedCall:
@@ -1193,7 +1179,7 @@ class TestABackendOutageDegradesToAnUncachedCall:
     """
 
     async def test_a_failing_read_runs_the_body_and_logs_once(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         runs = 0
 
@@ -1203,45 +1189,47 @@ class TestABackendOutageDegradesToAnUncachedCall:
             runs += 1
             return make(AcmeCallDoc, title=query)
 
-        wrapped = _calls(_ReadOutageBackend()).wrap(fetch)
+        wrapped = configured_calls(ReadOutageBackend()).wrap(fetch)
 
-        assert await wrapped("q") == AcmeCallDoc(title="q")
-        assert await wrapped("q") == AcmeCallDoc(title="q")
+        assert await wrapped("q") == make(AcmeCallDoc, title="q")
+        assert await wrapped("q") == make(AcmeCallDoc, title="q")
 
         assert runs == 2
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_READ_FAILED) == [logging.WARNING]
-        (message,) = CapturedLog(caplog).rendered(CacheEvent.CALL_READ_FAILED)
+        assert call_warnings.levels(CacheEvent.CALL_READ_FAILED) == [logging.WARNING]
+        (message,) = call_warnings.rendered(CacheEvent.CALL_READ_FAILED)
         assert f"'loom.cache.function': '{fetch.__module__}.{fetch.__qualname__}'" in message
-        assert f"'loom.cache.key': '{_expected_key(fetch)}'" in message
-        assert CapturedLog(caplog).exception_types(CacheEvent.CALL_READ_FAILED) == [ConnectionError]
+        key = QUERY_Q_KEY.format(module=fetch.__module__, qualname=fetch.__qualname__)
+        assert f"'loom.cache.key': '{key}'" in message
+        assert call_warnings.exception_types(CacheEvent.CALL_READ_FAILED) == [ConnectionError]
 
     async def test_a_failing_write_returns_the_value_and_logs_once(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
             return make(AcmeCallDoc, title=query)
 
-        wrapped = _calls(_WriteOutageBackend()).wrap(fetch)
+        wrapped = configured_calls(WriteOutageBackend()).wrap(fetch)
 
-        assert await wrapped("q") == AcmeCallDoc(title="q")
-        assert await wrapped("q") == AcmeCallDoc(title="q")
+        assert await wrapped("q") == make(AcmeCallDoc, title="q")
+        assert await wrapped("q") == make(AcmeCallDoc, title="q")
 
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_WRITE_FAILED) == [logging.WARNING]
-        (text,) = CapturedLog(caplog).rendered(CacheEvent.CALL_WRITE_FAILED)
-        assert f"'loom.cache.key': '{_expected_key(fetch)}'" in text
-        assert CapturedLog(caplog).exception_types(CacheEvent.CALL_WRITE_FAILED) == [
-            ConnectionError
-        ]
+        assert call_warnings.levels(CacheEvent.CALL_WRITE_FAILED) == [logging.WARNING]
+        (text,) = call_warnings.rendered(CacheEvent.CALL_WRITE_FAILED)
+        key = QUERY_Q_KEY.format(module=fetch.__module__, qualname=fetch.__qualname__)
+        assert f"'loom.cache.key': '{key}'" in text
+        assert call_warnings.exception_types(CacheEvent.CALL_WRITE_FAILED) == [ConnectionError]
 
-    async def test_an_error_from_the_body_still_propagates_under_an_outage(self) -> None:
+    async def test_an_error_from_the_body_still_propagates_under_an_outage(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """The guards cover the two gateway calls, never the body between them."""
 
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
             raise RuntimeError("upstream down")
 
-        wrapped = _calls(_ReadOutageBackend()).wrap(fetch)
+        wrapped = configured_calls(ReadOutageBackend()).wrap(fetch)
 
         with pytest.raises(RuntimeError, match="upstream down"):
             await wrapped("q")
@@ -1251,24 +1239,24 @@ class TestTheWarningMemo:
     """The dedupe is per event, per function and per binder instance."""
 
     async def test_two_events_about_one_function_are_both_logged(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         """Deduping on the function alone would hide the second failure."""
 
         @cache_call()
         async def fetch(sample: Any) -> AcmeCallDoc:
-            return AcmeCallDoc(title="fetched")
+            return make(AcmeCallDoc, title="fetched")
 
-        wrapped = _calls(_RaisingBackend()).wrap(fetch)
+        wrapped = configured_calls(RaisingBackend()).wrap(fetch)
 
         await wrapped(float("nan"))
         await wrapped(1.0)
 
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_WRITE_FAILED) == [logging.WARNING]
+        assert call_warnings.levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
+        assert call_warnings.levels(CacheEvent.CALL_WRITE_FAILED) == [logging.WARNING]
 
     def test_one_event_about_two_functions_is_logged_twice(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         """Deduping on the event alone would announce only the first function."""
 
@@ -1280,17 +1268,17 @@ class TestTheWarningMemo:
         async def second(query: str) -> dict[str, Any]:
             return {"title": query}
 
-        calls = _calls(CountingCacheStore())
+        calls = configured_calls(CountingCacheStore())
         calls.wrap(first)
         calls.wrap(second)
 
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_NOT_CACHEABLE) == [
+        assert call_warnings.levels(CacheEvent.CALL_NOT_CACHEABLE) == [
             logging.WARNING,
             logging.WARNING,
         ]
 
     def test_a_second_binder_warns_again(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         """The memo belongs to the instance, not to the module."""
 
@@ -1298,23 +1286,13 @@ class TestTheWarningMemo:
         async def fetch(query: str) -> dict[str, Any]:
             return {"title": query}
 
-        _calls(CountingCacheStore()).wrap(fetch)
-        _calls(CountingCacheStore()).wrap(fetch)
+        configured_calls(CountingCacheStore()).wrap(fetch)
+        configured_calls(CountingCacheStore()).wrap(fetch)
 
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_NOT_CACHEABLE) == [
+        assert call_warnings.levels(CacheEvent.CALL_NOT_CACHEABLE) == [
             logging.WARNING,
             logging.WARNING,
         ]
-
-
-class _ExplodingCodec:
-    """Codec whose read path fails for a reason that is not a mismatch."""
-
-    def encode(self, result: Any) -> EncodedResult:
-        return EncodedResult(msgspec.to_builtins(result), result)
-
-    def decode(self, payload: Any) -> Any:
-        raise RuntimeError("the codec is broken")
 
 
 class TestTheDecodeGuardIsNotACatchAll:
@@ -1323,23 +1301,23 @@ class TestTheDecodeGuardIsNotACatchAll:
     async def test_an_error_that_is_not_a_validation_failure_propagates(
         self,
         monkeypatch: pytest.MonkeyPatch,
-        caplog: pytest.LogCaptureFixture,
-        _capture_call_warnings: None,
+        call_warnings: CapturedLog,
+        configured_calls: ConfiguredCallsFactory,
     ) -> None:
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
         monkeypatch.setattr(
-            "loom.core.cache.calls.build_call_codec", lambda _func: _ExplodingCodec()
+            "loom.core.cache.calls.build_call_codec", lambda _func: ExplodingCodec()
         )
-        wrapped = _calls(CountingCacheStore()).wrap(fetch)
+        wrapped = configured_calls(CountingCacheStore()).wrap(fetch)
         await wrapped("q")
 
         with pytest.raises(RuntimeError, match="the codec is broken"):
             await wrapped("q")
 
-        assert CapturedLog(caplog).levels(CacheEvent.PAYLOAD_MISMATCHED) == []
+        assert call_warnings.levels(CacheEvent.PAYLOAD_MISMATCHED) == []
 
 
 class Point(msgspec.Struct):
@@ -1393,15 +1371,15 @@ class TestAnArgumentWithoutACanonicalRendering:
         [
             pytest.param(float("nan"), id="nan"),
             pytest.param(float("inf"), id="infinity"),
-            pytest.param(Point(value=float("nan")), id="nan-inside-a-struct"),
-            pytest.param(Point(value=float("-inf")), id="infinity-inside-a-struct"),
+            pytest.param(make(Point, value=float("nan")), id="nan-inside-a-struct"),
+            pytest.param(make(Point, value=float("-inf")), id="infinity-inside-a-struct"),
             pytest.param(Unbounded.NAN, id="nan-as-an-enum-value"),
             pytest.param(Unbounded.INFINITY, id="infinity-as-an-enum-value"),
             pytest.param(Unbounded.NEGATIVE_INFINITY, id="negative-infinity-as-an-enum-value"),
         ],
     )
     async def test_a_non_finite_float_runs_the_call_uncached(
-        self, argument: object, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, argument: object, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         """msgspec renders ``nan`` as ``null``, which would collide with ``None``."""
         runs = 0
@@ -1410,20 +1388,20 @@ class TestAnArgumentWithoutACanonicalRendering:
         async def measure(sample: Any) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title="measured")
+            return make(AcmeCallDoc, title="measured")
 
         backend = CountingCacheStore()
-        wrapped = _calls(backend).wrap(measure)
+        wrapped = configured_calls(backend).wrap(measure)
 
-        assert await wrapped(argument) == AcmeCallDoc(title="measured")
-        assert await wrapped(argument) == AcmeCallDoc(title="measured")
+        assert await wrapped(argument) == make(AcmeCallDoc, title="measured")
+        assert await wrapped(argument) == make(AcmeCallDoc, title="measured")
 
         assert runs == 2
         assert backend.data == {}
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
+        assert call_warnings.levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
 
     async def test_an_open_socket_runs_the_call_uncached(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         runs = 0
 
@@ -1431,10 +1409,10 @@ class TestAnArgumentWithoutACanonicalRendering:
         async def probe(connection: Any) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title="probed")
+            return make(AcmeCallDoc, title="probed")
 
         backend = CountingCacheStore()
-        wrapped = _calls(backend).wrap(probe)
+        wrapped = configured_calls(backend).wrap(probe)
 
         with socket.socket() as connection:
             await wrapped(connection)
@@ -1442,49 +1420,49 @@ class TestAnArgumentWithoutACanonicalRendering:
 
         assert runs == 2
         assert backend.data == {}
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
+        assert call_warnings.levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
 
     async def test_a_self_referential_list_runs_the_call_uncached(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, runs_and_entries: RunsAndEntries
     ) -> None:
         """The walk cannot terminate on a cycle, and exhausting the stack is not an answer."""
         cyclic: list[Any] = []
         cyclic.append(cyclic)
 
-        assert await _runs_and_entries(cyclic, cyclic) == (2, 0)
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
+        assert await runs_and_entries(cyclic, cyclic) == (2, 0)
+        assert call_warnings.levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
 
     async def test_a_self_referential_mapping_runs_the_call_uncached(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, runs_and_entries: RunsAndEntries
     ) -> None:
         cyclic: dict[str, Any] = {}
         cyclic["self"] = cyclic
 
-        assert await _runs_and_entries(cyclic, cyclic) == (2, 0)
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
+        assert await runs_and_entries(cyclic, cyclic) == (2, 0)
+        assert call_warnings.levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
 
     async def test_an_unassigned_dataclass_field_runs_the_call_uncached(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, runs_and_entries: RunsAndEntries
     ) -> None:
         """``getattr`` raises for the field, and no argument shape may reach the caller."""
         pending = Pending(name="a")
 
-        assert await _runs_and_entries(pending, pending) == (2, 0)
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
+        assert await runs_and_entries(pending, pending) == (2, 0)
+        assert call_warnings.levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
 
     async def test_a_dataclass_class_runs_the_call_uncached(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, runs_and_entries: RunsAndEntries
     ) -> None:
         """A class is not an instance: msgspec refuses it, and the walk must not descend it.
 
         Walked as an instance it would key on its class-level defaults, so two
         distinct classes with the same defaults would share one entry.
         """
-        assert await _runs_and_entries(Threshold, Threshold) == (2, 0)
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
+        assert await runs_and_entries(Threshold, Threshold) == (2, 0)
+        assert call_warnings.levels(CacheEvent.CALL_KEY_UNRENDERABLE) == [logging.WARNING]
 
     async def test_a_mapping_keyed_by_none_is_cached(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         """It was refused only because a rendered mapping had to be a ``dict``.
 
@@ -1498,32 +1476,34 @@ class TestAnArgumentWithoutACanonicalRendering:
         async def fetch(criteria: Any) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title="fetched")
+            return make(AcmeCallDoc, title="fetched")
 
         backend = CountingCacheStore()
-        wrapped = _calls(backend).wrap(fetch)
+        wrapped = configured_calls(backend).wrap(fetch)
 
-        assert await wrapped({None: "v"}) == AcmeCallDoc(title="fetched")
-        assert await wrapped({None: "v"}) == AcmeCallDoc(title="fetched")
+        assert await wrapped({None: "v"}) == make(AcmeCallDoc, title="fetched")
+        assert await wrapped({None: "v"}) == make(AcmeCallDoc, title="fetched")
 
         assert runs == 1
         assert len(backend.data) == 1
-        assert CapturedLog(caplog).levels(CacheEvent.CALL_KEY_UNRENDERABLE) == []
+        assert call_warnings.levels(CacheEvent.CALL_KEY_UNRENDERABLE) == []
 
-    async def test_a_finite_enum_float_is_cached(self) -> None:
+    async def test_a_finite_enum_float_is_cached(self, runs_and_entries: RunsAndEntries) -> None:
         """The control: the refusal is about the value, not about the ``Enum``."""
-        assert await _runs_and_entries(Unbounded.FINITE, Unbounded.FINITE) == (1, 1)
+        assert await runs_and_entries(Unbounded.FINITE, Unbounded.FINITE) == (1, 1)
 
-    async def test_a_finite_float_argument_is_cached(self) -> None:
+    async def test_a_finite_float_argument_is_cached(
+        self, configured_calls: ConfiguredCallsFactory, open_gateway: GatewayFactory
+    ) -> None:
         runs = 0
 
         @cache_call()
         async def measure(sample: float) -> AcmeCallDoc:
             nonlocal runs
             runs += 1
-            return AcmeCallDoc(title="measured")
+            return make(AcmeCallDoc, title="measured")
 
-        wrapped = _calls(_gateway("calls_finite_float")).wrap(measure)
+        wrapped = configured_calls(open_gateway("calls_finite_float")).wrap(measure)
 
         await wrapped(1.5)
         await wrapped(1.5)
@@ -1531,119 +1511,130 @@ class TestAnArgumentWithoutACanonicalRendering:
         assert runs == 1
 
 
+_TWENTY_QUERIES = tuple(f"q{index}" for index in range(20))
+
+
 class TestTheWrittenTtl:
     """AC11: the TTL a cached call writes, its override and its spread."""
 
-    async def _write_once(
-        self, backend: CountingCacheStore, *, config: CacheConfig, argument: str = "q"
-    ) -> None:
+    async def _write(self, calls: CachedCalls, *arguments: str) -> None:
         @cache_call(ttl_key="web_search")
         async def fetch(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
-        await _calls(backend, config=config).wrap(fetch)(argument)
+        wrapped = calls.wrap(fetch)
+        for argument in arguments:
+            await wrapped(argument)
 
-    async def test_the_ttl_key_override_is_written(self) -> None:
+    async def test_the_ttl_key_override_is_written(
+        self, configured_calls: ConfiguredCallsFactory, call_config: CallConfigFactory
+    ) -> None:
         backend = CountingCacheStore()
 
-        await self._write_once(backend, config=_config(ttl={"web_search": 900}))
+        await self._write(
+            configured_calls(backend, config=call_config(ttl={"web_search": 900})), "q"
+        )
 
         assert backend.set_ttls == [900]
 
-    async def test_without_an_override_the_default_ttl_is_written(self) -> None:
+    async def test_without_an_override_the_default_ttl_is_written(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         backend = CountingCacheStore()
 
-        await self._write_once(backend, config=_config())
+        await self._write(configured_calls(backend), "q")
 
-        assert backend.set_ttls == [TTL]
+        assert backend.set_ttls == [CALL_TTL]
 
-    async def test_a_call_without_a_ttl_key_writes_the_default(self) -> None:
+    async def test_a_call_without_a_ttl_key_writes_the_default(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         @cache_call()
         async def fetch(query: str) -> AcmeCallDoc:
-            return AcmeCallDoc(title=query)
+            return make(AcmeCallDoc, title=query)
 
         backend = CountingCacheStore()
 
-        await _calls(backend).wrap(fetch)("q")
+        await configured_calls(backend).wrap(fetch)("q")
 
-        assert backend.set_ttls == [TTL]
+        assert backend.set_ttls == [CALL_TTL]
 
-    async def test_the_written_ttls_are_not_all_the_same(self) -> None:
+    async def test_the_written_ttls_are_not_all_the_same(
+        self, configured_calls: ConfiguredCallsFactory, call_config: CallConfigFactory
+    ) -> None:
         """Deleting the spread would keep every band assertion green."""
         backend = CountingCacheStore()
-        config = _config(ttl_jitter=0.2)
 
-        for index in range(20):
-            await self._write_once(backend, config=config, argument=f"q{index}")
+        await self._write(
+            configured_calls(backend, config=call_config(ttl_jitter=0.2)), *_TWENTY_QUERIES
+        )
 
         assert len(set(backend.set_ttls)) > 1
 
-    async def test_the_written_ttl_lands_inside_the_jitter_band(self) -> None:
+    async def test_the_written_ttl_lands_inside_the_jitter_band(
+        self, configured_calls: ConfiguredCallsFactory, call_config: CallConfigFactory
+    ) -> None:
         backend = CountingCacheStore()
-        config = _config(ttl_jitter=0.1)
 
-        for index in range(20):
-            await self._write_once(backend, config=config, argument=f"q{index}")
+        await self._write(
+            configured_calls(backend, config=call_config(ttl_jitter=0.1)), *_TWENTY_QUERIES
+        )
 
         assert len(backend.set_ttls) == 20
-        assert all(ttl is not None and TTL * 0.9 <= ttl <= TTL * 1.1 for ttl in backend.set_ttls)
+        assert all(ttl is not None and 90 <= ttl <= 110 for ttl in backend.set_ttls)
 
-    @pytest.mark.usefixtures("_restore_global_random")
-    async def test_the_generator_belongs_to_the_instance(self) -> None:
+    @pytest.mark.usefixtures("restore_global_random")
+    async def test_the_generator_belongs_to_the_instance(
+        self, configured_calls: ConfiguredCallsFactory, call_config: CallConfigFactory
+    ) -> None:
         """Seeding the process-wide ``random`` must not decide a cache TTL."""
+        config = call_config(ttl_jitter=0.2)
+        first, second = CountingCacheStore(), CountingCacheStore()
 
-        async def twenty(seed: int, global_seed: int) -> list[int | None]:
-            backend = CountingCacheStore()
-            random.seed(global_seed)
-            config = _config(ttl_jitter=0.2)
-            calls = _calls(backend, config=config, rng=random.Random(seed))
+        random.seed(1)
+        await self._write(
+            configured_calls(first, config=config, rng=random.Random(1234)), *_TWENTY_QUERIES
+        )
+        random.seed(2)
+        await self._write(
+            configured_calls(second, config=config, rng=random.Random(1234)), *_TWENTY_QUERIES
+        )
 
-            @cache_call()
-            async def fetch(query: str) -> AcmeCallDoc:
-                return AcmeCallDoc(title=query)
-
-            wrapped = calls.wrap(fetch)
-            for index in range(20):
-                await wrapped(f"q{index}")
-            return backend.set_ttls
-
-        seeded = await twenty(1234, 1)
-
-        assert seeded == await twenty(1234, 2)
-        assert len(set(seeded)) > 1
+        assert first.set_ttls == second.set_ttls
+        assert len(set(first.set_ttls)) > 1
 
 
 class TestAPayloadThatNoLongerFits:
     """AC16: a stale entry is a miss, not an outage for a whole TTL."""
 
     async def test_a_stale_payload_is_re_stored_and_logged_once(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         @cache_call()
         async def read(query: str) -> OldDoc:
-            return OldDoc(title=query)
+            return make(OldDoc, title=query)
 
         @cache_call()
         async def read_new(query: str) -> NewDoc:
-            return NewDoc(title=query, author="ada")
+            return make(NewDoc, title=query, author="ada")
 
         read_new.__qualname__ = read.__qualname__
         read_new.__module__ = read.__module__
         backend = CountingCacheStore()
-        calls = _calls(backend)
+        calls = configured_calls(backend)
 
         await calls.wrap(read)("q")
         first = await calls.wrap(read_new)("q")
         second = await calls.wrap(read_new)("q")
 
-        assert first == second == NewDoc(title="q", author="ada")
+        assert first == second == make(NewDoc, title="q", author="ada")
         assert len(backend.set_ttls) == 2
-        assert CapturedLog(caplog).levels(CacheEvent.PAYLOAD_MISMATCHED) == [logging.WARNING]
-        (text,) = CapturedLog(caplog).rendered(CacheEvent.PAYLOAD_MISMATCHED)
+        assert call_warnings.levels(CacheEvent.PAYLOAD_MISMATCHED) == [logging.WARNING]
+        (text,) = call_warnings.rendered(CacheEvent.PAYLOAD_MISMATCHED)
         assert "call:" in text
 
     async def test_a_mismatch_logs_no_value_from_the_stored_payload(
-        self, caplog: pytest.LogCaptureFixture, _capture_call_warnings: None
+        self, call_warnings: CapturedLog, configured_calls: ConfiguredCallsFactory
     ) -> None:
         """A pydantic error spells ``input_value=``; the log must not repeat it."""
         stored_title = "another-callers-private-answer"
@@ -1658,18 +1649,20 @@ class TestAPayloadThatNoLongerFits:
 
         read_new.__qualname__ = read.__qualname__
         read_new.__module__ = read.__module__
-        calls = _calls(CountingCacheStore())
+        calls = configured_calls(CountingCacheStore())
 
         await calls.wrap(read)("q")
         await calls.wrap(read_new)("q")
 
-        assert CapturedLog(caplog).levels(CacheEvent.PAYLOAD_MISMATCHED) == [logging.WARNING]
-        (message,) = CapturedLog(caplog).rendered(CacheEvent.PAYLOAD_MISMATCHED)
+        assert call_warnings.levels(CacheEvent.PAYLOAD_MISMATCHED) == [logging.WARNING]
+        (message,) = call_warnings.rendered(CacheEvent.PAYLOAD_MISMATCHED)
         assert "call:" in message
         assert stored_title not in message
         assert "input_value" not in message
 
-    async def test_a_none_result_is_stored_and_read_back_as_a_miss(self) -> None:
+    async def test_a_none_result_is_stored_and_read_back_as_a_miss(
+        self, configured_calls: ConfiguredCallsFactory
+    ) -> None:
         """``None`` is the backends' miss sentinel; declare ``unless`` when it costs."""
         runs = 0
 
@@ -1680,7 +1673,7 @@ class TestAPayloadThatNoLongerFits:
             return None
 
         backend = CountingCacheStore()
-        wrapped = _calls(backend).wrap(fetch)
+        wrapped = configured_calls(backend).wrap(fetch)
 
         assert await wrapped("q") is None
         assert await wrapped("q") is None

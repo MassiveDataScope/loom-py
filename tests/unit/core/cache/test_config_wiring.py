@@ -15,35 +15,27 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.config.keys import ConfigSection
 from loom.core.model.redaction import RedactedMap
+from loom.testing import make
 from tests.helpers.composition import MEMORY_BACKEND
 
 
-def _named_aliases() -> CacheConfig:
-    return CacheConfig(
-        aiocache_alias="cache",
-        counter_alias="counters",
-        aiocache_config=RedactedMap(
-            {"cache": dict(MEMORY_BACKEND), "counters": dict(MEMORY_BACKEND)}
-        ),
-    )
-
-
 class TestCacheConfigWiring:
-    def test_the_documented_example_can_be_applied(self) -> None:
+    def test_the_documented_example_can_be_applied(self, named_aliases: CacheConfig) -> None:
         """aiocache demands a literal ``default`` alias, which the example lacks."""
-        CacheGateway.apply_config(_named_aliases())
+        CacheGateway.apply_config(named_aliases)
 
         assert CacheGateway(alias="cache") is not None
         assert CacheGateway(alias="counters") is not None
 
-    def test_the_injected_default_serves_the_data_alias(self) -> None:
+    def test_the_injected_default_serves_the_data_alias(self, named_aliases: CacheConfig) -> None:
         """A gateway built with no alias must not silently get a different backend."""
-        CacheGateway.apply_config(_named_aliases())
+        CacheGateway.apply_config(named_aliases)
 
         assert CacheGateway() is not None
 
     def test_an_explicit_default_is_not_overwritten(self) -> None:
-        config = CacheConfig(
+        config = make(
+            CacheConfig,
             aiocache_alias="cache",
             aiocache_config=RedactedMap(
                 {
