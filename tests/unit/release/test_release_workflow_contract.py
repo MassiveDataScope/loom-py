@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import tomllib
 from pathlib import Path
@@ -75,15 +74,6 @@ def _title_check(title: str, tmp_path: Path) -> tuple[bool, str]:
     return _run_step("pr-title.yml", "pr-title", "title", {"TITLE": title}, tmp_path)
 
 
-def _title_pattern(workflow: str, job: str) -> re.Pattern[str]:
-    script = next(
-        cast(str, s["run"]) for s in _steps(workflow, job) if "pattern=" in s.get("run", "")
-    )
-    match = re.search(r"pattern='([^']+)'", script)
-    assert match is not None
-    return re.compile(match.group(1))
-
-
 class TestReleasePleaseWritesTheRelease:
     def test_it_runs_on_every_push_to_master_and_nothing_else(self) -> None:
         assert _triggers("release.yml") == {"push": {"branches": ["master"]}}
@@ -113,19 +103,20 @@ class TestReleasePleaseWritesTheRelease:
         assert config["packages"]["."]["release-type"] == "simple"
 
 
-class TestTheBuildShipsOnlyTheTag:
-    def test_it_runs_only_when_a_release_was_created(self) -> None:
-        build = _job("release.yml", "build")
-        assert build["if"] == "${{ needs.release-please.outputs.created == 'true' }}"
-
-    def test_it_builds_the_tag(self) -> None:
+class TestTheBuildShipsTheTagOrTheCommit:
+    def test_a_release_builds_its_tag_and_any_other_push_its_commit(self) -> None:
         checkout = _step_using("release.yml", "build", "actions/checkout")
-        assert checkout["with"]["ref"] == "${{ needs.release-please.outputs.tag }}"
+        assert checkout["with"]["ref"] == "${{ needs.release-please.outputs.tag || github.sha }}"
+        assert "if" not in _job("release.yml", "build")
 
-    def test_a_distribution_of_another_version_is_refused(self) -> None:
+    def test_a_release_distribution_of_another_version_is_refused(self) -> None:
         commands = " ".join(str(s.get("run", "")) for s in _steps("release.yml", "build"))
         assert "dist/loom_kernel-${VERSION}-py3-none-any.whl" in commands
         assert "twine check --strict" in commands
+
+    def test_only_a_release_meets_the_released_guard(self) -> None:
+        guard = _job("release.yml", "released-guard")
+        assert guard["if"] == "${{ needs.release-please.outputs.created == 'true' }}"
 
 
 class TestThePublishStaysHere:
@@ -210,22 +201,73 @@ class TestTheTitleDecides:
         types = _triggers("pr-title.yml")["pull_request"]["types"]
         assert {"edited", "labeled", "unlabeled", "synchronize"} <= set(types)
 
-    @pytest.mark.parametrize(
-        ("title", "ships"),
-        [
-            ("feat: x", True),
-            ("refactor(http)!: x", True),
-            ("docs: x", False),
-            ("chore(deps): x", False),
-        ],
-    )
-    def test_the_title_type_decides_the_prerelease(self, title: str, ships: bool) -> None:
-        assert bool(_title_pattern("ci-pr.yml", "validate").match(title)) is ships
-
     def test_no_workflow_reads_the_branch_name_calculator(self) -> None:
         for workflow in WORKFLOWS.glob("*.yml"):
             assert "versioning-branch-semantic" not in workflow.read_text(encoding="utf-8")
         assert "semantic_branch" not in _pyproject()["tool"]
+
+
+class TestOneCiForEveryChange:
+    def test_it_runs_on_the_pull_request_the_merge_queue_and_the_push(self) -> None:
+        triggers = _triggers("ci-pr.yml")
+        assert set(triggers) == {"pull_request", "merge_group", "push"}
+        assert triggers["push"]["branches"] == ["master"]
+        assert triggers["pull_request"]["branches"] == ["master", "release/**"]
+
+    def test_it_is_the_only_test_workflow(self) -> None:
+        assert not (WORKFLOWS / "ci-main.yml").exists()
+
+    def test_the_title_check_reports_in_the_merge_queue(self) -> None:
+        assert "merge_group" in _triggers("pr-title.yml")
+        assert (
+            _job("pr-title.yml", "pr-title")["if"] == "${{ github.event_name == 'pull_request' }}"
+        )
+
+
+class TestEveryOtherPushShipsADevBuild:
+    """TestPyPI's trusted publisher names release.yml, so the dev build uploads there."""
+
+    def test_it_ships_only_when_no_release_was_created(self) -> None:
+        job = _job("release.yml", "dev-publish")
+        assert job["needs"] == ["release-please", "build"]
+        assert job["if"] == "${{ needs.release-please.outputs.created != 'true' }}"
+
+    def test_it_uploads_to_testpypi_with_the_oidc_identity(self) -> None:
+        upload = _step_using("release.yml", "dev-publish", "pypa/gh-action-pypi-publish")
+        assert upload["with"]["repository-url"] == "https://test.pypi.org/legacy/"
+        assert upload["with"]["skip-existing"] is True
+        assert _job("release.yml", "dev-publish")["permissions"] == {"id-token": "write"}
+
+    def test_the_summary_links_the_version_on_testpypi(self, tmp_path: Path) -> None:
+        (tmp_path / "dist").mkdir()
+        (tmp_path / "dist" / "loom_kernel-12.0.1.dev3-py3-none-any.whl").touch()
+        summary = tmp_path / "summary.md"
+        step = next(s for s in _steps("release.yml", "dev-publish") if "run" in s)
+        subprocess.run(
+            ["bash", "-e", "-c", step["run"]],
+            env={**os.environ, "GITHUB_STEP_SUMMARY": str(summary)},
+            cwd=tmp_path,
+            check=True,
+        )
+        url = "https://test.pypi.org/project/loom-kernel/12.0.1.dev3/"
+        assert summary.read_text(encoding="utf-8") == (
+            f"## Dev build [loom-kernel 12.0.1.dev3]({url}) on TestPyPI\n"
+        )
+
+    def test_ci_publishes_nothing(self) -> None:
+        text = (WORKFLOWS / "ci-pr.yml").read_text(encoding="utf-8")
+        assert "pypa/gh-action-pypi-publish" not in text
+        assert "id-token" not in text
+
+
+class TestOnlyDependabotIsMergedByAWorkflow:
+    def test_every_workflow_merge_is_limited_to_dependabot(self) -> None:
+        for workflow in WORKFLOWS.glob("*.yml"):
+            for name, job in cast(dict[str, Any], _workflow(workflow.name)["jobs"]).items():
+                runs = " ".join(str(step.get("run", "")) for step in job.get("steps", []))
+                if "gh pr merge" in runs:
+                    login = "github.event.pull_request.user.login == 'dependabot[bot]'"
+                    assert login in job["if"], f"{workflow.name}:{name}"
 
 
 class TestTheVersionComesFromTheTag:
@@ -235,13 +277,9 @@ class TestTheVersionComesFromTheTag:
         assert project["dynamic"] == ["version"]
         assert _pyproject()["tool"]["hatch"]["version"]["source"] == "vcs"
 
-    def test_a_prerelease_version_carries_no_local_label(self) -> None:
+    def test_a_dev_version_carries_no_local_label(self) -> None:
         raw = _pyproject()["tool"]["hatch"]["version"]["raw-options"]
         assert raw["local_scheme"] == "no-local-version"
-
-    def test_the_prerelease_version_is_read_from_the_installed_metadata(self) -> None:
-        resolver = _step("ci-pr.yml", "validate", "prerelease")
-        assert "importlib.metadata" in cast(str, resolver["run"])
 
     def test_the_describe_pattern_matches_only_full_versions(self) -> None:
         """A floating `v1` read as a version yields 2.devN, a release that never existed."""
