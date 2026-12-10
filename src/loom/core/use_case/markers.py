@@ -105,6 +105,11 @@ class _CallerMarker(_ExecutionMarker):
         return self.spelling
 
 
+def marks_caller(default: object) -> bool:
+    """Whether a parameter *default* is the ``Caller()`` marker of the calling identity."""
+    return isinstance(default, _CallerMarker)
+
+
 class _DeliveryMarker:
     """Marks a parameter as the delivery a job runs under.
 

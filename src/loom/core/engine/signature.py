@@ -12,7 +12,7 @@ from typing import Any
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.errors import CompilationError
 from loom.core.model.inference import Annotation
-from loom.core.use_case.markers import _CallerMarker
+from loom.core.use_case.markers import marks_caller
 from loom.core.use_case.outcome import Created
 
 _VARIADIC = (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
@@ -100,7 +100,7 @@ class ExecuteSignature:
     @property
     def declares_caller(self) -> bool:
         """Whether a parameter of ``execute`` is marked ``Caller()``."""
-        return any(isinstance(parameter.default, _CallerMarker) for parameter in self.parameters)
+        return any(marks_caller(parameter.default) for parameter in self.parameters)
 
     def declares(self, name: str) -> bool:
         """Whether ``execute`` names a parameter *name*, annotated or not."""
