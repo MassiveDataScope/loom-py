@@ -106,8 +106,8 @@ Python identifier, and an event trigger whose job startup would refuse.
       "via": null,
       "event": {
         "routes": [
-          {"method": "GET", "path": "/orders/{order_id}", "public": true},
-          {"method": "POST", "path": "/orders/", "public": false}
+          {"method": "POST", "path": "/orders/", "public": false},
+          {"method": "GET", "path": "/orders/{order_id}", "public": true}
         ],
         "auth": {"jwt": {"secret_path": "${secrets:/shop/jwt.path}"}}
       },

@@ -210,15 +210,15 @@ class _ManifestBuilder:
         """
         served = HttpFunction.from_config(self._project.config, name, self._functions)
         published = self._routes.select_routes(served.select).published_routes
-        routes = sorted(published, key=lambda route: (route.key.full_path, route.key.method))
+        routes = sorted(published, key=lambda keyed: (keyed.key.full_path, keyed.key.method))
         return {
             "routes": [
                 {
-                    "method": route.key.method,
-                    "path": route.key.full_path,
-                    "public": route.route.public,
+                    "method": keyed.key.method,
+                    "path": keyed.key.full_path,
+                    "public": keyed.route.public,
                 }
-                for route in routes
+                for keyed in routes
             ],
             "auth": self._project.config.raw(served.auth_section or "app.rest.auth"),
         }
