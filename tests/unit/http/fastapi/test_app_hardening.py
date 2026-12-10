@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import re
 import warnings
-from collections.abc import Callable
-from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -109,28 +107,6 @@ class TestStartupExclusions:
             status = client.get("/docs").status_code
 
         assert status == 401
-
-    @pytest.mark.parametrize("path", ["/docs", "/health"], ids=["docs", "health"])
-    def test_an_identity_sql_endpoint_at_a_surface_path_aborts_startup(
-        self,
-        path: str,
-        fixture_project: ProjectFactory,
-        jwt_section: JwtSection,
-        identity_sql_at: Callable[[str], dict[str, Any]],
-    ) -> None:
-        """A path a surface opens by default is refused to an SQL endpoint like a listed one."""
-        config_path = fixture_project(
-            sql=identity_sql_at(path), rest={"auth": {"jwt": jwt_section()}}
-        )
-
-        with pytest.raises(
-            ConfigError,
-            match=re.escape(
-                f"SQL connection 'analytics': the endpoint path {path!r} is listed in the "
-                "authentication 'exclude_paths'"
-            ),
-        ):
-            create_app(config_path)
 
 
 class TestCorsCredentialsAtStartup:

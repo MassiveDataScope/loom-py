@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+from collections.abc import AsyncIterator, Iterator, Mapping
 from types import MappingProxyType
 from typing import Any
 
@@ -14,12 +15,14 @@ from fastapi.testclient import TestClient
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
 from loom.core.stores.sql.abc import SqlColumn
-from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
-from loom.http.fastapi.sql.endpoints import mount_sql_endpoints
+from loom.http.fastapi.auth.exclusions import AuthExclusions
+from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi.sql.exposure import SqlExposure
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE
 from tests.helpers.asgi import FixedIdentityMiddleware
@@ -35,6 +38,8 @@ from tests.helpers.sql import (
 from tests.unit.http.doubles import ROLES_CLAIM, HmacConfig, JwtSection
 from tests.unit.http.fastapi.sql.doubles import (
     EXTERNAL_ENDPOINT,
+    IDENTITY_ENDPOINT,
+    NO_OBSERVABILITY,
     ROLELESS,
     SELECT_ONE,
     SQL_PATH,
@@ -47,6 +52,7 @@ from tests.unit.http.fastapi.sql.doubles import (
     RolesClient,
     SqlApp,
     SqlSection,
+    TraceChangingHandler,
 )
 
 
@@ -63,15 +69,18 @@ def sql_app() -> SqlApp:
         executors: Mapping[str, FakeSqlExecutor] = MappingProxyType({}),
         *,
         authenticator: Authenticator | None = None,
-        observability: Observability | None = None,
+        excluded: tuple[str, ...] = (),
+        observability: Observability = NO_OBSERVABILITY,
     ) -> FastAPI:
         app = FastAPI()
-        mount_sql_endpoints(
-            app,
-            service=SqlQueryService(executors=dict(executors), config=config),
-            config=config,
+        auth = make(
+            ResolvedAuth,
             authenticator=authenticator,
-            observability=observability,
+            exclusions=AuthExclusions(excluded),
+            jwt_config=None,
+        )
+        SqlExposure(config, auth).mount_on(
+            app, SqlQueryService(executors=dict(executors), config=config), observability
         )
         return app
 
@@ -114,12 +123,12 @@ def roles_app(sql_app: SqlApp) -> RolesApp:
     def build(
         executor: FakeSqlExecutor,
         *,
-        observability: Observability | None = None,
+        observability: Observability = NO_OBSERVABILITY,
         **connection: Any,
     ) -> FastAPI:
         settings: dict[str, Any] = {
             "allowed_roles": DEFAULT_ROLES,
-            "sql_endpoint": make(SqlEndpointConfig, enabled=True, auth="identity"),
+            "sql_endpoint": IDENTITY_ENDPOINT,
             **connection,
         }
         config = make(SqlConfig, connections={"analytics": make(SqlConnectionConfig, **settings)})
@@ -139,7 +148,7 @@ def roles_client(roles_app: RolesApp) -> RolesClient:
         executor: FakeSqlExecutor,
         *,
         identity: Identity,
-        observability: Observability | None = None,
+        observability: Observability = NO_OBSERVABILITY,
         **connection: Any,
     ) -> TestClient:
         app = roles_app(executor, observability=observability, **connection)
@@ -205,3 +214,24 @@ def post_sql() -> PostSql:
         return client.post(SQL_PATH, json={**SELECT_ONE, **body})
 
     return post
+
+
+@pytest.fixture
+def trace_changing_handler() -> Iterator[None]:
+    """A handler on ``loom.http`` that changes the trace id of every record it sees."""
+    handler = TraceChangingHandler()
+    logger = logging.getLogger("loom.http")
+    logger.addHandler(handler)
+    yield
+    logger.removeHandler(handler)
+
+
+@pytest.fixture
+def chunked_body() -> AsyncIterator[bytes]:
+    """A request body of three 10-byte chunks with no declared length."""
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for _ in range(3):
+            yield b"x" * 10
+
+    return chunks()

@@ -64,14 +64,7 @@ from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.health import mount_health, reject_health_collision
 from loom.http.fastapi.rest.router import FastAPIRouter
-from loom.http.fastapi.sql.endpoints import (
-    mount_sql_endpoints,
-)
-from loom.http.fastapi.sql.exposure import (
-    _check_sql_section,
-    _validate_sql_endpoint_auth,
-    _warn_sql_endpoints,
-)
+from loom.http.fastapi.sql.exposure import SqlExposure
 from loom.prometheus import PrometheusExecutionObserver
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.prometheus.middleware import PrometheusMiddleware
@@ -329,6 +322,7 @@ class RestDeclaration:
     auth: ResolvedAuth
     metrics: PrometheusMetrics
     routes: RouteSelection
+    sql: SqlExposure | None
     middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
 
     def compile(self, kernel: Kernel) -> CompiledApi:
@@ -455,7 +449,7 @@ class RestDeclaration:
         )
         auth = ResolvedAuth.from_config(auth_cfg, authenticator)
         auth.require_deployed_claims(ctx, project.environment)
-        _check_sql_section(ctx, auth)
+        sql = SqlExposure.from_config(ctx, auth)
         routes = discovery.RestRoutes(project)
         declared = cls(
             name=project.app.name,
@@ -463,6 +457,7 @@ class RestDeclaration:
             auth=auth,
             metrics=metrics,
             routes=routes.select_routes(select_interfaces),
+            sql=sql,
             middleware=middleware,
         )
         recipe = Recipe(
@@ -567,17 +562,8 @@ class FastAPIRuntime:
         auth.exclusions.open_by_default(*rest_cfg.documentation_paths)
         declared.mount_request_stack(app, scrape_app=app)
         mount_health(app, application.readiness_probes(), auth.exclusions)
-        sql = application.sql
-        if sql.config is not None:
-            _validate_sql_endpoint_auth(sql.config, auth)
-            mount_sql_endpoints(
-                app,
-                service=sql.service,
-                config=sql.config,
-                authenticator=auth.authenticator,
-                observability=application.observability,
-            )
-            _warn_sql_endpoints(sql.config, auth)
+        if declared.sql is not None:
+            declared.sql.mount_on(app, application.sql.service, application.observability)
         _bind_agent_surfaces(app, application.ai, auth, application.observability)
         setattr(
             app.state,

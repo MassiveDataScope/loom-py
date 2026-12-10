@@ -10,14 +10,7 @@ from uuid import UUID
 
 import pytest
 
-from tests.unit.http.fastapi.sql.doubles import PostedResult
-
-
-class _ExoticPoint:
-    """Type unsupported by msgspec: must fall back to ``str()``."""
-
-    def __str__(self) -> str:
-        return "point(1,2)"
+from tests.unit.http.fastapi.sql.doubles import ExoticPoint, PostedResult
 
 
 class TestSqlResultSerialization:
@@ -53,7 +46,7 @@ class TestSqlResultSerialization:
 
     def test_exotic_type_falls_back_to_str_without_a_500(self, posted_result: PostedResult) -> None:
         """An unknown type never breaks the response: the enc_hook falls back to ``str()``."""
-        response = posted_result(_ExoticPoint(), column_type="Point")
+        response = posted_result(ExoticPoint(), column_type="Point")
         assert (response.status_code, response.json()["rows"][0][0]) == (200, "point(1,2)")
 
     def test_columns_keep_backend_native_name_and_type(self, posted_result: PostedResult) -> None:

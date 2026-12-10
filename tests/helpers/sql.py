@@ -102,6 +102,11 @@ class FakeSqlExecutor:
         self._delay_seconds = delay_seconds
 
     @property
+    def roles_run(self) -> list[tuple[str, ...]]:
+        """The roles each executed statement ran with, in order."""
+        return [call.options.roles for call in self.calls]
+
+    @property
     def result(self) -> SqlQueryResult:
         """Fixed result returned by every successful call."""
         return self._result

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
+from loom.core.tracing import set_trace_id
 from loom.http.auth.abc import Authenticator
 from loom.testing import make
 from tests.helpers.authenticators import AcceptingAuthenticator
@@ -33,6 +35,18 @@ SELECT_ONE = {"sql": "SELECT 1"}
 EXTERNAL_ENDPOINT = make(SqlEndpointConfig, enabled=True, auth="external")
 """An endpoint in the single-role ``auth: external`` shape."""
 
+IDENTITY_ENDPOINT = make(SqlEndpointConfig, enabled=True, auth="identity")
+"""An endpoint whose roles are bound to the verified caller identity."""
+
+NO_OBSERVABILITY = Observability.noop()
+"""The runtime of an endpoint whose spans no test reads."""
+
+IDENTITY_SETTING = {"enabled": True, "auth": "identity"}
+"""The YAML ``sql_endpoint`` of an endpoint binding its callers' identity."""
+
+EXTERNAL_SETTING = {"enabled": True, "auth": "external"}
+"""The YAML ``sql_endpoint`` of an endpoint whose operator authenticates callers."""
+
 EXTERNAL_CONNECTION = make(
     SqlConnectionConfig,
     allowed_roles=(),
@@ -42,8 +56,26 @@ EXTERNAL_CONNECTION = make(
 """A connection serving that endpoint: an empty allowlist plus ``default_role``."""
 
 
+class ExoticPoint:
+    """A value msgspec cannot encode: the endpoint falls back to its ``str()``."""
+
+    def __str__(self) -> str:
+        return "point(1,2)"
+
+
+class TraceChangingHandler(logging.Handler):
+    """A log handler that changes the current trace id while an error is logged."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.levelno >= logging.ERROR:
+            set_trace_id("changed-by-the-log-handler")
+
+
 class SqlApp(Protocol):
-    """An app mounting the SQL endpoints *config* opts into, served by *executors*."""
+    """An app mounting the SQL endpoints *config* opts into, served by *executors*.
+
+    The authentication runs *authenticator* and excludes the *excluded* paths.
+    """
 
     def __call__(
         self,
@@ -51,7 +83,8 @@ class SqlApp(Protocol):
         executors: Mapping[str, FakeSqlExecutor] = ...,
         *,
         authenticator: Authenticator | None = ...,
-        observability: Observability | None = ...,
+        excluded: tuple[str, ...] = ...,
+        observability: Observability = ...,
     ) -> FastAPI: ...
 
 
@@ -68,7 +101,7 @@ class RolesApp(Protocol):
         self,
         executor: FakeSqlExecutor,
         *,
-        observability: Observability | None = ...,
+        observability: Observability = ...,
         **connection: Any,
     ) -> FastAPI: ...
 
@@ -81,7 +114,7 @@ class RolesClient(Protocol):
         executor: FakeSqlExecutor,
         *,
         identity: Identity,
-        observability: Observability | None = ...,
+        observability: Observability = ...,
         **connection: Any,
     ) -> TestClient: ...
 

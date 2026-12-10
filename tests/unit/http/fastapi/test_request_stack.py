@@ -38,6 +38,7 @@ class TestRequestObservabilityStack:
                 make(PrometheusObservabilityConfig, enabled=True), CollectorRegistry()
             ),
             routes=make(RouteSelection),
+            sql=None,
         )
 
     def test_the_request_stack_always_mounts_the_trace_middleware(self) -> None:

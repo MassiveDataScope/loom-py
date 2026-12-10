@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
+from starlette.routing import BaseRoute
 
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.auth.exclusions import AuthExclusions
@@ -41,6 +42,18 @@ def tenant_route_app(guarded_app: FastAPI) -> FastAPI:
     async def tenant(tenant: str) -> dict[str, str]:
         return {"tenant": tenant}
 
+    return guarded_app
+
+
+@pytest.fixture
+def shared_literal_app(guarded_app: FastAPI, second_route: BaseRoute) -> FastAPI:
+    """``GET`` :data:`METRICS_PATH` and *second_route* there, behind authentication excluding it."""
+
+    @guarded_app.get(METRICS_PATH)
+    async def scrape() -> str:
+        return "ok"
+
+    guarded_app.router.routes.append(second_route)
     return guarded_app
 
 

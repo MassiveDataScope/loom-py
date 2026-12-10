@@ -392,8 +392,9 @@ mechanism changes nothing here: the endpoint sees an identity, not a token.
 **2. The unsafe shapes are unrepresentable.** A mounted endpoint with a non-empty
 allowlist and an auth mode other than `identity` fails at config parse; the same
 endpoint without a role-binding mechanism, without `audience` under JWT, or with a
-mounted path listed in the auth `exclude_paths`, fails at startup. There is no runtime
-path into the old behaviour.
+mounted path listed in the auth `exclude_paths`, fails at startup. An excluded path
+declared by more than one route, such as an `auth: external` endpoint mounted at
+`/docs`, aborts startup too. There is no runtime path into the old behaviour.
 
 **3. `audience` is mandatory.** Without a validated `aud`, any token signed by the same
 key — including one minted for a different service, carrying its own idea of a roles

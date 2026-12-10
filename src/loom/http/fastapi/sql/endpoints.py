@@ -14,13 +14,14 @@ can only narrow them.  The endpoint never learns which mechanism that was.
 
 Errors reuse the framework standard body (``code``/``message``/``trace_id``)
 through :class:`~loom.http.errors.HttpErrorMapper`, exactly as the router
-runtime does.
+runtime does. :class:`~loom.http.fastapi.sql.exposure.SqlExposure` decides
+which connections are served and mounts one :class:`SqlEndpoint` for each.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Coroutine
+from dataclasses import dataclass
 from http import HTTPStatus
 from typing import Any
 
@@ -36,7 +37,7 @@ from loom.core.model import LoomFrozenStruct
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.core.stores.event import StoresKey
-from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
 from loom.core.tracing import get_trace_id
 from loom.http.asgi import (
@@ -44,7 +45,6 @@ from loom.http.asgi import (
     HttpErrorResponse,
     RequestBodyLimit,
 )
-from loom.http.auth.abc import Authenticator
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent, HttpKey
 from loom.http.fastapi.response import MsgspecJSONResponse
@@ -81,79 +81,62 @@ class _SqlJSONResponse(MsgspecJSONResponse):
         return ENCODER.encode(content)
 
 
-def _invalid_request(field: str, message: str) -> HTTPException:
-    """Build a 422 with the framework standard error body."""
-    response = _error_mapper.response_for(RuleViolationError(field, message))
-    return response.to_exception(HTTPException)
-
-
-def _decode_request(body: bytes, connection: SqlConnectionConfig) -> _SqlQueryRequest:
-    """Decode and validate the request body at the input edge."""
-    try:
-        query = _REQUEST_DECODER.decode(body)
-    except msgspec.ValidationError as exc:
-        raise _invalid_request(BODY_FIELD, str(exc)) from exc
-    except MALFORMED_BODY_ERRORS as exc:
-        raise HttpErrorResponse.malformed_body().to_exception(HTTPException) from exc
-    if not connection.admits_statement(query.sql):
-        raise _invalid_request(
-            "sql", f"SQL statement exceeds max_sql_bytes ({connection.max_sql_bytes})"
-        )
-    return query
-
-
-def _make_sql_handler(
-    service: SqlQueryService,
-    name: str,
-    connection: SqlConnectionConfig,
-    *,
-    path: str,
-    roles_bound: bool,
-    observability: Observability,
-) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-    """Build the async handler serving SQL queries for one connection.
+@dataclass(frozen=True, slots=True)
+class SqlEndpoint:
+    """The ``POST`` route serving SQL queries over one connection.
 
     The roles are resolved before the span opens, so a refused request opens
-    none: through the caller's identity when *roles_bound*, else from the body
-    alone. The service checks them again as the last barrier.
-    """
-    handler_name = f"execute_sql_{name}"
-    body_limit = RequestBodyLimit(connection.max_sql_bytes + _BODY_OVERHEAD_BYTES)
+    none: through the caller's identity when *bound_mechanism* names the
+    mechanism binding them, else from the body alone. The service checks them
+    again as the last barrier.
 
-    async def _handler(request: Request) -> Response:
+    Args:
+        name: The connection served.
+        connection: Its configuration.
+        service: Policy-applying SQL query service running the statements.
+        observability: Runtime emitting one span per request.
+        bound_mechanism: The mechanism binding the caller's roles to this
+            connection; ``None`` when the connection is single-role by config.
+    """
+
+    name: str
+    connection: SqlConnectionConfig
+    service: SqlQueryService
+    observability: Observability
+    bound_mechanism: str | None
+
+    @property
+    def path(self) -> str:
+        """Where the route is mounted."""
+        return self.connection.sql_endpoint.mount_path(self.name)
+
+    @property
+    def route_name(self) -> str:
+        """The name of the route and of its span."""
+        return f"execute_sql_{self.name}"
+
+    def mount_on(self, app: FastAPI) -> None:
+        """Register the route on *app* and announce it with a startup WARNING."""
+        app.add_api_route(
+            self.path,
+            self.serve,
+            methods=["POST"],
+            name=self.route_name,
+            include_in_schema=self.connection.sql_endpoint.include_in_schema,
+        )
+        _logger.warning(
+            HttpEvent.SQL_ENDPOINT_MOUNTED,
+            extra={
+                LogField.HTTP_ROUTE: self.path,
+                StoresKey.CONNECTION: self.name,
+                HttpKey.ROLES_BOUND: self.bound_mechanism is not None,
+            },
+        )
+
+    async def serve(self, request: Request) -> Response:
+        """Answer one query with the envelope, or with the framework standard error body."""
         try:
-            body = await body_limit.read(request)
-            if body is None:
-                too_large = HttpErrorResponse.payload_too_large(body_limit.max_bytes)
-                raise too_large.to_exception(HTTPException)
-            query = _decode_request(body, connection)
-            identity = current_identity()
-            requested = (
-                connection.roles_for_identity(name, identity, query.roles)
-                if roles_bound
-                else query.roles
-            )
-            roles = connection.roles_for_system(name, requested)
-            with observability.span(
-                Scope.USE_CASE,
-                handler_name,
-                trace_id=get_trace_id(),
-                route=path,
-                method="POST",
-                status_code=int(HTTPStatus.OK),
-                read_only=connection.readonly,
-                roles=",".join(roles),
-                mechanism=identity.mechanism,
-            ):
-                result = await service.execute(
-                    query.sql,
-                    connection=name,
-                    roles=requested,
-                    parameters=query.parameters,
-                    limit=query.limit,
-                    offset=query.offset,
-                )
-            return _SqlJSONResponse(content=result)
+            return await self._answer(request)
         except HTTPException:
             raise
         except CodedError as exc:
@@ -162,104 +145,68 @@ def _make_sql_handler(
             if response.status >= HTTPStatus.INTERNAL_SERVER_ERROR:
                 _logger.error(
                     HttpEvent.SQL_ENDPOINT_FAILED,
-                    extra={StoresKey.CONNECTION: name},
+                    extra={StoresKey.CONNECTION: self.name},
                     exc_info=exc,
                 )
             raise http_error from exc
         except Exception:
-            _logger.exception(HttpEvent.SQL_ENDPOINT_UNHANDLED, extra={StoresKey.CONNECTION: name})
+            _logger.exception(
+                HttpEvent.SQL_ENDPOINT_UNHANDLED, extra={StoresKey.CONNECTION: self.name}
+            )
             return MsgspecJSONResponse.internal_error()
 
-    _handler.__name__ = handler_name
-    return _handler
-
-
-def _mount_endpoint(
-    app: FastAPI,
-    *,
-    service: SqlQueryService,
-    name: str,
-    connection: SqlConnectionConfig,
-    authenticator: Authenticator | None,
-    observability: Observability,
-) -> None:
-    """Register the POST route for *name* and emit the startup WARNING.
-
-    ``create_app`` refuses an unbound multi-role connection earlier, but the
-    route becomes reachable here, so every composition root, including a
-    manual one, meets the same refusal.
-
-    Raises:
-        ConfigError: When the connection allows several roles but no mechanism
-            binds them to the caller identity.
-    """
-    endpoint = connection.sql_endpoint
-    connection.require_identity_binding(name, authenticator)
-    bound_mechanism = connection.bound_mechanism(authenticator)
-    path = endpoint.mount_path(name)
-    app.add_api_route(
-        path,
-        _make_sql_handler(
-            service,
-            name,
-            connection,
-            path=path,
-            roles_bound=bound_mechanism is not None,
-            observability=observability,
-        ),
-        methods=["POST"],
-        include_in_schema=endpoint.include_in_schema,
-    )
-    _logger.warning(
-        HttpEvent.SQL_ENDPOINT_MOUNTED,
-        extra={
-            LogField.HTTP_ROUTE: path,
-            StoresKey.CONNECTION: name,
-            HttpKey.ROLES_BOUND: bound_mechanism is not None,
-        },
-    )
-
-
-def mount_sql_endpoints(
-    app: FastAPI,
-    *,
-    service: SqlQueryService,
-    config: SqlConfig,
-    authenticator: Authenticator | None = None,
-    observability: Observability | None = None,
-) -> None:
-    """Mount one generic SQL endpoint per opted-in connection.
-
-    Only connections with ``sql_endpoint.enabled`` and an explicit
-    ``sql_endpoint.auth`` mount a route (double opt-in); every
-    mounted endpoint is announced with a WARNING carrying its
-    security-relevant state. Connections without endpoint expose no HTTP
-    surface at all.
-
-    Args:
-        app: FastAPI application to mount the routes on.
-        service: Policy-applying SQL query service shared by every endpoint.
-        config: Parsed ``sql:`` section with the named connections.
-        authenticator: Mechanism authenticating callers of the application.
-            Its ``provides_roles`` flag decides whether roles are bound to the
-            identity; ``None`` (or a mechanism binding no role) means no
-            binding, and the endpoint is then single-role by config.
-        observability: Runtime emitting one span per request, with the
-            same labels the router runtime uses. ``None`` falls back to a
-            no-op runtime.
-
-    Example::
-
-        service = SqlQueryService(executors=executors, config=sql_config)
-        mount_sql_endpoints(app, service=service, config=sql_config)
-    """
-    runtime = observability if observability is not None else Observability.noop()
-    for name in config.mounted_endpoints():
-        _mount_endpoint(
-            app,
-            service=service,
-            name=name,
-            connection=config.connections[name],
-            authenticator=authenticator,
-            observability=runtime,
+    async def _answer(self, request: Request) -> Response:
+        """Read, decode, authorise and run the query of *request*."""
+        body_limit = RequestBodyLimit(self.connection.max_sql_bytes + _BODY_OVERHEAD_BYTES)
+        body = await body_limit.read(request)
+        if body is None:
+            too_large = HttpErrorResponse.payload_too_large(body_limit.max_bytes)
+            raise too_large.to_exception(HTTPException)
+        query = self._decode(body)
+        identity = current_identity()
+        requested = (
+            self.connection.roles_for_identity(self.name, identity, query.roles)
+            if self.bound_mechanism is not None
+            else query.roles
         )
+        roles = self.connection.roles_for_system(self.name, requested)
+        with self.observability.span(
+            Scope.USE_CASE,
+            self.route_name,
+            trace_id=get_trace_id(),
+            route=self.path,
+            method="POST",
+            status_code=int(HTTPStatus.OK),
+            read_only=self.connection.readonly,
+            roles=",".join(roles),
+            mechanism=identity.mechanism,
+        ):
+            result = await self.service.execute(
+                query.sql,
+                connection=self.name,
+                roles=requested,
+                parameters=query.parameters,
+                limit=query.limit,
+                offset=query.offset,
+            )
+        return _SqlJSONResponse(content=result)
+
+    def _decode(self, body: bytes) -> _SqlQueryRequest:
+        """Decode and validate the request body at the input edge.
+
+        Raises:
+            RuleViolationError: When the body does not fit the schema or its
+                statement exceeds ``max_sql_bytes``.
+            HTTPException: The standard 400 when the body is not JSON.
+        """
+        try:
+            query = _REQUEST_DECODER.decode(body)
+        except msgspec.ValidationError as exc:
+            raise RuleViolationError(BODY_FIELD, str(exc)) from exc
+        except MALFORMED_BODY_ERRORS as exc:
+            raise HttpErrorResponse.malformed_body().to_exception(HTTPException) from exc
+        if not self.connection.admits_statement(query.sql):
+            raise RuleViolationError(
+                "sql", f"SQL statement exceeds max_sql_bytes ({self.connection.max_sql_bytes})"
+            )
+        return query

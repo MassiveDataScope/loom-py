@@ -24,7 +24,6 @@ from tests.helpers.composition import (
     store_context,
 )
 from tests.helpers.package_writer import EntryPointInstaller, ScanPackage
-from tests.helpers.sql import DEFAULT_URL, READER_ROLE
 from tests.unit.http.fastapi.doubles import (
     HEALTH_PATH,
     BuildKernel,
@@ -164,24 +163,6 @@ def get_health() -> GetHealth:
 def default_exclusions() -> AuthExclusions:
     """Exclusions whose ``exclude_paths`` keeps its default: each surface opens its own path."""
     return AuthExclusions(None)
-
-
-@pytest.fixture
-def identity_sql_at() -> Callable[[str], dict[str, Any]]:
-    """The ``sql`` section of one identity-bound endpoint mounted at the given path."""
-
-    def section(path: str) -> dict[str, Any]:
-        endpoint = {"enabled": True, "auth": "identity", "path": path}
-        connection = {
-            "backend": "clickhouse",
-            "url": DEFAULT_URL,
-            "allowed_roles": [],
-            "default_role": READER_ROLE,
-            "sql_endpoint": endpoint,
-        }
-        return {"connections": {"analytics": connection}}
-
-    return section
 
 
 @pytest.fixture
