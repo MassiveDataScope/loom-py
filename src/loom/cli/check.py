@@ -27,6 +27,7 @@ import typer
 
 from loom.composition.checked import CheckedProject
 from loom.core.config.errors import ConfigError
+from loom.core.environment import Environment
 from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
 
 ConfigArgument = Annotated[
@@ -37,8 +38,10 @@ ConfigArgument = Annotated[
     ),
 ]
 EnvOption = Annotated[
-    str | None,
-    typer.Option("--env", help="Environment picking the overlay; defaults to LOOM_ENV."),
+    Environment | None,
+    typer.Option(
+        "--env", case_sensitive=False, help="Environment picking the overlay; defaults to LOOM_ENV."
+    ),
 ]
 SkipOption = Annotated[
     list[str] | None,

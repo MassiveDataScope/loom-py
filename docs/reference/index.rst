@@ -7,6 +7,7 @@ autodoc output easier to navigate.
 .. toctree::
    :maxdepth: 2
 
+   cli
    api/core
    api/etl
    api/streaming
