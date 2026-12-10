@@ -192,12 +192,7 @@ class CacheGateway:
         Raises:
             BoundaryValidationError: The cached value does not match ``type``.
         """
-        value = await self._cache.get(key)
-        if value is None:
-            return None
-        if type is None:
-            return value
-        return loom_type_of(type).from_builtins(value)
+        return _converted(await self._cache.get(key), type)
 
     async def multi_get_values(
         self,
@@ -351,6 +346,66 @@ class CacheGateway:
         """
         return int(await self._cache.multi_delete(keys))
 
+    @overload
+    async def take(self, key: str, *, type: type[T]) -> T | None: ...
+
+    @overload
+    async def take(self, key: str, *, type: None = ...) -> Any: ...
+
+    @overload
+    async def take(self, key: str, *, type: type[T] | None = None) -> T | Any | None: ...
+
+    async def take(self, key: str, *, type: type[T] | None = None) -> T | Any | None:
+        """Retrieve a value and delete its key, handing it to one caller at most.
+
+        Of several concurrent calls on one key, a single one gets the value and
+        the rest get ``None``, which makes it the read for single-use entries
+        such as a refresh token or an authorization code.
+
+        - **Redis**: one ``GETDEL`` round-trip, atomic on the server and so
+          across processes.
+        - **Any other backend**: a read followed by a delete, and only the
+          caller whose delete removed the key keeps the value.  Safe for a key
+          that is written once; a key rewritten between the two steps may lose
+          the new value to a caller that returns the old one.
+
+        Args:
+            key: Cache key.
+            type: Optional target type, converted through the type's
+                :class:`~loom.core.model.LoomType`.
+
+        Returns:
+            The stored value (converted to ``type`` if given), or ``None`` when
+            the key is missing, expired or already taken.
+
+        Raises:
+            BoundaryValidationError: The stored value does not match ``type``.
+                The key is deleted all the same.
+        """
+        return _converted(await self._take_stored(key), type)
+
+    async def _take_stored(self, key: str) -> Any:
+        """Remove *key* and return what it held, or ``None`` to every caller but one."""
+        if self._has_getdel():
+            return await self._getdel(key)
+        value = await self._cache.get(key)
+        if value is None or await self._cache.delete(key) != 1:
+            return None
+        return value
+
+    def _has_getdel(self) -> bool:
+        """Whether the backend client runs Redis ``GETDEL`` (aiocache ``RedisCache``)."""
+        return callable(getattr(getattr(self._cache, "client", None), "getdel", None))
+
+    async def _getdel(self, key: str) -> Any:
+        """Run ``GETDEL`` on the namespaced key and decode the reply like a ``get``."""
+        cache = self._cache
+        stored = await cache.raw("getdel", cache.build_key(key, namespace=cache.namespace))
+        encoding = cache.serializer.encoding
+        if stored is not None and encoding is not None:
+            stored = stored.decode(encoding)
+        return cache.serializer.loads(stored)
+
     async def clear(self) -> None:
         """Remove all entries from the cache backend."""
         await self._cache.clear()
@@ -358,3 +413,10 @@ class CacheGateway:
     async def close(self) -> None:
         """Release the underlying cache connection resources."""
         await self._cache.close()
+
+
+def _converted(value: Any, type: type[T] | None) -> T | Any | None:
+    """A cached value converted through ``type``'s LoomType, or as stored when no type is given."""
+    if value is None or type is None:
+        return value
+    return loom_type_of(type).from_builtins(value)
