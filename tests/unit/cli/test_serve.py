@@ -94,6 +94,7 @@ class TestServe:
         [
             pytest.param(["--env", "bogus"], "'bogus' is not one of", id="unknown-environment"),
             pytest.param(["no-such-directory"], "does not exist", id="missing-directory"),
+            pytest.param([__file__], "is a file", id="file-instead-of-directory"),
         ],
     )
     def test_the_common_mistakes_are_refused_before_the_server_starts(
