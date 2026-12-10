@@ -27,9 +27,10 @@ class LogSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
         format: ``lambda``, ``json`` or ``text``. ``None`` picks ``lambda`` inside
             AWS Lambda, ``json`` in a deployed environment and ``text`` anywhere else.
         level: Minimum level of the root logger, in Lambda too.
-        named_levels: Minimum level of the named loggers, over :data:`QUIET_LIBRARIES`
-            under the exact same name only: ``{"botocore": "INFO"}`` lets botocore's INFO
-            records through again and leaves ``boto3`` at WARNING.
+        named_levels: Minimum level of the named loggers, over
+            :data:`~loom.core.logger.levels.QUIET_LIBRARIES` under the exact same name
+            only: ``{"botocore": "INFO"}`` lets botocore's INFO records through again
+            and leaves ``boto3`` at WARNING.
         subject_key: The secret loom's security records key the caller's
             ``user.hash`` with (HMAC-SHA256); ``None`` writes no caller at all.
     """
