@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from loom.ai.abc import ErrorEvent
 from loom.ai.config import A2AAgentConfig, AgentEndpointConfig, AiConfig, McpServerConfig
 from loom.ai.inference import InferenceTarget
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
@@ -172,3 +173,9 @@ def compiler_env_registry() -> UseCaseRegistry:
         key: type(f"UseCase{index}", (), {}) for index, key in enumerate(_CORPUS_USECASE_KEYS)
     }
     return UseCaseRegistry(by_name, {value: key for key, value in by_name.items()})
+
+
+@pytest.fixture
+def unexpected_failure_event() -> ErrorEvent:
+    """The terminal event of a failure that is not an agent run error, its text naming a DSN."""
+    return ErrorEvent.from_exception(RuntimeError("the DSN is postgres://user:pw@host/db"))

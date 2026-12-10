@@ -76,12 +76,13 @@ from tests.helpers.agent_apps import (
 from tests.helpers.agents import (
     ACTIVE_ENDPOINT,
     AGENT,
+    LOAD_HISTORY,
     OPEN_STATE_SHAPE,
     OUTPUT_TWINS,
+    RECORD_TURN_HOOK,
     ConversationRecorder,
     RecordingDepsFactory,
     RecordingScriptedEngine,
-    conversational_plan,
     plan_with_output,
     scripted_plan,
 )
@@ -591,7 +592,9 @@ class TestConversations:
         conversation_recorder: ConversationRecorder,
     ) -> None:
         """AC1: the sent ``contextId`` is echoed on the task and reaches the hook."""
-        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+        async with agent_app(
+            deps=conversation_deps, plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),)
+        ) as served:
             response = await served.client.post(
                 f"{A2A_PREFIX}/{AGENT}",
                 json=A2AMessage("message/send", context_id="c-42").body(),
@@ -611,7 +614,9 @@ class TestConversations:
         context_id: str | None,
     ) -> None:
         """AC2: absent or empty, loom mints one and the hook gets the same id, never ``None``."""
-        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+        async with agent_app(
+            deps=conversation_deps, plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),)
+        ) as served:
             response = await served.client.post(
                 f"{A2A_PREFIX}/{AGENT}",
                 json=A2AMessage("message/send", context_id=context_id).body(),
@@ -630,7 +635,9 @@ class TestConversations:
         conversation_recorder: ConversationRecorder,
     ) -> None:
         """AC3: every frame, the initial ``submitted`` task included, carries the sent id."""
-        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+        async with agent_app(
+            deps=conversation_deps, plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),)
+        ) as served:
             response = await served.client.post(
                 f"{A2A_PREFIX}/{AGENT}",
                 json=A2AMessage("message/stream", context_id="c-42").body(),
@@ -654,7 +661,7 @@ class TestConversations:
         engine = ScriptedEngine()
         async with agent_app(
             deps=conversation_deps,
-            plans=(conversational_plan(AGENT, loader=True),),
+            plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK, conversation=LOAD_HISTORY),),
             engines={AGENT: engine},
         ) as served:
             response = await served.client.post(
@@ -683,7 +690,7 @@ class TestConversations:
         observer = EventCollector()
         async with agent_app(
             deps=conversation_deps,
-            plans=(conversational_plan(AGENT),),
+            plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),),
             engines={AGENT: engine},
             observability=Observability([observer]),
         ) as served:
@@ -715,7 +722,7 @@ class TestConversations:
         observer = EventCollector()
         async with agent_app(
             deps=conversation_deps,
-            plans=(conversational_plan(AGENT),),
+            plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),),
             engines={AGENT: engine},
             observability=Observability([observer]),
         ) as served:
@@ -741,7 +748,9 @@ class TestConversations:
         """A malformed ``taskId`` is a shape error, like a malformed ``contextId``."""
         engine = ScriptedEngine()
         async with agent_app(
-            deps=conversation_deps, plans=(conversational_plan(AGENT),), engines={AGENT: engine}
+            deps=conversation_deps,
+            plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),),
+            engines={AGENT: engine},
         ) as served:
             response = await served.client.post(
                 f"{A2A_PREFIX}/{AGENT}",
@@ -763,7 +772,9 @@ class TestConversations:
         """A message continuing a task is refused on that ground even without a text part."""
         engine = ScriptedEngine()
         async with agent_app(
-            deps=conversation_deps, plans=(conversational_plan(AGENT),), engines={AGENT: engine}
+            deps=conversation_deps,
+            plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),),
+            engines={AGENT: engine},
         ) as served:
             body = A2AMessage("message/send", task_id="t-1").body()
             body["params"]["message"]["parts"] = []
@@ -867,7 +878,7 @@ class TestPublicationAnnouncement:
             )
         }
         plans = (
-            (conversational_plan(AGENT, loader=True),)
+            (scripted_plan(AGENT, on_output=RECORD_TURN_HOOK, conversation=LOAD_HISTORY),)
             if conversational
             else (scripted_plan(AGENT),)
         )

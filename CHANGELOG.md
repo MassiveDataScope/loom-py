@@ -948,6 +948,10 @@
 
 ## ✨ Features
 
+- **http:** `loom.http.fastapi.agents.endpoints` publishes `AgentRunRequest`, the
+  `/run` and `/stream` body, and `RUN_ERROR_STATUS`, the total table of the HTTP
+  status each run-error code answers with. The statuses are unchanged; the
+  deliberate `500`s are now listed in it.
 - **lambda:** each route of an http function in the deploy manifest carries
   `public`, the value of its declaration (`{"method": "GET", "path": "/orders/", "public": true}`),
   so an API Gateway authorizer can skip it. `manifest_version` stays 3: a field was added.

@@ -402,6 +402,10 @@ TEST_POLICIES = make(
 )
 """Test-sized limits: no retry and short timeouts, so a failing run fails fast."""
 
+UNHURRIED_POLICIES = make(PolicySpec, retries=0, tool_timeout_ms=60_000)
+"""Limits that never cut a hook or a loader: a test whose claim is not a timeout
+stays green on a host whose event loop stalls for a second."""
+
 ACTIVE_ENDPOINT = make(AgentEndpointConfig, enabled=True, auth="external")
 """An HTTP stanza in force, verified by the deployment's own authenticator."""
 
@@ -409,14 +413,47 @@ OPEN_STATE_SHAPE = StateShape(schema=None, loom_type=None)
 """The ``deps_type: dict`` waiver shape: no schema, no boundary type."""
 
 
+class DefaultedState(msgspec.Struct, forbid_unknown_fields=True):
+    """A declared state with one required field and one declared default."""
+
+    brand: str
+    km: int = 0
+
+
+class DefaultedStateModel(pydantic.BaseModel):
+    """Pydantic twin of :class:`DefaultedState`, same fields, same default."""
+
+    model_config = pydantic.ConfigDict(extra="forbid")
+
+    brand: str
+    km: int = 0
+
+
+SCHEMA_STATE_SHAPE = make(
+    StateShape, schema={"type": "object"}, loom_type=msgspec_type(DefaultedState)
+)
+"""The declared shape of :class:`DefaultedState`."""
+
+PYDANTIC_STATE_SHAPE = make(
+    StateShape, schema={"type": "object"}, loom_type=loom_type(DefaultedStateModel)
+)
+"""The declared shape of :class:`DefaultedStateModel`."""
+
+
 def scripted_plan(
     name: str = AGENT,
     *,
     capabilities: Sequence[CompiledCapability] = (),
-    policies: PolicySpec | None = None,
+    policies: PolicySpec = TEST_POLICIES,
     state: StateShape | None = None,
+    on_output: CompiledOutputHook | None = None,
+    conversation: CompiledConversation | None = None,
 ) -> AgentPlan:
-    """Build a compiled plan with a decodable output and no secret material."""
+    """Build a compiled plan with a decodable output and no secret material.
+
+    ``None`` for *state*, *on_output* or *conversation* is the plan's own
+    "not declared".
+    """
     return AgentPlan(
         name=name,
         description=f"{name} test agent",
@@ -429,8 +466,10 @@ def scripted_plan(
             loom_type=msgspec_type(dict),
         ),
         capabilities=tuple(capabilities),
-        policies=policies if policies is not None else TEST_POLICIES,
+        policies=policies,
         metadata={},
+        on_output=on_output,
+        conversation=conversation,
     )
 
 
@@ -693,30 +732,19 @@ class LoadHistory(UseCase[Any, bytes | None]):
         return await self._recorder.load(cmd, caller)
 
 
-def conversational_plan(name: str, *, hook: bool = True, loader: bool = False) -> AgentPlan:
-    """Build a plan whose ``on_output`` and ``conversation`` name the shared doubles.
+RECORD_TURN_HOOK = CompiledOutputHook(
+    usecase="conversations.record_turn_over_the_wire",
+    use_case=RecordTurn,
+    accepted=frozenset(info.name for info in msgspec.structs.fields(TurnCommand)),
+)
+"""An ``on_output`` hook running :class:`RecordTurn`."""
 
-    Args:
-        name: Agent name of the plan.
-        hook: Whether ``on_output`` names :class:`RecordTurn`.
-        loader: Whether ``conversation`` names :class:`LoadHistory`.
-    """
-    plan = scripted_plan(name)
-    if hook:
-        on_output = CompiledOutputHook(
-            usecase="conversations.record_turn_over_the_wire",
-            use_case=RecordTurn,
-            accepted=frozenset(info.name for info in msgspec.structs.fields(TurnCommand)),
-        )
-        plan = msgspec.structs.replace(plan, on_output=on_output)
-    if loader:
-        conversation = CompiledConversation(
-            usecase="conversations.load_over_the_wire",
-            use_case=LoadHistory,
-            accepted=frozenset(info.name for info in msgspec.structs.fields(HistoryCommand)),
-        )
-        plan = msgspec.structs.replace(plan, conversation=conversation)
-    return plan
+LOAD_HISTORY = CompiledConversation(
+    usecase="conversations.load_over_the_wire",
+    use_case=LoadHistory,
+    accepted=frozenset(info.name for info in msgspec.structs.fields(HistoryCommand)),
+)
+"""A ``conversation`` loader running :class:`LoadHistory`."""
 
 
 class RecordingScriptedEngine(ScriptedEngine):

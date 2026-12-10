@@ -176,7 +176,7 @@ def _wired(
     capabilities: Sequence[CompiledCapability] = (),
     mcp_clients: dict[str, StubMcpClient] | None = None,
     granted_sql: bool = False,
-    policies: PolicySpec | None = None,
+    policies: PolicySpec = TEST_POLICIES,
 ) -> tuple[UseCaseExecutor, AgentHost]:
     """Wire a real executor to a real ``AgentHost``, exactly as ``create_app`` does."""
     _, executor = compiler_and_executor
