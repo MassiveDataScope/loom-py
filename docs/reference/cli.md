@@ -37,6 +37,17 @@ reloader hangs. Without them, `loom serve` fails once with the one-line error.
 The two common causes are refused before uvicorn starts: an `--env` that is not
 an environment, and a configuration directory that does not exist.
 
+### Workers and containers
+
+Run one worker per container and scale with replicas. Each worker is a
+separate process with its own Prometheus counters, and loom has no Prometheus
+multiprocess support. With `--workers` above one and
+`observability.prometheus.enabled: true`, a scrape of the metrics path is
+answered by whichever worker takes it, so the numbers are partial and jump
+between scrapes. `loom serve` prints this warning once, on stderr, before
+uvicorn starts, and starts the workers anyway; it prints nothing with one
+worker or with metrics disabled.
+
 Any other server option (timeouts, TLS, proxy headers) is uvicorn's: run
 `uvicorn --factory loom.http.fastapi.app:create_app` with the same
 `LOOM_CONFIG_DIR` and `LOOM_ENV` variables.

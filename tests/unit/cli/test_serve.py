@@ -17,6 +17,14 @@ runner = CliRunner()
 FACTORY_CALL: dict[str, Any] = {"factory": True, "log_config": None}
 
 
+METRICS_ENABLED = "observability: {prometheus: {enabled: true}}\n"
+WORKERS_WARNING = (
+    "warning: with --workers 2, each worker keeps its own Prometheus metrics, so a "
+    "scrape answers with the numbers of one worker only; run one worker per container "
+    "and scale with replicas.\n"
+)
+
+
 class TestServe:
     @pytest.mark.parametrize(
         ("arguments", "options", "variables"),
@@ -105,3 +113,46 @@ class TestServe:
         assert result.exit_code == 2
         assert refusal in result.output
         assert server.calls == []
+
+    @pytest.mark.parametrize(
+        ("options", "base_yaml", "expected_stderr"),
+        [
+            pytest.param(
+                ["--workers", "2"],
+                METRICS_ENABLED,
+                WORKERS_WARNING,
+                id="several-workers-with-metrics",
+            ),
+            pytest.param(["--workers", "1"], METRICS_ENABLED, "", id="one-worker"),
+            pytest.param(
+                ["--workers", "2"],
+                "observability: {prometheus: {enabled: false}}\n",
+                "",
+                id="metrics-disabled",
+            ),
+            pytest.param(
+                ["--workers", "2"],
+                "observability: [not, a, section]\n",
+                "",
+                id="config-does-not-load",
+            ),
+            pytest.param(
+                ["--workers", "2", "--reload"], METRICS_ENABLED, "", id="reload-ignores-workers"
+            ),
+        ],
+    )
+    def test_several_workers_with_metrics_warn_once_on_stderr(
+        self,
+        server: RecordingServer,
+        tmp_path: Path,
+        options: list[str],
+        base_yaml: str,
+        expected_stderr: str,
+    ) -> None:
+        (tmp_path / "base.yaml").write_text(base_yaml, encoding="utf-8")
+
+        result = runner.invoke(app, ["serve", str(tmp_path), *options])
+
+        assert result.exit_code == 0, result.output
+        assert (result.stdout, result.stderr) == ("", expected_stderr)
+        assert len(server.calls) == 1

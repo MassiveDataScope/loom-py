@@ -426,7 +426,26 @@ LOOM_ENV=development uvicorn --factory loom.http.fastapi.app:create_app
 
 The factory reads `base.yaml`, then `<LOOM_ENV>.yaml`, from `./config` or
 `LOOM_CONFIG_DIR`. uvicorn prints its own log lines in its own format;
-a later release adds `loom serve` for one format.
+`loom serve` (below) starts the same factory with loom's format.
+
+### Local development
+
+```bash
+loom serve config --env development --reload
+```
+
+- Set the log level in `config/development.yaml`:
+
+  ```yaml
+  observability:
+    log:
+      level: DEBUG
+  ```
+
+- If the configuration is broken, the reloader hangs instead of exiting with
+  the error. Stop it with `Ctrl+C`, fix the file and start it again.
+- There is no debug mode that returns tracebacks in HTTP responses, by design:
+  a response never leaks internals. Read the traceback in the logs.
 
 For larger projects, list the packages that contain application components:
 

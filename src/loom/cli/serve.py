@@ -14,12 +14,20 @@ from typing import Annotated, Final
 import typer
 
 from loom.cli.check import EnvOption
+from loom.connections.resolvers import with_built_in_resolvers
+from loom.core.config.application import LoadedConfig
 from loom.core.config.errors import ConfigError
 from loom.core.environment import scoped_loom_variable
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
+from loom.core.observability.config import ObservabilityConfig
 
 APPLICATION_FACTORY: Final = "loom.http.fastapi.app:create_app"
 INSTALL_HINT: Final = 'loom serve needs the rest extra: pip install "loom-kernel[rest]"'
+WORKERS_METRICS_WARNING: Final = (
+    "warning: with --workers {workers}, each worker keeps its own Prometheus metrics, so a "
+    "scrape answers with the numbers of one worker only; run one worker per container and "
+    "scale with replicas."
+)
 
 ConfigDirArgument = Annotated[
     Path | None,
@@ -73,6 +81,8 @@ def serve(
             for name, value in exported.items():
                 if value is not None:
                     scope.enter_context(scoped_loom_variable(name, str(value)))
+            if not reload:
+                warn_when_workers_split_metrics(workers)
             uvicorn.run(
                 APPLICATION_FACTORY,
                 factory=True,
@@ -85,3 +95,20 @@ def serve(
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
+
+
+def warn_when_workers_split_metrics(workers: int) -> None:
+    """Print one warning to stderr when several workers would each keep their own metrics.
+
+    Reads the configuration the workers will read. A configuration that does
+    not load prints nothing: the workers report it.
+    """
+    if workers <= 1:
+        return
+    try:
+        loaded = LoadedConfig.from_sources(resolvers=with_built_in_resolvers())
+        metrics_enabled = ObservabilityConfig.from_context(loaded.config).prometheus.enabled
+    except ConfigError:
+        return
+    if metrics_enabled:
+        typer.echo(WORKERS_METRICS_WARNING.format(workers=workers), err=True)

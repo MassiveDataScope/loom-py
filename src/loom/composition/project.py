@@ -15,7 +15,7 @@ from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.cache.wiring import CacheGateways
-from loom.core.config import ConfigContext, ConfigResolver, ConfigSection
+from loom.core.config import ConfigContext, ConfigResolver
 from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.environment import Environment, select_config_sources
@@ -114,9 +114,7 @@ class Project:
         Raises:
             ConfigError: When the configuration is incomplete or invalid.
         """
-        observability_config = loaded.config.section_or_default(
-            ConfigSection.OBSERVABILITY, ObservabilityConfig, ObservabilityConfig()
-        )
+        observability_config = ObservabilityConfig.from_context(loaded.config)
         app_cfg = AppConfig.from_config(loaded.config)
         observability = Observability.from_config(
             observability_config,
