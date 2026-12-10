@@ -163,10 +163,14 @@ Use `requires_roles` for "who may reach this endpoint" and `Caller()` for "what 
 caller may see". They compose: a route can require a role and the use case can still
 narrow the data to the caller's own rows.
 
+(rest-public-routes)=
+
 ## Public routes
 
 A route that must be served without credentials declares it on the route; an
-auto-CRUD interface names the operations it opens:
+auto-CRUD interface names the operations it opens. FastAPI and Lambda HTTP serve it
+the same way: the one authentication middleware both mount lets the request through
+without authenticating it, and the use case runs as the anonymous caller.
 
 ```python
 class ProductsInterface(RestInterface[Product]):
@@ -207,10 +211,27 @@ app:
   dependency) and `current_identity()` read in a use case body. Both see no caller and
   fail closed at run time.
 
-```{note}
-Declaration only: a declared public route is served without credentials from a later
-release; until then it is authenticated like any other route.
-```
+What a public route opens, and what it does not:
+
+- **One method.** A public `GET /products/{id}` opens `GET` requests that template
+  matches; `DELETE /products/{id}` still needs a token.
+- **A token is ignored, not verified.** A request to a public route is never
+  authenticated: an expired or forged token gets the same answer as no token, and the
+  use case sees the anonymous caller.
+- **Every other route keeps its lock.** Starlette serves the first route that matches a
+  request, so a public template can let through a request that a private route declared
+  earlier answers (`GET /products/{sku}` before the public `GET /products/{id}`). In an
+  application that authenticates, that private route answers `401` to an anonymous
+  caller instead of running. An application without authentication serves every route
+  anonymously, as before.
+- **Start-up refuses what it can see.** A private literal route a public template
+  admits (`GET /products/export` beside the public `GET /products/{id}`), a second route
+  answering a public literal path, a route without a path (a `Host`) while anything is
+  served without credentials, and an identity-bound SQL endpoint a public route admits.
+- **Routes added after `create_app` returns are not checked**, and adding a public path
+  after start-up is refused.
+- Do not list a loom route in `exclude_paths`: declare it `public`. An excluded path is
+  opened for every method, and the route itself still refuses an anonymous caller.
 
 ---
 
@@ -427,7 +448,10 @@ because none of it knows what a token is.
 
 ### Paths served without authentication
 
-Left unset, `exclude_paths` follows the paths the application actually publishes —
+`exclude_paths` is for paths loom does not declare as routes, such as a hand-added
+endpoint or a mounted sub-application; a loom route is opened with
+{ref}`public <rest-public-routes>`. Left unset, `exclude_paths` follows the paths the application
+actually publishes —
 `docs_url`, `redoc_url`, `openapi_url`, the metrics endpoint when enabled and
 `/health` — instead of a hardcoded list that goes stale the moment an operator moves
 Swagger. An explicit list replaces that detection entirely, so it must name `/health`

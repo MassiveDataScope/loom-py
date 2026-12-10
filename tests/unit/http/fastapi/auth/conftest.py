@@ -30,7 +30,7 @@ def guarded_app(exclusions: AuthExclusions) -> FastAPI:
     app = FastAPI()
     make(
         ResolvedAuth, authenticator=RefusingAuthenticator(), exclusions=exclusions, jwt_config=None
-    ).mount(app)
+    ).mount(app, ())
     return app
 
 

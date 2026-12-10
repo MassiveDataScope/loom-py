@@ -30,6 +30,33 @@
   Authentication excludes a path for every method, so a second route at an
   excluded path (an `auth: external` SQL endpoint at `/docs`, a `POST` beside the
   metrics scrape) was served without credentials.
+- **http:** in an application that authenticates, a REST route not declared
+  `public` answers `401` to an anonymous caller, even when the middleware let
+  the request through. This is the second lock behind public templates
+  (Starlette serves the first route that matches, so a public `GET
+  /products/{id}` can let through a request a private `GET /products/{sku}`
+  declared earlier answers). What changes:
+  - a loom route listed in `exclude_paths` answers `401` without a token.
+    **Migration:** declare the route `public` and remove it from the list;
+    `exclude_paths` is for paths loom does not declare;
+  - a custom authenticator that accepts a request as the anonymous identity
+    (`Identity(subject="")`) gets `401` on every route not declared public.
+  Applications without authentication are unchanged.
+- **http:** start-up refuses a top-level route without a path (a Starlette
+  `Host`) while any request is served without credentials: it can answer any
+  path, the opened ones included.
+- **http:** `AuthExclusions.refuse(subject, path)` is
+  `refuse(subject, method, path)`, and also refuses a request a public route
+  admits. `RestDeclaration.mount_request_stack(app, routes, *, scrape_app=None)`
+  and `ResolvedAuth.mount(app, routes)` take the compiled routes the
+  application serves, and open the public ones. `AuthenticationMiddleware`
+  accepts, as `exclude_paths`, an `AnonymousRequests` that decides by method
+  and path; a plain sequence of paths keeps its meaning.
+  `RouteBinding.from_compiled_route` requires `authenticates`, and
+  `CompiledApi.from_kernel` and `FastAPIRouter` accept it (default `False`: an
+  application without authentication).
+  **Migration:** pass the method the endpoint answers, and the compiled routes
+  (`CompiledApi.routes`, or `()` when the application serves none).
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.
@@ -869,9 +896,19 @@
   operations, `public = ("list", "get")`. YAML mirrors both
   (`app.rest.interfaces.<name>.public: [list, get]` and `public: true` on a
   route). There is no interface-wide switch: a later addition to `include` is
-  never published by accident. **Declaration only: a declared public route is
-  served without credentials from a later release; until then it is
-  authenticated like any other route.** Refused at start-up:
+  never published by accident. **Public routes:** FastAPI and Lambda HTTP serve
+  a public route without credentials, by method and template, through the one
+  authentication middleware both mount: a public `GET /products/{id}` does not
+  open `DELETE /products/{id}`. A token sent to a public route is ignored, not
+  verified, and the use case runs as the anonymous caller. Start-up also
+  refuses a private literal route a public template admits, naming both:
+  ```
+  Public route (GET, '/products/{product_id}') admits the path of the private
+  route (GET, '/products/export'): a request for it would pass authentication
+  without credentials. ...
+  ```
+  a second route answering a public literal path, and an identity-bound SQL
+  endpoint a public route admits. Refused at start-up as well:
   - `public` naming an operation the interface does not generate (outside
     `include`, unknown, or a `/{id}` operation over a composite key), or
     `public` on an interface that generates no CRUD route;

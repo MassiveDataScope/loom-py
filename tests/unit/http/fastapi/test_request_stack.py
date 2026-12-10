@@ -44,7 +44,7 @@ class TestRequestObservabilityStack:
     def test_the_request_stack_always_mounts_the_trace_middleware(self) -> None:
         app = FastAPI()
 
-        self._declaration().mount_request_stack(app)
+        self._declaration().mount_request_stack(app, ())
 
         assert TraceIdMiddleware in [m.cls for m in app.user_middleware]
 
@@ -52,7 +52,7 @@ class TestRequestObservabilityStack:
         app = FastAPI()
         declared = self._declaration(make(CorsConfig, allow_origins=("https://app.example",)))
 
-        declared.mount_request_stack(app, scrape_app=app)
+        declared.mount_request_stack(app, (), scrape_app=app)
 
         outer_to_inner: list[Any] = [m.cls for m in app.user_middleware]
         assert outer_to_inner == [

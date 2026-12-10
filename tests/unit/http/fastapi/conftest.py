@@ -30,6 +30,7 @@ from tests.unit.http.fastapi.doubles import (
     GetHealth,
     LabelledRecord,
     ProbedBackend,
+    ServeConfig,
     ServeSource,
 )
 
@@ -138,15 +139,25 @@ _RUNTIME_CLIENTS: dict[str, Callable[[str, ExitStack], TestClient | LambdaTestCl
 
 
 @pytest.fixture(params=list(_RUNTIME_CLIENTS))
-def serve(request: pytest.FixtureRequest, fixture_project: ProjectFactory) -> Iterator[ServeSource]:
-    """Serve a project's source through each runtime; close every client and app at the end."""
+def serve_config(request: pytest.FixtureRequest) -> Iterator[ServeConfig]:
+    """Serve a configuration through each runtime; close every client and app at the end."""
     client_of = _RUNTIME_CLIENTS[request.param]
     with ExitStack() as stack:
 
-        def open_client(source: str) -> TestClient | LambdaTestClient:
-            return client_of(fixture_project(source=source), stack)
+        def open_client(path: str) -> TestClient | LambdaTestClient:
+            return client_of(path, stack)
 
         yield open_client
+
+
+@pytest.fixture
+def serve(serve_config: ServeConfig, fixture_project: ProjectFactory) -> ServeSource:
+    """Serve a project's source through each runtime."""
+
+    def open_client(source: str) -> TestClient | LambdaTestClient:
+        return serve_config(fixture_project(source=source))
+
+    return open_client
 
 
 @pytest.fixture

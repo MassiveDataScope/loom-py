@@ -224,12 +224,15 @@ class CompiledApi:
         factory: Builds the use case of each request.
         executor: Drives the use-case pipeline.
         defaults: Policy used to resolve the compiled routes.
+        authenticates: Whether the application authenticates its callers; a
+            route not declared ``public`` then refuses an anonymous one.
     """
 
     routes: tuple[CompiledRoute, ...]
     factory: UseCaseFactory
     executor: UseCaseExecutor
     defaults: RestApiDefaults
+    authenticates: bool = False
 
     @classmethod
     def from_kernel(
@@ -238,8 +241,16 @@ class CompiledApi:
         routes: RouteSelection,
         *,
         defaults: RestApiDefaults | None = None,
+        authenticates: bool = False,
     ) -> CompiledApi:
         """Compile *routes* against *kernel*, as every HTTP transport serves them.
+
+        Args:
+            kernel: The kernel compiling the use cases of *routes*.
+            routes: The selected routes.
+            defaults: Policy resolving the routes; :class:`RestApiDefaults` when
+                ``None``.
+            authenticates: Whether the application authenticates its callers.
 
         Raises:
             TypeError: If *routes* is not a ``RouteSelection``.
@@ -269,6 +280,7 @@ class CompiledApi:
             factory=kernel.factory,
             executor=kernel.executor,
             defaults=policy,
+            authenticates=authenticates,
         )
 
     def mount_fastapi(
@@ -286,9 +298,9 @@ class CompiledApi:
         for mw_class in reversed(middleware):
             app.add_middleware(mw_class)
 
-        component_registry = FastAPIRouter(app, self.factory, self.executor, runtime).mount(
-            self.routes
-        )
+        component_registry = FastAPIRouter(
+            app, self.factory, self.executor, runtime, authenticates=self.authenticates
+        ).mount(self.routes)
         if component_registry:
             self._register_openapi_components(app, component_registry)
 
@@ -326,8 +338,13 @@ class RestDeclaration:
     middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
 
     def compile(self, kernel: Kernel) -> CompiledApi:
-        """Compile the served routes with this application's defaults."""
-        return CompiledApi.from_kernel(kernel, self.routes, defaults=self.rest.defaults)
+        """Compile the served routes with this application's defaults and authentication."""
+        return CompiledApi.from_kernel(
+            kernel,
+            self.routes,
+            defaults=self.rest.defaults,
+            authenticates=self.auth.authenticator is not None,
+        )
 
     def build_introspection(self, ai: AiWiring) -> AppIntrospection:
         """Build the self-description of the application under construction.
@@ -354,10 +371,15 @@ class RestDeclaration:
     def mount_request_stack(
         self,
         app: Starlette,
+        routes: Sequence[CompiledRoute],
         *,
         scrape_app: FastAPI | None = None,
     ) -> None:
         """Mount the request middlewares every HTTP transport serves, in their one order.
+
+        The *routes* declared ``public`` are served without credentials,
+        by method and template, from here: FastAPI and Lambda HTTP open them
+        through this one call.
 
         Each call wraps the previous one: from the outside in, CORS, metrics,
         request tracing, the body cap, authentication, and configured
@@ -370,11 +392,12 @@ class RestDeclaration:
 
         Args:
             app: Application to mutate.
+            routes: The compiled routes *app* serves.
             scrape_app: The FastAPI application serving the Prometheus endpoint.
         """
         for middleware in reversed(self.middleware):
             app.add_middleware(middleware)
-        self.auth.mount(app)
+        self.auth.mount(app, routes)
         app.add_middleware(BodySizeLimitMiddleware, max_bytes=self.rest.max_body_bytes)
         app.add_middleware(TraceIdMiddleware)
         if scrape_app is not None:
@@ -550,7 +573,8 @@ class FastAPIRuntime:
             async with application.running():
                 yield
 
-        app = declared.compile(application.kernel).mount_fastapi(
+        api = declared.compile(application.kernel)
+        app = api.mount_fastapi(
             observability=application.observability,
             title=rest_cfg.title,
             version=rest_cfg.version,
@@ -560,7 +584,7 @@ class FastAPIRuntime:
             lifespan=lifespan,
         )
         auth.exclusions.open_by_default(*rest_cfg.documentation_paths)
-        declared.mount_request_stack(app, scrape_app=app)
+        declared.mount_request_stack(app, api.routes, scrape_app=app)
         mount_health(app, application.readiness_probes(), auth.exclusions)
         if declared.sql is not None:
             declared.sql.mount_on(app, application.sql.service, application.observability)

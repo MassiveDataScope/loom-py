@@ -3,10 +3,11 @@
 Pure ASGI middleware — no FastAPI or Starlette dependency.  Compatible with
 any ASGI-compliant framework and server.
 
-The middleware owns the request-scoped concerns (path exclusions, the ``401``
-response, and the identity context lifecycle) while the mechanism owns
-verification.  Splitting them is what lets an application swap JWT for mutual
-TLS without touching a single authorization rule.
+The middleware owns the request-scoped concerns (which requests are served
+without credentials, the ``401`` response, and the identity context lifecycle)
+while the mechanism owns verification.  Splitting them is what lets an
+application swap JWT for mutual TLS without touching a single authorization
+rule.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, Iterable
 from http import HTTPStatus
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from loom.core.errors.codes import ErrorCode
 from loom.core.identity import reset_identity, set_identity
@@ -47,10 +48,23 @@ _UNAVAILABLE = HttpErrorResponse(
 _logger = logging.getLogger(__name__)
 
 
+@runtime_checkable
+class AnonymousRequests(Protocol):
+    """Which requests an application serves without credentials.
+
+    Asked before authentication on every HTTP request, so an answer costs
+    no more than a set lookup and the few patterns a public route declares.
+    """
+
+    def admits(self, method: str, path: str) -> bool:
+        """Whether the request *method* *path* is served without credentials."""
+        ...
+
+
 class AuthenticationMiddleware:
     """Authenticates every HTTP request through a pluggable mechanism.
 
-    On each HTTP request whose path is not excluded:
+    On each HTTP request it does not serve without credentials:
 
     1. Builds :class:`~loom.http.auth.abc.RequestCredentials` from the ASGI
        scope.
@@ -71,12 +85,17 @@ class AuthenticationMiddleware:
        with the standard error body and a fixed message, and logs the cause at
        ``WARNING``.  Any other exception propagates unchanged.
 
+    A request served without credentials is never authenticated, even when it
+    carries a token: it runs as the anonymous caller.
+
     Non-HTTP scopes (WebSocket, lifespan) are passed through unchanged.
 
     Args:
         app: The ASGI application to wrap.
         authenticator: Mechanism that verifies callers.
-        exclude_paths: Exact request paths served without authentication.
+        exclude_paths: The requests served without authentication: exact
+            paths, for every method, or an :class:`AnonymousRequests` that
+            decides by method and path.
 
     Example::
 
@@ -92,15 +111,20 @@ class AuthenticationMiddleware:
         app: _ASGIApp,
         *,
         authenticator: Authenticator,
-        exclude_paths: Iterable[str] = (),
+        exclude_paths: Iterable[str] | AnonymousRequests = (),
     ) -> None:
         self._app = app
         self._authenticator = authenticator
-        self._exclude_paths = frozenset(exclude_paths)
+        self._admits: Callable[[str, str], bool]
+        if isinstance(exclude_paths, AnonymousRequests):
+            self._admits = exclude_paths.admits
+        else:
+            paths = frozenset(exclude_paths)
+            self._admits = lambda _method, path: path in paths
 
     async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
         """Authenticate the request, then delegate to the wrapped application."""
-        if scope["type"] != _HTTP_SCOPE or scope["path"] in self._exclude_paths:
+        if scope["type"] != _HTTP_SCOPE or self._admits(scope["method"], scope["path"]):
             await self._app(scope, receive, send)
             return
 

@@ -108,7 +108,7 @@ class TestHttpContract:
 
         assert (reply.status, reply.json()) == (401, _UNAUTHENTICATED)
 
-    def test_an_excluded_path_is_served_without_a_token(self, served: Client) -> None:
+    def test_a_public_route_is_served_without_a_token(self, served: Client) -> None:
         reply = served("POST", PUBLIC_PATH)
 
         assert (reply.status, reply.json()) == (200, {"subject": ""})

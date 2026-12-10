@@ -59,7 +59,7 @@ class ServedError:
         harness.inject_repo(ServedOrder, InMemoryRepository(ServedOrder))
         harness.force_error(ServedOrder, "get_by_id", error)
         client = harness.build_app(interfaces=[ServedOrderInterface])
-        self._declaration.mount_request_stack(client.app)  # type: ignore[arg-type]
+        self._declaration.mount_request_stack(client.app, ())  # type: ignore[arg-type]
         return client
 
     def get(self, error: CodedError) -> Any:

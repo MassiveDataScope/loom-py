@@ -77,6 +77,12 @@ class ServeSource(Protocol):
     def __call__(self, source: str) -> TestClient | LambdaTestClient: ...
 
 
+class ServeConfig(Protocol):
+    """A client of the app the configuration at *path* declares, for the runtime under test."""
+
+    def __call__(self, path: str) -> TestClient | LambdaTestClient: ...
+
+
 class GetHealth(Protocol):
     """The status code and JSON body *app* answers ``GET`` :data:`HEALTH_PATH` with.
 

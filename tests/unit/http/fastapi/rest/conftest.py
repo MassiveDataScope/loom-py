@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import types
 from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.routing import Route
@@ -27,13 +29,16 @@ from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
-from loom.testing import make
+from loom.testing import LambdaTestClient, make
 from tests.helpers.asgi import HeaderIdentityMiddleware
 from tests.helpers.compiled_routes import MountedApp, SelectRoutes
+from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.helpers.openapi import InterfaceDocument, OpenApiDocument
-from tests.unit.http.doubles import AsgiClient
+from tests.unit.http.doubles import AsgiClient, JwtSection
+from tests.unit.http.fastapi.doubles import ServeConfig
 from tests.unit.http.fastapi.rest.doubles import (
     INTERNAL_TOKEN,
+    PUBLIC_APP_SOURCE,
     EntryClient,
     InterfaceFor,
     ItemsClient,
@@ -235,3 +240,29 @@ def openapi_document(mounted_app: MountedApp) -> InterfaceDocument:
         return OpenApiDocument.served_by(TestClient(mounted_app(interface)))
 
     return read
+
+
+@pytest.fixture
+def public_project(fixture_project: ProjectFactory, jwt_section: JwtSection) -> str:
+    """:data:`PUBLIC_APP_SOURCE` under JWT, plus ``/yaml-items``: its auto-CRUD declared in YAML."""
+    path = Path(
+        fixture_project(source=PUBLIC_APP_SOURCE, rest={**NO_DOCS, "auth": {"jwt": jwt_section()}})
+    )
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config["app"]["rest"]["interfaces"] = {
+        "yaml_items": {
+            "prefix": "/yaml-items",
+            "auto": True,
+            "model": f"{config['app']['packages'][0]}:Item",
+            "include": ["create", "get", "list"],
+            "public": ["list", "get"],
+        }
+    }
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    return str(path)
+
+
+@pytest.fixture
+def public_client(serve_config: ServeConfig, public_project: str) -> TestClient | LambdaTestClient:
+    """A client of :func:`public_project`, served by each runtime."""
+    return serve_config(public_project)

@@ -8,7 +8,7 @@ from collections.abc import Callable
 import pytest
 from fastapi import FastAPI
 from starlette.responses import PlainTextResponse
-from starlette.routing import Mount, Route
+from starlette.routing import Host, Mount, Route
 
 from loom.core.config.errors import ConfigError
 from loom.http.auth.middleware import AuthenticationMiddleware
@@ -96,7 +96,8 @@ class TestAuthExclusions:
             ConfigError,
             match=re.escape(
                 "Authentication exclusions must be verified before the ASGI middleware "
-                "stack is built: the authentication middleware has already copied them."
+                "stack is built: the authentication middleware already serves requests "
+                "with them."
             ),
         ):
             exclusions.verify(guarded_app)
@@ -202,3 +203,95 @@ class TestAuthExclusions:
             ),
         ):
             exclusions.verify(guarded_app)
+
+    def test_a_public_template_admitting_a_private_route_aborts_startup(
+        self, exclusions: AuthExclusions, guarded_app: FastAPI
+    ) -> None:
+        @guarded_app.get("/products/export")
+        async def export() -> str:
+            return "csv"
+
+        exclusions.open_route("GET", "/products/{product_id}")
+
+        with pytest.raises(
+            ConfigError,
+            match="^"
+            + re.escape(
+                "Public route (GET, '/products/{product_id}') admits the path of the private "
+                "route (GET, '/products/export'): a request for it would pass authentication "
+                "without credentials. Declare the private route under a path the template "
+                "cannot match, or declare it public."
+            )
+            + "$",
+        ):
+            exclusions.verify(guarded_app)
+
+    def test_a_public_literal_route_another_route_answers_aborts_startup(
+        self, exclusions: AuthExclusions, guarded_app: FastAPI
+    ) -> None:
+        """Starlette serves the first route declared, so the public one may not answer."""
+
+        @guarded_app.get("/featured", name="private_featured")
+        async def private_featured() -> str:
+            return "private"
+
+        @guarded_app.get("/featured", name="public_featured")
+        async def public_featured() -> str:
+            return "public"
+
+        exclusions.open_route("GET", "/featured")
+
+        with pytest.raises(
+            ConfigError,
+            match="^"
+            + re.escape(
+                "Route (GET, '/featured') is public, but 2 routes answer it: "
+                "'private_featured', 'public_featured': every one of them would be served "
+                "without credentials. Declare the other routes under another path."
+            )
+            + "$",
+        ):
+            exclusions.verify(guarded_app)
+
+    def test_a_route_without_a_path_aborts_startup_while_anything_is_opened(
+        self, exclusions: AuthExclusions, guarded_app: FastAPI
+    ) -> None:
+        guarded_app.router.routes.append(Host("api.example", app=PlainTextResponse("ok")))
+
+        with pytest.raises(
+            ConfigError,
+            match="^"
+            + re.escape(
+                "The application mounts Host 'api.example', a route without a path that can "
+                "answer any request, while some requests are served without credentials: it "
+                "would answer them without credentials too. Mount it under a path, or serve "
+                "every request with credentials."
+            )
+            + "$",
+        ):
+            exclusions.verify(guarded_app)
+
+    def test_an_endpoint_a_public_template_admits_is_refused(
+        self, exclusions: AuthExclusions
+    ) -> None:
+        exclusions.open_route("POST", "/query/{name}")
+
+        with pytest.raises(
+            ConfigError,
+            match="^"
+            + re.escape(
+                "SQL connection 'analytics': the endpoint (POST, '/query/analytics') is admitted "
+                "by the public route (POST, '/query/{name}'), which would serve it without "
+                "authentication. Declare that route under a path that cannot match the endpoint."
+            )
+            + "$",
+        ):
+            exclusions.refuse("SQL connection 'analytics'", "POST", "/query/analytics")
+
+    def test_a_public_route_admits_its_own_method_only(self, exclusions: AuthExclusions) -> None:
+        """The route's own lock hides this over HTTP; a route without one would not."""
+        exclusions.open_route("GET", "/products/{product_id}")
+
+        admitted = [exclusions.admits(method, "/products/7") for method in ("GET", "DELETE")]
+
+        assert admitted == [True, False]

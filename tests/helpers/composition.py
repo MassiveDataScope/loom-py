@@ -145,9 +145,7 @@ class ConfigPingUseCase(UseCase[ConfigRecord, str]):
 
 class ConfigPingInterface(RestInterface[str]):
     prefix = "{prefix}"
-    routes = (
-        RestRoute(use_case=ConfigPingUseCase, method="GET", path="{route_path}", public={public}),
-    )
+    routes = (RestRoute(use_case=ConfigPingUseCase, method="GET", path="{route_path}"),)
 '''
 
 _CACHED_MODEL_SOURCE = '''
@@ -203,7 +201,6 @@ def write_project(
     identity: dict[str, Any] | None = None,
     prefix: str = "/ping",
     route_path: str = "/",
-    public: bool = False,
     id_field: str = _AUTOINCREMENT_ID_FIELD,
     with_cached_model: bool = False,
     source: str | None = None,
@@ -226,7 +223,6 @@ def write_project(
         identity: Contents of the ``identity`` section; ``None`` omits it.
         prefix: Prefix of the generated REST interface.
         route_path: Path of its single route, relative to *prefix*.
-        public: Whether that route declares ``public``.
         id_field: Source line declaring the fixture model's primary key.
         with_cached_model: Add a second model served by a ``@cached``
             SQLAlchemy repository that counts its reads in ``CACHED_READS``,
@@ -241,9 +237,7 @@ def write_project(
         f"{_MODULE_PREFIX}_{_NON_IDENTIFIER.sub('_', f'{tmp_path.parent.name}_{tmp_path.name}')}"
     )
     if source is None:
-        source = _APP_SOURCE.format(
-            prefix=prefix, route_path=route_path, public=public, id_field=id_field
-        )
+        source = _APP_SOURCE.format(prefix=prefix, route_path=route_path, id_field=id_field)
     if with_cached_model:
         source += _CACHED_MODEL_SOURCE.format(cached_prefix=CACHED_RECORDS_PREFIX)
     package = tmp_path / module
@@ -291,7 +285,6 @@ class ProjectFactory(Protocol):
         identity: dict[str, Any] | None = ...,
         prefix: str = ...,
         route_path: str = ...,
-        public: bool = ...,
         id_field: str = ...,
         with_cached_model: bool = ...,
         source: str | None = ...,

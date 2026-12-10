@@ -77,14 +77,15 @@ class SqlExposure:
         """Mount one endpoint per opted-in connection on *app*, then warn about each.
 
         The exclusions are read here, at mount: an identity-bound endpoint must
-        not be one of them. They must still be open: a route added after
+        not be excluded, nor admitted by a public route. They must still be
+        open: a route added after
         :meth:`~loom.http.fastapi.auth.exclusions.AuthExclusions.verify` (after
         ``create_app`` returns) is never checked against them. The startup
         warnings name the caller of this method.
 
         Raises:
-            ConfigError: When the exclusions were already verified, or the path
-                of an identity-bound endpoint is excluded from authentication.
+            ConfigError: When the exclusions were already verified, or a request
+                to an identity-bound endpoint is served without credentials.
         """
         exclusions = self.auth.exclusions
         exclusions.require_open("SQL endpoints mounted now would not be checked against them")
@@ -92,7 +93,9 @@ class SqlExposure:
             connection = self.config.connections[name]
             endpoint = connection.sql_endpoint
             if endpoint.is_identity_bound:
-                exclusions.refuse(f"SQL connection {name!r}", endpoint.mount_path(name))
+                exclusions.refuse(
+                    f"SQL connection {name!r}", SqlEndpoint.METHOD, endpoint.mount_path(name)
+                )
             SqlEndpoint(
                 name=name,
                 connection=connection,

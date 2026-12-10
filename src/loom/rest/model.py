@@ -114,12 +114,13 @@ class RestRoute:
             column of a type a token can carry, or the route serves offset
             pages only (``pagination_mode`` offset and
             ``allow_pagination_override=False``).
-        public: Whether the route is served without credentials, its use
-            case running as the anonymous caller.  A public route declares no
+        public: Whether the route is served without credentials, for its own
+            method only, its use case running as the anonymous caller even
+            when the request carries a token.  A public route declares no
             ``requires_roles``, here or on its interface, and its use case no
-            ``Caller()``; start-up refuses either.  Declaration only: a
-            declared public route is served without credentials from a later
-            release; until then it is authenticated like any other route.
+            ``Caller()``; start-up refuses either.  In an application that
+            authenticates, a route not declared public refuses an anonymous
+            caller with ``401``.
 
     Example::
 

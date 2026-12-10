@@ -276,7 +276,12 @@ class _DeclaredQuery:
 
 @dataclass(frozen=True, slots=True)
 class RouteBinding:
-    """Per-route facts resolved once at startup and read on every request."""
+    """Per-route facts resolved once at startup and read on every request.
+
+    ``requires_caller`` is the route's own lock: in an application that
+    authenticates, a route not declared ``public`` refuses an anonymous
+    caller even when a public route's template let the request through.
+    """
 
     compiled_route: CompiledRoute
     use_case_type: type[Any]
@@ -285,10 +290,18 @@ class RouteBinding:
     has_input_binding: bool
     declared_query: _DeclaredQuery | None
     filter_values: _FilterValues
+    requires_caller: bool
 
     @classmethod
-    def from_compiled_route(cls, compiled_route: CompiledRoute) -> RouteBinding:
-        """Resolve the request-time facts of one compiled route."""
+    def from_compiled_route(
+        cls, compiled_route: CompiledRoute, *, authenticates: bool
+    ) -> RouteBinding:
+        """Resolve the request-time facts of one compiled route.
+
+        Args:
+            compiled_route: The route to serve.
+            authenticates: Whether the application authenticates its callers.
+        """
         uc_type = compiled_route.route.use_case
         plan = getattr(uc_type, "__execution_plan__", None)
         query_binding = plan.query_binding if plan is not None else None
@@ -321,6 +334,7 @@ class RouteBinding:
             has_input_binding=plan is not None and plan.input_binding is not None,
             declared_query=declared_query,
             filter_values=_FilterValues.from_fields(compiled_route.filter_fields),
+            requires_caller=authenticates and not compiled_route.route.public,
         )
 
     def signature(self) -> inspect.Signature:
@@ -514,7 +528,16 @@ class RouteHandler:
         self._observability = observability
 
     def _authorize(self, identity: Identity) -> None:
-        """Require any declared role and audit a denial before refusing the request."""
+        """Require a caller where the route does, then any declared role.
+
+        Raises:
+            Unauthenticated: When the route requires a caller and *identity*
+                is anonymous.
+            Forbidden: When *identity* holds none of the required roles; the
+                denial is audited first.
+        """
+        if self._binding.requires_caller:
+            identity.require_subject()
         compiled_route = self._binding.compiled_route
         required_roles = compiled_route.effective_requires_roles
         route = compiled_route.full_path
@@ -607,7 +630,15 @@ class RouteHandler:
 
 
 class FastAPIRouter:
-    """Bind the compiled routes and their dependencies to a FastAPI application."""
+    """Bind the compiled routes and their dependencies to a FastAPI application.
+
+    Args:
+        app: The application the routes are added to.
+        factory: Builds the use case of each request.
+        executor: Drives the use-case pipeline.
+        observability: Runtime that opens one span per request.
+        authenticates: Whether *app* authenticates its callers.
+    """
 
     def __init__(
         self,
@@ -615,11 +646,14 @@ class FastAPIRouter:
         factory: UseCaseFactory,
         executor: UseCaseExecutor,
         observability: Observability,
+        *,
+        authenticates: bool = False,
     ) -> None:
         self._app = app
         self._factory = factory
         self._executor = executor
         self._observability = observability
+        self._authenticates = authenticates
 
     def mount(self, compiled_routes: Sequence[CompiledRoute]) -> dict[str, Any]:
         """Register routes in order and return their shared OpenAPI components."""
@@ -627,7 +661,7 @@ class FastAPIRouter:
 
         for cr in compiled_routes:
             handler = RouteHandler(
-                RouteBinding.from_compiled_route(cr),
+                RouteBinding.from_compiled_route(cr, authenticates=self._authenticates),
                 self._factory,
                 self._executor,
                 self._observability,

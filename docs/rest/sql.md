@@ -561,7 +561,8 @@ algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: 
   that is where an authenticated caller becomes a set of ClickHouse roles
   ({ref}`sql-threat-model`).
 - `exclude_paths` bypasses authentication for exact paths (docs, scrape endpoints). A
-  mounted SQL path listed there aborts startup — it would serve SQL unauthenticated.
+  mounted SQL path listed there, or admitted by a route declared `public`, aborts
+  startup — it would serve SQL unauthenticated.
 - When the section is present, `create_app` mounts the middleware for the **whole
   app** — authentication is all-or-nothing, there is no per-route authorization. A
   missing `pyjwt` extra fails at startup with an install hint, so the API never starts

@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import Any
+from typing import Any, ClassVar
 
 import msgspec
 from fastapi import FastAPI, HTTPException
@@ -99,6 +99,8 @@ class SqlEndpoint:
             connection; ``None`` when the connection is single-role by config.
     """
 
+    METHOD: ClassVar[str] = "POST"
+
     name: str
     connection: SqlConnectionConfig
     service: SqlQueryService
@@ -120,7 +122,7 @@ class SqlEndpoint:
         app.add_api_route(
             self.path,
             self.serve,
-            methods=["POST"],
+            methods=[self.METHOD],
             name=self.route_name,
             include_in_schema=self.connection.sql_endpoint.include_in_schema,
         )

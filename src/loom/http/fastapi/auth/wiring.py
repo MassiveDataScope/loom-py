@@ -17,8 +17,11 @@ from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from loom.core.config.context import ConfigContext
     from loom.core.environment import Environment
+    from loom.rest.compiler import CompiledRoute
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,7 +31,7 @@ class ResolvedAuth:
     Args:
         authenticator: Mechanism authenticating callers, or ``None`` when the
             application configures none.
-        exclusions: Paths served without authentication; the one list the
+        exclusions: Requests served without authentication; the one object the
             middleware, every surface and the startup checks read.
         jwt_config: JWT settings when the built-in mechanism is the one in use.
     """
@@ -78,15 +81,29 @@ class ResolvedAuth:
             )
         return cls.unauthenticated()
 
-    def mount(self, app: Starlette) -> None:
+    def mount(self, app: Starlette, routes: Iterable[CompiledRoute]) -> None:
         """Mount :class:`AuthenticationMiddleware` when a mechanism is configured.
+
+        Each of *routes* declared ``public`` is opened for its method and
+        template. Without a mechanism every request is served without
+        credentials already, so nothing is opened.
 
         Mounted before the optional middlewares so ``TraceIdMiddleware`` wraps it
         and 401 bodies carry a trace id. A missing ``pyjwt`` extra surfaces at app
         startup as an ``ImportError`` with an install hint (fail-closed).
+
+        Args:
+            app: The application to mount the middleware on.
+            routes: The compiled routes *app* serves.
+
+        Raises:
+            ConfigError: When the exclusions were already verified.
         """
         if self.authenticator is None:
             return
+        for compiled in routes:
+            if compiled.route.public:
+                self.exclusions.open_route(*compiled.key)
         app.add_middleware(
             AuthenticationMiddleware,
             authenticator=self.authenticator,

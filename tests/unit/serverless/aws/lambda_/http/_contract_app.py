@@ -119,7 +119,7 @@ class OpsInterface(RestInterface[Item]):
 
 class PublicInterface(RestInterface[Item]):
     prefix = "/public"
-    routes = (RestRoute(use_case=WhoAmI, method="POST", path="/whoami"),)
+    routes = (RestRoute(use_case=WhoAmI, method="POST", path="/whoami", public=True),)
 '''
 
 _HEALTH_ROUTE_SOURCE = """
@@ -146,7 +146,7 @@ def write_contract_project(
     directory: Path,
     *,
     agents: tuple[str, ...] = (),
-    exclude_paths: tuple[str, ...] | None = (PUBLIC_PATH,),
+    exclude_paths: tuple[str, ...] | None = (),
     health_route: bool = False,
     **sections: Any,
 ) -> str:
@@ -154,8 +154,8 @@ def write_contract_project(
 
     Args:
         directory: Where the project lives.
-        exclude_paths: Paths served without a token; ``None`` leaves the
-            default exclusions.
+        exclude_paths: Paths served without a token besides the public
+            route; ``None`` leaves the default exclusions.
         health_route: Also serve a business route at the literal ``/health``.
         agents: The ``app.agents`` globs; without them, only the
             package is scanned.
