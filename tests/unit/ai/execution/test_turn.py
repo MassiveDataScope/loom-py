@@ -1,10 +1,8 @@
-"""``TurnCallbacks``: commands, failure mapping, history check and bounded steps of one run."""
+"""``TurnCallbacks``: the commands, the failure mapping and the history check of one run."""
 
 from __future__ import annotations
 
-import asyncio
 import logging
-from collections.abc import Awaitable, Callable
 from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any
@@ -27,10 +25,9 @@ from loom.ai.execution._turn import TurnCallbacks
 from loom.core.command import Command
 from loom.core.errors import Forbidden
 from loom.core.model import loom_type
-from tests.helpers.ai import DEFAULT_USAGE
+from loom.testing import make
 from tests.helpers.loggers import CapturedLog
-from tests.unit.ai.execution.conftest import GATED_TOOL_TIMEOUT_MS
-from tests.unit.ai.execution.doubles import GatedInvoker
+from tests.unit.ai.execution.doubles import HookCommandFactory
 
 _ALL_HOOK_NAMES = frozenset({HOOK_OUTPUT_FIELD, HOOK_MESSAGES_FIELD, *HOOK_CONTEXT_FIELDS})
 _ALL_LOADER_NAMES = frozenset(CONVERSATION_CONTEXT_FIELDS)
@@ -51,30 +48,26 @@ class _StrictLoaderCommand(Command, frozen=True, kw_only=True, forbid_unknown_fi
     conversation_id: str
 
 
-def hook_command(
-    output: object, turn: TurnCallbacks, accepted: frozenset[str], *, messages: bytes | None = None
-) -> dict[str, Any]:
-    """The command the hook of *turn* receives for a final event carrying *output*."""
-    final = FinalEvent(output=output, usage=DEFAULT_USAGE, messages=messages)
-    return turn.hook_command(final, accepted)
-
-
 class TestHookCommand:
-    def test_nests_the_output_when_it_is_a_dict(self, turn: TurnCallbacks) -> None:
+    def test_nests_the_output_when_it_is_a_dict(self, hook_command: HookCommandFactory) -> None:
         """A dict output is nested verbatim under ``output``."""
-        command = hook_command({"answer": "42"}, turn, _ALL_HOOK_NAMES)
+        command = hook_command({"answer": "42"}, _ALL_HOOK_NAMES)
 
         assert command["output"] == {"answer": "42"}
 
-    def test_converts_the_output_to_builtins_when_it_is_a_struct(self, turn: TurnCallbacks) -> None:
+    def test_converts_the_output_to_builtins_when_it_is_a_struct(
+        self, hook_command: HookCommandFactory
+    ) -> None:
         """A struct output is offered as builtins so any Input type can convert it back."""
-        command = hook_command(_Report(severity="high", confidence=0.7), turn, _ALL_HOOK_NAMES)
+        command = hook_command(_Report(severity="high", confidence=0.7), _ALL_HOOK_NAMES)
 
         assert command["output"] == {"severity": "high", "confidence": 0.7}
 
-    def test_offers_the_runs_context_when_the_input_accepts_it(self, turn: TurnCallbacks) -> None:
+    def test_offers_the_runs_context_when_the_input_accepts_it(
+        self, hook_command: HookCommandFactory
+    ) -> None:
         """Every context name carries the run's, the identity's or the plan's value."""
-        command = hook_command({}, turn, _ALL_HOOK_NAMES)
+        command = hook_command({}, _ALL_HOOK_NAMES)
 
         assert command == {
             "output": {},
@@ -89,56 +82,60 @@ class TestHookCommand:
         }
 
     def test_filters_to_the_accepted_names_when_the_input_declares_fewer(
-        self, turn: TurnCallbacks
+        self, hook_command: HookCommandFactory
     ) -> None:
         """Names the Input does not declare never reach it."""
-        command = hook_command({"answer": "42"}, turn, frozenset({"output", "agent"}))
+        command = hook_command({"answer": "42"}, frozenset({"output", "agent"}))
 
         assert command == {"output": {"answer": "42"}, "agent": "incident-triage"}
 
     def test_does_not_let_the_output_shadow_the_context_when_names_collide(
-        self, turn: TurnCallbacks
+        self, hook_command: HookCommandFactory
     ) -> None:
         """An output field named ``subject`` stays nested; the context wins."""
-        command = hook_command({"subject": "spoofed"}, turn, _ALL_HOOK_NAMES)
+        command = hook_command({"subject": "spoofed"}, _ALL_HOOK_NAMES)
 
         assert command["subject"] == "user-1"
         assert command["output"] == {"subject": "spoofed"}
 
-    def test_decodes_a_strict_command_when_filtered_to_its_names(self, turn: TurnCallbacks) -> None:
+    def test_decodes_a_strict_command_when_filtered_to_its_names(
+        self, hook_command: HookCommandFactory
+    ) -> None:
         """A ``forbid_unknown_fields`` Command accepts the filtered dict."""
         accepted = frozenset(info.name for info in msgspec.structs.fields(_StrictHookCommand))
 
-        instance, seen = _StrictHookCommand.from_payload(
-            hook_command({"answer": "42"}, turn, accepted)
-        )
+        instance, seen = _StrictHookCommand.from_payload(hook_command({"answer": "42"}, accepted))
 
         assert instance == _StrictHookCommand(output={"answer": "42"}, interaction_id="int-1")
         assert seen == frozenset({"output", "interaction_id"})
 
-    def test_offers_exactly_the_names_the_compiler_promises(self, turn: TurnCallbacks) -> None:
+    def test_offers_exactly_the_names_the_compiler_promises(
+        self, hook_command: HookCommandFactory
+    ) -> None:
         """The run-time command and the compile-time offer are one contract, not two lists."""
-        command = hook_command({}, turn, _ALL_HOOK_NAMES)
+        command = hook_command({}, _ALL_HOOK_NAMES)
 
         assert set(command) == {HOOK_OUTPUT_FIELD, HOOK_MESSAGES_FIELD, *HOOK_CONTEXT_FIELDS}
 
-    def test_offers_the_messages_when_the_run_carries_them(self, turn: TurnCallbacks) -> None:
+    def test_offers_the_messages_when_the_run_carries_them(
+        self, hook_command: HookCommandFactory
+    ) -> None:
         """The run's serialised new messages are offered verbatim under ``messages``."""
-        command = hook_command({}, turn, _ALL_HOOK_NAMES, messages=b"[]")
+        command = hook_command({}, _ALL_HOOK_NAMES, messages=b"[]")
 
         assert command[HOOK_MESSAGES_FIELD] == b"[]"
 
     def test_filters_out_the_messages_when_the_input_does_not_declare_them(
-        self, turn: TurnCallbacks
+        self, hook_command: HookCommandFactory
     ) -> None:
         """A Command not declaring ``messages`` never receives them."""
-        command = hook_command({}, turn, frozenset({"output"}), messages=b"[]")
+        command = hook_command({}, frozenset({"output"}), messages=b"[]")
 
         assert command == {"output": {}}
 
-    def test_offers_messages_none_when_not_given(self, turn: TurnCallbacks) -> None:
+    def test_offers_messages_none_when_not_given(self, hook_command: HookCommandFactory) -> None:
         """A single-shot run offers ``None``, so an optional field keeps its default."""
-        command = hook_command({}, turn, _ALL_HOOK_NAMES)
+        command = hook_command({}, _ALL_HOOK_NAMES)
 
         assert command[HOOK_MESSAGES_FIELD] is None
 
@@ -157,7 +154,7 @@ class TestHookCommand:
         )
         turn = dataclass_replace(turn, plan=plan)
 
-        command = hook_command(answer, turn, _ALL_HOOK_NAMES)
+        command = turn.hook_command(make(FinalEvent, output=answer), _ALL_HOOK_NAMES)
 
         assert command["output"] == answer.model_dump(mode="json")
 
@@ -181,7 +178,9 @@ class TestHookCommand:
         )
         turn = dataclass_replace(turn, plan=plan)
 
-        command = hook_command("plain text answer", turn, frozenset({"agent"}))
+        command = turn.hook_command(
+            make(FinalEvent, output="plain text answer"), frozenset({"agent"})
+        )
 
         assert command == {"agent": "incident-triage"}
 
@@ -311,48 +310,3 @@ class TestHistory:
         """A ``str`` is never coerced to bytes."""
         with pytest.raises(TypeError, match="conversation loader"):
             bounded.history(_LOADER, "not bytes")
-
-
-class TestBoundedUnderRepeatedCancellation:
-    @pytest.mark.parametrize("times", [2, 3], ids=["twice", "three-times"])
-    async def test_completes_the_hook_once_when_the_consumer_is_cancelled_again(
-        self,
-        abandoned_hook: Callable[[int], Awaitable[asyncio.Future[object]]],
-        gated_invoker: GatedInvoker,
-        times: int,
-    ) -> None:
-        """Every further cancel of the consumer leaves the shielded hook running to its end."""
-        consumer = await abandoned_hook(times)
-        gated_invoker.gate.set()
-        await asyncio.wait({consumer})
-
-        assert gated_invoker.completed == 1
-
-    @pytest.mark.parametrize("times", [2, 3], ids=["twice", "three-times"])
-    async def test_reraises_the_cancellation_when_the_hook_completes(
-        self,
-        abandoned_hook: Callable[[int], Awaitable[asyncio.Future[object]]],
-        gated_invoker: GatedInvoker,
-        times: int,
-    ) -> None:
-        """The consumer still ends cancelled: the cancellation is deferred, never swallowed."""
-        consumer = await abandoned_hook(times)
-        gated_invoker.gate.set()
-        await asyncio.wait({consumer})
-
-        assert consumer.cancelled() is True
-
-    async def test_cuts_the_hook_at_the_deadline_when_it_outlives_tool_timeout_ms(
-        self,
-        abandoned_hook: Callable[[int], Awaitable[asyncio.Future[object]]],
-        gated_invoker: GatedInvoker,
-    ) -> None:
-        """A hook still running at ``tool_timeout_ms`` is cancelled then, not at a later cancel."""
-        deadline = asyncio.get_running_loop().time() + GATED_TOOL_TIMEOUT_MS / 1000
-
-        consumer = await abandoned_hook(3)
-        async with asyncio.timeout(5):
-            await asyncio.wait({consumer})
-        await asyncio.sleep(0)
-
-        assert gated_invoker.cancelled_at >= deadline

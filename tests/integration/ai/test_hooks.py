@@ -8,10 +8,9 @@ recording unit of work.  No network, no database, no model.
 from __future__ import annotations
 
 import asyncio
-import functools
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Protocol
 
 import anyio
 import msgspec
@@ -107,7 +106,9 @@ class Recorder:
         sleep_s: Time an execution sleeps before completing.
         failure: Exception an execution raises after its waits; a
             ``CancelledError`` here models a hook cancelling itself.
-        cancelled: Whether an execution observed ``CancelledError``.
+        cleanup_s: Time a cut execution takes to wind down, as a slow
+            rollback does, before its cancellation propagates.
+        cancelled_at: Loop time at which an execution observed ``CancelledError``.
     """
 
     calls: list[RecordedCall] = field(default_factory=list)
@@ -116,7 +117,13 @@ class Recorder:
     gate: asyncio.Event | None = None
     sleep_s: float = 0.0
     failure: BaseException | None = None
-    cancelled: bool = False
+    cleanup_s: float = 0.0
+    cancelled_at: float | None = None
+
+    @property
+    def cancelled(self) -> bool:
+        """Whether an execution observed ``CancelledError``."""
+        return self.cancelled_at is not None
 
     async def record(self, command: Command, caller: Identity) -> None:
         """Record one execution, honouring the configured gate, sleep and failure."""
@@ -129,10 +136,31 @@ class Recorder:
             if self.sleep_s:
                 await asyncio.sleep(self.sleep_s)
         except asyncio.CancelledError:
-            self.cancelled = True
+            self.cancelled_at = asyncio.get_running_loop().time()
+            if self.cleanup_s:
+                await asyncio.sleep(self.cleanup_s)
             raise
         if self.failure is not None:
             raise self.failure
+
+
+@dataclass
+class ScopedConsumer:
+    """Awaits one run inside an ``anyio`` cancel scope, as a server awaits a request it abandons.
+
+    Attributes:
+        scope: Cancelled by the test when the client goes away.
+        returned: Whether the run returned instead of raising.
+    """
+
+    scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
+    returned: bool = False
+
+    async def consume(self, run: Awaitable[object]) -> None:
+        """Await *run* inside :attr:`scope`."""
+        with self.scope:
+            await run
+            self.returned = True
 
 
 class TriageCommand(Command, frozen=True, kw_only=True):
@@ -212,41 +240,36 @@ _COMMANDS: dict[type[UseCase[Any, Any]], type[Command]] = {
     RecordStrict: StrictCommand,
 }
 
+
+class HookedPlanFactory(Protocol):
+    """Builds a plan whose ``on_output`` names *use_case*."""
+
+    def __call__(self, use_case: type[UseCase[Any, Any]], **plan_kwargs: Any) -> AgentPlan:
+        """Return the plan, with *plan_kwargs* passed to ``scripted_plan``."""
+        ...
+
+
+class HookHostFactory(Protocol):
+    """Builds a host, not entered, serving *engine* as an agent whose hook is *use_case*."""
+
+    def __call__(
+        self,
+        engine: ScriptedEngine,
+        use_case: type[UseCase[Any, Any]],
+        *,
+        max_concurrent_runs: int = 8,
+        **plan_kwargs: Any,
+    ) -> AgentHost:
+        """Return the host, with *plan_kwargs* passed to ``scripted_plan``."""
+        ...
+
+
 REPORT = TriageReport(incident_ref="INC-1", severity="high", confidence=0.71, alerts=["A-7"])
 
 
 # ---------------------------------------------------------------------------
 # Builders
 # ---------------------------------------------------------------------------
-
-
-def _hooked_plan(use_case: type[UseCase[Any, Any]], **plan_kwargs: Any) -> AgentPlan:
-    """Build a plan whose ``on_output`` names ``use_case``, as the compiler would."""
-    command = _COMMANDS[use_case]
-    hook = CompiledOutputHook(
-        usecase=str(getattr(use_case, "__use_case_key__", use_case.__name__)),
-        use_case=use_case,
-        accepted=frozenset(info.name for info in msgspec.structs.fields(command)),
-    )
-    return msgspec.structs.replace(scripted_plan(_AGENT, **plan_kwargs), on_output=hook)
-
-
-def _host(
-    engine: ScriptedEngine,
-    plan: AgentPlan,
-    *,
-    deps: object,
-    container: LoomContainer,
-    max_concurrent_runs: int = 8,
-) -> AgentHost:
-    """Build a host serving one scripted agent."""
-    return AgentHost(
-        plans=[plan],
-        config=make_ai_config(max_concurrent_runs=max_concurrent_runs),
-        engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),
-        deps=deps,  # type: ignore[arg-type]
-        container=container,
-    )
 
 
 def _tool_script(output: object) -> tuple[AgentEvent, ...]:
@@ -282,6 +305,45 @@ def hook_deps(container: LoomContainer) -> RecordingDepsFactory:
     return RecordingDepsFactory((RecordTriage, RecordAnswer, RecordStrict)).registered_in(container)
 
 
+@pytest.fixture
+def hooked_plan() -> HookedPlanFactory:
+    """Build plans whose ``on_output`` names a hook use case, as the compiler would."""
+
+    def build(use_case: type[UseCase[Any, Any]], **plan_kwargs: Any) -> AgentPlan:
+        hook = CompiledOutputHook(
+            usecase=str(getattr(use_case, "__use_case_key__", use_case.__name__)),
+            use_case=use_case,
+            accepted=frozenset(info.name for info in msgspec.structs.fields(_COMMANDS[use_case])),
+        )
+        return msgspec.structs.replace(scripted_plan(_AGENT, **plan_kwargs), on_output=hook)
+
+    return build
+
+
+@pytest.fixture
+def hook_host(
+    hook_deps: RecordingDepsFactory, container: LoomContainer, hooked_plan: HookedPlanFactory
+) -> HookHostFactory:
+    """Build hosts, not entered, serving one scripted agent through the hook use cases."""
+
+    def build(
+        engine: ScriptedEngine,
+        use_case: type[UseCase[Any, Any]],
+        *,
+        max_concurrent_runs: int = 8,
+        **plan_kwargs: Any,
+    ) -> AgentHost:
+        return AgentHost(
+            plans=[hooked_plan(use_case, **plan_kwargs)],
+            config=make_ai_config(max_concurrent_runs=max_concurrent_runs),
+            engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),
+            deps=hook_deps,  # type: ignore[arg-type]
+            container=container,
+        )
+
+    return build
+
+
 # ---------------------------------------------------------------------------
 # AC5, AC6 — execution, command shape, caller
 # ---------------------------------------------------------------------------
@@ -292,13 +354,11 @@ class TestHookExecution:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """The command carries the validated output as the declared type plus the context."""
         engine = ScriptedEngine(script=default_script(REPORT))
-        plan = _hooked_plan(RecordTriage)
-        host = _host(engine, plan, deps=hook_deps, container=container)
+        host = hook_host(engine, RecordTriage)
 
         async with host:
             result = await host.run(_AGENT, "prompt", identity=identity)
@@ -309,9 +369,9 @@ class TestHookExecution:
         assert command.output == REPORT
         assert command.subject == identity.subject
         assert command.mechanism == identity.mechanism
-        assert command.agent == plan.name
-        assert command.provider == plan.inference.provider
-        assert command.model == plan.inference.model
+        assert command.agent == _AGENT
+        assert command.provider == "fake"
+        assert command.model == "fake-model"
         assert result.interaction_id is not None
         assert command.interaction_id == result.interaction_id
         assert result.hook_result == TriageRecorded(triage_id=result.interaction_id)
@@ -321,12 +381,11 @@ class TestHookExecution:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """A dict output reaches a ``dict[str, Any]`` field unchanged."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             await host.run(_AGENT, "prompt", identity=identity)
@@ -339,12 +398,11 @@ class TestHookExecution:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """``subject`` inside the output stays nested; the command's is the caller's."""
         engine = ScriptedEngine(script=default_script({"answer": "42", "subject": "spoofed"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             await host.run(_AGENT, "prompt", identity=identity)
@@ -358,12 +416,11 @@ class TestHookExecution:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """The offered dict is filtered to the declared names before ``from_payload``."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordStrict), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordStrict)
 
         async with host:
             result = await host.run(_AGENT, "prompt", identity=identity)
@@ -379,12 +436,11 @@ class TestHookExecution:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """Tool events pass through untouched; the hook runs once, at the final event."""
         engine = ScriptedEngine(script=_tool_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
             async for event in stream:
@@ -403,28 +459,29 @@ class TestHookExecution:
         self,
         identity: Identity,
         recorder: Recorder,
+        hook_host: HookHostFactory,
         hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
     ) -> None:
         """``Caller()`` inside the use case is the run's identity."""
         engine = ScriptedEngine(script=default_script(REPORT))
-        host = _host(engine, _hooked_plan(RecordTriage), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordTriage)
 
         async with host:
             await host.run(_AGENT, "prompt", identity=identity)
 
         assert recorder.calls[0].caller == identity
 
+    @pytest.mark.usefixtures("hook_deps")
     async def test_runs_the_hook_as_the_identity_acting_not_the_run_s_caller(
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
         container: LoomContainer,
+        hooked_plan: HookedPlanFactory,
     ) -> None:
         """A run context retained for one caller runs its hook as whoever acts."""
         turn = TurnCallbacks(
-            plan=_hooked_plan(RecordAnswer),
+            plan=hooked_plan(RecordAnswer),
             identity=identity,
             interaction_id="acme-interaction",
             conversation_id=None,
@@ -443,12 +500,11 @@ class TestHookExecution:
     async def test_runs_the_hook_as_anonymous_when_the_caller_is_anonymous(
         self,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """An anonymous run still records, with ``Caller()`` bound to ``ANONYMOUS``."""
         engine = ScriptedEngine(script=default_script(REPORT))
-        host = _host(engine, _hooked_plan(RecordTriage), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordTriage)
 
         async with host:
             await host.run(_AGENT, "prompt", identity=ANONYMOUS)
@@ -462,12 +518,19 @@ class TestHookExecution:
         self,
         identity: Identity,
         recorder: Recorder,
+        hook_host: HookHostFactory,
         hook_deps: RecordingDepsFactory,
         container: LoomContainer,
     ) -> None:
         """Without a hook the run is still named; nothing is executed."""
         engine = ScriptedEngine()
-        host = _host(engine, scripted_plan(_AGENT), deps=hook_deps, container=container)
+        host = AgentHost(
+            plans=[scripted_plan(_AGENT)],
+            config=make_ai_config(),
+            engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),
+            deps=hook_deps,  # type: ignore[arg-type]
+            container=container,
+        )
 
         async with host:
             result = await host.run(_AGENT, "prompt", identity=identity)
@@ -489,12 +552,12 @@ class TestHookFailures:
         identity: Identity,
         recorder: Recorder,
         hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """The caller gets the coded error and the id; the exception text stays server-side."""
         recorder.failure = ValueError("secret detail")
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             with pytest.raises(AgentRunError) as failure:
@@ -511,13 +574,12 @@ class TestHookFailures:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """A hook ending in its own ``CancelledError`` is a hook failure, not a consumer exit."""
         recorder.failure = asyncio.CancelledError()
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             with pytest.raises(AgentRunError) as failure:
@@ -532,13 +594,12 @@ class TestHookFailures:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """The stream closes with one ``error`` carrying the id and no ``final``."""
         recorder.failure = asyncio.CancelledError()
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             events = await _collect(host, identity)
@@ -555,13 +616,12 @@ class TestHookFailures:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """The stream ends in one ``error`` event carrying the id, and no ``final``."""
         recorder.failure = ValueError("secret detail")
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             events = await _collect(host, identity)
@@ -579,13 +639,12 @@ class TestHookFailures:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """An authorization denial keeps its meaning and its fixed text."""
         recorder.failure = Forbidden("triage of INC-1 is restricted")
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             with pytest.raises(AgentRunError) as failure:
@@ -600,15 +659,16 @@ class TestHookFailures:
         identity: Identity,
         recorder: Recorder,
         hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """A hook sleeping past the bound is cut and reported as ``HOOK_FAILED``."""
         recorder.sleep_s = 5.0
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        plan = _hooked_plan(
-            RecordAnswer, policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=50)
+        host = hook_host(
+            engine,
+            RecordAnswer,
+            policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=50),
         )
-        host = _host(engine, plan, deps=hook_deps, container=container)
         loop = asyncio.get_running_loop()
 
         async with host:
@@ -629,11 +689,11 @@ class TestHookFailures:
         identity: Identity,
         recorder: Recorder,
         hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """A successful hook is one ``begin → commit`` through the executor."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             await host.run(_AGENT, "prompt", identity=identity)
@@ -652,14 +712,13 @@ class TestIncompleteRuns:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """An engine failure passes through with the id and runs no hook."""
         engine = ScriptedEngine(
             script=(make(ErrorEvent, code=AgentRunErrorCode.PROVIDER_UNAVAILABLE),)
         )
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             events = await _collect(host, identity)
@@ -677,15 +736,13 @@ class TestIncompleteRuns:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """A ``RUN_TIMEOUT`` breach is terminal, named, and runs no hook."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}), delays_ms=(0, 400))
-        plan = _hooked_plan(
-            RecordAnswer, policies=msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
+        host = hook_host(
+            engine, RecordAnswer, policies=msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
         )
-        host = _host(engine, plan, deps=hook_deps, container=container)
 
         async with host:
             events = await _collect(host, identity)
@@ -701,11 +758,11 @@ class TestIncompleteRuns:
         identity: Identity,
         recorder: Recorder,
         hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """Leaving after the first delta closes the generators; nothing is recorded."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
             async for event in stream:
@@ -719,12 +776,11 @@ class TestIncompleteRuns:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """A stream exhausted without a terminal event still ends named; no hook runs."""
         engine = ScriptedEngine(script=(TextDeltaEvent(text="ok"),))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             with pytest.raises(AgentRunError) as failure:
@@ -739,12 +795,11 @@ class TestIncompleteRuns:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """Exactly one ``error`` event closes the stream, carrying the id."""
         engine = ScriptedEngine(script=(TextDeltaEvent(text="ok"),))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             events = await _collect(host, identity)
@@ -763,19 +818,37 @@ class TestIncompleteRuns:
 # ---------------------------------------------------------------------------
 
 
+_TIGHT_BUDGET_MS = 200
+_TIGHT_BUDGET_S = _TIGHT_BUDGET_MS / 1000
+_SCHEDULING_TOLERANCE_S = 0.05
+
+
 class TestCancellationDuringTheHook:
+    @pytest.fixture
+    def single_slot_host(
+        self, hook_host: HookHostFactory, hooked_plan: HookedPlanFactory
+    ) -> AgentHost:
+        """One answer-recording agent admitting a single run at a time."""
+        engine = ScriptedEngine(script=default_script({"answer": "42"}))
+        return hook_host(engine, RecordAnswer, max_concurrent_runs=1)
+
+    @pytest.fixture
+    def tight_host(self, hook_host: HookHostFactory, hooked_plan: HookedPlanFactory) -> AgentHost:
+        """The same agent with a hook bounded at ``_TIGHT_BUDGET_MS``."""
+        engine = ScriptedEngine(script=default_script({"answer": "42"}))
+        policies = msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=_TIGHT_BUDGET_MS)
+        return hook_host(engine, RecordAnswer, policies=policies)
+
     async def test_completes_the_record_once_when_the_consumer_is_cancelled(
         self,
         identity: Identity,
         recorder: Recorder,
         hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        single_slot_host: AgentHost,
     ) -> None:
         """The shielded hook commits, the consumer sees its cancellation, the permit frees."""
         recorder.gate = asyncio.Event()
-        engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        plan = _hooked_plan(RecordAnswer)
-        host = _host(engine, plan, deps=hook_deps, container=container, max_concurrent_runs=1)
+        host = single_slot_host
 
         async with host:
             consumer = asyncio.create_task(host.run(_AGENT, "prompt", identity=identity))
@@ -794,66 +867,108 @@ class TestCancellationDuringTheHook:
         assert result.hook_result is not None
         assert len(recorder.calls) == 2
 
-    async def test_commits_once_and_frees_the_slot_when_the_consumer_is_cancelled_twice(
+    @pytest.mark.parametrize(
+        "cancellations",
+        [("first", "second"), ("first", "second", "third")],
+        ids=["twice", "three-times"],
+    )
+    async def test_commits_once_and_frees_the_slot_when_the_consumer_is_cancelled_again(
         self,
         identity: Identity,
         recorder: Recorder,
         hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        single_slot_host: AgentHost,
+        cancellations: tuple[str, ...],
     ) -> None:
-        """A second cancel while the hook runs is deferred like the first, never cutting it."""
+        """Every further cancel is held like the first; the consumer still gets the first one."""
         recorder.gate = asyncio.Event()
-        engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(
-            engine,
-            _hooked_plan(RecordAnswer),
-            deps=hook_deps,
-            container=container,
-            max_concurrent_runs=1,
-        )
+        host = single_slot_host
 
         async with host:
             consumer = asyncio.create_task(host.run(_AGENT, "prompt", identity=identity))
             await recorder.entered.wait()
-            consumer.cancel()
-            await asyncio.sleep(0)
-            consumer.cancel()
+            for message in cancellations:
+                consumer.cancel(message)
+                await asyncio.sleep(0)
             recorder.gate.set()
-            with pytest.raises(asyncio.CancelledError):
+            with pytest.raises(asyncio.CancelledError, match="^first$"):
                 await consumer
             recorder.gate = None
             await host.run(_AGENT, "prompt", identity=identity)
 
         assert hook_deps.uow.log == ["begin", "commit", "begin", "commit"]
 
-    async def test_commits_once_and_frees_the_slot_when_an_anyio_scope_cancels_the_consumer(
+    async def test_cuts_the_hook_at_its_deadline_when_cancelled_again_midway(
+        self, identity: Identity, recorder: Recorder, tight_host: AgentHost
+    ) -> None:
+        """A second cancel halfway through the budget neither cuts the hook early nor late."""
+        recorder.gate = asyncio.Event()
+        loop = asyncio.get_running_loop()
+
+        async with tight_host:
+            consumer = asyncio.create_task(tight_host.run(_AGENT, "prompt", identity=identity))
+            await recorder.entered.wait()
+            deadline = loop.time() + _TIGHT_BUDGET_S
+            loop.call_later(_TIGHT_BUDGET_S * 5, recorder.gate.set)
+            consumer.cancel("first")
+            await asyncio.sleep(_TIGHT_BUDGET_S / 2)
+            consumer.cancel("second")
+            with pytest.raises(asyncio.CancelledError, match="^first$"):
+                await consumer
+
+        assert recorder.cancelled_at == pytest.approx(deadline, abs=_SCHEDULING_TOLERANCE_S)
+
+    async def test_waits_for_the_cut_hook_when_the_consumer_is_cancelled_during_its_rollback(
         self,
         identity: Identity,
         recorder: Recorder,
         hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        tight_host: AgentHost,
     ) -> None:
-        """A cancelled scope re-cancels its task at every checkpoint, as a server on disconnect."""
+        """A hook cut at its deadline winds down before the consumer's cancel propagates."""
         recorder.gate = asyncio.Event()
-        engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(
-            engine,
-            _hooked_plan(RecordAnswer),
-            deps=hook_deps,
-            container=container,
-            max_concurrent_runs=1,
+        recorder.cleanup_s = _TIGHT_BUDGET_S
+
+        async with tight_host:
+            consumer = asyncio.create_task(tight_host.run(_AGENT, "prompt", identity=identity))
+            await recorder.entered.wait()
+            await asyncio.sleep(_TIGHT_BUDGET_S * 1.5)
+            consumer.cancel("first")
+            with pytest.raises(asyncio.CancelledError, match="^first$"):
+                await consumer
+            log_when_the_consumer_left = list(hook_deps.uow.log)
+
+        assert log_when_the_consumer_left == ["begin", "rollback"]
+
+    async def test_holds_one_cancellation_and_commits_when_an_anyio_scope_cancels_the_consumer(
+        self,
+        identity: Identity,
+        recorder: Recorder,
+        hook_deps: RecordingDepsFactory,
+        single_slot_host: AgentHost,
+    ) -> None:
+        """A cancelled scope re-cancels at every checkpoint, as a server on disconnect; no spin."""
+        recorder.gate = asyncio.Event()
+        consumer = ScopedConsumer()
+
+        async with single_slot_host:
+            task = asyncio.create_task(
+                consumer.consume(single_slot_host.run(_AGENT, "prompt", identity=identity))
+            )
+            await recorder.entered.wait()
+            consumer.scope.cancel()
+            await asyncio.sleep(0.01)
+            cancels_once_held = task.cancelling()
+            await asyncio.sleep(0.02)
+            cancels_later = task.cancelling()
+            recorder.gate.set()
+            await task
+
+        assert (cancels_later, consumer.returned, hook_deps.uow.log) == (
+            cancels_once_held,
+            False,
+            ["begin", "commit"],
         )
-
-        async with host:
-            async with anyio.create_task_group() as group:
-                group.start_soon(functools.partial(host.run, _AGENT, "prompt", identity=identity))
-                await recorder.entered.wait()
-                group.cancel_scope.cancel()
-                asyncio.get_running_loop().call_later(0.05, recorder.gate.set)
-            recorder.gate = None
-            await host.run(_AGENT, "prompt", identity=identity)
-
-        assert hook_deps.uow.log == ["begin", "commit", "begin", "commit"]
 
 
 # ---------------------------------------------------------------------------
@@ -866,12 +981,11 @@ class TestOrderInStream:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """The record exists before the consumer sees ``final``, which carries the result."""
         engine = ScriptedEngine(script=default_script(REPORT))
-        host = _host(engine, _hooked_plan(RecordTriage), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordTriage)
 
         final: object = None
         async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
@@ -895,12 +1009,11 @@ class TestConversationId:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """The opaque value is copied verbatim into the command."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             await host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
@@ -913,12 +1026,11 @@ class TestConversationId:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """Absent means ``None``; the host never invents one."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             events = await _collect(host, identity)
@@ -932,12 +1044,11 @@ class TestConversationId:
         self,
         identity: Identity,
         recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        container: LoomContainer,
+        hook_host: HookHostFactory,
     ) -> None:
         """An out-of-bound value is a programming error, refused before admission."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = hook_host(engine, RecordAnswer)
 
         async with host:
             with pytest.raises(ValueError, match="conversation_id"):
@@ -962,12 +1073,13 @@ class TestStartupProbe:
         deps: StubDepsFactory,
         container: LoomContainer,
         lifecycle_log: list[str],
+        hooked_plan: HookedPlanFactory,
     ) -> None:
         """The probe names the agents and runs before any client opens."""
         clients = {
             "tools": StubMcpClient(label="tools", session=RecordingMcpSession(), log=lifecycle_log)
         }
-        plan = _hooked_plan(RecordAnswer, capabilities=(make_mcp_capability("tools"),))
+        plan = hooked_plan(RecordAnswer, capabilities=(make_mcp_capability("tools"),))
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(mcp_servers=make_mcp_servers("tools")),
@@ -994,7 +1106,13 @@ class TestStartupProbe:
     ) -> None:
         """The dict bundle stays valid for a deployment without hooks."""
         engine = ScriptedEngine()
-        host = _host(engine, scripted_plan(_AGENT), deps=deps, container=container)
+        host = AgentHost(
+            plans=[scripted_plan(_AGENT)],
+            config=make_ai_config(),
+            engine_plugin=CountingEngineProvider(engines={_AGENT: engine}),
+            deps=deps,
+            container=container,
+        )
 
         async with host:
             result = await host.run(_AGENT, "prompt", identity=identity)

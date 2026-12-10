@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
@@ -207,9 +206,9 @@ class TurnCallbacks:
 
         Raises:
             TimeoutError: When the use case does not complete within the bound.
-            asyncio.CancelledError: When the consumer was cancelled, however
-                many times; re-raised once the use case completed or was cut
-                at the bound, whichever comes first.
+            asyncio.CancelledError: The consumer's first cancellation, however
+                many follow; raised once the use case ended, or was cut at the
+                bound and given its grace to wind down.
             RuntimeError: When the use case ended cancelled without the
                 consumer being cancelled.
             InvalidUse: When the host holds no application invoker.
@@ -222,13 +221,13 @@ class TurnCallbacks:
             async with asyncio.timeout_at(deadline):
                 await asyncio.wait({task})
         except asyncio.CancelledError:
-            await self._outlast_consumer(task, deadline)
-            self._settle(task, call)
+            await self._settle(task, deadline, call)
             raise
         except TimeoutError:
             task.cancel()
-            await asyncio.wait({task}, timeout=_CANCEL_GRACE_S)
-            self._settle(task, call)
+            consumer_left = await self._settle(task, loop.time() + _CANCEL_GRACE_S, call)
+            if consumer_left is not None:
+                raise consumer_left from None
             raise
         if task.cancelled():
             raise InternalError(f"the {call.step} was cancelled internally")
@@ -304,21 +303,31 @@ class TurnCallbacks:
             raise InvalidUse("the container holds no ApplicationInvoker")
         return await self.invoker.invoke(call.use_case, params=None, payload=command)
 
-    @staticmethod
-    async def _outlast_consumer(task: asyncio.Future[object], deadline: float) -> None:
-        """Wait for *task* until *deadline*, absorbing every further cancellation of the consumer.
+    async def _settle(
+        self, task: asyncio.Future[object], deadline: float, call: CompiledUseCaseCall
+    ) -> asyncio.CancelledError | None:
+        """Wait for *task* until *deadline* despite any cancellation, then account for how it ended.
 
         The shield stops an ``anyio`` cancel scope from redelivering its
         cancellation at every loop iteration; a plain ``Task.cancel`` still
-        lands and is absorbed here, so the caller re-raises the first one.
+        lands and is held until the wait ends.
+
+        Returns:
+            The first cancellation of the consumer received while waiting, or
+            ``None`` when there was none.
         """
         loop = asyncio.get_running_loop()
+        consumer_left: asyncio.CancelledError | None = None
         with anyio.CancelScope(shield=True):
             while not task.done() and (remaining := deadline - loop.time()) > 0:
-                with contextlib.suppress(asyncio.CancelledError):
+                try:
                     await asyncio.wait({task}, timeout=remaining)
+                except asyncio.CancelledError as cancellation:
+                    consumer_left = consumer_left or cancellation
+        self._account(task, call)
+        return consumer_left
 
-    def _settle(self, task: asyncio.Future[object], call: CompiledUseCaseCall) -> None:
+    def _account(self, task: asyncio.Future[object], call: CompiledUseCaseCall) -> None:
         """Cut *task* if it is still running, and log how it ended without its consumer."""
         if not task.done():
             task.cancel()
