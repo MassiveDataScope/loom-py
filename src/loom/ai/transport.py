@@ -20,22 +20,17 @@ through and answers as :meth:`TransportError.prompt_too_large`.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Generator, MutableMapping
+from collections.abc import AsyncIterator, Generator
 from contextlib import contextmanager
-from typing import Any, Final, TypeVar
+from typing import Final, TypeVar
 
 import msgspec
 
 from loom.ai.abc import AgentEvent, AgentResult, AgentUsage, ErrorEvent, FinalEvent
-from loom.ai.config import AgentEndpointConfig
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
-from loom.core.errors import CodedError
-from loom.core.identity import Identity
 from loom.core.model import LoomType
 from loom.core.observability.span import LoomSpan
 from loom.http.asgi import HttpErrorResponse
-from loom.http.auth.middleware import RequestCaller
-from loom.http.errors import HttpErrorMapper
 
 _WireResultT = TypeVar("_WireResultT", AgentResult, FinalEvent)
 
@@ -59,7 +54,6 @@ HEARTBEAT_FRAME: Final[bytes] = b": ping\n\n"
 """SSE comment frame keeping a silent stream alive; clients ignore it."""
 
 _UNEXPECTED_FAILURE: Final[str] = "the agent run failed unexpectedly"
-_error_mapper = HttpErrorMapper()
 
 
 class TransportError(Exception):
@@ -102,45 +96,6 @@ class TransportError(Exception):
         The message is the framework's standard ``413`` text.
         """
         return cls(413, "PROMPT_TOO_LARGE", HttpErrorResponse.payload_too_large(max_bytes).message)
-
-
-async def require_caller(
-    scope: MutableMapping[str, Any], route: str, endpoint: AgentEndpointConfig | None
-) -> Identity:
-    """Return the caller of an agent request, refusing an unverified one before existence.
-
-    The lock every private route asks
-    (:meth:`~loom.http.auth.middleware.RequestCaller.identity_for`). An agent
-    declaring ``allow_anonymous`` is public: its token is never verified. An
-    unknown agent has no such opt-out, so an anonymous probe is refused
-    whatever the name — which is what stops an agent surface from being used
-    as an agent directory.
-
-    Args:
-        scope: The ASGI scope of the request.
-        route: The template of the route the request reached.
-        endpoint: Endpoint configuration of the agent addressed, or ``None``
-            when the agent is unknown to this surface.
-
-    Returns:
-        The verified caller, or the identity acting when the agent declares
-        ``allow_anonymous``.
-
-    Raises:
-        TransportError: The lock's ``401`` with its challenge, or its ``503``.
-
-    Example::
-
-        identity = await require_caller(request.scope, path, endpoint)
-    """
-    is_public = endpoint is not None and endpoint.allow_anonymous
-    try:
-        return await RequestCaller.of(scope).identity_for(route, is_public=is_public)
-    except CodedError as refusal:
-        response = _error_mapper.response_for(refusal)
-        raise TransportError(
-            response.status, response.code, response.message, response.headers
-        ) from refusal
 
 
 _USAGE_PREFIX: Final[str] = "gen_ai.usage."

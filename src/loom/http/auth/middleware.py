@@ -15,21 +15,20 @@ without touching a single authorization rule.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping, MutableMapping
+from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any
 
 from loom.core.errors import Unauthenticated
 from loom.core.identity import ANONYMOUS, Identity, current_identity
 from loom.core.log_names import LogField
 from loom.http.auth.abc import Authenticator, RequestCredentials
-from loom.http.auth.config import JwtAuthConfig
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
-from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.event import HttpEvent
 
-_Scope = dict[str, Any]
-_Receive = Callable[[], Awaitable[dict[str, Any]]]
-_Send = Callable[[dict[str, Any]], Awaitable[None]]
+_Scope = MutableMapping[str, Any]
+_Message = MutableMapping[str, Any]
+_Receive = Callable[[], Awaitable[_Message]]
+_Send = Callable[[_Message], Awaitable[None]]
 _ASGIApp = Callable[[_Scope, _Receive, _Send], Awaitable[None]]
 
 _HTTP_SCOPE = "http"
@@ -56,27 +55,39 @@ class RequestCaller:
         scope: The ASGI scope of the request.
     """
 
-    __slots__ = ("_authenticator", "_client", "_headers", "_method", "_outcome", "_path")
+    __slots__ = ("_authenticator", "_credentials", "_outcome", "_scope")
 
-    def __init__(self, authenticator: Authenticator | None, scope: Mapping[str, Any]) -> None:
+    def __init__(self, authenticator: Authenticator | None, scope: _Scope) -> None:
         self._authenticator = authenticator
-        self._headers: list[tuple[bytes, bytes]] = scope.get("headers", [])
-        self._path: str = scope.get("path", "")
-        self._client = scope.get("client")
-        self._method = scope.get("method")
+        self._scope = scope
+        self._credentials: RequestCredentials | None = None
         self._outcome: Identity | AuthenticationUnavailable | None = None
 
     @classmethod
-    def of(cls, scope: MutableMapping[str, Any]) -> RequestCaller:
+    def from_scope(cls, scope: _Scope) -> RequestCaller:
         """Return the caller the middleware left on *scope*, or one reading the identity acting."""
         caller: RequestCaller | None = scope.get(_CALLER_SCOPE_KEY)
         return caller if caller is not None else cls(None, scope)
 
+    @classmethod
+    def locked_app(cls, app: _ASGIApp, route: str) -> _ASGIApp:
+        """Wrap the ASGI *app* of the private route *route* in its lock.
+
+        The lock answers before the route resolves its path parameters,
+        query or body; the handler then reads the kept identity.
+        """
+
+        async def lock(scope: _Scope, receive: _Receive, send: _Send) -> None:
+            await cls.from_scope(scope).identity_for(route, is_public=False)
+            await app(scope, receive, send)
+
+        return lock
+
     async def identity(self) -> Identity:
         """Return the verified caller, or ``ANONYMOUS`` when the credentials verify no one.
 
-        The one accessor of the request's caller: a middleware mounted after
-        authentication reads it with ``await``.
+        The one accessor of the request's caller: a middleware reads it with
+        ``await``, verifying on demand.
 
         Raises:
             AuthenticationUnavailable: When the mechanism cannot decide right
@@ -116,49 +127,70 @@ class RequestCaller:
             return identity
         _logger.info(
             HttpEvent.AUTHENTICATION_REFUSED,
-            extra={LogField.HTTP_REQUEST_METHOD: self._method, LogField.HTTP_ROUTE: route},
+            extra={
+                LogField.HTTP_REQUEST_METHOD: self._scope.get("method"),
+                LogField.HTTP_ROUTE: route,
+            },
         )
-        if self._credentials().bearer_token is None:
+        if self._request_credentials().bearer_token is None:
             raise Unauthenticated(_REFUSAL_MESSAGE)
         raise InvalidCredentials(_REFUSAL_MESSAGE)
+
+    async def optional_identity(self) -> Identity:
+        """Return the verified caller of a route open to anyone, never refusing.
+
+        The mechanism is asked only when the request presents credentials
+        (an ``Authorization`` header). Credentials that verify no one, and a
+        mechanism that cannot decide right now (logged at ``WARNING``), leave
+        the caller ``ANONYMOUS``.
+        """
+        if not self._request_credentials().has_authorization:
+            return current_identity()
+        try:
+            return await self.identity()
+        except AuthenticationUnavailable:
+            return ANONYMOUS
 
     async def _verified(self) -> Identity | AuthenticationUnavailable:
         """Ask the mechanism once; an outage is logged at ``WARNING`` and kept as the answer."""
         if self._authenticator is None:
             return current_identity()
         try:
-            identity = await self._authenticator.authenticate(self._credentials())
+            identity = await self._authenticator.authenticate(self._request_credentials())
         except AuthenticationUnavailable as unavailable:
             _logger.warning(
                 HttpEvent.AUTHENTICATION_UNAVAILABLE,
-                extra={LogField.HTTP_REQUEST_METHOD: self._method},
+                extra={LogField.HTTP_REQUEST_METHOD: self._scope.get("method")},
                 exc_info=True,
             )
             return unavailable
         return ANONYMOUS if identity is None else identity
 
-    def _credentials(self) -> RequestCredentials:
-        """Adapt the request's headers, path and peer to the transport-free credentials."""
-        client = self._client
-        return RequestCredentials(
-            headers={
-                key.decode("latin-1"): value.decode("latin-1") for key, value in self._headers
-            },
-            path=self._path,
-            client_host=client[0] if client else None,
-        )
+    def _request_credentials(self) -> RequestCredentials:
+        """Adapt the request's headers, path and peer once to the transport-free credentials."""
+        if self._credentials is None:
+            client = self._scope.get("client")
+            self._credentials = RequestCredentials(
+                headers={
+                    key.decode("latin-1"): value.decode("latin-1")
+                    for key, value in self._scope.get("headers", [])
+                },
+                path=self._scope.get("path", ""),
+                client_host=client[0] if client else None,
+            )
+        return self._credentials
 
 
 class AuthenticationMiddleware:
     """Leaves a :class:`RequestCaller` on every HTTP request; never verifies, never refuses.
 
-    Verification happens when a route asks
-    (:meth:`RequestCaller.identity_for`): a private route verifies before it
-    reads the body, a public one never does. Routes added by hand to an
-    application are not guarded by loom; one that needs a caller asks the
-    same lock as the first line of its handler::
+    It protects nothing by itself: each private route locks itself
+    (:meth:`RequestCaller.identity_for`), verifying before it reads its
+    path parameters or body, and a public route never verifies. Routes
+    added by hand to an application are not guarded by loom; one that needs
+    a caller asks the same lock as the first line of its handler::
 
-        identity = await RequestCaller.of(request.scope).identity_for(
+        identity = await RequestCaller.from_scope(request.scope).identity_for(
             "/reports/{report_id}", is_public=False
         )
 
@@ -182,35 +214,3 @@ class AuthenticationMiddleware:
         if scope["type"] == _HTTP_SCOPE:
             scope[_CALLER_SCOPE_KEY] = RequestCaller(self._authenticator, scope)
         await self._app(scope, receive, send)
-
-
-class JwtAuthMiddleware:
-    """Stateless JWT bearer authentication, as a ready-made middleware.
-
-    Thin composition over :class:`AuthenticationMiddleware` and
-    :class:`~loom.http.auth.jwt.JwtAuthenticator`: it exists so applications
-    that only need JWT wire one class instead of two. A standalone helper for
-    hand-built applications: loom compositions do not mount it.
-
-    Args:
-        app: The ASGI application to wrap.
-        config: Validated :class:`~loom.http.auth.config.JwtAuthConfig`.
-
-    Raises:
-        ImportError: If the optional ``pyjwt`` dependency is not installed.
-
-    Example — FastAPI::
-
-        from loom.http.auth.config import JwtAuthConfig
-        from loom.http.auth.middleware import JwtAuthMiddleware
-
-        config = JwtAuthConfig(secret_path="/run/secrets/jwt", algorithms=(JwtAlgorithm.HS256,))
-        app.add_middleware(JwtAuthMiddleware, config=config)
-    """
-
-    def __init__(self, app: _ASGIApp, *, config: JwtAuthConfig) -> None:
-        self._delegate = AuthenticationMiddleware(app, authenticator=JwtAuthenticator(config))
-
-    async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
-        """Delegate to the generic authentication middleware."""
-        await self._delegate(scope, receive, send)

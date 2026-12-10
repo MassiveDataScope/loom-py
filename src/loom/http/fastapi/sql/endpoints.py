@@ -23,14 +23,16 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import Any
+from typing import Any, cast
 
 import msgspec
 from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette.routing import Route
 
 from loom.core.errors import BODY_FIELD, CodedError, RuleViolationError
+from loom.core.identity import Identity
 from loom.core.log_names import LogField
 from loom.core.model import LoomFrozenStruct
 from loom.core.observability.event import Scope
@@ -98,7 +100,7 @@ class SqlEndpoint:
         observability: Runtime emitting one span per request.
         bound_mechanism: The mechanism binding the caller's roles to this
             connection; ``None`` when the connection is single-role by config.
-        requires_caller: Whether the application verifies its callers, so an
+        is_locked: Whether the application verifies its callers, so an
             anonymous one is refused.
     """
 
@@ -107,7 +109,7 @@ class SqlEndpoint:
     service: SqlQueryService
     observability: Observability
     bound_mechanism: str | None
-    requires_caller: bool
+    is_locked: bool
 
     @property
     def path(self) -> str:
@@ -120,7 +122,10 @@ class SqlEndpoint:
         return f"execute_sql_{self.name}"
 
     def mount_on(self, app: FastAPI) -> None:
-        """Register the route on *app* and announce it with a startup WARNING."""
+        """Register the route on *app*, locked when it requires a caller, and announce it.
+
+        The startup announcement is a WARNING.
+        """
         app.add_api_route(
             self.path,
             self.serve,
@@ -128,6 +133,9 @@ class SqlEndpoint:
             name=self.route_name,
             include_in_schema=self.connection.sql_endpoint.include_in_schema,
         )
+        if self.is_locked:
+            route = cast(Route, app.router.routes[-1])
+            route.app = RequestCaller.locked_app(route.app, self.path)
         _logger.warning(
             HttpEvent.SQL_ENDPOINT_MOUNTED,
             extra={
@@ -138,9 +146,16 @@ class SqlEndpoint:
         )
 
     async def serve(self, request: Request) -> Response:
-        """Answer one query with the envelope, or with the framework standard error body."""
+        """Answer one query with the envelope, or with the framework standard error body.
+
+        The caller is read first, outside the failure handling: a refusal or an
+        outage is the lock's answer, never a failure of the endpoint.
+        """
+        identity = await RequestCaller.from_scope(request.scope).identity_for(
+            self.path, is_public=not self.is_locked
+        )
         try:
-            return await self._answer(request)
+            return await self._answer(request, identity)
         except HTTPException:
             raise
         except CodedError as exc:
@@ -159,11 +174,8 @@ class SqlEndpoint:
             )
             return MsgspecJSONResponse.internal_error()
 
-    async def _answer(self, request: Request) -> Response:
-        """Verify the caller, then read, decode, authorise and run the query of *request*."""
-        identity = await RequestCaller.of(request.scope).identity_for(
-            self.path, is_public=not self.requires_caller
-        )
+    async def _answer(self, request: Request, identity: Identity) -> Response:
+        """Read, decode, authorise and run the query of *request* as *identity*."""
         body_limit = RequestBodyLimit(self.connection.max_sql_bytes + _BODY_OVERHEAD_BYTES)
         body = await body_limit.read(request)
         if body is None:

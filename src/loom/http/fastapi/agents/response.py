@@ -10,13 +10,60 @@ encodes with its encoder.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
+from typing import Any
 
 from starlette.responses import Response
 
 from loom.ai.abc import AgentResult, FinalEvent
+from loom.ai.transport import TransportError
+from loom.core.errors import CodedError
+from loom.core.identity import Identity
+from loom.http.auth.middleware import RequestCaller
+from loom.http.errors import HttpErrorMapper
 from loom.http.fastapi.response import MsgspecJSONResponse
 from loom.http.json import ENCODER
+
+_error_mapper = HttpErrorMapper()
+
+
+async def require_caller(
+    scope: MutableMapping[str, Any], route: str, *, is_anonymous_allowed: bool
+) -> Identity:
+    """Return the caller of an agent request, refusing an unverified one before existence.
+
+    An agent that does not allow anonymous callers asks the lock every
+    private route asks
+    (:meth:`~loom.http.auth.middleware.RequestCaller.identity_for`); an
+    unknown agent never allows them, so an anonymous probe is refused
+    whatever the name, which stops the surface from serving as an agent
+    directory. An agent that allows them never refuses: it runs as the
+    verified caller when the request presents valid credentials, else as
+    ``ANONYMOUS`` (:meth:`~loom.http.auth.middleware.RequestCaller.optional_identity`).
+
+    Args:
+        scope: The ASGI scope of the request.
+        route: The template of the route the request reached.
+        is_anonymous_allowed: Whether the agent addressed serves anonymous callers
+            (:meth:`~loom.ai.config.AiConfig.is_anonymous_allowed`).
+
+    Raises:
+        TransportError: The lock's ``401`` with its challenge, or its ``503``.
+
+    Example::
+
+        identity = await require_caller(request.scope, path, is_anonymous_allowed=False)
+    """
+    caller = RequestCaller.from_scope(scope)
+    if is_anonymous_allowed:
+        return await caller.optional_identity()
+    try:
+        return await caller.identity_for(route, is_public=False)
+    except CodedError as refusal:
+        response = _error_mapper.response_for(refusal)
+        raise TransportError(
+            response.status, response.code, response.message, response.headers
+        ) from refusal
 
 
 def result_payload(result: AgentResult | FinalEvent) -> Mapping[str, object]:

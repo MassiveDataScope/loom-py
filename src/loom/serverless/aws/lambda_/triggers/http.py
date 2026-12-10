@@ -50,8 +50,8 @@ class _RouteEndpoint:
         self, compiled: CompiledRoute, api: CompiledApi, observability: Observability
     ) -> None:
         self._compiled = compiled
-        binding = RouteBinding.from_compiled_route(compiled, authenticates=api.authenticates)
-        self._handler = RouteHandler(binding, api.factory, api.executor, observability)
+        self._binding = RouteBinding.from_compiled_route(compiled, authenticates=api.authenticates)
+        self._handler = RouteHandler(self._binding, api.factory, api.executor, observability)
         self._coercers: dict[str, TypeAdapter[Any]] = {
             name: TypeAdapter(compiled.signature.path_param_annotation(name))
             for name in compiled.path_params
@@ -62,6 +62,7 @@ class _RouteEndpoint:
         method = self._compiled.route.method.upper()
         route = Route(self._compiled.full_path, self.handle, methods=[method])
         route.methods = {method}
+        self._binding.lock(route)
         return route
 
     async def handle(self, request: Request) -> Response:

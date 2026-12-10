@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from prometheus_client import CollectorRegistry
 
 from loom.core.config.errors import ConfigError
 from loom.http.fastapi.app import create_app
@@ -47,16 +48,50 @@ class TestDocumentationAuthentication:
         fixture_project: ProjectFactory,
         jwt_section: JwtSection,
     ) -> None:
-        """``app.rest.docs_public`` opens or locks the schema and both documentation pages."""
+        """``app.rest.docs_public`` opens or locks the schema, the pages and the OAuth2 redirect."""
         rest = {"docs_public": docs_public, "auth": {"jwt": jwt_section()}}
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             app = create_app(fixture_project(rest=rest))
 
         with TestClient(app) as client:
-            statuses = {client.get(path).status_code for path in (_OPENAPI, "/docs", "/redoc")}
+            statuses = {
+                client.get(path).status_code
+                for path in (_OPENAPI, "/docs", "/redoc", "/docs/oauth2-redirect")
+            }
 
         assert statuses == {status}
+
+    def test_every_locked_surface_refuses_with_the_same_bytes(
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+    ) -> None:
+        """REST, documentation, metrics and health share one 401: status, challenge and body."""
+        config_path = fixture_project(
+            rest={"docs_public": False, "health_public": False, "auth": {"jwt": jwt_section()}},
+            observability={
+                "log": {"enabled": False},
+                "prometheus": {"enabled": True, "public": False},
+            },
+        )
+        app = create_app(config_path, metrics_registry=CollectorRegistry())
+
+        with TestClient(app) as client:
+            refusals = {
+                (reply.status_code, reply.headers["www-authenticate"], reply.content)
+                for reply in (
+                    client.get(path, headers={"x-request-id": "t-1"})
+                    for path in ("/ping/", "/docs", "/metrics", "/health")
+                )
+            }
+
+        assert refusals == {
+            (
+                401,
+                "Bearer",
+                b'{"detail":{"trace_id":"t-1","code":"unauthenticated",'
+                b'"message":"Authentication required: missing or invalid credentials."}}',
+            )
+        }
 
     def test_the_openapi_url_can_be_switched_off(self, fixture_project: ProjectFactory) -> None:
         """An operator disabling the docs must also be able to withhold the schema."""

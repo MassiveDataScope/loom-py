@@ -87,7 +87,7 @@ class SqlExposure:
                 service=service,
                 observability=observability,
                 bound_mechanism=connection.bound_mechanism(self.auth.authenticator),
-                requires_caller=self.auth.authenticates,
+                is_locked=self.auth.authenticates,
             ).mount_on(app)
         self._warn()
 

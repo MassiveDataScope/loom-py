@@ -112,7 +112,7 @@ class RecordingMiddleware:
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
-        subject = (await RequestCaller.of(scope).identity()).subject
+        subject = (await RequestCaller.from_scope(scope).identity()).subject
         self.events.append((f"{self.label} in", subject))
         await self._app(scope, receive, send)
         self.events.append((f"{self.label} out", subject))

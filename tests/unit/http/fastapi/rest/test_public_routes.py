@@ -78,12 +78,26 @@ class TestPublicRoutes:
 
 
 class TestPrivateRouteLock:
+    @pytest.mark.parametrize(
+        ("method", "url", "body"),
+        [
+            pytest.param("POST", "/items/", b"not json", id="body-not-json"),
+            pytest.param("DELETE", "/products/abc?unknown=1", b"", id="bad-path-and-query"),
+        ],
+    )
     @pytest.mark.parametrize(("headers", "challenge"), _CHALLENGES)
-    def test_a_refused_caller_gets_the_challenge_before_the_body_is_read(
-        self, headers: dict[str, str], challenge: str, public_client: PublicClient
+    def test_a_refused_caller_gets_the_challenge_before_the_request_is_resolved(
+        self,
+        method: str,
+        url: str,
+        body: bytes,
+        headers: dict[str, str],
+        challenge: str,
+        public_client: PublicClient,
     ) -> None:
-        """A body that is not JSON would answer ``400`` once read: the lock answers first."""
-        reply = public_client.post("/items/", content=b"not json", headers=headers)
+        """A body, path parameter or query parameter that would answer ``400`` or ``422`` once
+        resolved never is: the lock answers first."""
+        reply = public_client.request(method, url, content=body, headers=headers)
 
         assert (reply.status_code, reply.headers["www-authenticate"]) == (401, challenge)
 
@@ -96,8 +110,8 @@ class TestPrivateRouteLock:
         client = custom_public_client(recording_jwt)
         bearer = {"authorization": f"Bearer {sign(aud=TEST_AUDIENCE)}"}
 
-        for shelf in ("east", "west"):
-            client.get(f"/shelves/{shelf}", headers=bearer)
+        client.get("/shelves/east", headers=bearer)
+        client.get("/shelves/west", headers=bearer)
 
         assert recording_jwt.seen == ["/shelves/east", "/shelves/west"]
 

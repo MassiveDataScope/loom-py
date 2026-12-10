@@ -895,10 +895,12 @@ responses unwind in reverse order. Each class must accept the wrapped ASGI
 application as its single positional argument, with no other required
 arguments. Loom validates the references at startup.
 
-On protected routes, Loom authenticates the request before calling these
-layers, so they can read the caller identity with `current_identity()`.
-An authentication refusal skips the configured layers. Omitting the list
-or setting it to `[]` leaves the built-in request stack in place.
+These layers run before the route lock: a private route verifies its caller
+after them, so a refused request passes through them too. A layer that needs
+the caller reads it with `await RequestCaller.from_scope(scope).identity()`,
+which verifies on demand and keeps the answer for the lock and the handler.
+Omitting the list or setting it to `[]` leaves the built-in request stack in
+place.
 
 ## Declaring routes in configuration (`app.rest.interfaces`)
 

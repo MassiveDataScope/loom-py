@@ -1,4 +1,4 @@
-"""Tests for the native stateless ``JwtAuthMiddleware`` and its config (spec §3/§7.10)."""
+"""Tests for the stateless JWT verifier and its config (spec §3/§7.10)."""
 
 from __future__ import annotations
 
@@ -15,12 +15,10 @@ from loom.core.config import ConfigContext
 from loom.core.config.convert import dump_config
 from loom.core.config.errors import ConfigError
 from loom.core.model.redaction import Secret
-from loom.http.auth.config import JwtAuthConfig
+from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.keys import JwtAlgorithm
-from loom.http.auth.middleware import JwtAuthMiddleware
 from loom.testing.jwt_auth import TEST_AUDIENCE, JwtTestAuth
-from tests.helpers.asgi import RecordingApp
 from tests.helpers.extras import without_extra
 from tests.unit.http.auth.doubles import Bearer, JwtGet
 from tests.unit.http.doubles import ROLES_CLAIM, HmacConfig, SecretFile, SignToken
@@ -34,7 +32,7 @@ class TestJwtConfigValidation:
     def test_config_parses_from_the_app_rest_auth_jwt_section(
         self, secret_file: SecretFile
     ) -> None:
-        """The YAML section binds with the documented defaults (leeway 0, docs excluded)."""
+        """The YAML section binds with the documented defaults (leeway 0)."""
         ctx = ConfigContext.from_dict(
             {
                 "app": {
@@ -46,6 +44,38 @@ class TestJwtConfigValidation:
         )
         config = ctx.section("app.rest.auth.jwt", JwtAuthConfig)
         assert config.leeway_seconds == 0
+
+    @pytest.mark.parametrize(
+        ("section", "config_type"),
+        [("app.rest.auth", RestAuthConfig), ("app.rest.auth.jwt", JwtAuthConfig)],
+        ids=["auth", "jwt"],
+    )
+    def test_a_removed_exclude_paths_key_is_refused_at_startup(
+        self,
+        section: str,
+        config_type: type[RestAuthConfig | JwtAuthConfig],
+        secret_file: SecretFile,
+    ) -> None:
+        """An old YAML still naming ``exclude_paths`` fails rather than opening nothing."""
+        ctx = ConfigContext.from_dict(
+            {
+                "app": {
+                    "rest": {
+                        "auth": {
+                            "exclude_paths": ["/health"],
+                            "jwt": {
+                                "secret_path": secret_file(),
+                                "algorithms": ["HS256"],
+                                "exclude_paths": ["/health"],
+                            },
+                        }
+                    }
+                }
+            }
+        )
+
+        with pytest.raises(ConfigError, match="exclude_paths"):
+            ctx.section(section, config_type)
 
     @pytest.mark.parametrize(
         ("settings", "match"),
@@ -254,7 +284,7 @@ class TestMissingPyjwtExtra:
         without_extra(monkeypatch, ["jwt"], ())
 
         with pytest.raises(ImportError, match=r"loom-kernel\[jwt\]"):
-            JwtAuthMiddleware(RecordingApp(), config=config)
+            JwtAuthenticator(config)
 
 
 class TestJwtClaimsProjection:

@@ -65,6 +65,11 @@ class RequestCredentials:
         return self.headers.get(name.lower())
 
     @property
+    def has_authorization(self) -> bool:
+        """Whether the request presents credentials: a non-blank ``Authorization`` header."""
+        return bool((self.header(_AUTHORIZATION_HEADER) or "").strip())
+
+    @property
     def bearer_token(self) -> str | None:
         """The token of a ``Bearer`` ``Authorization`` header, or ``None`` without one.
 

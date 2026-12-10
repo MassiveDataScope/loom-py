@@ -1053,5 +1053,5 @@ class Measurement(BaseModel):
   and Protocol-typed parameters are still injected and verified at boot.
 - Cursor tokens issued before this version are rejected with
   `400 unsupported_query`: clients restart from the first page.
-- An explicit `exclude_paths` list must include `/health`, or the probe
-  answers `401`.
+- `/health` answers without credentials unless `app.rest.health_public` is
+  `false`; `exclude_paths` is no longer accepted.

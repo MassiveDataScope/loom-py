@@ -39,13 +39,14 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from http import HTTPStatus
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 import msgspec
 from fastapi import FastAPI, HTTPException
 from starlette.datastructures import QueryParams
 from starlette.requests import Request
 from starlette.responses import Response
+from starlette.routing import Route
 
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import BODY_FIELD, BoundaryValidationError, CodedError, Forbidden
@@ -283,7 +284,7 @@ class _DeclaredQuery:
 class RouteBinding:
     """Per-route facts resolved once at startup and read on every request.
 
-    ``requires_caller`` is the route's lock: in an application that
+    ``is_locked`` is the route's lock: in an application that
     authenticates, a route not declared ``public`` refuses an anonymous caller.
     """
 
@@ -294,7 +295,7 @@ class RouteBinding:
     has_input_binding: bool
     declared_query: _DeclaredQuery | None
     filter_values: _FilterValues
-    requires_caller: bool
+    is_locked: bool
 
     @classmethod
     def from_compiled_route(
@@ -338,7 +339,7 @@ class RouteBinding:
             has_input_binding=plan is not None and plan.input_binding is not None,
             declared_query=declared_query,
             filter_values=_FilterValues.from_fields(compiled_route.filter_fields),
-            requires_caller=authenticates and not compiled_route.route.public,
+            is_locked=authenticates and not compiled_route.route.public,
         )
 
     def signature(self) -> inspect.Signature:
@@ -359,8 +360,17 @@ class RouteBinding:
         )
         return inspect.Signature(sig_params, return_annotation=Response)
 
+    def lock(self, route: Route) -> None:
+        """Lock *route*, the one serving this binding, when it requires a caller.
+
+        The lock answers before the route resolves its path parameters,
+        query or body (:meth:`~loom.http.auth.middleware.RequestCaller.locked`).
+        """
+        if self.is_locked:
+            route.app = RequestCaller.locked_app(route.app, self.compiled_route.full_path)
+
     async def identity(self, request: Request) -> Identity:
-        """Return the identity the route runs as: its verified caller where it requires one.
+        """Return the identity the route runs as: the caller its lock kept, where it has one.
 
         Raises:
             Unauthenticated: When the route requires a caller and the request
@@ -368,8 +378,8 @@ class RouteBinding:
             AuthenticationUnavailable: When the route requires a caller and
                 the mechanism cannot decide right now.
         """
-        return await RequestCaller.of(request.scope).identity_for(
-            self.compiled_route.full_path, is_public=not self.requires_caller
+        return await RequestCaller.from_scope(request.scope).identity_for(
+            self.compiled_route.full_path, is_public=not self.is_locked
         )
 
     def params(self, request: Request, path_kwargs: Mapping[str, Any]) -> dict[str, Any]:
@@ -670,12 +680,8 @@ class FastAPIRouter:
         component_registry: dict[str, Any] = {}
 
         for cr in compiled_routes:
-            handler = RouteHandler(
-                RouteBinding.from_compiled_route(cr, authenticates=self._authenticates),
-                self._factory,
-                self._executor,
-                self._observability,
-            )
+            binding = RouteBinding.from_compiled_route(cr, authenticates=self._authenticates)
+            handler = RouteHandler(binding, self._factory, self._executor, self._observability)
             schema = RouteOpenAPI(cr, component_registry)
             summary, description = schema.summary_and_description()
             request_body = schema.request_body()
@@ -701,5 +707,6 @@ class FastAPIRouter:
                 responses=responses,
                 openapi_extra=openapi_extra,
             )
+            binding.lock(cast(Route, self._app.router.routes[-1]))
 
         return component_registry

@@ -156,7 +156,6 @@ class LambdaRuntime:
         Raises:
             CompositionStateError: When :meth:`recipe` has not run on this
                 instance, or it is already bound.
-            ConfigError: When an authentication exclusion reaches a templated route.
             LambdaUnservedConfigError: When an MCP server resolves to ``transport: stdio``.
             Exception: The failure to open the application, as itself.
         """

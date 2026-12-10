@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import warnings
 from typing import Any
 
 import pytest
@@ -26,6 +27,12 @@ from loom.rest.selection import RouteSelection
 from loom.testing import make
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.unit.http.doubles import JwtSection
+
+_PUBLIC_METRICS_WARNING = (
+    "Authentication is enabled but /metrics is served without it: the metrics describe the "
+    "traffic and the routes of this service. Set 'observability.prometheus.public: false' to "
+    "serve them to authenticated callers only."
+)
 
 
 class TestRequestObservabilityStack:
@@ -96,19 +103,20 @@ class TestRequestObservabilityStack:
         ) in metrics
 
     @pytest.mark.parametrize(
-        ("prometheus", "status"),
+        ("prometheus", "answer"),
         [
-            pytest.param({}, 200, id="public-by-default"),
-            pytest.param({"public": False}, 401, id="private"),
+            pytest.param({}, (200, 404, [_PUBLIC_METRICS_WARNING]), id="public-by-default"),
+            pytest.param({"public": False}, (401, 401, []), id="private"),
         ],
     )
     def test_the_public_setting_decides_whether_metrics_need_credentials(
         self,
         prometheus: dict[str, Any],
-        status: int,
+        answer: tuple[int, int, list[str]],
         fixture_project: ProjectFactory,
         jwt_section: JwtSection,
     ) -> None:
+        """The scrape path and its trailing-slash twin lock together; public ones are warned."""
         config_path = fixture_project(
             rest={**NO_DOCS, "auth": {"jwt": jwt_section()}},
             observability={
@@ -116,11 +124,14 @@ class TestRequestObservabilityStack:
                 "prometheus": {"enabled": True, **prometheus},
             },
         )
-        app = create_app(
-            config_path, metrics_registry=CollectorRegistry(), environment="development"
-        )
+        with warnings.catch_warnings(record=True) as raised:
+            warnings.simplefilter("always")
+            app = create_app(
+                config_path, metrics_registry=CollectorRegistry(), environment="development"
+            )
+        metrics_warnings = [str(w.message) for w in raised if "/metrics" in str(w.message)]
 
         with TestClient(app) as client:
-            answered = client.get("/metrics").status_code
+            scrape, trailing = client.get("/metrics"), client.get("/metrics/")
 
-        assert answered == status
+        assert (scrape.status_code, trailing.status_code, metrics_warnings) == answer

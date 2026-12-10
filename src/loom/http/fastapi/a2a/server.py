@@ -37,11 +37,7 @@ from loom.ai.compiler import AgentPlan
 from loom.ai.config import AiConfig
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
-from loom.ai.transport import (
-    BODY_OVERHEAD_BYTES,
-    TransportError,
-    require_caller,
-)
+from loom.ai.transport import BODY_OVERHEAD_BYTES, TransportError
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
 from loom.http.asgi import RequestBodyLimit
@@ -63,6 +59,7 @@ from loom.http.fastapi.a2a.rpc import (
     unexpected_error,
 )
 from loom.http.fastapi.agents.response import error_response as flat_error_response
+from loom.http.fastapi.agents.response import require_caller
 
 _logger = logging.getLogger(__name__)
 
@@ -106,7 +103,9 @@ def _make_rpc_handler(
 
     async def serve_rpc(request: Request) -> Response:
         try:
-            identity = await require_caller(request.scope, path, agent.endpoint)
+            identity = await require_caller(
+                request.scope, path, is_anonymous_allowed=agent.is_anonymous_allowed
+            )
         except TransportError as exc:
             return flat_error_response(exc.status_code, exc.code, exc.message, headers=exc.headers)
         return await dispatch(request, identity)

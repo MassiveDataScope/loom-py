@@ -425,9 +425,10 @@ because none of it knows what a token is.
 ### Where authentication is decided
 
 The authentication middleware decides nothing: it leaves the request's caller on the
-request, unverified. The route the router matched decides. A private route verifies
-the caller as the first step of its handler, before it reads the body or runs its use
-case; a public route never asks. Nothing compares paths outside the router, so the
+request, unverified. The route the router matched decides. A private route is wrapped
+in its lock, which verifies the caller before the route resolves its path parameters,
+query or body, so a refused request never learns whether its input was valid; a public
+route never asks. Nothing compares paths outside the router, so the
 route that answers and the decision cannot disagree, whatever a proxy prefixes.
 
 | Request to a private route | Answer |
@@ -452,7 +453,14 @@ Each surface reads its own setting:
 | SQL endpoints | none: private whenever the application authenticates | private |
 | Agent run, stream and health, A2A | `allow_anonymous` on the agent endpoint | private |
 
-`exclude_paths` is still accepted under `app.rest.auth.jwt`, and nothing reads it.
+`exclude_paths` has been removed: an `app.rest.auth` or `app.rest.auth.jwt` section that
+still names it fails at startup. Use the settings above instead.
+
+A path loom is asked to lock that matches no route fails at startup too, so no surface
+is left open by a mistyped path. An agent that allows anonymous callers never refuses:
+it runs as the verified caller when the request presents valid credentials in an
+`Authorization` header, and as `ANONYMOUS` otherwise, an unavailable mechanism included
+(logged at `WARNING`).
 
 Routes added to the application by hand are not guarded by loom. A handler that needs
 a caller asks the same lock on its first line:
@@ -463,14 +471,14 @@ from loom.http.auth.middleware import RequestCaller
 
 @app.get("/reports/{report_id}")
 async def report(request: Request, report_id: str) -> Report:
-    identity = await RequestCaller.of(request.scope).identity_for(
+    identity = await RequestCaller.from_scope(request.scope).identity_for(
         "/reports/{report_id}", is_public=False
     )
     ...
 ```
 
 A middleware of your own that wants the caller reads it with
-`await RequestCaller.of(scope).identity()`: it is verified once and kept for the
+`await RequestCaller.from_scope(scope).identity()`: it is verified once and kept for the
 request, and is `ANONYMOUS` when the credentials verify no one. WebSocket scopes carry
 no caller.
 
@@ -583,12 +591,15 @@ forgot to state whose request it is would otherwise be vacuous.
 source of truth for a security decision, sitting next to the identity context — and two
 sources of truth for who the caller is were the defect this design closes.
 
-| Before | Now |
-|--------|-----|
-| `request.scope["state"]["jwt_claims"]["sub"]` | `current_identity().subject` |
-| `jwt_claims["email"]` | `current_identity().attribute("email")` |
-| `jwt_claims.get("loom_roles", [])` | `current_identity().roles` |
-| reading claims inside `execute()` | declaring `caller: Identity = Caller()` |
+`current_identity()` answers inside a use-case run only. A middleware or a hand-added
+route reads the caller with `await RequestCaller.from_scope(scope).identity()`.
+
+| Before | Now, inside a use-case run | Now, in a middleware or hand-added route |
+|--------|-----|-----|
+| `request.scope["state"]["jwt_claims"]["sub"]` | `current_identity().subject` | `(await RequestCaller.from_scope(scope).identity()).subject` |
+| `jwt_claims["email"]` | `current_identity().attribute("email")` | `(await ...identity()).attribute("email")` |
+| `jwt_claims.get("loom_roles", [])` | `current_identity().roles` | `(await ...identity()).roles` |
+| reading claims inside `execute()` | declaring `caller: Identity = Caller()` | not applicable |
 
 Other renames in the same change:
 

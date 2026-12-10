@@ -73,8 +73,8 @@ def agent_url(base_url: str, name: str, *, prefix: str = DEFAULT_A2A_PREFIX) -> 
 def card_path(name: str, *, prefix: str = DEFAULT_A2A_PREFIX) -> str:
     """Build the well-known path serving one agent's card.
 
-    The path is per agent so the authentication exclusion registered for it
-    matches the card alone and never the invocation surface.
+    The path is per agent and answers without credentials; the invocation
+    surface beside it locks itself.
 
     Args:
         name: Agent name.

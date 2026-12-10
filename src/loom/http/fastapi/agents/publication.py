@@ -77,15 +77,9 @@ def _agents_bound_to_a_verified_caller(ai_cfg: AiConfig) -> tuple[str, ...]:
         for name, endpoint in ai_cfg.endpoints.items()
         if endpoint.active and not endpoint.allow_anonymous
     }
-    a2a = {name for name in _a2a_exposed(ai_cfg) if not _a2a_allows_anonymous(ai_cfg, name)}
+    a2a = {name for name in _a2a_exposed(ai_cfg) if not ai_cfg.is_anonymous_allowed(name)}
     return tuple(sorted(http | a2a))
 
 
 def _a2a_exposed(ai_cfg: AiConfig) -> tuple[str, ...]:
     return ai_cfg.a2a.expose if ai_cfg.a2a is not None else ()
-
-
-def _a2a_allows_anonymous(ai_cfg: AiConfig, name: str) -> bool:
-    """Whether agent ``name`` serves unverified A2A callers: its active HTTP stanza allows them."""
-    endpoint = ai_cfg.active_endpoint(name)
-    return endpoint is not None and endpoint.allow_anonymous

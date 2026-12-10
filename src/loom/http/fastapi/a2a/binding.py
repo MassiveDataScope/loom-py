@@ -1,8 +1,8 @@
 """Mounting policy of the A2A surface: what is published, and how safely.
 
-Selection and the start-up refusals. Binding refuses to start when an
-authentication exclusion covers a path under the A2A or the agents prefix other
-than a card path. An agent no caller could authenticate against is refused.
+Selection and the start-up refusals: an agent no caller could authenticate
+against is refused. The card paths are public; every invocation route locks
+itself unless its agent allows anonymous callers.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 from loom.ai.a2a.card import build_agent_card
 from loom.ai.compiler import AgentPlan
-from loom.ai.config import AgentEndpointConfig, AiConfig
+from loom.ai.config import AiConfig
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
@@ -32,7 +32,7 @@ class PublishedAgent:
     name: str
     card: bytes
     max_steps: int
-    endpoint: AgentEndpointConfig | None
+    is_anonymous_allowed: bool
     conversational: bool
 
 
@@ -75,16 +75,11 @@ def published_agents(
                 name=name,
                 card=card,
                 max_steps=plan.policies.max_iterations,
-                endpoint=config.active_endpoint(name),
+                is_anonymous_allowed=config.is_anonymous_allowed(name),
                 conversational=plan.conversation is not None,
             )
         )
     return tuple(published)
-
-
-def _allows_anonymous(agent: PublishedAgent) -> bool:
-    """Report whether this agent accepts an unverified external caller."""
-    return agent.endpoint is not None and agent.endpoint.allow_anonymous
 
 
 def require_usable_authenticator(
@@ -100,7 +95,7 @@ def require_usable_authenticator(
         ConfigError: When no authenticator can verify callers and the agent
             declares no explicit ``allow_anonymous`` opt-out.
     """
-    if authenticator is not None or _allows_anonymous(agent):
+    if authenticator is not None or agent.is_anonymous_allowed:
         return
     raise ConfigError(
         f"Agent {agent.name!r} is published in 'ai.a2a.expose' but the application configures "
@@ -123,7 +118,7 @@ def announce_publication(agent: PublishedAgent, *, prefix: str) -> None:
         extra={
             AiKey.AGENT: agent.name,
             LogField.HTTP_ROUTE: f"{prefix}/{agent.name}",
-            AiKey.ANONYMOUS: _allows_anonymous(agent),
+            AiKey.ANONYMOUS: agent.is_anonymous_allowed,
             AiKey.CONVERSATIONAL: agent.conversational,
         },
     )

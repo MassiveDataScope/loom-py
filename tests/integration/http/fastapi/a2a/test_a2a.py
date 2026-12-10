@@ -49,7 +49,7 @@ from loom.ai.errors import (
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.transport import TransportError
 from loom.core.config.errors import ConfigError
-from loom.core.identity import Identity
+from loom.core.identity import ANONYMOUS, Identity
 from loom.core.log_names import LogField
 from loom.core.model import loom_type
 from loom.core.model.redaction import Dsn
@@ -75,6 +75,7 @@ from tests.helpers.agents import (
     OUTPUT_TWINS,
     ConversationRecorder,
     RecordingDepsFactory,
+    RecordingScriptedEngine,
     conversational_plan,
     plan_with_output,
     scripted_plan,
@@ -87,6 +88,7 @@ from tests.helpers.ai import (
     make_ai_config,
 )
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
+from tests.helpers.authenticators import SUBJECT_HEADER
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.openapi import AppSurface
@@ -931,6 +933,15 @@ class TestBodyLimit:
         assert (response.json()["error"]["code"], len(failures)) == expected
 
 
+_CALLER_HEADERS = {"authorization": "Bearer a2a-caller", SUBJECT_HEADER: "a2a-caller"}
+_CALLER = make(
+    Identity,
+    subject="a2a-caller",
+    attributes={"email": "a2a-caller@example.com"},
+    mechanism="test-header",
+)
+
+
 class TestResponseProtocol:
     """Where the protocol boundary sits: authentication outside, the rest inside.
 
@@ -956,6 +967,33 @@ class TestResponseProtocol:
 
         assert (response.status_code, response.headers["www-authenticate"]) == (401, "Bearer")
         assert "jsonrpc" not in response.text
+
+    @pytest.mark.parametrize(
+        ("allow_anonymous", "headers", "identities"),
+        [
+            pytest.param(False, _CALLER_HEADERS, [_CALLER], id="private"),
+            pytest.param(True, _CALLER_HEADERS, [_CALLER], id="anonymous-allowed-verified-caller"),
+            pytest.param(True, {}, [ANONYMOUS], id="anonymous-allowed-no-credentials"),
+        ],
+    )
+    async def test_the_run_is_handed_the_caller_require_caller_resolved(
+        self,
+        allow_anonymous: bool,
+        headers: Mapping[str, str],
+        identities: list[Identity],
+        agent_app: AgentAppFactory,
+    ) -> None:
+        """The agent runs as the verified caller, ``ANONYMOUS`` only when no one presented one."""
+        engine = RecordingScriptedEngine()
+        endpoints = {
+            AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=allow_anonymous)
+        }
+        async with agent_app(endpoints=endpoints, engines={AGENT: engine}) as served:
+            await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", json=A2AMessage("message/send").body(), headers=headers
+            )
+
+        assert engine.identities == identities
 
     @pytest.mark.parametrize(
         ("body", "expected_code", "expected_id"),

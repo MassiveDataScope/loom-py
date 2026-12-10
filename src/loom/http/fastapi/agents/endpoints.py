@@ -52,7 +52,6 @@ from loom.ai.transport import (
     always_closed,
     annotate_usage,
     project_output,
-    require_caller,
     with_projected_output,
 )
 from loom.core.config.errors import ConfigError
@@ -67,7 +66,12 @@ from loom.core.tracing import get_trace_id
 from loom.http.asgi import RequestBodyLimit
 from loom.http.auth.abc import Authenticator
 from loom.http.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
-from loom.http.fastapi.agents.response import AgentJSONResponse, error_response, result_payload
+from loom.http.fastapi.agents.response import (
+    AgentJSONResponse,
+    error_response,
+    require_caller,
+    result_payload,
+)
 from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
 
 _logger = logging.getLogger(__name__)
@@ -303,7 +307,9 @@ def _make_run_handler(
 
     async def run_agent(request: Request, name: str) -> Response:
         try:
-            identity = await require_caller(request.scope, path, exposed.get(name))
+            identity = await require_caller(
+                request.scope, path, is_anonymous_allowed=config.is_anonymous_allowed(name)
+            )
             _require_agent(name, exposed, host)
             body, state = await _read_request(
                 request,
@@ -433,7 +439,9 @@ def _make_stream_handler(
 
     async def stream_agent(request: Request, name: str) -> Response:
         try:
-            identity = await require_caller(request.scope, path, exposed.get(name))
+            identity = await require_caller(
+                request.scope, path, is_anonymous_allowed=config.is_anonymous_allowed(name)
+            )
             _require_agent(name, exposed, host)
             body, state = await _read_request(
                 request,
@@ -462,6 +470,7 @@ def _make_stream_handler(
 
 def _make_health_handler(
     host: AgentHost,
+    config: AiConfig,
     exposed: Mapping[str, AgentEndpointConfig],
     *,
     path: str,
@@ -473,7 +482,9 @@ def _make_health_handler(
 
     async def agent_health(request: Request, name: str) -> Response:
         try:
-            identity = await require_caller(request.scope, path, exposed.get(name))
+            identity = await require_caller(
+                request.scope, path, is_anonymous_allowed=config.is_anonymous_allowed(name)
+            )
             _require_agent(name, exposed, host)
         except TransportError as exc:
             return error_response(exc.status_code, exc.code, exc.message, headers=exc.headers)
@@ -609,7 +620,7 @@ def mount_agent_endpoints(
     health_path = f"{prefix}/{{name}}/health"
     app.add_api_route(
         health_path,
-        _make_health_handler(host, exposed, path=health_path),
+        _make_health_handler(host, config, exposed, path=health_path),
         methods=["GET"],
     )
     for name, endpoint in exposed.items():

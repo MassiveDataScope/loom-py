@@ -125,6 +125,8 @@ def ai_project(fixture_project: ProjectFactory, fake_engine: None) -> AiProjectW
         agents: Mapping[str, Mapping[str, Any]],
         *,
         rest: dict[str, Any] | None = None,
+        sql: dict[str, Any] | None = None,
+        observability: dict[str, Any] | None = None,
         **ai: Any,
     ) -> str:
         ai_section = {
@@ -133,7 +135,9 @@ def ai_project(fixture_project: ProjectFactory, fake_engine: None) -> AiProjectW
             "models": {"default": {"provider": "fake", "model": "fake-model"}},
             **ai,
         }
-        config_path = fixture_project(rest=rest, sections={"ai": ai_section})
+        config_path = fixture_project(
+            rest=rest, sql=sql, observability=observability, sections={"ai": ai_section}
+        )
         for name, fields in agents.items():
             spec_path = Path(config_path).parent / "ai" / "agents" / name / "agent.yaml"
             spec_path.parent.mkdir(parents=True)

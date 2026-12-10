@@ -422,10 +422,11 @@ and the audience; it cannot tell whether your identity provider was right to put
 business authorization, and keep token lifetimes short — verification is stateless, so
 a role revoked at the IdP stays usable until the token expires.
 
-**2. There is still no per-route authorization.** `JwtAuthMiddleware` is mounted for the
-whole application. A valid token reaches every mounted SQL route; what it can *do*
-there is now bounded per route by that connection's allowlist ∩ the claim, but the
-authentication decision itself remains all-or-nothing.
+**2. Authentication is not authorization.** Each SQL route locks itself: it refuses a
+caller without valid credentials before it reads the body. A valid token reaches every
+mounted SQL route; what it can *do* there is bounded per route by that connection's
+allowlist ∩ the claim, but which callers may reach a connection at all is not decided
+per caller.
 
 **3. ClickHouse is the floor, not the ceiling.** The server rejects unknown roles (511
 `UNKNOWN_ROLE`) and non-granted roles (512 `SET_NON_GRANTED_ROLE`), which protects

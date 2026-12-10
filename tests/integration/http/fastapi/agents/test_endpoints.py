@@ -52,6 +52,7 @@ from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
+from loom.testing import make
 from tests.helpers.agent_apps import (
     AGENTS_PREFIX,
     AgentAppFactory,
@@ -79,7 +80,7 @@ from tests.helpers.ai import (
     StubDepsFactory,
 )
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive, StreamingClient
-from tests.helpers.authenticators import HeaderAuthenticator
+from tests.helpers.authenticators import SUBJECT_HEADER, HeaderAuthenticator
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
@@ -220,39 +221,66 @@ class TestAuthenticationBeforeExistence:
             assert response.status_code == 401
 
 
+_ADA_HEADERS = {"authorization": "Bearer ada", SUBJECT_HEADER: "ada"}
+_ADA = make(
+    Identity, subject="ada", attributes={"email": "ada@example.com"}, mechanism="test-header"
+)
+
+
 class TestAgentLock:
     """Run, stream and health ask the route's lock, unless the endpoint allows anonymous."""
 
     @pytest.mark.parametrize(
-        ("allow_anonymous", "answer"),
+        ("allow_anonymous", "headers", "answer"),
         [
-            pytest.param(False, (401, 'Bearer error="invalid_token"', 1), id="private"),
-            pytest.param(True, (200, None, 0), id="anonymous-allowed"),
+            pytest.param(
+                False,
+                {"authorization": "Bearer stale"},
+                (401, 'Bearer error="invalid_token"', 1, []),
+                id="private",
+            ),
+            pytest.param(False, _ADA_HEADERS, (200, None, 1, [_ADA]), id="private-verified-caller"),
+            pytest.param(True, {}, (200, None, 0, [ANONYMOUS]), id="anonymous-allowed"),
+            pytest.param(
+                True,
+                {"authorization": "Bearer stale"},
+                (200, None, 1, [ANONYMOUS]),
+                id="anonymous-allowed-refused-token",
+            ),
+            pytest.param(
+                True,
+                _ADA_HEADERS,
+                (200, None, 1, [_ADA]),
+                id="anonymous-allowed-verified-caller",
+            ),
         ],
     )
-    async def test_allow_anonymous_decides_whether_a_run_asks_the_mechanism(
+    async def test_allow_anonymous_decides_whether_a_run_must_verify(
         self,
         allow_anonymous: bool,
-        answer: tuple[int, str | None, int],
+        headers: dict[str, str],
+        answer: tuple[int, str | None, int, list[Identity]],
         agent_app: AgentAppFactory,
     ) -> None:
-        """A refused token gets the challenge; an anonymous endpoint never verifies it."""
+        """A private agent refuses a refused token; an open one runs as whoever verified."""
         authenticator = HeaderAuthenticator()
+        engine = RecordingScriptedEngine()
         endpoints = {
             AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=allow_anonymous)
         }
         middleware = (Middleware(AuthenticationMiddleware, authenticator=authenticator),)
-        async with agent_app(endpoints=endpoints, middleware=middleware) as served:
+        async with agent_app(
+            endpoints=endpoints, middleware=middleware, engines={AGENT: engine}
+        ) as served:
             response = await served.client.post(
-                f"{AGENTS_PREFIX}/{AGENT}/run",
-                json={"prompt": "p"},
-                headers={"authorization": "Bearer stale"},
+                f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}, headers=headers
             )
 
         assert (
             response.status_code,
             response.headers.get("www-authenticate"),
             len(authenticator.seen),
+            engine.identities,
         ) == answer
 
 

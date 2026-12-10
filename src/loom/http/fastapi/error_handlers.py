@@ -66,13 +66,8 @@ def register_error_handlers(app: Starlette) -> None:
 
 async def _handle_refused_caller(request: Request, exc: Exception) -> Response:
     """Answer a refused or unverifiable caller with the mapped error and its challenge."""
-    del request
-    response = _error_mapper.response_for(cast(CodedError, exc))
-    return MsgspecJSONResponse(
-        status_code=response.status,
-        content={"detail": response.detail()},
-        headers=dict(response.headers) or None,
-    )
+    refusal = _error_mapper.response_for(cast(CodedError, exc)).to_exception(HTTPException)
+    return await _handle_http_exception(request, refusal)
 
 
 async def _handle_validation_error(request: Request, exc: Exception) -> Response:

@@ -474,6 +474,15 @@ class AiConfig(LoomFrozenStruct, frozen=True, kw_only=True):
         endpoint = self.endpoints.get(name)
         return endpoint if endpoint is not None and endpoint.active else None
 
+    def is_anonymous_allowed(self, name: str) -> bool:
+        """Whether agent *name* serves callers without credentials, over HTTP and A2A.
+
+        Only an HTTP stanza in force that sets ``allow_anonymous`` opens it;
+        an unknown agent never is, so a probe cannot enumerate agents.
+        """
+        endpoint = self.active_endpoint(name)
+        return endpoint is not None and endpoint.allow_anonymous
+
 
 def _warn_unused_prices(
     prices: Mapping[str, ModelPrice], models: Mapping[str, InferenceTarget]

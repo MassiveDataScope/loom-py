@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from starlette.applications import Starlette
 from starlette.routing import Route
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from loom.core.checks import silenced_checks
 from loom.core.config.errors import ConfigError
@@ -81,12 +80,14 @@ class ResolvedAuth:
         and 401 bodies carry a trace id. A missing ``pyjwt`` extra surfaces at app
         startup as an ``ImportError`` with an install hint (fail-closed).
         """
-        if self.authenticator is None:
+        if not self.authenticates:
             return
-        app.add_middleware(AuthenticationMiddleware, authenticator=self.authenticator)
+        app.add_middleware(
+            AuthenticationMiddleware, authenticator=cast(Authenticator, self.authenticator)
+        )
 
     def guard(self, app: Starlette, paths: Collection[str], *, is_public: bool) -> None:
-        """Make the routes of *app* at *paths* ask the request's caller before they answer.
+        """Lock the routes of *app* at *paths*, so each verifies its caller before it answers.
 
         For the surfaces loom mounts with no handler of its own to put the
         lock in: health, metrics and documentation. Nothing changes for a
@@ -96,22 +97,21 @@ class ResolvedAuth:
             app: The application the routes are mounted on.
             paths: The route templates of the surface.
             is_public: The surface's own ``public`` setting.
+
+        Raises:
+            ConfigError: When a path names no route of *app*, which would
+                leave it unlocked.
         """
         if is_public or not self.authenticates:
             return
+        locked: set[str] = set()
         for route in app.router.routes:
             if isinstance(route, Route) and route.path in paths:
-                route.app = self._locked(route.app, route.path)
-
-    @staticmethod
-    def _locked(app: ASGIApp, route: str) -> ASGIApp:
-        """Wrap the ASGI *app* of the route *route* in the lock of a private route."""
-
-        async def locked(scope: Scope, receive: Receive, send: Send) -> None:
-            await RequestCaller.of(scope).identity_for(route, is_public=False)
-            await app(scope, receive, send)
-
-        return locked
+                route.app = RequestCaller.locked_app(route.app, route.path)
+                locked.add(route.path)
+        unmatched = sorted(set(paths) - locked)
+        if unmatched:
+            raise ConfigError(f"No route to lock at {', '.join(unmatched)}.")
 
     def require_deployed_claims(self, ctx: ConfigContext, environment: Environment) -> None:
         """Refuse a deployed JWT verifier whose resolved ``aud`` or ``iss`` is unset.
@@ -153,13 +153,13 @@ class ResolvedAuth:
         Raises:
             ConfigError: When the application configures no authentication.
         """
-        if self.authenticator is not None:
-            return self.authenticator
-        raise ConfigError(
-            f"{subject}: the endpoint requires a verified caller but the "
-            "application configures no authentication. Add the 'app.rest.auth.jwt' section "
-            "or pass create_app(authenticator=...)."
-        )
+        if not self.authenticates:
+            raise ConfigError(
+                f"{subject}: the endpoint requires a verified caller but the "
+                "application configures no authentication. Add the 'app.rest.auth.jwt' section "
+                "or pass create_app(authenticator=...)."
+            )
+        return cast(Authenticator, self.authenticator)
 
     def require_jwt_audience(self, subject: str) -> None:
         """Refuse a JWT verifier without a validated ``aud`` for ``subject``.

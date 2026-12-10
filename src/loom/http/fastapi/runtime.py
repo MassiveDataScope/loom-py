@@ -198,7 +198,8 @@ class PrometheusMetrics:
         """Mount the middleware and scrape endpoint when metrics are enabled.
 
         The scrape path answers callers without credentials unless
-        ``observability.prometheus.public`` is ``false``.
+        ``observability.prometheus.public`` is ``false``; an application that
+        authenticates its callers is warned at startup when it does.
 
         Raises:
             InvalidValue: When the scrape path declares a path parameter.
@@ -225,6 +226,14 @@ class PrometheusMetrics:
             f"{path}/", _scrape_trailing_slash, methods=["GET"], include_in_schema=False
         )
         auth.guard(app, (path, f"{path}/"), is_public=self._config.public)
+        if auth.authenticates and self._config.public:
+            warnings.warn(
+                f"Authentication is enabled but {path} is served without it: the metrics "
+                "describe the traffic and the routes of this service. Set "
+                "'observability.prometheus.public: false' to serve them to authenticated "
+                "callers only.",
+                stacklevel=2,
+            )
 
 
 _MiddlewareClass = Any

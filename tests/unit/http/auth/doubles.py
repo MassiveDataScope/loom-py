@@ -165,7 +165,7 @@ class CallerOf(Protocol):
 
 
 class JwtGet(Protocol):
-    """GET *path* through ``JwtAuthMiddleware`` built from *config*, sending *authorization*."""
+    """GET *path* through the JWT verifier built from *config*, sending *authorization*."""
 
     def __call__(
         self, config: JwtAuthConfig, authorization: str | None = ..., path: str = ...

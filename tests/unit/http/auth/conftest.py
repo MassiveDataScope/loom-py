@@ -18,7 +18,7 @@ from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.issuer import JwtIssuer
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.keys import JwtAlgorithm
-from loom.http.auth.middleware import AuthenticationMiddleware, JwtAuthMiddleware, RequestCaller
+from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE, TEST_ISSUER
@@ -59,7 +59,7 @@ def identity_app() -> IdentityApp:
 
         @app.get(GUARDED_PATH)
         async def who(request: Request) -> dict[str, Any]:
-            caller = RequestCaller.of(request.scope)
+            caller = RequestCaller.from_scope(request.scope)
             identity = await caller.identity_for(GUARDED_PATH, is_public=False)
             return {
                 "subject": identity.subject,
@@ -80,7 +80,7 @@ def guarded_app(identity_app: IdentityApp) -> GuardedApp:
 
         @app.get(OPEN_PATH)
         async def health(request: Request) -> dict[str, str]:
-            caller = RequestCaller.of(request.scope)
+            caller = RequestCaller.from_scope(request.scope)
             return {"subject": (await caller.identity_for(OPEN_PATH, is_public=True)).subject}
 
         app.add_middleware(AuthenticationMiddleware, authenticator=authenticator)
@@ -170,7 +170,7 @@ def jwt_get(identity_app: IdentityApp) -> JwtGet:
         config: JwtAuthConfig, authorization: str | None = None, path: str = GUARDED_PATH
     ) -> httpx.Response:
         app = identity_app()
-        app.add_middleware(JwtAuthMiddleware, config=config)
+        app.add_middleware(AuthenticationMiddleware, authenticator=JwtAuthenticator(config))
         headers = {} if authorization is None else {"Authorization": authorization}
         with TestClient(app, raise_server_exceptions=False) as client:
             return client.get(path, headers=headers)

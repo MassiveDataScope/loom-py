@@ -100,10 +100,10 @@ class TestPrivateRouteLock:
 
         assert response.headers["www-authenticate"] == challenge
 
-    async def test_the_401_response_is_byte_for_byte_unchanged(
+    async def test_the_401_body_is_the_standard_error_body(
         self, guarded_app: GuardedApp, asgi_client: AsgiClient
     ) -> None:
-        """The refusal's wire format is a contract clients already depend on."""
+        """The refusal answers with the body of every other HTTP error, trace id first."""
         app = guarded_app(HeaderAuthenticator())
         app.add_middleware(TraceIdMiddleware)
 
@@ -111,9 +111,8 @@ class TestPrivateRouteLock:
             response = await client.get(GUARDED_PATH, headers={"x-request-id": TRACE_ID})
 
         assert response.content == (
-            b'{"detail":{"code":"unauthenticated",'
-            b'"message":"Authentication required: missing or invalid credentials.",'
-            b'"trace_id":"' + TRACE_ID.encode() + b'"}}'
+            b'{"detail":{"trace_id":"' + TRACE_ID.encode() + b'","code":"unauthenticated",'
+            b'"message":"Authentication required: missing or invalid credentials."}}'
         )
 
     async def test_the_authenticator_receives_the_request_path(
@@ -177,7 +176,7 @@ class TestRequestCaller:
     async def test_without_the_middleware_the_caller_is_the_identity_acting(self) -> None:
         """No mechanism on the request: the lock reads what the transport installed."""
         with pytest.raises(Unauthenticated):
-            await RequestCaller.of(http_scope()).identity_for(GUARDED_PATH, is_public=False)
+            await RequestCaller.from_scope(http_scope()).identity_for(GUARDED_PATH, is_public=False)
 
     async def test_non_http_scopes_are_passed_through_untouched(self) -> None:
         """Lifespan and websocket scopes carry no caller."""
@@ -256,11 +255,26 @@ class TestAuthenticatorOutage:
         """A second reader gets the same outage without asking the mechanism again."""
         caller = caller_of(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
 
-        for _ in range(2):
-            with pytest.raises(AuthenticationUnavailable, match=OUTAGE):
-                await caller.identity()
+        with pytest.raises(AuthenticationUnavailable, match=OUTAGE) as first:
+            await caller.identity()
+        with pytest.raises(AuthenticationUnavailable) as second:
+            await caller.identity()
 
-        assert len(auth_log.entries) == 1
+        assert (second.value is first.value, len(auth_log.entries)) == (True, 1)
+
+    async def test_an_open_route_runs_anonymous_through_an_outage(
+        self, auth_log: CapturedLog, caller_of: CallerOf
+    ) -> None:
+        """An open route never refuses: the outage is logged and the caller is anonymous."""
+        outage = FailingAuthenticator(AuthenticationUnavailable(OUTAGE))
+        caller = caller_of(outage, (b"authorization", b"Bearer t"))
+
+        identity = await caller.optional_identity()
+
+        assert (identity, auth_log.levels(HttpEvent.AUTHENTICATION_UNAVAILABLE)) == (
+            ANONYMOUS,
+            [logging.WARNING],
+        )
 
     async def test_an_unavailable_mechanism_is_logged_as_a_warning_with_its_cause(
         self, auth_log: CapturedLog, caller_of: CallerOf

@@ -21,6 +21,7 @@ from loom.http.auth.abc import Authenticator
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.sql.exposure import SqlExposure
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE
@@ -71,6 +72,7 @@ def sql_app() -> SqlApp:
         observability: Observability = NO_OBSERVABILITY,
     ) -> FastAPI:
         app = FastAPI()
+        register_error_handlers(app)
         auth = make(ResolvedAuth, authenticator=authenticator, jwt_config=None)
         SqlExposure(config, auth).mount_on(
             app, SqlQueryService(executors=dict(executors), config=config), observability
