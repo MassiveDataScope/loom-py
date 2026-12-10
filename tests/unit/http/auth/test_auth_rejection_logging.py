@@ -42,7 +42,7 @@ class TestAuthRejectionLogging:
         raw path or the client.
         """
         with pytest.raises(Unauthenticated):
-            await caller_of(RefusingAuthenticator()).identity_for(_ROUTE, is_public=False)
+            await caller_of(RefusingAuthenticator()).identity_for(_ROUTE, is_locked=True)
 
         assert auth_log.entries == [_REFUSAL]
 
@@ -53,26 +53,26 @@ class TestAuthRejectionLogging:
         token = (b"authorization", b"Bearer eyJhbGciOiJFZERTQSJ9.c3VwZXItc2VjcmV0.c2lnbmF0dXJl")
 
         with pytest.raises(Unauthenticated):
-            await caller_of(RefusingAuthenticator(), token).identity_for(_ROUTE, is_public=False)
+            await caller_of(RefusingAuthenticator(), token).identity_for(_ROUTE, is_locked=True)
 
         assert "c3VwZXItc2VjcmV0" not in auth_log.rendered_text
 
     @pytest.mark.parametrize(
-        ("authenticator", "is_public"),
+        ("authenticator", "is_locked"),
         [
-            (AcceptingAuthenticator(make(Identity, subject="a@b.c", roles=("r",))), False),
-            (RefusingAuthenticator(), True),
+            (AcceptingAuthenticator(make(Identity, subject="a@b.c", roles=("r",))), True),
+            (RefusingAuthenticator(), False),
         ],
         ids=["accepted", "public-route"],
     )
     async def test_a_request_that_is_not_refused_is_not_logged(
         self,
         authenticator: Authenticator,
-        is_public: bool,
+        is_locked: bool,
         caller_of: CallerOf,
         auth_log: CapturedLog,
     ) -> None:
         """Otherwise the signal drowns: every request would look like a refusal."""
-        await caller_of(authenticator).identity_for(_ROUTE, is_public=is_public)
+        await caller_of(authenticator).identity_for(_ROUTE, is_locked=is_locked)
 
         assert auth_log.entries == []

@@ -484,7 +484,7 @@ redirect, before any credential is asked for. These answers tell an anonymous ca
 which paths exist; this is accepted, since the route table is the application's public
 shape and no response carries data from behind the lock.
 
-Routes added to the application by hand are not guarded by loom. A handler that needs
+Routes added to the application by hand are not locked by loom. A handler that needs
 a caller asks the same lock on its first line:
 
 ```python
@@ -494,7 +494,7 @@ from loom.http.auth.middleware import RequestCaller
 @app.get("/reports/{report_id}")
 async def report(request: Request, report_id: str) -> Report:
     identity = await RequestCaller.from_scope(request.scope).identity_for(
-        "/reports/{report_id}", is_public=False
+        "/reports/{report_id}", is_locked=True
     )
     ...
 ```

@@ -379,7 +379,7 @@ class RouteBinding:
                 the mechanism cannot decide right now.
         """
         return await RequestCaller.from_scope(request.scope).identity_for(
-            self.compiled_route.full_path, is_public=not self.is_locked
+            self.compiled_route.full_path, is_locked=self.is_locked
         )
 
     def params(self, request: Request, path_kwargs: Mapping[str, Any]) -> dict[str, Any]:

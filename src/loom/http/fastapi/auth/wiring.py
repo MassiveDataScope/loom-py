@@ -86,7 +86,7 @@ class ResolvedAuth:
             AuthenticationMiddleware, authenticator=cast(Authenticator, self.authenticator)
         )
 
-    def guard(self, app: Starlette, paths: Collection[str], *, is_public: bool) -> None:
+    def lock_paths(self, app: Starlette, paths: Collection[str], *, is_public: bool) -> None:
         """Lock the routes of *app* at *paths*, so each verifies its caller before it answers.
 
         For the surfaces loom mounts with no handler of its own to put the

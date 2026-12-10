@@ -133,7 +133,7 @@ class SqlEndpoint:
             name=self.route_name,
             include_in_schema=self.connection.sql_endpoint.include_in_schema,
         )
-        self.auth.guard(app, (self.path,), is_public=False)
+        self.auth.lock_paths(app, (self.path,), is_public=False)
         _logger.warning(
             HttpEvent.SQL_ENDPOINT_MOUNTED,
             extra={
@@ -150,7 +150,7 @@ class SqlEndpoint:
         outage is the lock's answer, never a failure of the endpoint.
         """
         identity = await RequestCaller.from_scope(request.scope).identity_for(
-            self.path, is_public=not self.auth.authenticates
+            self.path, is_locked=self.auth.authenticates
         )
         try:
             return await self._answer(request, identity)

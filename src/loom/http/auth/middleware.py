@@ -78,7 +78,7 @@ class RequestCaller:
         """
 
         async def lock(scope: _Scope, receive: _Receive, send: _Send) -> None:
-            await cls.from_scope(scope).identity_for(route, is_public=False)
+            await cls.from_scope(scope).identity_for(route, is_locked=True)
             await app(scope, receive, send)
 
         return lock
@@ -98,7 +98,7 @@ class RequestCaller:
             raise outcome
         return ANONYMOUS if isinstance(outcome, InvalidCredentials) else outcome
 
-    async def identity_for(self, route: str, *, is_public: bool) -> Identity:
+    async def identity_for(self, route: str, *, is_locked: bool) -> Identity:
         """Return the identity the handler of *route* runs as: the lock of every private route.
 
         A public route never verifies: a token sent to it is ignored and its
@@ -109,7 +109,7 @@ class RequestCaller:
 
         Args:
             route: The template of the route, never the raw path.
-            is_public: Whether the route serves callers without credentials.
+            is_locked: Whether the route refuses a caller the mechanism does not verify.
 
         Raises:
             Unauthenticated: On a private route, for a request that presented
@@ -120,7 +120,7 @@ class RequestCaller:
             AuthenticationUnavailable: On a private route, when the mechanism
                 cannot decide right now (``503``).
         """
-        if is_public:
+        if not is_locked:
             return current_identity()
         identity = await self.optional_identity(route)
         if identity.is_authenticated:
@@ -207,11 +207,11 @@ class AuthenticationMiddleware:
     It protects nothing by itself: each private route locks itself
     (:meth:`RequestCaller.identity_for`), verifying before it reads its
     path parameters or body, and a public route never verifies. Routes
-    added by hand to an application are not guarded by loom; one that needs
+    added by hand to an application are not locked by loom; one that needs
     a caller asks the same lock as the first line of its handler::
 
         identity = await RequestCaller.from_scope(request.scope).identity_for(
-            "/reports/{report_id}", is_public=False
+            "/reports/{report_id}", is_locked=True
         )
 
     Non-HTTP scopes (WebSocket, lifespan) are passed through unchanged.

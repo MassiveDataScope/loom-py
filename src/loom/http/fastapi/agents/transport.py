@@ -194,4 +194,4 @@ async def require_caller(
     caller = RequestCaller.from_scope(scope)
     if is_anonymous_allowed:
         return await caller.optional_identity(route)
-    return await caller.identity_for(route, is_public=False)
+    return await caller.identity_for(route, is_locked=True)

@@ -41,7 +41,7 @@
     `app.rest.middleware` now runs for refused requests too.
   - Routes added to the application by hand are not guarded: a handler that needs
     a caller asks `await RequestCaller.from_scope(request.scope).identity_for(template,
-    is_public=False)` on its first line.
+    is_locked=True)` on its first line.
   - Removed: `AuthExclusions` (`loom.http.fastapi.auth.exclusions`), the
     `exclude_paths` argument of `AuthenticationMiddleware`, and every start-up
     refusal that compared paths (a catch-all route capturing `/health` or the
@@ -97,6 +97,12 @@
     anonymous-schema warning lists only served paths.
   **Migration:** an authenticator that returned `None` for a refused credential
   raises `InvalidCredentials`.
+- **http:** one verb for the lock. `ResolvedAuth.guard` is `lock_paths`,
+  `RestConfig.guard_documentation` is `lock_documentation`, and
+  `RequestCaller.identity_for(route, is_public=...)` takes `is_locked=...`, with
+  the meaning inverted.
+  **Migration:** call `identity_for(route, is_locked=True)` where the code passed
+  `is_public=False`.
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.

@@ -71,4 +71,4 @@ class TestGuard:
         auth = ResolvedAuth(RefusingAuthenticator(), jwt_config=None)
 
         with pytest.raises(ConfigError, match=re.escape("No route to lock at /missing.")):
-            auth.guard(FastAPI(), ("/missing",), is_public=False)
+            auth.lock_paths(FastAPI(), ("/missing",), is_public=False)

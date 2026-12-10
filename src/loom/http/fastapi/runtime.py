@@ -149,7 +149,7 @@ class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fiel
             return ()
         return tuple(path for path in (self.openapi_url, self.docs_url, self.redoc_url) if path)
 
-    def guard_documentation(self, app: FastAPI, auth: ResolvedAuth) -> None:
+    def lock_documentation(self, app: FastAPI, auth: ResolvedAuth) -> None:
         """Make the documentation routes of *app* refuse anonymous callers unless ``docs_public``.
 
         Only the routes FastAPI mounted are locked. The Swagger UI OAuth2
@@ -158,7 +158,7 @@ class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fiel
         served_docs = bool(self.openapi_url and self.docs_url)
         redirect = app.swagger_ui_oauth2_redirect_url if served_docs else None
         paths = (*self.documentation_paths, *((redirect,) if redirect else ()))
-        auth.guard(app, paths, is_public=self.docs_public)
+        auth.lock_paths(app, paths, is_public=self.docs_public)
 
     def mount_cors(self, app: Starlette) -> None:
         """Mount CORS on the application when configured."""
@@ -231,7 +231,7 @@ class PrometheusMetrics:
         app.add_api_route(
             f"{path}/", _scrape_trailing_slash, methods=["GET"], include_in_schema=False
         )
-        auth.guard(app, (path, f"{path}/"), is_public=self._config.public)
+        auth.lock_paths(app, (path, f"{path}/"), is_public=self._config.public)
         if auth.authenticates and self._config.public:
             warnings.warn(
                 f"Authentication is enabled but {path} is served without it: the metrics "
@@ -619,11 +619,11 @@ class FastAPIRuntime:
             openapi_url=rest_cfg.openapi_url,
             lifespan=lifespan,
         )
-        rest_cfg.guard_documentation(app, auth)
+        rest_cfg.lock_documentation(app, auth)
         declared.mount_request_stack(app, scrape_app=app)
         health = HealthEndpoint(application.readiness_probes())
         health.mount_on(app)
-        auth.guard(app, (HEALTH_PATH,), is_public=rest_cfg.health_public)
+        auth.lock_paths(app, (HEALTH_PATH,), is_public=rest_cfg.health_public)
         if declared.sql is not None:
             declared.sql.mount_on(app, application.sql.service, application.observability)
         declared.mount_agents(app, application.ai, application.observability)

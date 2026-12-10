@@ -34,12 +34,12 @@ from tests.helpers.authenticators import (
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.helpers.loggers import CapturedLog
 from tests.unit.http.auth.doubles import (
-    GUARDED_PATH,
+    LOCKED_PATH,
     OPEN_PATH,
     OUTAGE,
     CallerOf,
-    GuardedApp,
-    GuardedGet,
+    LockedGet,
+    LockedRouteApp,
 )
 from tests.unit.http.doubles import AsgiClient
 
@@ -48,13 +48,13 @@ _SECRET_TOKEN = (b"authorization", b"Bearer secret-token")
 
 class TestPrivateRouteLock:
     async def test_an_accepted_caller_reaches_the_route_with_their_identity(
-        self, guarded_app: GuardedApp, asgi_client: AsgiClient
+        self, locked_route_app: LockedRouteApp, asgi_client: AsgiClient
     ) -> None:
         """The identity the authenticator returned is what the lock hands the route."""
         headers = {SUBJECT_HEADER: "alice", ROLES_HEADER: "reader"}
 
-        async with asgi_client(guarded_app(HeaderAuthenticator())) as client:
-            response = await client.get(GUARDED_PATH, headers=headers)
+        async with asgi_client(locked_route_app(HeaderAuthenticator())) as client:
+            response = await client.get(LOCKED_PATH, headers=headers)
 
         assert response.json() == {
             "subject": "alice",
@@ -93,7 +93,7 @@ class TestPrivateRouteLock:
         self,
         headers: dict[str, str],
         challenge: str,
-        guarded_app: GuardedApp,
+        locked_route_app: LockedRouteApp,
         asgi_client: AsgiClient,
     ) -> None:
         """RFC 6750 §3.1: nothing presented gets no error code; a refused credential does.
@@ -101,20 +101,20 @@ class TestPrivateRouteLock:
         The mechanism decides what was presented: a bearer token a header
         mechanism does not read is nothing presented.
         """
-        async with asgi_client(guarded_app(HeaderAuthenticator())) as client:
-            response = await client.get(GUARDED_PATH, headers=headers)
+        async with asgi_client(locked_route_app(HeaderAuthenticator())) as client:
+            response = await client.get(LOCKED_PATH, headers=headers)
 
         assert response.headers["www-authenticate"] == challenge
 
     async def test_the_401_body_is_the_standard_error_body(
-        self, guarded_app: GuardedApp, asgi_client: AsgiClient
+        self, locked_route_app: LockedRouteApp, asgi_client: AsgiClient
     ) -> None:
         """The refusal answers with the body of every other HTTP error, trace id first."""
-        app = guarded_app(HeaderAuthenticator())
+        app = locked_route_app(HeaderAuthenticator())
         app.add_middleware(TraceIdMiddleware)
 
         async with asgi_client(app) as client:
-            response = await client.get(GUARDED_PATH, headers={"x-request-id": TRACE_ID})
+            response = await client.get(LOCKED_PATH, headers={"x-request-id": TRACE_ID})
 
         assert response.content == (
             b'{"detail":{"trace_id":"' + TRACE_ID.encode() + b'","code":"unauthenticated",'
@@ -122,25 +122,25 @@ class TestPrivateRouteLock:
         )
 
     async def test_the_authenticator_receives_the_request_path(
-        self, guarded_app: GuardedApp, guarded_get: GuardedGet
+        self, locked_route_app: LockedRouteApp, locked_get: LockedGet
     ) -> None:
         """A mechanism may scope itself per path, so it must see which one it is."""
         authenticator = HeaderAuthenticator()
 
-        await guarded_get(guarded_app(authenticator), GUARDED_PATH, "alice")
+        await locked_get(locked_route_app(authenticator), LOCKED_PATH, "alice")
 
-        assert [credentials.path for credentials in authenticator.seen] == [GUARDED_PATH]
+        assert [credentials.path for credentials in authenticator.seen] == [LOCKED_PATH]
 
     async def test_concurrent_callers_never_cross(
-        self, guarded_app: GuardedApp, asgi_client: AsgiClient
+        self, locked_route_app: LockedRouteApp, asgi_client: AsgiClient
     ) -> None:
         """Two requests in flight must each keep their own identity."""
-        app = guarded_app(HeaderAuthenticator())
+        app = locked_route_app(HeaderAuthenticator())
 
         async with asgi_client(app) as client:
             alice, bob = await asyncio.gather(
-                client.get(GUARDED_PATH, headers={SUBJECT_HEADER: "alice"}),
-                client.get(GUARDED_PATH, headers={SUBJECT_HEADER: "bob"}),
+                client.get(LOCKED_PATH, headers={SUBJECT_HEADER: "alice"}),
+                client.get(LOCKED_PATH, headers={SUBJECT_HEADER: "bob"}),
             )
 
         assert (alice.json()["subject"], bob.json()["subject"]) == ("alice", "bob")
@@ -148,12 +148,12 @@ class TestPrivateRouteLock:
 
 class TestPublicRoute:
     async def test_a_public_route_ignores_the_credential(
-        self, guarded_app: GuardedApp, guarded_get: GuardedGet
+        self, locked_route_app: LockedRouteApp, locked_get: LockedGet
     ) -> None:
         """QC7: a token sent to a public route neither identifies nor refuses the caller."""
         authenticator = HeaderAuthenticator()
 
-        response = await guarded_get(guarded_app(authenticator), OPEN_PATH, "alice")
+        response = await locked_get(locked_route_app(authenticator), OPEN_PATH, "alice")
 
         assert (response.status_code, response.json(), authenticator.seen) == (
             200,
@@ -171,7 +171,7 @@ class TestRequestCaller:
         caller = caller_of(authenticator, (SUBJECT_HEADER.encode(), b"alice"))
 
         await caller.identity()
-        await caller.identity_for(GUARDED_PATH, is_public=False)
+        await caller.identity_for(LOCKED_PATH, is_locked=True)
 
         assert len(authenticator.seen) == 1
 
@@ -192,7 +192,7 @@ class TestRequestCaller:
         """The mechanism, not a header guess, says nothing was presented."""
         authenticator = HeaderAuthenticator()
 
-        identity = await caller_of(authenticator).optional_identity(GUARDED_PATH)
+        identity = await caller_of(authenticator).optional_identity(LOCKED_PATH)
 
         assert (identity, len(authenticator.seen)) == (ANONYMOUS, 1)
 
@@ -203,12 +203,12 @@ class TestRequestCaller:
         caller = caller_of(HeaderAuthenticator(), (SUBJECT_HEADER.encode(), b" "))
 
         with pytest.raises(InvalidCredentials):
-            await caller.optional_identity(GUARDED_PATH)
+            await caller.optional_identity(LOCKED_PATH)
 
     async def test_without_the_middleware_the_caller_is_the_identity_acting(self) -> None:
         """No mechanism on the request: the lock reads what the transport installed."""
         with pytest.raises(Unauthenticated):
-            await RequestCaller.from_scope(http_scope()).identity_for(GUARDED_PATH, is_public=False)
+            await RequestCaller.from_scope(http_scope()).identity_for(LOCKED_PATH, is_locked=True)
 
     async def test_non_http_scopes_are_passed_through_untouched(self) -> None:
         """Lifespan and websocket scopes carry no caller."""
@@ -251,14 +251,14 @@ class TestAuthenticatorOutage:
         assert "www-authenticate" not in outage_response.headers
 
     async def test_the_503_carries_the_standard_error_body_with_the_trace_id(
-        self, guarded_app: GuardedApp, asgi_client: AsgiClient
+        self, locked_route_app: LockedRouteApp, asgi_client: AsgiClient
     ) -> None:
         """Clients get the framework body, and operators the trace to correlate the outage."""
-        app = guarded_app(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
+        app = locked_route_app(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
         app.add_middleware(TraceIdMiddleware)
 
         async with asgi_client(app) as client:
-            response = await client.get(GUARDED_PATH, headers={"x-request-id": TRACE_ID})
+            response = await client.get(LOCKED_PATH, headers={"x-request-id": TRACE_ID})
 
         assert response.json() == {
             "detail": {
@@ -301,7 +301,7 @@ class TestAuthenticatorOutage:
         caller = caller_of(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
 
         with pytest.raises(AuthenticationUnavailable):
-            await caller.optional_identity(GUARDED_PATH)
+            await caller.optional_identity(LOCKED_PATH)
 
         assert auth_log.levels(HttpEvent.AUTHENTICATION_UNAVAILABLE) == [logging.WARNING]
 
@@ -315,7 +315,7 @@ class TestAuthenticatorOutage:
         caller = caller_of(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
 
         with pytest.raises(AuthenticationUnavailable):
-            await caller.identity_for(GUARDED_PATH, is_public=False)
+            await caller.identity_for(LOCKED_PATH, is_locked=True)
 
         assert auth_log.entries == [
             (
@@ -350,11 +350,11 @@ class TestAuthenticatorOutage:
             await caller_of(FailingAuthenticator(error)).identity()
 
     async def test_any_other_authenticator_error_still_answers_500(
-        self, guarded_app: GuardedApp, guarded_get: GuardedGet
+        self, locked_route_app: LockedRouteApp, locked_get: LockedGet
     ) -> None:
         """Behind the server error middleware an undeclared failure stays a 500."""
-        app = guarded_app(FailingAuthenticator(RuntimeError("bug")))
+        app = locked_route_app(FailingAuthenticator(RuntimeError("bug")))
 
-        response = await guarded_get(app, GUARDED_PATH)
+        response = await locked_get(app, LOCKED_PATH)
 
         assert response.status_code == 500

@@ -27,11 +27,11 @@ from loom.testing.jwt_auth import TEST_AUDIENCE
 KID = "2026-08"
 """The key id an :class:`IssuerConfig` stamps on its tokens."""
 
-GUARDED_PATH = "/who"
-"""The route of a guarded app that echoes the caller's identity."""
+LOCKED_PATH = "/who"
+"""The route of a locked app that echoes the caller's identity."""
 
 OPEN_PATH = "/health"
-"""The public route of a guarded app, answering with the subject it runs as."""
+"""The public route of a locked app, answering with the subject it runs as."""
 
 AUTH_LOGGER = "loom.http.auth.middleware"
 """The logger the lock of a private route writes its refusals and outages to."""
@@ -138,8 +138,8 @@ class IssuerConfig(Protocol):
     def __call__(self, key: str, algorithm: str = ..., /, **overrides: Any) -> JwtIssuerConfig: ...
 
 
-class GuardedApp(Protocol):
-    """An app behind *authenticator*: :data:`GUARDED_PATH` private, :data:`OPEN_PATH` public.
+class LockedRouteApp(Protocol):
+    """An app behind *authenticator*: :data:`LOCKED_PATH` private, :data:`OPEN_PATH` public.
 
     Each route asks the lock itself, as a route added by hand does; each
     answers with the subject it runs as.
@@ -148,7 +148,7 @@ class GuardedApp(Protocol):
     def __call__(self, authenticator: Authenticator) -> FastAPI: ...
 
 
-class GuardedGet(Protocol):
+class LockedGet(Protocol):
     """``GET path`` on *app* as the caller *subject* names, ``x-subject`` left out without it."""
 
     async def __call__(
@@ -157,7 +157,7 @@ class GuardedGet(Protocol):
 
 
 class CallerOf(Protocol):
-    """The caller of a ``GET`` to :data:`GUARDED_PATH` sending *headers*, before anyone asks."""
+    """The caller of a ``GET`` to :data:`LOCKED_PATH` sending *headers*, before anyone asks."""
 
     def __call__(
         self, authenticator: Authenticator, *headers: tuple[bytes, bytes]
@@ -173,7 +173,7 @@ class JwtGet(Protocol):
 
 
 class IdentityApp(Protocol):
-    """A fresh app whose :data:`GUARDED_PATH` answers with the identity it ran as."""
+    """A fresh app whose :data:`LOCKED_PATH` answers with the identity it ran as."""
 
     def __call__(self) -> FastAPI: ...
 
