@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
@@ -21,6 +22,8 @@ ROOT = Path(__file__).parents[3]
 WORKFLOWS = ROOT / ".github" / "workflows"
 RELEASE_PLEASE = "googleapis/release-please-action"
 APP_TOKEN = "actions/create-github-app-token"
+DIAGNOSTIC = {"rule": "r", "startColumn": 1, "endColumn": 2, "lineCount": 1}
+RELEASE_CONFIG = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
 
 
 def _workflow(name: str) -> dict[str, Any]:
@@ -80,12 +83,31 @@ def _title_check(title: str, tmp_path: Path) -> tuple[bool, str]:
     return _run_step("pr-title.yml", "pr-title", "title", {"TITLE": title}, tmp_path)
 
 
-def _release_config() -> dict[str, Any]:
-    return json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
+@dataclass(frozen=True)
+class GitRepository:
+    """A throwaway repository a step's script runs in."""
 
+    path: Path
 
-def _git(cwd: Path, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    @classmethod
+    def create(cls, path: Path) -> GitRepository:
+        path.mkdir()
+        repository = cls(path)
+        repository.git("init", "-q", "-b", "master")
+        return repository
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.path, check=True, capture_output=True)
+
+    def commit(self, *tags: str, files: dict[str, str] | None = None) -> None:
+        for name, text in (files or {}).items():
+            (self.path / name).write_text(text)
+            self.git("add", name)
+        self.git(
+            "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "c"
+        )
+        for tag in tags:
+            self.git("tag", "-f", tag)
 
 
 class TestReleasePleaseWritesTheRelease:
@@ -99,17 +121,46 @@ class TestReleasePleaseWritesTheRelease:
             "${{ steps.release.outputs.release_created || steps.resume.outputs.created }}"
         )
 
-    @pytest.mark.parametrize("tag", ["main", "v12.0", "v12.0.0; rm -rf /", "12.0.0"])
+    @pytest.mark.parametrize(
+        "tag",
+        ["main", "v12.0", "v12.0.0; rm -rf /", "12.0.0"],
+        ids=["branch", "no-patch", "injection", "no-prefix"],
+    )
     def test_a_hand_run_refuses_anything_but_a_release_tag(self, tag: str, tmp_path: Path) -> None:
         passed, output = _run_step(
             "release.yml", "release-please", "resume", {"TAG": tag}, tmp_path
         )
         assert not passed, output
 
+    @pytest.mark.parametrize(
+        ("ref", "tag"),
+        [("master", "v12.0.1"), ("feature", "v12.0.0")],
+        ids=["tag-off-the-branch", "not-a-release-branch"],
+    )
+    def test_a_hand_run_publishes_only_a_tag_its_branch_released(
+        self, ref: str, tag: str, tmp_path: Path
+    ) -> None:
+        repository = GitRepository.create(tmp_path / "repository")
+        repository.commit("v12.0.0")
+        repository.git("checkout", "-q", "-b", "side")
+        repository.commit("v12.0.1")
+        repository.git("checkout", "-q", "master")
+        passed, output = _run_step(
+            "release.yml",
+            "release-please",
+            "resume",
+            {"TAG": tag, "GITHUB_REF_NAME": ref},
+            tmp_path,
+            cwd=repository.path,
+        )
+        assert not passed, output
+
     def test_each_branch_keeps_its_own_release_pull_request(self) -> None:
         release = _step_using("release.yml", "release-please", RELEASE_PLEASE)
         assert release["with"]["target-branch"] == "${{ github.ref_name }}"
-        assert _workflow("release.yml")["concurrency"]["group"] == "release-${{ github.ref_name }}"
+        assert _workflow("release.yml")["concurrency"]["group"] == (
+            "release-${{ github.ref_name }}-${{ inputs.tag || 'push' }}"
+        )
 
     def test_the_action_is_pinned_to_a_commit(self) -> None:
         uses = cast(str, _step_using("release.yml", "release-please", RELEASE_PLEASE)["uses"])
@@ -131,14 +182,14 @@ class TestReleasePleaseWritesTheRelease:
         assert manifest == {".": version}
 
     def test_tags_are_plain_versions(self) -> None:
-        config = _release_config()
+        config = RELEASE_CONFIG
         assert config["include-component-in-tag"] is False
         assert config["packages"]["."]["release-type"] == "simple"
 
 
 class TestOnlyMasterMakesTheLatestRelease:
     def test_master_leaves_the_latest_release_to_github(self) -> None:
-        assert "make-latest" not in _release_config()
+        assert "make-latest" not in RELEASE_CONFIG
         assert _step("release.yml", "release-please", "latest")["if"] == (
             "${{ github.event_name == 'push' && github.ref_name != 'master' }}"
         )
@@ -151,6 +202,7 @@ class TestOnlyMasterMakesTheLatestRelease:
             ('{"packages": {".": {"make-latest": false}}}', True),
             ('{"make-latest": false, "packages": {".": {"make-latest": true}}}', False),
         ],
+        ids=["unset", "top-level", "package", "package-overrides"],
     )
     def test_a_release_branch_releases_only_when_it_is_not_the_latest(
         self, config: str, releases: bool, tmp_path: Path
@@ -184,11 +236,30 @@ class TestThePublishStaysHere:
     def test_it_waits_for_the_build_and_the_released_guard(self) -> None:
         assert _job("release.yml", "publish")["needs"] == ["build", "released-guard"]
 
-    def test_the_released_guard_compares_against_the_previous_release_of_its_line(self) -> None:
-        commands = " ".join(str(s.get("run", "")) for s in _steps("release.yml", "released-guard"))
-        assert "git describe --tags --abbrev=0 --match 'v*' \"${TAG}^\"" in commands
-        assert '"loom-kernel==${previous_tag#v}"' in commands
-        assert "check_released_guard.sh wheel" in commands
+    def test_the_released_guard_compares_against_the_previous_release_of_its_line(
+        self, tmp_path: Path
+    ) -> None:
+        repository = GitRepository.create(tmp_path / "repository")
+        repository.commit("v11.0.0", "v11")
+        repository.commit("v11.1.0", "v11")
+        repository.commit("v11.1.1")
+        script = next(
+            str(s["run"])
+            for s in _steps("release.yml", "released-guard")
+            if "previous_tag" in str(s.get("run"))
+        )
+        lookup = next(line for line in script.splitlines() if "previous_tag=" in line)
+        run = subprocess.run(
+            ["bash", "-e", "-c", f'{lookup}\necho "$previous_tag"'],
+            env={**os.environ, "TAG": "v11.1.1"},
+            cwd=repository.path,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert run.stdout.strip() == "v11.1.0"
+        assert '"loom-kernel==${previous_tag#v}"' in script
+        assert "check_released_guard.sh wheel" in script
 
     def test_it_carries_the_oidc_identity_and_no_password(self) -> None:
         job = _job("release.yml", "publish")
@@ -244,12 +315,14 @@ class TestTheTitleDecides:
     def test_release_please_titles_its_pull_requests_by_the_same_rules(
         self, tmp_path: Path
     ) -> None:
-        pattern = _release_config()["pull-request-title-pattern"]
+        pattern = RELEASE_CONFIG["pull-request-title-pattern"]
         passed, output = _title_check(pattern.replace("${version}", "12.0.1"), tmp_path)
         assert passed, output
         assert "breaking=\n" in output
 
-    @pytest.mark.parametrize(("has_major", "passes"), [("true", True), ("false", False)])
+    @pytest.mark.parametrize(
+        ("has_major", "passes"), [("true", True), ("false", False)], ids=["labelled", "unlabelled"]
+    )
     def test_a_breaking_change_needs_the_major_label(
         self, has_major: str, passes: bool, tmp_path: Path
     ) -> None:
@@ -297,24 +370,42 @@ class TestOneCiForEveryChange:
         assert json.loads((ROOT / baseline).read_text(encoding="utf-8"))["files"]
         assert "continue-on-error" not in _job("ci-pr.yml", "ty")
 
-    @pytest.mark.parametrize(("entries", "passes"), [(1, True), (0, True), (2, False)])
-    def test_a_pull_request_never_grows_the_ty_baseline(
-        self, entries: int, passes: bool, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("base", "candidate", "passes"),
+        [
+            ({"a.py": [DIAGNOSTIC]}, {"a.py": [DIAGNOSTIC]}, True),
+            ({"a.py": [DIAGNOSTIC]}, {}, True),
+            ({"a.py": [DIAGNOSTIC]}, {"b.py": [DIAGNOSTIC]}, True),
+            (None, {"a.py": [DIAGNOSTIC, DIAGNOSTIC]}, True),
+            ({"a.py": [DIAGNOSTIC]}, {"a.py": [DIAGNOSTIC, DIAGNOSTIC]}, False),
+            ({"a.py": [DIAGNOSTIC]}, {"a.py": [{**DIAGNOSTIC, "startColumn": 5}]}, False),
+        ],
+        ids=["unchanged", "fixed", "file-moved", "first-baseline", "grown", "swapped"],
+    )
+    def test_a_pull_request_never_records_a_new_ty_diagnostic(
+        self,
+        base: dict[str, Any] | None,
+        candidate: dict[str, Any],
+        passes: bool,
+        tmp_path: Path,
     ) -> None:
-        def baseline(count: int) -> str:
-            diagnostic = {"rule": "r", "startColumn": 1, "endColumn": 2, "lineCount": 1}
-            return json.dumps({"version": 0, "files": {"src/a.py": [diagnostic] * count}})
-
-        origin, clone = tmp_path / "origin", tmp_path / "clone"
-        origin.mkdir()
-        _git(origin, "init", "-q", "-b", "master")
-        (origin / "ty-baseline.json").write_text(baseline(1))
-        _git(origin, "add", "ty-baseline.json")
-        _git(origin, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
-        _git(tmp_path, "clone", "-q", str(origin), str(clone))
-        (clone / "ty-baseline.json").write_text(baseline(entries))
+        origin = GitRepository.create(tmp_path / "origin")
+        files = (
+            {"README": ""}
+            if base is None
+            else {"ty-baseline.json": json.dumps({"version": 0, "files": base})}
+        )
+        origin.commit(files=files)
+        clone = tmp_path / "clone"
+        subprocess.run(["git", "clone", "-q", str(origin.path), str(clone)], check=True)
+        (clone / "ty-baseline.json").write_text(json.dumps({"version": 0, "files": candidate}))
         passed, output = _run_step(
-            "ci-pr.yml", "ty", "baseline", {"BASE_REF": "master"}, tmp_path, cwd=clone
+            "ci-pr.yml",
+            "ty",
+            "baseline",
+            {"BASE_REF": "master", "RUNNER_TEMP": str(tmp_path)},
+            tmp_path,
+            cwd=clone,
         )
         assert passed is passes, output
 
@@ -323,7 +414,9 @@ class TestOneCiForEveryChange:
         assert set(_job("ci-pr.yml", "gate")["needs"]) == jobs
 
     @pytest.mark.parametrize(
-        ("results", "passes"), [("success success", True), ("success skipped", False)]
+        ("results", "passes"),
+        [("success success", True), ("success skipped", False)],
+        ids=["all-passed", "one-skipped"],
     )
     def test_the_gate_passes_only_when_every_job_passed(
         self, results: str, passes: bool, tmp_path: Path

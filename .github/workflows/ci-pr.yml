@@ -52,7 +52,8 @@ jobs:
           enable-cache: true
 
       # A pull request may shrink the baseline, never grow it: recording a new
-      # diagnostic in it would pass the check below.
+      # diagnostic in it would pass the check below. Entries are compared by rule
+      # and position, not by file, so a moved file keeps its entries.
       - name: The baseline does not grow
         id: baseline
         if: ${{ github.event_name != 'push' }}
@@ -61,11 +62,19 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$BASE_REF"
-          count='[.files[] | length] | add // 0'
-          base="$(git show FETCH_HEAD:ty-baseline.json | jq "$count")"
-          candidate="$(jq "$count" ty-baseline.json)"
-          if [ "$candidate" -gt "$base" ]; then
-            echo "::error file=ty-baseline.json::the baseline grows from $base to $candidate diagnostics; fix the new ones instead of recording them"
+          if ! git cat-file -e FETCH_HEAD:ty-baseline.json 2>/dev/null; then
+            echo "$BASE_REF has no baseline yet: this pull request records the first one"
+            exit 0
+          fi
+          git show FETCH_HEAD:ty-baseline.json > "$RUNNER_TEMP/base-baseline.json"
+          added="$(jq -rn --slurpfile base "$RUNNER_TEMP/base-baseline.json" --slurpfile candidate ty-baseline.json '
+            def counts: [.files[][] | [.rule, .startColumn, .endColumn, .lineCount] | tojson] | group_by(.) | map({key: .[0], value: length}) | from_entries;
+            ($base[0] | counts) as $before
+            | $candidate[0] | counts | to_entries[]
+            | select(.value > ($before[.key] // 0)) | .key')"
+          if [ -n "$added" ]; then
+            echo "::error file=ty-baseline.json::the baseline records diagnostics the base branch does not have; fix them instead of recording them:"
+            echo "$added"
             exit 1
           fi
 
@@ -881,7 +890,7 @@ jobs:
           retention-days: 1
 
       - name: Upload integration coverage to Codecov
-        if: always()
+        if: ${{ always() && github.event_name != 'merge_group' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
         with:
           files: coverage-integration-${{ matrix.suite }}.xml

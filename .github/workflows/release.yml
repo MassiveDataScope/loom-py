@@ -29,8 +29,9 @@ on:
 
 permissions: {}
 
+# A hand run has a group of its own, so a push never replaces it while it waits.
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ github.ref_name }}-${{ inputs.tag || 'push' }}
   cancel-in-progress: false
 
 jobs:
@@ -44,6 +45,15 @@ jobs:
       tag: ${{ steps.release.outputs.tag_name || steps.resume.outputs.tag }}
       version: ${{ steps.release.outputs.version || steps.resume.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Only a release that came through a merged release pull request: the tag
+      # is in the history of the branch the run was started from, master or a
+      # release branch, and GitHub holds its release.
       - name: Resume the release of an existing tag
         id: resume
         if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -56,11 +66,20 @@ jobs:
             echo "::error::$TAG is not a release tag (vX.Y.Z)."
             exit 1
           fi
+          version="${BASH_REMATCH[1]}"
+          if [[ "$GITHUB_REF_NAME" != master && "$GITHUB_REF_NAME" != release/* ]]; then
+            echo "::error::run it from master or a release branch, not $GITHUB_REF_NAME."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "refs/tags/$TAG" HEAD; then
+            echo "::error::$TAG is not in the history of $GITHUB_REF_NAME."
+            exit 1
+          fi
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
           {
             echo "created=true"
             echo "tag=$TAG"
-            echo "version=${BASH_REMATCH[1]}"
+            echo "version=$version"
           } >> "$GITHUB_OUTPUT"
 
       # The branch's own release-please-config.json decides; a release branch
@@ -185,14 +204,15 @@ jobs:
           name: distributions
           path: dist
 
-      # The previous release is the last tag before this one in its own history,
-      # so a 12.1 fix is compared with 12.1.0, never with a newer 13.0.
+      # The previous release is the last version tag before this one in its own
+      # history, so a 12.1 fix is compared with 12.1.0, never with a newer 13.0,
+      # and the floating major tag is never read as a version.
       - name: Released guard revisions are immutable against the previous release
         env:
           TAG: ${{ needs.release-please.outputs.tag }}
         run: |
           set -euo pipefail
-          previous_tag="$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^")"
+          previous_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${TAG}^")"
           published="$RUNNER_TEMP/published"
           python -m pip download --no-deps --only-binary=:all: --dest "$published" "loom-kernel==${previous_tag#v}"
           shopt -s nullglob
