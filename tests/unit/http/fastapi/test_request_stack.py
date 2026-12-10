@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import warnings
 from typing import Any
 
@@ -105,14 +106,14 @@ class TestRequestObservabilityStack:
     @pytest.mark.parametrize(
         ("prometheus", "answer"),
         [
-            pytest.param({}, (200, 404, [_PUBLIC_METRICS_WARNING]), id="public-by-default"),
-            pytest.param({"public": False}, (401, 401, []), id="private"),
+            pytest.param({}, (200, 404, 1), id="public-by-default"),
+            pytest.param({"public": False}, (401, 401, 0), id="private"),
         ],
     )
     def test_the_public_setting_decides_whether_metrics_need_credentials(
         self,
         prometheus: dict[str, Any],
-        answer: tuple[int, int, list[str]],
+        answer: tuple[int, int, int],
         fixture_project: ProjectFactory,
         jwt_section: JwtSection,
     ) -> None:
@@ -125,13 +126,13 @@ class TestRequestObservabilityStack:
             },
         )
         with warnings.catch_warnings(record=True) as raised:
-            warnings.simplefilter("always")
+            warnings.simplefilter("ignore")
+            warnings.filterwarnings("always", message=re.escape(_PUBLIC_METRICS_WARNING))
             app = create_app(
                 config_path, metrics_registry=CollectorRegistry(), environment="development"
             )
-        metrics_warnings = [str(w.message) for w in raised if "/metrics" in str(w.message)]
 
         with TestClient(app) as client:
             scrape, trailing = client.get("/metrics"), client.get("/metrics/")
 
-        assert (scrape.status_code, trailing.status_code, metrics_warnings) == answer
+        assert (scrape.status_code, trailing.status_code, len(raised)) == answer

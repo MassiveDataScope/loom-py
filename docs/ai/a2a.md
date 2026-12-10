@@ -302,8 +302,11 @@ refused unless that specific agent opted out.
 
 **Only the card is unauthenticated.** The card route never asks for a caller;
 the JSON-RPC route asks the same lock every private route asks, before it reads
-the body, unless that agent's endpoint sets `allow_anonymous`. No path list
-decides it, so no setting can open the invocation surface by accident.
+the body, and answers a refusal with the same `401` or `503`. An agent whose
+endpoint sets `allow_anonymous` asks the mechanism too: it runs as `ANONYMOUS`
+only when the caller presents nothing, and still refuses a credential the
+mechanism refuses. No path list decides it, so no setting can open the
+invocation surface by accident.
 
 ### Untrusted input
 

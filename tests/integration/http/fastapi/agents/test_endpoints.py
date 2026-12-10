@@ -50,10 +50,13 @@ from loom.core.model import loom_type, msgspec_type
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
+from loom.http.auth.abc import Authenticator
+from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.agents.endpoints import AgentExposure
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.testing import make
+from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.agent_apps import (
     AGENTS_PREFIX,
     AgentAppFactory,
@@ -222,7 +225,11 @@ class TestAuthenticationBeforeExistence:
             assert response.status_code == 401
 
 
-_ADA_HEADERS = {"authorization": "Bearer ada", SUBJECT_HEADER: "ada"}
+_ADA_HEADERS = {SUBJECT_HEADER: "ada"}
+_REFUSED_HEADERS = {SUBJECT_HEADER: " "}
+_JWT = jwt_test_auth()
+_EXPIRED_TOKEN = {"authorization": f"Bearer {_JWT.token('ada', ttl_seconds=-3600)}"}
+_INVALID_TOKEN = 'Bearer error="invalid_token"'
 _ADA = make(
     Identity, subject="ada", attributes={"email": "ada@example.com"}, mechanism="test-header"
 )
@@ -234,19 +241,14 @@ class TestAgentLock:
     @pytest.mark.parametrize(
         ("allow_anonymous", "headers", "answer"),
         [
-            pytest.param(
-                False,
-                {"authorization": "Bearer stale"},
-                (401, 'Bearer error="invalid_token"', 1, []),
-                id="private",
-            ),
+            pytest.param(False, _REFUSED_HEADERS, (401, _INVALID_TOKEN, 1, []), id="private"),
             pytest.param(False, _ADA_HEADERS, (200, None, 1, [_ADA]), id="private-verified-caller"),
-            pytest.param(True, {}, (200, None, 0, [ANONYMOUS]), id="anonymous-allowed"),
+            pytest.param(True, {}, (200, None, 1, [ANONYMOUS]), id="anonymous-allowed"),
             pytest.param(
                 True,
-                {"authorization": "Bearer stale"},
-                (200, None, 1, [ANONYMOUS]),
-                id="anonymous-allowed-refused-token",
+                _REFUSED_HEADERS,
+                (401, _INVALID_TOKEN, 1, []),
+                id="anonymous-allowed-refused-credential",
             ),
             pytest.param(
                 True,
@@ -263,7 +265,7 @@ class TestAgentLock:
         answer: tuple[int, str | None, int, list[Identity]],
         agent_app: AgentAppFactory,
     ) -> None:
-        """A private agent refuses a refused token; an open one runs as whoever verified."""
+        """Both ask the mechanism once; only a private agent refuses a request with nothing."""
         authenticator = HeaderAuthenticator()
         engine = RecordingScriptedEngine()
         endpoints = {
@@ -281,6 +283,57 @@ class TestAgentLock:
             response.status_code,
             response.headers.get("www-authenticate"),
             len(authenticator.seen),
+            engine.identities,
+        ) == answer
+
+    @pytest.mark.parametrize(
+        ("route", "authenticator", "headers", "answer"),
+        [
+            pytest.param(
+                "run",
+                JwtAuthenticator(_JWT.config),
+                _EXPIRED_TOKEN,
+                (401, _INVALID_TOKEN, []),
+                id="run-expired-jwt",
+            ),
+            pytest.param(
+                "stream",
+                JwtAuthenticator(_JWT.config),
+                _EXPIRED_TOKEN,
+                (401, _INVALID_TOKEN, []),
+                id="stream-expired-jwt",
+            ),
+            pytest.param(
+                "stream",
+                HeaderAuthenticator(),
+                _ADA_HEADERS,
+                (200, None, [_ADA]),
+                id="stream-header",
+            ),
+        ],
+    )
+    async def test_an_open_agent_answers_what_the_mechanism_decides(
+        self,
+        route: str,
+        authenticator: Authenticator,
+        headers: dict[str, str],
+        answer: tuple[int, str | None, list[Identity]],
+        agent_app: AgentAppFactory,
+    ) -> None:
+        """An expired token is refused, and a credential outside ``Authorization`` verifies."""
+        engine = RecordingScriptedEngine()
+        endpoints = {AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=True)}
+        middleware = (Middleware(AuthenticationMiddleware, authenticator=authenticator),)
+        async with agent_app(
+            endpoints=endpoints, middleware=middleware, engines={AGENT: engine}
+        ) as served:
+            response = await served.client.post(
+                f"{AGENTS_PREFIX}/{AGENT}/{route}", json={"prompt": "p"}, headers=headers
+            )
+
+        assert (
+            response.status_code,
+            response.headers.get("www-authenticate"),
             engine.identities,
         ) == answer
 
@@ -1180,26 +1233,17 @@ class TestUsageOnTheAgentSpan:
 class TestHealth:
     """``GET /health`` is cached, redacted for anonymous callers (T093/T094)."""
 
-    async def test_omits_checks_when_the_caller_is_anonymous(
+    async def test_an_open_agent_answers_an_anonymous_caller_the_aggregate_only(
         self, agent_app: AgentAppFactory
     ) -> None:
-        """An anonymous caller gets the aggregate only (FR-029c)."""
+        """No ``checks``, so no dependency identifier, reaches an anonymous caller (FR-029c)."""
         plan = scripted_plan(AGENT, capabilities=(make_mcp_capability(DEFAULT_MCP_SERVER),))
-        async with agent_app(plans=(plan,), middleware=()) as served:
+        endpoints = {AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=True)}
+        async with agent_app(plans=(plan,), endpoints=endpoints, middleware=()) as served:
+            await served.host.probe_health()
             response = await served.client.get(f"{AGENTS_PREFIX}/{AGENT}/health")
 
-            assert "checks" not in response.json()
-
-    async def test_reveals_no_dependency_when_the_caller_is_anonymous(
-        self, agent_app: AgentAppFactory
-    ) -> None:
-        """No dependency identifier appears anywhere in the anonymous body."""
-        plan = scripted_plan(AGENT, capabilities=(make_mcp_capability(DEFAULT_MCP_SERVER),))
-        async with agent_app(plans=(plan,), middleware=()) as served:
-            body = (await served.client.get(f"{AGENTS_PREFIX}/{AGENT}/health")).text
-
-            assert "tools.internal" not in body
-            assert "mcp:" not in body
+        assert (response.status_code, response.json()) == (200, {"status": "ok"})
 
     async def test_returns_checks_when_the_caller_is_authenticated(
         self, agent_app: AgentAppFactory

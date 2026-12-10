@@ -140,16 +140,23 @@ class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fiel
 
     @property
     def documentation_paths(self) -> tuple[str, ...]:
-        """The configured schema, docs and redoc URLs; a ``null`` URL is omitted."""
+        """The schema and documentation pages FastAPI serves; a ``null`` URL serves none.
+
+        FastAPI mounts the docs and redoc pages only beside a schema, so
+        without ``openapi_url`` nothing is served.
+        """
+        if not self.openapi_url:
+            return ()
         return tuple(path for path in (self.openapi_url, self.docs_url, self.redoc_url) if path)
 
     def guard_documentation(self, app: FastAPI, auth: ResolvedAuth) -> None:
         """Make the documentation routes of *app* refuse anonymous callers unless ``docs_public``.
 
-        The Swagger UI OAuth2 redirect page FastAPI mounts with the docs is
-        part of them.
+        Only the routes FastAPI mounted are locked. The Swagger UI OAuth2
+        redirect page is part of them when the docs page is served.
         """
-        redirect = app.swagger_ui_oauth2_redirect_url
+        served_docs = bool(self.openapi_url and self.docs_url)
+        redirect = app.swagger_ui_oauth2_redirect_url if served_docs else None
         paths = (*self.documentation_paths, *((redirect,) if redirect else ()))
         auth.guard(app, paths, is_public=self.docs_public)
 

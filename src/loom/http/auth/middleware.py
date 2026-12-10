@@ -61,7 +61,7 @@ class RequestCaller:
         self._authenticator = authenticator
         self._scope = scope
         self._credentials: RequestCredentials | None = None
-        self._outcome: Identity | AuthenticationUnavailable | None = None
+        self._outcome: Identity | InvalidCredentials | AuthenticationUnavailable | None = None
 
     @classmethod
     def from_scope(cls, scope: _Scope) -> RequestCaller:
@@ -86,18 +86,17 @@ class RequestCaller:
     async def identity(self) -> Identity:
         """Return the verified caller, or ``ANONYMOUS`` when the credentials verify no one.
 
-        The one accessor of the request's caller: a middleware reads it with
-        ``await``, verifying on demand.
+        The one accessor of the request's caller for a middleware: it reads it
+        with ``await``, verifying on demand, and is never refused.
 
         Raises:
             AuthenticationUnavailable: When the mechanism cannot decide right
                 now; raised again to every later reader of the same request.
         """
-        if self._outcome is None:
-            self._outcome = await self._verified()
-        if isinstance(self._outcome, AuthenticationUnavailable):
-            raise self._outcome
-        return self._outcome
+        outcome = await self._answer()
+        if isinstance(outcome, AuthenticationUnavailable):
+            raise outcome
+        return ANONYMOUS if isinstance(outcome, InvalidCredentials) else outcome
 
     async def identity_for(self, route: str, *, is_public: bool) -> Identity:
         """Return the identity the handler of *route* runs as: the lock of every private route.
@@ -114,49 +113,60 @@ class RequestCaller:
 
         Raises:
             Unauthenticated: On a private route, for a request that presented
-                no bearer token (``401`` with a plain ``Bearer`` challenge).
-            InvalidCredentials: On a private route, for a bearer token the
+                nothing the mechanism reads (``401`` with a plain ``Bearer``
+                challenge).
+            InvalidCredentials: On a private route, for a credential the
                 mechanism refused (``401`` with ``error="invalid_token"``).
             AuthenticationUnavailable: On a private route, when the mechanism
                 cannot decide right now (``503``).
         """
         if is_public:
             return current_identity()
-        identity = await self.identity()
+        identity = await self.optional_identity(route)
         if identity.is_authenticated:
             return identity
-        _logger.info(
-            HttpEvent.AUTHENTICATION_REFUSED,
-            extra={
-                LogField.HTTP_REQUEST_METHOD: self._scope.get("method"),
-                LogField.HTTP_ROUTE: route,
-            },
-        )
-        if self._request_credentials().bearer_token is None:
-            raise Unauthenticated(_REFUSAL_MESSAGE)
-        raise InvalidCredentials(_REFUSAL_MESSAGE)
+        self._log_refusal(route)
+        raise Unauthenticated(_REFUSAL_MESSAGE)
 
-    async def optional_identity(self) -> Identity:
-        """Return the verified caller of a route open to anyone, never refusing.
+    async def optional_identity(self, route: str) -> Identity:
+        """Return the caller of *route*, open to anyone: ``ANONYMOUS`` when nothing is presented.
 
-        The mechanism is asked only when the request presents credentials
-        (an ``Authorization`` header). Credentials that verify no one, and a
-        mechanism that cannot decide right now (logged at ``WARNING``), leave
-        the caller ``ANONYMOUS``.
+        The mechanism is always asked, so an API key or a client certificate
+        verifies like a bearer token. A presented credential it refuses is
+        refused here too, as on a private route: a client that sent one wants
+        to know it failed.
+
+        Args:
+            route: The template of the route, never the raw path.
+
+        Raises:
+            InvalidCredentials: For a credential the mechanism refused
+                (``401`` with ``error="invalid_token"``).
+            AuthenticationUnavailable: When the mechanism cannot decide right
+                now (``503``).
         """
-        if not self._request_credentials().has_authorization:
-            return current_identity()
-        try:
-            return await self.identity()
-        except AuthenticationUnavailable:
-            return ANONYMOUS
+        outcome = await self._answer()
+        if isinstance(outcome, AuthenticationUnavailable):
+            raise outcome
+        if isinstance(outcome, InvalidCredentials):
+            self._log_refusal(route)
+            raise InvalidCredentials(_REFUSAL_MESSAGE) from outcome
+        return outcome
 
-    async def _verified(self) -> Identity | AuthenticationUnavailable:
-        """Ask the mechanism once; an outage is logged at ``WARNING`` and kept as the answer."""
+    async def _answer(self) -> Identity | InvalidCredentials | AuthenticationUnavailable:
+        """The mechanism's answer for this request, asked once and kept, a failure included."""
+        if self._outcome is None:
+            self._outcome = await self._verified()
+        return self._outcome
+
+    async def _verified(self) -> Identity | InvalidCredentials | AuthenticationUnavailable:
+        """Ask the mechanism; an outage is logged at ``WARNING`` and kept as the answer."""
         if self._authenticator is None:
             return current_identity()
         try:
             identity = await self._authenticator.authenticate(self._request_credentials())
+        except InvalidCredentials as refused:
+            return refused
         except AuthenticationUnavailable as unavailable:
             _logger.warning(
                 HttpEvent.AUTHENTICATION_UNAVAILABLE,
@@ -165,6 +175,16 @@ class RequestCaller:
             )
             return unavailable
         return ANONYMOUS if identity is None else identity
+
+    def _log_refusal(self, route: str) -> None:
+        """Log one refusal at ``INFO``: method and route template, never the credential."""
+        _logger.info(
+            HttpEvent.AUTHENTICATION_REFUSED,
+            extra={
+                LogField.HTTP_REQUEST_METHOD: self._scope.get("method"),
+                LogField.HTTP_ROUTE: route,
+            },
+        )
 
     def _request_credentials(self) -> RequestCredentials:
         """Adapt the request's headers, path and peer once to the transport-free credentials."""

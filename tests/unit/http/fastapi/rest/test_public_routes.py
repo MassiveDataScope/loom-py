@@ -101,6 +101,28 @@ class TestPrivateRouteLock:
 
         assert (reply.status_code, reply.headers["www-authenticate"]) == (401, challenge)
 
+    @pytest.mark.parametrize(
+        ("method", "url", "body"),
+        [
+            pytest.param("POST", "/items/", b"not json", id="body-not-json"),
+            pytest.param("DELETE", "/products/1?profile=x", b"", id="refused-query"),
+        ],
+    )
+    @pytest.mark.parametrize(("headers", "challenge"), _CHALLENGES)
+    def test_a_route_that_lost_its_wrapper_still_refuses_before_reading_its_input(
+        self,
+        method: str,
+        url: str,
+        body: bytes,
+        headers: dict[str, str],
+        challenge: str,
+        included_router_client: TestClient,
+    ) -> None:
+        """The handler asks the lock before it reads the query or the body, wrapper or not."""
+        reply = included_router_client.request(method, url, content=body, headers=headers)
+
+        assert (reply.status_code, reply.headers["www-authenticate"]) == (401, challenge)
+
     def test_the_mechanism_verifies_each_request_exactly_once(
         self,
         custom_public_client: CustomClient,

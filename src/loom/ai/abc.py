@@ -884,6 +884,13 @@ engine wanting a richer event is not grounds to widen a union every SSE
 client, test fake and contract suite must understand.
 """
 
+TERMINAL_EVENTS: Final = (FinalEvent, ErrorEvent)
+"""The two events that end a stream; exactly one of them ends every stream.
+
+A tuple, so ``isinstance(event, TERMINAL_EVENTS)`` narrows the event and
+``type(event) in TERMINAL_EVENTS`` stays one membership test on a hot path.
+"""
+
 
 class AgentEngine(Protocol):
     """One compiled agent, ready to run.

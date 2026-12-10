@@ -19,7 +19,7 @@ from loom.core.identity import ANONYMOUS
 from loom.core.log_names import LogField
 from loom.http.asgi import TraceIdMiddleware
 from loom.http.auth.abc import RequestCredentials
-from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.http.event import HttpEvent
 from loom.http.fastapi.app import create_app
@@ -66,7 +66,7 @@ class TestPrivateRouteLock:
     def test_a_rejected_caller_never_reaches_the_route(
         self, refused_response: httpx.Response
     ) -> None:
-        """``None`` from the authenticator is a refusal, whatever the mechanism."""
+        """``None`` from the authenticator is no caller, which a private route refuses."""
         assert refused_response.status_code == 401
 
     def test_the_401_carries_the_standard_error_body(
@@ -79,11 +79,13 @@ class TestPrivateRouteLock:
         ("headers", "challenge"),
         [
             pytest.param({}, "Bearer", id="no-credential-gets-no-error-code"),
-            pytest.param({"authorization": "Basic YTpi"}, "Bearer", id="other-scheme-is-none"),
             pytest.param(
-                {"authorization": "Bearer garbage"},
+                {"authorization": "Bearer garbage"}, "Bearer", id="unread-header-is-nothing"
+            ),
+            pytest.param(
+                {SUBJECT_HEADER: " "},
                 'Bearer error="invalid_token"',
-                id="refused-token-is-invalid",
+                id="refused-credential-is-invalid",
             ),
         ],
     )
@@ -94,7 +96,11 @@ class TestPrivateRouteLock:
         guarded_app: GuardedApp,
         asgi_client: AsgiClient,
     ) -> None:
-        """RFC 6750 §3.1: a request without a token gets no error code; a refused one does."""
+        """RFC 6750 §3.1: nothing presented gets no error code; a refused credential does.
+
+        The mechanism decides what was presented: a bearer token a header
+        mechanism does not read is nothing presented.
+        """
         async with asgi_client(guarded_app(HeaderAuthenticator())) as client:
             response = await client.get(GUARDED_PATH, headers=headers)
 
@@ -169,9 +175,35 @@ class TestRequestCaller:
 
         assert len(authenticator.seen) == 1
 
-    async def test_credentials_that_verify_no_one_are_anonymous(self, caller_of: CallerOf) -> None:
-        """Only the lock refuses; asking the caller itself answers ``ANONYMOUS``."""
-        assert await caller_of(HeaderAuthenticator()).identity() is ANONYMOUS
+    @pytest.mark.parametrize(
+        "headers",
+        [(), ((SUBJECT_HEADER.encode(), b" "),)],
+        ids=["nothing-presented", "refused-credential"],
+    )
+    async def test_credentials_that_verify_no_one_are_anonymous(
+        self, headers: tuple[tuple[bytes, bytes], ...], caller_of: CallerOf
+    ) -> None:
+        """Only a route refuses; asking the caller itself answers ``ANONYMOUS``."""
+        assert await caller_of(HeaderAuthenticator(), *headers).identity() is ANONYMOUS
+
+    async def test_an_open_route_asks_the_mechanism_and_runs_anonymous_without_a_credential(
+        self, caller_of: CallerOf
+    ) -> None:
+        """The mechanism, not a header guess, says nothing was presented."""
+        authenticator = HeaderAuthenticator()
+
+        identity = await caller_of(authenticator).optional_identity(GUARDED_PATH)
+
+        assert (identity, len(authenticator.seen)) == (ANONYMOUS, 1)
+
+    async def test_an_open_route_refuses_a_credential_the_mechanism_refused(
+        self, caller_of: CallerOf
+    ) -> None:
+        """RFC 6750: a client that sent a credential learns it failed, as on a private route."""
+        caller = caller_of(HeaderAuthenticator(), (SUBJECT_HEADER.encode(), b" "))
+
+        with pytest.raises(InvalidCredentials):
+            await caller.optional_identity(GUARDED_PATH)
 
     async def test_without_the_middleware_the_caller_is_the_identity_acting(self) -> None:
         """No mechanism on the request: the lock reads what the transport installed."""
@@ -262,19 +294,16 @@ class TestAuthenticatorOutage:
 
         assert (second.value is first.value, len(auth_log.entries)) == (True, 1)
 
-    async def test_an_open_route_runs_anonymous_through_an_outage(
+    async def test_an_open_route_answers_an_outage_like_a_private_one(
         self, auth_log: CapturedLog, caller_of: CallerOf
     ) -> None:
-        """An open route never refuses: the outage is logged and the caller is anonymous."""
-        outage = FailingAuthenticator(AuthenticationUnavailable(OUTAGE))
-        caller = caller_of(outage, (b"authorization", b"Bearer t"))
+        """An open route asks the mechanism too, so an outage is its ``503``, logged once."""
+        caller = caller_of(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
 
-        identity = await caller.optional_identity()
+        with pytest.raises(AuthenticationUnavailable):
+            await caller.optional_identity(GUARDED_PATH)
 
-        assert (identity, auth_log.levels(HttpEvent.AUTHENTICATION_UNAVAILABLE)) == (
-            ANONYMOUS,
-            [logging.WARNING],
-        )
+        assert auth_log.levels(HttpEvent.AUTHENTICATION_UNAVAILABLE) == [logging.WARNING]
 
     async def test_an_unavailable_mechanism_is_logged_as_a_warning_with_its_cause(
         self, auth_log: CapturedLog, caller_of: CallerOf

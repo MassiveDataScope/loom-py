@@ -267,6 +267,7 @@ def agent_app(
     from fastapi import FastAPI
 
     from loom.core.observability.observability import Observability
+    from loom.http.fastapi.error_handlers import register_error_handlers
     from tests.helpers.agent_apps import SERVED_BASE_URL, AgentDeployment, ServedAgents
     from tests.helpers.agents import AGENT, scripted_plan
 
@@ -289,6 +290,7 @@ def agent_app(
         host = agent_host(config=config, plans=plans, engines=engines, deps=deps)
         async with host:
             app = FastAPI(middleware=list(middleware))
+            register_error_handlers(app)
             deployment = AgentDeployment(host, config, plans, authenticator, observability)
             for surface in surfaces:
                 surface.mount(app, deployment)

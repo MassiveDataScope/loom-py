@@ -13,7 +13,6 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from prometheus_client import CollectorRegistry
 
 from loom.core.config.errors import ConfigError
 from loom.http.fastapi.app import create_app
@@ -41,10 +40,20 @@ class TestDocumentationAuthentication:
         ("docs_public", "status"),
         [pytest.param(True, 200, id="public"), pytest.param(False, 401, id="private")],
     )
+    @pytest.mark.parametrize(
+        "path",
+        [
+            pytest.param(_OPENAPI, id="schema"),
+            pytest.param("/docs", id="docs"),
+            pytest.param("/redoc", id="redoc"),
+            pytest.param("/docs/oauth2-redirect", id="oauth2-redirect"),
+        ],
+    )
     def test_the_docs_public_setting_decides_whether_the_schema_needs_credentials(
         self,
         docs_public: bool,
         status: int,
+        path: str,
         fixture_project: ProjectFactory,
         jwt_section: JwtSection,
     ) -> None:
@@ -55,43 +64,9 @@ class TestDocumentationAuthentication:
             app = create_app(fixture_project(rest=rest))
 
         with TestClient(app) as client:
-            statuses = {
-                client.get(path).status_code
-                for path in (_OPENAPI, "/docs", "/redoc", "/docs/oauth2-redirect")
-            }
+            reply = client.get(path)
 
-        assert statuses == {status}
-
-    def test_every_locked_surface_refuses_with_the_same_bytes(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection
-    ) -> None:
-        """REST, documentation, metrics and health share one 401: status, challenge and body."""
-        config_path = fixture_project(
-            rest={"docs_public": False, "health_public": False, "auth": {"jwt": jwt_section()}},
-            observability={
-                "log": {"enabled": False},
-                "prometheus": {"enabled": True, "public": False},
-            },
-        )
-        app = create_app(config_path, metrics_registry=CollectorRegistry())
-
-        with TestClient(app) as client:
-            refusals = {
-                (reply.status_code, reply.headers["www-authenticate"], reply.content)
-                for reply in (
-                    client.get(path, headers={"x-request-id": "t-1"})
-                    for path in ("/ping/", "/docs", "/metrics", "/health")
-                )
-            }
-
-        assert refusals == {
-            (
-                401,
-                "Bearer",
-                b'{"detail":{"trace_id":"t-1","code":"unauthenticated",'
-                b'"message":"Authentication required: missing or invalid credentials."}}',
-            )
-        }
+        assert reply.status_code == status
 
     def test_the_openapi_url_can_be_switched_off(self, fixture_project: ProjectFactory) -> None:
         """An operator disabling the docs must also be able to withhold the schema."""
@@ -116,7 +91,11 @@ class TestDocumentationAuthentication:
 
     @pytest.mark.parametrize(
         "rest",
-        [pytest.param(NO_DOCS, id="withheld"), pytest.param({"docs_public": False}, id="locked")],
+        [
+            pytest.param(NO_DOCS, id="withheld"),
+            pytest.param({"openapi_url": None}, id="schema-withheld-pages-unserved"),
+            pytest.param({"docs_public": False}, id="locked"),
+        ],
     )
     def test_withholding_or_locking_the_schema_silences_the_warning(
         self, rest: dict[str, Any], fixture_project: ProjectFactory, jwt_section: JwtSection
@@ -124,20 +103,54 @@ class TestDocumentationAuthentication:
         """The warning must be actionable: following it removes it."""
         config_path = fixture_project(rest={**rest, "auth": {"jwt": jwt_section()}})
         with warnings.catch_warnings(record=True) as raised:
-            warnings.simplefilter("always")
+            warnings.simplefilter("ignore")
+            warnings.filterwarnings("always", message="Authentication is enabled but")
             create_app(config_path)
 
-        assert not [w for w in raised if "schema" in str(w.message)]
+        assert raised == []
 
     def test_the_warning_names_the_moved_documentation_path(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection
     ) -> None:
-        """The warning follows the effective paths, not a hardcoded tuple."""
-        config_path = fixture_project(
-            rest={**NO_DOCS, "docs_url": "/internal/docs", "auth": {"jwt": jwt_section()}},
-        )
-        with pytest.warns(UserWarning, match="/internal/docs"):
+        """The warning lists the paths served, not a hardcoded tuple."""
+        rest = {"docs_url": "/internal/docs", "redoc_url": None, "auth": {"jwt": jwt_section()}}
+        config_path = fixture_project(rest=rest)
+        with pytest.warns(
+            UserWarning,
+            match=re.escape(
+                "Authentication is enabled but /openapi.json, /internal/docs are served without it"
+            ),
+        ):
             create_app(config_path)
+
+    @pytest.mark.parametrize(
+        ("rest", "path", "status"),
+        [
+            pytest.param({"docs_url": None}, "/openapi.json", 401, id="no-docs-schema-locked"),
+            pytest.param({"docs_url": None}, "/redoc", 401, id="no-docs-redoc-locked"),
+            pytest.param(
+                {"docs_url": None}, "/docs/oauth2-redirect", 404, id="no-docs-redirect-unserved"
+            ),
+            pytest.param({"openapi_url": None}, "/docs", 404, id="no-schema-docs-unserved"),
+        ],
+    )
+    def test_locked_documentation_starts_with_any_page_switched_off(
+        self,
+        rest: dict[str, Any],
+        path: str,
+        status: int,
+        fixture_project: ProjectFactory,
+        jwt_section: JwtSection,
+    ) -> None:
+        """Only the pages FastAPI mounted are locked, so a ``null`` URL never stops start-up."""
+        config_path = fixture_project(
+            rest={**rest, "docs_public": False, "auth": {"jwt": jwt_section()}}
+        )
+
+        with TestClient(create_app(config_path)) as client:
+            reply = client.get(path)
+
+        assert reply.status_code == status
 
     def test_switched_off_documentation_opens_no_path(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection

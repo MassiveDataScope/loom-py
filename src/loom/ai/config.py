@@ -117,23 +117,20 @@ class _RemoteUrl:
     def issues(self, component: str, invalid: AgentErrorCode) -> list[AgentCompilationIssue]:
         """Collect the fault of this URL as *invalid*, redacted so it cannot leak a secret.
 
-        An accepted plaintext URL is announced instead. The *invalid* code
-        takes ``component, url, reason``.
+        The *invalid* code takes ``component, url, reason``. Pure: an accepted
+        plaintext URL is announced by :meth:`warn_plaintext`.
         """
-        if self.fault is not None:
-            return [
-                invalid.issue(component=component, url=_redact_url(self._url), reason=self.fault)
-            ]
-        self.warn_plaintext(component)
-        return []
+        if self.fault is None:
+            return []
+        return [invalid.issue(component=component, url=_redact_url(self._url), reason=self.fault)]
 
     def warn_plaintext(self, component: str) -> None:
-        """Announce an accepted plaintext URL and why it was let through.
+        """Announce an accepted plaintext URL and why it was let through; nothing otherwise.
 
         Args:
             component: Configuration path the URL came from.
         """
-        if self._plaintext_host is not None:
+        if self.fault is None and self._plaintext_host is not None:
             _logger.warning(
                 AiEvent.REMOTE_PLAINTEXT_ACCEPTED,
                 extra={AiKey.CONFIG_PATH: component, AiKey.PLAINTEXT_HOST: self._plaintext_host},
@@ -323,13 +320,8 @@ class McpServerConfig(LoomFrozenStruct, frozen=True, kw_only=True):
         """Collect the fields of this server that its ``transport`` does not accept."""
         if self.transport not in _MCP_TRANSPORTS:
             accepted = ", ".join(_MCP_TRANSPORTS)
-            return [
-                AgentErrorCode.MCP_TRANSPORT_INVALID.issue(
-                    component=component,
-                    field=_TRANSPORT_FIELD,
-                    reason=f"transport '{self.transport}' is not supported; accepted: {accepted}",
-                )
-            ]
+            reason = f"transport '{self.transport}' is not supported; accepted: {accepted}"
+            return [_transport_issue(component, reason)]
         if self.transport == "stdio":
             return self._stdio_issues(component)
         return self._http_issues(component)
@@ -352,6 +344,7 @@ class McpServerConfig(LoomFrozenStruct, frozen=True, kw_only=True):
         if self.url is not None:
             remote = _RemoteUrl(self.url, private_plaintext=self.allow_private_plaintext)
             issues.extend(remote.issues(component, AgentErrorCode.MCP_URL_INVALID))
+            remote.warn_plaintext(component)
         issues.extend(_EndpointCredentials(self.headers_ref, self.auth).issues(component))
         return issues
 
@@ -423,9 +416,14 @@ class A2AAgentConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     auth: RedactedMap | None = None
 
     def issues(self, component: str) -> list[AgentCompilationIssue]:
-        """Collect the URL and credential issues of this agent, declared at *component*."""
+        """Collect the URL and credential issues of this agent, declared at *component*.
+
+        An accepted plaintext URL is announced as it is judged.
+        """
+        remote = _RemoteUrl(self.url)
+        remote.warn_plaintext(component)
         return [
-            *_RemoteUrl(self.url).issues(component, AgentErrorCode.A2A_URL_INVALID),
+            *remote.issues(component, AgentErrorCode.A2A_URL_INVALID),
             *_EndpointCredentials(self.headers_ref, self.auth).issues(component),
         ]
 

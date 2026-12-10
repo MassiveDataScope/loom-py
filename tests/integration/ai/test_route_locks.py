@@ -7,15 +7,11 @@ public answer a caller without credentials; every other one answers ``401``.
 
 from __future__ import annotations
 
-import re
 from contextlib import closing
-from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
-from starlette.routing import Route
 
 from loom.composition import create_app
 from loom.http.fastapi.runtime import FastAPIRuntime
@@ -23,9 +19,8 @@ from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import LambdaTestClient
 from tests.helpers.agent_entry_points import AiProjectWriter, JwtRestSection
 from tests.helpers.agents import AGENT
+from tests.helpers.openapi import AppSurface
 from tests.helpers.sql import DEFAULT_URL, READER_ROLE
-
-_PATH_PARAMETER = re.compile(r"\{[^}]+\}")
 
 _SERVED = {
     "endpoints": {AGENT: {"enabled": True, "auth": "identity"}},
@@ -74,7 +69,50 @@ def full_project(ai_project: AiProjectWriter, jwt_rest: JwtRestSection) -> str:
     )
 
 
+@pytest.fixture
+def locked_client(ai_project: AiProjectWriter, jwt_rest: JwtRestSection) -> TestClient:
+    """A client of :func:`full_project` with documentation, health and metrics locked too."""
+    config_path = ai_project(
+        {AGENT: {}},
+        rest={**jwt_rest(audience="loom-tests"), "docs_public": False, "health_public": False},
+        sql=_SQL,
+        observability={**_METRICS, "prometheus": {"enabled": True, "public": False}},
+        **_SERVED,
+    )
+    app = create_app(
+        config_path,
+        runtime=FastAPIRuntime(metrics_registry=CollectorRegistry()),
+        environment="test",
+    )
+    return TestClient(app)
+
+
 class TestEveryRouteLock:
+    @pytest.mark.parametrize(
+        ("method", "path"),
+        [
+            pytest.param("GET", "/ping/", id="rest"),
+            pytest.param("GET", "/docs", id="documentation"),
+            pytest.param("GET", "/metrics", id="metrics"),
+            pytest.param("GET", "/health", id="health"),
+            pytest.param("POST", "/sql/analytics", id="sql"),
+            pytest.param("POST", f"/agents/{AGENT}/run", id="agent"),
+            pytest.param("POST", f"/a2a/{AGENT}", id="a2a"),
+        ],
+    )
+    def test_every_locked_surface_refuses_with_the_same_bytes(
+        self, method: str, path: str, locked_client: TestClient
+    ) -> None:
+        """Every surface answers one 401: status, challenge and the standard body with its trace."""
+        reply = locked_client.request(method, path, headers={"x-request-id": "t-1"})
+
+        assert (reply.status_code, reply.headers["www-authenticate"], reply.content) == (
+            401,
+            "Bearer",
+            b'{"detail":{"trace_id":"t-1","code":"unauthenticated",'
+            b'"message":"Authentication required: missing or invalid credentials."}}',
+        )
+
     def test_a_fastapi_application_opens_only_its_public_surfaces(self, full_project: str) -> None:
         """The lifespan is not entered, so nothing connects to the SQL backend: the walk only
         reads which routes answer before the lock."""
@@ -84,11 +122,9 @@ class TestEveryRouteLock:
             environment="test",
         )
 
-        client = TestClient(app)
-        answers = {request: client.request(*request).status_code for request in _walk(app)}
-        opened = {request for request, status in answers.items() if status != 401}
+        opened = AppSurface(app).opened(TestClient(app), AGENT)
 
-        assert opened == _FASTAPI_PUBLIC
+        assert opened.keys() == _FASTAPI_PUBLIC
 
     def test_a_lambda_application_opens_only_unserved_paths(
         self, ai_project: AiProjectWriter, jwt_rest: JwtRestSection
@@ -96,26 +132,12 @@ class TestEveryRouteLock:
         """Lambda serves the REST routes only, each locked; the surfaces it does not mount
         answer ``404`` whoever asks."""
         config_path = ai_project({AGENT: {}}, rest=jwt_rest(audience="loom-tests"), **_SERVED)
-        requests = _walk(create_app(config_path, runtime=FastAPIRuntime(), environment="test"))
+        surface = AppSurface(create_app(config_path, runtime=FastAPIRuntime(), environment="test"))
 
         with (
             closing(create_app(config_path, runtime=LambdaRuntime(), environment="test")) as app,
             LambdaTestClient(app) as client,
         ):
-            answers = {request: client.request(*request).status_code for request in requests}
-        opened = {status for status in answers.values() if status != 401}
+            opened = surface.opened(client, AGENT)
 
-        assert (answers[("GET", "/ping/")], opened) == (401, {404})
-
-
-def _walk(app: FastAPI) -> list[tuple[str, str]]:
-    """Every method of every route of *app*, each path parameter replaced by the agent name."""
-    served: dict[str, Any] = {}
-    for route in app.routes:
-        if isinstance(route, Route):
-            served[route.path] = route.methods or {"GET"}
-    return sorted(
-        (method, _PATH_PARAMETER.sub(AGENT, path))
-        for path, methods in served.items()
-        for method in methods
-    )
+        assert (("GET", "/ping/") in opened, set(opened.values())) == (False, {404})

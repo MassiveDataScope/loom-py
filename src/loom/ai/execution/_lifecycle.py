@@ -500,7 +500,7 @@ class AgentHost:
             )
         return result
 
-    async def run_and_annotate(
+    async def projected_run(
         self,
         span: LoomSpan,
         name: str,
@@ -510,7 +510,10 @@ class AgentHost:
         conversation_id: str | None = None,
         state: object | None = None,
     ) -> AgentResult:
-        """Run one agent as :meth:`run` does, publishing what it spent on *span* however it ends.
+        """Run one agent as a transport serves it: usage on *span*, output in builtins.
+
+        The result's output is projected as :meth:`projected_events` projects a
+        stream's final event, so both wire surfaces publish the same body.
 
         A run that made three model round trips and then failed its output
         schema cost as much as one that succeeded, so a failure publishes the
@@ -530,7 +533,7 @@ class AgentHost:
                 exc.usage.annotate(span)
             raise
         result.usage.annotate(span)
-        return result
+        return result.with_builtin_output(self.output_type(name))
 
     def run_stream(
         self,

@@ -51,7 +51,11 @@ _FASTAPI_FOLDER_EDGES: dict[str, tuple[str, ...]] = {
     "rest": ("loom.http.fastapi.response",),
     "sql": ("loom.http.fastapi.response", "loom.http.fastapi.auth.wiring"),
     "agents": ("loom.http.fastapi.response", "loom.http.fastapi.auth.wiring"),
-    "a2a": ("loom.http.fastapi.agents.response", "loom.http.fastapi.auth.wiring"),
+    "a2a": (
+        "loom.http.fastapi.agents.response",
+        "loom.http.fastapi.agents.transport",
+        "loom.http.fastapi.auth.wiring",
+    ),
 }
 """What each ``loom.http.fastapi`` folder may import from the rest of the adapter."""
 

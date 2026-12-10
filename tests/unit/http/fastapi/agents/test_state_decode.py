@@ -14,9 +14,9 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from loom.ai.abc import StateShape
-from loom.ai.transport import TransportError
 from loom.core.model import loom_type, msgspec_type
 from loom.http.fastapi.agents.endpoints import _AgentRunRequest
+from loom.http.fastapi.agents.transport import TransportError
 from loom.testing import make
 from tests.helpers.agents import OPEN_STATE_SHAPE
 

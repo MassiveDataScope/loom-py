@@ -143,15 +143,18 @@ class ResolvedAuth:
                     f"set it, or list {check} under checks.silenced."
                 )
 
-    def require_authenticator(self, subject: str) -> Authenticator:
-        """Return the mechanism that verifies the callers of ``subject``.
+    def require_verified_callers(self, subject: str) -> Authenticator:
+        """Return the mechanism that verifies the callers of ``subject``, refusing a weak one.
 
         Args:
             subject: What is being gated, formatted for the message, for
-                example ``"SQL connection 'analytics'"``.
+                example ``"SQL connection 'analytics'"`` or ``"Agent 'analyst'"``.
 
         Raises:
-            ConfigError: When the application configures no authentication.
+            ConfigError: When the application configures no authentication,
+                or when the JWT mechanism is in use and sets no audience:
+                without a validated ``aud`` any token signed by the same key
+                would be accepted as that verified caller.
         """
         if not self.authenticates:
             raise ConfigError(
@@ -159,27 +162,15 @@ class ResolvedAuth:
                 "application configures no authentication. Add the 'app.rest.auth.jwt' section "
                 "or pass create_app(authenticator=...)."
             )
+        if self.jwt_config is not None and self.jwt_config.audience is None:
+            raise ConfigError(
+                f"{subject}: the endpoint requires a verified caller but "
+                "'app.rest.auth.jwt.audience' is not set. Without a validated 'aud' any "
+                "token signed by the same key — including tokens minted for another "
+                "service — would be accepted as that verified caller, with whatever "
+                "claims it carries."
+            )
         return cast(Authenticator, self.authenticator)
-
-    def require_jwt_audience(self, subject: str) -> None:
-        """Refuse a JWT verifier without a validated ``aud`` for ``subject``.
-
-        Args:
-            subject: What is being gated, formatted for the message, for
-                example ``"SQL connection 'analytics'"`` or ``"Agent 'analyst'"``.
-
-        Raises:
-            ConfigError: When the JWT mechanism is in use and sets no audience.
-        """
-        if self.jwt_config is None or self.jwt_config.audience is not None:
-            return
-        raise ConfigError(
-            f"{subject}: the endpoint requires a verified caller but "
-            "'app.rest.auth.jwt.audience' is not set. Without a validated 'aud' any "
-            "token signed by the same key — including tokens minted for another "
-            "service — would be accepted as that verified caller, with whatever "
-            "claims it carries."
-        )
 
     def roles_source_detail(self, bound_mechanism: str | None) -> str:
         """Name the JWT claim carrying the roles, when the JWT mechanism binds them.

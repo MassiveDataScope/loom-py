@@ -50,8 +50,7 @@ class SqlExposure:
             authenticator = self.auth.authenticator
             if connection.sql_endpoint.is_identity_bound:
                 subject = f"SQL connection {name!r}"
-                authenticator = self.auth.require_authenticator(subject)
-                self.auth.require_jwt_audience(subject)
+                authenticator = self.auth.require_verified_callers(subject)
             connection.require_identity_binding(name, authenticator)
 
     @classmethod
@@ -87,7 +86,7 @@ class SqlExposure:
                 service=service,
                 observability=observability,
                 bound_mechanism=connection.bound_mechanism(self.auth.authenticator),
-                is_locked=self.auth.authenticates,
+                auth=self.auth,
             ).mount_on(app)
         self._warn()
 

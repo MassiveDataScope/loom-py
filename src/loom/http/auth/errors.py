@@ -41,17 +41,27 @@ class AuthenticationUnavailable(SystemError):
 
 
 class InvalidCredentials(Unauthenticated):
-    """Raised when a request presented a bearer token the authenticator refused.
+    """Raised by an authenticator refusing a credential the request presented.
 
-    Expired, forged, malformed or for another audience: the reason stays
-    unsaid, so the answer is no oracle.
+    Expired, forged, malformed, unknown or for another audience: the reason
+    stays unsaid, so the answer is no oracle. The lock never returns the
+    authenticator's message; it raises its own.
     :class:`~loom.http.errors.HttpErrorMapper` answers it ``401`` with the
     ``Bearer error="invalid_token"`` challenge of RFC 6750 §3.1; a request
-    that presented no token gets the plain :class:`Unauthenticated` challenge.
+    that presented nothing the mechanism reads gets the plain
+    :class:`Unauthenticated` challenge.
 
     Args:
         message: Description safe to return to the caller.
+
+    Example::
+
+        if owner is None:
+            raise InvalidCredentials()
     """
+
+    def __init__(self, message: str = "The credentials presented were refused.") -> None:
+        super().__init__(message)
 
 
 __all__ = ["AuthenticationUnavailable", "InvalidCredentials"]

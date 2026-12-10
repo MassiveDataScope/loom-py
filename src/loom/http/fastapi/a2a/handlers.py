@@ -1,10 +1,10 @@
 """The A2A methods themselves: ``message/send``, ``message/stream``, the rest.
 
 One handler per method, over :class:`~loom.ai.execution.AgentHost`, reusing
-the pure event projection of :mod:`loom.ai.a2a.events`. The rules every agent
-transport shares — the span that survives a disconnect and the heartbeat race —
-come from :mod:`loom.ai.transport` rather than from the HTTP surface's private
-names.
+the pure event projection of :mod:`loom.ai.a2a.events`. The heartbeat race
+comes from :mod:`loom.http.fastapi.agents.transport`, shared with the HTTP
+surface; the run and its span from
+:meth:`~loom.ai.execution.AgentHost.projected_run`.
 
 ``fasta2a``'s ``TypedDict``s alias to camelCase only when routed through
 pydantic, so ``Task`` and the streaming events are built here in their already
@@ -27,7 +27,6 @@ from loom.ai.config import AiConfig
 from loom.ai.errors import AgentRunError
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
-from loom.ai.transport import HEARTBEAT_MS, with_heartbeats
 from loom.core.identity import Identity
 from loom.core.log_names import LogField
 from loom.core.observability.event import Scope
@@ -44,6 +43,7 @@ from loom.http.fastapi.a2a.rpc import (
     unsupported_error,
 )
 from loom.http.fastapi.agents.response import AgentJSONResponse
+from loom.http.fastapi.agents.transport import HEARTBEAT_MS, with_heartbeats
 from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
@@ -249,7 +249,7 @@ class A2AMethods:
         )
         try:
             with span.end_on_exit(), span.as_current():
-                result = await self.host.run_and_annotate(
+                result = await self.host.projected_run(
                     span, name, prompt, identity=call.identity, conversation_id=context_id
                 )
         except AgentRunError as exc:
@@ -259,7 +259,6 @@ class A2AMethods:
                 exc_info=exc,
             )
             return error_response(call.request_id, internal_error(exc.code))
-        result = result.with_builtin_output(self.host.output_type(name))
         task = _completed_task(uuid4().hex, context_id, result.output)
         return AgentJSONResponse(content=rpc_response(call.request_id, task))
 

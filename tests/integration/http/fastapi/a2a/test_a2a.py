@@ -25,6 +25,7 @@ import msgspec
 import pytest
 from a2a.compat.v0_3.types import AgentCard
 from fastapi import FastAPI
+from starlette.middleware import Middleware
 from starlette.types import ASGIApp
 
 from loom.ai.a2a.card import card_path
@@ -47,7 +48,6 @@ from loom.ai.errors import (
     AgentRunErrorCode,
 )
 from loom.ai.event import AiEvent, AiKey
-from loom.ai.transport import TransportError
 from loom.core.config.errors import ConfigError
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.log_names import LogField
@@ -56,9 +56,13 @@ from loom.core.model.redaction import Dsn
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
+from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.a2a.server import A2AExposure
+from loom.http.fastapi.agents.transport import TransportError
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.testing import make
+from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.agent_apps import (
     A2A_BASE_URL,
     A2A_PREFIX,
@@ -934,7 +938,8 @@ class TestBodyLimit:
         assert (response.json()["error"]["code"], len(failures)) == expected
 
 
-_CALLER_HEADERS = {"authorization": "Bearer a2a-caller", SUBJECT_HEADER: "a2a-caller"}
+_CALLER_HEADERS = {SUBJECT_HEADER: "a2a-caller"}
+_JWT = jwt_test_auth()
 _CALLER = make(
     Identity,
     subject="a2a-caller",
@@ -953,7 +958,7 @@ class TestResponseProtocol:
     object, whatever the failure.
     """
 
-    async def test_responds_a_flat_401_when_the_verified_caller_is_missing(
+    async def test_responds_the_standard_401_when_the_verified_caller_is_missing(
         self, agent_app: AgentAppFactory
     ) -> None:
         """Authentication precedes the protocol, so it answers outside it.
@@ -968,6 +973,26 @@ class TestResponseProtocol:
 
         assert (response.status_code, response.headers["www-authenticate"]) == (401, "Bearer")
         assert "jsonrpc" not in response.text
+
+    async def test_an_open_agent_refuses_an_expired_token(self, agent_app: AgentAppFactory) -> None:
+        """A client that sent a credential learns it failed, as RFC 6750 asks."""
+        engine = RecordingScriptedEngine()
+        endpoints = {AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=True)}
+        authenticator = JwtAuthenticator(_JWT.config)
+        middleware = (Middleware(AuthenticationMiddleware, authenticator=authenticator),)
+        expired = {"authorization": f"Bearer {_JWT.token('a2a-caller', ttl_seconds=-3600)}"}
+        async with agent_app(
+            endpoints=endpoints, middleware=middleware, engines={AGENT: engine}
+        ) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", json=A2AMessage("message/send").body(), headers=expired
+            )
+
+        assert (response.status_code, response.headers["www-authenticate"], engine.identities) == (
+            401,
+            'Bearer error="invalid_token"',
+            [],
+        )
 
     @pytest.mark.parametrize(
         ("allow_anonymous", "headers", "identities"),

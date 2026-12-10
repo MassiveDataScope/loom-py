@@ -28,7 +28,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.identity import ANONYMOUS, NO_DELEGATION, Delegation, Identity
 from loom.core.job.envelope import JobEnvelope
 from loom.core.use_case.kinds import AGENT, MCP
-from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.abc import InvalidCredentials, RequestCredentials
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from tests.helpers.composition import Serving, WithOverrides, composition_project
@@ -69,7 +69,13 @@ class AcmeKeys:
     provides_roles = True
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        return KEYS.get(credentials.header(KEY_HEADER) or "")
+        key = credentials.header(KEY_HEADER)
+        if key is None:
+            return None
+        known = KEYS.get(key)
+        if known is None:
+            raise InvalidCredentials()
+        return known
 
 
 def key_of(identity: Identity) -> dict[str, str]:

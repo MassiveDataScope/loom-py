@@ -1,4 +1,4 @@
-"""Rules both agent transports share (:mod:`loom.ai.transport`).
+"""Rules both agent transports share (:mod:`loom.http.fastapi.agents.transport`).
 
 The HTTP surface and the A2A one used to carry two copies of the terminal-error
 mapping and of the heartbeat race. The copies drifted: one tested the failure
@@ -18,7 +18,7 @@ import loom.http.fastapi.agents.endpoints as endpoints_module
 import loom.http.fastapi.agents.streaming as streaming_module
 from loom.ai.abc import ErrorEvent
 from loom.ai.errors import AgentRunErrorCode
-from loom.ai.transport import with_heartbeats
+from loom.http.fastapi.agents.transport import with_heartbeats
 from tests.helpers.ai import TimeoutWithContext
 
 

@@ -11,11 +11,12 @@ Two request-path rules:
 * Authentication is evaluated **before** existence, so an anonymous probe for
   an unknown agent gets ``401`` and the surface cannot be used to enumerate the
   agents an application runs. Each route asks the lock of every private route
-  first, ``/health`` included; an agent declaring ``allow_anonymous`` is public.
+  first, ``/health`` included. An agent declaring ``allow_anonymous`` still
+  asks the mechanism: it runs anonymous only when nothing was presented.
 * The body is capped **while it is read**. The declared ``Content-Length`` is a
   fast path for honest clients, never the cap.
 
-The caller check comes from :mod:`loom.ai.transport` and the cap from
+The caller check comes from :mod:`loom.http.fastapi.agents.transport` and the cap from
 :class:`~loom.http.asgi.RequestBodyLimit`, both shared with the A2A surface:
 they are properties of an agent transport, not of this wire protocol.
 """
@@ -36,9 +37,9 @@ from starlette.responses import Response, StreamingResponse
 
 from loom.ai.abc import (
     CONVERSATION_ID_MAX_LENGTH,
+    TERMINAL_EVENTS,
     AgentEvent,
     ErrorEvent,
-    FinalEvent,
     HealthState,
     StateShape,
 )
@@ -46,7 +47,6 @@ from loom.ai.config import AgentEndpointConfig, AiConfig
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
-from loom.ai.transport import BODY_OVERHEAD_BYTES, HEARTBEAT_MS, TransportError
 from loom.core.errors import BoundaryValidationError
 from loom.core.identity import Identity
 from loom.core.log_names import LogField
@@ -56,8 +56,14 @@ from loom.core.observability.observability import Observability
 from loom.core.tracing import get_trace_id
 from loom.http.asgi import RequestBodyLimit
 from loom.http.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
-from loom.http.fastapi.agents.response import AgentJSONResponse, error_response, require_caller
+from loom.http.fastapi.agents.response import AgentJSONResponse, error_response
 from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
+from loom.http.fastapi.agents.transport import (
+    BODY_OVERHEAD_BYTES,
+    HEARTBEAT_MS,
+    TransportError,
+    require_caller,
+)
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 
 _logger = logging.getLogger(__name__)
@@ -204,8 +210,7 @@ class AgentExposure:
             return
         for name in self.exposed:
             if not self.config.is_anonymous_allowed(name):
-                self.auth.require_authenticator(f"Agent {name!r}")
-                self.auth.require_jwt_audience(f"Agent {name!r}")
+                self.auth.require_verified_callers(f"Agent {name!r}")
         run_path = f"{self.prefix}/{{name}}/run"
         app.add_api_route(run_path, self._run_handler(run_path), methods=["POST"])
         stream_path = f"{self.prefix}/{{name}}/stream"
@@ -216,18 +221,28 @@ class AgentExposure:
             self._announce(name, endpoint)
 
     async def _caller(self, request: Request, name: str, path: str) -> Identity:
-        """The verified caller of *request*, refused before the agent's existence is checked.
+        """The caller of *request*: the lock, asked before the agent's existence is checked.
+
+        A refusal propagates to the application's error handlers, so the agent
+        routes answer it with the body every other locked route answers.
 
         Raises:
-            TransportError: The lock's ``401`` or ``503``, or ``404
-                AGENT_NOT_FOUND`` for an agent not compiled or not exposed.
+            Unauthenticated: The lock's ``401`` for a request presenting nothing.
+            InvalidCredentials: The lock's ``401`` for a refused credential.
+            AuthenticationUnavailable: The lock's ``503``.
         """
-        identity = await require_caller(
+        return await require_caller(
             request.scope, path, is_anonymous_allowed=self.config.is_anonymous_allowed(name)
         )
+
+    def _require_exposed(self, name: str) -> None:
+        """Refuse an agent not compiled or not exposed.
+
+        Raises:
+            TransportError: ``404 AGENT_NOT_FOUND``.
+        """
         if name not in self.exposed or not self.host.has_agent(name):
             raise TransportError(404, "AGENT_NOT_FOUND", f"no agent named {name!r} is exposed")
-        return identity
 
     async def _read_request(
         self, request: Request, name: str
@@ -282,8 +297,9 @@ class AgentExposure:
         """Build the handler serving one complete run."""
 
         async def run_agent(request: Request, name: str) -> Response:
+            identity = await self._caller(request, name, path)
             try:
-                identity = await self._caller(request, name, path)
+                self._require_exposed(name)
                 body, state = await self._read_request(request, name)
                 span = self.observability.open_span(
                     Scope.AGENT,
@@ -296,7 +312,7 @@ class AgentExposure:
                     mechanism=identity.mechanism,
                 )
                 with span.end_on_exit(), span.as_current():
-                    result = await self.host.run_and_annotate(
+                    result = await self.host.projected_run(
                         span,
                         name,
                         body.prompt,
@@ -304,10 +320,9 @@ class AgentExposure:
                         conversation_id=body.conversation_id,
                         state=state,
                     )
-                result = result.with_builtin_output(self.host.output_type(name))
                 return AgentJSONResponse(content=result.wire_payload)
             except TransportError as exc:
-                return error_response(exc.status_code, exc.code, exc.message, headers=exc.headers)
+                return error_response(exc.status_code, exc.code, exc.message)
             except AgentRunError as exc:
                 return self._run_error_response(exc)
             except Exception:
@@ -320,11 +335,12 @@ class AgentExposure:
         """Build the handler serving one run as server-sent events."""
 
         async def stream_agent(request: Request, name: str) -> Response:
+            identity = await self._caller(request, name, path)
             try:
-                identity = await self._caller(request, name, path)
+                self._require_exposed(name)
                 body, state = await self._read_request(request, name)
             except TransportError as exc:
-                return error_response(exc.status_code, exc.code, exc.message, headers=exc.headers)
+                return error_response(exc.status_code, exc.code, exc.message)
             return StreamingResponse(
                 self._frames(name, body, identity, state, path=path), media_type=_MEDIA_TYPE_SSE
             )
@@ -369,7 +385,7 @@ class AgentExposure:
 
         async def annotated(events: AsyncIterator[AgentEvent]) -> AsyncIterator[AgentEvent]:
             async for event in events:
-                if isinstance(event, FinalEvent | ErrorEvent) and event.usage is not None:
+                if isinstance(event, TERMINAL_EVENTS) and event.usage is not None:
                     event.usage.annotate(span)
                 yield event
 
@@ -388,9 +404,7 @@ class AgentExposure:
             except AgentRunError as exc:
                 if exc.usage is not None:
                     exc.usage.annotate(span)
-                yield encode_sse_event(
-                    ErrorEvent(code=exc.code, message=str(exc), interaction_id=exc.interaction_id)
-                )
+                yield encode_sse_event(ErrorEvent.from_exception(exc))
 
     def _health_handler(self, path: str) -> Callable[[Request, str], object]:
         """Build the handler serving the cached health of one agent.
@@ -399,10 +413,11 @@ class AgentExposure:
         """
 
         async def agent_health(request: Request, name: str) -> Response:
+            identity = await self._caller(request, name, path)
             try:
-                identity = await self._caller(request, name, path)
+                self._require_exposed(name)
             except TransportError as exc:
-                return error_response(exc.status_code, exc.code, exc.message, headers=exc.headers)
+                return error_response(exc.status_code, exc.code, exc.message)
             health = await self.host.health(name)
             payload: dict[str, object] = {"status": health.status}
             if health.detail is not None:

@@ -23,13 +23,12 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from http import HTTPStatus
-from typing import Any, cast
+from typing import Any
 
 import msgspec
 from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
-from starlette.routing import Route
 
 from loom.core.errors import BODY_FIELD, CodedError, RuleViolationError
 from loom.core.identity import Identity
@@ -49,6 +48,7 @@ from loom.http.asgi import (
 from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent, HttpKey
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.response import MsgspecJSONResponse
 from loom.http.json import ENCODER
 
@@ -100,8 +100,8 @@ class SqlEndpoint:
         observability: Runtime emitting one span per request.
         bound_mechanism: The mechanism binding the caller's roles to this
             connection; ``None`` when the connection is single-role by config.
-        is_locked: Whether the application verifies its callers, so an
-            anonymous one is refused.
+        auth: The application's resolved authentication; when it verifies
+            callers, an anonymous one is refused.
     """
 
     name: str
@@ -109,7 +109,7 @@ class SqlEndpoint:
     service: SqlQueryService
     observability: Observability
     bound_mechanism: str | None
-    is_locked: bool
+    auth: ResolvedAuth
 
     @property
     def path(self) -> str:
@@ -133,9 +133,7 @@ class SqlEndpoint:
             name=self.route_name,
             include_in_schema=self.connection.sql_endpoint.include_in_schema,
         )
-        if self.is_locked:
-            route = cast(Route, app.router.routes[-1])
-            route.app = RequestCaller.locked_app(route.app, self.path)
+        self.auth.guard(app, (self.path,), is_public=False)
         _logger.warning(
             HttpEvent.SQL_ENDPOINT_MOUNTED,
             extra={
@@ -152,7 +150,7 @@ class SqlEndpoint:
         outage is the lock's answer, never a failure of the endpoint.
         """
         identity = await RequestCaller.from_scope(request.scope).identity_for(
-            self.path, is_public=not self.is_locked
+            self.path, is_public=not self.auth.authenticates
         )
         try:
             return await self._answer(request, identity)

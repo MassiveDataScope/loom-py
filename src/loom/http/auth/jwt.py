@@ -21,6 +21,7 @@ from loom.core.errors.summary import ErrorSummary
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX, Identity
 from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.config import ATTRIBUTE_CLAIM_PREFIX, RESERVED_CLAIMS, JwtAuthConfig
+from loom.http.auth.errors import InvalidCredentials
 from loom.http.auth.issuer import JwtIssuer as JwtIssuer
 from loom.http.auth.keys import FixedKey, Key, load_pyjwt
 from loom.http.event import HttpEvent
@@ -93,16 +94,21 @@ class JwtAuthenticator:
             credentials: Headers and path of the request.
 
         Returns:
-            The verified identity, or ``None`` when the header is absent, uses
-            another scheme, or the token fails verification.
+            The verified identity, or ``None`` when the request presents no
+            ``Bearer`` token.
+
+        Raises:
+            InvalidCredentials: When the token fails verification or names no
+                subject.
         """
         token = credentials.bearer_token
         if token is None:
             return None
         claims = self._decode(token)
-        if claims is None:
-            return None
-        return self._to_identity(claims)
+        identity = None if claims is None else self._to_identity(claims)
+        if identity is None:
+            raise InvalidCredentials()
+        return identity
 
     def _decode(self, token: str) -> Mapping[str, Any] | None:
         key = self._key_for(token)

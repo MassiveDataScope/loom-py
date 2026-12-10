@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from loom.core.identity import Identity
-from loom.http.auth.abc import Authenticator, RequestCredentials
+from loom.http.auth.abc import Authenticator, InvalidCredentials, RequestCredentials
 from loom.testing import make
 
 SUBJECT_HEADER = "x-subject"
@@ -14,7 +14,7 @@ ROLES_HEADER = "x-roles"
 
 
 class RefusingAuthenticator:
-    """Authenticator that never accepts anyone, to prove preflights bypass it."""
+    """Authenticator that reads nothing and so accepts no one, to prove preflights bypass it."""
 
     name = "never"
     provides_roles = False
@@ -27,8 +27,9 @@ class RefusingAuthenticator:
 class HeaderAuthenticator:
     """Authenticates the subject and roles plain headers name: deliberately not a JWT.
 
-    The identity carries the subject's ``email`` attribute; every credential it
-    is asked about is kept in :attr:`seen`.
+    No subject header presents nothing; a blank one is a credential it
+    refuses. The identity carries the subject's ``email`` attribute; every
+    credential it is asked about is kept in :attr:`seen`.
     """
 
     name = "test-header"
@@ -42,6 +43,8 @@ class HeaderAuthenticator:
         subject = credentials.header(SUBJECT_HEADER)
         if subject is None:
             return None
+        if not subject.strip():
+            raise InvalidCredentials()
         roles = tuple(role for role in (credentials.header(ROLES_HEADER) or "").split(",") if role)
         return make(
             Identity,

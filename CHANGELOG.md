@@ -72,7 +72,31 @@
     `result.with_builtin_output(output_type)`, `with_projected_output(...)` is
     `host.projected_events(name, events)`, and `result_payload(result)` is
     `result.wire_payload`.
-  **Migration:** call the members above.
+  - `loom.ai.transport` moved to `loom.http.fastapi.agents.transport`, with
+    `require_caller`; `AgentHost.run_and_annotate` is `projected_run`, which
+    also projects the output.
+  - `require_authenticator` and `require_jwt_audience` are one
+    `ResolvedAuth.require_verified_callers(subject)`.
+  - `agent_engine_contract_suite` runs the checks of the new
+    `loom.testing.agents.AgentEngineContract(engine_factory)`.
+  - `loom.ai.abc.TERMINAL_EVENTS` is the one tuple of terminal stream events.
+  **Migration:** call the members above and import from the new module.
+- **http:** the `Authenticator` decides; nothing guesses from headers.
+  - `authenticate` returns an `Identity`, `None` when nothing it reads was
+    presented, raises `InvalidCredentials` for a presented credential it refuses
+    and `AuthenticationUnavailable` when it cannot decide. `JwtAuthenticator`
+    follows it; `has_authorization` is removed.
+  - A private route answers `None` with a plain `Bearer` challenge,
+    `InvalidCredentials` with `Bearer error="invalid_token"` and an outage with
+    `503`. An agent declaring `allow_anonymous` asks the mechanism too: it runs
+    anonymous only on `None`, and refuses an expired or invalid credential.
+  - The agent and A2A surfaces answer a refusal with the standard error body,
+    trace id included, through the application's error handlers.
+  - The documentation lock covers only the pages FastAPI serves: `docs_public:
+    false` starts with `docs_url: null` or `openapi_url: null`, and the
+    anonymous-schema warning lists only served paths.
+  **Migration:** an authenticator that returned `None` for a refused credential
+  raises `InvalidCredentials`.
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.

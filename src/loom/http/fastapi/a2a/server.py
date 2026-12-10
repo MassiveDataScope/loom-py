@@ -4,10 +4,11 @@ Serves the A2A protocol on top of
 :class:`~loom.ai.execution.AgentHost`, reusing the pure projections of
 :mod:`loom.ai.a2a.card` and :mod:`loom.ai.a2a.events`. Nothing here re-derives
 the card or the event mapping: this module is transport only. The body cap is
-:class:`~loom.http.asgi.RequestBodyLimit`, and the rules every agent transport
-shares — the caller check, the span that survives a disconnect and the heartbeat
-race — come from :mod:`loom.ai.transport` rather than from the HTTP surface's
-private names.
+:class:`~loom.http.asgi.RequestBodyLimit`; the caller rule and the heartbeat
+race every agent transport shares come from
+:mod:`loom.http.fastapi.agents.transport`, and the run span from
+:meth:`~loom.ai.execution.AgentHost.projected_run` under
+:meth:`~loom.core.observability.span.LoomSpan.end_on_exit`.
 
 ``fasta2a.schema`` supplies the wire contract and the error taxonomy; the
 ready-made ``fasta2a`` application is not mounted. Every run goes through
@@ -39,7 +40,6 @@ from loom.ai.config import A2AConfig, AiConfig
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
-from loom.ai.transport import BODY_OVERHEAD_BYTES, TransportError
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
 from loom.http.asgi import RequestBodyLimit
@@ -54,8 +54,7 @@ from loom.http.fastapi.a2a.rpc import (
     require_method,
     unexpected_error,
 )
-from loom.http.fastapi.agents.response import error_response as flat_error_response
-from loom.http.fastapi.agents.response import require_caller
+from loom.http.fastapi.agents.transport import BODY_OVERHEAD_BYTES, TransportError, require_caller
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.json import ENCODER
 
@@ -110,8 +109,7 @@ class A2AExposure:
         agents = self._published_agents()
         for agent in agents:
             if not agent.is_anonymous_allowed:
-                self.auth.require_authenticator(f"Agent {agent.name!r}")
-                self.auth.require_jwt_audience(f"Agent {agent.name!r}")
+                self.auth.require_verified_callers(f"Agent {agent.name!r}")
         handlers = A2AMethods(
             self.host, self.config, self.prefix, self.observability
         ).dispatch_table()
@@ -164,8 +162,9 @@ class A2AExposure:
         """Build the JSON-RPC endpoint of one published agent.
 
         Authentication is the one failure answered outside the protocol: it
-        precedes JSON-RPC, so an unverified caller gets a flat HTTP 401 and
-        never reaches the dispatcher. Everything from the body read onwards
+        precedes JSON-RPC, so an unverified caller gets the HTTP 401 or 503
+        every locked route answers, from the application's error handlers,
+        and never reaches the dispatcher. Everything from the body read onwards
         answers in JSON-RPC, an oversized body included, since a prompt over
         the cap detected one layer later already answers ``-32602``.
         """
@@ -193,14 +192,9 @@ class A2AExposure:
                 return error_response(request_id, unexpected_error())
 
         async def serve_rpc(request: Request) -> Response:
-            try:
-                identity = await require_caller(
-                    request.scope, path, is_anonymous_allowed=agent.is_anonymous_allowed
-                )
-            except TransportError as exc:
-                return flat_error_response(
-                    exc.status_code, exc.code, exc.message, headers=exc.headers
-                )
+            identity = await require_caller(
+                request.scope, path, is_anonymous_allowed=agent.is_anonymous_allowed
+            )
             return await dispatch(request, identity)
 
         return serve_rpc

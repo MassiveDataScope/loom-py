@@ -56,7 +56,7 @@ class TestHttpImportContainment:
         ("modules", "blocked"),
         [
             (_HTTP_MODULES, "fastapi,starlette,pydantic"),
-            (["loom.ai.transport"], "fastapi"),
+            (["loom.http.fastapi.agents.transport"], "fastapi"),
             (["loom.rest"], "fastapi,starlette,pydantic"),
             (_CELERY_MODULES, "fastapi,starlette,pydantic"),
             (["loom.rest.discovery"], "fastapi,starlette,pydantic,loom.rest.compiler"),

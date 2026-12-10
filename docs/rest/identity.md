@@ -359,7 +359,7 @@ Implement {class}`~loom.http.auth.abc.Authenticator` and hand it to `create_app`
 
 ```python
 from loom.core.identity import Identity
-from loom.http.auth.abc import Authenticator, RequestCredentials
+from loom.http.auth.abc import Authenticator, InvalidCredentials, RequestCredentials
 
 
 class ApiKeyAuthenticator:
@@ -371,9 +371,11 @@ class ApiKeyAuthenticator:
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         key = credentials.header("x-api-key")
-        owner = await self._keys.owner_of(key) if key else None
+        if key is None:
+            return None  # nothing presented
+        owner = await self._keys.owner_of(key)
         if owner is None:
-            return None  # a refusal, with no reason attached
+            raise InvalidCredentials()  # presented and refused, with no reason attached
         return Identity(
             subject=owner.id,
             roles=owner.roles,
@@ -395,8 +397,11 @@ without `custom: true`, `custom: true` without an `authenticator`, and
 - `RequestCredentials` exposes headers (case-insensitive), path and peer address —
   and deliberately not the body, which would have to be buffered before deciding
   whether the caller exists at all.
-- Returning `None` is a refusal. It carries no reason on purpose: the `401` must not
-  say which part of the credentials failed.
+- The mechanism alone says whether a credential was presented; loom never guesses it
+  from a header. Return `None` when the request presents nothing it reads, and raise
+  {class}`~loom.http.auth.errors.InvalidCredentials` when it presented a credential the
+  mechanism refuses. The refusal carries no reason on purpose: the `401` must not say
+  which part of the credential failed.
 - Raising {class}`~loom.http.auth.errors.AuthenticationUnavailable` means the credentials
   cannot be checked right now — the identity provider's key set, the key store or a
   revocation list is unreachable. The request answers `503` with
@@ -425,16 +430,23 @@ because none of it knows what a token is.
 ### Where authentication is decided
 
 The authentication middleware decides nothing: it leaves the request's caller on the
-request, unverified. The route the router matched decides. A private route is wrapped
-in its lock, which verifies the caller before the route resolves its path parameters,
-query or body, so a refused request never learns whether its input was valid; a public
-route never asks. Nothing compares paths outside the router, so the
-route that answers and the decision cannot disagree, whatever a proxy prefixes.
+request, unverified. The route the router matched decides. A private REST, SQL,
+documentation, health or metrics route is wrapped in its lock, which verifies the
+caller before the route resolves its path parameters, query or body, so a refused
+request never learns whether its input was valid; a public route never asks. The agent
+and A2A routes ask the same lock on the first line of their handler, before they look
+the agent up. Nothing compares paths outside the router, so the route that answers and
+the decision cannot disagree, whatever a proxy prefixes.
+
+The REST handler asks the lock again before it reads anything, so a route keeps its
+answer when its wrapper is lost: `app.include_router(router)` copies the routes and
+drops the wrapped app, so the refusal then comes from the handler, after FastAPI has
+resolved the parameters it declares; `app.mount("/prefix", sub_app)` keeps the wrapper.
 
 | Request to a private route | Answer |
 | --- | --- |
-| No bearer token (or another scheme) | `401`, `WWW-Authenticate: Bearer` |
-| A token the mechanism refuses (expired, forged, other audience) | `401`, `WWW-Authenticate: Bearer error="invalid_token"` |
+| Nothing the mechanism reads (for JWT: no bearer token, or another scheme) | `401`, `WWW-Authenticate: Bearer` |
+| A credential the mechanism refuses (`InvalidCredentials`: expired, forged, other audience) | `401`, `WWW-Authenticate: Bearer error="invalid_token"` |
 | The mechanism cannot decide (`AuthenticationUnavailable`) | `503`, no challenge |
 
 Every refusal carries the same message, so the answer is no oracle. The refusal is
@@ -457,10 +469,20 @@ Each surface reads its own setting:
 still names it fails at startup. Use the settings above instead.
 
 A path loom is asked to lock that matches no route fails at startup too, so no surface
-is left open by a mistyped path. An agent that allows anonymous callers never refuses:
-it runs as the verified caller when the request presents valid credentials in an
-`Authorization` header, and as `ANONYMOUS` otherwise, an unavailable mechanism included
-(logged at `WARNING`).
+is left open by a mistyped path.
+
+An agent that allows anonymous callers asks the mechanism too, once per request, so an
+API key or a client certificate works like a bearer token. It runs as `ANONYMOUS` when
+the mechanism reads nothing, and as the verified caller otherwise; a credential the
+mechanism refuses answers `401` with `error="invalid_token"`, and an unavailable
+mechanism `503`, as on a private route (RFC 6750 §3.1: a client that sent a credential
+learns that it failed). Its health shows its `checks` to a verified caller only.
+
+The lock answers after routing, so a request to a path no route serves gets `404`, a
+method the path does not serve `405`, and a path missing its trailing slash a `307`
+redirect, before any credential is asked for. These answers tell an anonymous caller
+which paths exist; this is accepted, since the route table is the application's public
+shape and no response carries data from behind the lock.
 
 Routes added to the application by hand are not guarded by loom. A handler that needs
 a caller asks the same lock on its first line:

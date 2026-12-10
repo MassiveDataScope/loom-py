@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 import yaml
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from starlette.routing import Route
@@ -305,6 +305,21 @@ def recording_jwt(hmac_config: HmacConfig) -> RecordingAuthenticator:
 def public_app(public_project: str) -> FastAPI:
     """:func:`public_project` composed by the FastAPI runtime."""
     return create_app(public_project, runtime=FastAPIRuntime(), environment="test")
+
+
+@pytest.fixture
+def included_router_client(public_app: FastAPI) -> Iterator[TestClient]:
+    """:func:`public_app` with its routes copied through ``include_router``, losing each wrapper.
+
+    ``include_router`` rebuilds every route from its endpoint, so the lock a
+    private route was wrapped in is gone and only the handler's own check is left.
+    """
+    source = APIRouter()
+    source.routes.extend(public_app.router.routes)
+    public_app.router.routes.clear()
+    public_app.include_router(source)
+    with TestClient(public_app) as client:
+        yield client
 
 
 @pytest.fixture
