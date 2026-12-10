@@ -8,7 +8,7 @@ import pytest
 
 from loom.core.config import ConfigContext
 from loom.core.model import LoomStruct
-from loom.core.stores.catalog import DEFAULT_STORE, load_catalog
+from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import load_database_config
 from loom.core.stores.profile import SERVER_PROFILE, STREAMING_PROFILE
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
@@ -16,7 +16,7 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.streaming.nodes._table import IntoTable
 from loom.streaming.nodes._table.config import resolve_sqlalchemy_table_config
 from tests.helpers.composition import composition_project, uow_factory
-from tests.helpers.persistence import build_backend
+from tests.helpers.persistence import build_backend, catalog_of
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 _FULL_POOL = {"size": 3, "max_overflow": 1, "timeout": 4, "recycle": 60, "pre_ping": False}
@@ -69,7 +69,7 @@ def _streaming_manager(database: dict[str, Any]) -> SessionManager:
         }
     )
     node = IntoTable(payload=_Row, table="orders", name="orders_sink")
-    resolved = resolve_sqlalchemy_table_config(node, ctx, load_catalog(ctx))
+    resolved = resolve_sqlalchemy_table_config(node, ctx, catalog_of(ctx))
     return SessionManager.build(resolved.database, STREAMING_PROFILE, database=DEFAULT_STORE)
 
 

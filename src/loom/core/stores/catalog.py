@@ -21,10 +21,10 @@ from __future__ import annotations
 import functools
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Generic, NewType, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Generic, NewType, TypeVar, cast
 
 from loom.core.config import (
     ConfigContext,
@@ -35,13 +35,13 @@ from loom.core.config import (
 )
 from loom.core.config.loader import convert_section
 from loom.core.connections import ConnectionSettings
-from loom.core.errors import InvalidType
+from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
-from loom.core.plugins.entrypoints import registered_names
-from loom.core.stores.registry import (
-    PLUGIN_ENTRY_POINT_GROUP,
-    resolve_store_plugin,
+from loom.core.plugins.entrypoints import (
+    EntryPointNotFoundError,
+    InstalledEntryPoints,
+    MissingDependency,
 )
 from loom.core.symbols import qualified_name
 
@@ -50,6 +50,9 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 ModelType = TypeVar("ModelType", bound=type)
+
+PLUGIN_ENTRY_POINT_GROUP: Final = "loom.stores.plugins"
+"""Entry point group store plugins register under."""
 
 StoreKey = NewType("StoreKey", str)
 """Name of a store: the ``<name>`` of its ``stores.<name>`` section."""
@@ -153,11 +156,81 @@ class StoreSpec:
             connection-only kind (:data:`CONNECTION_ONLY_BACKENDS`).
         config: The whole configuration, against which the section's
             interpolations resolve.
+        installed: The entry points the store's plugin resolves from.
     """
 
     key: StoreKey
     backend: str
     config: ConfigContext
+    installed: InstalledEntryPoints = field(compare=False, repr=False)
+
+    @classmethod
+    def _from_config(
+        cls, ctx: ConfigContext, key: StoreKey, *, installed: InstalledEntryPoints
+    ) -> StoreSpec:
+        """Build the spec of store *key*, whose plugin is in *installed* or connection-only.
+
+        Raises:
+            ConfigError: When the plugin is missing or not registered, or the
+                default store is connection-only.
+        """
+        path = _path(key)
+        if ctx.has(f"{path}.{SETTINGS_KEY}"):
+            raise ConfigError(
+                f"{path}.{SETTINGS_KEY} is not supported: a store takes no settings of its own, "
+                f"the shared ones live under {ConfigSection.STORES_SETTINGS}"
+            )
+        backend = ctx.section_or_default(f"{path}.{BACKEND_KEY}", str, "")
+        if not backend:
+            raise ConfigError(f"{path}.{BACKEND_KEY} is missing: name the store's plugin")
+        connection_only = backend in CONNECTION_ONLY_BACKENDS
+        registered = installed.names(PLUGIN_ENTRY_POINT_GROUP)
+        if not connection_only and backend not in registered:
+            kinds = ", ".join(sorted(CONNECTION_ONLY_BACKENDS))
+            raise ConfigError(
+                f"{path}.{BACKEND_KEY}: {cls._describe_unknown_plugin(backend, registered)} "
+                f"Connection-only stores: {kinds}."
+            )
+        if connection_only and key == DEFAULT_STORE:
+            raise ConfigError(
+                f"{path}.{BACKEND_KEY} is {backend!r}, a connection-only store that "
+                "serves no model; declare the application's store plugin there"
+            )
+        return cls(key=key, backend=backend, config=ctx, installed=installed)
+
+    @staticmethod
+    def _describe_unknown_plugin(name: str, registered: tuple[str, ...]) -> str:
+        """Say that no store plugin is registered under *name*, listing the *registered* ones."""
+        if not registered:
+            return f"Unknown store plugin {name!r}. No store plugins are registered."
+        return f"Unknown store plugin {name!r}. Registered store plugins: {', '.join(registered)}."
+
+    @staticmethod
+    def _resolve_plugin_named(
+        name: str, *, installed: InstalledEntryPoints, path: str | None
+    ) -> StorePlugin:
+        """Build the plugin *installed* registers under *name*, which *path* names when given.
+
+        Raises:
+            ConfigError: When no plugin is registered under *name* (the message
+                lists the registered names), or the plugin needs a third-party
+                module that is not installed, naming *path*, the module and the
+                extras that provide it.
+            ModuleNotFoundError: When a module of loom itself is missing.
+            DuplicateEntryPointError: When several distributions register *name*.
+        """
+        try:
+            target = installed.load(PLUGIN_ENTRY_POINT_GROUP, name, on_duplicate="error")
+        except EntryPointNotFoundError as exc:
+            raise ConfigError(StoreSpec._describe_unknown_plugin(name, exc.available)) from exc
+        except ModuleNotFoundError as exc:
+            entry = installed.select(PLUGIN_ENTRY_POINT_GROUP, name, on_duplicate="error")
+            missing = None if entry is None else MissingDependency.from_import_error(exc, entry)
+            if missing is None:
+                raise
+            owner = f"{path}: " if path else ""
+            raise ConfigError(f"{owner}store plugin {name!r} {missing.describe()}") from exc
+        return cast("type[StorePlugin]", target)()
 
     @property
     def backend_path(self) -> str:
@@ -168,10 +241,16 @@ class StoreSpec:
         """Build the plugin the store names.
 
         Raises:
-            ConfigError: When no plugin is registered under that name, or it
-                needs a module that is not installed.
+            ConfigError: When no plugin is registered under that name (the
+                message lists the registered ones), or it needs a third-party
+                module that is not installed, naming the store's path, the
+                module and the extras that provide it.
+            ModuleNotFoundError: When a module of loom itself is missing.
+            DuplicateEntryPointError: When several distributions register the name.
         """
-        return resolve_store_plugin(self.backend, path=self.backend_path)
+        return self._resolve_plugin_named(
+            self.backend, installed=self.installed, path=self.backend_path
+        )
 
     @functools.cached_property
     def capabilities(self) -> StoreCapabilities:
@@ -235,9 +314,79 @@ class StoreCatalog:
 
     Args:
         specs: The declared stores; empty when there is no ``stores`` section.
+        installed: The entry points the store plugins resolve from; every spec holds the same.
+
+    Raises:
+        InvalidValue: When a spec resolves from other entry points, naming its store.
     """
 
     specs: Mapping[StoreKey, StoreSpec]
+    installed: InstalledEntryPoints = field(compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        for key, spec in self.specs.items():
+            if spec.installed is not self.installed:
+                raise InvalidValue(
+                    f"store {key!r} resolves its plugin from other entry points than its catalog"
+                )
+
+    @classmethod
+    def from_config(cls, ctx: ConfigContext, *, installed: InstalledEntryPoints) -> StoreCatalog:
+        """Read the ``stores`` section of *ctx* into a catalog.
+
+        A composition loads it once and shares it: the plugins, the sinks and
+        the container read that one catalog.
+
+        Args:
+            ctx: The application configuration.
+            installed: The entry points the store plugins resolve from.
+
+        Returns:
+            The declared stores; an empty catalog without a ``stores`` section.
+
+        Raises:
+            ConfigError: When the configuration declares a retired persistence
+                key (``database``, ``persistence``, ...), ``stores`` or
+                one of its entries is not a mapping, a key is not a store key, a store declares
+                no ``backend``, or one that is neither a registered store plugin
+                nor a connection-only kind, :data:`DEFAULT_STORE` is
+                connection-only, ``stores.settings`` holds a key that is no store
+                setting, or a store declares its own ``settings``.
+        """
+        reject_retired_sections(ctx)
+        written = ctx.raw(ConfigSection.STORES)
+        if written is None:
+            return cls(specs=MappingProxyType({}), installed=installed)
+        if not isinstance(written, Mapping):
+            raise ConfigError(f"{ConfigSection.STORES} must map each store name to its section")
+        specs: dict[StoreKey, StoreSpec] = {}
+        for name, section in written.items():
+            if name == SETTINGS_KEY:
+                StoreSetting.check_section(section)
+                continue
+            key = _store_key(name, owner=f"{ConfigSection.STORES} key")
+            if not isinstance(section, Mapping):
+                raise ConfigError(
+                    f"{_path(key)} must be a mapping holding the store's backend and connection"
+                )
+            specs[key] = StoreSpec._from_config(ctx, key, installed=installed)
+        return cls(specs=MappingProxyType(specs), installed=installed)
+
+    def resolve_plugin(self, key: StoreKey, *, default: str) -> StorePlugin:
+        """Build the plugin serving store *key*: the one it declares, else *default*.
+
+        Args:
+            key: The store's name.
+            default: Name of the plugin serving a store the catalog does not declare.
+
+        Raises:
+            ConfigError: As :meth:`StoreSpec.resolve_plugin`; for an undeclared
+                store the message names no path.
+        """
+        spec = self.specs.get(key)
+        if spec is None:
+            return StoreSpec._resolve_plugin_named(default, installed=self.installed, path=None)
+        return spec.resolve_plugin()
 
     def require(self, key: str, *, backend: str | None = None, purpose: str) -> StoreSpec:
         """Return the store *key*, which *purpose* needs, served by *backend* when given.
@@ -390,48 +539,6 @@ def store_binding(binding: type[Any], key: StoreKey) -> object:
     return binding if key == DEFAULT_STORE else (binding, key)
 
 
-def load_catalog(ctx: ConfigContext) -> StoreCatalog:
-    """Read the ``stores`` section of *ctx* into a catalog.
-
-    A composition loads it once and shares it: the plugins, the sinks and
-    the container read that one catalog.
-
-    Args:
-        ctx: The application configuration.
-
-    Returns:
-        The declared stores; an empty catalog without a ``stores`` section.
-
-    Raises:
-        ConfigError: When the configuration declares a retired persistence
-            key (``database``, ``persistence``, ...), ``stores`` or
-            one of its entries is not a mapping, a key is not a store key, a store declares no
-            ``backend``, or one that is neither a registered store plugin
-            nor a connection-only kind, :data:`DEFAULT_STORE` is
-            connection-only, ``stores.settings`` holds a key that is no store
-            setting, or a store declares its own ``settings``.
-    """
-    reject_retired_sections(ctx)
-    written = ctx.raw(ConfigSection.STORES)
-    if written is None:
-        return StoreCatalog(specs=MappingProxyType({}))
-    if not isinstance(written, Mapping):
-        raise ConfigError(f"{ConfigSection.STORES} must map each store name to its section")
-    registered = registered_names(PLUGIN_ENTRY_POINT_GROUP)
-    specs: dict[StoreKey, StoreSpec] = {}
-    for name, section in written.items():
-        if name == SETTINGS_KEY:
-            StoreSetting.check_section(section)
-            continue
-        key = _store_key(name, owner=f"{ConfigSection.STORES} key")
-        if not isinstance(section, Mapping):
-            raise ConfigError(
-                f"{_path(key)} must be a mapping holding the store's backend and connection"
-            )
-        specs[key] = _spec(ctx, key, registered)
-    return StoreCatalog(specs=MappingProxyType(specs))
-
-
 def _path(key: str) -> str:
     """Dotted path of the section of store *key*."""
     return f"{ConfigSection.STORES}.{key}"
@@ -456,38 +563,6 @@ def _store_key(value: object, *, owner: str) -> StoreKey:
     return StoreKey(value)
 
 
-def _spec(ctx: ConfigContext, key: StoreKey, registered: tuple[str, ...]) -> StoreSpec:
-    """Build the spec of store *key*, whose plugin is one of *registered* or connection-only.
-
-    Raises:
-        ConfigError: When the plugin is missing or not registered, or the
-            default store is connection-only.
-    """
-    path = _path(key)
-    if ctx.has(f"{path}.{SETTINGS_KEY}"):
-        raise ConfigError(
-            f"{path}.{SETTINGS_KEY} is not supported: a store takes no settings of its own, "
-            f"the shared ones live under {ConfigSection.STORES_SETTINGS}"
-        )
-    backend = ctx.section_or_default(f"{path}.{BACKEND_KEY}", str, "")
-    if not backend:
-        raise ConfigError(f"{path}.{BACKEND_KEY} is missing: name the store's plugin")
-    connection_only = backend in CONNECTION_ONLY_BACKENDS
-    if not connection_only and backend not in registered:
-        kinds = ", ".join(sorted(CONNECTION_ONLY_BACKENDS))
-        raise ConfigError(
-            f"{path}.{BACKEND_KEY}: Unknown store plugin {backend!r}. "
-            f"Registered store plugins: {', '.join(registered)}. "
-            f"Connection-only stores: {kinds}."
-        )
-    if connection_only and key == DEFAULT_STORE:
-        raise ConfigError(
-            f"{path}.{BACKEND_KEY} is {backend!r}, a connection-only store that "
-            "serves no model; declare the application's store plugin there"
-        )
-    return StoreSpec(key=key, backend=backend, config=ctx)
-
-
 __all__ = [
     "BACKEND_KEY",
     "CLICKHOUSE_BACKEND",
@@ -497,6 +572,7 @@ __all__ = [
     "MODELS_ONLY",
     "NO_CAPABILITIES",
     "NONE_BACKEND",
+    "PLUGIN_ENTRY_POINT_GROUP",
     "SETTINGS_KEY",
     "SQLALCHEMY_BACKEND",
     "StoreCatalog",
@@ -505,7 +581,6 @@ __all__ = [
     "StoreModels",
     "StoreSetting",
     "StoreSpec",
-    "load_catalog",
     "store_binding",
     "store_of",
 ]

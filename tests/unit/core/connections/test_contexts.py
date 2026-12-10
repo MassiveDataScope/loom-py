@@ -15,7 +15,7 @@ import pytest
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.connections import AwsClientConfig, ClickHouseConnection, MongoConnection
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, load_catalog
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.database import load_database_config
 from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.etl.storage._config import (
@@ -26,6 +26,7 @@ from loom.etl.storage._config import (
 from loom.stores.dynamodb.plugin import DynamoDBRepositoryConfig
 from loom.stores.mongo.plugin import MongoRepositoryConfig
 from loom.streaming.mongo import MongoSourceConfig
+from tests.helpers.persistence import catalog_of
 
 _AWS = {"region": "eu-west-1", "url": "http://localhost:8000", "read_timeout": 9}
 _MONGO = {"url": "mongodb://h:27017", "database": "app", "server_selection_timeout": 4}
@@ -194,7 +195,7 @@ def _sink_connection(store: dict[str, Any]) -> ClickHouseConnection:
     from loom.streaming.nodes._table.config import _clickhouse_connection
 
     ctx = ConfigContext.from_dict({"stores": {"warehouse": {"backend": "clickhouse", **store}}})
-    return _clickhouse_connection(load_catalog(ctx).specs[StoreKey("warehouse")])
+    return _clickhouse_connection(catalog_of(ctx).specs[StoreKey("warehouse")])
 
 
 class TestClickHouseSinkDatabase:

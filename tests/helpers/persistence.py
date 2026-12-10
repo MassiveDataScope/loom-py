@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from importlib.metadata import EntryPoint
 from typing import TYPE_CHECKING, Any, Protocol
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from loom.connections.aws import AwsClients
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores import (
     SERVER_PROFILE,
     PoolMetricsSink,
@@ -18,10 +20,11 @@ from loom.core.stores import (
     StorePluginContext,
     StoreWiring,
 )
-from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreKey, load_catalog
+from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreKey
 from loom.core.stores.database import DatabaseConfig, PoolConfig, SchemaConfig
 from loom.core.stores.repository import CursorCodec
 from loom.testing import make
+from tests.helpers.installed import environment_entry_points
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.plugin import _Store
@@ -43,6 +46,15 @@ class CheckStoreAt(Protocol):
     ) -> _Store: ...
 
 
+def catalog_of(ctx: ConfigContext, *entries: EntryPoint) -> StoreCatalog:
+    """The stores *ctx* declares, their plugins resolved from exactly *entries*.
+
+    Without entries, from the environment's entry points as at session start.
+    """
+    installed = InstalledEntryPoints(entries) if entries else environment_entry_points()
+    return StoreCatalog.from_config(ctx, installed=installed)
+
+
 def build_backend(
     backend: StorePlugin,
     ctx: ConfigContext,
@@ -59,7 +71,7 @@ def build_backend(
         profile,
         pool_metrics=pool_metrics,
         connection_only=connection_only,
-        catalog=load_catalog(ctx),
+        catalog=catalog_of(ctx),
         store=store,
         cursor_codec=CursorCodec.from_context(ctx),
         aws=AwsClients() if aws is None else aws,

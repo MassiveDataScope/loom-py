@@ -17,8 +17,8 @@ import loom.stores.mongo.plugin as backend_module
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, KeyHash
-from loom.core.stores import StoreWiring, resolve_store_plugin
-from loom.core.stores.catalog import StoreKey
+from loom.core.stores import StoreWiring
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.profile import SERVER_PROFILE, WORKER_PROFILE, RuntimeProfile
 from loom.core.stores.repository import Creatable
 from loom.core.stores.uow.coordinator import OrderedCommits
@@ -27,7 +27,7 @@ from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.plugin import MongoStorePlugin
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
-from tests.helpers.persistence import build_backend
+from tests.helpers.persistence import build_backend, catalog_of
 
 from ._fake import FakeMongoClient
 from .doubles import Article, ArticleCreate
@@ -39,15 +39,18 @@ import sys
 sys.modules["pymongo"] = None
 sys.modules["bson"] = None
 
-from loom.core.config import ConfigError
-from loom.core.stores import resolve_store_plugin
+from loom.core.config import ConfigContext, ConfigError
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog
 
+no_store = ConfigContext.from_dict({})
+catalog = StoreCatalog.from_config(no_store, installed=InstalledEntryPoints.read())
 try:
-    resolve_store_plugin("mongo")
+    catalog.resolve_plugin(DEFAULT_STORE, default="mongo")
 except ConfigError as exc:
     assert "loom-kernel[mongo]" in str(exc), str(exc)
 else:
-    raise SystemExit("resolve_store_plugin('mongo') did not fail without pymongo")
+    raise SystemExit("resolving the 'mongo' plugin did not fail without pymongo")
 """
 
 
@@ -94,7 +97,9 @@ _SECTION: dict[str, Any] = {"url": "mongodb://localhost:27017", "database": "dem
 
 class TestMongoStorePluginRegistration:
     def test_backend_is_registered_under_its_name(self) -> None:
-        assert isinstance(resolve_store_plugin("mongo"), MongoStorePlugin)
+        plugin = catalog_of(_ctx(_SECTION)).resolve_plugin(DEFAULT_STORE, default="none")
+
+        assert isinstance(plugin, MongoStorePlugin)
         assert MongoStorePlugin.name == "mongo"
 
     def test_missing_section_is_a_config_error(self) -> None:

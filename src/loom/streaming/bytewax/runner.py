@@ -234,7 +234,7 @@ class StreamingRunner:
         enforce_deploy_checks(
             config, resolved_environment, installed=installed, scope=CheckScope.without_rest()
         )
-        plan = compile_flow(flow, config=config)
+        plan = compile_flow(flow, config=config, installed=installed)
         runtime = config.section_or_default(
             ConfigSection.STREAMING_RUNTIME,
             BytewaxRuntimeConfig,

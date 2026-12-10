@@ -22,6 +22,7 @@ from loom.core.stores.profile import (
     PoolDefaults,
 )
 from loom.testing import make
+from tests.helpers.store_plugins import NO_PLUGIN
 
 _URL = "postgresql+asyncpg://app@db/app"
 
@@ -174,6 +175,12 @@ class TestDatabaseConfig:
         )
 
         assert load_database_config(ctx, DEFAULT_STORE).pool.size == 4
+
+    def test_load_resolves_the_store_plugins_from_the_given_entry_points(self) -> None:
+        ctx = ConfigContext.from_dict({"stores": {"default": {"backend": "sqlalchemy"}}})
+
+        with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
+            load_database_config(ctx, DEFAULT_STORE, installed=NO_PLUGIN)
 
     def test_load_reports_retired_keys_from_the_context_too(self) -> None:
         ctx = ConfigContext.from_dict(

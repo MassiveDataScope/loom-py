@@ -24,7 +24,7 @@ from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.stores.catalog import load_catalog
+from loom.core.stores.catalog import StoreCatalog
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -98,7 +98,6 @@ class CheckedProject:
         )
         ctx = loaded.config
         AppConfig.reject_misdeclared(ctx)
-        load_catalog(ctx).require_installed()
         raw_code_path = ctx.raw(f"{ConfigSection.APP}.code_path", DEFAULT_CODE_PATH)
         if not isinstance(raw_code_path, str) or INTERPOLATION in raw_code_path:
             raise ConfigError(
@@ -108,6 +107,7 @@ class CheckedProject:
         code_path = add_code_path(raw_code_path, loaded.config_root)
         if installed is None:
             installed = InstalledEntryPoints.read()
+        StoreCatalog.from_config(ctx, installed=installed).require_installed()
         checked = cls(
             config=ctx,
             environment=loaded.environment,

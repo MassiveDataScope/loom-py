@@ -23,7 +23,7 @@ require_bytewax()
 from bytewax.dataflow import Dataflow  # noqa: E402
 
 from loom.core.checks import DeployCheckError  # noqa: E402
-from loom.core.config import ConfigContext  # noqa: E402
+from loom.core.config import ConfigContext, ConfigError  # noqa: E402
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE  # noqa: E402
 from loom.streaming.bytewax.runner import StreamingRunner  # noqa: E402
 from loom.streaming.graph._flow import StreamFlow  # noqa: E402
@@ -32,6 +32,7 @@ from tests.helpers.deploy_checks import (  # noqa: E402
     FailingCheckModule,
     write_failing_check_module,
 )
+from tests.helpers.store_plugins import NO_PLUGIN  # noqa: E402
 from tests.unit.streaming.bytewax.cases import AcmeOrder, AcmeResult  # noqa: E402
 
 _KAFKA: dict[str, Any] = {
@@ -103,6 +104,16 @@ class TestDeployedRunnerChecks:
         with pytest.raises(DeployCheckError, match=r"billing\.gateway\.E001"):
             StreamingRunner.from_yaml(
                 bytewax_stream_flow, str(path), environment="production", installed=ONLY_BILLING
+            )
+
+    def test_a_runner_compiles_with_the_store_plugins_it_is_given(
+        self, bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult]
+    ) -> None:
+        config = {"kafka": _KAFKA, "stores": {"default": {"backend": "none"}}}
+
+        with pytest.raises(ConfigError, match="Unknown store plugin 'none'"):
+            StreamingRunner.from_dict(
+                bytewax_stream_flow, config, environment="development", installed=NO_PLUGIN
             )
 
 

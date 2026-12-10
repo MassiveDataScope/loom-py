@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
 
 import pytest
 import yaml
@@ -13,12 +12,12 @@ from loom.composition import Recipe
 from loom.composition.checked import CheckedProject
 from loom.composition.phases import build_stores
 from loom.composition.project import Project
-from loom.core.config import ConfigError
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.discovery.base import AppComponents
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores import SERVER_PROFILE
-from loom.core.stores import catalog as catalog_module
-from loom.core.stores import registry as registry_module
 from loom.core.stores.catalog import StoreCatalog
+from tests.helpers.store_plugins import NO_PLUGIN, WITHOUT_ITS_DRIVER
 
 WriteConfig = Callable[[Mapping[str, object]], str]
 
@@ -94,19 +93,7 @@ class TestSameRulesAtStartUpAndInLoomCheck:
         assert CheckedProject.load(config, environment="test", excluded=_NO_REST).config is not None
 
 
-class TestBackendsLoadedPerEntryPoint:
-    @pytest.fixture
-    def loaded(self, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-        names: list[str] = []
-        original = registry_module.load_entry_point
-
-        def spy(group: str, name: str, **options: Any) -> object:
-            names.append(name)
-            return original(group, name, **options)
-
-        monkeypatch.setattr(registry_module, "load_entry_point", spy)
-        return names
-
+class TestPluginsLoadedPerStore:
     @pytest.fixture
     def config(self, write_config: WriteConfig) -> str:
         return write_config(
@@ -120,43 +107,54 @@ class TestBackendsLoadedPerEntryPoint:
             }
         )
 
-    def test_check_loads_every_declared_backend_but_the_connection_only_one(
-        self, config: str, loaded: list[str]
+    @pytest.mark.parametrize("backend", ["sqlalchemy", "mongo"])
+    def test_check_loads_the_plugin_of_every_declared_store(
+        self, config: str, installed: InstalledEntryPoints, backend: str
     ) -> None:
-        _check(config)
+        without_it = installed.with_entries(WITHOUT_ITS_DRIVER[backend])
 
-        assert sorted(loaded) == ["mongo", "sqlalchemy"]
+        with pytest.raises(ConfigError, match=f"store plugin '{backend}' needs 'acme_driver'"):
+            CheckedProject.load(config, environment="test", excluded=_NO_REST, installed=without_it)
+
+    def test_check_loads_no_plugin_for_a_connection_only_store(
+        self, config: str, installed: InstalledEntryPoints
+    ) -> None:
+        without_it = installed.with_entries(WITHOUT_ITS_DRIVER["clickhouse"])
+
+        checked = CheckedProject.load(
+            config, environment="test", excluded=_NO_REST, installed=without_it
+        )
+
+        assert checked.config is not None
 
     def test_start_up_loads_only_the_backends_of_stores_serving_models(
-        self, config: str, loaded: list[str]
+        self, config: str, without_drivers: InstalledEntryPoints
     ) -> None:
-        project = Project.load(config, environment="test")
+        project = Project.load(config, environment="test", installed=without_drivers)
         recipe = Recipe(
             profile=SERVER_PROFILE,
             discovered=AppComponents(models=(), use_cases=()),
             default_store_plugin="none",
         )
 
-        build_stores(project, recipe)
+        stores = build_stores(project, recipe)
 
-        assert loaded == ["none"]
+        assert stores.store_plugins == {"default": "none"}
 
     def test_a_registered_backend_no_store_declares_is_never_loaded(
-        self, write_config: WriteConfig, loaded: list[str]
+        self, write_config: WriteConfig, without_drivers: InstalledEntryPoints
     ) -> None:
         config = write_config({"app": {"name": "acme"}, "stores": {"main": {"backend": "none"}}})
 
-        _check(config)
+        checked = CheckedProject.load(
+            config, environment="test", excluded=_NO_REST, installed=without_drivers
+        )
 
-        assert loaded == ["none"]
+        assert checked.config is not None
 
 
 class TestRequireInstalled:
-    def test_an_empty_catalog_resolves_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(
-            catalog_module,
-            "resolve_store_plugin",
-            lambda *args, **kwargs: pytest.fail("no store is declared"),
-        )
+    def test_an_empty_catalog_resolves_nothing(self) -> None:
+        catalog = StoreCatalog.from_config(ConfigContext.from_dict({}), installed=NO_PLUGIN)
 
-        StoreCatalog(specs={}).require_installed()
+        catalog.require_installed()

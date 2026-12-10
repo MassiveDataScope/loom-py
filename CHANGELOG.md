@@ -122,6 +122,26 @@
   `CheckedProject.load` are unchanged: they read the environment when
   `installed` is omitted.
   **Migration:** pass `installed=InstalledEntryPoints.read()`.
+- **stores:** store plugins resolve from an `InstalledEntryPoints`, and the loose
+  readers of the `loom.stores.plugins` group are gone.
+  - `load_catalog(ctx)` is replaced by `StoreCatalog.from_config(ctx, installed=...)`.
+  - `resolve_store_plugin(name, path=)` and `Project.resolve_store_plugin(key, default=)`
+    are replaced by `StoreCatalog.resolve_plugin(key, default=)`: the plugin the
+    store declares, else the one named *default*.
+  - `StoreSpec(...)` and `StoreCatalog(...)` built field by field require `installed`,
+    the same object in the catalog and in each of its specs.
+  - The module `loom.core.stores.registry` is removed; `PLUGIN_ENTRY_POINT_GROUP`
+    lives in `loom.core.stores.catalog` and is still exported from `loom.core.stores`.
+  - `loom check` (`CheckedProject.load`) resolves the store plugins after
+    `app.code_path` joins `sys.path`, as start-up does, so a plugin registered in
+    the code directory is accepted; a non-literal `app.code_path` is now reported
+    before an unknown or uninstalled store plugin.
+
+  **Migration:** `StoreCatalog.from_config(ctx, installed=InstalledEntryPoints.read())`,
+  or the `installed` of the `Project` at hand (`project.catalog` is that catalog);
+  `project.catalog.resolve_plugin(key, default=name)`. To build a plugin by its name
+  alone, without the store messages:
+  `installed.load(PLUGIN_ENTRY_POINT_GROUP, name, on_duplicate="error")()`.
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.
@@ -1012,10 +1032,20 @@
   there, so entry points registered only in the code path are not in it. The deploy
   checks read their check sets from it, so
   `create_app(path, runtime=..., installed=InstalledEntryPoints.read().with_entries(entry))`
-  adds a check set without installing a distribution. Store backends, discovery
+  adds a check set without installing a distribution. Discovery
   and engines still read the environment. `loom.http.fastapi.create_app` does not
   take it yet. A Prefect flow run reads the environment once and shares it between
   its slices.
+
+- **stores:** `load_database_config(ctx, store)`, `StoreSchema.from_config(*paths)`
+  (the Alembic entry) and the streaming `compile_flow(flow, config=...)` take an
+  optional `installed`, the `InstalledEntryPoints` the store plugins resolve from;
+  omitted, each call reads the environment, so a process that calls one repeatedly (a
+  warm Lambda) reads once and passes it. `HttpTestHarness.build_app(installed=...)`
+  and every root that already took `installed` now resolve their store plugins from
+  it, so `installed.with_entries(entry)` adds a store plugin without installing a
+  distribution. `StoreSchema.from_config` reads after `app.code_path` joins
+  `sys.path`. Discovery and engines still read the environment.
 
 - **ai:** `await AgentHost.probe_health()` probes every agent once and records the
   answers that `health(name)` returns, as one pass of the background probe does;

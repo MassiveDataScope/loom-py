@@ -28,12 +28,13 @@ from loom.core.model import (
 from loom.core.model.types import Integer
 from loom.core.projection.loaders import ExistsLoader
 from loom.core.stores import StoreWiring
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, load_catalog
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.profile import SERVER_PROFILE, StorePluginContext
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.schema import compile_all, compile_model
 from loom.testing import make
+from tests.helpers.persistence import catalog_of
 from tests.unit.core.backend._doubles import (
     Assignment,
     AssignmentLink,
@@ -167,7 +168,7 @@ def _build(
     context = StorePluginContext(
         SERVER_PROFILE,
         pool_metrics=pool_metrics,
-        catalog=load_catalog(ctx),
+        catalog=catalog_of(ctx),
         store=store,
         cursor_codec=CursorCodec.from_context(ctx),
         aws=AwsClients(),
@@ -203,7 +204,7 @@ class TestBackendStores:
         self, local: type[BaseModel], store: StoreKey, match: str
     ) -> None:
         ctx = _context(default=SQLITE_STORE, main=SQLITE_STORE, audit=SQLITE_STORE)
-        groups = load_catalog(ctx).models_by_store((local,))
+        groups = catalog_of(ctx).models_by_store((local,))
         wiring = _build(ctx, store, *groups[store])
 
         with pytest.raises(InvalidType, match=match):
@@ -369,7 +370,7 @@ class TestBackendStores:
         for store in (DEFAULT_STORE, AUDIT_STORE):
             context = StorePluginContext(
                 SERVER_PROFILE,
-                catalog=load_catalog(ctx),
+                catalog=catalog_of(ctx),
                 store=store,
                 cursor_codec=codec,
                 aws=AwsClients(),

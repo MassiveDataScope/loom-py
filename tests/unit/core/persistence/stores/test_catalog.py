@@ -10,9 +10,9 @@ from loom.core.model import BaseModel, ColumnField, Integer
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
     StoreKey,
-    load_catalog,
     store_of,
 )
+from tests.helpers.persistence import catalog_of
 from tests.helpers.store_test_data import StoreTestData
 from tests.unit.core._doubles import RECORD_EVENT_TABLE_ERROR, RecordEvent
 
@@ -55,7 +55,7 @@ class TestStoreCatalog:
             }
         )
 
-        catalog = load_catalog(ctx)
+        catalog = catalog_of(ctx)
         spec = catalog.specs[DEFAULT_STORE]
 
         assert len(catalog.specs) == 1
@@ -68,7 +68,7 @@ class TestStoreCatalog:
             spec.backend = "mongo"
 
     def test_catalog_loads_all_declared_store_keys_and_backends(self) -> None:
-        catalog = load_catalog(
+        catalog = catalog_of(
             ConfigContext.from_dict(
                 {
                     "stores": {
@@ -94,7 +94,7 @@ class TestStoreCatalog:
         assert catalog.specs[StoreKey("default")].section() == {}
 
     def test_absent_stores_section_loads_an_empty_catalog(self) -> None:
-        catalog = load_catalog(ConfigContext.from_dict({"service": {"name": "api"}}))
+        catalog = catalog_of(ConfigContext.from_dict({"service": {"name": "api"}}))
 
         assert catalog.specs == {}
 
@@ -102,7 +102,7 @@ class TestStoreCatalog:
         ctx = ConfigContext.from_dict({"stores": {"audit": {"backend": "redis"}}})
 
         with pytest.raises(ConfigError) as error:
-            load_catalog(ctx)
+            catalog_of(ctx)
 
         assert "audit" in str(error.value)
         assert "redis" in str(error.value)
@@ -111,14 +111,14 @@ class TestStoreCatalog:
         ctx = ConfigContext.from_dict({"stores": {"audit": {"url": "sqlite:///audit.db"}}})
 
         with pytest.raises(ConfigError, match="audit"):
-            load_catalog(ctx)
+            catalog_of(ctx)
 
     @pytest.mark.parametrize("key", ["my-store", ""])
     def test_invalid_store_key_is_refused_naming_the_key(self, key: str) -> None:
         ctx = ConfigContext.from_dict({"stores": {key: {"backend": "mongo"}}})
 
         with pytest.raises(ConfigError) as error:
-            load_catalog(ctx)
+            catalog_of(ctx)
 
         assert repr(key) in str(error.value)
 
@@ -126,7 +126,7 @@ class TestStoreCatalog:
         ctx = ConfigContext.from_dict({"database": {"url": "sqlite:///old.db"}})
 
         with pytest.raises(ConfigError) as error:
-            load_catalog(ctx)
+            catalog_of(ctx)
 
         assert "database" in str(error.value)
         assert "stores." in str(error.value)
@@ -135,7 +135,7 @@ class TestStoreCatalog:
         ctx = ConfigContext.from_dict({"database": {"audit": {"url": "sqlite:///old.db"}}})
 
         with pytest.raises(ConfigError) as error:
-            load_catalog(ctx)
+            catalog_of(ctx)
 
         assert "database.audit" in str(error.value)
         assert "stores." in str(error.value)
@@ -144,7 +144,7 @@ class TestStoreCatalog:
         ctx = ConfigContext.from_dict({"persistence": {"backend": "mongo"}})
 
         with pytest.raises(ConfigError) as error:
-            load_catalog(ctx)
+            catalog_of(ctx)
 
         assert "persistence.backend" in str(error.value)
         assert "stores." in str(error.value)
@@ -153,7 +153,7 @@ class TestStoreCatalog:
         ctx = ConfigContext.from_dict({"persistence": {"mongo": {"uri": "mongodb://localhost"}}})
 
         with pytest.raises(ConfigError) as error:
-            load_catalog(ctx)
+            catalog_of(ctx)
 
         assert "persistence.mongo" in str(error.value)
         assert "stores." in str(error.value)
@@ -162,7 +162,7 @@ class TestStoreCatalog:
         ctx = ConfigContext.from_dict({"persistence": {"dynamodb": {"region": "eu-west-1"}}})
 
         with pytest.raises(ConfigError) as error:
-            load_catalog(ctx)
+            catalog_of(ctx)
 
         assert "persistence.dynamodb" in str(error.value)
         assert "stores." in str(error.value)
@@ -172,7 +172,7 @@ class TestStoreCatalog:
             {"stores": {"settings": {"cursors": {"signing": "unsigned"}}}}
         )
 
-        assert load_catalog(ctx).specs == {}
+        assert catalog_of(ctx).specs == {}
 
     def test_legacy_database_model_attribute_names_store_replacement(self) -> None:
         class LegacyRecord(BaseModel):
@@ -234,7 +234,7 @@ class TestStoreCatalog:
             catalog.models_by_store([DefaultRecord, DefaultRecordCopy])
 
     def test_a_model_without_its_own_table_is_refused(self) -> None:
-        catalog = load_catalog(ConfigContext.from_dict({}))
+        catalog = catalog_of(ConfigContext.from_dict({}))
 
         with pytest.raises(InvalidType, match=RECORD_EVENT_TABLE_ERROR):
             catalog.models_by_store([RecordEvent])

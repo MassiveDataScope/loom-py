@@ -173,8 +173,7 @@ def build_stores(project: Project, recipe: Recipe) -> Stores:
     job_settings = JobSettings.from_config(ctx, discovered.jobs)
     stores = catalog.models_by_store(discovered.models)
     backends = {
-        key: project.resolve_store_plugin(key, default=recipe.default_store_plugin)
-        for key in stores
+        key: catalog.resolve_plugin(key, default=recipe.default_store_plugin) for key in stores
     }
     default_label = backends[DEFAULT_STORE].name
     if default_label in stores:

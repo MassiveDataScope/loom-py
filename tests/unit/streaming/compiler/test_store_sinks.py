@@ -13,16 +13,25 @@ from omegaconf import DictConfig, OmegaConf
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.overrides import load_application_config
 from loom.core.environment import Environment
-from loom.core.stores.catalog import load_catalog
 from loom.core.stores.database import DatabaseConfig
-from loom.streaming import FromTopic, IntoTable, Process, Router, StreamFlow, TableEngine, msg
+from loom.streaming import (
+    FromTopic,
+    IntoTable,
+    IntoTopic,
+    Process,
+    Router,
+    StreamFlow,
+    TableEngine,
+    msg,
+)
 from loom.streaming.compiler import CompilationError, StreamingErrorCode, compile_flow
 from loom.streaming.nodes._table import ClickHouseSinkConfig
 from loom.streaming.nodes._table.config import (
     resolve_clickhouse_table_config,
     resolve_sqlalchemy_table_config,
 )
-from tests.helpers.persistence import record_catalogs
+from tests.helpers.persistence import catalog_of, record_catalogs
+from tests.helpers.store_plugins import NO_PLUGIN
 
 from .cases import Order
 
@@ -43,7 +52,7 @@ class TestStoreSinkCompilation:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"store": "events", "insert_timeout": 3})
 
         sink = resolve_clickhouse_table_config(
-            _node(TableEngine.CLICKHOUSE), ctx, load_catalog(ctx)
+            _node(TableEngine.CLICKHOUSE), ctx, catalog_of(ctx)
         ).sink
 
         assert isinstance(sink, ClickHouseSinkConfig)
@@ -54,7 +63,7 @@ class TestStoreSinkCompilation:
         ctx = _context({"warehouse": _SQLITE_STORE}, {"store": "warehouse"})
 
         node = _node(TableEngine.CLICKHOUSE)
-        catalog = load_catalog(ctx)
+        catalog = catalog_of(ctx)
         with pytest.raises(ConfigError, match=r"stores\.warehouse\.backend is 'sqlalchemy'"):
             resolve_clickhouse_table_config(node, ctx, catalog)
 
@@ -62,7 +71,7 @@ class TestStoreSinkCompilation:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"store": "events"})
 
         node = _node(TableEngine.SQLALCHEMY)
-        catalog = load_catalog(ctx)
+        catalog = catalog_of(ctx)
         with pytest.raises(ConfigError, match=r"stores\.events\.backend is 'clickhouse'"):
             resolve_sqlalchemy_table_config(node, ctx, catalog)
 
@@ -70,9 +79,22 @@ class TestStoreSinkCompilation:
         ctx = _context({"events": _CLICKHOUSE_STORE}, {"database": "events"})
 
         node = _node(TableEngine.CLICKHOUSE)
-        catalog = load_catalog(ctx)
+        catalog = catalog_of(ctx)
         with pytest.raises(ConfigError, match="'database' was renamed to 'store'"):
             resolve_clickhouse_table_config(node, ctx, catalog)
+
+    def test_a_flow_compiles_with_the_store_plugins_it_is_given(
+        self, streaming_kafka_config_dict: dict[str, object]
+    ) -> None:
+        flow = StreamFlow(
+            name="plain",
+            source=FromTopic("in", payload=Order),
+            process=Process(IntoTopic("out", payload=Order)),
+        )
+        config = {**streaming_kafka_config_dict, "stores": {"warehouse": _SQLITE_STORE}}
+
+        with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
+            compile_flow(flow, config=config, installed=NO_PLUGIN)
 
     def test_a_flow_with_a_clickhouse_and_a_sqlalchemy_sink_compiles_from_a_file(
         self, tmp_path: Path, streaming_kafka_config: DictConfig

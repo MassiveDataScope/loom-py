@@ -11,15 +11,15 @@ from loom.core.model import BaseModel, ColumnField, Integer
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
     StoreCatalog,
-    load_catalog,
     store_of,
 )
+from tests.helpers.persistence import catalog_of
 
 _STORE: dict[str, Any] = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///:memory:"}
 
 
 def _load(stores: dict[str, Any]) -> StoreCatalog:
-    return load_catalog(ConfigContext.from_dict({"stores": stores}))
+    return catalog_of(ConfigContext.from_dict({"stores": stores}))
 
 
 class TestSharedSettings:
@@ -84,4 +84,4 @@ class TestRetiredPersistenceSection:
         ctx = ConfigContext.from_dict({"persistence": section})
 
         with pytest.raises(ConfigError, match=rf"persistence.*was removed.*{replacement}"):
-            load_catalog(ctx)
+            catalog_of(ctx)

@@ -8,7 +8,7 @@ import sys
 import pytest
 
 from loom.connections.aws import AwsClients
-from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog
+from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.profile import (
     SERVER_PROFILE,
     STREAMING_PROFILE,
@@ -18,6 +18,7 @@ from loom.core.stores.profile import (
     StorePluginContext,
 )
 from loom.core.stores.repository import CursorCodec
+from tests.helpers.store_test_data import StoreTestData
 
 
 class TestServerProfile:
@@ -65,7 +66,7 @@ class TestServerProfile:
     def test_backend_runtime_carries_no_metrics_unless_given(self) -> None:
         context = StorePluginContext(
             SERVER_PROFILE,
-            catalog=StoreCatalog(specs={}),
+            catalog=StoreTestData().catalog(),
             store=DEFAULT_STORE,
             cursor_codec=CursorCodec.disabled(),
             aws=AwsClients(),

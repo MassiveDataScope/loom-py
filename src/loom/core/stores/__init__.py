@@ -1,4 +1,4 @@
-"""Store ports: backends, their registry, database configuration and runtime profiles.
+"""Store ports: backends, database configuration and runtime profiles.
 
 The ``none`` backend is exported here too. The store catalog and its specs
 live in ``loom.core.stores.catalog``.
@@ -8,6 +8,7 @@ live under ``loom.stores`` and are reached only through their entry
 points.
 """
 
+from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP
 from loom.core.stores.database import (
     DatabaseConfig,
     IsolationLevel,
@@ -28,7 +29,6 @@ from loom.core.stores.profile import (
     RuntimeProfile,
     StorePluginContext,
 )
-from loom.core.stores.registry import PLUGIN_ENTRY_POINT_GROUP, resolve_store_plugin
 
 __all__ = [
     "PLUGIN_ENTRY_POINT_GROUP",
@@ -49,5 +49,4 @@ __all__ = [
     "SchemaConfig",
     "decode_database_config",
     "load_database_config",
-    "resolve_store_plugin",
 ]

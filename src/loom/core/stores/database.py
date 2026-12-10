@@ -28,8 +28,9 @@ from loom.core.connections import ConnectionPool, ConnectionSettings
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.model.types import NonNegativeInt, PositiveInt
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.schema_names import schema_identifier
-from loom.core.stores.catalog import SQLALCHEMY_BACKEND, load_catalog
+from loom.core.stores.catalog import SQLALCHEMY_BACKEND, StoreCatalog
 from loom.core.stores.profile import PoolDefaults, RuntimeProfile
 
 EXTERNAL: Final = "external"
@@ -329,7 +330,9 @@ def decode_database_config(data: Mapping[str, Any], *, path: str) -> DatabaseCon
     return convert_section(dict(data), path, DatabaseConfig)
 
 
-def load_database_config(ctx: ConfigContext, store: str) -> DatabaseConfig:
+def load_database_config(
+    ctx: ConfigContext, store: str, *, installed: InstalledEntryPoints | None = None
+) -> DatabaseConfig:
     """Read and decode the relational section of the store *store* of *ctx*.
 
     For a caller outside a composition; a composition decodes the store of
@@ -338,13 +341,21 @@ def load_database_config(ctx: ConfigContext, store: str) -> DatabaseConfig:
     Args:
         ctx: The application configuration.
         store: Key of the store, declared under ``stores.<store>``.
+        installed: The entry points plugins resolve from; read from the environment when
+            omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+            An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+            store plugins and check sets are entry points too and are not added.
+            Each call without it reads the environment: a process that calls this
+            repeatedly, such as a warm Lambda, reads once and passes ``installed``.
 
     Raises:
         ConfigError: When the catalog does not load, the store is not
             declared, its backend is not ``sqlalchemy``, or its section
             fails :func:`decode_database_config`.
     """
-    spec = load_catalog(ctx).require(
+    if installed is None:
+        installed = InstalledEntryPoints.read()
+    spec = StoreCatalog.from_config(ctx, installed=installed).require(
         store, backend=SQLALCHEMY_BACKEND, purpose="a relational database"
     )
     return spec.decode(DatabaseConfig)

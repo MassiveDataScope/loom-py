@@ -7,8 +7,10 @@ import importlib
 import sys
 import types
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from types import ModuleType
+from typing import Protocol
 
 import pytest
 import pytest_asyncio
@@ -21,6 +23,7 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.rest.model import RestInterface
 from loom.testing import LambdaTestClient
 from tests.helpers.composition import (
+    SQLITE_STORE,
     ProjectFactory,
     composition_project,
 )
@@ -28,6 +31,7 @@ from tests.helpers.deploy_checks import BILLING
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
 from tests.helpers.package_writer import PackageWriter
+from tests.helpers.store_plugins import FAKE, WITHOUT_ITS_DRIVER
 
 __all__ = ["event_loops"]
 
@@ -233,26 +237,57 @@ def mount_function(
         client.close()
 
 
-@pytest.fixture
-def billing_in_the_code_path(
-    fixture_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
-) -> str:
-    """The configuration of a project declaring ``billing``, its check set registered in its code.
+class RegisterInCodePath(Protocol):
+    """The ``register_in_code_path`` fixture."""
 
-    The code directory holds the ``.dist-info`` that registers ``BILLING``. Loading
+    def __call__(self, config: str, entry: EntryPoint) -> str: ...
+
+
+@pytest.fixture
+def register_in_code_path(monkeypatch: pytest.MonkeyPatch) -> RegisterInCodePath:
+    """Register *entry* in the code directory of the project of *config*, and return *config*.
+
+    The code directory holds the ``.dist-info`` that registers the entry. Loading
     the project puts that directory on ``sys.path``, which is restored after the test.
     """
     monkeypatch.setattr(sys, "path", list(sys.path))
+
+    def register(config: str, entry: EntryPoint) -> str:
+        dist_info = Path(config).parent / f"acme_{entry.name}-0.1.0.dist-info"
+        dist_info.mkdir()
+        (dist_info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: acme-{entry.name}\nVersion: 0.1.0\n"
+        )
+        (dist_info / "entry_points.txt").write_text(
+            f"[{entry.group}]\n{entry.name} = {entry.value}\n"
+        )
+        return config
+
+    return register
+
+
+@pytest.fixture
+def billing_in_the_code_path(
+    fixture_project: ProjectFactory, register_in_code_path: RegisterInCodePath
+) -> str:
+    """The configuration of a project declaring ``billing``, whose code registers its check set."""
     config = fixture_project(sections={"billing": {"gateway": "sandbox"}})
-    dist_info = Path(config).parent / "acme_billing-0.1.0.dist-info"
-    dist_info.mkdir()
-    (dist_info / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: acme-billing\nVersion: 0.1.0\n"
-    )
-    (dist_info / "entry_points.txt").write_text(
-        f"[{BILLING.group}]\n{BILLING.name} = {BILLING.value}\n"
-    )
-    return config
+    return register_in_code_path(config, BILLING)
+
+
+@pytest.fixture
+def ledger_in_the_code_path(
+    fixture_project: ProjectFactory, register_in_code_path: RegisterInCodePath
+) -> str:
+    """The configuration of a project whose code registers the plugin of its ``ledger`` store."""
+    stores = {"default": SQLITE_STORE, "ledger": {"backend": "fake"}}
+    return register_in_code_path(fixture_project(sections={"stores": stores}), FAKE)
+
+
+@pytest.fixture
+def without_drivers(installed: InstalledEntryPoints) -> InstalledEntryPoints:
+    """The environment, where no built-in store kind but ``none`` and ``dynamodb`` imports."""
+    return installed.with_entries(*WITHOUT_ITS_DRIVER.values())
 
 
 @pytest.fixture
