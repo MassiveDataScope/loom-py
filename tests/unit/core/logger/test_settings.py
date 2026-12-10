@@ -4,7 +4,8 @@ import msgspec
 import pytest
 
 from loom.core.environment import Environment
-from loom.core.logger.settings import QUIET_LIBRARIES, LogFormatName, LogLevel, LogSettings
+from loom.core.logger.levels import QUIET_LIBRARIES, LogLevel
+from loom.core.logger.settings import LogFormatName, LogSettings
 from loom.testing import make
 
 _LAMBDA = "AWS_LAMBDA_FUNCTION_NAME"

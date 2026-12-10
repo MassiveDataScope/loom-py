@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from enum import StrEnum
-from types import MappingProxyType
-from typing import Final
 
 import msgspec
 
 from loom.core.environment import Environment, is_inside_lambda
+from loom.core.logger.levels import QUIET_LIBRARIES, LogLevel
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
 
@@ -20,31 +18,6 @@ class LogFormatName(StrEnum):
     LAMBDA = "lambda"
     JSON = "json"
     TEXT = "text"
-
-
-class LogLevel(StrEnum):
-    """A level of the standard library, written as it names it."""
-
-    DEBUG = "DEBUG"
-    INFO = "INFO"
-    WARNING = "WARNING"
-    ERROR = "ERROR"
-    CRITICAL = "CRITICAL"
-
-
-QUIET_LIBRARIES: Final[Mapping[str, LogLevel]] = MappingProxyType(
-    {
-        "asyncio": LogLevel.WARNING,
-        "botocore": LogLevel.WARNING,
-        "boto3": LogLevel.WARNING,
-        "s3transfer": LogLevel.WARNING,
-        "urllib3": LogLevel.WARNING,
-        "httpx": LogLevel.WARNING,
-        "httpcore": LogLevel.WARNING,
-        "sqlalchemy.engine": LogLevel.WARNING,
-    }
-)
-"""Minimum level of the libraries that write a record per request or query below WARNING."""
 
 
 class LogSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):

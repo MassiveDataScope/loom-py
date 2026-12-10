@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING, Final
 
 from loom.core.checks import CheckSet, Finding
 from loom.core.config.keys import INTERPOLATION
-from loom.core.logger.settings import LogFormatName, LogLevel
+from loom.core.logger.levels import LogLevel
+from loom.core.logger.settings import LogFormatName
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
