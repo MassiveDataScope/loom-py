@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import types
 from collections.abc import AsyncIterator, Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
 from fastapi import APIRouter, FastAPI
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from starlette.routing import Route
 
@@ -41,7 +40,7 @@ from tests.helpers.asgi import HeaderIdentityMiddleware
 from tests.helpers.authenticators import RecordingAuthenticator
 from tests.helpers.compiled_routes import MountedApp, SelectRoutes
 from tests.helpers.composition import NO_DOCS, ProjectFactory
-from tests.helpers.openapi import InterfaceDocument, OpenApiDocument
+from tests.helpers.openapi import AppSurface, InterfaceDocument, OpenApiDocument
 from tests.unit.http.doubles import AsgiClient, HmacConfig, JwtSection
 from tests.unit.http.fastapi.doubles import ServeConfig
 from tests.unit.http.fastapi.rest.doubles import (
@@ -61,8 +60,6 @@ from tests.unit.http.fastapi.rest.doubles import (
     RestClient,
     Whoami,
 )
-
-_PATH_PARAMETER = re.compile(r"\{[^}]+\}")
 
 _ENTRY_FILTERS = (
     "code",
@@ -328,15 +325,4 @@ def anonymous_walk(public_app: FastAPI) -> AnonymousWalk:
 
     Each path parameter is ``7``, so overlapping templates meet on one path.
     """
-    served = {
-        (method, _PATH_PARAMETER.sub("7", route.path))
-        for route in public_app.routes
-        if isinstance(route, APIRoute) and route.include_in_schema
-        for method in route.methods
-    }
-    requests = sorted(served | {("HEAD", path) for method, path in served if method == "GET"})
-
-    def walk(client: TestClient | LambdaTestClient) -> dict[tuple[str, str], int]:
-        return {request: client.request(*request).status_code for request in requests}
-
-    return walk
+    return partial(AppSurface(public_app).answers, parameter="7", schema_only=True, with_head=True)

@@ -166,6 +166,13 @@ class TestNothingPresented:
 
         assert await JwtAuthenticator(hmac_config()).authenticate(credentials) is None
 
+    async def test_a_signed_token_naming_no_subject_is_refused(
+        self, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
+    ) -> None:
+        """A valid signature over an empty ``sub`` is a refused credential, never ``None``."""
+        with pytest.raises(InvalidCredentials):
+            await JwtAuthenticator(hmac_config()).authenticate(bearer(sign(sub="")))
+
 
 class TestTokenType:
     @pytest.mark.parametrize("typ", ["at+jwt", "AT+JWT", "application/at+jwt"])

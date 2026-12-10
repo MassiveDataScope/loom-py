@@ -51,6 +51,7 @@ from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
 from loom.http.auth.abc import Authenticator
+from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.agents.endpoints import AgentExposure
@@ -84,7 +85,7 @@ from tests.helpers.ai import (
     StubDepsFactory,
 )
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive, StreamingClient
-from tests.helpers.authenticators import SUBJECT_HEADER, HeaderAuthenticator
+from tests.helpers.authenticators import SUBJECT_HEADER, FailingAuthenticator, HeaderAuthenticator
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
@@ -287,10 +288,11 @@ class TestAgentLock:
         ) == answer
 
     @pytest.mark.parametrize(
-        ("route", "authenticator", "headers", "answer"),
+        ("route", "allow_anonymous", "authenticator", "headers", "answer"),
         [
             pytest.param(
                 "run",
+                True,
                 JwtAuthenticator(_JWT.config),
                 _EXPIRED_TOKEN,
                 (401, _INVALID_TOKEN, []),
@@ -298,6 +300,7 @@ class TestAgentLock:
             ),
             pytest.param(
                 "stream",
+                True,
                 JwtAuthenticator(_JWT.config),
                 _EXPIRED_TOKEN,
                 (401, _INVALID_TOKEN, []),
@@ -305,16 +308,42 @@ class TestAgentLock:
             ),
             pytest.param(
                 "stream",
+                True,
                 HeaderAuthenticator(),
                 _ADA_HEADERS,
                 (200, None, [_ADA]),
                 id="stream-header",
+            ),
+            pytest.param(
+                "run",
+                True,
+                FailingAuthenticator(AuthenticationUnavailable("keys down")),
+                _ADA_HEADERS,
+                (503, None, []),
+                id="run-open-outage",
+            ),
+            pytest.param(
+                "stream",
+                True,
+                FailingAuthenticator(AuthenticationUnavailable("keys down")),
+                _ADA_HEADERS,
+                (503, None, []),
+                id="stream-open-outage",
+            ),
+            pytest.param(
+                "run",
+                False,
+                FailingAuthenticator(AuthenticationUnavailable("keys down")),
+                _ADA_HEADERS,
+                (503, None, []),
+                id="run-private-outage",
             ),
         ],
     )
     async def test_an_open_agent_answers_what_the_mechanism_decides(
         self,
         route: str,
+        allow_anonymous: bool,
         authenticator: Authenticator,
         headers: dict[str, str],
         answer: tuple[int, str | None, list[Identity]],
@@ -322,7 +351,9 @@ class TestAgentLock:
     ) -> None:
         """An expired token is refused, and a credential outside ``Authorization`` verifies."""
         engine = RecordingScriptedEngine()
-        endpoints = {AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=True)}
+        endpoints = {
+            AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=allow_anonymous)
+        }
         middleware = (Middleware(AuthenticationMiddleware, authenticator=authenticator),)
         async with agent_app(
             endpoints=endpoints, middleware=middleware, engines={AGENT: engine}
