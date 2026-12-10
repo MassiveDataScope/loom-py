@@ -13,8 +13,8 @@ from fastapi.testclient import TestClient
 from loom.composition import Project, create_app
 from loom.core.bootstrap import Kernel, create_kernel
 from loom.core.use_case.use_case import UseCase
+from loom.http.auth.abc import Authenticator
 from loom.http.fastapi import health as health_module
-from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import LambdaTestClient
@@ -30,6 +30,7 @@ from tests.unit.http.fastapi.doubles import (
     GetHealth,
     LabelledRecord,
     ProbedBackend,
+    ServeConfig,
     ServeSource,
 )
 
@@ -92,6 +93,7 @@ from typing import Any
 
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
+from loom.http.auth.abc import Authenticator
 from loom.rest.model import RestInterface, RestRoute
 from tests.unit.http.fastapi.doubles import Clock
 
@@ -123,14 +125,26 @@ def clock_app_config(fixture_project: ProjectFactory) -> str:
     return fixture_project(source=_CLOCK_APP_SOURCE)
 
 
-_RUNTIME_CLIENTS: dict[str, Callable[[str, ExitStack], TestClient | LambdaTestClient]] = {
-    "fastapi": lambda config, stack: stack.enter_context(
-        TestClient(create_app(config, runtime=FastAPIRuntime(), environment="test"))
+_RUNTIME_CLIENTS: dict[
+    str, Callable[[str, ExitStack, Authenticator | None], TestClient | LambdaTestClient]
+] = {
+    "fastapi": lambda config, stack, authenticator: stack.enter_context(
+        TestClient(
+            create_app(
+                config, runtime=FastAPIRuntime(authenticator=authenticator), environment="test"
+            )
+        )
     ),
-    "lambda": lambda config, stack: stack.enter_context(
+    "lambda": lambda config, stack, authenticator: stack.enter_context(
         LambdaTestClient(
             stack.enter_context(
-                closing(create_app(config, runtime=LambdaRuntime(), environment="test"))
+                closing(
+                    create_app(
+                        config,
+                        runtime=LambdaRuntime(authenticator=authenticator),
+                        environment="test",
+                    )
+                )
             )
         )
     ),
@@ -138,15 +152,27 @@ _RUNTIME_CLIENTS: dict[str, Callable[[str, ExitStack], TestClient | LambdaTestCl
 
 
 @pytest.fixture(params=list(_RUNTIME_CLIENTS))
-def serve(request: pytest.FixtureRequest, fixture_project: ProjectFactory) -> Iterator[ServeSource]:
-    """Serve a project's source through each runtime; close every client and app at the end."""
+def serve_config(request: pytest.FixtureRequest) -> Iterator[ServeConfig]:
+    """Serve a configuration through each runtime; close every client and app at the end."""
     client_of = _RUNTIME_CLIENTS[request.param]
     with ExitStack() as stack:
 
-        def open_client(source: str) -> TestClient | LambdaTestClient:
-            return client_of(fixture_project(source=source), stack)
+        def open_client(
+            path: str, authenticator: Authenticator | None = None
+        ) -> TestClient | LambdaTestClient:
+            return client_of(path, stack, authenticator)
 
         yield open_client
+
+
+@pytest.fixture
+def serve(serve_config: ServeConfig, fixture_project: ProjectFactory) -> ServeSource:
+    """Serve a project's source through each runtime."""
+
+    def open_client(source: str) -> TestClient | LambdaTestClient:
+        return serve_config(fixture_project(source=source))
+
+    return open_client
 
 
 @pytest.fixture
@@ -157,12 +183,6 @@ def get_health() -> GetHealth:
             return response.status_code, response.json()
 
     return get
-
-
-@pytest.fixture
-def default_exclusions() -> AuthExclusions:
-    """Exclusions whose ``exclude_paths`` keeps its default: each surface opens its own path."""
-    return AuthExclusions(None)
 
 
 @pytest.fixture

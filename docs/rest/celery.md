@@ -305,7 +305,9 @@ class RestockEmailFailureCallback(JobCallback):
     def on_success(self, job_id: str, result: Any, **context: Any) -> None:
         pass
 
-    async def on_failure(self, job_id: str, exc_type: str, exc_code: str | None, **context: Any) -> None:
+    async def on_failure(
+        self, job_id: str, exc_type: str, exc_code: str | None, **context: Any
+    ) -> None:
         product_id = context.get("product_id")
         entity = self._app.entity(Product)
         product = await entity.get(params={"id": product_id})
@@ -325,7 +327,9 @@ async def on_success(self, job_id: str, result: Any, **context: Any) -> None: ..
 
 # called on task failure — exc_type is the exception's fully qualified class name
 # (app.billing.PaymentDeclined; a builtin bare: ValueError), exc_code its loom code
-async def on_failure(self, job_id: str, exc_type: str, exc_code: str | None, **context: Any) -> None: ...
+async def on_failure(
+    self, job_id: str, exc_type: str, exc_code: str | None, **context: Any
+) -> None: ...
 ```
 
 `**context` contains the raw `payload` dict passed to `dispatch_after_commit()` — use it to

@@ -27,7 +27,6 @@ from loom.core.observability.observability import Observability
 from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.a2a.server import mount_a2a_endpoints
 from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
-from loom.http.fastapi.auth.exclusions import AuthExclusions
 from tests.helpers.agents import ScriptedToolModel, StubClients
 
 AGENTS_PREFIX = "/agents"
@@ -83,7 +82,6 @@ class AgentDeployment:
     config: AiConfig
     plans: Sequence[AgentPlan]
     authenticator: Authenticator | None
-    exclusions: AuthExclusions
     observability: Observability
 
 
@@ -105,13 +103,7 @@ class AgentsSurface:
 
 @dataclass(frozen=True, slots=True)
 class A2ASurface:
-    """The inbound A2A surface: the card and the JSON-RPC endpoint of every exposed agent.
-
-    Attributes:
-        agents_prefix: Prefix the deployment mounts the HTTP agent surface under.
-    """
-
-    agents_prefix: str = AGENTS_PREFIX
+    """The inbound A2A surface: the card and the JSON-RPC endpoint of every exposed agent."""
 
     def mount(self, app: FastAPI, deployment: AgentDeployment) -> None:
         """Mount the surface on *app* under :data:`A2A_PREFIX`."""
@@ -121,10 +113,8 @@ class A2ASurface:
             config=deployment.config,
             plans=deployment.plans,
             authenticator=deployment.authenticator,
-            exclusions=deployment.exclusions,
             observability=deployment.observability,
             prefix=A2A_PREFIX,
-            agents_prefix=self.agents_prefix,
         )
 
 

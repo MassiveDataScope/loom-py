@@ -24,6 +24,7 @@ import httpx
 import msgspec
 import pytest
 from fastapi import FastAPI
+from starlette.middleware import Middleware
 from starlette.types import ASGIApp
 
 from loom.ai.abc import (
@@ -49,6 +50,7 @@ from loom.core.model import loom_type, msgspec_type
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
+from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
 from tests.helpers.agent_apps import (
     AGENTS_PREFIX,
@@ -77,6 +79,7 @@ from tests.helpers.ai import (
     StubDepsFactory,
 )
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive, StreamingClient
+from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
@@ -215,6 +218,42 @@ class TestAuthenticationBeforeExistence:
             )
 
             assert response.status_code == 401
+
+
+class TestAgentLock:
+    """Run, stream and health ask the route's lock, unless the endpoint allows anonymous."""
+
+    @pytest.mark.parametrize(
+        ("allow_anonymous", "answer"),
+        [
+            pytest.param(False, (401, 'Bearer error="invalid_token"', 1), id="private"),
+            pytest.param(True, (200, None, 0), id="anonymous-allowed"),
+        ],
+    )
+    async def test_allow_anonymous_decides_whether_a_run_asks_the_mechanism(
+        self,
+        allow_anonymous: bool,
+        answer: tuple[int, str | None, int],
+        agent_app: AgentAppFactory,
+    ) -> None:
+        """A refused token gets the challenge; an anonymous endpoint never verifies it."""
+        authenticator = HeaderAuthenticator()
+        endpoints = {
+            AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=allow_anonymous)
+        }
+        middleware = (Middleware(AuthenticationMiddleware, authenticator=authenticator),)
+        async with agent_app(endpoints=endpoints, middleware=middleware) as served:
+            response = await served.client.post(
+                f"{AGENTS_PREFIX}/{AGENT}/run",
+                json={"prompt": "p"},
+                headers={"authorization": "Bearer stale"},
+            )
+
+        assert (
+            response.status_code,
+            response.headers.get("www-authenticate"),
+            len(authenticator.seen),
+        ) == answer
 
 
 class TestRun:

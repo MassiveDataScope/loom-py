@@ -14,10 +14,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from loom.core.config.errors import ConfigError
 from loom.http.fastapi import health as health_module
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.rest.selection import InterfaceCompilationError
 from tests.helpers.authenticators import RefusingAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory
@@ -80,17 +78,24 @@ class TestHealthAuthentication:
             assert client.get(HEALTH_PATH).status_code == 200
             assert client.get(_PING).status_code == 401
 
-    def test_an_explicit_exclusion_list_is_honoured_verbatim(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection, get_health: GetHealth
+    @pytest.mark.parametrize(
+        ("health_public", "status"),
+        [pytest.param(True, 200, id="public"), pytest.param(False, 401, id="private")],
+    )
+    def test_the_health_public_setting_decides_whether_health_needs_credentials(
+        self,
+        health_public: bool,
+        status: int,
+        fixture_project: ProjectFactory,
+        jwt_section: JwtSection,
+        get_health: GetHealth,
     ) -> None:
-        """An operator's own list must name ``/health`` to keep it anonymous."""
-        app = create_app(
-            fixture_project(rest={**NO_DOCS, "auth": {"jwt": jwt_section(exclude_paths=["/docs"])}})
-        )
+        """``app.rest.health_public`` alone opens or locks ``/health``."""
+        rest = {**NO_DOCS, "health_public": health_public, "auth": {"jwt": jwt_section()}}
 
-        status, _body = get_health(app)
+        answered, _body = get_health(create_app(fixture_project(rest=rest)))
 
-        assert status == 401
+        assert answered == status
 
 
 class TestHealthMounting:
@@ -104,16 +109,6 @@ class TestHealthMounting:
 
         assert body == {"status": "ok", "backends": {"sqlalchemy": True}}
 
-    def test_a_catch_all_route_capturing_health_aborts_an_authenticated_startup(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection
-    ) -> None:
-        config_path = fixture_project(
-            rest={**NO_DOCS, "auth": {"jwt": jwt_section()}}, prefix="/", route_path="/{tenant}"
-        )
-
-        with pytest.raises(ConfigError, match=r"'/health'.*business route"):
-            create_app(config_path)
-
     def test_an_interface_declaring_health_is_a_compilation_error(
         self, fixture_project: ProjectFactory
     ) -> None:
@@ -121,15 +116,6 @@ class TestHealthMounting:
 
         with pytest.raises(InterfaceCompilationError, match=HEALTH_PATH):
             create_app(config_path)
-
-    def test_a_trailing_slash_is_not_excluded_from_auth(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection
-    ) -> None:
-        """Only the literal ``/health`` is anonymous; its slash variant needs credentials."""
-        app = create_app(fixture_project(rest={**NO_DOCS, "auth": {"jwt": jwt_section()}}))
-
-        with TestClient(app) as client:
-            assert client.get(f"{HEALTH_PATH}/", follow_redirects=False).status_code == 401
 
 
 class _GatedProbe:
@@ -210,11 +196,10 @@ class TestHealthProbeBudget:
         self,
         monkeypatch: pytest.MonkeyPatch,
         get_health: GetHealth,
-        default_exclusions: AuthExclusions,
     ) -> None:
         monkeypatch.setattr(health_module, "PROBE_TIMEOUT_SECONDS", 0.01)
         app = FastAPI()
-        health_module.mount_health(app, {"slow": _SleepingProbe()}, default_exclusions)
+        health_module.mount_health(app, {"slow": _SleepingProbe()})
 
         status, body = get_health(app)
 
@@ -225,7 +210,6 @@ class TestHealthProbeBudget:
         self,
         monkeypatch: pytest.MonkeyPatch,
         get_health: GetHealth,
-        default_exclusions: AuthExclusions,
     ) -> None:
         monkeypatch.setattr(health_module, "PROBE_TIMEOUT_SECONDS", 0.01)
 
@@ -233,9 +217,7 @@ class TestHealthProbeBudget:
             return True
 
         app = FastAPI()
-        health_module.mount_health(
-            app, {"slow": _SleepingProbe(), "ready": ready}, default_exclusions
-        )
+        health_module.mount_health(app, {"slow": _SleepingProbe(), "ready": ready})
 
         status, body = get_health(app)
 

@@ -3,20 +3,24 @@
 Builds one handler at startup per
 :class:`~loom.rest.compiler.CompiledRoute`.  Each handler:
 
-1. Extracts path parameters from ``request.path_params`` (populated by
+1. In an application that authenticates, a route not declared ``public``
+   first verifies its caller
+   (:meth:`~loom.http.auth.middleware.RequestCaller.identity_for`), answering
+   ``401`` or ``503`` before it reads anything else.
+2. Extracts path parameters from ``request.path_params`` (populated by
    Starlette's routing layer from the URL).
-2. Decodes the query string: a ``Query()`` parameter accepts exactly its
+3. Decodes the query string: a ``Query()`` parameter accepts exactly its
    declared names (``400 unsupported_query`` for an unknown or repeated one,
    ``400 query_validation`` for a bad value), then ``profile`` and a
    ``QuerySpec``.
-3. Reads the raw request body and decodes it with ``msgspec.json.decode``,
+4. Reads the raw request body and decodes it with ``msgspec.json.decode``,
    answering ``400`` when it is empty, not well-formed JSON or nested too
    deeply to decode, and ``422`` when it is not a JSON object.
-4. Builds the :class:`~loom.core.use_case.use_case.UseCase` instance via the
+5. Builds the :class:`~loom.core.use_case.use_case.UseCase` instance via the
    :class:`~loom.core.use_case.factory.UseCaseFactory`, only once the request
    parameters are valid.
-5. Drives execution through :class:`~loom.core.engine.executor.UseCaseExecutor`.
-6. Returns a :class:`~loom.http.fastapi.response.MsgspecJSONResponse`: a
+6. Drives execution through :class:`~loom.core.engine.executor.UseCaseExecutor`.
+7. Returns a :class:`~loom.http.fastapi.response.MsgspecJSONResponse`: a
    :class:`~loom.core.use_case.Created` result answers ``201`` with its
    ``value``, any other result the route's ``status_code``.
 
@@ -46,7 +50,7 @@ from starlette.responses import Response
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import BODY_FIELD, BoundaryValidationError, CodedError, Forbidden
 from loom.core.errors.codes import ErrorCode
-from loom.core.identity import Identity, current_identity
+from loom.core.identity import Identity
 from loom.core.log_names import LogField
 from loom.core.logger.subject import SubjectHasher
 from loom.core.model import LoomType, loom_type, msgspec_type
@@ -65,6 +69,7 @@ from loom.core.tracing import get_trace_id
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.outcome import Created
 from loom.http.asgi import MALFORMED_BODY_ERRORS, BodyTooLarge, HttpErrorResponse
+from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent
 from loom.http.fastapi.response import MsgspecJSONResponse
@@ -276,7 +281,11 @@ class _DeclaredQuery:
 
 @dataclass(frozen=True, slots=True)
 class RouteBinding:
-    """Per-route facts resolved once at startup and read on every request."""
+    """Per-route facts resolved once at startup and read on every request.
+
+    ``requires_caller`` is the route's lock: in an application that
+    authenticates, a route not declared ``public`` refuses an anonymous caller.
+    """
 
     compiled_route: CompiledRoute
     use_case_type: type[Any]
@@ -285,10 +294,18 @@ class RouteBinding:
     has_input_binding: bool
     declared_query: _DeclaredQuery | None
     filter_values: _FilterValues
+    requires_caller: bool
 
     @classmethod
-    def from_compiled_route(cls, compiled_route: CompiledRoute) -> RouteBinding:
-        """Resolve the request-time facts of one compiled route."""
+    def from_compiled_route(
+        cls, compiled_route: CompiledRoute, *, authenticates: bool
+    ) -> RouteBinding:
+        """Resolve the request-time facts of one compiled route.
+
+        Args:
+            compiled_route: The route to serve.
+            authenticates: Whether the application verifies its callers.
+        """
         uc_type = compiled_route.route.use_case
         plan = getattr(uc_type, "__execution_plan__", None)
         query_binding = plan.query_binding if plan is not None else None
@@ -321,6 +338,7 @@ class RouteBinding:
             has_input_binding=plan is not None and plan.input_binding is not None,
             declared_query=declared_query,
             filter_values=_FilterValues.from_fields(compiled_route.filter_fields),
+            requires_caller=authenticates and not compiled_route.route.public,
         )
 
     def signature(self) -> inspect.Signature:
@@ -340,6 +358,19 @@ class RouteBinding:
             for name in self.compiled_route.path_params
         )
         return inspect.Signature(sig_params, return_annotation=Response)
+
+    async def identity(self, request: Request) -> Identity:
+        """Return the identity the route runs as: its verified caller where it requires one.
+
+        Raises:
+            Unauthenticated: When the route requires a caller and the request
+                verifies none.
+            AuthenticationUnavailable: When the route requires a caller and
+                the mechanism cannot decide right now.
+        """
+        return await RequestCaller.of(request.scope).identity_for(
+            self.compiled_route.full_path, is_public=not self.requires_caller
+        )
 
     def params(self, request: Request, path_kwargs: Mapping[str, Any]) -> dict[str, Any]:
         """Return the ``execute`` parameters the request binds."""
@@ -491,8 +522,9 @@ class RouteBinding:
 class RouteHandler:
     """Request handler of one compiled route, served by the FastAPI and Lambda transports.
 
-    Authorizes the caller, binds the request, runs the use case and answers;
-    a failure becomes the response the caller sees.
+    Verifies the caller where the route requires one, authorizes it, binds
+    the request, runs the use case and answers; a failure becomes the
+    response the caller sees.
 
     Args:
         binding: Request-time facts of the route.
@@ -561,12 +593,7 @@ class RouteHandler:
             raise
         except CodedError as exc:
             raise _error_mapper.response_for(exc).to_exception(HTTPException) from exc
-        except Exception as exc:
-            refusal = (
-                exc.refusal_for(current_identity()) if isinstance(exc, _CallerRefusal) else None
-            )
-            if refusal is not None:
-                raise _error_mapper.response_for(refusal).to_exception(HTTPException) from exc
+        except Exception:
             _logger.exception(
                 HttpEvent.REQUEST_UNHANDLED,
                 extra={
@@ -580,7 +607,7 @@ class RouteHandler:
         binding = self._binding
         compiled_route = binding.compiled_route
         status_code = compiled_route.route.status_code
-        identity = current_identity()
+        identity = await binding.identity(request)
         with self._observability.span(
             Scope.USE_CASE,
             binding.use_case_type.__name__,
@@ -593,21 +620,35 @@ class RouteHandler:
             self._authorize(identity)
             params = binding.params(request, path_kwargs)
             payload = await binding.payload(request)
-            result = await self._executor.run(
-                binding.use_case_type,
-                factory=self._factory,
-                params=params,
-                payload=payload,
-                read_only=compiled_route.read_only,
-                identity=identity,
-            )
+            try:
+                result = await self._executor.run(
+                    binding.use_case_type,
+                    factory=self._factory,
+                    params=params,
+                    payload=payload,
+                    read_only=compiled_route.read_only,
+                    identity=identity,
+                )
+            except Exception as exc:
+                refusal = exc.refusal_for(identity) if isinstance(exc, _CallerRefusal) else None
+                if refusal is None:
+                    raise
+                raise refusal from exc
         if isinstance(result, Created):
             return MsgspecJSONResponse.from_created(result)
         return MsgspecJSONResponse(content=result, status_code=status_code)
 
 
 class FastAPIRouter:
-    """Bind the compiled routes and their dependencies to a FastAPI application."""
+    """Bind the compiled routes and their dependencies to a FastAPI application.
+
+    Args:
+        app: The application the routes are added to.
+        factory: Builds the use case of each request.
+        executor: Drives the use-case pipeline.
+        observability: Runtime that opens one span per request.
+        authenticates: Whether *app* verifies its callers.
+    """
 
     def __init__(
         self,
@@ -615,11 +656,14 @@ class FastAPIRouter:
         factory: UseCaseFactory,
         executor: UseCaseExecutor,
         observability: Observability,
+        *,
+        authenticates: bool,
     ) -> None:
         self._app = app
         self._factory = factory
         self._executor = executor
         self._observability = observability
+        self._authenticates = authenticates
 
     def mount(self, compiled_routes: Sequence[CompiledRoute]) -> dict[str, Any]:
         """Register routes in order and return their shared OpenAPI components."""
@@ -627,7 +671,7 @@ class FastAPIRouter:
 
         for cr in compiled_routes:
             handler = RouteHandler(
-                RouteBinding.from_compiled_route(cr),
+                RouteBinding.from_compiled_route(cr, authenticates=self._authenticates),
                 self._factory,
                 self._executor,
                 self._observability,

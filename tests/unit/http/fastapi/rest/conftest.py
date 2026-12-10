@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import types
 from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from fastapi import FastAPI
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from starlette.routing import Route
 
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
+from loom.composition import create_app
 from loom.core.di.container import LoomContainer
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
@@ -23,17 +28,27 @@ from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
+from loom.http.auth.abc import Authenticator
+from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.rest.router import FastAPIRouter
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
-from loom.testing import make
+from loom.testing import LambdaTestClient, make
+from loom.testing.jwt_auth import TEST_AUDIENCE
 from tests.helpers.asgi import HeaderIdentityMiddleware
+from tests.helpers.authenticators import RecordingAuthenticator
 from tests.helpers.compiled_routes import MountedApp, SelectRoutes
+from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.helpers.openapi import InterfaceDocument, OpenApiDocument
-from tests.unit.http.doubles import AsgiClient
+from tests.unit.http.doubles import AsgiClient, HmacConfig, JwtSection
+from tests.unit.http.fastapi.doubles import ServeConfig
 from tests.unit.http.fastapi.rest.doubles import (
     INTERNAL_TOKEN,
+    PUBLIC_APP_SOURCE,
+    AnonymousWalk,
+    CustomClient,
     EntryClient,
     InterfaceFor,
     ItemsClient,
@@ -46,6 +61,8 @@ from tests.unit.http.fastapi.rest.doubles import (
     RestClient,
     Whoami,
 )
+
+_PATH_PARAMETER = re.compile(r"\{[^}]+\}")
 
 _ENTRY_FILTERS = (
     "code",
@@ -205,7 +222,9 @@ def items_client(select_routes: SelectRoutes) -> ItemsClient:
         app = FastAPI()
         register_error_handlers(app)
         defaults = make(RestApiDefaults, max_limit=max_limit)
-        FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(
+        FastAPIRouter(
+            app, factory, UseCaseExecutor(compiler), Observability.noop(), authenticates=False
+        ).mount(
             RestInterfaceCompiler(compiler, defaults=defaults).compile_selection(
                 select_routes(ItemsInterface)
             )
@@ -235,3 +254,74 @@ def openapi_document(mounted_app: MountedApp) -> InterfaceDocument:
         return OpenApiDocument.served_by(TestClient(mounted_app(interface)))
 
     return read
+
+
+@pytest.fixture
+def public_project(fixture_project: ProjectFactory, jwt_section: JwtSection) -> str:
+    """:data:`PUBLIC_APP_SOURCE` under JWT, plus ``/yaml-items``: its auto-CRUD declared in YAML."""
+    path = Path(
+        fixture_project(source=PUBLIC_APP_SOURCE, rest={**NO_DOCS, "auth": {"jwt": jwt_section()}})
+    )
+    config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    config["app"]["rest"]["interfaces"] = {
+        "yaml_items": {
+            "prefix": "/yaml-items",
+            "auto": True,
+            "model": f"{config['app']['packages'][0]}:Item",
+            "include": ["create", "get", "list"],
+            "public": ["list", "get"],
+        }
+    }
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    return str(path)
+
+
+@pytest.fixture
+def public_client(serve_config: ServeConfig, public_project: str) -> TestClient | LambdaTestClient:
+    """A client of :func:`public_project`, served by each runtime."""
+    return serve_config(public_project)
+
+
+@pytest.fixture
+def custom_public_client(
+    serve_config: ServeConfig, fixture_project: ProjectFactory
+) -> CustomClient:
+    """A client of :data:`PUBLIC_APP_SOURCE` authenticated by a mechanism of the test's own."""
+    path = fixture_project(source=PUBLIC_APP_SOURCE, rest={**NO_DOCS, "auth": {"custom": True}})
+
+    def client(authenticator: Authenticator) -> TestClient | LambdaTestClient:
+        return serve_config(path, authenticator)
+
+    return client
+
+
+@pytest.fixture
+def recording_jwt(hmac_config: HmacConfig) -> RecordingAuthenticator:
+    """The JWT mechanism verifying the test's tokens, recording each request it is asked about."""
+    return RecordingAuthenticator(JwtAuthenticator(hmac_config(audience=TEST_AUDIENCE)))
+
+
+@pytest.fixture
+def public_app(public_project: str) -> FastAPI:
+    """:func:`public_project` composed by the FastAPI runtime."""
+    return create_app(public_project, runtime=FastAPIRuntime(), environment="test")
+
+
+@pytest.fixture
+def anonymous_walk(public_app: FastAPI) -> AnonymousWalk:
+    """Every method of every REST route of :func:`public_app`, plus ``HEAD`` beside each ``GET``.
+
+    Each path parameter is ``7``, so overlapping templates meet on one path.
+    """
+    served = {
+        (method, _PATH_PARAMETER.sub("7", route.path))
+        for route in public_app.routes
+        if isinstance(route, APIRoute) and route.include_in_schema
+        for method in route.methods
+    }
+    requests = sorted(served | {("HEAD", path) for method, path in served if method == "GET"})
+
+    def walk(client: TestClient | LambdaTestClient) -> dict[tuple[str, str], int]:
+        return {request: client.request(*request).status_code for request in requests}
+
+    return walk

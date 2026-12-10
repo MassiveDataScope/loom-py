@@ -36,7 +36,7 @@ DEFAULT_EXCLUDE_PATHS: tuple[str, ...] = (
     "/metrics",
     "/health",
 )
-"""Paths served without authentication unless the application says otherwise."""
+"""Default of the ``exclude_paths`` setting, which nothing reads any more."""
 
 MAX_LEEWAY_SECONDS: Final = 300
 """Largest clock-skew tolerance a verifier accepts: RFC 7519 §4.1.4 asks for a
@@ -186,7 +186,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             case-insensitively and without an ``application/`` prefix; empty
             accepts any. Set ``("at+jwt",)`` for an RFC 9068 access-token IdP,
             so an ID token cannot pass as an access token.
-        exclude_paths: Exact request paths that bypass authentication.
+        exclude_paths: Not read: each route answers by its own ``public`` setting.
         roles_claim: Name of the verified claim carrying the roles the caller
             is authorized to use.  Consumed by the SQL endpoint: the effective
             roles are the claim values intersected with the connection
@@ -257,7 +257,7 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
                 for one rotation window, each with its own algorithm. Reusing
                 ``issuer.kid`` is refused: the derived key cannot be overridden.
             leeway_seconds: Clock-skew tolerance, at most :data:`MAX_LEEWAY_SECONDS`.
-            exclude_paths: Exact request paths that bypass authentication.
+            exclude_paths: Not read: each route answers by its own ``public`` setting.
 
         Returns:
             A validated ``JwtAuthConfig``.
@@ -432,7 +432,7 @@ class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
     Attributes:
         jwt: The built-in JWT verifier's settings.
         custom: Whether the authenticator is supplied in code, to ``create_app``.
-        exclude_paths: Exact request paths served without authentication.
+        exclude_paths: Not read: each route answers by its own ``public`` setting.
     """
 
     jwt: JwtAuthConfig | None = None

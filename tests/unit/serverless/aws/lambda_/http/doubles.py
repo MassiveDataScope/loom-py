@@ -12,7 +12,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from loom.composition import Runtime
 from loom.core.config import ConfigResolver
-from loom.core.identity import current_identity
+from loom.http.auth.middleware import RequestCaller
 from tests.helpers.authenticators import SUBJECT_HEADER
 from tests.helpers.lambda_jobs import jobs_queue as jobs_queue_section
 from tests.unit.serverless.aws.lambda_.http._clients import LambdaProject
@@ -76,7 +76,6 @@ class DefaultsCase:
 
 class ContractOptions(TypedDict, total=False):
     agents: tuple[str, ...]
-    exclude_paths: tuple[str, ...] | None
     health_route: bool
     observability: Mapping[str, object]
     sql: Mapping[str, object]
@@ -110,11 +109,13 @@ class RecordingMiddleware:
         self.constructed.append(self.label)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http":
-            self.events.append((f"{self.label} in", current_identity().subject))
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        subject = (await RequestCaller.of(scope).identity()).subject
+        self.events.append((f"{self.label} in", subject))
         await self._app(scope, receive, send)
-        if scope["type"] == "http":
-            self.events.append((f"{self.label} out", current_identity().subject))
+        self.events.append((f"{self.label} out", subject))
 
     @classmethod
     def reference(cls) -> str:

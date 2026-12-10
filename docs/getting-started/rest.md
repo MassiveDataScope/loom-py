@@ -522,12 +522,11 @@ of every interface router and outside the OpenAPI schema:
   `dynamodb` needs `dynamodb:DescribeTable` on the table ARN for it, in
   addition to the item permissions. Do not expose `/health` on the public
   ingress; it is anonymous and meant for the orchestrator.
-- `/health` is in the default authentication exclusions, so an orchestrator
-  needs no credentials. An explicit `exclude_paths` list is honoured verbatim:
-  **include `/health` in it**, or the probe answers `401`.
+- `/health` is public by default, so an orchestrator needs no credentials.
+  `app.rest.health_public: false` makes it answer `401` without a token.
 - The path is reserved: a `RestInterface` compiling to a literal `/health` is a
-  compilation error, and — as for `/metrics` — a catch-all route such as
-  `/{tenant}` that would capture it aborts an authenticated startup.
+  compilation error. The health route is registered first, so a catch-all
+  route such as `/{tenant}` never captures it.
 
 ### Secrets in YAML (`resolvers=`)
 
@@ -605,7 +604,6 @@ class SystemClock:
 class ClockInstaller(Installer):
     def install(self, container: LoomContainer) -> None:
         container.register(Clock, SystemClock, scope=Scope.APPLICATION)
-
 ```
 
 Installers run in module and qualname order before verification. A missing

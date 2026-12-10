@@ -140,8 +140,7 @@ direction for a decision this consequential.
 
 Served per agent at `{prefix}/{name}/.well-known/agent-card.json` — `/a2a` by
 default. The path is **per agent** rather than at the deployment root, because
-`expose` is a list and one root path cannot serve N agents. It is also what lets
-the authentication exclusion match the card alone.
+`expose` is a list and one root path cannot serve N agents.
 
 ```json
 {
@@ -301,12 +300,10 @@ you already run**, unchanged. The agent layer defines no authentication of its
 own. An A2A caller is an identity like any other, and an anonymous one is
 refused unless that specific agent opted out.
 
-**Only the card is unauthenticated.** `mount_a2a_endpoints` registers the
-well-known card path as the sole authentication exclusion, and start-up fails if
-the deployment excludes any other path under the A2A or agents prefix.
-Exclusions are matched as **exact strings**, so a hand-written `/a2a` exclusion
-would silently open the entire invocation surface — which is why the guard
-exists rather than trusting the deployment to write the narrow one.
+**Only the card is unauthenticated.** The card route never asks for a caller;
+the JSON-RPC route asks the same lock every private route asks, before it reads
+the body, unless that agent's endpoint sets `allow_anonymous`. No path list
+decides it, so no setting can open the invocation surface by accident.
 
 ### Untrusted input
 

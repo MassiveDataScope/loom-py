@@ -65,7 +65,12 @@ class AgentJSONResponse(MsgspecJSONResponse):
 
 
 def error_response(
-    status_code: int, code: str, message: str, *, interaction_id: str | None = None
+    status_code: int,
+    code: str,
+    message: str,
+    *,
+    interaction_id: str | None = None,
+    headers: tuple[tuple[str, str], ...] = (),
 ) -> Response:
     """Build the flat ``{"code", "message", "interaction_id"}`` body agent surfaces refuse with.
 
@@ -81,6 +86,7 @@ def error_response(
         message: Human-readable description, safe to return to the caller.
         interaction_id: Identifier of the admitted run the failure belongs to,
             the only handle correlating it with the server-side log line.
+        headers: Headers to answer with, such as an authentication challenge.
 
     Returns:
         The encoded error response.
@@ -92,4 +98,5 @@ def error_response(
     return AgentJSONResponse(
         content={"code": code, "message": message, "interaction_id": interaction_id},
         status_code=status_code,
+        headers=dict(headers) or None,
     )

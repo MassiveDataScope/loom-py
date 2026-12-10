@@ -30,8 +30,6 @@ _logger = logging.getLogger(__name__)
 MECHANISM_NAME = "jwt"
 """Label recorded on every identity this mechanism issues."""
 
-_AUTHORIZATION_HEADER = "authorization"
-_BEARER_SCHEME = "bearer"
 _SUBJECT_CLAIM = "sub"
 
 
@@ -98,7 +96,7 @@ class JwtAuthenticator:
             The verified identity, or ``None`` when the header is absent, uses
             another scheme, or the token fails verification.
         """
-        token = _bearer_token(credentials.header(_AUTHORIZATION_HEADER))
+        token = credentials.bearer_token
         if token is None:
             return None
         claims = self._decode(token)
@@ -192,17 +190,6 @@ def _media_type(kind: str) -> str:
     lowered = kind.lower()
     rest = lowered.removeprefix("application/")
     return rest if "/" not in rest else lowered
-
-
-def _bearer_token(header: str | None) -> str | None:
-    """Return the ``Bearer`` token carried by an ``Authorization`` header."""
-    if header is None:
-        return None
-    scheme, _, token = header.strip().partition(" ")
-    token = token.strip()
-    if scheme.lower() != _BEARER_SCHEME or not token:
-        return None
-    return token
 
 
 def _roles_from_claim(value: Any) -> tuple[str, ...]:

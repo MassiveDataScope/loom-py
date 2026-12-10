@@ -70,7 +70,12 @@ LOCATION_HEADER = "Location"
 """Header carrying the URI of the resource a ``201`` created."""
 
 BEARER_CHALLENGE: Mapping[str, str] = MappingProxyType({WWW_AUTHENTICATE_HEADER: "Bearer"})
-"""The plain challenge of every 401 except a step-up refusal."""
+"""The plain challenge of a 401 to a request that presented no bearer token."""
+
+INVALID_TOKEN_CHALLENGE: Mapping[str, str] = MappingProxyType(
+    {WWW_AUTHENTICATE_HEADER: 'Bearer error="invalid_token"'}
+)
+"""The challenge of a 401 to a request whose bearer token was refused (RFC 6750 §3.1)."""
 
 
 class ErrorField(StrEnum):

@@ -25,7 +25,7 @@ def _bind_agent_surfaces(
 ) -> None:
     """Mount the HTTP surface of every opted-in agent and the A2A surface of every exposed one.
 
-    Both surfaces are mounted under ``_AGENTS_PREFIX``. The A2A server is
+    The HTTP surface is mounted under ``_AGENTS_PREFIX``. The A2A server is
     imported only when the ``ai.a2a`` section is present.
 
     Raises:
@@ -56,9 +56,7 @@ def _bind_agent_surfaces(
         config=config,
         plans=ai.plans,
         authenticator=auth.authenticator,
-        exclusions=auth.exclusions,
         observability=observability,
-        agents_prefix=_AGENTS_PREFIX,
     )
 
 

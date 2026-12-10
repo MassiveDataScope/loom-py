@@ -45,7 +45,7 @@ class TestJwtConfigValidation:
             }
         )
         config = ctx.section("app.rest.auth.jwt", JwtAuthConfig)
-        assert (config.leeway_seconds, "/openapi.json" in config.exclude_paths) == (0, True)
+        assert config.leeway_seconds == 0
 
     @pytest.mark.parametrize(
         ("settings", "match"),
@@ -162,13 +162,6 @@ class TestJwtRequestAuthentication:
         """A malformed ``Authorization`` header is rejected with 401."""
         response = jwt_get(hmac_config(), header_value)
         assert response.status_code == 401
-
-    def test_default_exclude_paths_bypass_authentication(
-        self, jwt_get: JwtGet, hmac_config: HmacConfig
-    ) -> None:
-        """``exclude_paths`` defaults keep /docs reachable without a token."""
-        response = jwt_get(hmac_config(), path="/docs")
-        assert response.status_code == 200
 
     def test_401_body_uses_the_standard_error_shape(
         self, hmac_config: HmacConfig, jwt_get: JwtGet

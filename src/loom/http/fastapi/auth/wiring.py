@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from starlette.applications import Starlette
+from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from loom.core.checks import silenced_checks
 from loom.core.config.errors import ConfigError
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
-from loom.http.auth.middleware import AuthenticationMiddleware
-from loom.http.fastapi.auth.exclusions import AuthExclusions
+from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
 
 if TYPE_CHECKING:
@@ -28,19 +30,16 @@ class ResolvedAuth:
     Args:
         authenticator: Mechanism authenticating callers, or ``None`` when the
             application configures none.
-        exclusions: Paths served without authentication; the one list the
-            middleware, every surface and the startup checks read.
         jwt_config: JWT settings when the built-in mechanism is the one in use.
     """
 
     authenticator: Authenticator | None
-    exclusions: AuthExclusions
     jwt_config: JwtAuthConfig | None
 
     @classmethod
     def unauthenticated(cls) -> ResolvedAuth:
         """The resolution of an application that declares no authentication mechanism."""
-        return cls(authenticator=None, exclusions=AuthExclusions(()), jwt_config=None)
+        return cls(authenticator=None, jwt_config=None)
 
     @classmethod
     def from_config(
@@ -65,18 +64,15 @@ class ResolvedAuth:
         jwt_cfg = auth_cfg.jwt
         auth_cfg.require_declared_mechanism(authenticator)
         if authenticator is not None:
-            return cls(
-                authenticator=authenticator,
-                exclusions=AuthExclusions.from_config(auth_cfg.exclude_paths),
-                jwt_config=None,
-            )
+            return cls(authenticator=authenticator, jwt_config=None)
         if jwt_cfg is not None:
-            return cls(
-                authenticator=JwtAuthenticator(jwt_cfg),
-                exclusions=AuthExclusions.from_config(jwt_cfg.exclude_paths),
-                jwt_config=jwt_cfg,
-            )
+            return cls(authenticator=JwtAuthenticator(jwt_cfg), jwt_config=jwt_cfg)
         return cls.unauthenticated()
+
+    @property
+    def authenticates(self) -> bool:
+        """Whether the application verifies its callers: only then does a private route refuse."""
+        return self.authenticator is not None
 
     def mount(self, app: Starlette) -> None:
         """Mount :class:`AuthenticationMiddleware` when a mechanism is configured.
@@ -87,11 +83,35 @@ class ResolvedAuth:
         """
         if self.authenticator is None:
             return
-        app.add_middleware(
-            AuthenticationMiddleware,
-            authenticator=self.authenticator,
-            exclude_paths=self.exclusions,
-        )
+        app.add_middleware(AuthenticationMiddleware, authenticator=self.authenticator)
+
+    def guard(self, app: Starlette, paths: Collection[str], *, is_public: bool) -> None:
+        """Make the routes of *app* at *paths* ask the request's caller before they answer.
+
+        For the surfaces loom mounts with no handler of its own to put the
+        lock in: health, metrics and documentation. Nothing changes for a
+        public surface or in an application that authenticates no one.
+
+        Args:
+            app: The application the routes are mounted on.
+            paths: The route templates of the surface.
+            is_public: The surface's own ``public`` setting.
+        """
+        if is_public or not self.authenticates:
+            return
+        for route in app.router.routes:
+            if isinstance(route, Route) and route.path in paths:
+                route.app = self._locked(route.app, route.path)
+
+    @staticmethod
+    def _locked(app: ASGIApp, route: str) -> ASGIApp:
+        """Wrap the ASGI *app* of the route *route* in the lock of a private route."""
+
+        async def locked(scope: Scope, receive: Receive, send: Send) -> None:
+            await RequestCaller.of(scope).identity_for(route, is_public=False)
+            await app(scope, receive, send)
+
+        return locked
 
     def require_deployed_claims(self, ctx: ConfigContext, environment: Environment) -> None:
         """Refuse a deployed JWT verifier whose resolved ``aud`` or ``iss`` is unset.

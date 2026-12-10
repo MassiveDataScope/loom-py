@@ -65,8 +65,8 @@ its key is complete holds `msgspec.UNSET`. An `__post_init__` of your own keeps 
 calling `super()`: the id is derived first.
 
 ```python
-Listing(portal="idealista", external_id="123").id   # the derived id
-Listing(portal="idealista").id                      # msgspec.UNSET
+Listing(portal="idealista", external_id="123").id  # the derived id
+Listing(portal="idealista").id  # msgspec.UNSET
 ```
 
 **The repository checks.** At `create` and `create_many` every repository (SQLAlchemy, Mongo,

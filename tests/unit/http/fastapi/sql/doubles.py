@@ -74,7 +74,7 @@ class TraceChangingHandler(logging.Handler):
 class SqlApp(Protocol):
     """An app mounting the SQL endpoints *config* opts into, served by *executors*.
 
-    The authentication runs *authenticator* and excludes the *excluded* paths.
+    The endpoints ask *authenticator* for their caller.
     """
 
     def __call__(
@@ -83,7 +83,6 @@ class SqlApp(Protocol):
         executors: Mapping[str, FakeSqlExecutor] = ...,
         *,
         authenticator: Authenticator | None = ...,
-        excluded: tuple[str, ...] = ...,
         observability: Observability = ...,
     ) -> FastAPI: ...
 

@@ -599,14 +599,6 @@ class AgentErrorCode(IssueCode):
         "A2A_EXPOSE_EMPTY",
         Template("a2a exposure is enabled but names no agent", component="a2a", field="a2a.expose"),
     )
-    AUTH_EXCLUSION_OVERLAPS_AGENTS = (
-        "AUTH_EXCLUSION_OVERLAPS_AGENTS",
-        Template(
-            "authentication exclusions cover agent invocation paths: {paths}",
-            component="auth",
-            field="auth.exclude",
-        ),
-    )
     A2A_AGENT_UNREACHABLE = (
         "A2A_AGENT_UNREACHABLE",
         Template("remote a2a agent '{agent}' is unreachable: {reason}", component="{agent}"),

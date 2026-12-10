@@ -1,10 +1,8 @@
-"""The mechanism-agnostic authentication middleware.
+"""The lazy caller the authentication middleware leaves, and the lock of a private route.
 
-The middleware knows nothing about tokens: it asks an :class:`Authenticator`
-for an identity, refuses the request when it gets none, and guarantees the
-identity is torn down afterwards — including when the handler raises, because
-a worker task that inherits the previous caller is the leak this design exists
-to prevent.
+The middleware decides nothing: it leaves a :class:`RequestCaller` on every
+HTTP request. A private route asks the lock, which verifies once and refuses
+a request that verifies no one; a public route never asks the mechanism.
 """
 
 from __future__ import annotations
@@ -16,17 +14,17 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from loom.core.errors import SystemError
-from loom.core.identity import current_identity
+from loom.core.errors import SystemError, Unauthenticated
+from loom.core.identity import ANONYMOUS
 from loom.core.log_names import LogField
 from loom.http.asgi import TraceIdMiddleware
 from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.errors import AuthenticationUnavailable
-from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.http.event import HttpEvent
 from loom.http.fastapi.app import create_app
 from loom.testing import make
-from tests.helpers.asgi import TRACE_ID, AsgiRecorder, RecordingApp
+from tests.helpers.asgi import TRACE_ID, AsgiRecorder, RecordingApp, http_scope
 from tests.helpers.authenticators import (
     ROLES_HEADER,
     SUBJECT_HEADER,
@@ -39,18 +37,20 @@ from tests.unit.http.auth.doubles import (
     GUARDED_PATH,
     OPEN_PATH,
     OUTAGE,
+    CallerOf,
     GuardedApp,
-    GuardedCall,
     GuardedGet,
 )
 from tests.unit.http.doubles import AsgiClient
 
+_SECRET_TOKEN = (b"authorization", b"Bearer secret-token")
 
-class TestHeaderAuthentication:
+
+class TestPrivateRouteLock:
     async def test_an_accepted_caller_reaches_the_route_with_their_identity(
         self, guarded_app: GuardedApp, asgi_client: AsgiClient
     ) -> None:
-        """The identity the authenticator returned is what the request context carries."""
+        """The identity the authenticator returned is what the lock hands the route."""
         headers = {SUBJECT_HEADER: "alice", ROLES_HEADER: "reader"}
 
         async with asgi_client(guarded_app(HeaderAuthenticator())) as client:
@@ -75,31 +75,46 @@ class TestHeaderAuthentication:
         """Refusals reuse the framework body so clients get code and trace_id."""
         assert set(refused_response.json()["detail"]) == {"code", "message", "trace_id"}
 
-    def test_the_401_carries_the_authentication_challenge(
-        self, refused_response: httpx.Response
+    @pytest.mark.parametrize(
+        ("headers", "challenge"),
+        [
+            pytest.param({}, "Bearer", id="no-credential-gets-no-error-code"),
+            pytest.param({"authorization": "Basic YTpi"}, "Bearer", id="other-scheme-is-none"),
+            pytest.param(
+                {"authorization": "Bearer garbage"},
+                'Bearer error="invalid_token"',
+                id="refused-token-is-invalid",
+            ),
+        ],
+    )
+    async def test_the_401_carries_the_challenge_rfc_6750_names(
+        self,
+        headers: dict[str, str],
+        challenge: str,
+        guarded_app: GuardedApp,
+        asgi_client: AsgiClient,
     ) -> None:
-        """RFC 9110 §11.6.1: a 401 must tell the client how to authenticate."""
-        assert refused_response.headers["www-authenticate"] == "Bearer"
+        """RFC 6750 §3.1: a request without a token gets no error code; a refused one does."""
+        async with asgi_client(guarded_app(HeaderAuthenticator())) as client:
+            response = await client.get(GUARDED_PATH, headers=headers)
 
-    async def test_excluded_paths_bypass_authentication(
-        self, guarded_app: GuardedApp, guarded_get: GuardedGet
+        assert response.headers["www-authenticate"] == challenge
+
+    async def test_the_401_response_is_byte_for_byte_unchanged(
+        self, guarded_app: GuardedApp, asgi_client: AsgiClient
     ) -> None:
-        """Excluded paths are served without an identity, never with a forged one."""
-        app = guarded_app(HeaderAuthenticator(), exclude_paths=(OPEN_PATH,))
+        """The refusal's wire format is a contract clients already depend on."""
+        app = guarded_app(HeaderAuthenticator())
+        app.add_middleware(TraceIdMiddleware)
 
-        response = await guarded_get(app, OPEN_PATH)
+        async with asgi_client(app) as client:
+            response = await client.get(GUARDED_PATH, headers={"x-request-id": TRACE_ID})
 
-        assert (response.status_code, response.json()) == (200, {"subject": ""})
-
-    async def test_an_excluded_path_does_not_reach_the_authenticator(
-        self, guarded_app: GuardedApp, guarded_get: GuardedGet
-    ) -> None:
-        """Bypass means bypass: the mechanism is not consulted at all."""
-        authenticator = HeaderAuthenticator()
-
-        await guarded_get(guarded_app(authenticator, exclude_paths=(OPEN_PATH,)), OPEN_PATH)
-
-        assert authenticator.seen == []
+        assert response.content == (
+            b'{"detail":{"code":"unauthenticated",'
+            b'"message":"Authentication required: missing or invalid credentials.",'
+            b'"trace_id":"' + TRACE_ID.encode() + b'"}}'
+        )
 
     async def test_the_authenticator_receives_the_request_path(
         self, guarded_app: GuardedApp, guarded_get: GuardedGet
@@ -111,34 +126,13 @@ class TestHeaderAuthentication:
 
         assert [credentials.path for credentials in authenticator.seen] == [GUARDED_PATH]
 
-    async def test_the_identity_is_reset_even_when_the_handler_raises(
-        self, guarded_app: GuardedApp, asgi_client: AsgiClient
-    ) -> None:
-        """Without the ``finally`` a reused task would inherit the previous caller."""
-        app = guarded_app(HeaderAuthenticator())
-
-        async with asgi_client(app, raise_app_exceptions=False) as client:
-            await client.get("/boom", headers={SUBJECT_HEADER: "alice"})
-
-        assert current_identity().subject == ""
-
-    async def test_the_handler_exception_is_not_swallowed(
-        self, guarded_app: GuardedApp, asgi_client: AsgiClient
-    ) -> None:
-        """Resetting the identity must not turn a crash into a silent success."""
-        app = guarded_app(HeaderAuthenticator())
-
-        async with asgi_client(app) as client:
-            with pytest.raises(RuntimeError, match="handler exploded"):
-                await client.get("/boom", headers={SUBJECT_HEADER: "alice"})
-
     async def test_concurrent_callers_never_cross(
         self, guarded_app: GuardedApp, asgi_client: AsgiClient
     ) -> None:
         """Two requests in flight must each keep their own identity."""
         app = guarded_app(HeaderAuthenticator())
 
-        async with asgi_client(app, raise_app_exceptions=False) as client:
+        async with asgi_client(app) as client:
             alice, bob = await asyncio.gather(
                 client.get(GUARDED_PATH, headers={SUBJECT_HEADER: "alice"}),
                 client.get(GUARDED_PATH, headers={SUBJECT_HEADER: "bob"}),
@@ -146,39 +140,53 @@ class TestHeaderAuthentication:
 
         assert (alice.json()["subject"], bob.json()["subject"]) == ("alice", "bob")
 
-    async def test_non_http_scopes_are_passed_through_untouched(self) -> None:
-        """Lifespan and websocket scopes carry no credentials to authenticate."""
-        middleware = AuthenticationMiddleware(RecordingApp(), authenticator=HeaderAuthenticator())
 
-        sent = await AsgiRecorder().call(middleware, {"type": "lifespan"})
-
-        assert sent == [{"type": "http.response.start", "status": 200, "headers": []}]
-
-    async def test_the_401_response_is_byte_for_byte_unchanged(
-        self, guarded_call: GuardedCall
+class TestPublicRoute:
+    async def test_a_public_route_ignores_the_credential(
+        self, guarded_app: GuardedApp, guarded_get: GuardedGet
     ) -> None:
-        """The refusal's wire format is a contract clients already depend on."""
-        recorder = await guarded_call(HeaderAuthenticator())
+        """QC7: a token sent to a public route neither identifies nor refuses the caller."""
+        authenticator = HeaderAuthenticator()
 
-        assert recorder.sent == [
-            {
-                "type": "http.response.start",
-                "status": 401,
-                "headers": [
-                    (b"content-type", b"application/json"),
-                    (b"content-length", b"130"),
-                    (b"www-authenticate", b"Bearer"),
-                ],
-            },
-            {
-                "type": "http.response.body",
-                "body": (
-                    b'{"detail":{"code":"unauthenticated",'
-                    b'"message":"Authentication required: missing or invalid credentials.",'
-                    b'"trace_id":"trace-0001"}}'
-                ),
-            },
-        ]
+        response = await guarded_get(guarded_app(authenticator), OPEN_PATH, "alice")
+
+        assert (response.status_code, response.json(), authenticator.seen) == (
+            200,
+            {"subject": ""},
+            [],
+        )
+
+
+class TestRequestCaller:
+    async def test_the_authenticator_is_asked_once_however_many_readers_ask(
+        self, caller_of: CallerOf
+    ) -> None:
+        """The answer is kept for the request, so a second reader costs nothing."""
+        authenticator = HeaderAuthenticator()
+        caller = caller_of(authenticator, (SUBJECT_HEADER.encode(), b"alice"))
+
+        await caller.identity()
+        await caller.identity_for(GUARDED_PATH, is_public=False)
+
+        assert len(authenticator.seen) == 1
+
+    async def test_credentials_that_verify_no_one_are_anonymous(self, caller_of: CallerOf) -> None:
+        """Only the lock refuses; asking the caller itself answers ``ANONYMOUS``."""
+        assert await caller_of(HeaderAuthenticator()).identity() is ANONYMOUS
+
+    async def test_without_the_middleware_the_caller_is_the_identity_acting(self) -> None:
+        """No mechanism on the request: the lock reads what the transport installed."""
+        with pytest.raises(Unauthenticated):
+            await RequestCaller.of(http_scope()).identity_for(GUARDED_PATH, is_public=False)
+
+    async def test_non_http_scopes_are_passed_through_untouched(self) -> None:
+        """Lifespan and websocket scopes carry no caller."""
+        recording = RecordingApp()
+        middleware = AuthenticationMiddleware(recording, authenticator=HeaderAuthenticator())
+
+        await AsgiRecorder().call(middleware, {"type": "lifespan"})
+
+        assert recording.scopes == [{"type": "lifespan"}]
 
 
 class TestRequestCredentials:
@@ -218,13 +226,13 @@ class TestAuthenticatorOutage:
         app = guarded_app(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
         app.add_middleware(TraceIdMiddleware)
 
-        async with asgi_client(app, raise_app_exceptions=False) as client:
+        async with asgi_client(app) as client:
             response = await client.get(GUARDED_PATH, headers={"x-request-id": TRACE_ID})
 
         assert response.json() == {
             "detail": {
                 "code": "service_unavailable",
-                "message": "Authentication is temporarily unavailable.",
+                "message": "The service is temporarily unavailable",
                 "trace_id": TRACE_ID,
             }
         }
@@ -242,22 +250,29 @@ class TestAuthenticatorOutage:
 
         assert (response.status_code, response.json()["detail"]["trace_id"]) == (503, TRACE_ID)
 
-    async def test_an_unavailable_mechanism_never_reaches_the_route(
-        self, guarded_call: GuardedCall
+    async def test_the_outage_is_kept_for_every_later_reader(
+        self, auth_log: CapturedLog, caller_of: CallerOf
     ) -> None:
-        """No identity was verified, so the handler must not run."""
-        recorder = await guarded_call(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
+        """A second reader gets the same outage without asking the mechanism again."""
+        caller = caller_of(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
 
-        assert recorder.statuses == [503, None]
+        for _ in range(2):
+            with pytest.raises(AuthenticationUnavailable, match=OUTAGE):
+                await caller.identity()
+
+        assert len(auth_log.entries) == 1
 
     async def test_an_unavailable_mechanism_is_logged_as_a_warning_with_its_cause(
-        self, auth_log: CapturedLog, guarded_call: GuardedCall
+        self, auth_log: CapturedLog, caller_of: CallerOf
     ) -> None:
         """The response hides the reason, so the log is the only place it survives.
 
         An outage of a dependency is not a bug of this service: ``WARNING``, not ``ERROR``.
         """
-        await guarded_call(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
+        caller = caller_of(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)))
+
+        with pytest.raises(AuthenticationUnavailable):
+            await caller.identity_for(GUARDED_PATH, is_public=False)
 
         assert auth_log.entries == [
             (
@@ -269,12 +284,13 @@ class TestAuthenticatorOutage:
         ]
 
     async def test_the_outage_log_never_carries_the_credential(
-        self, auth_log: CapturedLog, guarded_call: GuardedCall
+        self, auth_log: CapturedLog, caller_of: CallerOf
     ) -> None:
         """A log that holds the bearer token turns log access into API access."""
-        credential = (b"authorization", b"Bearer secret-token")
+        caller = caller_of(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)), _SECRET_TOKEN)
 
-        await guarded_call(FailingAuthenticator(AuthenticationUnavailable(OUTAGE)), credential)
+        with pytest.raises(AuthenticationUnavailable):
+            await caller.identity()
 
         assert "secret-token" not in auth_log.rendered_text + auth_log.exception_text
 
@@ -284,11 +300,11 @@ class TestAuthenticatorOutage:
         ids=["bug", "loom-system-error"],
     )
     async def test_any_other_authenticator_error_still_propagates(
-        self, error: Exception, guarded_call: GuardedCall
+        self, error: Exception, caller_of: CallerOf
     ) -> None:
         """Only the declared outage is mapped, keyed on its type, not on loom's hierarchy."""
         with pytest.raises(type(error), match=str(error)):
-            await guarded_call(FailingAuthenticator(error))
+            await caller_of(FailingAuthenticator(error)).identity()
 
     async def test_any_other_authenticator_error_still_answers_500(
         self, guarded_app: GuardedApp, guarded_get: GuardedGet

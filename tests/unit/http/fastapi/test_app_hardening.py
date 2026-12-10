@@ -1,15 +1,15 @@
 """What ``create_app`` refuses to build, and what it warns about.
 
 The application factory is the last place where an unsafe shape can still be
-turned into a startup error rather than a production incident: an exclusion
-that opens a business route, a schema published anonymously, or a CORS policy
-that hands credentials to every origin.
+turned into a startup error rather than a production incident: a schema
+published anonymously, or a CORS policy that hands credentials to every origin.
 """
 
 from __future__ import annotations
 
 import re
 import warnings
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -23,33 +23,40 @@ from tests.unit.http.doubles import JwtSection
 _OPENAPI = "/openapi.json"
 
 
-class TestStartupExclusions:
-    def test_a_catch_all_route_capturing_an_exclusion_aborts_startup(
+class TestDocumentationAuthentication:
+    def test_a_catch_all_route_leaves_the_documentation_public_and_itself_private(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection
     ) -> None:
-        """``GET /{tenant}`` serves ``/openapi.json``: the exclusion opens a business route."""
+        """``GET /{tenant}`` never serves ``/openapi.json``: the route matched decides."""
         config_path = fixture_project(
             rest={"auth": {"jwt": jwt_section()}}, prefix="/", route_path="/{tenant}"
         )
-        with pytest.raises(ConfigError, match="business route"):
-            create_app(config_path)
+        with pytest.warns(UserWarning), TestClient(create_app(config_path)) as client:
+            statuses = (client.get(_OPENAPI).status_code, client.get("/acme").status_code)
 
-    def test_a_prefixed_interface_leaves_the_exclusions_alone(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection
-    ) -> None:
-        """The ordinary shape — routes under a prefix — captures nothing."""
-        config_path = fixture_project(rest={"auth": {"jwt": jwt_section()}})
-        with pytest.warns(UserWarning):
-            app = create_app(config_path)
-        assert "/ping/" in AppSurface(app).paths()
+        assert statuses == (200, 401)
 
-    def test_an_unauthenticated_app_has_nothing_to_exclude(
-        self, fixture_project: ProjectFactory
+    @pytest.mark.parametrize(
+        ("docs_public", "status"),
+        [pytest.param(True, 200, id="public"), pytest.param(False, 401, id="private")],
+    )
+    def test_the_docs_public_setting_decides_whether_the_schema_needs_credentials(
+        self,
+        docs_public: bool,
+        status: int,
+        fixture_project: ProjectFactory,
+        jwt_section: JwtSection,
     ) -> None:
-        """Without authentication there is no exclusion list to get wrong."""
-        config_path = fixture_project(prefix="/", route_path="/{tenant}")
-        app = create_app(config_path)
-        assert "/{tenant}" in AppSurface(app).paths()
+        """``app.rest.docs_public`` opens or locks the schema and both documentation pages."""
+        rest = {"docs_public": docs_public, "auth": {"jwt": jwt_section()}}
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            app = create_app(fixture_project(rest=rest))
+
+        with TestClient(app) as client:
+            statuses = {client.get(path).status_code for path in (_OPENAPI, "/docs", "/redoc")}
+
+        assert statuses == {status}
 
     def test_the_openapi_url_can_be_switched_off(self, fixture_project: ProjectFactory) -> None:
         """An operator disabling the docs must also be able to withhold the schema."""
@@ -72,23 +79,25 @@ class TestStartupExclusions:
         ):
             create_app(config_path)
 
-    def test_withholding_the_schema_silences_the_warning(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+    @pytest.mark.parametrize(
+        "rest",
+        [pytest.param(NO_DOCS, id="withheld"), pytest.param({"docs_public": False}, id="locked")],
+    )
+    def test_withholding_or_locking_the_schema_silences_the_warning(
+        self, rest: dict[str, Any], fixture_project: ProjectFactory, jwt_section: JwtSection
     ) -> None:
         """The warning must be actionable: following it removes it."""
-        config_path = fixture_project(
-            rest={**NO_DOCS, "auth": {"jwt": jwt_section()}},
-        )
+        config_path = fixture_project(rest={**rest, "auth": {"jwt": jwt_section()}})
         with warnings.catch_warnings(record=True) as raised:
             warnings.simplefilter("always")
             create_app(config_path)
 
         assert not [w for w in raised if "schema" in str(w.message)]
 
-    def test_moving_the_docs_moves_the_exclusion(
+    def test_the_warning_names_the_moved_documentation_path(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection
     ) -> None:
-        """Default exclusions follow the effective paths, not a hardcoded tuple."""
+        """The warning follows the effective paths, not a hardcoded tuple."""
         config_path = fixture_project(
             rest={**NO_DOCS, "docs_url": "/internal/docs", "auth": {"jwt": jwt_section()}},
         )

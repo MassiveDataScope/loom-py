@@ -59,10 +59,9 @@ from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import RestAuthConfig
 from loom.http.cors import CorsConfig
 from loom.http.fastapi.agents.publication import _bind_agent_surfaces
-from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.health import mount_health, reject_health_collision
+from loom.http.fastapi.health import HEALTH_PATH, mount_health, reject_health_collision
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.sql.exposure import SqlExposure
 from loom.prometheus import PrometheusExecutionObserver
@@ -84,7 +83,12 @@ _REST_SECTION = "app.rest"
 
 
 class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fields=True):
-    """The ``app.rest`` section of one HTTP application."""
+    """The ``app.rest`` section of one HTTP application.
+
+    ``docs_public`` and ``health_public`` say whether the documentation and
+    ``GET /health`` answer callers without credentials in an application
+    that authenticates; both do by default.
+    """
 
     backend: str = "fastapi"
     title: str = "Loom API"
@@ -92,6 +96,8 @@ class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fiel
     docs_url: str | None = "/docs"
     redoc_url: str | None = "/redoc"
     openapi_url: str | None = "/openapi.json"
+    docs_public: bool = True
+    health_public: bool = True
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     auth: RestAuthConfig = msgspec.field(default_factory=RestAuthConfig)
     cors: CorsConfig | None = None
@@ -135,8 +141,18 @@ class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fiel
 
     @property
     def documentation_paths(self) -> tuple[str, ...]:
-        """The configured docs, redoc and schema URLs; a ``null`` URL is omitted."""
-        return tuple(path for path in (self.docs_url, self.redoc_url, self.openapi_url) if path)
+        """The configured schema, docs and redoc URLs; a ``null`` URL is omitted."""
+        return tuple(path for path in (self.openapi_url, self.docs_url, self.redoc_url) if path)
+
+    def guard_documentation(self, app: FastAPI, auth: ResolvedAuth) -> None:
+        """Make the documentation routes of *app* refuse anonymous callers unless ``docs_public``.
+
+        The Swagger UI OAuth2 redirect page FastAPI mounts with the docs is
+        part of them.
+        """
+        redirect = app.swagger_ui_oauth2_redirect_url
+        paths = (*self.documentation_paths, *((redirect,) if redirect else ()))
+        auth.guard(app, paths, is_public=self.docs_public)
 
     def mount_cors(self, app: Starlette) -> None:
         """Mount CORS on the application when configured."""
@@ -178,22 +194,20 @@ class PrometheusMetrics:
             self._registry, application=application, entrypoint=SERVER_PROFILE.name
         )
 
-    def mount(self, app: FastAPI, exclusions: AuthExclusions) -> None:
+    def mount(self, app: FastAPI, auth: ResolvedAuth) -> None:
         """Mount the middleware and scrape endpoint when metrics are enabled.
 
-        The scrape path is served without credentials unless the operator wrote
-        an explicit ``exclude_paths``.
+        The scrape path answers callers without credentials unless
+        ``observability.prometheus.public`` is ``false``.
 
         Raises:
             InvalidValue: When the scrape path declares a path parameter.
-            ConfigError: When *exclusions* were already verified.
         """
         if not self.is_enabled:
             return
         path = self.scrape_path
         if "{" in path:
             raise InvalidValue("metrics.path must not contain path parameters")
-        exclusions.open_by_default(path)
         app.add_middleware(PrometheusMiddleware, registry=self._registry)
         scrape_registry = self._registry or prometheus_client.REGISTRY
 
@@ -210,6 +224,7 @@ class PrometheusMetrics:
         app.add_api_route(
             f"{path}/", _scrape_trailing_slash, methods=["GET"], include_in_schema=False
         )
+        auth.guard(app, (path, f"{path}/"), is_public=self._config.public)
 
 
 _MiddlewareClass = Any
@@ -224,12 +239,15 @@ class CompiledApi:
         factory: Builds the use case of each request.
         executor: Drives the use-case pipeline.
         defaults: Policy used to resolve the compiled routes.
+        authenticates: Whether the application verifies its callers; a route
+            not declared ``public`` then refuses an anonymous one.
     """
 
     routes: tuple[CompiledRoute, ...]
     factory: UseCaseFactory
     executor: UseCaseExecutor
     defaults: RestApiDefaults
+    authenticates: bool
 
     @classmethod
     def from_kernel(
@@ -237,9 +255,17 @@ class CompiledApi:
         kernel: Kernel,
         routes: RouteSelection,
         *,
+        authenticates: bool,
         defaults: RestApiDefaults | None = None,
     ) -> CompiledApi:
         """Compile *routes* against *kernel*, as every HTTP transport serves them.
+
+        Args:
+            kernel: The kernel compiling the use cases of *routes*.
+            routes: The selected routes.
+            authenticates: Whether the application verifies its callers.
+            defaults: Policy resolving the routes; :class:`RestApiDefaults`
+                when ``None``.
 
         Raises:
             TypeError: If *routes* is not a ``RouteSelection``.
@@ -269,6 +295,7 @@ class CompiledApi:
             factory=kernel.factory,
             executor=kernel.executor,
             defaults=policy,
+            authenticates=authenticates,
         )
 
     def mount_fastapi(
@@ -286,9 +313,9 @@ class CompiledApi:
         for mw_class in reversed(middleware):
             app.add_middleware(mw_class)
 
-        component_registry = FastAPIRouter(app, self.factory, self.executor, runtime).mount(
-            self.routes
-        )
+        component_registry = FastAPIRouter(
+            app, self.factory, self.executor, runtime, authenticates=self.authenticates
+        ).mount(self.routes)
         if component_registry:
             self._register_openapi_components(app, component_registry)
 
@@ -326,8 +353,13 @@ class RestDeclaration:
     middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
 
     def compile(self, kernel: Kernel) -> CompiledApi:
-        """Compile the served routes with this application's defaults."""
-        return CompiledApi.from_kernel(kernel, self.routes, defaults=self.rest.defaults)
+        """Compile the served routes with this application's defaults and authentication."""
+        return CompiledApi.from_kernel(
+            kernel,
+            self.routes,
+            authenticates=self.auth.authenticates,
+            defaults=self.rest.defaults,
+        )
 
     def build_introspection(self, ai: AiWiring) -> AppIntrospection:
         """Build the self-description of the application under construction.
@@ -365,8 +397,7 @@ class RestDeclaration:
         outside authentication, so an oversized body is refused before any token
         is verified; tracing wraps the cap, so its ``413`` and every ``401`` carry
         a trace id; CORS goes outermost, so a preflight ``OPTIONS`` is answered
-        without reaching authentication, which would refuse it for carrying no
-        credentials.
+        without reaching a route.
 
         Args:
             app: Application to mutate.
@@ -378,7 +409,7 @@ class RestDeclaration:
         app.add_middleware(BodySizeLimitMiddleware, max_bytes=self.rest.max_body_bytes)
         app.add_middleware(TraceIdMiddleware)
         if scrape_app is not None:
-            self.metrics.mount(scrape_app, self.auth.exclusions)
+            self.metrics.mount(scrape_app, self.auth)
         self.rest.mount_cors(app)
 
     def warn_anonymous_schema(self) -> None:
@@ -388,21 +419,15 @@ class RestDeclaration:
         of the attack surface. An application that bothers to authenticate and then
         serves that map without credentials is almost always an oversight.
         """
-        if self.auth.authenticator is None:
-            return
-        anonymous = [
-            path
-            for path in (self.rest.openapi_url, self.rest.docs_url, self.rest.redoc_url)
-            if path and path in self.auth.exclusions
-        ]
-        if not anonymous:
+        anonymous = self.rest.documentation_paths
+        if not self.auth.authenticates or not self.rest.docs_public or not anonymous:
             return
         warnings.warn(
             f"Authentication is enabled but {', '.join(anonymous)} "
             f"{'are' if len(anonymous) > 1 else 'is'} served without it: the API schema "
             "describes every route, parameter and field of this service. Set "
-            "'app.rest.openapi_url: null' (and the docs urls) in production, or remove "
-            "them from the authentication 'exclude_paths'.",
+            "'app.rest.openapi_url: null' (and the docs urls) in production, or "
+            "'app.rest.docs_public: false' to serve them to authenticated callers only.",
             stacklevel=3,
         )
 
@@ -524,10 +549,8 @@ class FastAPIRuntime:
     def mount(self, application: Application) -> FastAPI:
         """Mount routes, authentication, health, SQL and agent endpoints on *application*.
 
-        Each surface opens its public paths as it is mounted: documentation,
-        metrics, then health. The agent surfaces mount after all of them, so the
-        A2A guard checks every opened path, and :meth:`AuthExclusions.verify`
-        runs last.
+        Each surface reads its own ``public`` setting as it is mounted:
+        documentation, metrics, health, and each agent's ``allow_anonymous``.
 
         Raises:
             CompositionStateError: When :meth:`recipe` has not run on this
@@ -559,9 +582,10 @@ class FastAPIRuntime:
             openapi_url=rest_cfg.openapi_url,
             lifespan=lifespan,
         )
-        auth.exclusions.open_by_default(*rest_cfg.documentation_paths)
+        rest_cfg.guard_documentation(app, auth)
         declared.mount_request_stack(app, scrape_app=app)
-        mount_health(app, application.readiness_probes(), auth.exclusions)
+        mount_health(app, application.readiness_probes())
+        auth.guard(app, (HEALTH_PATH,), is_public=rest_cfg.health_public)
         if declared.sql is not None:
             declared.sql.mount_on(app, application.sql.service, application.observability)
         _bind_agent_surfaces(app, application.ai, auth, application.observability)
@@ -571,6 +595,5 @@ class FastAPIRuntime:
             declared.build_introspection(application.ai),
         )
         reject_health_collision(app)
-        auth.exclusions.verify(app)
         declared.warn_anonymous_schema()
         return app

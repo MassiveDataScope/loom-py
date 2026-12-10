@@ -69,7 +69,7 @@ class TestHttpRuntimeWiresExecutionObserver:
 
         routes = RouteSources.from_interfaces(python=[observer_interface]).select_routes()
 
-        app = CompiledApi.from_kernel(kernel, routes).mount_fastapi()
+        app = CompiledApi.from_kernel(kernel, routes, authenticates=False).mount_fastapi()
 
         assert app is not None
         assert kernel.container.resolve(UseCaseExecutor) is shared_executor

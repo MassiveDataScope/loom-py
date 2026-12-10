@@ -118,7 +118,7 @@ at startup, never at request time:
 |------|-----|
 | A mounted endpoint with a non-empty `allowed_roles` requires `auth: identity` | It is the only mode carrying a verified identity to bind the roles to |
 | That endpoint also requires a mechanism that binds roles (for JWT, `app.rest.auth.jwt.roles_claim`) | Otherwise any authenticated caller could pick any allowlisted role |
-| `auth: identity` requires an authentication mechanism, `app.rest.auth.jwt.audience` when that mechanism is JWT, and the mounted path must not appear in the auth `exclude_paths` | An identity-bound role is worthless if tokens minted for another service are accepted, or if the path skips authentication altogether |
+| `auth: identity` requires an authentication mechanism, `app.rest.auth.jwt.audience` when that mechanism is JWT, and the mounted path verifies its caller before the body is read | An identity-bound role is worthless if tokens minted for another service are accepted, or if the path skips authentication altogether |
 
 ```{note}
 A connection's address, credentials and transport keys (`url`, `username`,
@@ -391,10 +391,10 @@ mechanism changes nothing here: the endpoint sees an identity, not a token.
 
 **2. The unsafe shapes are unrepresentable.** A mounted endpoint with a non-empty
 allowlist and an auth mode other than `identity` fails at config parse; the same
-endpoint without a role-binding mechanism, without `audience` under JWT, or with a
-mounted path listed in the auth `exclude_paths`, fails at startup. An excluded path
-declared by more than one route, such as an `auth: external` endpoint mounted at
-`/docs`, aborts startup too. There is no runtime path into the old behaviour.
+endpoint without a role-binding mechanism or without `audience` under JWT fails at
+startup. Every SQL endpoint of an authenticated application verifies its caller
+before it reads the body, whatever its path. There is no runtime path into the old
+behaviour.
 
 **3. `audience` is mandatory.** Without a validated `aud`, any token signed by the same
 key — including one minted for a different service, carrying its own idea of a roles
@@ -521,7 +521,6 @@ app:
         issuer: https://idp.example.com  # required in staging and production (loom.rest.E003)
         leeway_seconds: 0             # at most 300
         accepted_types: []            # e.g. [at+jwt] for an RFC 9068 identity provider
-        exclude_paths: [/docs, /redoc, /openapi.json, /metrics, /health]
         roles_claim: loom_sql_roles
 ```
 
@@ -555,17 +554,15 @@ algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: 
 - On success the verified claims are projected onto an
   {class}`~loom.core.identity.Identity` published for the request; on failure
   the response is a 401 with the standard error body, a `WWW-Authenticate` challenge
-  and no hint about the cryptographic reason. Read the caller anywhere with
-  `current_identity()` — the raw claims are deliberately not exposed.
+  and no hint about the cryptographic reason. Read the caller in a use case with
+  `Caller()` or `current_identity()` — the raw claims are deliberately not exposed.
 - **The identity roles are consumed** by the SQL endpoints when `roles_claim` is set:
   that is where an authenticated caller becomes a set of ClickHouse roles
   ({ref}`sql-threat-model`).
-- `exclude_paths` bypasses authentication for exact paths (docs, scrape endpoints). A
-  mounted SQL path listed there aborts startup — it would serve SQL unauthenticated.
-- When the section is present, `create_app` mounts the middleware for the **whole
-  app** — authentication is all-or-nothing, there is no per-route authorization. A
-  missing `pyjwt` extra fails at startup with an install hint, so the API never starts
-  silently unauthenticated.
+- When the section is present, every route verifies its caller unless it is declared
+  public ([Where authentication is decided](identity.md#where-authentication-is-decided));
+  a SQL endpoint is never public. A missing `pyjwt` extra fails at startup with an
+  install hint, so the API never starts silently unauthenticated.
 - `audience` is **required** by any `sql_endpoint` with `auth: identity` (startup fails
   otherwise): without a validated `aud`, any token signed by the same key is accepted
   whatever it was issued for, and could carry the roles claim. Set `issuer` too when

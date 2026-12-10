@@ -50,7 +50,7 @@ class _RouteEndpoint:
         self, compiled: CompiledRoute, api: CompiledApi, observability: Observability
     ) -> None:
         self._compiled = compiled
-        binding = RouteBinding.from_compiled_route(compiled)
+        binding = RouteBinding.from_compiled_route(compiled, authenticates=api.authenticates)
         self._handler = RouteHandler(binding, api.factory, api.executor, observability)
         self._coercers: dict[str, TypeAdapter[Any]] = {
             name: TypeAdapter(compiled.signature.path_param_annotation(name))
@@ -122,10 +122,8 @@ class LambdaHTTPHandler:
         Health, metrics, SQL endpoints, agent endpoints and OpenAPI are not
         served; a configuration declaring metrics or an SQL endpoint is refused.
         Agents are hosted for the use cases, reached through their markers.
-        No public surface is mounted, so none opens a path: left at their
-        default, the authentication exclusions are none and a route at
-        ``/health`` or ``/docs`` requires a token. An explicit ``exclude_paths``
-        is honoured as written.
+        Routes declared ``public`` answer without credentials and every other
+        route verifies its caller, through the same route handler as FastAPI.
 
         Args:
             project: What the entry point composes from.
@@ -180,7 +178,6 @@ class LambdaHTTPHandler:
         )
         register_error_handlers(app)
         declared.mount_request_stack(app)
-        declared.auth.exclusions.verify(app)
         return cls(app, application)
 
     def __call__(self, event: dict[str, Any], context: Any) -> dict[str, Any]:

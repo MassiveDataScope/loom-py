@@ -721,7 +721,7 @@ LOOM_AWS_IT_URL=http://localhost:4566 uv run pytest tests/integration/aws -m int
 ## Health
 
 `GET /health` aggregates the readiness of the configured backend; its shape, the
-default authentication exclusion and the reserved-path rule are described in
+`app.rest.health_public` setting and the reserved-path rule are described in
 [Bootstrap with YAML](../getting-started/rest.md#get-health). The route caches
 the probe result for a short TTL and shares one in-flight probe between
 concurrent requests, so a burst of anonymous calls costs the backend at most

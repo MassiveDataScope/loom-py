@@ -8,9 +8,8 @@ than a card path. An agent no caller could authenticate against is refused.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Final
 
 from loom.ai.a2a.card import build_agent_card
 from loom.ai.compiler import AgentPlan
@@ -24,8 +23,6 @@ from loom.http.auth.abc import Authenticator
 from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
-
-DEFAULT_AGENTS_PREFIX: Final[str] = "/agents"
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,33 +109,6 @@ def require_usable_authenticator(
         f"anonymous callers with 'ai.endpoints.{agent.name}' enabled, its 'auth' named and "
         "'allow_anonymous: true'."
     )
-
-
-def verify_exclusions(
-    exclude_paths: Sequence[str], card_paths: frozenset[str], *, prefix: str, agents_prefix: str
-) -> None:
-    """Refuse to start when an exclusion opens an invocation path.
-
-    Exclusions are matched as exact strings by
-    :class:`~loom.http.auth.middleware.AuthenticationMiddleware`, so a
-    hand-written ``/a2a`` would not merely be useless — combined with a router
-    that serves ``/a2a`` itself it opens the whole invocation surface.
-
-    Raises:
-        AgentCompilationError: With ``AUTH_EXCLUSION_OVERLAPS_AGENTS``, naming
-            every offending exclusion at once.
-    """
-    guarded = (prefix, agents_prefix)
-    offending = [
-        path
-        for path in dict.fromkeys(exclude_paths)
-        if path not in card_paths
-        and any(path == root or path.startswith(f"{root}/") for root in guarded)
-    ]
-    if offending:
-        raise AgentCompilationError(
-            [AgentErrorCode.AUTH_EXCLUSION_OVERLAPS_AGENTS.issue(paths=offending)]
-        )
 
 
 def announce_publication(agent: PublishedAgent, *, prefix: str) -> None:

@@ -178,9 +178,7 @@ class ProductsInterface(RestInterface[Product]):
 
 class CatalogInterface(RestInterface[Product]):
     prefix = "/catalog"
-    routes = (
-        RestRoute(use_case=ListFeatured, method="GET", path="/featured", public=True),
-    )
+    routes = (RestRoute(use_case=ListFeatured, method="GET", path="/featured", public=True),)
 ```
 
 ```yaml
@@ -207,10 +205,9 @@ app:
   dependency) and `current_identity()` read in a use case body. Both see no caller and
   fail closed at run time.
 
-```{note}
-Declaration only: a declared public route is served without credentials from a later
-release; until then it is authenticated like any other route.
-```
+A public route never asks the authentication mechanism: a token sent to it is
+ignored, the use case runs as the anonymous caller, and the route keeps answering
+while the mechanism cannot reach its keys.
 
 ---
 
@@ -350,8 +347,8 @@ auth = JwtAuthConfig.for_issuer(
 
 Everything that must match is read from the issuer settings, so the verifier cannot
 drift from them: the key, algorithm, audience, issuer, roles claim and `typ`. Only
-what belongs to the verifier is passed apart: `previous_keys`, the clock-skew
-`leeway_seconds` and `exclude_paths`. `previous_keys` keeps the earlier `kid`
+what belongs to the verifier is passed apart: `previous_keys` and the clock-skew
+`leeway_seconds`. `previous_keys` keeps the earlier `kid`
 published for one rotation window; it is public material, so unlike the signing key
 it is safe to carry as a value, and each one names its own algorithm. A symmetric
 issuer shares its secret instead.
@@ -425,26 +422,62 @@ without `custom: true`, `custom: true` without an `authenticator`, and
 Everything else — `requires_roles`, `Caller()`, SQL role resolution — works unchanged,
 because none of it knows what a token is.
 
-### Paths served without authentication
+### Where authentication is decided
 
-Left unset, `exclude_paths` follows the paths the application actually publishes —
-`docs_url`, `redoc_url`, `openapi_url`, the metrics endpoint when enabled and
-`/health` — instead of a hardcoded list that goes stale the moment an operator moves
-Swagger. An explicit list replaces that detection entirely, so it must name `/health`
-itself for the readiness probe to stay anonymous.
+The authentication middleware decides nothing: it leaves the request's caller on the
+request, unverified. The route the router matched decides. A private route verifies
+the caller as the first step of its handler, before it reads the body or runs its use
+case; a public route never asks. Nothing compares paths outside the router, so the
+route that answers and the decision cannot disagree, whatever a proxy prefixes.
 
-```{warning}
-Exclusions are matched by the **router**, not by string comparison. A route declared
-as `/{tenant}` answers `/openapi.json` too, so excluding the schema would serve a
-business route with no credentials at all. `create_app` walks the registered routes at
-startup and refuses to boot when an exclusion is captured that way. An excluded path
-declared by more than one route (another method, a mount) aborts startup as well,
-because the exclusion would open every one of them.
+| Request to a private route | Answer |
+| --- | --- |
+| No bearer token (or another scheme) | `401`, `WWW-Authenticate: Bearer` |
+| A token the mechanism refuses (expired, forged, other audience) | `401`, `WWW-Authenticate: Bearer error="invalid_token"` |
+| The mechanism cannot decide (`AuthenticationUnavailable`) | `503`, no challenge |
+
+Every refusal carries the same message, so the answer is no oracle. The refusal is
+logged at `INFO` as `loom.http.authentication_refused` with the method and the route
+template, never the credential; an outage is logged at `WARNING` with its cause. The
+mechanism is asked at most once per request, however many readers ask.
+
+Each surface reads its own setting:
+
+| Surface | Setting | Default |
+| --- | --- | --- |
+| REST routes | `public` on the route (or the operation of an auto-CRUD interface) | private |
+| `/health` | `app.rest.health_public` | public |
+| OpenAPI schema and documentation pages | `app.rest.docs_public` | public, with a startup warning |
+| Prometheus metrics | `observability.prometheus.public` | public |
+| SQL endpoints | none: private whenever the application authenticates | private |
+| Agent run, stream and health, A2A | `allow_anonymous` on the agent endpoint | private |
+
+`exclude_paths` is still accepted under `app.rest.auth.jwt`, and nothing reads it.
+
+Routes added to the application by hand are not guarded by loom. A handler that needs
+a caller asks the same lock on its first line:
+
+```python
+from loom.http.auth.middleware import RequestCaller
+
+
+@app.get("/reports/{report_id}")
+async def report(request: Request, report_id: str) -> Report:
+    identity = await RequestCaller.of(request.scope).identity_for(
+        "/reports/{report_id}", is_public=False
+    )
+    ...
 ```
+
+A middleware of your own that wants the caller reads it with
+`await RequestCaller.of(scope).identity()`: it is verified once and kept for the
+request, and is `ANONYMOUS` when the credentials verify no one. WebSocket scopes carry
+no caller.
 
 An authenticated application that still publishes its OpenAPI document anonymously
 gets a startup warning: the schema lists every route, parameter and field. Set
-`app.rest.openapi_url: null` (with `docs_url` and `redoc_url`) in production.
+`app.rest.openapi_url: null` (with `docs_url` and `redoc_url`) in production, or
+`app.rest.docs_public: false` to serve them to authenticated callers only.
 
 ---
 

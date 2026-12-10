@@ -115,7 +115,9 @@ timezone-aware `expires_at` and pass the decision instant as `now=`:
 from datetime import UTC, datetime, timedelta
 
 now = datetime.now(UTC)
-on_call = [Grant("ada", "operator", Scope.from_segments("acme"), expires_at=now + timedelta(hours=8))]
+on_call = [
+    Grant("ada", "operator", Scope.from_segments("acme"), expires_at=now + timedelta(hours=8))
+]
 
 evaluate(CATALOG, on_call, RUN, Scope.from_segments("acme"), now=now)  # allowed
 evaluate(CATALOG, on_call, RUN, Scope.from_segments("acme"), now=now + timedelta(hours=8))  # denied
@@ -141,7 +143,9 @@ out. The answer lists whatever is missing.
 from loom.core.authz import can_grant, can_revoke
 
 manager = [Grant("bob", "admin", Scope.from_segments("acme"))]
-can_grant(CATALOG, manager, "operator", Scope.from_segments("acme", "billing"), delegate=MANAGE)  # allowed
+can_grant(
+    CATALOG, manager, "operator", Scope.from_segments("acme", "billing"), delegate=MANAGE
+)  # allowed
 can_grant(CATALOG, manager, "admin", Scope.root(), delegate=MANAGE)  # denied
 
 support = [Grant("eve", "helpdesk", Scope.from_segments("acme"))]

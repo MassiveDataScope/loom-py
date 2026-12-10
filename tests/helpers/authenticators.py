@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from loom.core.identity import Identity
-from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.abc import Authenticator, RequestCredentials
 from loom.testing import make
 
 SUBJECT_HEADER = "x-subject"
@@ -11,13 +11,6 @@ SUBJECT_HEADER = "x-subject"
 
 ROLES_HEADER = "x-roles"
 """The header :class:`HeaderAuthenticator` reads the caller's comma-separated roles from."""
-
-FOREIGN_EXCLUSIONS_REFUSAL = (
-    "The mounted 'AuthenticationMiddleware' was not given the application's AuthExclusions, "
-    "so the paths it serves without credentials are not the ones verified. Mount it through "
-    "create_app(), or pass that object as its 'exclude_paths'."
-)
-"""Why startup aborts when the authentication middleware was given another exclusion list."""
 
 
 class RefusingAuthenticator:
@@ -84,3 +77,17 @@ class FailingAuthenticator:
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         raise self._error
+
+
+class RecordingAuthenticator:
+    """Asks *mechanism* and keeps the path of every request it was asked about in :attr:`seen`."""
+
+    def __init__(self, mechanism: Authenticator) -> None:
+        self._mechanism = mechanism
+        self.name = mechanism.name
+        self.provides_roles = mechanism.provides_roles
+        self.seen: list[str] = []
+
+    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
+        self.seen.append(credentials.path)
+        return await self._mechanism.authenticate(credentials)

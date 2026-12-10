@@ -18,6 +18,9 @@ from loom.http.auth.errors import AuthenticationUnavailable
 
 __all__ = ["AuthenticationUnavailable", "Authenticator", "RequestCredentials"]
 
+_AUTHORIZATION_HEADER = "authorization"
+_BEARER_SCHEME = "bearer"
+
 
 @dataclass(frozen=True, slots=True)
 class RequestCredentials:
@@ -61,6 +64,18 @@ class RequestCredentials:
         """
         return self.headers.get(name.lower())
 
+    @property
+    def bearer_token(self) -> str | None:
+        """The token of a ``Bearer`` ``Authorization`` header, or ``None`` without one.
+
+        Another scheme or an empty token is no bearer token (RFC 6750 §2.1).
+        """
+        scheme, _, token = (self.header(_AUTHORIZATION_HEADER) or "").strip().partition(" ")
+        token = token.strip()
+        if scheme.lower() != _BEARER_SCHEME or not token:
+            return None
+        return token
+
 
 @runtime_checkable
 class Authenticator(AuthenticationMechanism, Protocol):
@@ -68,6 +83,9 @@ class Authenticator(AuthenticationMechanism, Protocol):
 
     Implementations must be stateless with respect to the request and safe to
     share across concurrent calls: one instance serves the whole application.
+    It is asked at most once per request, the first time a route that requires
+    a caller resolves it; a request with no credential it reads gets ``None``
+    at once.
 
     Example::
 

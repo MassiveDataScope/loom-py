@@ -10,7 +10,8 @@ Two request-path rules:
 
 * Authentication is evaluated **before** existence, so an anonymous probe for
   an unknown agent gets ``401`` and the surface cannot be used to enumerate the
-  agents an application runs.
+  agents an application runs. Each route asks the lock of every private route
+  first, ``/health`` included; an agent declaring ``allow_anonymous`` is public.
 * The body is capped **while it is read**. The declared ``Content-Length`` is a
   fast path for honest clients, never the cap.
 
@@ -56,7 +57,7 @@ from loom.ai.transport import (
 )
 from loom.core.config.errors import ConfigError
 from loom.core.errors import BoundaryValidationError
-from loom.core.identity import Identity, current_identity
+from loom.core.identity import Identity
 from loom.core.log_names import LogField
 from loom.core.model import LoomFrozenStruct
 from loom.core.observability.event import Scope
@@ -302,7 +303,7 @@ def _make_run_handler(
 
     async def run_agent(request: Request, name: str) -> Response:
         try:
-            identity = require_caller(name, exposed.get(name))
+            identity = await require_caller(request.scope, path, exposed.get(name))
             _require_agent(name, exposed, host)
             body, state = await _read_request(
                 request,
@@ -326,7 +327,7 @@ def _make_run_handler(
             result = project_output(result, host.output_type(name))
             return AgentJSONResponse(content=result_payload(result))
         except TransportError as exc:
-            return error_response(exc.status_code, exc.code, exc.message)
+            return error_response(exc.status_code, exc.code, exc.message, headers=exc.headers)
         except AgentRunError as exc:
             return _run_error_response(exc)
         except Exception:
@@ -432,7 +433,7 @@ def _make_stream_handler(
 
     async def stream_agent(request: Request, name: str) -> Response:
         try:
-            identity = require_caller(name, exposed.get(name))
+            identity = await require_caller(request.scope, path, exposed.get(name))
             _require_agent(name, exposed, host)
             body, state = await _read_request(
                 request,
@@ -442,7 +443,7 @@ def _make_stream_handler(
                 state_shape=host.state_shape(name),
             )
         except TransportError as exc:
-            return error_response(exc.status_code, exc.code, exc.message)
+            return error_response(exc.status_code, exc.code, exc.message, headers=exc.headers)
         return StreamingResponse(
             _stream_frames(
                 host,
@@ -462,19 +463,25 @@ def _make_stream_handler(
 def _make_health_handler(
     host: AgentHost,
     exposed: Mapping[str, AgentEndpointConfig],
-) -> Callable[[str], object]:
-    """Build the handler serving the cached health of one agent."""
+    *,
+    path: str,
+) -> Callable[[Request, str], object]:
+    """Build the handler serving the cached health of one agent.
 
-    async def agent_health(name: str) -> Response:
+    Its checks are shown to a verified caller only.
+    """
+
+    async def agent_health(request: Request, name: str) -> Response:
         try:
+            identity = await require_caller(request.scope, path, exposed.get(name))
             _require_agent(name, exposed, host)
         except TransportError as exc:
-            return error_response(exc.status_code, exc.code, exc.message)
+            return error_response(exc.status_code, exc.code, exc.message, headers=exc.headers)
         health = await host.health(name)
         payload: dict[str, object] = {"status": health.status}
         if health.detail is not None:
             payload["detail"] = health.detail
-        if current_identity().is_authenticated:
+        if identity.is_authenticated:
             payload["checks"] = dict(health.checks)
         status_code = 503 if health.status == HealthState.UNAVAILABLE else 200
         return AgentJSONResponse(content=payload, status_code=status_code)
@@ -599,9 +606,10 @@ def mount_agent_endpoints(
         ),
         methods=["POST"],
     )
+    health_path = f"{prefix}/{{name}}/health"
     app.add_api_route(
-        f"{prefix}/{{name}}/health",
-        _make_health_handler(host, exposed),
+        health_path,
+        _make_health_handler(host, exposed, path=health_path),
         methods=["GET"],
     )
     for name, endpoint in exposed.items():

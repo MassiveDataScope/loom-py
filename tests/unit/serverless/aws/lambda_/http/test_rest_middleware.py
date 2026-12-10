@@ -31,15 +31,16 @@ class TestRestMiddleware:
             [(step, "alice") for step in _ORDER],
         )
 
-    def test_authentication_refusal_skips_configured_middleware(
+    def test_a_refused_request_crosses_configured_middleware_as_anonymous(
         self, middleware_served: Client, middleware_recording: type[RecordingMiddleware]
     ) -> None:
+        """The route refuses, so the middleware around it sees the request and no caller."""
         reply = middleware_served("GET", _PATH)
 
         assert (reply.status, reply.headers["x-request-id"], middleware_recording.events) == (
             401,
             TRACE_ID,
-            [],
+            [(step, "") for step in _ORDER],
         )
 
     @pytest.mark.parametrize("entry", ["fastapi", "lambda"], ids=["fastapi", "lambda"])
