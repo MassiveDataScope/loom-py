@@ -8,9 +8,13 @@ that hands credentials to every origin.
 
 from __future__ import annotations
 
+import re
 import warnings
+from collections.abc import Callable
+from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from loom.core.config.errors import ConfigError
 from loom.http.fastapi.app import create_app
@@ -62,7 +66,12 @@ class TestStartupExclusions:
     ) -> None:
         """The schema maps every route and field: publishing it anonymously is a slip."""
         config_path = fixture_project(rest={"auth": {"jwt": jwt_section()}})
-        with pytest.warns(UserWarning, match="schema"):
+        with pytest.warns(
+            UserWarning,
+            match=re.escape(
+                "Authentication is enabled but /openapi.json, /docs, /redoc are served without it"
+            ),
+        ):
             create_app(config_path)
 
     def test_withholding_the_schema_silences_the_warning(
@@ -86,6 +95,41 @@ class TestStartupExclusions:
             rest={**NO_DOCS, "docs_url": "/internal/docs", "auth": {"jwt": jwt_section()}},
         )
         with pytest.warns(UserWarning, match="/internal/docs"):
+            create_app(config_path)
+
+    def test_switched_off_documentation_opens_no_path(
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+    ) -> None:
+        """A business route at ``/docs`` needs a token once the docs are switched off."""
+        config_path = fixture_project(
+            rest={**NO_DOCS, "auth": {"jwt": jwt_section()}}, prefix="/docs", route_path=""
+        )
+
+        with TestClient(create_app(config_path)) as client:
+            status = client.get("/docs").status_code
+
+        assert status == 401
+
+    @pytest.mark.parametrize("path", ["/docs", "/health"], ids=["docs", "health"])
+    def test_an_identity_sql_endpoint_at_a_surface_path_aborts_startup(
+        self,
+        path: str,
+        fixture_project: ProjectFactory,
+        jwt_section: JwtSection,
+        identity_sql_at: Callable[[str], dict[str, Any]],
+    ) -> None:
+        """A path a surface opens by default is refused to an SQL endpoint like a listed one."""
+        config_path = fixture_project(
+            sql=identity_sql_at(path), rest={"auth": {"jwt": jwt_section()}}
+        )
+
+        with pytest.raises(
+            ConfigError,
+            match=re.escape(
+                f"SQL connection 'analytics': the endpoint path {path!r} is listed in the "
+                "authentication 'exclude_paths'"
+            ),
+        ):
             create_app(config_path)
 
 

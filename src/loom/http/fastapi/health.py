@@ -1,8 +1,8 @@
 """``GET /health``: aggregated readiness of each store.
 
 The route is registered ahead of every interface router so a catch-all route
-can never capture it, and it belongs to the default authentication exclusions
-so an orchestrator needs no credentials to ask.
+can never capture it, and mounting it opens its path in the application's
+authentication exclusions so an orchestrator needs no credentials to ask.
 
 Internal module: consumed by :meth:`loom.http.fastapi.runtime.FastAPIRuntime.mount`.
 """
@@ -18,6 +18,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
+from loom.http.fastapi.auth.exclusions import AuthExclusions
 from loom.rest.selection import InterfaceCompilationError
 
 HEALTH_PATH = "/health"
@@ -62,8 +63,10 @@ class _CachedProbe:
             return False
 
 
-def mount_health(app: FastAPI, probes: Mapping[str, ReadinessProbe]) -> None:
-    """Register ``GET /health`` ahead of every route already on *app*.
+def mount_health(
+    app: FastAPI, probes: Mapping[str, ReadinessProbe], exclusions: AuthExclusions
+) -> None:
+    """Register ``GET /health`` ahead of every route already on *app* and open its path.
 
     The response is ``{"status": "ok" | "degraded", "backends": {name: bool}}``
     with ``503`` when any backend is not ready; with no probe it reports no
@@ -71,11 +74,17 @@ def mount_health(app: FastAPI, probes: Mapping[str, ReadinessProbe]) -> None:
     :class:`_CachedProbe`: its result is cached for :data:`PROBE_TTL_SECONDS`,
     concurrent requests share one probe, and one running longer than
     :data:`PROBE_TIMEOUT_SECONDS` reports that backend alone as not ready.
+    :data:`HEALTH_PATH` is served without credentials unless the operator
+    wrote an explicit ``exclude_paths``.
 
     Args:
         app: Application to mutate.
         probes: Each store's probe, by the key the response reports it under
             (:meth:`~loom.composition.Application.readiness_probes`).
+        exclusions: The paths *app* serves without credentials.
+
+    Raises:
+        ConfigError: When *exclusions* were already verified.
     """
     cached = {key: _CachedProbe(probe) for key, probe in probes.items()}
 
@@ -84,6 +93,7 @@ def mount_health(app: FastAPI, probes: Mapping[str, ReadinessProbe]) -> None:
 
     route = APIRoute(HEALTH_PATH, _health, methods=["GET"], include_in_schema=False)
     app.router.routes.insert(0, route)
+    exclusions.open_by_default(HEALTH_PATH)
 
 
 def reject_health_collision(app: FastAPI) -> None:

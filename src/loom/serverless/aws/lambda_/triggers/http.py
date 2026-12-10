@@ -122,9 +122,10 @@ class LambdaHTTPHandler:
         Health, metrics, SQL endpoints, agent endpoints and OpenAPI are not
         served; a configuration declaring metrics or an SQL endpoint is refused.
         Agents are hosted for the use cases, reached through their markers.
-        Left at their default, the authentication exclusions are therefore none:
-        a route at ``/health`` or ``/docs`` requires a token. An explicit
-        ``exclude_paths`` is honoured as written.
+        No public surface is mounted, so none opens a path: left at their
+        default, the authentication exclusions are none and a route at
+        ``/health`` or ``/docs`` requires a token. An explicit ``exclude_paths``
+        is honoured as written.
 
         Args:
             project: What the entry point composes from.
@@ -152,7 +153,6 @@ class LambdaHTTPHandler:
         recipe, declared = RestDeclaration.compose(
             project,
             authenticator=authenticator,
-            serves_documentation=False,
             auth_section=served.auth_section,
             select_interfaces=served.select,
         )
