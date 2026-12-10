@@ -45,6 +45,21 @@ def tenant_route_app(guarded_app: FastAPI) -> FastAPI:
 
 
 @pytest.fixture
+def shared_literal_app(guarded_app: FastAPI) -> FastAPI:
+    """Two routes declaring :data:`METRICS_PATH`, behind authentication that excludes it."""
+
+    @guarded_app.get(METRICS_PATH)
+    async def scrape() -> str:
+        return "ok"
+
+    @guarded_app.post(METRICS_PATH)
+    async def ingest() -> str:
+        return "ok"
+
+    return guarded_app
+
+
+@pytest.fixture
 def authentication_class() -> type[AuthenticationMiddleware]:
     """The authentication middleware class a hand-built application mounts."""
     return AuthenticationMiddleware

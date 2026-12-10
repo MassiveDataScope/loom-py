@@ -2,6 +2,25 @@
 
 ## 💥 Breaking
 
+- **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
+  is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
+  (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
+  `ResolvedAuth`. The refusal of an identity-bound SQL endpoint whose path is in
+  `exclude_paths` now runs when the endpoint is mounted, so a hand-written
+  composition meets it too; `create_app` raises the same `ConfigError`, after
+  discovery instead of before it.
+  **Migration:** build `SqlExposure(sql_config, ResolvedAuth.unauthenticated())`
+  (or the application's resolved authentication) and call `mount_on`.
+- **http:** start-up refuses an excluded path declared by more than one route,
+  naming each route and its methods:
+  ```
+  Authentication excludes '/docs', but 2 routes declare that path: 'swagger_ui_html'
+  (GET, HEAD), 'execute_sql_analytics' (POST): the exclusion would answer every one
+  of them without any credentials. ...
+  ```
+  Authentication excludes a path for every method, so a second route at an
+  excluded path (an `auth: external` SQL endpoint at `/docs`, a `POST` beside the
+  metrics scrape) was served without credentials.
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.

@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 
 from starlette.applications import Starlette
-from starlette.routing import Match
+from starlette.routing import Match, Route
 
 from loom.core.config.errors import ConfigError
 from loom.http.auth.config import DEFAULT_EXCLUDE_PATHS
@@ -102,29 +102,39 @@ class AuthExclusions:
     def verify(self, app: Starlette) -> None:
         """Check every exclusion against the routes *app* mounts, then accept no more.
 
-        An exclusion is safe only when every route it matches declares that exact
+        An exclusion is safe only when the one route it matches declares that exact
         literal path: the documentation, schema, metrics or card endpoint it was
         meant for. A match through a path parameter means the exclusion opens a
-        business route, so startup aborts instead of shipping an unauthenticated hole.
+        business route, and so does a second route declaring the same literal path
+        for another method, so startup aborts instead of shipping an
+        unauthenticated hole.
 
         Raises:
             ConfigError: When the ASGI stack of *app* is already built, for any
-                reason :meth:`require_served_by` refuses *app*, or when an
-                exclusion matches a route declared with a different path template.
+                reason :meth:`require_served_by` refuses *app*, when an exclusion
+                matches a route declared with a different path template, or when
+                more than one route declares an excluded path.
         """
         self._refuse_built_stack(app)
         self.require_served_by(app)
         for path in self._paths:
             captured = _templates_capturing(app, path)
-            if not captured:
-                continue
-            raise ConfigError(
-                f"Authentication excludes {path!r}, but that path is served by the "
-                f"route{'s' if len(captured) > 1 else ''} {', '.join(repr(r) for r in captured)}: "
-                "the exclusion would answer a business route without any credentials. "
-                "Remove it from 'exclude_paths', or declare the route under a prefix that "
-                "cannot capture it."
-            )
+            if captured:
+                raise ConfigError(
+                    f"Authentication excludes {path!r}, but that path is served by the "
+                    f"route{'s' if len(captured) > 1 else ''} "
+                    f"{', '.join(repr(r) for r in captured)}: the exclusion would answer a "
+                    "business route without any credentials. Remove it from 'exclude_paths', "
+                    "or declare the route under a prefix that cannot capture it."
+                )
+            declaring = _routes_declaring(app, path)
+            if len(declaring) > 1:
+                raise ConfigError(
+                    f"Authentication excludes {path!r}, but {len(declaring)} routes declare "
+                    f"that path: {', '.join(declaring)}: the exclusion would answer every one "
+                    "of them without any credentials. Remove it from 'exclude_paths', or "
+                    "declare the other routes under another path."
+                )
         self._is_closed = True
 
     def require_served_by(self, app: Starlette) -> None:
@@ -191,3 +201,12 @@ def _templates_capturing(app: Starlette, path: str) -> list[str]:
         if route.matches(scope)[0] != Match.NONE:
             matched.append(template)
     return matched
+
+
+def _routes_declaring(app: Starlette, path: str) -> list[str]:
+    """The routes of *app* declared at the literal *path*, each named with its methods."""
+    return [
+        f"{route.name!r} ({', '.join(sorted(route.methods or ()))})"
+        for route in app.router.routes
+        if isinstance(route, Route) and route.path == path
+    ]

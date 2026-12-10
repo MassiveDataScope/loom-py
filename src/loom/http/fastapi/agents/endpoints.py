@@ -1,6 +1,6 @@
 """HTTP surface of the agent host: ``/run``, ``/stream`` and ``/health``.
 
-Mirrors :func:`loom.http.fastapi.sql.endpoints.mount_sql_endpoints`. Mounting is a double
+Mirrors :meth:`loom.http.fastapi.sql.exposure.SqlExposure.mount_on`. Mounting is a double
 opt-in — an agent needs ``enabled`` **and** a named ``auth`` in ``ai.endpoints``
 — every mount is announced with a WARNING carrying its security state, and an
 agent that opts in without a usable authenticator aborts start-up instead of

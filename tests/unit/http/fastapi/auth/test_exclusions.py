@@ -132,6 +132,23 @@ class TestAuthExclusions:
         ):
             exclusions.verify(guarded_app)
 
+    def test_an_exclusion_two_literal_routes_declare_aborts_startup(
+        self, exclusions: AuthExclusions, shared_literal_app: FastAPI
+    ) -> None:
+        """The middleware excludes a path for every method, so it opens every route declaring it."""
+        with pytest.raises(
+            ConfigError,
+            match="^"
+            + re.escape(
+                "Authentication excludes '/metrics', but 2 routes declare that path: "
+                "'scrape' (GET), 'ingest' (POST): the exclusion would answer every one of "
+                "them without any credentials. Remove it from 'exclude_paths', or declare "
+                "the other routes under another path."
+            )
+            + "$",
+        ):
+            exclusions.verify(shared_literal_app)
+
     def test_an_exclusion_matching_only_its_own_literal_route_is_accepted(
         self, exclusions: AuthExclusions, guarded_app: FastAPI
     ) -> None:

@@ -1,38 +1,40 @@
 """Config-driven auth gate tests for the SQL endpoint in ``create_app`` (spec §4/§7.11).
 
-These tests drive :func:`loom.http.fastapi.app.create_app` with temporary YAML
-configs plus a minimal discoverable app package, mirroring the structure used by
-``tests/integration/celery_bootstrap``. ``create_app`` must not open any network
-connection: the ClickHouse registry is only entered during the app lifespan,
-which these tests never start.
+These tests drive :func:`loom.http.fastapi.app.create_app` over a fixture
+project. ``create_app`` must not open any network connection: the ClickHouse
+registry is only entered during the app lifespan, which these tests never start.
 
-The last test drives :func:`loom.http.fastapi.sql.endpoints.mount_sql_endpoints` directly:
-the same invariant must hold for a hand-written composition root, where no YAML
-gate ever runs.
+:class:`TestSqlMountRefusals` mounts a
+:class:`~loom.http.fastapi.sql.exposure.SqlExposure` directly: the same
+invariants must hold for a hand-written composition root, where no YAML gate
+ever runs.
 """
 
 from __future__ import annotations
 
+import re
+from typing import Any
+
 import pytest
-from fastapi import FastAPI
 
 from loom.core.config.errors import ConfigError
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
-from loom.core.stores.sql.service import NullSqlQueryService
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.sql.endpoints import mount_sql_endpoints
 from loom.testing import make
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.openapi import AppSurface
 from tests.helpers.sql import DEFAULT_ROLES
-from tests.unit.http.doubles import JwtSection, SecretFile
+from tests.unit.http.doubles import JwtSection
 from tests.unit.http.fastapi.sql.doubles import (
+    EXTERNAL_SETTING,
+    IDENTITY_SETTING,
     ROLE_BINDING,
     ROLELESS,
     SQL_PATH,
     RolelessMechanism,
+    SqlApp,
     SqlSection,
 )
 
@@ -44,195 +46,228 @@ _UNBOUND_REFUSAL = (
     "'default_role'."
 )
 
+_EXCLUDED_REFUSAL = (
+    "SQL connection 'analytics': the endpoint path {path!r} is listed in the "
+    "authentication 'exclude_paths', which would serve it without authentication. "
+    "Remove it from the exclusion list."
+)
 
-class TestSqlEndpointMountsOnlyWithAnIdentityMechanism:
-    def test_auth_identity_without_any_mechanism_fails_at_startup(
-        self, fixture_project: ProjectFactory, sql_section: SqlSection
-    ) -> None:
-        """``auth: identity`` demands an authentication mechanism: its absence aborts."""
-        config_path = fixture_project(sql=sql_section({"enabled": True, "auth": "identity"}))
-        with pytest.raises(ConfigError, match="authentication"):
-            create_app(config_path)
+_IDENTITY_CONFIG = make(
+    SqlConfig,
+    connections={
+        "analytics": make(
+            SqlConnectionConfig,
+            allowed_roles=DEFAULT_ROLES,
+            sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="identity"),
+        )
+    },
+)
 
-    def test_auth_external_mounts_the_endpoint(
-        self, fixture_project: ProjectFactory, sql_section: SqlSection
+
+class TestSqlEndpointMounting:
+    @pytest.mark.parametrize(
+        ("endpoint", "connection", "rest", "authenticator"),
+        [
+            pytest.param(EXTERNAL_SETTING, {}, {}, None, id="external"),
+            pytest.param(IDENTITY_SETTING, {}, {"auth": {"custom": True}}, ROLE_BINDING, id="code"),
+            pytest.param(
+                IDENTITY_SETTING,
+                {"allowed_roles": list(DEFAULT_ROLES)},
+                {"auth": {"custom": True}},
+                ROLE_BINDING,
+                id="code-binding-the-allowlisted-roles",
+            ),
+        ],
+    )
+    def test_a_guarded_endpoint_is_mounted(
+        self,
+        endpoint: dict[str, Any],
+        connection: dict[str, Any],
+        rest: dict[str, Any],
+        authenticator: Authenticator | None,
+        fixture_project: ProjectFactory,
+        sql_section: SqlSection,
     ) -> None:
-        """``auth: external`` mounts the route (operator acknowledges external auth)."""
-        config_path = fixture_project(sql=sql_section({"enabled": True, "auth": "external"}))
-        app = create_app(config_path)
+        """``auth: external``, or any mechanism able to guard ``auth: identity``, mounts it."""
+        config_path = fixture_project(sql=sql_section(endpoint, **connection), rest=rest)
+
+        app = create_app(config_path, authenticator=authenticator)
+
         assert SQL_PATH in AppSurface(app).paths()
 
-    def test_enabled_endpoint_without_auth_field_does_not_mount(
+    def test_a_jwt_section_mounts_the_endpoint_behind_the_authentication_middleware(
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
+    ) -> None:
+        """``auth: identity`` plus ``app.rest.auth.jwt`` serves the route behind authentication."""
+        config_path = fixture_project(
+            sql=sql_section(IDENTITY_SETTING), rest={"auth": {"jwt": jwt_section()}}
+        )
+
+        app = create_app(config_path)
+
+        middleware = [entry.cls for entry in app.user_middleware]
+        assert (SQL_PATH in AppSurface(app).paths(), AuthenticationMiddleware in middleware) == (
+            True,
+            True,
+        )
+
+    def test_an_enabled_endpoint_without_auth_is_not_mounted(
         self, fixture_project: ProjectFactory, sql_section: SqlSection
     ) -> None:
-        """``enabled: true`` without ``auth`` boots the app but mounts nothing."""
+        """``enabled: true`` without ``auth`` boots the app but mounts nothing (double opt-in)."""
         config_path = fixture_project(sql=sql_section({"enabled": True}))
+
         app = create_app(config_path)
+
         assert not AppSurface(app).paths_under("/sql")
 
-    def test_auth_identity_with_a_jwt_section_mounts_the_endpoint(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
+    def test_without_sql_section_no_sql_routes_are_mounted(
+        self, fixture_project: ProjectFactory
     ) -> None:
-        """``auth: identity`` plus a configured mechanism mounts the route."""
-        config_path = fixture_project(
-            sql=sql_section({"enabled": True, "auth": "identity"}),
-            rest={"auth": {"jwt": jwt_section()}},
-        )
-        app = create_app(config_path)
-        assert SQL_PATH in AppSurface(app).paths()
+        """Absent ``sql:`` section means zero changes: the app boots with no /sql routes."""
+        app = create_app(fixture_project())
 
-    def test_a_configured_mechanism_mounts_the_authentication_middleware(
+        assert not AppSurface(app).paths_under("/sql")
+
+
+class TestSqlEndpointAuthWarnings:
+    @pytest.mark.parametrize(
+        ("connection", "match"),
+        [
+            pytest.param({}, SQL_PATH, id="names-the-path"),
+            pytest.param({}, "default_role", id="every-caller-shares-the-default-role"),
+            pytest.param({"readonly": False}, "readonly", id="writable-connection"),
+        ],
+    )
+    def test_an_external_endpoint_warns_at_startup(
+        self,
+        connection: dict[str, Any],
+        match: str,
+        fixture_project: ProjectFactory,
+        sql_section: SqlSection,
+    ) -> None:
+        """Every mounted SQL endpoint states its exposure when the application starts."""
+        config_path = fixture_project(sql=sql_section(EXTERNAL_SETTING, **connection))
+
+        with pytest.warns(UserWarning, match=match):
+            create_app(config_path)
+
+    def test_multi_role_endpoint_warns_naming_the_claim_that_binds_the_roles(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
     ) -> None:
-        """A present ``app.rest.auth.jwt`` section wires authentication into the app."""
+        """``allowed_roles`` is the ceiling; the warning names the claim the roles come from."""
         config_path = fixture_project(
-            sql=sql_section({"enabled": True, "auth": "identity"}),
-            rest={"auth": {"jwt": jwt_section()}},
+            sql=sql_section(IDENTITY_SETTING, allowed_roles=list(DEFAULT_ROLES)),
+            rest={"auth": {"jwt": jwt_section(roles_claim="loom_sql_roles")}},
         )
-        app = create_app(config_path)
-        assert any(m.cls is AuthenticationMiddleware for m in app.user_middleware)
+
+        with pytest.warns(UserWarning, match="loom_sql_roles"):
+            create_app(config_path)
+
+
+class TestSqlEndpointAuthStartupFailures:
+    @pytest.mark.parametrize(
+        "connection",
+        [{}, {"allowed_roles": list(DEFAULT_ROLES)}],
+        ids=["single-role", "multi-role"],
+    )
+    def test_an_identity_endpoint_without_any_mechanism_fails_at_startup(
+        self, connection: dict[str, Any], fixture_project: ProjectFactory, sql_section: SqlSection
+    ) -> None:
+        """``auth: identity`` demands authentication; its absence is refused before the roles."""
+        config_path = fixture_project(sql=sql_section(IDENTITY_SETTING, **connection))
+
+        with pytest.raises(ConfigError, match="the application configures no authentication"):
+            create_app(config_path)
 
     def test_two_authentication_mechanisms_at_once_fail_at_startup(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
     ) -> None:
         """Two mechanisms mean two sources of truth for the caller: refuse to boot."""
         config_path = fixture_project(
-            sql=sql_section({"enabled": True, "auth": "identity"}),
+            sql=sql_section(IDENTITY_SETTING),
             rest={"auth": {"jwt": jwt_section(), "custom": True}},
         )
-        authenticator = ROLE_BINDING
+
         with pytest.raises(ConfigError, match="Exactly one authentication mechanism"):
-            create_app(config_path, authenticator=authenticator)
+            create_app(config_path, authenticator=ROLE_BINDING)
 
-    def test_without_sql_section_no_sql_routes_are_mounted(
-        self, fixture_project: ProjectFactory
+    @pytest.mark.parametrize(
+        ("endpoint", "jwt", "match"),
+        [
+            pytest.param(
+                IDENTITY_SETTING,
+                {"audience": None},
+                re.escape(
+                    "SQL connection 'analytics': the endpoint requires a verified caller but "
+                    "'app.rest.auth.jwt.audience' is not set."
+                ),
+                id="no-audience",
+            ),
+            pytest.param(
+                IDENTITY_SETTING,
+                {"exclude_paths": ["/docs", SQL_PATH]},
+                re.escape(_EXCLUDED_REFUSAL.format(path=SQL_PATH)),
+                id="default-path-excluded",
+            ),
+            pytest.param(
+                {**IDENTITY_SETTING, "path": "/query/analytics"},
+                {"exclude_paths": ["/query/analytics"]},
+                re.escape(_EXCLUDED_REFUSAL.format(path="/query/analytics")),
+                id="custom-path-excluded",
+            ),
+            pytest.param(
+                {**IDENTITY_SETTING, "path": "/docs"},
+                {},
+                re.escape(_EXCLUDED_REFUSAL.format(path="/docs")),
+                id="documentation-path-opened-by-default",
+            ),
+            pytest.param(
+                {**IDENTITY_SETTING, "path": "/health"},
+                {},
+                re.escape(_EXCLUDED_REFUSAL.format(path="/health")),
+                id="health-path-opened-by-default",
+            ),
+        ],
+    )
+    def test_a_jwt_that_cannot_guard_the_endpoint_fails_at_startup(
+        self,
+        endpoint: dict[str, Any],
+        jwt: dict[str, Any],
+        match: str,
+        fixture_project: ProjectFactory,
+        jwt_section: JwtSection,
+        sql_section: SqlSection,
     ) -> None:
-        """Absent ``sql:`` section means zero changes: the app boots with no /sql routes."""
-        config_path = fixture_project()
-        app = create_app(config_path)
-        assert not AppSurface(app).paths_under("/sql")
+        """Tokens for other services, or a path served anonymously, void the identity binding."""
+        config_path = fixture_project(
+            sql=sql_section(endpoint), rest={"auth": {"jwt": jwt_section(**jwt)}}
+        )
 
-
-class TestSqlEndpointAuthWarnings:
-    def test_auth_external_warns_at_startup(
-        self, fixture_project: ProjectFactory, sql_section: SqlSection
-    ) -> None:
-        """Every mounted SQL endpoint emits a startup warning naming its path."""
-        config_path = fixture_project(sql=sql_section({"enabled": True, "auth": "external"}))
-        with pytest.warns(UserWarning, match=SQL_PATH):
+        with pytest.raises(ConfigError, match=f"^{match}"):
             create_app(config_path)
 
-    def test_multi_role_endpoint_warns_naming_the_claim_that_binds_the_roles(
+    def test_an_external_endpoint_on_an_excluded_literal_path_fails_at_startup(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
     ) -> None:
-        """The startup warning must name the verified claim the roles are bound to.
-
-        ``allowed_roles`` is the ceiling of the connection; the effective roles come
-        from the claim, so the warning states both (threat model in
-        ``docs/rest/sql.md``).
-        """
+        """A second route on an excluded path would be served without credentials too."""
         config_path = fixture_project(
-            sql=sql_section(
-                {"enabled": True, "auth": "identity"},
-                allowed_roles=list(DEFAULT_ROLES),
-            ),
-            rest={"auth": {"jwt": jwt_section(roles_claim="loom_sql_roles")}},
+            sql=sql_section({**EXTERNAL_SETTING, "path": "/docs"}),
+            rest={"auth": {"jwt": jwt_section()}},
         )
-        with pytest.warns(UserWarning, match="loom_sql_roles"):
-            create_app(config_path)
 
-    def test_single_role_endpoint_warns_that_every_caller_shares_the_default_role(
-        self, fixture_project: ProjectFactory, sql_section: SqlSection
-    ) -> None:
-        """Without an allowlist there is no per-caller distinction: say so explicitly."""
-        config_path = fixture_project(sql=sql_section({"enabled": True, "auth": "external"}))
-        with pytest.warns(UserWarning, match="default_role"):
-            create_app(config_path)
-
-    def test_non_readonly_enabled_endpoint_warns_at_startup(
-        self, fixture_project: ProjectFactory, sql_section: SqlSection
-    ) -> None:
-        """``readonly: false`` plus an enabled endpoint triggers a startup warning."""
-        config_path = fixture_project(
-            sql=sql_section({"enabled": True, "auth": "external"}, readonly=False)
-        )
-        with pytest.warns(UserWarning, match="readonly"):
-            create_app(config_path)
-
-
-class TestSqlEndpointAuthStartupFailures:
-    def test_multi_role_endpoint_without_any_mechanism_fails_on_the_missing_authentication(
-        self, fixture_project: ProjectFactory, sql_section: SqlSection
-    ) -> None:
-        """With no mechanism at all, startup refuses the missing authentication first."""
-        config_path = fixture_project(
-            sql=sql_section(
-                {"enabled": True, "auth": "identity"},
-                allowed_roles=list(DEFAULT_ROLES),
+        with pytest.raises(
+            ConfigError,
+            match="^"
+            + re.escape(
+                "Authentication excludes '/docs', but 2 routes declare that path: "
+                "'swagger_ui_html' (GET, HEAD), 'execute_sql_analytics' (POST): the exclusion "
+                "would answer every one of them without any credentials. Remove it from "
+                "'exclude_paths', or declare the other routes under another path."
             )
-        )
-
-        with pytest.raises(ConfigError, match="the application configures no authentication"):
+            + "$",
+        ):
             create_app(config_path)
-
-    def test_auth_jwt_without_audience_fails_at_startup(
-        self, fixture_project: ProjectFactory, secret_file: SecretFile, sql_section: SqlSection
-    ) -> None:
-        """Binding roles to a claim is void if tokens minted for other services pass."""
-        config_path = fixture_project(
-            sql=sql_section({"enabled": True, "auth": "identity"}),
-            rest={"auth": {"jwt": {"secret_path": secret_file(), "algorithms": ["HS256"]}}},
-        )
-        with pytest.raises(ConfigError, match="audience"):
-            create_app(config_path)
-
-    def test_sql_path_excluded_from_jwt_authentication_fails_at_startup(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
-    ) -> None:
-        """A mounted SQL path listed in ``exclude_paths`` would bypass authentication."""
-        config_path = fixture_project(
-            sql=sql_section({"enabled": True, "auth": "identity"}),
-            rest={"auth": {"jwt": jwt_section(exclude_paths=["/docs", SQL_PATH])}},
-        )
-        with pytest.raises(ConfigError, match="exclude_paths"):
-            create_app(config_path)
-
-    def test_custom_sql_path_excluded_from_jwt_authentication_fails_at_startup(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
-    ) -> None:
-        """The check follows the configured ``path``, not only the default one."""
-        config_path = fixture_project(
-            sql=sql_section({"enabled": True, "auth": "identity", "path": "/query/analytics"}),
-            rest={"auth": {"jwt": jwt_section(exclude_paths=["/query/analytics"])}},
-        )
-        with pytest.raises(ConfigError, match="exclude_paths"):
-            create_app(config_path)
-
-
-class TestCustomAuthenticatorSatisfiesTheGate:
-    def test_a_custom_authenticator_satisfies_the_identity_gate(
-        self, fixture_project: ProjectFactory, sql_section: SqlSection
-    ) -> None:
-        """Agnosticism at the composition root: any mechanism unlocks the endpoint."""
-        config_path = fixture_project(
-            sql=sql_section({"enabled": True, "auth": "identity"}), rest={"auth": {"custom": True}}
-        )
-        app = create_app(config_path, authenticator=ROLE_BINDING)
-        assert SQL_PATH in AppSurface(app).paths()
-
-    def test_a_custom_authenticator_binds_the_allowlisted_roles(
-        self, fixture_project: ProjectFactory, sql_section: SqlSection
-    ) -> None:
-        """A mechanism declaring ``provides_roles`` unlocks a multi-role endpoint."""
-        config_path = fixture_project(
-            sql=sql_section(
-                {"enabled": True, "auth": "identity"},
-                allowed_roles=list(DEFAULT_ROLES),
-            ),
-            rest={"auth": {"custom": True}},
-        )
-        app = create_app(config_path, authenticator=ROLE_BINDING)
-        assert SQL_PATH in AppSurface(app).paths()
 
 
 class TestUnboundMultiRoleRefusal:
@@ -244,10 +279,7 @@ class TestUnboundMultiRoleRefusal:
     ) -> None:
         """A mechanism that binds no role cannot guard a multi-role endpoint at startup."""
         config_path = fixture_project(
-            sql=sql_section(
-                {"enabled": True, "auth": "identity"},
-                allowed_roles=list(DEFAULT_ROLES),
-            ),
+            sql=sql_section(IDENTITY_SETTING, allowed_roles=list(DEFAULT_ROLES)),
             rest={"auth": roleless_mechanism.rest_auth},
         )
 
@@ -256,6 +288,8 @@ class TestUnboundMultiRoleRefusal:
 
         assert str(refused.value) == _UNBOUND_REFUSAL.format(reason=roleless_mechanism.reason)
 
+
+class TestSqlMountRefusals:
     @pytest.mark.parametrize(
         ("authenticator", "reason"),
         [
@@ -264,27 +298,20 @@ class TestUnboundMultiRoleRefusal:
         ],
         ids=["no_mechanism", "mechanism_without_roles"],
     )
-    def test_mount_refuses_with_the_one_template(
-        self, authenticator: Authenticator | None, reason: str
+    def test_mount_refuses_an_unbound_multi_role_endpoint_with_the_one_template(
+        self, authenticator: Authenticator | None, reason: str, sql_app: SqlApp
     ) -> None:
         """Any composition root, not only create_app, meets the same refusal."""
-        config = make(
-            SqlConfig,
-            connections={
-                "analytics": make(
-                    SqlConnectionConfig,
-                    allowed_roles=DEFAULT_ROLES,
-                    sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="identity"),
-                )
-            },
-        )
-
         with pytest.raises(ConfigError) as refused:
-            mount_sql_endpoints(
-                FastAPI(),
-                service=NullSqlQueryService(),
-                config=config,
-                authenticator=authenticator,
-            )
+            sql_app(_IDENTITY_CONFIG, authenticator=authenticator)
 
         assert str(refused.value) == _UNBOUND_REFUSAL.format(reason=reason)
+
+    def test_mount_refuses_an_identity_endpoint_whose_path_is_excluded(
+        self, sql_app: SqlApp
+    ) -> None:
+        """The exclusions are read when the endpoint is mounted, in every composition root."""
+        with pytest.raises(ConfigError) as refused:
+            sql_app(_IDENTITY_CONFIG, authenticator=ROLE_BINDING, excluded=(SQL_PATH,))
+
+        assert str(refused.value) == _EXCLUDED_REFUSAL.format(path=SQL_PATH)
