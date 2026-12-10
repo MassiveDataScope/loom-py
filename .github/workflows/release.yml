@@ -9,11 +9,11 @@ name: release
 # waiting before it. Every upload lives in this file: PyPI's and TestPyPI's
 # trusted publishers both name it, each bound to its own environment.
 #
-# Only the run that created a release knows it did. A release run that fails
-# after the tag is finished with "Re-run failed jobs", never "Re-run all jobs":
-# a full re-run builds the tag as if it were a dev build, which dev-publish
-# refuses. If release-please itself failed after tagging, delete the GitHub
-# release and the tag, then re-run.
+# A run knows its release from release-please or, when re-run, from the release
+# tag on its own commit, so re-running a release run that failed finishes the
+# upload. Release tags are immutable; if release-please failed after tagging,
+# label the merged release pull request `autorelease: tagged` in place of
+# `autorelease: pending`.
 #
 # A release/X.Y branch, cut from a tag only when an older line needs a fix that
 # master cannot ship yet, gets its own release pull request and releases the
@@ -36,9 +36,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      created: ${{ steps.release.outputs.release_created }}
       tag: ${{ steps.release.outputs.tag_name }}
-      version: ${{ steps.release.outputs.version }}
     steps:
       # The branch's own release-please-config.json decides; a release branch
       # must say its releases are not the latest, or a 12.1 fix would become the
@@ -80,22 +78,50 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
+  # The release this push made: the tag release-please just created, or, on a
+  # re-run, the release tag on this commit; empty for any other push. It runs
+  # when release-please failed too, so a release it tagged before failing ships.
+  release:
+    needs: release-please
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: The release tag of this commit
+        id: tag
+        env:
+          CREATED: ${{ needs.release-please.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$CREATED"
+          if [ -z "$tag" ]; then
+            tag="$(git ls-remote --tags "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
+              | awk -v sha="$GITHUB_SHA" '$1 == sha {sub("refs/tags/", "", $2); sub("\\^\\{\\}$", "", $2); print $2}' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
   # hatch-vcs reads the version from the tag, so a release build checks out the
   # tag and refuses a distribution that carries any other version. Any other
   # push builds the commit: its distance from the last tag makes a unique dev
   # version.
   build:
-    needs: release-please
+    needs: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     env:
-      VERSION: ${{ needs.release-please.outputs.version }}
+      VERSION: ${{ needs.release.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
-          ref: ${{ needs.release-please.outputs.tag || github.sha }}
+          ref: ${{ needs.release.outputs.tag || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -117,7 +143,7 @@ jobs:
           fi
 
       - name: Require the built version to match the tag
-        if: ${{ needs.release-please.outputs.created == 'true' }}
+        if: ${{ needs.release.outputs.tag != '' }}
         run: |
           set -euo pipefail
           if [ ! -f "dist/loom_kernel-${VERSION}-py3-none-any.whl" ]; then
@@ -137,8 +163,8 @@ jobs:
           retention-days: 1
 
   released-guard:
-    needs: [release-please, build]
-    if: ${{ needs.release-please.outputs.created == 'true' }}
+    needs: [release, build]
+    if: ${{ needs.release.outputs.tag != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -146,7 +172,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
-          ref: ${{ needs.release-please.outputs.tag }}
+          ref: ${{ needs.release.outputs.tag }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -165,7 +191,7 @@ jobs:
       # and the floating major tag is never read as a version.
       - name: Released guard revisions are immutable against the previous release
         env:
-          TAG: ${{ needs.release-please.outputs.tag }}
+          TAG: ${{ needs.release.outputs.tag }}
         run: |
           set -euo pipefail
           previous_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "${TAG}^")"
@@ -206,8 +232,8 @@ jobs:
   # created no release ships, and only a dev version: a re-run of a release push
   # builds the tagged commit, whose version is the release itself.
   dev-publish:
-    needs: [release-please, build]
-    if: ${{ needs.release-please.outputs.created != 'true' && github.ref_name == 'master' }}
+    needs: [release, build]
+    if: ${{ needs.release.outputs.tag == '' && github.ref_name == 'master' }}
     runs-on: ubuntu-latest
     environment: testpypi
     timeout-minutes: 10
@@ -228,7 +254,7 @@ jobs:
           version="${wheel[0]#dist/loom_kernel-}"
           version="${version%-py3-none-any.whl}"
           if [[ "$version" != *.dev* ]]; then
-            echo "::error::${version} is a release version, not a dev build. A release run that failed after the tag is finished with Re-run failed jobs."
+            echo "::error::${version} is a release version, not a dev build. Re-running a release run builds its tag."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

@@ -55,8 +55,8 @@ jobs:
           enable-cache: true
 
       # A pull request may shrink the baseline, never grow it: recording a new
-      # diagnostic in it would pass the check below. The pull request and the
-      # merge queue test a merge commit whose first parent is the base branch.
+      # diagnostic in it would pass the check below. The commit a pull request or
+      # the merge queue tests has the base branch as its first parent.
       # Entries are compared per file, with the files the change renamed read
       # under their new path.
       - name: The baseline does not grow
@@ -69,7 +69,7 @@ jobs:
             exit 0
           fi
           git show HEAD^1:ty-baseline.json > "$RUNNER_TEMP/base-baseline.json"
-          renamed="$(git diff --name-status -M HEAD^1 HEAD | jq -Rn '[inputs | split("\t") | select(.[0] | startswith("R")) | {(.[1]): .[2]}] | add // {}')"
+          renamed="$(git diff -z --name-status -M --diff-filter=R HEAD^1 HEAD | jq -Rs 'split("\u0000") | [range(0; (length - 1) / 3 | floor) as $i | {(.[3 * $i + 1]): .[3 * $i + 2]}] | add // {}')"
           added="$(jq -rn --slurpfile base "$RUNNER_TEMP/base-baseline.json" --slurpfile candidate ty-baseline.json --argjson renamed "$renamed" '
             def counts($moved): [.files | to_entries[] | ($moved[.key] // .key) as $file | .value[] | [$file, .rule, .startColumn, .endColumn, .lineCount] | tojson] | group_by(.) | map({key: .[0], value: length}) | from_entries;
             ($base[0] | counts($renamed)) as $before

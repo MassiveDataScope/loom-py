@@ -171,10 +171,55 @@ class TestOnlyMasterMakesTheLatestRelease:
         assert passed is releases, output
 
 
+class TestARunKnowsItsRelease:
+    """A re-run finishes a release: it finds the release tag on its own commit."""
+
+    @pytest.mark.parametrize(
+        ("created", "tags", "expected"),
+        [
+            ("v12.0.0", [], "v12.0.0"),
+            ("", ["v12.0.0", "v12"], "v12.0.0"),
+            ("", ["v12"], ""),
+            ("", [], ""),
+        ],
+        ids=["just-created", "re-run", "major-tag-only", "no-release"],
+    )
+    def test_the_release_is_the_created_tag_or_the_tag_on_the_commit(
+        self, created: str, tags: list[str], expected: str, tmp_path: Path
+    ) -> None:
+        repository = GitRepository.create(tmp_path / "origin.git")
+        repository.commit(*tags)
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repository.path,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        passed, output = _run_step(
+            "release.yml",
+            "release",
+            "tag",
+            {
+                "CREATED": created,
+                "GITHUB_SHA": head,
+                "GITHUB_SERVER_URL": tmp_path.as_uri(),
+                "GITHUB_REPOSITORY": "origin",
+            },
+            tmp_path,
+        )
+        assert passed, output
+        assert f"tag={expected}\n" in output
+        assert f"version={expected.removeprefix('v')}\n" in output
+
+    def test_it_runs_when_release_please_failed(self) -> None:
+        assert _job("release.yml", "release")["if"] == "${{ !cancelled() }}"
+
+
 class TestTheBuildShipsTheTagOrTheCommit:
     def test_a_release_builds_its_tag_and_any_other_push_its_commit(self) -> None:
         checkout = _step_using("release.yml", "build", "actions/checkout")
-        assert checkout["with"]["ref"] == "${{ needs.release-please.outputs.tag || github.sha }}"
+        assert checkout["with"]["ref"] == "${{ needs.release.outputs.tag || github.sha }}"
         assert "if" not in _job("release.yml", "build")
 
     def test_a_release_distribution_of_another_version_is_refused(self) -> None:
@@ -184,7 +229,7 @@ class TestTheBuildShipsTheTagOrTheCommit:
 
     def test_only_a_release_meets_the_released_guard(self) -> None:
         guard = _job("release.yml", "released-guard")
-        assert guard["if"] == "${{ needs.release-please.outputs.created == 'true' }}"
+        assert guard["if"] == "${{ needs.release.outputs.tag != '' }}"
 
 
 class TestThePublishStaysHere:
@@ -337,17 +382,29 @@ class TestOneCiForEveryChange:
                 {"rename": ("a.py", "b.py"), "baseline": {"b.py": [DIAGNOSTIC]}},
                 True,
             ),
+            (
+                {"a.py": [DIAGNOSTIC]},
+                {"rename": ("a.py", "café.py"), "baseline": {"café.py": [DIAGNOSTIC]}},
+                True,
+            ),
             (None, {"baseline": {"a.py": [DIAGNOSTIC, DIAGNOSTIC]}}, True),
             ({"a.py": [DIAGNOSTIC]}, {"baseline": {"a.py": [DIAGNOSTIC, DIAGNOSTIC]}}, False),
             ({"a.py": [DIAGNOSTIC]}, {"baseline": {"c.py": [DIAGNOSTIC]}}, False),
+            (
+                {"a.py": [DIAGNOSTIC]},
+                {"baseline": {"a.py": [{**DIAGNOSTIC, "startColumn": 5}]}},
+                False,
+            ),
         ],
         ids=[
             "unchanged",
             "fixed",
             "file-renamed",
+            "file-renamed-non-ascii",
             "first-baseline",
             "grown",
             "moved-to-another-file",
+            "swapped-in-the-same-file",
         ],
     )
     def test_a_pull_request_never_records_a_new_ty_diagnostic(
@@ -416,10 +473,8 @@ class TestEveryOtherPushShipsADevBuild:
 
     def test_it_ships_only_when_a_push_to_master_created_no_release(self) -> None:
         job = _job("release.yml", "dev-publish")
-        assert job["needs"] == ["release-please", "build"]
-        assert job["if"] == (
-            "${{ needs.release-please.outputs.created != 'true' && github.ref_name == 'master' }}"
-        )
+        assert job["needs"] == ["release", "build"]
+        assert job["if"] == "${{ needs.release.outputs.tag == '' && github.ref_name == 'master' }}"
         assert job["environment"] == "testpypi"
 
     def test_a_release_version_never_ships_as_a_dev_build(self, tmp_path: Path) -> None:
