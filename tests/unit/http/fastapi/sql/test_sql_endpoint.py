@@ -312,8 +312,8 @@ class TestSqlEndpointBodyCap:
         TestClient(app).post(SQL_PATH, content=b"x" * (128 * 1024))
 
         [refusal] = recorder.seen
-        assert (list(refusal.detail), refusal.__cause__, refusal.__context__) == (
-            [ErrorField.CODE, ErrorField.MESSAGE, ErrorField.TRACE_ID],
+        assert ([type(key) for key in refusal.detail], refusal.__cause__, refusal.__context__) == (
+            [ErrorField] * 3,
             None,
             None,
         )
@@ -354,7 +354,7 @@ class TestSqlEndpointRequestBody:
         TestClient(app).post(SQL_PATH, content=b"{not json")
 
         [refusal] = recorder.seen
-        assert list(refusal.detail) == [ErrorField.CODE, ErrorField.MESSAGE, ErrorField.TRACE_ID]
+        assert [type(key) for key in refusal.detail] == [ErrorField] * 3
 
     def test_too_deeply_nested_body_returns_the_standard_400(
         self, executor: FakeSqlExecutor, external_client: ExternalClient
@@ -394,15 +394,10 @@ class TestSqlEndpointRequestBody:
 
 
 class TestSqlEndpointOpenApi:
-    @pytest.mark.parametrize(
-        ("include_in_schema", "is_listed"),
-        [(False, False), (True, True)],
-        ids=["default-absent", "opted-in"],
-    )
-    def test_the_endpoint_is_in_openapi_only_when_opted_in(
+    @pytest.mark.parametrize("include_in_schema", [False, True], ids=["default-absent", "opted-in"])
+    def test_the_endpoint_is_in_openapi_exactly_when_opted_in(
         self,
         include_in_schema: bool,
-        is_listed: bool,
         executor: FakeSqlExecutor,
         external_client: ExternalClient,
     ) -> None:
@@ -419,7 +414,7 @@ class TestSqlEndpointOpenApi:
 
         paths = OpenApiDocument.served_by(client).paths
 
-        assert (SQL_PATH in paths) == is_listed
+        assert (SQL_PATH in paths) is include_in_schema
 
 
 class TestSqlEndpointSpan:

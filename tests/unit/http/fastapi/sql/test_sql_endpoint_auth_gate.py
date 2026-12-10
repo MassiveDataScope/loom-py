@@ -4,7 +4,7 @@ These tests drive :func:`loom.http.fastapi.app.create_app` over a fixture
 project. ``create_app`` must not open any network connection: the ClickHouse
 registry is only entered during the app lifespan, which these tests never start.
 
-:class:`TestSqlMountRefusals` mounts a
+:class:`TestSqlExposureRefusals` builds and mounts a
 :class:`~loom.http.fastapi.sql.exposure.SqlExposure` directly: the same
 invariants must hold for a hand-written composition root, where no YAML gate
 ever runs.
@@ -13,23 +13,31 @@ ever runs.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
 
 from loom.core.config.errors import ConfigError
-from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.core.stores.sql.service import NullSqlQueryService
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.app import create_app
+from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi.sql.exposure import SqlExposure
 from loom.testing import make
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.openapi import AppSurface
-from tests.helpers.sql import DEFAULT_ROLES
+from tests.helpers.sql import DEFAULT_ROLES, make_sql_config
 from tests.unit.http.doubles import JwtSection
 from tests.unit.http.fastapi.sql.doubles import (
+    EXTERNAL_CONNECTION,
     EXTERNAL_SETTING,
+    IDENTITY_ENDPOINT,
     IDENTITY_SETTING,
+    NO_OBSERVABILITY,
     ROLE_BINDING,
     ROLELESS,
     SQL_PATH,
@@ -56,9 +64,7 @@ _IDENTITY_CONFIG = make(
     SqlConfig,
     connections={
         "analytics": make(
-            SqlConnectionConfig,
-            allowed_roles=DEFAULT_ROLES,
-            sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="identity"),
+            SqlConnectionConfig, allowed_roles=DEFAULT_ROLES, sql_endpoint=IDENTITY_ENDPOINT
         )
     },
 )
@@ -106,10 +112,7 @@ class TestSqlEndpointMounting:
         app = create_app(config_path)
 
         middleware = [entry.cls for entry in app.user_middleware]
-        assert (SQL_PATH in AppSurface(app).paths(), AuthenticationMiddleware in middleware) == (
-            True,
-            True,
-        )
+        assert SQL_PATH in AppSurface(app).paths() and AuthenticationMiddleware in middleware
 
     def test_an_enabled_endpoint_without_auth_is_not_mounted(
         self, fixture_project: ProjectFactory, sql_section: SqlSection
@@ -289,23 +292,28 @@ class TestUnboundMultiRoleRefusal:
         assert str(refused.value) == _UNBOUND_REFUSAL.format(reason=roleless_mechanism.reason)
 
 
-class TestSqlMountRefusals:
-    @pytest.mark.parametrize(
-        ("authenticator", "reason"),
-        [
-            (None, "no authentication mechanism is configured"),
-            (ROLELESS, "the 'accepting' authentication mechanism provides none"),
-        ],
-        ids=["no_mechanism", "mechanism_without_roles"],
-    )
-    def test_mount_refuses_an_unbound_multi_role_endpoint_with_the_one_template(
-        self, authenticator: Authenticator | None, reason: str, sql_app: SqlApp
+class TestSqlExposureRefusals:
+    def test_building_an_identity_endpoint_without_authentication_is_refused(self) -> None:
+        """Every exposure is guarded at construction, a hand-built one included."""
+        with pytest.raises(ConfigError) as refused:
+            SqlExposure(_IDENTITY_CONFIG, ResolvedAuth.unauthenticated())
+
+        assert str(refused.value) == (
+            "SQL connection 'analytics': the endpoint requires a verified caller but the "
+            "application configures no authentication. Add the 'app.rest.auth.jwt' section "
+            "or pass create_app(authenticator=...)."
+        )
+
+    def test_building_an_unbound_multi_role_endpoint_is_refused_with_the_one_template(
+        self, sql_app: SqlApp
     ) -> None:
         """Any composition root, not only create_app, meets the same refusal."""
         with pytest.raises(ConfigError) as refused:
-            sql_app(_IDENTITY_CONFIG, authenticator=authenticator)
+            sql_app(_IDENTITY_CONFIG, authenticator=ROLELESS)
 
-        assert str(refused.value) == _UNBOUND_REFUSAL.format(reason=reason)
+        assert str(refused.value) == _UNBOUND_REFUSAL.format(
+            reason="the 'accepting' authentication mechanism provides none"
+        )
 
     def test_mount_refuses_an_identity_endpoint_whose_path_is_excluded(
         self, sql_app: SqlApp
@@ -315,3 +323,42 @@ class TestSqlMountRefusals:
             sql_app(_IDENTITY_CONFIG, authenticator=ROLE_BINDING, excluded=(SQL_PATH,))
 
         assert str(refused.value) == _EXCLUDED_REFUSAL.format(path=SQL_PATH)
+
+    def test_mount_after_the_exclusions_were_verified_is_refused(self) -> None:
+        """A route added once ``verify`` ran would never be checked against the exclusions."""
+        auth = ResolvedAuth.unauthenticated()
+        app = FastAPI()
+        auth.exclusions.verify(app)
+        exposure = SqlExposure(make_sql_config(analytics=EXTERNAL_CONNECTION), auth)
+
+        with pytest.raises(ConfigError) as refused:
+            exposure.mount_on(app, NullSqlQueryService(), NO_OBSERVABILITY)
+
+        assert str(refused.value) == (
+            "Authentication exclusions are closed once verified: SQL endpoints mounted now "
+            "would not be checked against them."
+        )
+
+
+class TestSqlStartupWarningLocation:
+    def test_a_direct_mount_warns_at_its_caller(self, sql_app: SqlApp) -> None:
+        """A hand composition is pointed at its own ``mount_on`` call (the fixture here)."""
+        with pytest.warns(UserWarning, match=SQL_PATH) as warned:
+            sql_app(make_sql_config(analytics=EXTERNAL_CONNECTION))
+
+        assert Path(warned[-1].filename).name == "conftest.py"
+
+    def test_create_app_warns_at_the_runtime_mount(
+        self, fixture_project: ProjectFactory, sql_section: SqlSection
+    ) -> None:
+        """``create_app`` is pointed at the composition root mounting SQL; its notice comes last."""
+        config_path = fixture_project(sql=sql_section(EXTERNAL_SETTING))
+
+        with pytest.warns(UserWarning, match=SQL_PATH) as warned:
+            create_app(config_path)
+
+        notice = warned[-1]
+        assert (Path(notice.filename).parts[-2:], str(notice.message).partition(" (")[0]) == (
+            ("fastapi", "runtime.py"),
+            f"SQL endpoint mounted at {SQL_PATH}",
+        )

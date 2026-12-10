@@ -37,25 +37,39 @@ class SqlExposure:
     config: SqlConfig
     auth: ResolvedAuth
 
+    def __post_init__(self) -> None:
+        """Refuse endpoints the authentication cannot guard, however the object is built.
+
+        Raises:
+            ConfigError: When an identity-bound endpoint has no authentication
+                or, under JWT, no audience, or a multi-role connection has no
+                mechanism binding its roles to the caller identity.
+        """
+        for name in self.config.mounted_endpoints():
+            connection = self.config.connections[name]
+            authenticator = self.auth.authenticator
+            if connection.sql_endpoint.is_identity_bound:
+                subject = f"SQL connection {name!r}"
+                authenticator = self.auth.require_authenticator(subject)
+                self.auth.require_jwt_audience(subject)
+            connection.require_identity_binding(name, authenticator)
+
     @classmethod
     def from_config(cls, ctx: ConfigContext, auth: ResolvedAuth) -> SqlExposure | None:
-        """Read the ``sql:`` section and refuse endpoints *auth* cannot guard.
+        """Read the ``sql:`` section and build its exposure.
 
         Returns:
             ``None`` when the application declares no ``sql:`` section.
 
         Raises:
-            ConfigError: When the section holds a retired key, or an
-                identity-bound endpoint has no authentication, no JWT audience
-                or no mechanism binding the roles of a multi-role connection.
+            ConfigError: When the section holds a retired key, or for any
+                reason the constructor refuses it.
         """
         reject_retired_sql_keys(ctx.raw(ConfigSection.SQL))
         config = ctx.section_optional(ConfigSection.SQL, SqlConfig)
         if config is None:
             return None
-        exposure = cls(config, auth)
-        exposure._require_guarded()
-        return exposure
+        return cls(config, auth)
 
     def mount_on(
         self, app: FastAPI, service: SqlQueryService, observability: Observability
@@ -63,40 +77,30 @@ class SqlExposure:
         """Mount one endpoint per opted-in connection on *app*, then warn about each.
 
         The exclusions are read here, at mount: an identity-bound endpoint must
-        not be one of them. Every composition root, a hand-written one included,
-        meets these refusals.
+        not be one of them. They must still be open: a route added after
+        :meth:`~loom.http.fastapi.auth.exclusions.AuthExclusions.verify` (after
+        ``create_app`` returns) is never checked against them. The startup
+        warnings name the caller of this method.
 
         Raises:
-            ConfigError: When the path of an identity-bound endpoint is excluded
-                from authentication, or a multi-role connection has no mechanism
-                binding its roles to the caller identity.
+            ConfigError: When the exclusions were already verified, or the path
+                of an identity-bound endpoint is excluded from authentication.
         """
-        authenticator = self.auth.authenticator
+        exclusions = self.auth.exclusions
+        exclusions.require_open("SQL endpoints mounted now would not be checked against them")
         for name in self.config.mounted_endpoints():
             connection = self.config.connections[name]
             endpoint = connection.sql_endpoint
             if endpoint.is_identity_bound:
-                self.auth.exclusions.refuse(f"SQL connection {name!r}", endpoint.mount_path(name))
-            connection.require_identity_binding(name, authenticator)
+                exclusions.refuse(f"SQL connection {name!r}", endpoint.mount_path(name))
             SqlEndpoint(
                 name=name,
                 connection=connection,
                 service=service,
                 observability=observability,
-                bound_mechanism=connection.bound_mechanism(authenticator),
+                bound_mechanism=connection.bound_mechanism(self.auth.authenticator),
             ).mount_on(app)
         self._warn()
-
-    def _require_guarded(self) -> None:
-        """Enforce the composition gates of every mounted identity-bound endpoint."""
-        for name in self.config.mounted_endpoints():
-            connection = self.config.connections[name]
-            if not connection.sql_endpoint.is_identity_bound:
-                continue
-            subject = f"SQL connection {name!r}"
-            authenticator = self.auth.require_authenticator(subject)
-            self.auth.require_jwt_audience(subject)
-            connection.require_identity_binding(name, authenticator)
 
     def _warn(self) -> None:
         """Emit the startup warnings for enabled SQL endpoints."""
@@ -108,7 +112,7 @@ class SqlExposure:
                 warnings.warn(
                     f"SQL connection {name!r} has an enabled endpoint with 'readonly: false' — "
                     "callers can mutate data through it. Ensure this is intentional.",
-                    stacklevel=4,
+                    stacklevel=3,
                 )
             if not endpoint.is_mounted:
                 continue
@@ -122,7 +126,7 @@ class SqlExposure:
                 "identity binding: "
                 f"{_role_exposure_notice(bound, len(connection.allowed_roles))}"
                 f"{self.auth.roles_source_detail(bound)}.",
-                stacklevel=4,
+                stacklevel=3,
             )
 
 

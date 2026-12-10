@@ -7,6 +7,8 @@ from collections.abc import Callable
 
 import pytest
 from fastapi import FastAPI
+from starlette.responses import PlainTextResponse
+from starlette.routing import Mount, Route
 
 from loom.core.config.errors import ConfigError
 from loom.http.auth.middleware import AuthenticationMiddleware
@@ -132,8 +134,22 @@ class TestAuthExclusions:
         ):
             exclusions.verify(guarded_app)
 
+    @pytest.mark.parametrize(
+        ("second_route", "declared"),
+        [
+            (
+                Route(METRICS_PATH, PlainTextResponse("ok"), methods=["POST"], name="ingest"),
+                "'ingest' (POST)",
+            ),
+            (
+                Mount(METRICS_PATH, app=PlainTextResponse("ok"), name="exporter"),
+                "'exporter' (every method)",
+            ),
+        ],
+        ids=["route", "mount"],
+    )
     def test_an_exclusion_two_literal_routes_declare_aborts_startup(
-        self, exclusions: AuthExclusions, shared_literal_app: FastAPI
+        self, declared: str, exclusions: AuthExclusions, shared_literal_app: FastAPI
     ) -> None:
         """The middleware excludes a path for every method, so it opens every route declaring it."""
         with pytest.raises(
@@ -141,7 +157,7 @@ class TestAuthExclusions:
             match="^"
             + re.escape(
                 "Authentication excludes '/metrics', but 2 routes declare that path: "
-                "'scrape' (GET), 'ingest' (POST): the exclusion would answer every one of "
+                f"'scrape' (GET), {declared}: the exclusion would answer every one of "
                 "them without any credentials. Remove it from 'exclude_paths', or declare "
                 "the other routes under another path."
             )

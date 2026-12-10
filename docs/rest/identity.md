@@ -437,7 +437,9 @@ itself for the readiness probe to stay anonymous.
 Exclusions are matched by the **router**, not by string comparison. A route declared
 as `/{tenant}` answers `/openapi.json` too, so excluding the schema would serve a
 business route with no credentials at all. `create_app` walks the registered routes at
-startup and refuses to boot when an exclusion is captured that way.
+startup and refuses to boot when an exclusion is captured that way. An excluded path
+declared by more than one route (another method, a mount) aborts startup as well,
+because the exclusion would open every one of them.
 ```
 
 An authenticated application that still publishes its OpenAPI document anonymously

@@ -35,6 +35,9 @@ SELECT_ONE = {"sql": "SELECT 1"}
 EXTERNAL_ENDPOINT = make(SqlEndpointConfig, enabled=True, auth="external")
 """An endpoint in the single-role ``auth: external`` shape."""
 
+IDENTITY_ENDPOINT = make(SqlEndpointConfig, enabled=True, auth="identity")
+"""An endpoint whose roles are bound to the verified caller identity."""
+
 NO_OBSERVABILITY = Observability.noop()
 """The runtime of an endpoint whose spans no test reads."""
 

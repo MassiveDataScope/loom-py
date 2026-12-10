@@ -5,14 +5,23 @@
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
-  `ResolvedAuth`. The refusal of an identity-bound SQL endpoint whose path is in
-  `exclude_paths` now runs when the endpoint is mounted, so a hand-written
-  composition meets it too; `create_app` raises the same `ConfigError`, after
-  discovery instead of before it.
-  **Migration:** build `SqlExposure(sql_config, ResolvedAuth.unauthenticated())`
-  (or the application's resolved authentication) and call `mount_on`.
-- **http:** start-up refuses an excluded path declared by more than one route,
-  naming each route and its methods:
+  `ResolvedAuth`.
+  - Building `SqlExposure` refuses endpoints the authentication cannot guard, so a
+    hand-built one is checked like `create_app`'s: an identity-bound endpoint
+    without authentication or JWT audience, and a multi-role connection no
+    mechanism binds. The binding refusal now fails when the object is built (at
+    composition) instead of at mount, with the same message.
+  - `mount_on` refuses an identity-bound endpoint whose path is excluded from
+    authentication, so a hand-written composition meets that refusal too;
+    `create_app` raises the same `ConfigError`, after discovery instead of before.
+  - `mount_on` refuses to mount once the application's exclusions were verified:
+    routes added after `create_app` returns are never checked against them.
+  - A hand composition calling `mount_on` now gets the SQL start-up warnings,
+    pointed at its own call.
+  **Migration:** build `SqlExposure(sql_config, auth)` with the application's
+  resolved authentication and call `mount_on` before the exclusions are verified.
+- **http:** start-up refuses an excluded path declared by more than one top-level
+  route, a mount included, naming each route and its methods:
   ```
   Authentication excludes '/docs', but 2 routes declare that path: 'swagger_ui_html'
   (GET, HEAD), 'execute_sql_analytics' (POST): the exclusion would answer every one

@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Sequence
 
 from starlette.applications import Starlette
-from starlette.routing import Match, Route
+from starlette.routing import Match
 
 from loom.core.config.errors import ConfigError
 from loom.http.auth.config import DEFAULT_EXCLUDE_PATHS
@@ -59,7 +59,7 @@ class AuthExclusions:
         Raises:
             ConfigError: After :meth:`verify`.
         """
-        self._refuse_when_closed(paths)
+        self.require_open(f"{list(paths)!r} can no longer be served without credentials")
         self._paths.update(dict.fromkeys(paths))
 
     def open_by_default(self, *paths: str) -> None:
@@ -68,7 +68,7 @@ class AuthExclusions:
         Raises:
             ConfigError: After :meth:`verify`.
         """
-        self._refuse_when_closed(paths)
+        self.require_open(f"{list(paths)!r} can no longer be served without credentials")
         if not self._is_explicit:
             self._paths.update(dict.fromkeys(paths))
 
@@ -108,6 +108,8 @@ class AuthExclusions:
         business route, and so does a second route declaring the same literal path
         for another method, so startup aborts instead of shipping an
         unauthenticated hole.
+
+        Routes added to *app* after this call are not checked.
 
         Raises:
             ConfigError: When the ASGI stack of *app* is already built, for any
@@ -175,13 +177,20 @@ class AuthExclusions:
                 "stack is built: the authentication middleware has already copied them."
             )
 
-    def _refuse_when_closed(self, paths: tuple[str, ...]) -> None:
-        """Refuse opening *paths* once :meth:`verify` has run."""
+    def require_open(self, consequence: str) -> None:
+        """Refuse a change to the application once :meth:`verify` has run.
+
+        Routes and exclusions added after ``verify`` (after ``create_app``
+        returns) are never checked, so every surface asks before it mounts.
+
+        Args:
+            consequence: What would go unchecked, for the message.
+
+        Raises:
+            ConfigError: After :meth:`verify`.
+        """
         if self._is_closed:
-            raise ConfigError(
-                "Authentication exclusions are closed once verified: "
-                f"{list(paths)!r} can no longer be served without credentials."
-            )
+            raise ConfigError(f"Authentication exclusions are closed once verified: {consequence}.")
 
 
 def _templates_capturing(app: Starlette, path: str) -> list[str]:
@@ -204,9 +213,13 @@ def _templates_capturing(app: Starlette, path: str) -> list[str]:
 
 
 def _routes_declaring(app: Starlette, path: str) -> list[str]:
-    """The routes of *app* declared at the literal *path*, each named with its methods."""
+    """The top-level routes of *app* declared at the literal *path*, each named with its methods.
+
+    A mount answers every method, as ``reject_health_collision`` counts it.
+    """
     return [
-        f"{route.name!r} ({', '.join(sorted(route.methods or ()))})"
+        f"{getattr(route, 'name', None)!r} "
+        f"({', '.join(sorted(getattr(route, 'methods', None) or ('every method',)))})"
         for route in app.router.routes
-        if isinstance(route, Route) and route.path == path
+        if getattr(route, "path", None) == path
     ]

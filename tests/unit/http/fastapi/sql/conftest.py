@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
 from loom.core.stores.sql.abc import SqlColumn
-from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, SqlEndpointConfig
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.core.stores.sql.service import SqlQueryService
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.jwt import JwtAuthenticator
@@ -38,6 +38,7 @@ from tests.helpers.sql import (
 from tests.unit.http.doubles import ROLES_CLAIM, HmacConfig, JwtSection
 from tests.unit.http.fastapi.sql.doubles import (
     EXTERNAL_ENDPOINT,
+    IDENTITY_ENDPOINT,
     NO_OBSERVABILITY,
     ROLELESS,
     SELECT_ONE,
@@ -127,7 +128,7 @@ def roles_app(sql_app: SqlApp) -> RolesApp:
     ) -> FastAPI:
         settings: dict[str, Any] = {
             "allowed_roles": DEFAULT_ROLES,
-            "sql_endpoint": make(SqlEndpointConfig, enabled=True, auth="identity"),
+            "sql_endpoint": IDENTITY_ENDPOINT,
             **connection,
         }
         config = make(SqlConfig, connections={"analytics": make(SqlConnectionConfig, **settings)})
