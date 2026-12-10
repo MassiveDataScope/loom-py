@@ -4,27 +4,55 @@ name: release
 # date: the next version, from the Conventional Commit titles merged since the
 # last tag, and its CHANGELOG.md entry. Merging that pull request creates the
 # vX.Y.Z tag and the GitHub release, and the jobs below publish that tag to PyPI.
-# Any other push publishes the commit as a dev build to TestPyPI. Every upload
-# lives in this file: PyPI's and TestPyPI's trusted publishers both name it.
+# Any other push to master publishes the commit as a dev build to TestPyPI.
+# Every upload lives in this file: PyPI's and TestPyPI's trusted publishers both
+# name it.
+#
+# A release/X.Y branch, cut from a tag only when an older line needs a fix that
+# master cannot ship yet, gets its own release pull request and releases the
+# same way. Its releases are never GitHub's latest, and it ships no dev builds:
+# their versions would collide with master's.
 on:
   push:
-    branches: ["master"]
+    branches: ["master", "release/**"]
 
 permissions: {}
 
 concurrency:
-  group: release
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   release-please:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
       created: ${{ steps.release.outputs.release_created }}
       tag: ${{ steps.release.outputs.tag_name }}
       version: ${{ steps.release.outputs.version }}
     steps:
+      # The branch's own release-please-config.json decides; a release branch
+      # must say its releases are not the latest, or a 12.1 fix would become the
+      # repository's latest release over 13.0.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        if: ${{ github.ref_name != 'master' }}
+        with:
+          persist-credentials: false
+          sparse-checkout: release-please-config.json
+          sparse-checkout-cone-mode: false
+
+      - name: A release branch does not make the latest release
+        id: latest
+        if: ${{ github.ref_name != 'master' }}
+        run: |
+          set -euo pipefail
+          if ! jq -e '."make-latest" == false' release-please-config.json > /dev/null; then
+            echo "::error::release-please-config.json on ${GITHUB_REF_NAME} must set \"make-latest\": false."
+            exit 1
+          fi
+
       # The App token, not GITHUB_TOKEN, so the release pull request runs CI:
       # GitHub starts no workflow for an event GITHUB_TOKEN caused.
       - id: app-token
@@ -39,6 +67,7 @@ jobs:
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ steps.app-token.outputs.token }}
+          target-branch: ${{ github.ref_name }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
@@ -160,7 +189,7 @@ jobs:
   # release ships, so a version is never both a dev build and a release.
   dev-publish:
     needs: [release-please, build]
-    if: ${{ needs.release-please.outputs.created != 'true' }}
+    if: ${{ needs.release-please.outputs.created != 'true' && github.ref_name == 'master' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
