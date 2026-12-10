@@ -1,8 +1,10 @@
-"""``TurnCallbacks``: the commands, the failure mapping and the history check of one run."""
+"""``TurnCallbacks``: commands, failure mapping, history check and bounded steps of one run."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any
@@ -24,11 +26,11 @@ from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution._turn import TurnCallbacks
 from loom.core.command import Command
 from loom.core.errors import Forbidden
-from loom.core.identity import Identity
 from loom.core.model import loom_type
 from tests.helpers.ai import DEFAULT_USAGE
 from tests.helpers.loggers import CapturedLog
-from tests.unit.ai.execution.doubles import incident_triage_plan
+from tests.unit.ai.execution.conftest import GATED_TOOL_TIMEOUT_MS
+from tests.unit.ai.execution.doubles import GatedInvoker
 
 _ALL_HOOK_NAMES = frozenset({HOOK_OUTPUT_FIELD, HOOK_MESSAGES_FIELD, *HOOK_CONTEXT_FIELDS})
 _ALL_LOADER_NAMES = frozenset(CONVERSATION_CONTEXT_FIELDS)
@@ -47,18 +49,6 @@ class _StrictHookCommand(Command, frozen=True, kw_only=True, forbid_unknown_fiel
 
 class _StrictLoaderCommand(Command, frozen=True, kw_only=True, forbid_unknown_fields=True):
     conversation_id: str
-
-
-@pytest.fixture
-def turn() -> TurnCallbacks:
-    """One admitted run of a verified caller continuing a conversation."""
-    return TurnCallbacks(
-        plan=incident_triage_plan(),
-        identity=Identity(subject="user-1", roles=("analyst",), mechanism="test"),
-        interaction_id="int-1",
-        conversation_id="c-42",
-        invoker=None,
-    )
 
 
 def hook_command(
@@ -321,3 +311,48 @@ class TestHistory:
         """A ``str`` is never coerced to bytes."""
         with pytest.raises(TypeError, match="conversation loader"):
             bounded.history(_LOADER, "not bytes")
+
+
+class TestBoundedUnderRepeatedCancellation:
+    @pytest.mark.parametrize("times", [2, 3], ids=["twice", "three-times"])
+    async def test_completes_the_hook_once_when_the_consumer_is_cancelled_again(
+        self,
+        abandoned_hook: Callable[[int], Awaitable[asyncio.Future[object]]],
+        gated_invoker: GatedInvoker,
+        times: int,
+    ) -> None:
+        """Every further cancel of the consumer leaves the shielded hook running to its end."""
+        consumer = await abandoned_hook(times)
+        gated_invoker.gate.set()
+        await asyncio.wait({consumer})
+
+        assert gated_invoker.completed == 1
+
+    @pytest.mark.parametrize("times", [2, 3], ids=["twice", "three-times"])
+    async def test_reraises_the_cancellation_when_the_hook_completes(
+        self,
+        abandoned_hook: Callable[[int], Awaitable[asyncio.Future[object]]],
+        gated_invoker: GatedInvoker,
+        times: int,
+    ) -> None:
+        """The consumer still ends cancelled: the cancellation is deferred, never swallowed."""
+        consumer = await abandoned_hook(times)
+        gated_invoker.gate.set()
+        await asyncio.wait({consumer})
+
+        assert consumer.cancelled() is True
+
+    async def test_cuts_the_hook_at_the_deadline_when_it_outlives_tool_timeout_ms(
+        self,
+        abandoned_hook: Callable[[int], Awaitable[asyncio.Future[object]]],
+        gated_invoker: GatedInvoker,
+    ) -> None:
+        """A hook still running at ``tool_timeout_ms`` is cancelled then, not at a later cancel."""
+        deadline = asyncio.get_running_loop().time() + GATED_TOOL_TIMEOUT_MS / 1000
+
+        consumer = await abandoned_hook(3)
+        async with asyncio.timeout(5):
+            await asyncio.wait({consumer})
+        await asyncio.sleep(0)
+
+        assert gated_invoker.cancelled_at >= deadline

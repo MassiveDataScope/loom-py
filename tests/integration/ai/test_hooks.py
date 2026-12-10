@@ -8,10 +8,12 @@ recording unit of work.  No network, no database, no model.
 from __future__ import annotations
 
 import asyncio
+import functools
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
+import anyio
 import msgspec
 import pytest
 
@@ -792,17 +794,23 @@ class TestCancellationDuringTheHook:
         assert result.hook_result is not None
         assert len(recorder.calls) == 2
 
-    async def test_cancels_the_hook_when_the_consumer_is_cancelled_a_second_time(
+    async def test_commits_once_and_frees_the_slot_when_the_consumer_is_cancelled_twice(
         self,
         identity: Identity,
         recorder: Recorder,
         hook_deps: RecordingDepsFactory,
         container: LoomContainer,
     ) -> None:
-        """A second cancel while waiting for the hook to settle cuts the hook, not just the wait."""
+        """A second cancel while the hook runs is deferred like the first, never cutting it."""
         recorder.gate = asyncio.Event()
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
-        host = _host(engine, _hooked_plan(RecordAnswer), deps=hook_deps, container=container)
+        host = _host(
+            engine,
+            _hooked_plan(RecordAnswer),
+            deps=hook_deps,
+            container=container,
+            max_concurrent_runs=1,
+        )
 
         async with host:
             consumer = asyncio.create_task(host.run(_AGENT, "prompt", identity=identity))
@@ -810,12 +818,42 @@ class TestCancellationDuringTheHook:
             consumer.cancel()
             await asyncio.sleep(0)
             consumer.cancel()
+            recorder.gate.set()
             with pytest.raises(asyncio.CancelledError):
                 await consumer
-            await asyncio.sleep(0)
+            recorder.gate = None
+            await host.run(_AGENT, "prompt", identity=identity)
 
-        assert recorder.cancelled is True
-        assert hook_deps.uow.log == ["begin", "rollback"]
+        assert hook_deps.uow.log == ["begin", "commit", "begin", "commit"]
+
+    async def test_commits_once_and_frees_the_slot_when_an_anyio_scope_cancels_the_consumer(
+        self,
+        identity: Identity,
+        recorder: Recorder,
+        hook_deps: RecordingDepsFactory,
+        container: LoomContainer,
+    ) -> None:
+        """A cancelled scope re-cancels its task at every checkpoint, as a server on disconnect."""
+        recorder.gate = asyncio.Event()
+        engine = ScriptedEngine(script=default_script({"answer": "42"}))
+        host = _host(
+            engine,
+            _hooked_plan(RecordAnswer),
+            deps=hook_deps,
+            container=container,
+            max_concurrent_runs=1,
+        )
+
+        async with host:
+            async with anyio.create_task_group() as group:
+                group.start_soon(functools.partial(host.run, _AGENT, "prompt", identity=identity))
+                await recorder.entered.wait()
+                group.cancel_scope.cancel()
+                asyncio.get_running_loop().call_later(0.05, recorder.gate.set)
+            recorder.gate = None
+            await host.run(_AGENT, "prompt", identity=identity)
+
+        assert hook_deps.uow.log == ["begin", "commit", "begin", "commit"]
 
 
 # ---------------------------------------------------------------------------
