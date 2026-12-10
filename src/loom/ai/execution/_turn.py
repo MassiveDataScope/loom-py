@@ -322,7 +322,7 @@ class TurnCallbacks:
             while not task.done() and (remaining := deadline - loop.time()) > 0:
                 try:
                     await asyncio.wait({task}, timeout=remaining)
-                except asyncio.CancelledError as cancellation:
+                except asyncio.CancelledError as cancellation:  # NOSONAR S7497
                     consumer_left = consumer_left or cancellation
         self._account(task, call)
         return consumer_left
