@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -27,10 +28,10 @@ class TestServe:
                 id="defaults",
             ),
             pytest.param(
-                ["conf", "--env", "staging", "--host", "0.0.0.0", "--port", "9000"]
+                [".", "--env", "staging", "--host", "0.0.0.0", "--port", "9000"]
                 + ["--workers", "3", "--reload"],
                 {"host": "0.0.0.0", "port": 9000, "workers": 3, "reload": True},
-                {"LOOM_CONFIG_DIR": "conf", "LOOM_ENV": "staging"},
+                {"LOOM_CONFIG_DIR": ".", "LOOM_ENV": "staging"},
                 id="every-option",
             ),
         ],
@@ -50,13 +51,23 @@ class TestServe:
         ]
         assert server.seen_variables == variables
 
-    def test_a_configuration_error_is_one_line(self, server: RecordingServer) -> None:
-        server.raises = ConfigError("unknown environment 'bogus'")
+    def test_a_configuration_error_is_one_line_on_stderr(self, server: RecordingServer) -> None:
+        server.raises = ConfigError("the configuration is broken")
 
-        result = runner.invoke(app, ["serve", "conf"])
+        result = runner.invoke(app, ["serve", "."])
 
         assert result.exit_code == 1
-        assert result.output == "unknown environment 'bogus'\n"
+        assert (result.stdout, result.stderr) == ("", "the configuration is broken\n")
+
+    def test_a_configuration_that_does_not_load_stops_the_real_server(self, tmp_path: Path) -> None:
+        (tmp_path / "base.yaml").write_text("observability: {}\n", encoding="utf-8")
+
+        result = runner.invoke(app, ["serve", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert result.stdout == ""
+        assert result.stderr.startswith("app.name is required")
+        assert result.stderr.count("\n") == 1
 
     def test_serve_names_the_missing_extra(
         self, server: RecordingServer, without_uvicorn: None
@@ -64,5 +75,32 @@ class TestServe:
         result = runner.invoke(app, ["serve"])
 
         assert result.exit_code == 1
-        assert result.output == 'loom serve needs the rest extra: pip install "loom-kernel[rest]"\n'
+        assert (result.stdout, result.stderr) == (
+            "",
+            'loom serve needs the rest extra: pip install "loom-kernel[rest]"\n',
+        )
+        assert server.calls == []
+
+    def test_another_missing_module_is_not_reported_as_the_extra(
+        self, uvicorn_missing_a_dependency: str
+    ) -> None:
+        result = runner.invoke(app, ["serve"])
+
+        assert isinstance(result.exception, ModuleNotFoundError)
+        assert result.exception.name == uvicorn_missing_a_dependency
+
+    @pytest.mark.parametrize(
+        ("arguments", "refusal"),
+        [
+            pytest.param(["--env", "bogus"], "'bogus' is not one of", id="unknown-environment"),
+            pytest.param(["no-such-directory"], "does not exist", id="missing-directory"),
+        ],
+    )
+    def test_the_common_mistakes_are_refused_before_the_server_starts(
+        self, server: RecordingServer, arguments: list[str], refusal: str
+    ) -> None:
+        result = runner.invoke(app, ["serve", *arguments])
+
+        assert result.exit_code == 2
+        assert refusal in result.output
         assert server.calls == []

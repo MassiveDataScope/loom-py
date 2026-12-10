@@ -24,8 +24,10 @@ INSTALL_HINT: Final = 'loom serve needs the rest extra: pip install "loom-kernel
 ConfigDirArgument = Annotated[
     Path | None,
     typer.Argument(
+        exists=True,
+        file_okay=False,
         help="Configuration directory (base.yaml plus the overlay); "
-        "defaults to LOOM_CONFIG_DIR, else ./config."
+        "defaults to LOOM_CONFIG_DIR, else ./config.",
     ),
 ]
 
@@ -39,14 +41,16 @@ def serve(
         int,
         typer.Option(
             help="Worker processes. With more than one, the supervising process logs "
-            "nothing below WARNING, so the line with the bound address is not shown."
+            "nothing below WARNING, so the line with the bound address is not shown, and "
+            "a configuration that fails to load makes it respawn the workers forever."
         ),
     ] = 1,
     reload: Annotated[
         bool,
         typer.Option(
             help="Restart on source changes, for development. The supervising process logs "
-            "nothing below WARNING, so the line with the bound address is not shown."
+            "nothing below WARNING, so the line with the bound address is not shown, and "
+            "a configuration that fails to load makes it hang instead of exiting."
         ),
     ] = False,
 ) -> None:

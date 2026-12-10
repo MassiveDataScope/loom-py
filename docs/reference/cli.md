@@ -31,6 +31,12 @@ With `--workers` above one, or with `--reload`, the supervising process logs
 nothing below `WARNING`, so the line with the bound address is not shown; the
 served application logs in loom's format.
 
+With either option, a configuration that fails to load does not stop the
+command: uvicorn's supervisor respawns the failing workers forever, and the
+reloader hangs. Without them, `loom serve` fails once with the one-line error.
+The two common causes are refused before uvicorn starts: an `--env` that is not
+an environment, and a configuration directory that does not exist.
+
 Any other server option (timeouts, TLS, proxy headers) is uvicorn's: run
 `uvicorn --factory loom.http.fastapi.app:create_app` with the same
 `LOOM_CONFIG_DIR` and `LOOM_ENV` variables.

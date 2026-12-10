@@ -149,11 +149,11 @@ class TestCheckDeploy:
         assert result.exit_code == 0, result.output
         assert "silenced: loom.rest.E001" in result.output
 
-    def test_an_unknown_environment_fails_naming_the_valid_ones(self, tmp_path: Path) -> None:
+    def test_an_unknown_environment_is_refused_at_parse_time(self, tmp_path: Path) -> None:
         result = runner.invoke(app, ["check", "--deploy", "--env", "prod", str(_project(tmp_path))])
 
-        assert result.exit_code == 1
-        assert "production, staging, development, test" in result.output
+        assert result.exit_code == 2
+        assert "'prod' is not one of" in result.output
 
     def test_without_deploy_the_command_says_what_it_needs(self, tmp_path: Path) -> None:
         result = runner.invoke(app, ["check", str(_project(tmp_path))])

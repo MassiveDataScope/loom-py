@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -33,8 +34,7 @@ class RecordingServer:
 def server(monkeypatch: pytest.MonkeyPatch) -> RecordingServer:
     """Replace the uvicorn entry point; the variables ``loom serve`` exports are undone after."""
     for name in (CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE):
-        monkeypatch.setenv(name, "")
-        monkeypatch.delenv(name)
+        monkeypatch.delenv(name, raising=False)
     recording = RecordingServer()
     monkeypatch.setattr(uvicorn, "run", recording)
     return recording
@@ -44,3 +44,18 @@ def server(monkeypatch: pytest.MonkeyPatch) -> RecordingServer:
 def without_uvicorn(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make ``import uvicorn`` fail as it does when the rest extra is not installed."""
     monkeypatch.setitem(sys.modules, "uvicorn", None)
+
+
+@pytest.fixture
+def uvicorn_missing_a_dependency(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Make ``import uvicorn`` fail on a module of its own, as a broken install does.
+
+    Returns:
+        The name of the missing module.
+    """
+    missing = "uvicorn_dependency_not_installed"
+    (tmp_path / "uvicorn").mkdir()
+    (tmp_path / "uvicorn" / "__init__.py").write_text(f"import {missing}\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "uvicorn")
+    return missing
