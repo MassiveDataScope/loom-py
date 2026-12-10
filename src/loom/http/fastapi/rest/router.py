@@ -364,7 +364,7 @@ class RouteBinding:
         """Lock *route*, the one serving this binding, when it requires a caller.
 
         The lock answers before the route resolves its path parameters,
-        query or body (:meth:`~loom.http.auth.middleware.RequestCaller.locked`).
+        query or body (:meth:`~loom.http.auth.middleware.RequestCaller.locked_app`).
         """
         if self.is_locked:
             route.app = RequestCaller.locked_app(route.app, self.compiled_route.full_path)

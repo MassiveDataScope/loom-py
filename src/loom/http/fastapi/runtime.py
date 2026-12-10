@@ -237,8 +237,6 @@ class PrometheusMetrics:
 
 _MiddlewareClass = Any
 
-_AGENTS_PREFIX = "/agents"
-
 
 @dataclasses.dataclass(frozen=True)
 class CompiledApi:
@@ -408,7 +406,7 @@ class RestDeclaration:
             return
         from loom.http.fastapi.agents.endpoints import AgentExposure
 
-        AgentExposure(host, config, self.auth, observability, _AGENTS_PREFIX).mount_on(app)
+        AgentExposure(host, config, self.auth, observability).mount_on(app)
         if config.a2a is None:
             return
         from loom.http.fastapi.a2a.server import A2AExposure

@@ -9,6 +9,8 @@ from fastapi import FastAPI
 
 from loom.core.config.errors import ConfigError
 from loom.http.fastapi.app import create_app
+from loom.http.fastapi.auth.wiring import ResolvedAuth
+from tests.helpers.authenticators import RefusingAuthenticator
 from tests.unit.http.doubles import HmacConfig
 from tests.unit.http.fastapi.auth.doubles import UnresolvedClaimsProject
 
@@ -61,3 +63,12 @@ class TestDeployedClaims:
         app = create_app(config, environment=environment)
 
         assert isinstance(app, FastAPI)
+
+
+class TestGuard:
+    def test_a_private_path_that_names_no_route_is_refused(self) -> None:
+        """A path left unlocked would serve without credentials, so start-up fails."""
+        auth = ResolvedAuth(RefusingAuthenticator(), jwt_config=None)
+
+        with pytest.raises(ConfigError, match=re.escape("No route to lock at /missing.")):
+            auth.guard(FastAPI(), ("/missing",), is_public=False)
