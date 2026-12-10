@@ -8,7 +8,7 @@ name: pr-title
 # included, meets the same rules.
 on:
   pull_request:
-    branches: ["master", "release/**"]
+    branches: ["master", "release/**", "multifeature/hexagonal-arch"]
     types: [opened, edited, synchronize, reopened, labeled, unlabeled]
   merge_group:
 
