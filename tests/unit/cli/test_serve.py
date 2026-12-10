@@ -105,3 +105,39 @@ class TestServe:
         assert result.exit_code == 2
         assert refusal in result.output
         assert server.calls == []
+
+    @pytest.mark.parametrize(
+        ("workers", "base_yaml", "warned"),
+        [
+            pytest.param(
+                2,
+                "observability: {prometheus: {enabled: true}}\n",
+                True,
+                id="several-workers-with-metrics",
+            ),
+            pytest.param(
+                1, "observability: {prometheus: {enabled: true}}\n", False, id="one-worker"
+            ),
+            pytest.param(
+                2, "observability: {prometheus: {enabled: false}}\n", False, id="metrics-disabled"
+            ),
+            pytest.param(2, "observability: [not, a, section]\n", False, id="config-does-not-load"),
+        ],
+    )
+    def test_several_workers_with_metrics_warn_once_on_stderr(
+        self, server: RecordingServer, tmp_path: Path, workers: int, base_yaml: str, warned: bool
+    ) -> None:
+        (tmp_path / "base.yaml").write_text(base_yaml, encoding="utf-8")
+
+        result = runner.invoke(app, ["serve", str(tmp_path), "--workers", str(workers)])
+
+        assert result.exit_code == 0, result.output
+        assert result.stdout == ""
+        assert result.stderr == (
+            "warning: with --workers 2, each worker keeps its own Prometheus metrics, so a "
+            "scrape answers with the numbers of one worker only; run one worker per container "
+            "and scale with replicas.\n"
+            if warned
+            else ""
+        )
+        assert len(server.calls) == 1

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import msgspec
 
+from loom.core.config import ConfigContext, ConfigSection
 from loom.core.config.observability import OtelConfig
 from loom.core.logger.settings import LogSettings
 from loom.core.model import LoomFrozenStruct
@@ -129,6 +130,15 @@ class ObservabilityConfig(LoomFrozenStruct, frozen=True, kw_only=True):
         default_factory=PrometheusObservabilityConfig
     )
     execution_observers: tuple[str, ...] = ()
+
+    @classmethod
+    def from_context(cls, ctx: ConfigContext) -> ObservabilityConfig:
+        """Read the ``observability`` section of *ctx*; the defaults when it is absent.
+
+        Raises:
+            ConfigError: When the section does not convert.
+        """
+        return ctx.section_or_default(ConfigSection.OBSERVABILITY, cls, cls())
 
 
 __all__ = [
