@@ -17,7 +17,7 @@ on:
 # A pull request cancels its own older run. A merge queue entry and a push run
 # once per commit, so a push never cancels the run validating the commit before it.
 concurrency:
-  group: ci-pr-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
+  group: ci-pr-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # The Python whose results feed coverage, the report and Sonar. Every supported
@@ -41,8 +41,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # Two commits: the change under test and, as its first parent, the base
+      # branch it lands on.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
@@ -50,6 +53,33 @@ jobs:
           version: "0.10.2"
           python-version: "3.12"
           enable-cache: true
+
+      # A pull request may shrink the baseline, never grow it: recording a new
+      # diagnostic in it would pass the check below. The commit a pull request or
+      # the merge queue tests has the base branch as its first parent.
+      # Entries are compared per file, with the files the change renamed read
+      # under their new path.
+      - name: The baseline does not grow
+        id: baseline
+        if: ${{ github.event_name != 'push' }}
+        run: |
+          set -euo pipefail
+          if ! git cat-file -e HEAD^1:ty-baseline.json 2>/dev/null; then
+            echo "the base branch has no baseline yet: this change records the first one"
+            exit 0
+          fi
+          git show HEAD^1:ty-baseline.json > "$RUNNER_TEMP/base-baseline.json"
+          renamed="$(git diff -z --name-status -M --diff-filter=R HEAD^1 HEAD | jq -Rs 'split("\u0000") | [range(0; (length - 1) / 3 | floor) as $i | {(.[3 * $i + 1]): .[3 * $i + 2]}] | add // {}')"
+          added="$(jq -rn --slurpfile base "$RUNNER_TEMP/base-baseline.json" --slurpfile candidate ty-baseline.json --argjson renamed "$renamed" '
+            def counts($moved): [.files | to_entries[] | ($moved[.key] // .key) as $file | .value[] | [$file, .rule, .startColumn, .endColumn, .lineCount] | tojson] | group_by(.) | map({key: .[0], value: length}) | from_entries;
+            ($base[0] | counts($renamed)) as $before
+            | $candidate[0] | counts({}) | to_entries[]
+            | select(.value > ($before[.key] // 0)) | .key')"
+          if [ -n "$added" ]; then
+            echo "::error file=ty-baseline.json::the baseline records diagnostics the base branch does not have; fix them instead of recording them:"
+            echo "$added"
+            exit 1
+          fi
 
       - name: No new ty diagnostics
         run: uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src
@@ -248,16 +278,16 @@ jobs:
   # still blocks here.
   validate:
     needs: [tests-fast, tests-spark, integration, integration-postgres-14, dependency-audit]
-    if: ${{ !cancelled() && needs.tests-fast.result == 'success' && needs.tests-spark.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.integration.result) && contains(fromJSON('["success", "skipped"]'), needs.integration-postgres-14.result) && contains(fromJSON('["success", "skipped"]'), needs.dependency-audit.result) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: read
       pull-requests: write # the quality comment
+    # The merge queue runs no scan, so its runs carry no scanner secrets.
     env:
-      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      SNYK_TOKEN: ${{ github.event_name != 'merge_group' && secrets.SNYK_TOKEN || '' }}
+      SONAR_TOKEN: ${{ github.event_name != 'merge_group' && secrets.SONAR_TOKEN || '' }}
+      SONAR_HOST_URL: ${{ github.event_name != 'merge_group' && secrets.SONAR_HOST_URL || '' }}
       SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -507,7 +537,6 @@ jobs:
   # the locked one, so an upstream break arrives as an annotation the day it
   # ships. Non-blocking, but never a silent grey tick either.
   pydantic-ai-canary:
-    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true
@@ -608,7 +637,6 @@ jobs:
   # version, the canary the latest, and this job the bottom of the range.
   # Blocking: a floor that does not pass must be raised, not advertised.
   pydantic-ai-floor:
-    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -674,7 +702,6 @@ jobs:
           uv run --no-sync pytest tests/unit/ai tests/contract/ai tests/integration/ai tests/unit/http/fastapi/agents tests/integration/http/fastapi -q
 
   dependency-audit:
-    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -714,7 +741,6 @@ jobs:
   # parallel with the main lane, so it adds no wall-clock time to a PR.
   # ---------------------------------------------------------------------------
   integration-postgres-14:
-    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -785,7 +811,6 @@ jobs:
   # ---------------------------------------------------------------------------
   integration:
     name: integration (${{ matrix.suite }})
-    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -868,7 +893,7 @@ jobs:
           retention-days: 1
 
       - name: Upload integration coverage to Codecov
-        if: always()
+        if: ${{ always() && github.event_name != 'merge_group' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v5
         with:
           files: coverage-integration-${{ matrix.suite }}.xml
@@ -886,12 +911,12 @@ jobs:
         shell: bash
         run: docker compose -f docker-compose.local.yaml down -v
 
-  # The only check master requires from this workflow. A job a release pull
-  # request skips counts as passed; any other result fails the gate. The
-  # pydantic-ai canary and floor report the dependency's drift and do not gate.
+  # The only check master requires from this workflow: every job but the
+  # pydantic-ai canary, which reports the latest release's drift, must pass.
   gate:
     if: ${{ always() }}
     needs:
+      - pydantic-ai-floor
       - ty
       - zizmor
       - tests-fast
@@ -903,13 +928,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require every job to pass or be skipped
+      - name: Require every job to pass
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "results: $RESULTS"
           for result in $RESULTS; do
-            if [ "$result" != "success" ] && [ "$result" != "skipped" ]; then
+            if [ "$result" != "success" ]; then
               echo "::error::a required job did not succeed"
               exit 1
             fi

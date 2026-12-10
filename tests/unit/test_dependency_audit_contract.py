@@ -46,7 +46,8 @@ class TestTheGate:
     def test_a_failed_audit_blocks_the_merge(self) -> None:
         validate = _job("validate")
         assert AUDIT in validate["needs"]
-        assert f"needs.{AUDIT}.result" in validate["if"]
+        assert "if" not in validate
+        assert AUDIT in _job("gate")["needs"]
 
     def test_the_audit_runs_with_a_read_only_token(self) -> None:
         assert _job(AUDIT)["permissions"] == {"contents": "read"}

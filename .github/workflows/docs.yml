@@ -26,10 +26,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The release pull request only rewrites CHANGELOG.md, version.txt and the
-  # release-please manifest; the docs it would build are the ones master has.
   build:
-    if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # contents: read is scoped here — build does not need pages or id-token.
