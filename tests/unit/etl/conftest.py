@@ -9,10 +9,33 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl import ETLParams
+from loom.etl.runner._engines import EtlEngines
+from loom.testing import make
+from tests.unit.etl.engine_doubles import (
+    COUNTING_POLARS_ENGINE,
+    CountingPolarsEtlEngine,
+)
 
 if TYPE_CHECKING:
     from pyspark.sql import SparkSession
+
+
+@pytest.fixture
+def counting_installed(installed: InstalledEntryPoints) -> InstalledEntryPoints:
+    """An installed set whose ETL engines record construction."""
+    CountingPolarsEtlEngine.instances = 0
+    CountingPolarsEtlEngine.backend_calls = 0
+    CountingPolarsEtlEngine.lineage_calls = 0
+    CountingPolarsEtlEngine.client_calls = 0
+    return installed.with_entries(COUNTING_POLARS_ENGINE)
+
+
+@pytest.fixture
+def etl_engines(installed: InstalledEntryPoints) -> EtlEngines:
+    """ETL engines selected from the session's installed entry points."""
+    return make(EtlEngines, installed=installed)
 
 
 @pytest.fixture(scope="session")

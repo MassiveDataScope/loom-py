@@ -34,12 +34,11 @@ from loom.etl.ports.contracts import (
     SourceReader,
     TargetWriter,
 )
+from loom.etl.runner._engines import EtlEngines
 from loom.etl.runner._wiring import (
     agents_for_engine,
     make_agent_runner,
-    make_backends,
     make_checkpoint_store,
-    make_client_executor,
     make_lineage_store,
     resolve_engine,
 )
@@ -183,9 +182,10 @@ class ETLRunner:
         installed: InstalledEntryPoints,
     ) -> ETLRunner:
         """Wire the backends once the environment, logger and checks are settled."""
-        reader, writer = make_backends(config, engine, spark)
+        etl_engine = EtlEngines(installed).load(engine)
+        reader, writer = etl_engine.create_backends(config, spark)
         if obs_config.lineage.enabled:
-            lineage_store = make_lineage_store(config, obs_config.lineage, engine, spark)
+            lineage_store = make_lineage_store(config, obs_config.lineage, etl_engine, spark)
             if lineage_store is not None:
                 observability = Observability(
                     [*observability.observers, LineageObserver(lineage_store)]
@@ -193,7 +193,7 @@ class ETLRunner:
         if extra_observers:
             observability = Observability([*observability.observers, *extra_observers])
         checkpoint_store = make_checkpoint_store(config, spark, cleaner)
-        client_executor = make_client_executor(config, engine, spark)
+        client_executor = etl_engine.create_client_executor(config, spark)
         return cls(
             reader,
             writer,

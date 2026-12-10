@@ -20,10 +20,20 @@ pytest.importorskip("delta")
 
 from pyspark.sql import DataFrame, SparkSession  # noqa: E402
 
+from loom.core.plugins.entrypoints import InstalledEntryPoints  # noqa: E402
 from loom.etl.declarative.expr._refs import TableRef  # noqa: E402
 from loom.etl.engines.spark import SparkSourceReader, SparkTargetWriter  # noqa: E402
 from loom.etl.testing.spark import SparkStepRunner  # noqa: E402
+from tests.unit.etl.engine_doubles import COUNTING_SPARK_ENGINE  # noqa: E402
 from tests.unit.etl.engines.doubles import table_path
+from tests.unit.etl.spark_engine_double import CountingSparkEtlEngine  # noqa: E402
+
+
+@pytest.fixture
+def counting_spark_installed(installed: InstalledEntryPoints) -> InstalledEntryPoints:
+    """An installed set whose Spark engine records construction."""
+    CountingSparkEtlEngine.instances = 0
+    return installed.with_entries(COUNTING_SPARK_ENGINE)
 
 
 @pytest.fixture

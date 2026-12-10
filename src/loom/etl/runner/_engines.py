@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Protocol, cast, runtime_checkable
 
 from loom.core.config import ConfigError
-from loom.core.plugins.entrypoints import EntryPointNotFoundError, load_entry_point
+from loom.core.plugins.entrypoints import EntryPointNotFoundError, InstalledEntryPoints
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import LineageWriter
 from loom.etl.ports.contracts import ClientCommandExecutor, SourceReader, TargetWriter
@@ -53,34 +54,32 @@ class EtlEngine(Protocol):
         ...
 
 
-def load_etl_engine(engine: str) -> EtlEngine:
-    """Load an ETL engine from package entry points.
+@dataclass(frozen=True, slots=True)
+class EtlEngines:
+    """Load ETL engines from the entry points selected by a composition root."""
 
-    Args:
-        engine: ``storage.engine`` value naming the engine distribution.
+    installed: InstalledEntryPoints
 
-    Returns:
-        An engine built from the registered class.
+    def load(self, engine: str) -> EtlEngine:
+        """Build the registered engine, naming the alternatives on a miss.
 
-    Raises:
-        ConfigError: When no ETL engine is registered for ``engine``; the message
-            names the engines that are.
-    """
-    provider_cls = cast(type[EtlEngine], _load_backend_class(engine))
-    return provider_cls()
-
-
-def _load_backend_class(engine: str) -> object:
-    """Load the registered engine class, naming the alternatives on a miss."""
-    try:
-        return load_entry_point(_ENGINE_ENTRY_POINT_GROUP, engine, on_duplicate="warn_first")
-    except EntryPointNotFoundError as exc:
-        available = ", ".join(exc.available) if exc.available else "none"
-        raise ConfigError(
-            "Unsupported storage.engine. "
-            f"No ETL engine registered in entry point group "
-            f"'{_ENGINE_ENTRY_POINT_GROUP}'. Registered engines: {available}."
-        ) from exc
+        Raises:
+            ConfigError: When the engine is not registered; the message names
+                the registered engines.
+        """
+        try:
+            provider_cls = cast(
+                type[EtlEngine],
+                self.installed.load(_ENGINE_ENTRY_POINT_GROUP, engine, on_duplicate="warn_first"),
+            )
+        except EntryPointNotFoundError as exc:
+            available = ", ".join(exc.available) if exc.available else "none"
+            raise ConfigError(
+                "Unsupported storage.engine. "
+                "No ETL engine registered in entry point group "
+                f"'{_ENGINE_ENTRY_POINT_GROUP}'. Registered engines: {available}."
+            ) from exc
+        return provider_cls()
 
 
-__all__ = ["EtlEngine", "load_etl_engine"]
+__all__ = ["EtlEngine", "EtlEngines"]

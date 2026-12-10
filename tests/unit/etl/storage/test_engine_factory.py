@@ -23,11 +23,9 @@ from loom.etl.event import EtlEvent, EtlKey  # noqa: E402
 from loom.etl.lineage._config import LineageConfig  # noqa: E402
 from loom.etl.lineage._records import EventName, PipelineRunRecord, RunStatus  # noqa: E402
 from loom.etl.lineage.sinks import TableLineageStore  # noqa: E402
-from loom.etl.runner._engines import load_etl_engine  # noqa: E402
+from loom.etl.runner._engines import EtlEngines  # noqa: E402
 from loom.etl.runner._wiring import (  # noqa: E402
-    make_backends,
     make_checkpoint_store,
-    make_client_executor,
     make_lineage_store,
     make_lineage_writer,
     resolve_engine,
@@ -61,16 +59,14 @@ class _DummyTargetWriter:
         self.append_calls.append((frame, table_ref, params_instance))
 
 
-class TestMakeBackends:
-    # ---------------------------------------------------------------------------
-    # make_backends
-    # ---------------------------------------------------------------------------
-
-    def test_make_backends_polars_path_defaults_returns_polars_types(self, tmp_path: Path) -> None:
+class TestEtlEngineBackends:
+    def test_engine_creates_backends_polars_path_defaults_returns_polars_types(
+        self, tmp_path: Path, etl_engines: EtlEngines
+    ) -> None:
         from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 
         config = StorageConfig(defaults=_path_defaults(str(tmp_path / "test-lake")))
-        reader, writer = make_backends(config, StorageEngine.POLARS)
+        reader, writer = etl_engines.load("polars").create_backends(config)
 
         assert isinstance(reader, PolarsSourceReader)
         assert isinstance(writer, PolarsTargetWriter)
@@ -82,7 +78,9 @@ class TestMakeBackends:
     def test_a_session_runs_the_spark_engine_whatever_the_config_declares(self) -> None:
         assert resolve_engine(StorageConfig(engine="polars"), object()) is StorageEngine.SPARK
 
-    def test_make_backends_polars_catalog_route_builds_backends(self) -> None:
+    def test_engine_creates_backends_polars_catalog_route_builds_backends(
+        self, etl_engines: EtlEngines
+    ) -> None:
         from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 
         config = StorageConfig(
@@ -93,12 +91,14 @@ class TestMakeBackends:
             },
             tables=(TableRoute(name="raw.orders", ref="raw.orders", catalog="unity"),),
         )
-        reader, writer = make_backends(config, StorageEngine.POLARS)
+        reader, writer = etl_engines.load("polars").create_backends(config)
 
         assert isinstance(reader, PolarsSourceReader)
         assert isinstance(writer, PolarsTargetWriter)
 
-    def test_make_backends_polars_mixed_routes_builds_backends(self, tmp_path: Path) -> None:
+    def test_engine_creates_backends_polars_mixed_routes_builds_backends(
+        self, tmp_path: Path, etl_engines: EtlEngines
+    ) -> None:
         from loom.etl.engines.polars import PolarsSourceReader, PolarsTargetWriter
 
         config = StorageConfig(
@@ -117,18 +117,22 @@ class TestMakeBackends:
             ),
         )
 
-        reader, writer = make_backends(config, StorageEngine.POLARS)
+        reader, writer = etl_engines.load("polars").create_backends(config)
         assert isinstance(reader, PolarsSourceReader)
         assert isinstance(writer, PolarsTargetWriter)
 
-    def test_make_backends_polars_two_part_uc_ref_requires_catalog_key(self) -> None:
+    def test_engine_creates_backends_polars_two_part_uc_ref_requires_catalog_key(
+        self, etl_engines: EtlEngines
+    ) -> None:
         config = StorageConfig(
             tables=(TableRoute(name="raw.orders", ref="raw.orders"),),
         )
         with pytest.raises(ConfigError, match="cannot place table"):
-            make_backends(config, StorageEngine.POLARS)
+            etl_engines.load("polars").create_backends(config)
 
-    def test_make_backends_spark_catalog_route_builds_backends(self) -> None:
+    def test_engine_creates_backends_spark_catalog_route_builds_backends(
+        self, etl_engines: EtlEngines
+    ) -> None:
         from unittest.mock import MagicMock
 
         from loom.etl.engines.spark import SparkSourceReader, SparkTargetWriter
@@ -143,28 +147,9 @@ class TestMakeBackends:
             },
             tables=(TableRoute(name="raw.orders", ref="raw.orders", catalog="unity"),),
         )
-        reader, writer = make_backends(config, StorageEngine.SPARK, spark)
+        reader, writer = etl_engines.load("spark").create_backends(config, spark)
         assert isinstance(reader, SparkSourceReader)
         assert isinstance(writer, SparkTargetWriter)
-
-
-class TestLoadEtlEngine:
-    def test_load_backend_provider_resolves_registered_providers(self) -> None:
-        assert type(load_etl_engine("polars")).__name__ == "PolarsEtlEngine"
-        assert type(load_etl_engine("spark")).__name__ == "SparkEtlEngine"
-
-    def test_load_backend_provider_rejects_unknown_engine(self) -> None:
-        with pytest.raises(ConfigError, match="No ETL engine registered"):
-            load_etl_engine("duckdb")
-
-    def test_load_backend_provider_names_the_registered_engines_when_rejecting(self) -> None:
-        """The failure must tell the operator which engines it could have asked for."""
-        with pytest.raises(ConfigError) as excinfo:
-            load_etl_engine("duckdb")
-
-        message = str(excinfo.value)
-        assert "polars" in message
-        assert "spark" in message
 
 
 class TestLineageWiring:
@@ -172,23 +157,27 @@ class TestLineageWiring:
     # lineage wiring
     # ---------------------------------------------------------------------------
 
-    def test_make_lineage_writer_rejects_database_destination_for_polars_engine(self) -> None:
+    def test_make_lineage_writer_rejects_database_destination_for_polars_engine(
+        self, etl_engines: EtlEngines
+    ) -> None:
         lineage = LineageConfig(enabled=True, database="ops")
         config = StorageConfig(engine="polars")
         with pytest.raises(ConfigError, match="observability.lineage.database"):
-            make_lineage_writer(config, lineage, StorageEngine.POLARS)
+            make_lineage_writer(config, lineage, etl_engines.load("polars"))
 
-    def test_make_lineage_writer_polars_root_returns_writer(self) -> None:
+    def test_make_lineage_writer_polars_root_returns_writer(self, etl_engines: EtlEngines) -> None:
         lineage = LineageConfig(enabled=True, root=Dsn("s3://bucket/runs"))
-        writer = make_lineage_writer(StorageConfig(), lineage, StorageEngine.POLARS)
+        writer = make_lineage_writer(StorageConfig(), lineage, etl_engines.load("polars"))
         assert writer is not None
         assert type(writer).__name__ == "TargetLineageWriter"
 
-    def test_make_lineage_writer_spark_database_requires_session(self) -> None:
+    def test_make_lineage_writer_spark_database_requires_session(
+        self, etl_engines: EtlEngines
+    ) -> None:
         lineage = LineageConfig(enabled=True, database="ops")
         config = StorageConfig(engine="spark")
         with pytest.raises(InvalidUse, match="SparkSession"):
-            make_lineage_writer(config, lineage, StorageEngine.SPARK, spark=None)
+            make_lineage_writer(config, lineage, etl_engines.load("spark"), spark=None)
 
     def test_spark_provider_lineage_writer_root_returns_target_writer_wrapper(self) -> None:
         from unittest.mock import MagicMock
@@ -226,33 +215,37 @@ class TestLineageWiring:
         assert len(target_writer.build_lineage_frame_calls) == 1
         assert len(target_writer.append_calls) == 1
 
-    def test_make_lineage_store_returns_table_store_when_enabled(self) -> None:
+    def test_make_lineage_store_returns_table_store_when_enabled(
+        self, etl_engines: EtlEngines
+    ) -> None:
         lineage = LineageConfig(enabled=True, root=Dsn("s3://bucket/runs"))
-        store = make_lineage_store(StorageConfig(), lineage, StorageEngine.POLARS)
+        store = make_lineage_store(StorageConfig(), lineage, etl_engines.load("polars"))
         assert isinstance(store, TableLineageStore)
 
 
-class TestMakeClientExecutor:
-    # ---------------------------------------------------------------------------
-    # make_client_executor
-    # ---------------------------------------------------------------------------
-
-    def test_make_client_executor_polars_with_clickhouse_url_returns_executor(self) -> None:
+class TestEtlEngineClientExecutor:
+    def test_engine_creates_client_executor_polars_with_clickhouse_url_returns_executor(
+        self, etl_engines: EtlEngines
+    ) -> None:
         from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor
 
         config = StorageConfig(
             engine="polars",
             clickhouse=ClickHouseConnection(url=Dsn("clickhouse://user:pass@host:8123/db")),
         )
-        executor = make_client_executor(config, StorageEngine.POLARS)
+        executor = etl_engines.load("polars").create_client_executor(config)
 
         assert isinstance(executor, ClickHouseClientExecutor)
 
-    def test_make_client_executor_polars_without_clickhouse_url_returns_none(self) -> None:
+    def test_engine_creates_client_executor_polars_without_clickhouse_url_returns_none(
+        self, etl_engines: EtlEngines
+    ) -> None:
         config = StorageConfig(engine="polars")
-        assert make_client_executor(config, StorageEngine.POLARS) is None
+        assert etl_engines.load("polars").create_client_executor(config) is None
 
-    def test_make_client_executor_spark_returns_none(self) -> None:
+    def test_engine_creates_client_executor_spark_returns_none(
+        self, etl_engines: EtlEngines
+    ) -> None:
         from unittest.mock import MagicMock
 
         spark = MagicMock()
@@ -260,7 +253,7 @@ class TestMakeClientExecutor:
             engine="spark",
             clickhouse=ClickHouseConnection(url=Dsn("clickhouse://user:pass@host:8123/db")),
         )
-        assert make_client_executor(config, StorageEngine.SPARK, spark) is None
+        assert etl_engines.load("spark").create_client_executor(config, spark) is None
 
 
 class TestMakeCheckpointStore:
