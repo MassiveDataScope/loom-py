@@ -122,9 +122,10 @@ class SqlEndpoint:
         return f"execute_sql_{self.name}"
 
     def mount_on(self, app: FastAPI) -> None:
-        """Register the route on *app*, locked when it requires a caller, and announce it.
+        """Register the route on *app* and announce it with a startup WARNING.
 
-        The startup announcement is a WARNING.
+        The route needs no wrapper: its endpoint takes the bare request, so
+        nothing is resolved before :meth:`serve` asks the lock.
         """
         app.add_api_route(
             self.path,
@@ -133,7 +134,6 @@ class SqlEndpoint:
             name=self.route_name,
             include_in_schema=self.connection.sql_endpoint.include_in_schema,
         )
-        self.auth.lock_paths(app, (self.path,), is_public=False)
         _logger.warning(
             HttpEvent.SQL_ENDPOINT_MOUNTED,
             extra={
@@ -146,8 +146,9 @@ class SqlEndpoint:
     async def serve(self, request: Request) -> Response:
         """Answer one query with the envelope, or with the framework standard error body.
 
-        The caller is read first, outside the failure handling: a refusal or an
-        outage is the lock's answer, never a failure of the endpoint.
+        The caller is read first, before the body and outside the failure
+        handling: this is the route's lock, and a refusal or an outage is its
+        answer, never a failure of the endpoint.
         """
         identity = await RequestCaller.from_scope(request.scope).identity_for(
             self.path, is_locked=self.auth.authenticates

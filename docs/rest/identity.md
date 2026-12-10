@@ -430,12 +430,12 @@ because none of it knows what a token is.
 ### Where authentication is decided
 
 The authentication middleware decides nothing: it leaves the request's caller on the
-request, unverified. The route the router matched decides. A private REST, SQL,
+request, unverified. The route the router matched decides. A private REST,
 documentation, health or metrics route is wrapped in its lock, which verifies the
-caller before the route resolves its path parameters, query or body, so a refused
-request never learns whether its input was valid; a public route never asks. The agent
-and A2A routes ask the same lock on the first line of their handler, before they look
-the agent up. Nothing compares paths outside the router, so the route that answers and
+caller before the framework resolves its path parameters, query or body, so a refused
+request never learns whether its input was valid; a public route never asks. The SQL,
+agent and A2A routes resolve nothing before their handler, so they ask the same lock on
+its first line, before they read the body or look the agent up. Nothing compares paths outside the router, so the route that answers and
 the decision cannot disagree, whatever a proxy prefixes.
 
 The REST handler asks the lock again before it reads anything, so a route keeps its
