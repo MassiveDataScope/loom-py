@@ -32,7 +32,6 @@ from tests.unit.http.doubles import (
     AsgiClient,
     CorsClient,
     EchoApp,
-    HeldFrames,
     HmacConfig,
     JwtSection,
     SecretFile,
@@ -187,9 +186,3 @@ def trace_client() -> TestClient:
 
     app.add_middleware(TraceIdMiddleware)
     return TestClient(app)
-
-
-@pytest.fixture
-def held_frames() -> HeldFrames:
-    """Two frames held back until the test releases them."""
-    return HeldFrames()

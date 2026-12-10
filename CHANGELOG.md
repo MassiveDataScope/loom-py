@@ -2,19 +2,6 @@
 
 ## 💥 Breaking
 
-- **http:** the agent stream encoders are objects (`loom.http.fastapi.agents`).
-  - `stream_sse(events, heartbeat_ms=1000)` is
-    `AgentEventStream(events, heartbeat_ms=1000)`, iterated for its frames;
-    `encode_sse_event(event)` is `AgentEventStream.frame(event)`.
-  - `with_heartbeats(frames, heartbeat_ms=1000)` is
-    `HeartbeatStream(frames, heartbeat_ms=1000)` in the new `loom.http.sse`, which
-    also holds `HEARTBEAT_MS` (the default `heartbeat_ms`) and `HEARTBEAT_FRAME`:
-    import them from `loom.http.sse`, not from `agents.streaming` or
-    `agents.transport`.
-  - The `/run` body struct is public as `endpoints.AgentRunRequest`, and the
-    status of every run-error code is the total table `endpoints.RUN_ERROR_STATUS`.
-    The statuses are unchanged.
-  **Migration:** iterate the objects above instead of calling the functions.
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
@@ -951,6 +938,10 @@
 
 ## ✨ Features
 
+- **http:** `loom.http.fastapi.agents.endpoints` publishes `AgentRunRequest`, the
+  `/run` and `/stream` body, and `RUN_ERROR_STATUS`, the total table of the HTTP
+  status each run-error code answers with. The statuses are unchanged; the
+  deliberate `500`s are now listed in it.
 - **lambda:** each route of an http function in the deploy manifest carries
   `public`, the value of its declaration (`{"method": "GET", "path": "/orders/", "public": true}`),
   so an API Gateway authorizer can skip it. `manifest_version` stays 3: a field was added.

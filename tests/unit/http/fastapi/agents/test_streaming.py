@@ -9,6 +9,7 @@ the frame bytes: the constructor is the claim.
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import aclosing
 from decimal import Decimal
 
@@ -26,7 +27,7 @@ from loom.ai.abc import (
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.event import AiEvent
 from loom.core.identity import Identity
-from loom.http.fastapi.agents.streaming import AgentEventStream
+from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
 from loom.testing import make
 from tests.helpers.ai import EventReplay, ScriptedEngine, TimeoutWithContext
 from tests.helpers.loggers import CapturedLog
@@ -108,6 +109,9 @@ _FRAME_IDS = [
 
 _DELTA = TextDeltaEvent(text="a")
 
+_QUIET_MS = 15_000
+"""A heartbeat interval no test run stays silent for."""
+
 _FAILING_RUN = EventReplay(
     (TextDeltaEvent(text="Demand rose "),), RuntimeError("provider exploded")
 )
@@ -120,7 +124,7 @@ class TestFrameFormat:
     @pytest.mark.parametrize(("event", "frame"), _FRAMES, ids=_FRAME_IDS)
     def test_encodes_the_published_frame(self, event: AgentEvent, frame: bytes) -> None:
         """No ``type`` tag and no ``messages`` in the data; ``usage`` only on ``final``."""
-        assert AgentEventStream.frame(event) == frame
+        assert encode_sse_event(event) == frame
 
 
 class TestTermination:
@@ -140,7 +144,9 @@ class TestTermination:
     async def test_ends_at_the_single_terminal_frame(
         self, terminal: AgentEvent, names: list[str]
     ) -> None:
-        body = await SseBody.from_stream(AgentEventStream(EventReplay((_DELTA, terminal, _DELTA))))
+        body = await SseBody.from_stream(
+            stream_sse(aiter(EventReplay((_DELTA, terminal, _DELTA))), heartbeat_ms=_QUIET_MS)
+        )
 
         assert body.names() == names
 
@@ -149,14 +155,14 @@ class TestInBandFailure:
     """A failure after the first byte can only travel in-band (FR-032)."""
 
     async def test_ends_with_an_error_frame_when_it_fails_after_the_first_delta(self) -> None:
-        body = await SseBody.from_stream(AgentEventStream(_FAILING_RUN))
+        body = await SseBody.from_stream(stream_sse(aiter(_FAILING_RUN), heartbeat_ms=_QUIET_MS))
 
         assert body.names() == ["text_delta", "error"]
 
     async def test_logs_the_failure_with_its_exception(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        await SseBody.from_stream(AgentEventStream(_FAILING_RUN))
+        await SseBody.from_stream(stream_sse(aiter(_FAILING_RUN), heartbeat_ms=_QUIET_MS))
 
         assert CapturedLog(caplog).exception_types(AiEvent.STREAM_FAILED) == [RuntimeError]
 
@@ -164,19 +170,20 @@ class TestInBandFailure:
         """The HTTP encoding keeps the code a deployment subclass carries."""
         failing = EventReplay((_DELTA,), TimeoutWithContext("sql_analytics"))
 
-        body = await SseBody.from_stream(AgentEventStream(failing))
+        body = await SseBody.from_stream(stream_sse(aiter(failing), heartbeat_ms=_QUIET_MS))
 
         assert body.frame("error")["code"] == "TOOL_TIMEOUT"
 
 
 class TestHeartbeats:
-    async def test_pings_while_the_run_is_silent(
+    async def test_pings_within_the_interval_while_the_run_is_silent(
         self, hanging_engine: ScriptedEngine, identity: Identity
     ) -> None:
-        """The relay goes through the wire's heartbeat, so a silent run keeps the stream alive."""
+        """A 1 ms silence budget pings well within half a second."""
         async with (
             hanging_engine.run_stream("prompt", identity=identity) as events,
-            aclosing(aiter(AgentEventStream(events, heartbeat_ms=1))) as frames,
+            aclosing(stream_sse(events, heartbeat_ms=1)) as frames,  # type: ignore[type-var]
+            asyncio.timeout(0.5),
         ):
             sent = [await anext(frames), await anext(frames)]
 

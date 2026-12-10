@@ -43,10 +43,15 @@ from loom.http.fastapi.a2a.rpc import (
     unsupported_error,
 )
 from loom.http.fastapi.agents.response import AgentJSONResponse
-from loom.http.sse import MEDIA_TYPE, HeartbeatStream, ServerSentEvent
+from loom.http.fastapi.agents.transport import HEARTBEAT_MS, with_heartbeats
+from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
 
+_MEDIA_TYPE_SSE: Final[str] = "text/event-stream"
+
+_DATA_PREFIX: Final[bytes] = b"data: "
+_FRAME_SUFFIX: Final[bytes] = b"\n\n"
 
 _OUTPUT_ARTIFACT_ID: Final[str] = "output"
 
@@ -189,7 +194,7 @@ def _completed_task(task_id: str, context_id: str, output: object) -> Mapping[st
 
 def _sse_frame(request_id: int | str | None, event: Mapping[str, object]) -> bytes:
     """Encode one streamed A2A event as its own JSON-RPC response frame."""
-    return ServerSentEvent(rpc_response(request_id, event)).encode()
+    return _DATA_PREFIX + ENCODER.encode(rpc_response(request_id, event)) + _FRAME_SUFFIX
 
 
 def _make_unsupported_handler(method: str) -> Handler:
@@ -280,7 +285,7 @@ class A2AMethods:
                 ):
                     yield frame
 
-        return StreamingResponse(_framed(), media_type=MEDIA_TYPE)
+        return StreamingResponse(_framed(), media_type=_MEDIA_TYPE_SSE)
 
     def _run_frames(
         self, call: Call, prompt: str, *, task_id: str, context_id: str
@@ -308,7 +313,9 @@ class A2AMethods:
                     call.agent.name, prompt, identity=call.identity, conversation_id=context_id
                 ) as events:
                     projected_events = self.host.projected_events(call.agent.name, events)
-                    async for frame in HeartbeatStream(_projected(projected_events)):
+                    async for frame in with_heartbeats(
+                        _projected(projected_events), heartbeat_ms=HEARTBEAT_MS
+                    ):
                         yield frame
             except Exception as exc:
                 _logger.warning(AiEvent.STREAM_FAILED, exc_info=exc)

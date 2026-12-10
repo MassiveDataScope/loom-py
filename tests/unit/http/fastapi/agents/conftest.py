@@ -9,7 +9,7 @@ import pytest
 
 from loom.ai.abc import FinalEvent, StateShape, TextDeltaEvent
 from loom.core.identity import Identity
-from loom.http.fastapi.agents.streaming import AgentEventStream
+from loom.http.fastapi.agents.streaming import stream_sse
 from loom.testing import make
 from tests.helpers.agents import PYDANTIC_STATE_SHAPE, SCHEMA_STATE_SHAPE
 from tests.helpers.ai import DEFAULT_USAGE, ScriptedEngine
@@ -40,7 +40,7 @@ def cancel_mid_stream(identity: Identity) -> MidStreamCancel:
 
     async def consume(engine: ScriptedEngine, seen: asyncio.Event) -> None:
         async with engine.run_stream("prompt", identity=identity) as events:
-            async for _frame in AgentEventStream(events):
+            async for _frame in stream_sse(events, heartbeat_ms=1000):
                 seen.set()
 
     async def cancel(engine: ScriptedEngine) -> set[asyncio.Task[Any]]:

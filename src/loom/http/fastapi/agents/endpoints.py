@@ -57,16 +57,18 @@ from loom.core.tracing import get_trace_id
 from loom.http.asgi import RequestBodyLimit
 from loom.http.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
 from loom.http.fastapi.agents.response import AgentJSONResponse, error_response
-from loom.http.fastapi.agents.streaming import AgentEventStream
+from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
 from loom.http.fastapi.agents.transport import (
     BODY_OVERHEAD_BYTES,
+    HEARTBEAT_MS,
     TransportError,
     require_caller,
 )
 from loom.http.fastapi.auth.wiring import ResolvedAuth
-from loom.http.sse import MEDIA_TYPE
 
 _logger = logging.getLogger(__name__)
+
+_MEDIA_TYPE_SSE: Final[str] = "text/event-stream"
 
 RUN_ERROR_STATUS: Final[Mapping[AgentRunErrorCode, int]] = MappingProxyType(
     {
@@ -364,7 +366,7 @@ class AgentExposure:
             except TransportError as exc:
                 return error_response(exc.status_code, exc.code, exc.message)
             return StreamingResponse(
-                self._frames(name, body, identity, state, path=path), media_type=MEDIA_TYPE
+                self._frames(name, body, identity, state, path=path), media_type=_MEDIA_TYPE_SSE
             )
 
         return stream_agent
@@ -421,12 +423,12 @@ class AgentExposure:
                     state=state,
                 ) as events:
                     projected = self.host.projected_events(name, events)
-                    async for frame in AgentEventStream(annotated(projected)):
+                    async for frame in stream_sse(annotated(projected), heartbeat_ms=HEARTBEAT_MS):
                         yield frame
             except AgentRunError as exc:
                 if exc.usage is not None:
                     exc.usage.annotate(span)
-                yield AgentEventStream.frame(ErrorEvent.from_exception(exc))
+                yield encode_sse_event(ErrorEvent.from_exception(exc))
 
     def _health_handler(self, path: str) -> Callable[[Request, str], object]:
         """Build the handler serving the cached health of one agent.
