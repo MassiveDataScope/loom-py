@@ -1,6 +1,6 @@
 """Inbound A2A surface: card, JSON-RPC methods and streaming parity (T135, T136).
 
-Drives ``mount_a2a_endpoints`` over a live :class:`AgentHost` backed by
+Drives :class:`A2AExposure` over a live :class:`AgentHost` backed by
 scripted engines, asserting ``specs/001-ai-agent-layer/contracts/a2a.md``:
 the published card validates against the A2A SDK, the streamed events are the
 same union the HTTP surface projects (FR-039a), the capability wiring never
@@ -9,7 +9,7 @@ and only the card is anonymous (FR-041b).
 
 The application is wired with the real
 :class:`~loom.http.auth.middleware.AuthenticationMiddleware`, so the exclusion
-``mount_a2a_endpoints`` registers is exercised end to end instead of simulated.
+``A2AExposure.mount_on`` registers is exercised end to end instead of simulated.
 Nothing here touches the network: engines replay a script and every request
 goes through an in-process ASGI transport.
 """
@@ -56,7 +56,8 @@ from loom.core.model.redaction import Dsn
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
-from loom.http.fastapi.a2a.server import mount_a2a_endpoints
+from loom.http.fastapi.a2a.server import A2AExposure
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.testing import make
 from tests.helpers.agent_apps import (
     A2A_BASE_URL,
@@ -219,7 +220,7 @@ class TestOptionality:
 
         async with host:
             app = FastAPI()
-            mount_a2a_endpoints(app, host=host, config=config, plans=plans)
+            A2AExposure(host, config, plans, ResolvedAuth.unauthenticated()).mount_on(app)
 
         assert not AppSurface(app).paths_under(A2A_PREFIX)
 

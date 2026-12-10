@@ -22,25 +22,16 @@ from uuid import uuid4
 from starlette.responses import Response, StreamingResponse
 
 from loom.ai.a2a.events import A2AEventProjector, TaskState
-from loom.ai.abc import CONVERSATION_ID_MAX_LENGTH, AgentResult
+from loom.ai.abc import CONVERSATION_ID_MAX_LENGTH, ErrorEvent
 from loom.ai.config import AiConfig
 from loom.ai.errors import AgentRunError
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
-from loom.ai.transport import (
-    HEARTBEAT_MS,
-    always_closed,
-    annotate_usage,
-    failure_event,
-    project_output,
-    with_heartbeats,
-    with_projected_output,
-)
+from loom.ai.transport import HEARTBEAT_MS, with_heartbeats
 from loom.core.identity import Identity
 from loom.core.log_names import LogField
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
-from loom.core.observability.span import LoomSpan
 from loom.core.tracing import get_trace_id
 from loom.http.fastapi.a2a.binding import PublishedAgent
 from loom.http.fastapi.a2a.rpc import (
@@ -206,157 +197,6 @@ def _sse_frame(request_id: int | str | None, event: Mapping[str, object]) -> byt
     return _DATA_PREFIX + ENCODER.encode(rpc_response(request_id, event)) + _FRAME_SUFFIX
 
 
-async def _annotated_run(
-    host: AgentHost,
-    span: LoomSpan,
-    name: str,
-    prompt: str,
-    identity: Identity,
-    conversation_id: str,
-) -> AgentResult:
-    """Run one agent, publishing what it spent however it ends.
-
-    Mirrors the HTTP surface: an operator querying ``gen_ai.usage.cost`` over
-    agent spans must get the same answer whichever surface the caller used.
-
-    Args:
-        host: Host serving the agent.
-        span: Open span of this run.
-        name: Agent to run.
-        prompt: Caller prompt.
-        identity: Verified caller.
-        conversation_id: Thread the run continues: the message's ``contextId``.
-
-    Returns:
-        The completed run's result.
-
-    Raises:
-        AgentRunError: Whatever the run failed with, unchanged.
-    """
-    try:
-        result = await host.run(name, prompt, identity=identity, conversation_id=conversation_id)
-    except AgentRunError as exc:
-        annotate_usage(span, exc.usage)
-        raise
-    annotate_usage(span, result.usage)
-    return result
-
-
-def _make_send_handler(
-    host: AgentHost,
-    config: AiConfig,
-    *,
-    prefix: str,
-    observability: Observability,
-) -> Handler:
-    """Build the ``message/send`` handler: one run, one terminal task."""
-
-    async def send_message(call: Call) -> Response:
-        name = call.agent.name
-        prompt, context_id = _read_message(call.params, max_prompt_bytes=config.max_prompt_bytes)
-        span = observability.open_span(
-            Scope.AGENT,
-            "agent_run",
-            trace_id=get_trace_id(),
-            route=f"{prefix}/{name}",
-            method="POST",
-            status_code=200,
-            agent=name,
-            mechanism=call.identity.mechanism,
-        )
-        try:
-            with always_closed(span), span.as_current():
-                result = await _annotated_run(
-                    host, span, name, prompt, call.identity, conversation_id=context_id
-                )
-        except AgentRunError as exc:
-            _logger.warning(
-                AiEvent.RUN_FAILED,
-                extra={AiKey.AGENT: name, LogField.ERROR_CODE: exc.code.value},
-                exc_info=exc,
-            )
-            return error_response(call.request_id, internal_error(exc.code))
-        result = project_output(result, host.output_type(name))
-        task = _completed_task(uuid4().hex, context_id, result.output)
-        return AgentJSONResponse(content=rpc_response(call.request_id, task))
-
-    return send_message
-
-
-def _run_frames(
-    host: AgentHost, call: Call, prompt: str, *, task_id: str, context_id: str
-) -> AsyncIterator[bytes]:
-    """Project one run onto A2A frames, heartbeats and terminal failure included.
-
-    The run is entered and left by the task consuming the frames; heartbeats
-    relay the run's events inside it.
-    """
-    projector = A2AEventProjector(
-        task_id=task_id, context_id=context_id, max_steps=call.agent.max_steps
-    )
-
-    async def _projected(events: AsyncIterator[Any]) -> AsyncIterator[bytes]:
-        async for event in events:
-            for projected in projector.project(event):
-                yield _sse_frame(call.request_id, projected)
-
-    async def _frames() -> AsyncIterator[bytes]:
-        yield _sse_frame(
-            call.request_id, _task(task_id, context_id, {"state": TaskState.SUBMITTED})
-        )
-        try:
-            async with host.run_stream(
-                call.agent.name, prompt, identity=call.identity, conversation_id=context_id
-            ) as events:
-                projected_events = with_projected_output(events, host.output_type(call.agent.name))
-                async for frame in with_heartbeats(
-                    _projected(projected_events), heartbeat_ms=HEARTBEAT_MS
-                ):
-                    yield frame
-        except Exception as exc:
-            _logger.warning(AiEvent.STREAM_FAILED, exc_info=exc)
-            for projected in projector.project(failure_event(exc)):
-                yield _sse_frame(call.request_id, projected)
-
-    return _frames()
-
-
-def _make_stream_handler(
-    host: AgentHost,
-    config: AiConfig,
-    *,
-    prefix: str,
-    observability: Observability,
-) -> Handler:
-    """Build the ``message/stream`` handler: the run's events, as SSE."""
-
-    async def stream_message(call: Call) -> Response:
-        name = call.agent.name
-        prompt, context_id = _read_message(call.params, max_prompt_bytes=config.max_prompt_bytes)
-        task_id = uuid4().hex
-
-        async def _framed() -> AsyncIterator[bytes]:
-            with always_closed(
-                observability.open_span(
-                    Scope.AGENT,
-                    "agent_run",
-                    trace_id=get_trace_id(),
-                    route=f"{prefix}/{name}",
-                    method="POST",
-                    agent=name,
-                    mechanism=call.identity.mechanism,
-                )
-            ):
-                async for frame in _run_frames(
-                    host, call, prompt, task_id=task_id, context_id=context_id
-                ):
-                    yield frame
-
-        return StreamingResponse(_framed(), media_type=_MEDIA_TYPE_SSE)
-
-    return stream_message
-
-
 def _make_unsupported_handler(method: str) -> Handler:
     """Build the handler answering one advertised-absent method with ``-32004``."""
 
@@ -366,19 +206,121 @@ def _make_unsupported_handler(method: str) -> Handler:
     return refuse
 
 
-def make_handlers(
-    host: AgentHost,
-    config: AiConfig,
-    *,
-    prefix: str,
-    observability: Observability,
-) -> Mapping[str, Handler]:
-    """Build the method dispatch table, shared by every published agent."""
-    handlers: dict[str, Handler] = {
-        method: _make_unsupported_handler(method) for method in _UNSUPPORTED_METHODS
-    }
-    handlers[_SEND] = _make_send_handler(host, config, prefix=prefix, observability=observability)
-    handlers[_STREAM] = _make_stream_handler(
-        host, config, prefix=prefix, observability=observability
-    )
-    return handlers
+@dataclass(frozen=True, slots=True)
+class A2AMethods:
+    """The A2A methods every published agent answers, over one host.
+
+    Args:
+        host: Entered host serving the agents.
+        config: The ``ai:`` section; ``max_prompt_bytes`` caps each prompt.
+        prefix: Path prefix the A2A surface is mounted under, for the span route.
+        observability: Runtime emitting one span per run.
+    """
+
+    host: AgentHost
+    config: AiConfig
+    prefix: str
+    observability: Observability
+
+    def dispatch_table(self) -> Mapping[str, Handler]:
+        """The handler of every A2A method, shared by every published agent."""
+        handlers: dict[str, Handler] = {
+            method: _make_unsupported_handler(method) for method in _UNSUPPORTED_METHODS
+        }
+        handlers[_SEND] = self._send_message
+        handlers[_STREAM] = self._stream_message
+        return handlers
+
+    async def _send_message(self, call: Call) -> Response:
+        """``message/send``: one run, one terminal task."""
+        name = call.agent.name
+        prompt, context_id = _read_message(
+            call.params, max_prompt_bytes=self.config.max_prompt_bytes
+        )
+        span = self.observability.open_span(
+            Scope.AGENT,
+            "agent_run",
+            trace_id=get_trace_id(),
+            route=f"{self.prefix}/{name}",
+            method="POST",
+            status_code=200,
+            agent=name,
+            mechanism=call.identity.mechanism,
+        )
+        try:
+            with span.end_on_exit(), span.as_current():
+                result = await self.host.run_and_annotate(
+                    span, name, prompt, identity=call.identity, conversation_id=context_id
+                )
+        except AgentRunError as exc:
+            _logger.warning(
+                AiEvent.RUN_FAILED,
+                extra={AiKey.AGENT: name, LogField.ERROR_CODE: exc.code.value},
+                exc_info=exc,
+            )
+            return error_response(call.request_id, internal_error(exc.code))
+        result = result.with_builtin_output(self.host.output_type(name))
+        task = _completed_task(uuid4().hex, context_id, result.output)
+        return AgentJSONResponse(content=rpc_response(call.request_id, task))
+
+    async def _stream_message(self, call: Call) -> Response:
+        """``message/stream``: the run's events, as SSE."""
+        prompt, context_id = _read_message(
+            call.params, max_prompt_bytes=self.config.max_prompt_bytes
+        )
+        task_id = uuid4().hex
+
+        async def _framed() -> AsyncIterator[bytes]:
+            span = self.observability.open_span(
+                Scope.AGENT,
+                "agent_run",
+                trace_id=get_trace_id(),
+                route=f"{self.prefix}/{call.agent.name}",
+                method="POST",
+                agent=call.agent.name,
+                mechanism=call.identity.mechanism,
+            )
+            with span.end_on_exit():
+                async for frame in self._run_frames(
+                    call, prompt, task_id=task_id, context_id=context_id
+                ):
+                    yield frame
+
+        return StreamingResponse(_framed(), media_type=_MEDIA_TYPE_SSE)
+
+    def _run_frames(
+        self, call: Call, prompt: str, *, task_id: str, context_id: str
+    ) -> AsyncIterator[bytes]:
+        """Project one run onto A2A frames, heartbeats and terminal failure included.
+
+        The run is entered and left by the task consuming the frames;
+        heartbeats relay the run's events inside it.
+        """
+        projector = A2AEventProjector(
+            task_id=task_id, context_id=context_id, max_steps=call.agent.max_steps
+        )
+
+        async def _projected(events: AsyncIterator[Any]) -> AsyncIterator[bytes]:
+            async for event in events:
+                for projected in projector.project(event):
+                    yield _sse_frame(call.request_id, projected)
+
+        async def _frames() -> AsyncIterator[bytes]:
+            yield _sse_frame(
+                call.request_id, _task(task_id, context_id, {"state": TaskState.SUBMITTED})
+            )
+            try:
+                async with self.host.run_stream(
+                    call.agent.name, prompt, identity=call.identity, conversation_id=context_id
+                ) as events:
+                    projected_events = self.host.projected_events(call.agent.name, events)
+                    async for frame in with_heartbeats(
+                        _projected(projected_events), heartbeat_ms=HEARTBEAT_MS
+                    ):
+                        yield frame
+            except Exception as exc:
+                _logger.warning(AiEvent.STREAM_FAILED, exc_info=exc)
+                for projected in projector.project(ErrorEvent.from_exception(exc)):
+                    yield _sse_frame(call.request_id, projected)
+
+        return _frames()

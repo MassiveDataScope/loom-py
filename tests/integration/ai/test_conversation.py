@@ -25,8 +25,6 @@ from loom.ai.errors import (
     AgentErrorCode,
     AgentRunErrorClass,
     AgentRunErrorCode,
-    is_retriable,
-    run_error_class,
 )
 from loom.ai.execution import AgentHost, AgentRunError
 from loom.ai.execution._turn import TurnCallbacks
@@ -512,8 +510,8 @@ class TestLoaderFailures:
         assert engine.stream_count == 0
         assert hooks.calls == []
         assert conversation_deps.uow.log == ["begin", "rollback"]
-        assert is_retriable(error.code) is False
-        assert run_error_class(error.code) is AgentRunErrorClass.APPLICATION
+        assert error.code.is_retriable is False
+        assert error.code.error_class is AgentRunErrorClass.APPLICATION
 
     async def test_maps_forbidden_to_unauthorized_when_the_loaders_rules_refuse(
         self,
@@ -563,8 +561,8 @@ class TestLoaderFailures:
         assert loader.cancelled is True
         assert engine.stream_count == 0
         assert conversation_deps.uow.log == ["begin", "rollback"]
-        assert is_retriable(failure.value.code) is True
-        assert run_error_class(failure.value.code) is AgentRunErrorClass.INFRASTRUCTURE
+        assert failure.value.code.is_retriable is True
+        assert failure.value.code.error_class is AgentRunErrorClass.INFRASTRUCTURE
 
     async def test_fails_with_conversation_load_timeout_when_the_loader_raises_timeout_error(
         self,

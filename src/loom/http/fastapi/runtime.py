@@ -58,10 +58,9 @@ from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, Trac
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import RestAuthConfig
 from loom.http.cors import CorsConfig
-from loom.http.fastapi.agents.publication import _bind_agent_surfaces
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.health import HEALTH_PATH, mount_health, reject_health_collision
+from loom.http.fastapi.health import HEALTH_PATH, HealthEndpoint
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.sql.exposure import SqlExposure
 from loom.prometheus import PrometheusExecutionObserver
@@ -238,6 +237,8 @@ class PrometheusMetrics:
 
 _MiddlewareClass = Any
 
+_AGENTS_PREFIX = "/agents"
+
 
 @dataclasses.dataclass(frozen=True)
 class CompiledApi:
@@ -391,6 +392,28 @@ class RestDeclaration:
             version=self.rest.version,
             contributors=contributors,
         )
+
+    def mount_agents(self, app: FastAPI, ai: AiWiring, observability: Observability) -> None:
+        """Mount the HTTP surface of every opted-in agent and the A2A surface of every exposed one.
+
+        The agent surfaces are imported only when the application hosts agents,
+        and the A2A one only when the ``ai.a2a`` section is present.
+
+        Raises:
+            ConfigError: When a private agent is served while the application
+                verifies no caller, or verifies JWTs without a validated ``aud``.
+        """
+        config, host = ai.config, ai.agent_host
+        if config is None or host is None:
+            return
+        from loom.http.fastapi.agents.endpoints import AgentExposure
+
+        AgentExposure(host, config, self.auth, observability, _AGENTS_PREFIX).mount_on(app)
+        if config.a2a is None:
+            return
+        from loom.http.fastapi.a2a.server import A2AExposure
+
+        A2AExposure(host, config, ai.plans, self.auth, observability).mount_on(app)
 
     def mount_request_stack(
         self,
@@ -593,16 +616,17 @@ class FastAPIRuntime:
         )
         rest_cfg.guard_documentation(app, auth)
         declared.mount_request_stack(app, scrape_app=app)
-        mount_health(app, application.readiness_probes())
+        health = HealthEndpoint(application.readiness_probes())
+        health.mount_on(app)
         auth.guard(app, (HEALTH_PATH,), is_public=rest_cfg.health_public)
         if declared.sql is not None:
             declared.sql.mount_on(app, application.sql.service, application.observability)
-        _bind_agent_surfaces(app, application.ai, auth, application.observability)
+        declared.mount_agents(app, application.ai, application.observability)
         setattr(
             app.state,
             INTROSPECTION_STATE_ATTR,
             declared.build_introspection(application.ai),
         )
-        reject_health_collision(app)
+        health.reject_collision(app)
         declared.warn_anonymous_schema()
         return app

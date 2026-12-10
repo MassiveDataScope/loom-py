@@ -36,7 +36,8 @@ _FASTAPI_ROOT = sorted(entry.stem for entry in _FASTAPI.glob("*.py") if entry.na
 
 _FASTAPI_ROOT_EDGES: dict[str, tuple[str, ...]] = {
     "runtime": (
-        "loom.http.fastapi.agents.publication",
+        "loom.http.fastapi.a2a.server",
+        "loom.http.fastapi.agents.endpoints",
         "loom.http.fastapi.auth.wiring",
         "loom.http.fastapi.rest.router",
         "loom.http.fastapi.sql.endpoints",
@@ -49,12 +50,8 @@ _FASTAPI_FOLDER_EDGES: dict[str, tuple[str, ...]] = {
     "auth": (),
     "rest": ("loom.http.fastapi.response",),
     "sql": ("loom.http.fastapi.response", "loom.http.fastapi.auth.wiring"),
-    "agents": (
-        "loom.http.fastapi.response",
-        "loom.http.fastapi.auth.wiring",
-        "loom.http.fastapi.a2a.server",
-    ),
-    "a2a": ("loom.http.fastapi.agents.response",),
+    "agents": ("loom.http.fastapi.response", "loom.http.fastapi.auth.wiring"),
+    "a2a": ("loom.http.fastapi.agents.response", "loom.http.fastapi.auth.wiring"),
 }
 """What each ``loom.http.fastapi`` folder may import from the rest of the adapter."""
 

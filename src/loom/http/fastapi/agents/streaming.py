@@ -18,7 +18,7 @@ Two properties are deliberate and load-bearing:
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Mapping
 from typing import Any, Final
 
 from loom.ai.abc import (
@@ -30,8 +30,7 @@ from loom.ai.abc import (
     ToolResultEvent,
 )
 from loom.ai.event import AiEvent
-from loom.ai.transport import HEARTBEAT_FRAME, failure_event, with_heartbeats
-from loom.http.fastapi.agents.response import result_payload
+from loom.ai.transport import HEARTBEAT_FRAME, with_heartbeats
 from loom.http.json import ENCODER
 
 __all__ = ["HEARTBEAT_FRAME", "encode_sse_event", "stream_sse"]
@@ -43,29 +42,14 @@ _DATA_PREFIX: Final[bytes] = b"\ndata: "
 _FRAME_SUFFIX: Final[bytes] = b"\n\n"
 
 
-def _text_delta_payload(event: TextDeltaEvent) -> Mapping[str, object]:
-    return {"text": event.text}
-
-
-def _tool_call_payload(event: ToolCallEvent) -> Mapping[str, object]:
-    return {"tool": event.tool, "call_id": event.call_id, "arguments": event.arguments}
-
-
-def _tool_result_payload(event: ToolResultEvent) -> Mapping[str, object]:
-    return {"call_id": event.call_id, "ok": event.ok, "summary": event.summary}
-
-
-def _error_payload(event: ErrorEvent) -> Mapping[str, object]:
-    return {"code": event.code, "message": event.message, "interaction_id": event.interaction_id}
-
-
-_DISPATCH: Mapping[type[Any], tuple[bytes, Callable[[Any], Mapping[str, object]]]] = {
-    TextDeltaEvent: (b"text_delta", _text_delta_payload),
-    ToolCallEvent: (b"tool_call", _tool_call_payload),
-    ToolResultEvent: (b"tool_result", _tool_result_payload),
-    ErrorEvent: (b"error", _error_payload),
-    FinalEvent: (b"final", result_payload),
+_EVENT_NAMES: Mapping[type[Any], bytes] = {
+    TextDeltaEvent: b"text_delta",
+    ToolCallEvent: b"tool_call",
+    ToolResultEvent: b"tool_result",
+    ErrorEvent: b"error",
+    FinalEvent: b"final",
 }
+"""The SSE event name of each contract member; its payload is the event's ``wire_payload``."""
 
 _TERMINAL_TYPES: frozenset[type[Any]] = frozenset({ErrorEvent, FinalEvent})
 
@@ -91,8 +75,8 @@ def encode_sse_event(event: AgentEvent) -> bytes:
 
         frame = encode_sse_event(TextDeltaEvent(text="Demand rose "))
     """
-    name, payload = _DISPATCH[event.__class__]
-    return _EVENT_PREFIX + name + _DATA_PREFIX + ENCODER.encode(payload(event)) + _FRAME_SUFFIX
+    name = _EVENT_NAMES[event.__class__]
+    return _EVENT_PREFIX + name + _DATA_PREFIX + ENCODER.encode(event.wire_payload) + _FRAME_SUFFIX
 
 
 async def _encoded_events(events: AsyncIterator[AgentEvent]) -> AsyncIterator[bytes]:
@@ -108,7 +92,7 @@ async def _encoded_events(events: AsyncIterator[AgentEvent]) -> AsyncIterator[by
                 return
     except Exception as exc:
         _logger.warning(AiEvent.STREAM_FAILED, exc_info=exc)
-        yield encode_sse_event(failure_event(exc))
+        yield encode_sse_event(ErrorEvent.from_exception(exc))
 
 
 def stream_sse(events: AsyncIterator[AgentEvent], *, heartbeat_ms: int) -> AsyncIterator[bytes]:

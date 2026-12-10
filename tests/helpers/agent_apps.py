@@ -25,8 +25,9 @@ from loom.ai.declarative import McpCapability
 from loom.ai.execution import AgentHost
 from loom.core.observability.observability import Observability
 from loom.http.auth.abc import Authenticator
-from loom.http.fastapi.a2a.server import mount_a2a_endpoints
-from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
+from loom.http.fastapi.a2a.server import A2AExposure
+from loom.http.fastapi.agents.endpoints import AgentExposure
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 from tests.helpers.agents import ScriptedToolModel, StubClients
 
 AGENTS_PREFIX = "/agents"
@@ -91,14 +92,13 @@ class AgentsSurface:
 
     def mount(self, app: FastAPI, deployment: AgentDeployment) -> None:
         """Mount the surface on *app* under :data:`AGENTS_PREFIX`."""
-        mount_agent_endpoints(
-            app,
-            host=deployment.host,
-            config=deployment.config,
-            authenticator=deployment.authenticator,
-            observability=deployment.observability,
-            prefix=AGENTS_PREFIX,
-        )
+        AgentExposure(
+            deployment.host,
+            deployment.config,
+            ResolvedAuth(deployment.authenticator, jwt_config=None),
+            deployment.observability,
+            AGENTS_PREFIX,
+        ).mount_on(app)
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,15 +107,14 @@ class A2ASurface:
 
     def mount(self, app: FastAPI, deployment: AgentDeployment) -> None:
         """Mount the surface on *app* under :data:`A2A_PREFIX`."""
-        mount_a2a_endpoints(
-            app,
-            host=deployment.host,
-            config=deployment.config,
-            plans=deployment.plans,
-            authenticator=deployment.authenticator,
-            observability=deployment.observability,
-            prefix=A2A_PREFIX,
-        )
+        A2AExposure(
+            deployment.host,
+            deployment.config,
+            deployment.plans,
+            ResolvedAuth(deployment.authenticator, jwt_config=None),
+            deployment.observability,
+            A2A_PREFIX,
+        ).mount_on(app)
 
 
 AgentSurface = AgentsSurface | A2ASurface

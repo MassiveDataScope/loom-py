@@ -15,7 +15,7 @@ from loom.ai.engines.pydantic_ai._failures import (
     McpCallInterrupted,
     Outcome,
 )
-from loom.ai.errors import AgentRunError, AgentRunErrorCode, is_retriable
+from loom.ai.errors import AgentRunError, AgentRunErrorCode
 
 pytest.importorskip("mcp", reason="the MCP client is not installed: uv sync --group mcp-tests")
 
@@ -85,7 +85,7 @@ class TestMcpErrorClassification:
 
         assert isinstance(interrupted, AgentRunError)
         assert interrupted.code is AgentRunErrorCode.MCP_CALL_INTERRUPTED
-        assert not is_retriable(AgentRunErrorCode.MCP_CALL_INTERRUPTED)
+        assert not AgentRunErrorCode.MCP_CALL_INTERRUPTED.is_retriable
         assert "write_orders" in str(interrupted)
 
     @pytest.mark.parametrize(

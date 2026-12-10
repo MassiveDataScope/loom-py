@@ -167,9 +167,23 @@ class JwtAuthenticator:
         return Identity(
             subject=subject,
             roles=self._roles(claims),
-            attributes=_attributes(claims, self._excluded_claims),
+            attributes=self._attributes(claims),
             mechanism=MECHANISM_NAME,
         )
+
+    def _attributes(self, claims: Mapping[str, Any]) -> dict[str, str]:
+        """Project the caller-describing claims onto identity attributes.
+
+        Only string-valued custom claims cross: structured claims would smuggle
+        unverifiable shapes into a domain value object, and the registered
+        claims and the roles claim describe the token rather than the caller.
+        """
+        crossing = {
+            name: value
+            for name, value in claims.items()
+            if name not in self._excluded_claims and isinstance(value, str)
+        }
+        return _unreserved(_unprefixed(crossing))
 
     def _roles(self, claims: Mapping[str, Any]) -> tuple[str, ...]:
         """The roles the configured claim grants; none when no roles claim is configured."""
@@ -208,21 +222,6 @@ def _roles_from_claim(value: Any) -> tuple[str, ...]:
 def _is_role(item: Any) -> bool:
     """A non-empty string: the only shape a role takes."""
     return isinstance(item, str) and bool(item)
-
-
-def _attributes(claims: Mapping[str, Any], excluded: frozenset[str]) -> dict[str, str]:
-    """Project the caller-describing claims onto identity attributes.
-
-    Only string-valued custom claims cross: structured claims would smuggle
-    unverifiable shapes into a domain value object, and the registered claims
-    describe the token rather than the caller.
-    """
-    crossing = {
-        name: value
-        for name, value in claims.items()
-        if name not in excluded and isinstance(value, str)
-    }
-    return _unreserved(_unprefixed(crossing))
 
 
 def _unprefixed(crossing: Mapping[str, str]) -> dict[str, str]:

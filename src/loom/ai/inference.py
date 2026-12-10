@@ -114,7 +114,7 @@ class InferenceTarget(LoomFrozenStruct, frozen=True, kw_only=True):
             during the decode, before ``__post_init__``: an unknown value
             would surface as a raw ``ValidationError`` instead of the
             ``OUTPUT_MODE_UNKNOWN`` issue naming the role.  The set is
-            enforced by ``loom.ai.config._validate_model_binding``.
+            enforced by ``AiConfig`` when it validates ``ai.models``.
         streaming: Whether the engine asks the provider for its answers as a
             stream. ``False`` asks for each answer whole instead -- for a
             model whose streamed tool calls arrive damaged -- and the

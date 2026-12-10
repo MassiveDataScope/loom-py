@@ -1,9 +1,9 @@
 """Transport primitives shared by the HTTP and the A2A agent surfaces.
 
 Both surfaces put the same run behind two different wire protocols, so both
-need the same request-path rules: the caller check evaluated before existence,
-the span that closes on a disconnect, and the heartbeat race that keeps a silent
-stream alive without letting a timeout tear down the run it is protecting.
+need the same request-path rules: the failure that is still a status code, and
+the heartbeat race that keeps a silent stream alive without letting a timeout
+tear down the run it is protecting.
 
 This module owns those rules once. It is deliberately protocol-agnostic:
 :func:`with_heartbeats` relays already-encoded ``bytes``, so the HTTP surface
@@ -20,19 +20,10 @@ through and answers as :meth:`TransportError.prompt_too_large`.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Generator
-from contextlib import contextmanager
-from typing import Final, TypeVar
+from collections.abc import AsyncIterator
+from typing import Final
 
-import msgspec
-
-from loom.ai.abc import AgentEvent, AgentResult, AgentUsage, ErrorEvent, FinalEvent
-from loom.ai.errors import AgentRunError, AgentRunErrorCode
-from loom.core.model import LoomType
-from loom.core.observability.span import LoomSpan
 from loom.http.asgi import HttpErrorResponse
-
-_WireResultT = TypeVar("_WireResultT", AgentResult, FinalEvent)
 
 BODY_OVERHEAD_BYTES: Final[int] = 64 * 1024
 """Headroom over the declared field caps for the JSON envelope around them.
@@ -52,8 +43,6 @@ configurable: it is a property of the transport, not of an agent.
 
 HEARTBEAT_FRAME: Final[bytes] = b": ping\n\n"
 """SSE comment frame keeping a silent stream alive; clients ignore it."""
-
-_UNEXPECTED_FAILURE: Final[str] = "the agent run failed unexpectedly"
 
 
 class TransportError(Exception):
@@ -96,178 +85,6 @@ class TransportError(Exception):
         The message is the framework's standard ``413`` text.
         """
         return cls(413, "PROMPT_TOO_LARGE", HttpErrorResponse.payload_too_large(max_bytes).message)
-
-
-_USAGE_PREFIX: Final[str] = "gen_ai.usage."
-"""Prefix of the OpenTelemetry GenAI usage attributes both surfaces publish."""
-
-
-def usage_attributes(usage: AgentUsage) -> dict[str, object]:
-    """Return the closing span attributes carrying one run's usage.
-
-    Mapped from loom's own :class:`~loom.ai.abc.AgentUsage`, not from the
-    engine's usage type, so a second engine publishes the same attributes and
-    no engine type reaches a transport. The names follow the OpenTelemetry
-    GenAI semantic conventions where those define one, and stay under the same
-    prefix where they do not — cost, requests and tool calls, which the
-    conventions leave out and an operator comparing models needs most.
-
-    An unpriced model contributes no cost key at all — a zero would read as a
-    free run and win a cost comparison it never entered — but it always
-    contributes ``cost_known``, so a dashboard summing the cost can tell a
-    complete total from a lower bound instead of silently reporting one as the
-    other.
-
-    Args:
-        usage: Accounting of the run that is about to close its span.
-
-    Returns:
-        The attributes, ready for
-        :meth:`~loom.core.observability.span.LoomSpan.annotate`.
-    """
-    attributes: dict[str, object] = {
-        f"{_USAGE_PREFIX}input_tokens": usage.input_tokens,
-        f"{_USAGE_PREFIX}output_tokens": usage.output_tokens,
-        f"{_USAGE_PREFIX}cache_read.input_tokens": usage.cache_read_tokens,
-        f"{_USAGE_PREFIX}cache_creation.input_tokens": usage.cache_write_tokens,
-        f"{_USAGE_PREFIX}requests": usage.requests,
-        f"{_USAGE_PREFIX}tool_calls": usage.tool_calls,
-        f"{_USAGE_PREFIX}cost_known": usage.cost is not None,
-    }
-    if usage.cost is not None:
-        attributes[f"{_USAGE_PREFIX}cost"] = float(usage.cost)
-    for name, value in usage.details.items():
-        attributes[f"{_USAGE_PREFIX}details.{name}"] = value
-    return attributes
-
-
-def annotate_usage(span: LoomSpan, usage: AgentUsage | None) -> None:
-    """Publish *usage* on the closing attributes of *span*, when there is any.
-
-    A run that fails before the engine measured anything — a refusal, a limit
-    that killed it from outside the engine — has no usage to publish, and an
-    invented zero would be read as a free run.
-
-    Args:
-        span: Open span of the run.
-        usage: What the run spent, or ``None`` when nothing was measurable.
-    """
-    if usage is None:
-        return
-    span.annotate(usage_attributes(usage))
-
-
-@contextmanager
-def always_closed(span: LoomSpan) -> Generator[None]:
-    """Close *span* whatever ends the body, including a client disconnect.
-
-    A client that walks away from a stream ends the generator serving it with
-    ``CancelledError`` or ``GeneratorExit`` — neither is an ``Exception`` — so
-    without this adapter every abandoned stream would leave a span that emitted
-    ``START`` and nothing else. A disconnect closes the span as a normal end:
-    the run was not the thing that failed.
-
-    The span is an already-open
-    :class:`~loom.core.observability.span.LoomSpan` rather than a context
-    manager entered here: the two ends of a streaming run happen in two
-    different ``asend`` calls, so a span made current on entry would have its
-    context token detached in a context that never attached it.
-
-    Args:
-        span: Open span handle to close exactly once.
-
-    Yields:
-        ``None``, with the span open.
-
-    Example::
-
-        with always_closed(observability.open_span(Scope.AGENT, "agent_run")):
-            ...
-    """
-    try:
-        yield
-    except Exception as exc:
-        span.fail(exc)
-        raise
-    except BaseException:
-        span.end()
-        raise
-    else:
-        span.end()
-
-
-def project_output(value: _WireResultT, output_type: LoomType) -> _WireResultT:
-    """Rewrite ``value.output`` to builtins before it reaches a wire encoder.
-
-    The one place every surface — ``/run``, the SSE ``final`` frame and both
-    A2A paths — projects the run's already-validated answer, so
-    ``result_payload``, ``encode_sse_event``, ``_data_part`` and
-    ``_completed_task`` keep encoding whatever ``output`` already holds.
-
-    Args:
-        value: Result or terminal event whose ``output`` is still the
-            engine's validated instance.
-        output_type: The run's compiled boundary type, read from
-            :meth:`~loom.ai.execution.AgentHost.output_type`.
-
-    Returns:
-        *value* with ``output`` replaced by its builtins projection.
-    """
-    return msgspec.structs.replace(value, output=output_type.to_builtins(value.output))
-
-
-async def with_projected_output(
-    events: AsyncIterator[AgentEvent], output_type: LoomType
-) -> AsyncIterator[AgentEvent]:
-    """Relay *events*, projecting the terminal ``final`` event's ``output``.
-
-    Every event but ``final`` is yielded unchanged; ``final`` is passed
-    through :func:`project_output` first, so a consumer downstream — the SSE
-    encoder, the A2A projector — never sees the engine's validated instance. Both agent
-    surfaces wrap their event stream with this generator before their own projection
-    consumes it.
-
-    Args:
-        events: Run events, terminal event last.
-        output_type: The run's compiled boundary type, read from
-            :meth:`~loom.ai.execution.AgentHost.output_type`.
-
-    Yields:
-        Every event, in order; the ``final`` event's ``output`` projected.
-    """
-    async for event in events:
-        if isinstance(event, FinalEvent):
-            event = project_output(event, output_type)
-        yield event
-
-
-def failure_event(exc: BaseException) -> ErrorEvent:
-    """Turn a post-first-byte failure into a stream's terminal error event.
-
-    The test is ``isinstance``, not an exact class match: a deployment that
-    subclasses :class:`~loom.ai.errors.AgentRunError` to carry extra context
-    still owns a stable code, and dropping it would answer a truthful
-    ``TOOL_TIMEOUT`` as an invented ``PROVIDER_UNAVAILABLE``.
-
-    Args:
-        exc: Failure raised once the status line was already committed.
-
-    Returns:
-        The ``error`` event carrying the failure's code, or the catch-all
-        ``PROVIDER_UNAVAILABLE`` with a fixed message for anything else.
-
-    Example::
-
-        event = failure_event(AgentRunError(AgentRunErrorCode.RUN_TIMEOUT, "late"))
-    """
-    if isinstance(exc, AgentRunError):
-        return ErrorEvent(
-            code=exc.code,
-            message=str(exc),
-            interaction_id=exc.interaction_id,
-            usage=exc.usage,
-        )
-    return ErrorEvent(code=AgentRunErrorCode.PROVIDER_UNAVAILABLE, message=_UNEXPECTED_FAILURE)
 
 
 async def _next_frame(frames: AsyncIterator[bytes]) -> bytes | None:

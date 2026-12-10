@@ -36,22 +36,43 @@
     `http.route`, the route template.
   - The mechanism is asked at most once per request, and only by a private route.
     A middleware that wants the caller reads
-    `await RequestCaller.of(scope).identity()`; `current_identity()` no longer
+    `await RequestCaller.from_scope(scope).identity()`; `current_identity()` no longer
     reads the caller outside a use case, and middleware configured in
     `app.rest.middleware` now runs for refused requests too.
   - Routes added to the application by hand are not guarded: a handler that needs
-    a caller asks `await RequestCaller.of(request.scope).identity_for(template,
+    a caller asks `await RequestCaller.from_scope(request.scope).identity_for(template,
     is_public=False)` on its first line.
   - Removed: `AuthExclusions` (`loom.http.fastapi.auth.exclusions`), the
     `exclude_paths` argument of `AuthenticationMiddleware`, and every start-up
     refusal that compared paths (a catch-all route capturing `/health` or the
     schema, an excluded path declared twice, a SQL path or agent invocation path
-    excluded). `exclude_paths` under `app.rest.auth.jwt` is still accepted and no
-    longer read. `CompiledApi.from_kernel` and `FastAPIRouter` take a required
+    excluded), and `JwtAuthMiddleware`. `exclude_paths` under `app.rest.auth`
+    or `app.rest.auth.jwt` is refused at start-up. `CompiledApi.from_kernel` and `FastAPIRouter` take a required
     `authenticates` keyword.
   **Migration:** declare `public` on the routes served without credentials and
   set `health_public`, `docs_public` or `prometheus.public` instead of listing
   paths in `exclude_paths`.
+- **ai, http:** the agent and A2A surfaces and their helpers are members of the
+  objects they read.
+  - `is_retriable(code)` and `run_error_class(code)` are `code.is_retriable` and
+    `code.error_class` on `AgentRunErrorCode`; `loom.ai` no longer exports
+    `is_retriable`.
+  - `build_agent_card(plan, config, mechanism=..., prefix=...)` is
+    `AgentCard(plan, config, mechanism, prefix).document`.
+  - `mount_agent_endpoints(app, ...)` and `mount_a2a_endpoints(app, ...)` are
+    `AgentExposure(host, config, auth, ...).mount_on(app)` and
+    `A2AExposure(host, config, plans, auth, ...).mount_on(app)`; both take the
+    application's `ResolvedAuth`.
+  - `mount_health(app, probes)` and `reject_health_collision(app)` are
+    `HealthEndpoint(probes).mount_on(app)` and `.reject_collision(app)`.
+  - From `loom.ai.transport`: `always_closed(span)` is `span.end_on_exit()`,
+    `failure_event(exc)` is `ErrorEvent.from_exception(exc)`,
+    `usage_attributes(usage)` and `annotate_usage(span, usage)` are
+    `usage.span_attributes` and `usage.annotate(span)`, `project_output(...)` is
+    `result.with_builtin_output(output_type)`, `with_projected_output(...)` is
+    `host.projected_events(name, events)`, and `result_payload(result)` is
+    `result.wire_payload`.
+  **Migration:** call the members above.
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.

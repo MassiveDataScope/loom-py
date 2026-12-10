@@ -709,7 +709,7 @@ server's own error.
 marker, `handle.mcp(server)`, a python tool's `remote()` and the model's own
 call.
 
-- It is not retriable: `is_retriable` returns `False`, because the tool may
+- It is not retriable: `AgentRunErrorCode.is_retriable` is `False`, because the tool may
   already have run. An agent endpoint answers `500` with the code
   `MCP_CALL_INTERRUPTED`. A REST use case that lets it through answers `500`
   `internal_error` with a `trace_id`; the code appears in the log only.

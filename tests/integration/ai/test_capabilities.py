@@ -60,7 +60,6 @@ from loom.ai.errors import (
     AgentErrorCode,
     AgentRunErrorClass,
     AgentRunErrorCode,
-    run_error_class,
 )
 from loom.ai.execution import AgentHost, AgentRunError
 from loom.composition._ai import AgentDepsFactory
@@ -1877,7 +1876,7 @@ class TestIdentityReachesTheExecutor:
             with pytest.raises(AgentRunError) as raised:
                 await engine.run("hello", identity=ANALYST)
 
-        assert run_error_class(raised.value.code) is AgentRunErrorClass.AUTHORIZATION
+        assert raised.value.code.error_class is AgentRunErrorClass.AUTHORIZATION
 
 
 class TestTheRuntimeStartChecksTheInvoker:

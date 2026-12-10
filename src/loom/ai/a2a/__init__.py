@@ -14,8 +14,8 @@ from loom.ai.a2a.card import (
     DEFAULT_A2A_PREFIX,
     PROTOCOL_VERSION,
     SKILL_TAGS,
+    AgentCard,
     agent_url,
-    build_agent_card,
     card_path,
 )
 from loom.ai.a2a.events import A2AEventProjector
@@ -25,7 +25,7 @@ __all__ = [
     "PROTOCOL_VERSION",
     "SKILL_TAGS",
     "A2AEventProjector",
+    "AgentCard",
     "agent_url",
-    "build_agent_card",
     "card_path",
 ]

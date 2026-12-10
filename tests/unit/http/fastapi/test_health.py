@@ -199,7 +199,7 @@ class TestHealthProbeBudget:
     ) -> None:
         monkeypatch.setattr(health_module, "PROBE_TIMEOUT_SECONDS", 0.01)
         app = FastAPI()
-        health_module.mount_health(app, {"slow": _SleepingProbe()})
+        health_module.HealthEndpoint({"slow": _SleepingProbe()}).mount_on(app)
 
         status, body = get_health(app)
 
@@ -217,7 +217,7 @@ class TestHealthProbeBudget:
             return True
 
         app = FastAPI()
-        health_module.mount_health(app, {"slow": _SleepingProbe(), "ready": ready})
+        health_module.HealthEndpoint({"slow": _SleepingProbe(), "ready": ready}).mount_on(app)
 
         status, body = get_health(app)
 

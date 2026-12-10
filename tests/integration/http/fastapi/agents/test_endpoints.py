@@ -1,6 +1,6 @@
 """HTTP surface of the agent host (T086-T095, T098).
 
-Drives ``mount_agent_endpoints`` over a live :class:`AgentHost` backed by
+Drives :class:`AgentExposure` over a live :class:`AgentHost` backed by
 scripted engines, asserting the wire contract in
 ``specs/001-ai-agent-layer/contracts/http-sse.md``: double opt-in mounting,
 401 before 404, the body cap enforced while reading, the run-error status
@@ -51,7 +51,8 @@ from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
 from loom.http.auth.middleware import AuthenticationMiddleware
-from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
+from loom.http.fastapi.agents.endpoints import AgentExposure
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.testing import make
 from tests.helpers.agent_apps import (
     AGENTS_PREFIX,
@@ -153,9 +154,9 @@ class TestMounting:
 
         async with host:
             with pytest.raises(ConfigError):
-                mount_agent_endpoints(
-                    app, host=host, config=config, authenticator=None, prefix=AGENTS_PREFIX
-                )
+                AgentExposure(
+                    host, config, ResolvedAuth.unauthenticated(), prefix=AGENTS_PREFIX
+                ).mount_on(app)
 
     @pytest.mark.parametrize(
         ("allow_anonymous", "conversational"),

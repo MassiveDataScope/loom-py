@@ -10,12 +10,11 @@ encodes with its encoder.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, MutableMapping
+from collections.abc import MutableMapping
 from typing import Any
 
 from starlette.responses import Response
 
-from loom.ai.abc import AgentResult, FinalEvent
 from loom.ai.transport import TransportError
 from loom.core.errors import CodedError
 from loom.core.identity import Identity
@@ -66,36 +65,12 @@ async def require_caller(
         ) from refusal
 
 
-def result_payload(result: AgentResult | FinalEvent) -> Mapping[str, object]:
-    """Project a completed run onto the published ``/run`` body or ``final`` frame.
-
-    Both surfaces publish the same four keys, always present (``null`` when
-    absent: a fixed shape). The result is projected rather than encoded
-    wholesale so a field added to :class:`~loom.ai.abc.AgentResult` or
-    :class:`~loom.ai.abc.FinalEvent` for in-process use — the run's new
-    ``messages``, the provider's own ``provider_details`` of the answer — can
-    never reach the wire by accident.
-
-    Args:
-        result: The completed run, or its terminal stream event.
-
-    Returns:
-        ``{"output", "usage", "interaction_id", "hook_result"}``.
-    """
-    return {
-        "output": result.output,
-        "usage": result.usage,
-        "interaction_id": result.interaction_id,
-        "hook_result": result.hook_result,
-    }
-
-
 class AgentJSONResponse(MsgspecJSONResponse):
     """Agent response encoded once by the shared :data:`loom.http.json.ENCODER`.
 
     Example::
 
-        return AgentJSONResponse(content=result_payload(result))
+        return AgentJSONResponse(content=result.wire_payload)
     """
 
     def render(self, content: object) -> bytes:
@@ -103,7 +78,8 @@ class AgentJSONResponse(MsgspecJSONResponse):
 
         Args:
             content: Value to serialise, typically the mapping
-                :func:`result_payload` or :func:`error_response` built.
+                :attr:`~loom.ai.abc.CompletedRun.wire_payload` or
+                :func:`error_response` built.
 
         Returns:
             The UTF-8 encoded JSON body.

@@ -244,10 +244,10 @@ class TestDispatchWithoutReflection:
     """The encoder dispatches on the event class, never on reflection (T084)."""
 
     def test_dispatches_by_class_when_encoding(self) -> None:
-        """The module-level dispatch map covers exactly the five event types."""
+        """The module-level name map covers exactly the five event types."""
         expected = {TextDeltaEvent, ToolCallEvent, ToolResultEvent, ErrorEvent, FinalEvent}
 
-        assert set(streaming_module._DISPATCH) == expected
+        assert set(streaming_module._EVENT_NAMES) == expected
 
     def test_uses_no_isinstance_when_encoding(self) -> None:
         """No ``isinstance`` chain in the module: dispatch is a map lookup."""

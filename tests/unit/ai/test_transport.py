@@ -16,8 +16,9 @@ import loom.http.fastapi.a2a.handlers as a2a_handlers
 import loom.http.fastapi.a2a.server as a2a_server
 import loom.http.fastapi.agents.endpoints as endpoints_module
 import loom.http.fastapi.agents.streaming as streaming_module
+from loom.ai.abc import ErrorEvent
 from loom.ai.errors import AgentRunErrorCode
-from loom.ai.transport import failure_event, with_heartbeats
+from loom.ai.transport import with_heartbeats
 from tests.helpers.ai import TimeoutWithContext
 
 
@@ -26,19 +27,19 @@ class TestAgentRunErrorSubclass:
 
     def test_keeps_the_code_when_the_failure_is_a_subclass(self) -> None:
         """``isinstance``, not an exact class match (the divergence this fixes)."""
-        event = failure_event(TimeoutWithContext("sql_analytics"))
+        event = ErrorEvent.from_exception(TimeoutWithContext("sql_analytics"))
 
         assert event.code is AgentRunErrorCode.TOOL_TIMEOUT
 
     def test_degrades_to_provider_unavailable_when_the_failure_is_not_the_agents(self) -> None:
         """Anything else is the catch-all, with a fixed message."""
-        event = failure_event(RuntimeError("the DSN is postgres://user:pw@host/db"))
+        event = ErrorEvent.from_exception(RuntimeError("the DSN is postgres://user:pw@host/db"))
 
         assert event.code is AgentRunErrorCode.PROVIDER_UNAVAILABLE
 
     def test_leaks_no_text_when_the_failure_is_not_the_agents(self) -> None:
         """An unexpected failure's text never reaches the caller."""
-        event = failure_event(RuntimeError("the DSN is postgres://user:pw@host/db"))
+        event = ErrorEvent.from_exception(RuntimeError("the DSN is postgres://user:pw@host/db"))
 
         assert "postgres://" not in event.message
 
