@@ -1,0 +1,525 @@
+{
+  "version": 0,
+  "files": {
+    "src/loom/ai/compiler/_fingerprint.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 33,
+        "endColumn": 51,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/ai/engines/pydantic_ai/_events.py": [
+      {
+        "rule": "deprecated",
+        "startColumn": 4,
+        "endColumn": 19,
+        "lineCount": 1
+      },
+      {
+        "rule": "deprecated",
+        "startColumn": 24,
+        "endColumn": 39,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/ai/execution/_lifecycle.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 38,
+        "endColumn": 51,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/celery/runtime.py": [
+      {
+        "rule": "missing-module-member",
+        "startColumn": 21,
+        "endColumn": 42,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-module-member",
+        "startColumn": 44,
+        "endColumn": 60,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/composition/phases.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 8,
+        "endColumn": 13,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/core/bootstrap/kernel.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 34,
+        "endColumn": 39,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/core/cache/calls.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 25,
+        "endColumn": 47,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 8,
+        "endColumn": 38,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/core/cache/decorators.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 4,
+        "endColumn": 24,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 8,
+        "endColumn": 28,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 62,
+        "endColumn": 79,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 8,
+        "endColumn": 27,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/core/cache/memory.py": [
+      {
+        "rule": "incompatible-method-override",
+        "startColumn": 8,
+        "endColumn": 55,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/core/engine/declared_observers.py": [
+      {
+        "rule": "invalid-explicit-return",
+        "startColumn": 11,
+        "endColumn": 17,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/core/expr/refs.py": [
+      {
+        "rule": "incompatible-method-override",
+        "startColumn": 8,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "incompatible-method-override",
+        "startColumn": 8,
+        "endColumn": 45,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/core/response/base.py": [
+      {
+        "rule": "invalid-frozen-dataclass-subclass",
+        "startColumn": 6,
+        "endColumn": 69,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/core/stores/repository/cursor.py": [
+      {
+        "rule": "invalid-type-form",
+        "startColumn": 18,
+        "endColumn": 23,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/core/stores/repository/query.py": [
+      {
+        "rule": "invalid-generic-class",
+        "startColumn": 15,
+        "endColumn": 32,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/core/symbols.py": [
+      {
+        "rule": "missing-union-attribute",
+        "startColumn": 31,
+        "endColumn": 47,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/declarative/_declared_table.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 75,
+        "endColumn": 86,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/declarative/expr/_predicate.py": [
+      {
+        "rule": "incompatible-method-override",
+        "startColumn": 8,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "incompatible-method-override",
+        "startColumn": 8,
+        "endColumn": 45,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/engines/polars/_dtype.py": [
+      {
+        "rule": "redundant-cast",
+        "startColumn": 16,
+        "endColumn": 5,
+        "lineCount": 4
+      }
+    ],
+    "src/loom/etl/engines/polars/_historify.py": [
+      {
+        "rule": "invalid-explicit-return",
+        "startColumn": 12,
+        "endColumn": 31,
+        "lineCount": 3
+      }
+    ],
+    "src/loom/etl/engines/polars/_reader.py": [
+      {
+        "rule": "invalid-explicit-return",
+        "startColumn": 11,
+        "endColumn": 36,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/engines/polars/_schema_aligner.py": [
+      {
+        "rule": "invalid-explicit-return",
+        "startColumn": 15,
+        "endColumn": 77,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-explicit-return",
+        "startColumn": 15,
+        "endColumn": 34,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/engines/spark/_historify.py": [
+      {
+        "rule": "missing-argument",
+        "startColumn": 28,
+        "endColumn": 47,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 28,
+        "endColumn": 50,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 20,
+        "endColumn": 56,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 36,
+        "endColumn": 68,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 20,
+        "endColumn": 81,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 36,
+        "endColumn": 77,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 34,
+        "endColumn": 52,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 36,
+        "endColumn": 73,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 16,
+        "endColumn": 48,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 52,
+        "endColumn": 70,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 12,
+        "endColumn": 32,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-argument",
+        "startColumn": 36,
+        "endColumn": 72,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/engines/spark/_writer.py": [
+      {
+        "rule": "missing-argument",
+        "startColumn": 15,
+        "endColumn": 46,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/io/sources/_mongo_batch.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 75,
+        "endColumn": 86,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 71,
+        "endColumn": 82,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/io/sources/_mongo_bson.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 74,
+        "endColumn": 85,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 19,
+        "endColumn": 20,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 23,
+        "endColumn": 24,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/pipeline/_step_sql.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 4,
+        "endColumn": 15,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 10,
+        "endColumn": 17,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/testing/_model_rows.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 16,
+        "endColumn": 32,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/etl/testing/spark.py": [
+      {
+        "rule": "not-callable",
+        "startColumn": 57,
+        "endColumn": 70,
+        "lineCount": 1
+      },
+      {
+        "rule": "not-callable",
+        "startColumn": 45,
+        "endColumn": 56,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/rest/config.py": [
+      {
+        "rule": "invalid-type-form",
+        "startColumn": 29,
+        "endColumn": 39,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/rest/parser.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 67,
+        "endColumn": 78,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/stores/clickhouse/_client.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 4,
+        "endColumn": 24,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/stores/sqlalchemy/_pool_metrics.py": [
+      {
+        "rule": "unsupported-base",
+        "startColumn": 28,
+        "endColumn": 32,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/stores/sqlalchemy/core_model.py": [
+      {
+        "rule": "invalid-argument-type",
+        "startColumn": 16,
+        "endColumn": 32,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/stores/sqlalchemy/session_manager.py": [
+      {
+        "rule": "redundant-cast",
+        "startColumn": 28,
+        "endColumn": 63,
+        "lineCount": 1
+      },
+      {
+        "rule": "redundant-cast",
+        "startColumn": 12,
+        "endColumn": 47,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/stores/sqlalchemy/transactional.py": [
+      {
+        "rule": "missing-attribute",
+        "startColumn": 42,
+        "endColumn": 57,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 42,
+        "endColumn": 57,
+        "lineCount": 1
+      },
+      {
+        "rule": "missing-attribute",
+        "startColumn": 38,
+        "endColumn": 53,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/streaming/bytewax/_operators.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 12,
+        "endColumn": 45,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 12,
+        "endColumn": 45,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/streaming/bytewax/runner.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 12,
+        "endColumn": 38,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/streaming/compiler/phases/build_plan.py": [
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 29,
+        "endColumn": 40,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-assignment",
+        "startColumn": 38,
+        "endColumn": 49,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/streaming/graph/_flow.py": [
+      {
+        "rule": "invalid-generic-class",
+        "startColumn": 24,
+        "endColumn": 46,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-generic-class",
+        "startColumn": 24,
+        "endColumn": 84,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/streaming/kafka/_codec.py": [
+      {
+        "rule": "invalid-type-form",
+        "startColumn": 27,
+        "endColumn": 39,
+        "lineCount": 1
+      }
+    ],
+    "src/loom/streaming/nodes/_table/common.py": [
+      {
+        "rule": "redundant-cast",
+        "startColumn": 11,
+        "endColumn": 68,
+        "lineCount": 1
+      },
+      {
+        "rule": "invalid-explicit-return",
+        "startColumn": 11,
+        "endColumn": 15,
+        "lineCount": 1
+      }
+    ]
+  }
+}
