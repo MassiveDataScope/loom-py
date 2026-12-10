@@ -17,12 +17,30 @@ loom-py is developed trunk-based: every change is a short pull request to
 ## Releases
 
 release-please keeps one release pull request open on `master`, titled
-`chore(master): release X.Y.Z`. Each merged `feat` or `fix` updates its version
-and its `CHANGELOG.md` entry. Merging it is the decision to release:
-`release.yml` tags `vX.Y.Z`, creates the GitHub release and publishes to PyPI.
+`chore: release X.Y.Z`. Each merged `feat`, `fix` or `perf` updates its version
+and its `CHANGELOG.md` entry: `feat` bumps the minor, `fix` and `perf` the
+patch, a `!` the major. Merging it is the decision to release: `release.yml`
+tags `vX.Y.Z`, creates the GitHub release, checks the released guard revisions
+against the previous release of the same line and publishes to PyPI.
 
-Every other commit that lands on `master` is published to TestPyPI as a dev
-build (`X.Y.Z.devN`); the run summary of `release.yml` links it.
+Any other push to `master` publishes a dev build (`X.Y.Z.devN`) to TestPyPI;
+the run summary of `release.yml` links it. Pushes that land while a release run
+is busy are built together, as the latest of them.
+
+If a release reached GitHub but not PyPI, because its run failed after the tag
+or was re-run in full, run `release.yml` by hand with the tag: it builds and
+publishes that tag.
+
+The version comes from the tag through `hatch-vcs`. `version.txt` and
+`.release-please-manifest.json` are release-please's record of the last
+release; nothing builds from them.
+
+Outside the repository: the `periplo-release-bot` GitHub App, read through
+`vars.RELEASE_APP_CLIENT_ID` and `secrets.RELEASE_APP_PRIVATE_KEY`, writes the
+release pull request, the tag and the GitHub release; PyPI's and TestPyPI's
+trusted publishers name `release.yml`, in the `pypi` and `testpypi`
+environments; pull requests merge by squash, with the title as the commit and
+an empty body.
 
 ## A fix for an older release line
 
@@ -37,7 +55,7 @@ When a released line needs a fix that `master` cannot ship yet, because
    from a release branch without it.
 3. Cherry-pick the fix into a pull request against `release/X.Y`. The same
    checks run.
-4. release-please opens `chore(release/X.Y): release X.Y.Z` on that branch.
+4. release-please opens `chore: release X.Y.Z` on that branch.
    Merging it publishes the patch to PyPI.
 
 A release branch ships no TestPyPI dev builds: their versions would collide

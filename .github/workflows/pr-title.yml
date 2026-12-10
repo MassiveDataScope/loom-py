@@ -3,10 +3,9 @@ name: pr-title
 # Squash merges use the pull request title as the commit on the branch, and
 # release-please reads that commit alone, so this workflow owns every rule on the
 # title. It runs again when the title or the labels change, not only on a push.
-# The merge queue has no title to read, and release-please writes its own
-# release pull request titles (`chore(release/12.1): release 12.1.1`), which no
-# changelog line comes from: there the job is skipped, which a required check
-# counts as passed.
+# The merge queue has no title to read: there the job is skipped, which a
+# required check counts as passed. Every pull request, release-please's
+# included, meets the same rules.
 on:
   pull_request:
     branches: ["master", "release/**"]
@@ -21,7 +20,7 @@ permissions: {}
 
 jobs:
   pr-title:
-    if: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'release-please--') }}
+    if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -35,24 +34,25 @@ jobs:
 
       # The scope groups the line in the changelog, so a scope is a package under
       # src/loom or one of OTHER_SCOPES: logging, the repository's own (ci, docs)
-      # and the ones dependabot (deps, deps-dev) and release-please (master) write.
+      # and the ones dependabot writes (deps, deps-dev). release-please titles its
+      # pull requests `chore: release X.Y.Z` (release-please-config.json).
       - name: The title is a Conventional Commit with a known scope
         id: title
         env:
           TITLE: ${{ github.event.pull_request.title }}
-          OTHER_SCOPES: logging ci docs deps deps-dev master
+          OTHER_SCOPES: logging ci docs deps deps-dev
         run: |
           SCOPES="$OTHER_SCOPES"
           for package in src/loom/*/; do
             package="${package%/}"
             SCOPES+=" ${package##*/}"
           done
-          pattern='^(feat|fix|perf|refactor|docs|test|ci|build|chore|revert|style)(\(([a-z0-9_,-]+)\))?(!)?: .+'
+          pattern='^(feat|fix|perf|refactor|docs|test|ci|build|chore|revert|style)(\(([a-z0-9_-]+(,[a-z0-9_-]+)*)\))?(!)?: .+'
           if [[ ! "$TITLE" =~ $pattern ]]; then
             echo "::error::PR title is not a Conventional Commit: $TITLE"
             exit 1
           fi
-          breaking="${BASH_REMATCH[4]}"
+          breaking="${BASH_REMATCH[5]}"
           for scope in ${BASH_REMATCH[3]//,/ }; do
             if [[ " $SCOPES " != *" $scope "* ]]; then
               echo "::error::Unknown scope '$scope'. Known scopes: $SCOPES"
@@ -65,9 +65,9 @@ jobs:
         id: major
         if: steps.title.outputs.breaking == 'true'
         env:
-          LABELS: ${{ join(github.event.pull_request.labels.*.name, ' ') }}
+          HAS_MAJOR: ${{ contains(github.event.pull_request.labels.*.name, 'major') }}
         run: |
-          if [[ " $LABELS " != *" major "* ]]; then
+          if [ "$HAS_MAJOR" != "true" ]; then
             echo "::error title=Breaking change without the major label::This would bump the major version. Drop the '!' from the title, or label the pull request 'major' if the team decided on a new major."
             exit 1
           fi

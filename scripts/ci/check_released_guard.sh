@@ -45,7 +45,7 @@ compare() {
 
 check_tags() {
   local tag tree candidate count=0
-  for tag in $(git tag --list 'v*' --sort=v:refname); do
+  for tag in $(git tag --list 'v*' --merged HEAD --sort=v:refname); do
     tree="$work/$tag"
     mkdir -p "$tree"
     for candidate in "${released_packages[@]}"; do
