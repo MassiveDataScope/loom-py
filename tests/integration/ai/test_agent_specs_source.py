@@ -1,6 +1,6 @@
 """Single source of agent artifacts: ``app.agents`` or ``ai.specs`` (§4).
 
-Drives :func:`loom.http.fastapi.app.create_app` over a temporary project
+Drives ``create_app``, serving FastAPI, over a temporary project
 discovered by package scan, mirroring ``tests/integration/ai/test_auto_gate.py``.
 The two declaration sites are mutually exclusive — an implicit precedence
 would silently ignore half of what an operator declared — so the four
@@ -24,7 +24,7 @@ import yaml
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.config.errors import ConfigError
 from loom.http.fastapi.app import create_app, describe_fastapi_app
-from tests.helpers.agent_entry_points import ENGINE_NAME
+from tests.helpers.agent_entry_points import ENGINE_NAME, CreateAiApp
 
 _APP_MODULE = "loom_aispecs_fixture_app"
 
@@ -142,12 +142,13 @@ def _codes(failure: AgentCompilationError) -> tuple[AgentErrorCode, ...]:
 class TestAppAgentsAsTheOnlySource:
     """``app.agents`` may be the only place the agents of an application are declared."""
 
-    @pytest.mark.usefixtures("fake_engine")
-    def test_compiles_the_agents_when_only_app_agents_declares_them(self, tmp_path: Path) -> None:
+    def test_compiles_the_agents_when_only_app_agents_declares_them(
+        self, tmp_path: Path, create_ai_app: CreateAiApp
+    ) -> None:
         """``app.agents`` alone compiles the artifacts it names."""
         config_path = _write_project(tmp_path, app_agents=[_SPEC_GLOB], config_specs=[])
 
-        description = describe_fastapi_app(create_app(config_path))
+        description = describe_fastapi_app(create_ai_app(config_path))
 
         assert [agent["name"] for agent in description["agents"]] == [_AGENT]
 
@@ -155,23 +156,25 @@ class TestAppAgentsAsTheOnlySource:
 class TestExclusiveSources:
     """Declaring the artifacts twice is an error, never a silent precedence."""
 
-    @pytest.mark.usefixtures("fake_engine")
-    def test_fails_when_app_agents_and_the_config_both_declare_agents(self, tmp_path: Path) -> None:
+    def test_fails_when_app_agents_and_the_config_both_declare_agents(
+        self, tmp_path: Path, create_ai_app: CreateAiApp
+    ) -> None:
         """Two sources means half the declaration would be ignored."""
         config_path = _write_project(tmp_path, app_agents=[_SPEC_GLOB], config_specs=[_SPEC_GLOB])
 
         with pytest.raises(AgentCompilationError) as failure:
-            create_app(config_path)
+            create_ai_app(config_path)
 
         assert AgentErrorCode.AGENT_SPECS_CONFLICT in _codes(failure.value)
 
-    @pytest.mark.usefixtures("fake_engine")
-    def test_fails_when_no_source_declares_agents(self, tmp_path: Path) -> None:
+    def test_fails_when_no_source_declares_agents(
+        self, tmp_path: Path, create_ai_app: CreateAiApp
+    ) -> None:
         """An ``ai:`` section that names no artifact configures nothing."""
         config_path = _write_project(tmp_path, app_agents=[], config_specs=None)
 
         with pytest.raises(AgentCompilationError) as failure:
-            create_app(config_path)
+            create_ai_app(config_path)
 
         assert AgentErrorCode.AGENT_SPECS_MISSING in _codes(failure.value)
 

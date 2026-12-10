@@ -111,18 +111,23 @@ never a default; the code door is a distinct decision, not derived from it.
 
 ### Building a host outside an HTTP app
 
-`loom.ai.build_agent_host(config, *, root, names=None, ...)` is the
-assembly `create_app` itself uses: it resolves the engine, loads the artifacts
-under `root`, compiles them and returns the `AgentHost` unentered. `names`
-restricts it to some agents; `registry`, `container`, `deps`, `sql` and
-`use_case_mcp` default to empty, and `engine_plugin` replaces the provider
-resolved from `ai.engine`.
+`loom.ai.build_agent_host(config, *, root, engine_plugin, names=None, ...)` is
+the assembly `create_app` itself uses: it loads the artifacts under `root`,
+compiles them and returns the `AgentHost` unentered. `engine_plugin` is the
+engine the host builds with; `ai_config.resolve_engine_plugin(installed=...)`
+gives the one `ai.engine` names among the installed entry points. `names`
+restricts the host to some agents; `registry`, `container`, `deps`, `sql` and
+`use_case_mcp` default to empty.
 
 ```python
 from loom.ai import build_agent_host
 from loom.core.identity import Identity
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 
-host = build_agent_host(ai_config, root=repo_root, names={"seller_reply"})
+engine_plugin = ai_config.resolve_engine_plugin(installed=InstalledEntryPoints.read())
+host = build_agent_host(
+    ai_config, root=repo_root, engine_plugin=engine_plugin, names={"seller_reply"}
+)
 async with host:
     result = await host.run("seller_reply", prompt, identity=Identity(subject="batch"))
 ```

@@ -22,7 +22,6 @@ from loom.ai.registry import (
     engine_client_factories,
     engine_native_tool_support,
     engine_supported_kinds,
-    resolve_engine_plugin,
 )
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
@@ -50,7 +49,7 @@ def build_agent_host(
     root: Path | str,
     names: Collection[str] | None = None,
     specs: Sequence[str] | None = None,
-    engine_plugin: AgentEnginePlugin | None = None,
+    engine_plugin: AgentEnginePlugin,
     registry: UseCaseRegistry | None = None,
     container: LoomContainer | None = None,
     deps: DepsFactory | None = None,
@@ -68,8 +67,9 @@ def build_agent_host(
             leave it.
         names: Agents to serve; ``None`` serves every artifact found.
         specs: Artifact globs replacing ``config.specs``.
-        engine_plugin: Engine provider to build engines with; resolved from
-            ``config.engine`` when omitted.
+        engine_plugin: Engine plugin to build engines with, already resolved:
+            :meth:`~loom.ai.config.AiConfig.resolve_engine_plugin` gives the one
+            ``config.engine`` names.
         registry: Use cases ``usecase`` grants and hooks resolve against;
             empty when omitted.
         container: Application container engines resolve services from;
@@ -84,25 +84,24 @@ def build_agent_host(
         The host, not yet entered.
 
     Raises:
-        AgentCompilationError: When the engine cannot be resolved, a glob
-            leaves *root*, or an artifact does not compile.
+        AgentCompilationError: When a glob leaves *root* or an artifact does
+            not compile.
     """
-    provider = engine_plugin or resolve_engine_plugin(config.engine)
-    configure_engine_mcp_connect_timeout(provider, config.startup_timeout_ms / 1000)
-    mcp_factory, a2a_factory = engine_client_factories(provider)
+    configure_engine_mcp_connect_timeout(engine_plugin, config.startup_timeout_ms / 1000)
+    mcp_factory, a2a_factory = engine_client_factories(engine_plugin)
     compiler = AgentCompiler(
         config=config,
         registry=registry or UseCaseRegistry.build([]),
-        supported_kinds=engine_supported_kinds(provider, config.engine),
+        supported_kinds=engine_supported_kinds(engine_plugin, config.engine),
         sql=sql,
-        native_tools=engine_native_tool_support(provider),
+        native_tools=engine_native_tool_support(engine_plugin),
     )
     decoded = load_specs(config.specs if specs is None else specs, root=root)
     plans = compiler.compile_all(_named(decoded, names))
     return AgentHost(
         plans=plans,
         config=config,
-        engine_plugin=provider,
+        engine_plugin=engine_plugin,
         deps=deps or _NoDependencies(),
         container=container or LoomContainer(),
         sql_config=sql,

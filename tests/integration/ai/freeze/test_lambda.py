@@ -28,6 +28,7 @@ from typing import Any, Literal
 
 import pytest
 
+from tests.helpers.agent_entry_points import installed_with_engine
 from tests.helpers.aws_island import FakeAwsIsland
 
 # fastmcp lives in the optional 'mcp-tests' group; skip before anything that imports it
@@ -53,7 +54,7 @@ from pydantic_ai.models.function import (  # noqa: E402
     FunctionModel,
 )
 
-from loom.ai import registry, remote_auth  # noqa: E402
+from loom.ai import remote_auth  # noqa: E402
 from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin, _mcp  # noqa: E402
 from loom.ai.engines.pydantic_ai import _transport as _transport  # noqa: E402
 from loom.ai.engines.pydantic_ai._transport import EvictableTransport  # noqa: E402
@@ -472,12 +473,16 @@ def world(
             monkeypatch.setattr(_transport, "time", clock)
             model = _Model()
             provider = PydanticAIEnginePlugin(model_resolver=model.model)
-            monkeypatch.setattr(registry, "resolve_engine_plugin", lambda name: provider)
             builds, drops = _counted(monkeypatch)
             config = _write_project(tmp_path, server.url, trigger, agents=agents)
             function = "worker" if trigger == "jobs" else None
             adapter = LambdaRuntime(function=function)
-            handler = create_app(config, runtime=adapter, environment="test")
+            handler = create_app(
+                config,
+                runtime=adapter,
+                environment="test",
+                installed=installed_with_engine("pydantic-ai", provider),
+            )
             stack.callback(handler.close)
             built = _World(server, handler, model, clock, builds, drops, trigger)
             built.mark()

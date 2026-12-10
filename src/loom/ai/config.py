@@ -21,13 +21,20 @@ from urllib.parse import SplitResult, urlsplit
 
 from msgspec import field
 
+from loom.ai.abc import AgentEnginePlugin
 from loom.ai.errors import AgentCompilationError, AgentCompilationIssue, AgentErrorCode
 from loom.ai.event import AiEvent, AiKey, PlaintextHost
 from loom.ai.inference import OUTPUT_MODES, InferenceTarget
 from loom.ai.pricing import ModelPrice
+from loom.ai.registry import ENGINE_ENTRY_POINT_GROUP, engine_plugin_from
 from loom.ai.remote_auth import is_strategy_registered, registered_strategy_names
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
+from loom.core.plugins.entrypoints import (
+    DuplicateEntryPointError,
+    EntryPointNotFoundError,
+    InstalledEntryPoints,
+)
 
 _REFERENCE_PATTERN = re.compile(r"^[A-Za-z0-9_/.:@=+-]+$")
 
@@ -563,6 +570,40 @@ class AiConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     max_state_bytes: int = 65536
     health_cache_ttl_ms: int = 5000
     max_agent_depth: int = 1
+
+    def resolve_engine_plugin(self, *, installed: InstalledEntryPoints) -> AgentEnginePlugin:
+        """Resolve the engine plugin ``ai.engine`` names from *installed*.
+
+        Loads the entry point in group ``loom.ai.engines`` with duplicates
+        rejected, instantiates it when it targets a class, and verifies the
+        ``LOOM_AI_ENGINE_API`` handshake via ``getattr`` on the resulting
+        object, so an engine declaring its version in ``__init__`` is accepted.
+
+        Args:
+            installed: The entry points of the root that composes the application.
+
+        Returns:
+            The plugin instance, handshake verified.
+
+        Raises:
+            AgentCompilationError: With ``ENGINE_NOT_FOUND`` (listing the
+                installed engines), ``ENGINE_DUPLICATE`` (listing every claiming
+                distribution) or ``ENGINE_API_MISMATCH`` (missing or unsupported
+                handshake version).
+        """
+        try:
+            loaded = installed.load(ENGINE_ENTRY_POINT_GROUP, self.engine, on_duplicate="error")
+        except DuplicateEntryPointError as exc:
+            duplicate = AgentErrorCode.ENGINE_DUPLICATE.issue(
+                component=self.engine, distributions=exc.distributions
+            )
+            raise AgentCompilationError([duplicate]) from exc
+        except EntryPointNotFoundError as exc:
+            not_found = AgentErrorCode.ENGINE_NOT_FOUND.issue(
+                component=self.engine, available=exc.available
+            )
+            raise AgentCompilationError([not_found]) from exc
+        return engine_plugin_from(self.engine, loaded)
 
     def __post_init__(self) -> None:
         issues = self._model_issues()

@@ -409,6 +409,7 @@ def wire_ai(
         code_path=project.code_path,
         agent_specs=recipe.discovered.agent_specs,
         declared=declared,
+        installed=project.installed,
         names=(
             None
             if recipe.agent_endpoints

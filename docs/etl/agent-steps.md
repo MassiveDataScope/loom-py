@@ -287,9 +287,18 @@ name shared with a source or `client` (`CONFIG_ALIAS_CONFLICT`), and no
 
 `ETLRunner`, `ETLRunner.from_config`, `ETLCompiler` and `ETLExecutor` take
 `agents=`, any implementation of `loom.etl.ports.AgentBatchRunner`.
-`loom.ai.etl.PolarsAgentRunner(ai_config, root=...)` is the one loom ships;
-its `engine_plugin=` lets a test serve the agent from a pydantic-ai
-`TestModel` or `FunctionModel`:
+`loom.ai.etl.PolarsAgentRunner` is the one loom ships.
+`loom.ai.etl.agent_runner(context, root=..., installed=InstalledEntryPoints.read())`
+returns the runner `from_yaml` builds, serving the engine `ai.engine` names.
+It pickles until it has compiled an agent: `validate`, `version` and `map` make
+it hold the compiled plans, which do not pickle. The entry point of the
+configured engine and its target must pickle themselves. A callable that holds
+an `InstalledEntryPoints` does not pickle.
+
+`PolarsAgentRunner(ai_config, root=..., engine_plugin=...)` takes the callable
+building the engine plugin of each host, so a test serves the agent from a
+pydantic-ai `TestModel` or `FunctionModel`. The lambda below does not pickle;
+it serves a runner that stays in its process:
 
 ```python
 from pydantic_ai.models.test import TestModel

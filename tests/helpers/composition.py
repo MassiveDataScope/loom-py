@@ -28,6 +28,7 @@ from loom.core.job.service import JobService
 from loom.core.model import BaseModel
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.resources import Resource, ResourceKind
 from loom.core.stores import SERVER_PROFILE
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
@@ -300,12 +301,13 @@ def composition_project(
     app: AppConfig | None = None,
     code_path: Path | None = None,
     config_root: Path | None = None,
+    installed: InstalledEntryPoints | None = None,
 ) -> Project:
     """What ``Project.load`` would have resolved from files holding *ctx*.
 
     Without *app*, the ``app`` section of *ctx* is decoded, as its
     ``observability`` section always is; the paths default to the working
-    directory.
+    directory and *installed* to the session's entry points.
     """
     return Project(
         config=ctx,
@@ -317,7 +319,7 @@ def composition_project(
         observability_config=ctx.section_or_default(
             ConfigSection.OBSERVABILITY, ObservabilityConfig, ObservabilityConfig()
         ),
-        installed=environment_entry_points(),
+        installed=installed if installed is not None else environment_entry_points(),
     )
 
 

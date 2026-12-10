@@ -107,19 +107,18 @@ def deps() -> StubDepsFactory:
 
 
 @pytest.fixture
-def fake_engine(installed_entry_points: EntryPointInstaller) -> None:
-    """Install the in-process engine ``ai.engine`` resolves to, as a distribution would."""
-    from tests.helpers.agent_entry_points import ENGINE_GROUP, ENGINE_NAME
+def ai_project(
+    fixture_project: ProjectFactory, installed_entry_points: EntryPointInstaller
+) -> AiProjectWriter:
+    """Write projects served by the in-process engine, each agent spec under ``ai/agents``.
 
-    installed_entry_points(ENGINE_GROUP, **{ENGINE_NAME: "tests.helpers.ai:CountingEngineProvider"})
+    The engine is also installed as a distribution, for the callers that build
+    the application through ``loom.http.fastapi.create_app``, which takes no
+    ``installed``.
+    """
+    from tests.helpers.agent_entry_points import ANSWER_SPEC, FAKE_ENGINE
 
-
-@pytest.fixture
-def ai_project(fixture_project: ProjectFactory, fake_engine: None) -> AiProjectWriter:
-    """Write projects served by the in-process engine, each agent spec under ``ai/agents``."""
-    from tests.helpers.agent_entry_points import ANSWER_SPEC, ENGINE_NAME
-
-    del fake_engine
+    installed_entry_points(FAKE_ENGINE.group, **{FAKE_ENGINE.name: FAKE_ENGINE.value})
 
     def write(
         agents: Mapping[str, Mapping[str, Any]],
@@ -130,7 +129,7 @@ def ai_project(fixture_project: ProjectFactory, fake_engine: None) -> AiProjectW
         **ai: Any,
     ) -> str:
         ai_section = {
-            "engine": ENGINE_NAME,
+            "engine": FAKE_ENGINE.name,
             "specs": ["ai/agents/*/agent.yaml"],
             "models": {"default": {"provider": "fake", "model": "fake-model"}},
             **ai,

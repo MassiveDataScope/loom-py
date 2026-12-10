@@ -39,15 +39,16 @@ sys.meta_path.insert(0, _BlockSqlAlchemy())
 # The finder above must be installed before any loom import.
 # ruff: noqa: E402
 import traceback
-from collections.abc import Sequence
-from importlib.metadata import entry_points as _real_entry_points
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from loom.core.plugins import entrypoints as entrypoints_module
-from loom.http.fastapi.app import create_app
+import loom.http.fastapi.app  # noqa: F401
+from loom.composition import create_app
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.http.fastapi.runtime import FastAPIRuntime
 
 SENTINEL = "AGENTS_ONLY_APP_OK"
 _ENGINE_NAME = "agentsonly-fake"
@@ -83,7 +84,7 @@ class _UnbuiltEngine:
 
 
 class _EngineProvider:
-    """Smallest provider ``resolve_engine_plugin`` accepts."""
+    """Smallest provider ``AiConfig.resolve_engine_plugin`` accepts."""
 
     LOOM_AI_ENGINE_API = 2
 
@@ -95,37 +96,7 @@ class _EngineProvider:
         return frozenset({"usecase"})
 
 
-class _FakeDist:
-    def __init__(self, name: str) -> None:
-        self.name = name
-
-
-class _FakeEntryPoint:
-    def __init__(self) -> None:
-        self.name = _ENGINE_NAME
-        self.group = _GROUP
-        self.dist = _FakeDist("loom-agentsonly-tests")
-
-    def load(self) -> object:
-        return _EngineProvider
-
-
-class _FakeEntryPoints:
-    """Fakes ``_GROUP`` only; every other group hits the real registrations.
-
-    ``create_app`` also resolves the store backend (``stores.default.backend:
-    none``) through the same loader, so a fake that blinds every group would
-    make that lookup fail too.
-    """
-
-    @property
-    def groups(self) -> set[str]:
-        return {*_real_entry_points().groups, _GROUP}
-
-    def select(self, *, group: str) -> Sequence[object]:
-        if group == _GROUP:
-            return (_FakeEntryPoint(),)
-        return tuple(_real_entry_points().select(group=group))
+ENGINE = EntryPoint(_ENGINE_NAME, f"{__name__}:_EngineProvider", _GROUP)
 
 
 def _write_project(root: Path) -> str:
@@ -164,9 +135,9 @@ def _assert_block_effective() -> None:
 
 def main(root: Path) -> int:
     try:
-        entrypoints_module.entry_points = _FakeEntryPoints  # type: ignore[attr-defined]
         config_path = _write_project(root)
-        app = create_app(config_path)
+        installed = InstalledEntryPoints.read().with_entries(ENGINE)
+        app = create_app(config_path, runtime=FastAPIRuntime(), installed=installed)
         if app is None:
             raise RuntimeError("create_app returned no application")
         _assert_block_effective()

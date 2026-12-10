@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from loom.ai.config import AiConfig, McpServerConfig
     from loom.ai.errors import AgentCompilationIssue
     from loom.ai.execution import AgentHost, UseCaseMcpGrant
+    from loom.core.plugins.entrypoints import InstalledEntryPoints
 
 
 @dataclass(frozen=True)
@@ -118,6 +119,7 @@ class AiWiring:
         code_path: pathlib.Path,
         agent_specs: tuple[str, ...],
         declared: MarkerDeclarations,
+        installed: InstalledEntryPoints,
         names: Collection[str] | None = None,
     ) -> AiWiring:
         """Build the agent host the ``ai:`` section configures, without opening a connection.
@@ -134,6 +136,8 @@ class AiWiring:
             code_path: Root the artifact globs are relative to.
             agent_specs: Glob patterns from ``app.agents``.
             declared: Every ``Agent()`` and ``Mcp()`` declaration reached.
+            installed: The entry points of the root; the engine ``ai.engine``
+                names is resolved from them, once.
             names: The agents to compile, those an ``Agent()`` declaration
                 names; ``None`` compiles every declared artifact. An agent left
                 out is never entered, so its MCP servers are never opened.
@@ -159,11 +163,10 @@ class AiWiring:
             return cls.ABSENT
         from loom.ai.bootstrap import build_agent_host
         from loom.ai.config import AiConfig
-        from loom.ai.registry import resolve_engine_plugin
 
         ai_cfg = ctx.section(ConfigSection.AI, AiConfig)
         grants = declared.mcp_grants(ai_cfg.mcp_servers)
-        provider = resolve_engine_plugin(ai_cfg.engine)
+        provider = ai_cfg.resolve_engine_plugin(installed=installed)
         agent_host = build_agent_host(
             ai_cfg,
             root=code_path,

@@ -1,18 +1,32 @@
 """The in-process engine the AI composition tests install, and the agents they write.
 
-The ``fake_engine`` fixture installs :data:`ENGINE_NAME` as a real distribution's
-entry point, so ``create_app`` resolves it the way it resolves any engine.
+A root given :data:`FAKE_ENGINE` among its ``installed`` resolves ``ai.engine:``
+:data:`ENGINE_NAME` the way it resolves any engine.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Any, Protocol
+from collections.abc import Callable, Mapping, Sequence
+from importlib.metadata import EntryPoint
+from typing import TYPE_CHECKING, Any, Protocol
 
 from loom.ai.errors import AgentCompilationIssue
+from loom.core.config import ConfigContext
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from tests.helpers.installed import LoadedEntryPoint, environment_entry_points
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 ENGINE_NAME = "aigate-fake"
 ENGINE_GROUP = "loom.ai.engines"
+FAKE_ENGINE = EntryPoint(ENGINE_NAME, "tests.helpers.ai:CountingEngineProvider", ENGINE_GROUP)
+
+
+def installed_with_engine(name: str, plugin: object) -> InstalledEntryPoints:
+    """The session's entry points, with *plugin* as the engine registered under *name*."""
+    return environment_entry_points().with_entries(LoadedEntryPoint(name, ENGINE_GROUP, plugin))
+
 
 ANSWER_SPEC: Mapping[str, Any] = {
     "spec_version": 1,
@@ -29,6 +43,13 @@ ANSWER_SPEC: Mapping[str, Any] = {
     },
 }
 """Every field of an agent spec but its name: one artifact answering in plain JSON."""
+
+
+CreateAiApp = Callable[[str], "FastAPI"]
+"""Builds the FastAPI application of the configuration at a path, served by :data:`FAKE_ENGINE`."""
+
+PipelineConfig = Callable[[str], ConfigContext]
+"""Builds a pipeline configuration whose ``ai.engine`` is the name given."""
 
 
 class AiProjectWriter(Protocol):

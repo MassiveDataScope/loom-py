@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable, Iterator
+from importlib.metadata import EntryPoint, distributions
 from pathlib import Path
 
 import pytest
@@ -179,3 +180,20 @@ def compiler_env_registry() -> UseCaseRegistry:
 def unexpected_failure_event() -> ErrorEvent:
     """The terminal event of a failure that is not an agent run error, its text naming a DSN."""
     return ErrorEvent.from_exception(RuntimeError("the DSN is postgres://user:pw@host/db"))
+
+
+@pytest.fixture
+def engine_claimed_twice(tmp_path: Path) -> tuple[EntryPoint, ...]:
+    """The engine ``pydantic-ai`` registered by two distributions, alpha then beta."""
+    sites = [tmp_path / "alpha", tmp_path / "beta"]
+    for site in sites:
+        dist_info = site / f"loom_engine_{site.name}-0.1.0.dist-info"
+        dist_info.mkdir(parents=True)
+        (dist_info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: loom-engine-{site.name}\nVersion: 0.1.0\n"
+        )
+        (dist_info / "entry_points.txt").write_text(
+            "[loom.ai.engines]\npydantic-ai = tests.helpers.ai:CountingEngineProvider\n"
+        )
+    found = distributions(path=[str(site) for site in sites])
+    return tuple(entry for distribution in found for entry in distribution.entry_points)

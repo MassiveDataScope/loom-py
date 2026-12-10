@@ -15,7 +15,6 @@ from typing import Any
 import pytest
 import yaml
 
-from loom.ai import registry
 from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
@@ -24,6 +23,7 @@ from loom.core.job.callback import JobCallback
 from loom.core.stores import SERVER_PROFILE
 from loom.core.use_case import UseCase
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from tests.helpers.agent_entry_points import installed_with_engine
 from tests.helpers.agents import CountingMcpClientFactory, RecordingMcpSession, StubMcpClient
 from tests.helpers.ai import CountingEngineProvider
 from tests.helpers.aws_island import FakeAwsIsland
@@ -102,23 +102,23 @@ def sessions(session: RecordingMcpSession, lifecycle_log: list[str]) -> Counting
 
 
 @pytest.fixture
-def engines(
-    sessions: CountingMcpClientFactory, monkeypatch: pytest.MonkeyPatch
-) -> CountingEngineProvider:
+def engines(sessions: CountingMcpClientFactory) -> CountingEngineProvider:
     """The engine provider ``ai.engine`` resolves to; ``calls`` names each agent built."""
     provider = CountingEngineProvider()
     provider.mcp_client_factory = sessions
-    monkeypatch.setattr(registry, "resolve_engine_plugin", lambda _: provider)
     return provider
 
 
 @pytest.fixture
 def project(
-    tmp_path: Path, island: FakeAwsIsland, scanned_package: ScanPackage
+    tmp_path: Path,
+    island: FakeAwsIsland,
+    scanned_package: ScanPackage,
+    engines: CountingEngineProvider,
 ) -> Iterator[Project]:
     """A Lambda jobs function ``worker`` with ``pricing`` configured and two agent artefacts.
 
-    Its SQS client is a stand-in for the test's duration.
+    Its SQS client is a stand-in for the test's duration, and its engine is *engines*.
     """
     agents = tmp_path / "agents"
     agents.mkdir()
@@ -141,6 +141,7 @@ def project(
         app=_scanning(scanned_package(AcmeMarket)),
         code_path=tmp_path,
         config_root=tmp_path,
+        installed=installed_with_engine("fake", engines),
     )
 
 
@@ -157,15 +158,12 @@ def binding(port: type, adapter: object) -> Callable[[LoomContainer], None]:
 
 
 @pytest.fixture
-def compose(
-    project: Project, engines: CountingEngineProvider, scanned_package: ScanPackage
-) -> Compose:
+def compose(project: Project, scanned_package: ScanPackage) -> Compose:
     """Compose the Lambda function ``worker`` (or *host*) over *use_cases* with the ports bound.
 
     ``quotes`` and ``advice`` default to the adapters declaring ``Mcp('pricing')``
     and ``Agent('analyst')``.
     """
-    del engines
 
     def build(
         *use_cases: type,

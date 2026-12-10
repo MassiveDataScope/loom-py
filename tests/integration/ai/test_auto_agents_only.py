@@ -1,6 +1,6 @@
 """An agents-only application serves a use case with no persistence (AC4).
 
-Drives the real :func:`loom.http.fastapi.app.create_app` over a package that
+Drives the real :func:`loom.composition.create_app`, serving FastAPI, over a package that
 declares one keyed use case and one agent — no models, no interfaces, no
 ``stores`` section but ``stores.default.backend: none``. The engine provider is
 defined here and does what a real engine does with a ``usecase`` grant: it
@@ -18,6 +18,7 @@ from __future__ import annotations
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
 
@@ -35,12 +36,13 @@ from loom.ai.abc import (
     FinalEvent,
     HealthStatus,
 )
+from loom.composition import create_app
 from loom.core.di.container import LoomContainer
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
-from loom.http.fastapi.app import create_app
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.http.fastapi.runtime import FastAPIRuntime
 from tests.helpers.composition import coordinator_of
-from tests.helpers.package_writer import EntryPointInstaller
 from tests.integration.ai._agents_only_pkg import PINGS, PingUseCase
 
 _PACKAGE = "tests.integration.ai._agents_only_pkg"
@@ -137,14 +139,12 @@ class _EngineProvider:
         return frozenset({"usecase"})
 
 
+_PING_ENGINE = EntryPoint(_ENGINE_NAME, f"{__name__}:_EngineProvider", _GROUP)
+
+
 @pytest.fixture
-def ping_engine(
-    installed_entry_points: EntryPointInstaller, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Register the in-process engine ``ai.engine`` resolves to, with a clean log."""
-    installed_entry_points(
-        _GROUP, **{_ENGINE_NAME: "tests.integration.ai.test_auto_agents_only:_EngineProvider"}
-    )
+def ping_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start the in-process engine ``ai.engine`` resolves to with a clean log."""
     monkeypatch.setattr(_EngineProvider, "engines", [])
     PINGS.clear()
 
@@ -218,12 +218,15 @@ class TestAgentsOnlyApp:
     """AC4: a package of use cases and agents alone serves them without persistence."""
 
     def test_the_agent_runs_the_use_case_through_the_executor_without_a_uow(
-        self, tmp_path: Path, executed: list[type[Any]]
+        self, tmp_path: Path, executed: list[type[Any]], installed: InstalledEntryPoints
     ) -> None:
         """The endpoint answers, the side effect happens once, and no UoW is involved."""
         config_path = _write_project(tmp_path)
+        app = create_app(
+            config_path, runtime=FastAPIRuntime(), installed=installed.with_entries(_PING_ENGINE)
+        )
 
-        with TestClient(create_app(config_path)) as client:
+        with TestClient(app) as client:
             response = client.post(
                 f"/agents/{_AGENT}/run", json={"prompt": "ping"}, headers=_bearer()
             )

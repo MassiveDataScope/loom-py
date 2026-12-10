@@ -8,7 +8,6 @@ from loom.core.di.scope import Scope
 from loom.core.identity import Identity
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from tests.helpers.agents import RecordingMcpSession
-from tests.helpers.ai import CountingEngineProvider
 from tests.helpers.composition import WithOverrides
 from tests.integration.ai.adapters.doubles import (
     AcmeAdvice,
@@ -31,10 +30,8 @@ class TestASingletonAdapterHoldingHandles:
     async def test_is_built_at_seal_and_serves_each_execution(
         self,
         project: Project,
-        engines: CountingEngineProvider,
         session: RecordingMcpSession,
     ) -> None:
-        del engines
         application = project.compose(WithOverrides(LambdaRuntime(), _singletons))
         container, host = application.kernel.container, application.ai.agent_host
         quotes = container.resolve(AcmeQuotes)

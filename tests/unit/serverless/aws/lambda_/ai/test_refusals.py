@@ -9,6 +9,7 @@ function cannot keep.
 from __future__ import annotations
 
 from collections.abc import Callable
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from types import TracebackType
 from typing import Any
@@ -16,7 +17,6 @@ from typing import Any
 import pytest
 import yaml
 
-from loom.ai import registry
 from loom.ai.execution import AgentHost
 from loom.composition import AppConfig, Project, create_app
 from loom.core.config import ConfigContext
@@ -27,8 +27,8 @@ from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime, LambdaUnservedConfigError
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.serverless.event import ServerlessEvent, ServerlessKey
-from tests.helpers.ai import CountingEngineProvider
 from tests.helpers.composition import composition_project
+from tests.helpers.installed import environment_entry_points
 from tests.unit.serverless.aws.lambda_._probe import Probe
 from tests.unit.serverless.aws.lambda_._records import WORKER, make_record, with_worker
 from tests.unit.serverless.aws.lambda_.http._clients import lambda_client
@@ -59,6 +59,7 @@ _AGENT_SPEC: dict[str, Any] = {
 }
 _MODELS = {"default": {"provider": "fake", "model": "fake-model"}}
 _AI: dict[str, Any] = {"engine": "fake", "models": _MODELS}
+_ENGINE = EntryPoint("fake", "tests.helpers.ai:CountingEngineProvider", "loom.ai.engines")
 _STDIO_AI: dict[str, Any] = {
     **_AI,
     "mcp_servers": {"x": {"transport": "stdio", "command": "mcp-server"}},
@@ -86,6 +87,7 @@ def _jobs_project(tmp_path: Path, manifest: str, ai: dict[str, Any]) -> Project:
         app=AppConfig(name="lambda-ai", entry=WORKER, packages=[manifest], agents=[_AGENTS_GLOB]),
         code_path=tmp_path,
         config_root=tmp_path,
+        installed=environment_entry_points().with_entries(_ENGINE),
     )
 
 
@@ -137,7 +139,6 @@ def lifetime(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         events.append("exit")
         await exit_(self, exc_type, exc, tb)
 
-    monkeypatch.setattr(registry, "resolve_engine_plugin", lambda _: CountingEngineProvider())
     monkeypatch.setattr(AgentHost, "__aenter__", entered)
     monkeypatch.setattr(AgentHost, "__aexit__", exited)
     return events
@@ -224,7 +225,12 @@ class TestLambdaAiRefusals:
         _write_agent(tmp_path)
         config = write_contract_project(tmp_path, agents=(_AGENTS_GLOB,), ai=_AI)
 
-        handler = create_app(config, runtime=LambdaRuntime(), environment=_TEST)
+        handler = create_app(
+            config,
+            runtime=LambdaRuntime(),
+            environment=_TEST,
+            installed=environment_entry_points().with_entries(_ENGINE),
+        )
         assert isinstance(handler, LambdaHTTPHandler)
         assert lifetime == ["enter"]
         client = lambda_client(handler)

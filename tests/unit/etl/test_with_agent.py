@@ -18,6 +18,7 @@ import polars as pl
 import pytest
 
 from loom.core.config import ConfigContext
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl import (
     AgentMapper,
     ETLPipeline,
@@ -36,6 +37,7 @@ from loom.etl.runner import ETLRunner
 from loom.etl.runner._wiring import agents_for_engine, make_agent_runner
 from loom.etl.storage._config import StorageEngine
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
+from tests.helpers.agent_entry_points import ENGINE_NAME, FAKE_ENGINE
 from tests.unit.ai.etl._types import Reply as StrictReply
 from tests.unit.etl.doubles import RunDateIgnoredParams
 
@@ -351,13 +353,13 @@ class _UnknownPipeline(ETLPipeline[RunDateIgnoredParams]):
     processes = [_UnknownProcess]
 
 
-def _pipeline_yaml(tmp_path: Path, *, with_ai: bool = True) -> str:
+def _pipeline_yaml(tmp_path: Path, *, with_ai: bool = True, engine: str = "pydantic-ai") -> str:
     conf = tmp_path / "conf"
     (conf / "agents").mkdir(parents=True)
     (conf / "agents" / "seller_reply.agent.yaml").write_text(_AGENT_YAML)
     ai = (
         "ai:\n"
-        "  engine: pydantic-ai\n"
+        f"  engine: {engine}\n"
         "  specs: ['agents/*.agent.yaml']\n"
         "  models:\n"
         "    classifier: {provider: openai, model: gpt-4o}\n"
@@ -413,6 +415,17 @@ class TestRunnerFromYaml:
         written = pl.scan_delta(str(tmp_path / "lake" / "fact" / "agent_version")).collect()
         assert len(written["agent_version"][0]) == 64
 
+    def test_the_agent_engine_is_resolved_among_the_entry_points_given(
+        self, tmp_path: Path, installed: InstalledEntryPoints
+    ) -> None:
+        path = _pipeline_yaml(tmp_path, engine=ENGINE_NAME)
+        runner = ETLRunner.from_yaml(path, installed=installed.with_entries(FAKE_ENGINE))
+
+        runner.run(_VersionPipeline, _PARAMS)
+
+        written = pl.scan_delta(str(tmp_path / "lake" / "fact" / "agent_version")).collect()
+        assert len(written["agent_version"][0]) == 64
+
     def test_an_unknown_agent_fails_before_any_step_runs(self, tmp_path: Path) -> None:
         runner = ETLRunner.from_yaml(_pipeline_yaml(tmp_path))
 
@@ -438,22 +451,28 @@ class TestSparkEngine:
         return ConfigContext.from_dict({"ai": {"engine": "pydantic-ai", "models": {}}})
 
     def test_a_spark_config_never_builds_the_agent_runner(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: InstalledEntryPoints
     ) -> None:
         def refuse(*args: object, **kwargs: object) -> object:
             raise AssertionError("the agents island was imported")
 
         monkeypatch.setattr("loom.etl.runner._wiring.import_optional", refuse)
 
-        agents = make_agent_runner(self._context(), tmp_path, engine=StorageEngine.SPARK)
+        agents = make_agent_runner(
+            self._context(), tmp_path, engine=StorageEngine.SPARK, installed=installed
+        )
 
         assert agents is not None
         error = _compile_error(LabelStep, agents)
         assert error.code is ETLErrorCode.AGENT_UNSUPPORTED_ENGINE
         assert "spark" in str(error)
 
-    def test_a_spark_config_wraps_its_runner_once(self, tmp_path: Path) -> None:
-        built = make_agent_runner(self._context(), tmp_path, engine=StorageEngine.SPARK)
+    def test_a_spark_config_wraps_its_runner_once(
+        self, tmp_path: Path, installed: InstalledEntryPoints
+    ) -> None:
+        built = make_agent_runner(
+            self._context(), tmp_path, engine=StorageEngine.SPARK, installed=installed
+        )
 
         assert agents_for_engine(built, StorageEngine.SPARK) is built
 
