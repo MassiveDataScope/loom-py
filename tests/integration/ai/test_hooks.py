@@ -8,6 +8,7 @@ recording unit of work.  No network, no database, no model.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -106,9 +107,11 @@ class Recorder:
         sleep_s: Time an execution sleeps before completing.
         failure: Exception an execution raises after its waits; a
             ``CancelledError`` here models a hook cancelling itself.
-        cleanup_s: Time a cut execution takes to wind down, as a slow
-            rollback does, before its cancellation propagates.
-        cancelled_at: Loop time at which an execution observed ``CancelledError``.
+        winding_down: Set when a cut execution starts winding down.
+        rollback_gate: When set, a cut execution holds its wind-down, as a
+            slow rollback does, until it opens.
+        cancelled_at: Loop time at which an execution observed
+            ``CancelledError``; infinity while none has.
     """
 
     calls: list[RecordedCall] = field(default_factory=list)
@@ -117,13 +120,14 @@ class Recorder:
     gate: asyncio.Event | None = None
     sleep_s: float = 0.0
     failure: BaseException | None = None
-    cleanup_s: float = 0.0
-    cancelled_at: float | None = None
+    winding_down: asyncio.Event = field(default_factory=asyncio.Event)
+    rollback_gate: asyncio.Event | None = None
+    cancelled_at: float = math.inf
 
     @property
     def cancelled(self) -> bool:
         """Whether an execution observed ``CancelledError``."""
-        return self.cancelled_at is not None
+        return self.cancelled_at < math.inf
 
     async def record(self, command: Command, caller: Identity) -> None:
         """Record one execution, honouring the configured gate, sleep and failure."""
@@ -137,8 +141,9 @@ class Recorder:
                 await asyncio.sleep(self.sleep_s)
         except asyncio.CancelledError:
             self.cancelled_at = asyncio.get_running_loop().time()
-            if self.cleanup_s:
-                await asyncio.sleep(self.cleanup_s)
+            self.winding_down.set()
+            if self.rollback_gate is not None:
+                await self.rollback_gate.wait()
             raise
         if self.failure is not None:
             raise self.failure
@@ -150,17 +155,14 @@ class ScopedConsumer:
 
     Attributes:
         scope: Cancelled by the test when the client goes away.
-        returned: Whether the run returned instead of raising.
     """
 
     scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
-    returned: bool = False
 
     async def consume(self, run: Awaitable[object]) -> None:
         """Await *run* inside :attr:`scope`."""
         with self.scope:
             await run
-            self.returned = True
 
 
 class TriageCommand(Command, frozen=True, kw_only=True):
@@ -820,59 +822,27 @@ class TestIncompleteRuns:
 
 _TIGHT_BUDGET_MS = 200
 _TIGHT_BUDGET_S = _TIGHT_BUDGET_MS / 1000
-_SCHEDULING_TOLERANCE_S = 0.05
 
 
 class TestCancellationDuringTheHook:
     @pytest.fixture
-    def single_slot_host(
-        self, hook_host: HookHostFactory, hooked_plan: HookedPlanFactory
-    ) -> AgentHost:
+    def single_slot_host(self, hook_host: HookHostFactory) -> AgentHost:
         """One answer-recording agent admitting a single run at a time."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
         return hook_host(engine, RecordAnswer, max_concurrent_runs=1)
 
     @pytest.fixture
-    def tight_host(self, hook_host: HookHostFactory, hooked_plan: HookedPlanFactory) -> AgentHost:
-        """The same agent with a hook bounded at ``_TIGHT_BUDGET_MS``."""
+    def tight_host(self, hook_host: HookHostFactory, recorder: Recorder) -> AgentHost:
+        """The same agent with a hook bounded at ``_TIGHT_BUDGET_MS`` that never ends on its own."""
+        recorder.gate = asyncio.Event()
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
         policies = msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=_TIGHT_BUDGET_MS)
         return hook_host(engine, RecordAnswer, policies=policies)
 
-    async def test_completes_the_record_once_when_the_consumer_is_cancelled(
-        self,
-        identity: Identity,
-        recorder: Recorder,
-        hook_deps: RecordingDepsFactory,
-        single_slot_host: AgentHost,
-    ) -> None:
-        """The shielded hook commits, the consumer sees its cancellation, the permit frees."""
-        recorder.gate = asyncio.Event()
-        host = single_slot_host
-
-        async with host:
-            consumer = asyncio.create_task(host.run(_AGENT, "prompt", identity=identity))
-            await recorder.entered.wait()
-            consumer.cancel()
-            recorder.gate.set()
-            with pytest.raises(asyncio.CancelledError):
-                await consumer
-            assert len(recorder.calls) == 1
-            assert hook_deps.uow.log == ["begin", "commit"]
-            assert recorder.cancelled is False
-
-            recorder.gate = None
-            result = await host.run(_AGENT, "prompt", identity=identity)
-
-        assert result.hook_result is not None
-        assert len(recorder.calls) == 2
-
     @pytest.mark.parametrize(
-        "cancellations",
-        [("first", "second"), ("first", "second", "third")],
-        ids=["twice", "three-times"],
+        "cancellations", [("first",), ("first", "second")], ids=["once", "twice"]
     )
-    async def test_commits_once_and_frees_the_slot_when_the_consumer_is_cancelled_again(
+    async def test_commits_once_and_frees_the_slot_when_the_consumer_is_cancelled(
         self,
         identity: Identity,
         recorder: Recorder,
@@ -880,7 +850,7 @@ class TestCancellationDuringTheHook:
         single_slot_host: AgentHost,
         cancellations: tuple[str, ...],
     ) -> None:
-        """Every further cancel is held like the first; the consumer still gets the first one."""
+        """The hook outlives its consumer and commits; the consumer gets its first cancel."""
         recorder.gate = asyncio.Event()
         host = single_slot_host
 
@@ -898,49 +868,62 @@ class TestCancellationDuringTheHook:
 
         assert hook_deps.uow.log == ["begin", "commit", "begin", "commit"]
 
-    async def test_cuts_the_hook_at_its_deadline_when_cancelled_again_midway(
-        self, identity: Identity, recorder: Recorder, tight_host: AgentHost
-    ) -> None:
-        """A second cancel halfway through the budget neither cuts the hook early nor late."""
-        recorder.gate = asyncio.Event()
-        loop = asyncio.get_running_loop()
-
-        async with tight_host:
-            consumer = asyncio.create_task(tight_host.run(_AGENT, "prompt", identity=identity))
-            await recorder.entered.wait()
-            deadline = loop.time() + _TIGHT_BUDGET_S
-            loop.call_later(_TIGHT_BUDGET_S * 5, recorder.gate.set)
-            consumer.cancel("first")
-            await asyncio.sleep(_TIGHT_BUDGET_S / 2)
-            consumer.cancel("second")
-            with pytest.raises(asyncio.CancelledError, match="^first$"):
-                await consumer
-
-        assert recorder.cancelled_at == pytest.approx(deadline, abs=_SCHEDULING_TOLERANCE_S)
-
-    async def test_waits_for_the_cut_hook_when_the_consumer_is_cancelled_during_its_rollback(
+    @pytest.mark.parametrize(
+        ("while_the_hook_runs", "while_it_winds_down"),
+        [(("first",), ()), (("first", "second", "third"), ()), ((), ("first", "second"))],
+        ids=["before-the-deadline", "during-the-hook", "during-the-rollback"],
+    )
+    async def test_returns_only_once_the_cut_hook_has_wound_down(
         self,
         identity: Identity,
         recorder: Recorder,
         hook_deps: RecordingDepsFactory,
         tight_host: AgentHost,
+        while_the_hook_runs: tuple[str, ...],
+        while_it_winds_down: tuple[str, ...],
     ) -> None:
-        """A hook cut at its deadline winds down before the consumer's cancel propagates."""
-        recorder.gate = asyncio.Event()
-        recorder.cleanup_s = _TIGHT_BUDGET_S
+        """Whenever the consumer is cancelled, it waits for the cut hook's rollback to finish."""
+        recorder.rollback_gate = asyncio.Event()
 
         async with tight_host:
             consumer = asyncio.create_task(tight_host.run(_AGENT, "prompt", identity=identity))
             await recorder.entered.wait()
-            await asyncio.sleep(_TIGHT_BUDGET_S * 1.5)
-            consumer.cancel("first")
+            for message in while_the_hook_runs:
+                consumer.cancel(message)
+                await asyncio.sleep(0)
+            await recorder.winding_down.wait()
+            for message in while_it_winds_down:
+                consumer.cancel(message)
+                await asyncio.sleep(0)
+            await asyncio.sleep(0.01)
+            waited_for_the_rollback = not consumer.done()
+            recorder.rollback_gate.set()
             with pytest.raises(asyncio.CancelledError, match="^first$"):
                 await consumer
-            log_when_the_consumer_left = list(hook_deps.uow.log)
 
-        assert log_when_the_consumer_left == ["begin", "rollback"]
+        assert (waited_for_the_rollback, hook_deps.uow.log) == (True, ["begin", "rollback"])
 
-    async def test_holds_one_cancellation_and_commits_when_an_anyio_scope_cancels_the_consumer(
+    async def test_cuts_the_hook_at_its_first_deadline_when_cancelled_again_later(
+        self, identity: Identity, recorder: Recorder, tight_host: AgentHost
+    ) -> None:
+        """A cancel at 75% of the budget does not restart it: the cut lands before 150%."""
+        loop = asyncio.get_running_loop()
+
+        async with tight_host:
+            earliest_cut = loop.time() + _TIGHT_BUDGET_S
+            consumer = asyncio.create_task(tight_host.run(_AGENT, "prompt", identity=identity))
+            await recorder.entered.wait()
+            latest_cut = loop.time() + _TIGHT_BUDGET_S * 1.5
+            consumer.cancel("first")
+            await asyncio.sleep(_TIGHT_BUDGET_S * 0.75)
+            consumer.cancel("second")
+            await recorder.winding_down.wait()
+            with pytest.raises(asyncio.CancelledError):
+                await consumer
+
+        assert earliest_cut <= recorder.cancelled_at <= latest_cut
+
+    async def test_holds_the_cancellation_without_redelivery_when_an_anyio_scope_cancels(
         self,
         identity: Identity,
         recorder: Recorder,
@@ -964,11 +947,7 @@ class TestCancellationDuringTheHook:
             recorder.gate.set()
             await task
 
-        assert (cancels_later, consumer.returned, hook_deps.uow.log) == (
-            cancels_once_held,
-            False,
-            ["begin", "commit"],
-        )
+        assert (cancels_later, hook_deps.uow.log) == (cancels_once_held, ["begin", "commit"])
 
 
 # ---------------------------------------------------------------------------
