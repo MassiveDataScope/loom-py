@@ -26,13 +26,12 @@ from loom.ai.abc import (
 )
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.event import AiEvent
-from loom.core.identity import Identity
 from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
 from loom.testing import make
 from tests.helpers.ai import EventReplay, ScriptedEngine, TimeoutWithContext
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.sse import SseBody
-from tests.unit.http.fastapi.agents.doubles import MidStreamCancel
+from tests.unit.http.fastapi.agents.doubles import HeldReplay, MidStreamCancel
 
 _USAGE = AgentUsage(
     input_tokens=1840,
@@ -176,18 +175,27 @@ class TestInBandFailure:
 
 
 class TestHeartbeats:
-    async def test_pings_within_the_interval_while_the_run_is_silent(
-        self, hanging_engine: ScriptedEngine, identity: Identity
-    ) -> None:
-        """A 1 ms silence budget pings well within half a second."""
+    async def test_pings_through_a_silence_then_relays_what_follows_in_order(self) -> None:
+        """Each silent interval sends a ping; the run's next events still arrive, in order."""
+        run = HeldReplay(
+            before=(TextDeltaEvent(text="first"),),
+            after=(
+                TextDeltaEvent(text="second"),
+                FinalEvent(output={"answer": "42"}, usage=_USAGE),
+            ),
+        )
         async with (
-            hanging_engine.run_stream("prompt", identity=identity) as events,
-            aclosing(stream_sse(events, heartbeat_ms=1)) as frames,  # type: ignore[type-var]
+            aclosing(stream_sse(aiter(run), heartbeat_ms=20)) as frames,
             asyncio.timeout(0.5),
         ):
-            sent = [await anext(frames), await anext(frames)]
+            during = (await anext(frames), await anext(frames), await anext(frames))
+            run.release.set()
+            after = [frame async for frame in frames]
 
-        assert sent == [b'event: text_delta\ndata: {"text":"first"}\n\n', b": ping\n\n"]
+        assert (during, after) == (
+            (b'event: text_delta\ndata: {"text":"first"}\n\n', b": ping\n\n", b": ping\n\n"),
+            [b'event: text_delta\ndata: {"text":"second"}\n\n', _FINAL_FRAME],
+        )
 
 
 class TestCancellation:
