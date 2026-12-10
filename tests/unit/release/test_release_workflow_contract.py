@@ -112,55 +112,12 @@ class GitRepository:
 
 class TestReleasePleaseWritesTheRelease:
     def test_it_runs_on_every_push_to_master_or_a_release_branch(self) -> None:
-        assert _triggers("release.yml")["push"] == {"branches": ["master", "release/**"]}
-
-    def test_a_tag_that_never_reached_pypi_is_published_by_hand(self) -> None:
-        assert _triggers("release.yml")["workflow_dispatch"]["inputs"]["tag"]["required"] is True
-        outputs = _job("release.yml", "release-please")["outputs"]
-        assert outputs["created"] == (
-            "${{ steps.release.outputs.release_created || steps.resume.outputs.created }}"
-        )
-
-    @pytest.mark.parametrize(
-        "tag",
-        ["main", "v12.0", "v12.0.0; rm -rf /", "12.0.0"],
-        ids=["branch", "no-patch", "injection", "no-prefix"],
-    )
-    def test_a_hand_run_refuses_anything_but_a_release_tag(self, tag: str, tmp_path: Path) -> None:
-        passed, output = _run_step(
-            "release.yml", "release-please", "resume", {"TAG": tag}, tmp_path
-        )
-        assert not passed, output
-
-    @pytest.mark.parametrize(
-        ("ref", "tag"),
-        [("master", "v12.0.1"), ("feature", "v12.0.0")],
-        ids=["tag-off-the-branch", "not-a-release-branch"],
-    )
-    def test_a_hand_run_publishes_only_a_tag_its_branch_released(
-        self, ref: str, tag: str, tmp_path: Path
-    ) -> None:
-        repository = GitRepository.create(tmp_path / "repository")
-        repository.commit("v12.0.0")
-        repository.git("checkout", "-q", "-b", "side")
-        repository.commit("v12.0.1")
-        repository.git("checkout", "-q", "master")
-        passed, output = _run_step(
-            "release.yml",
-            "release-please",
-            "resume",
-            {"TAG": tag, "GITHUB_REF_NAME": ref},
-            tmp_path,
-            cwd=repository.path,
-        )
-        assert not passed, output
+        assert _triggers("release.yml") == {"push": {"branches": ["master", "release/**"]}}
 
     def test_each_branch_keeps_its_own_release_pull_request(self) -> None:
         release = _step_using("release.yml", "release-please", RELEASE_PLEASE)
         assert release["with"]["target-branch"] == "${{ github.ref_name }}"
-        assert _workflow("release.yml")["concurrency"]["group"] == (
-            "release-${{ github.ref_name }}-${{ inputs.tag || 'push' }}"
-        )
+        assert _workflow("release.yml")["concurrency"]["group"] == "release-${{ github.ref_name }}"
 
     def test_the_action_is_pinned_to_a_commit(self) -> None:
         uses = cast(str, _step_using("release.yml", "release-please", RELEASE_PLEASE)["uses"])
@@ -191,7 +148,7 @@ class TestOnlyMasterMakesTheLatestRelease:
     def test_master_leaves_the_latest_release_to_github(self) -> None:
         assert "make-latest" not in RELEASE_CONFIG
         assert _step("release.yml", "release-please", "latest")["if"] == (
-            "${{ github.event_name == 'push' && github.ref_name != 'master' }}"
+            "${{ github.ref_name != 'master' }}"
         )
 
     @pytest.mark.parametrize(
@@ -371,41 +328,54 @@ class TestOneCiForEveryChange:
         assert "continue-on-error" not in _job("ci-pr.yml", "ty")
 
     @pytest.mark.parametrize(
-        ("base", "candidate", "passes"),
+        ("base", "change", "passes"),
         [
-            ({"a.py": [DIAGNOSTIC]}, {"a.py": [DIAGNOSTIC]}, True),
             ({"a.py": [DIAGNOSTIC]}, {}, True),
-            ({"a.py": [DIAGNOSTIC]}, {"b.py": [DIAGNOSTIC]}, True),
-            (None, {"a.py": [DIAGNOSTIC, DIAGNOSTIC]}, True),
-            ({"a.py": [DIAGNOSTIC]}, {"a.py": [DIAGNOSTIC, DIAGNOSTIC]}, False),
-            ({"a.py": [DIAGNOSTIC]}, {"a.py": [{**DIAGNOSTIC, "startColumn": 5}]}, False),
+            ({"a.py": [DIAGNOSTIC]}, {"baseline": {}}, True),
+            (
+                {"a.py": [DIAGNOSTIC]},
+                {"rename": ("a.py", "b.py"), "baseline": {"b.py": [DIAGNOSTIC]}},
+                True,
+            ),
+            (None, {"baseline": {"a.py": [DIAGNOSTIC, DIAGNOSTIC]}}, True),
+            ({"a.py": [DIAGNOSTIC]}, {"baseline": {"a.py": [DIAGNOSTIC, DIAGNOSTIC]}}, False),
+            ({"a.py": [DIAGNOSTIC]}, {"baseline": {"c.py": [DIAGNOSTIC]}}, False),
         ],
-        ids=["unchanged", "fixed", "file-moved", "first-baseline", "grown", "swapped"],
+        ids=[
+            "unchanged",
+            "fixed",
+            "file-renamed",
+            "first-baseline",
+            "grown",
+            "moved-to-another-file",
+        ],
     )
     def test_a_pull_request_never_records_a_new_ty_diagnostic(
         self,
         base: dict[str, Any] | None,
-        candidate: dict[str, Any],
+        change: dict[str, Any],
         passes: bool,
         tmp_path: Path,
     ) -> None:
-        origin = GitRepository.create(tmp_path / "origin")
-        files = (
-            {"README": ""}
-            if base is None
-            else {"ty-baseline.json": json.dumps({"version": 0, "files": base})}
-        )
-        origin.commit(files=files)
-        clone = tmp_path / "clone"
-        subprocess.run(["git", "clone", "-q", str(origin.path), str(clone)], check=True)
-        (clone / "ty-baseline.json").write_text(json.dumps({"version": 0, "files": candidate}))
+        repository = GitRepository.create(tmp_path / "repository")
+        sources = {"a.py": "x = 1\n" * 20, "c.py": "y = 2\n" * 20}
+        if base is not None:
+            sources["ty-baseline.json"] = json.dumps({"version": 0, "files": base})
+        repository.commit(files=sources)
+        if "rename" in change:
+            repository.git("mv", *change["rename"])
+        if "baseline" in change:
+            baseline = json.dumps({"version": 0, "files": change["baseline"]})
+            repository.commit(files={"ty-baseline.json": baseline})
+        else:
+            repository.commit()
         passed, output = _run_step(
             "ci-pr.yml",
             "ty",
             "baseline",
-            {"BASE_REF": "master", "RUNNER_TEMP": str(tmp_path)},
+            {"RUNNER_TEMP": str(tmp_path)},
             tmp_path,
-            cwd=clone,
+            cwd=repository.path,
         )
         assert passed is passes, output
 
@@ -448,9 +418,7 @@ class TestEveryOtherPushShipsADevBuild:
         job = _job("release.yml", "dev-publish")
         assert job["needs"] == ["release-please", "build"]
         assert job["if"] == (
-            "${{ github.event_name == 'push'"
-            " && needs.release-please.outputs.created != 'true'"
-            " && github.ref_name == 'master' }}"
+            "${{ needs.release-please.outputs.created != 'true' && github.ref_name == 'master' }}"
         )
         assert job["environment"] == "testpypi"
 

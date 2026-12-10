@@ -27,9 +27,10 @@ Any other push to `master` publishes a dev build (`X.Y.Z.devN`) to TestPyPI;
 the run summary of `release.yml` links it. Pushes that land while a release run
 is busy are built together, as the latest of them.
 
-If a release reached GitHub but not PyPI, because its run failed after the tag
-or was re-run in full, run `release.yml` by hand with the tag: it builds and
-publishes that tag.
+If a release run fails after the tag, finish it with "Re-run failed jobs",
+never "Re-run all jobs": only the run that created the release publishes it. If
+release-please itself failed after tagging, delete the GitHub release and the
+tag, then re-run.
 
 The version comes from the tag through `hatch-vcs`. `version.txt` and
 `.release-please-manifest.json` are release-please's record of the last

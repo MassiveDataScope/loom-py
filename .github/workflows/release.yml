@@ -9,9 +9,11 @@ name: release
 # waiting before it. Every upload lives in this file: PyPI's and TestPyPI's
 # trusted publishers both name it, each bound to its own environment.
 #
-# Running it by hand publishes a tag that is already released on GitHub but not
-# on PyPI: a release run that failed after release-please tagged, or was re-run
-# in full, no longer knows it created the release.
+# Only the run that created a release knows it did. A release run that fails
+# after the tag is finished with "Re-run failed jobs", never "Re-run all jobs":
+# a full re-run builds the tag as if it were a dev build, which dev-publish
+# refuses. If release-please itself failed after tagging, delete the GitHub
+# release and the tag, then re-run.
 #
 # A release/X.Y branch, cut from a tag only when an older line needs a fix that
 # master cannot ship yet, gets its own release pull request and releases the
@@ -20,18 +22,11 @@ name: release
 on:
   push:
     branches: ["master", "release/**"]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: "A released tag that never reached PyPI, for example v12.0.0"
-        required: true
-        type: string
 
 permissions: {}
 
-# A hand run has a group of its own, so a push never replaces it while it waits.
 concurrency:
-  group: release-${{ github.ref_name }}-${{ inputs.tag || 'push' }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -41,52 +36,15 @@ jobs:
     permissions:
       contents: read
     outputs:
-      created: ${{ steps.release.outputs.release_created || steps.resume.outputs.created }}
-      tag: ${{ steps.release.outputs.tag_name || steps.resume.outputs.tag }}
-      version: ${{ steps.release.outputs.version || steps.resume.outputs.version }}
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
-        if: ${{ github.event_name == 'workflow_dispatch' }}
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      # Only a release that came through a merged release pull request: the tag
-      # is in the history of the branch the run was started from, master or a
-      # release branch, and GitHub holds its release.
-      - name: Resume the release of an existing tag
-        id: resume
-        if: ${{ github.event_name == 'workflow_dispatch' }}
-        env:
-          TAG: ${{ inputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-            echo "::error::$TAG is not a release tag (vX.Y.Z)."
-            exit 1
-          fi
-          version="${BASH_REMATCH[1]}"
-          if [[ "$GITHUB_REF_NAME" != master && "$GITHUB_REF_NAME" != release/* ]]; then
-            echo "::error::run it from master or a release branch, not $GITHUB_REF_NAME."
-            exit 1
-          fi
-          if ! git merge-base --is-ancestor "refs/tags/$TAG" HEAD; then
-            echo "::error::$TAG is not in the history of $GITHUB_REF_NAME."
-            exit 1
-          fi
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null
-          {
-            echo "created=true"
-            echo "tag=$TAG"
-            echo "version=$version"
-          } >> "$GITHUB_OUTPUT"
-
       # The branch's own release-please-config.json decides; a release branch
       # must say its releases are not the latest, or a 12.1 fix would become the
       # repository's latest release over 13.0.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
-        if: ${{ github.event_name == 'push' && github.ref_name != 'master' }}
+        if: ${{ github.ref_name != 'master' }}
         with:
           persist-credentials: false
           sparse-checkout: release-please-config.json
@@ -94,7 +52,7 @@ jobs:
 
       - name: A release branch does not make the latest release
         id: latest
-        if: ${{ github.event_name == 'push' && github.ref_name != 'master' }}
+        if: ${{ github.ref_name != 'master' }}
         run: |
           set -euo pipefail
           effective='if .packages["."] | has("make-latest") then .packages["."]["make-latest"] else ."make-latest" end'
@@ -106,7 +64,6 @@ jobs:
       # The App token, not GITHUB_TOKEN, so the release pull request runs CI:
       # GitHub starts no workflow for an event GITHUB_TOKEN caused.
       - id: app-token
-        if: ${{ github.event_name == 'push' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
@@ -116,7 +73,6 @@ jobs:
 
       # v5.0.2 bundles release-please 17.12.0, the first to read make-latest.
       - id: release
-        if: ${{ github.event_name == 'push' }}
         uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           token: ${{ steps.app-token.outputs.token }}
@@ -251,7 +207,7 @@ jobs:
   # builds the tagged commit, whose version is the release itself.
   dev-publish:
     needs: [release-please, build]
-    if: ${{ github.event_name == 'push' && needs.release-please.outputs.created != 'true' && github.ref_name == 'master' }}
+    if: ${{ needs.release-please.outputs.created != 'true' && github.ref_name == 'master' }}
     runs-on: ubuntu-latest
     environment: testpypi
     timeout-minutes: 10
@@ -272,7 +228,7 @@ jobs:
           version="${wheel[0]#dist/loom_kernel-}"
           version="${version%-py3-none-any.whl}"
           if [[ "$version" != *.dev* ]]; then
-            echo "::error::${version} is a release version, not a dev build. To publish a release that never reached PyPI, run this workflow by hand with its tag."
+            echo "::error::${version} is a release version, not a dev build. A release run that failed after the tag is finished with Re-run failed jobs."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

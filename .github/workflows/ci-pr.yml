@@ -41,8 +41,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # Two commits: the change under test and, as its first parent, the base
+      # branch it lands on.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
+          fetch-depth: 2
           persist-credentials: false
 
       - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
@@ -52,25 +55,25 @@ jobs:
           enable-cache: true
 
       # A pull request may shrink the baseline, never grow it: recording a new
-      # diagnostic in it would pass the check below. Entries are compared by rule
-      # and position, not by file, so a moved file keeps its entries.
+      # diagnostic in it would pass the check below. The pull request and the
+      # merge queue test a merge commit whose first parent is the base branch.
+      # Entries are compared per file, with the files the change renamed read
+      # under their new path.
       - name: The baseline does not grow
         id: baseline
         if: ${{ github.event_name != 'push' }}
-        env:
-          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$BASE_REF"
-          if ! git cat-file -e FETCH_HEAD:ty-baseline.json 2>/dev/null; then
-            echo "$BASE_REF has no baseline yet: this pull request records the first one"
+          if ! git cat-file -e HEAD^1:ty-baseline.json 2>/dev/null; then
+            echo "the base branch has no baseline yet: this change records the first one"
             exit 0
           fi
-          git show FETCH_HEAD:ty-baseline.json > "$RUNNER_TEMP/base-baseline.json"
-          added="$(jq -rn --slurpfile base "$RUNNER_TEMP/base-baseline.json" --slurpfile candidate ty-baseline.json '
-            def counts: [.files[][] | [.rule, .startColumn, .endColumn, .lineCount] | tojson] | group_by(.) | map({key: .[0], value: length}) | from_entries;
-            ($base[0] | counts) as $before
-            | $candidate[0] | counts | to_entries[]
+          git show HEAD^1:ty-baseline.json > "$RUNNER_TEMP/base-baseline.json"
+          renamed="$(git diff --name-status -M HEAD^1 HEAD | jq -Rn '[inputs | split("\t") | select(.[0] | startswith("R")) | {(.[1]): .[2]}] | add // {}')"
+          added="$(jq -rn --slurpfile base "$RUNNER_TEMP/base-baseline.json" --slurpfile candidate ty-baseline.json --argjson renamed "$renamed" '
+            def counts($moved): [.files | to_entries[] | ($moved[.key] // .key) as $file | .value[] | [$file, .rule, .startColumn, .endColumn, .lineCount] | tojson] | group_by(.) | map({key: .[0], value: length}) | from_entries;
+            ($base[0] | counts($renamed)) as $before
+            | $candidate[0] | counts({}) | to_entries[]
             | select(.value > ($before[.key] // 0)) | .key')"
           if [ -n "$added" ]; then
             echo "::error file=ty-baseline.json::the baseline records diagnostics the base branch does not have; fix them instead of recording them:"
