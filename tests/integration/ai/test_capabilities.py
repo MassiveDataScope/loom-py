@@ -501,7 +501,7 @@ def build_engine(
     model: ScriptedToolModel,
     container: LoomContainer,
     deps: object,
-    policies: PolicySpec | None = None,
+    policies: PolicySpec = TEST_POLICIES,
 ) -> AgentEngine:
     """Build the real adapter for a plan carrying ``capabilities``."""
     provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())

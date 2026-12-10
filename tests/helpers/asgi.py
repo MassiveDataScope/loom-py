@@ -95,6 +95,9 @@ class StreamingClient(AsgiRecorder):
         leave: Set when the client walks away; never set, the response runs to its end.
         on_frame: Called with every non-empty body chunk the moment it is sent;
             nobody watches the frames by default.
+
+    Attributes:
+        gone: Set once the disconnect was delivered to the application.
     """
 
     def __init__(
@@ -108,6 +111,7 @@ class StreamingClient(AsgiRecorder):
         self._leave = leave
         self._on_frame = on_frame
         self._delivered = False
+        self.gone = asyncio.Event()
 
     @classmethod
     def leaving_after_first_frame(cls, body: bytes) -> StreamingClient:
@@ -121,6 +125,7 @@ class StreamingClient(AsgiRecorder):
             self._delivered = True
             return await super().receive()
         await self._leave.wait()
+        self.gone.set()
         return {"type": "http.disconnect"}
 
     async def send(self, message: dict[str, Any]) -> None:
@@ -128,6 +133,15 @@ class StreamingClient(AsgiRecorder):
         await super().send(message)
         if message["type"] == "http.response.body" and message.get("body"):
             self._on_frame(message["body"])
+
+    @property
+    def body(self) -> str:
+        """Every body chunk sent so far, decoded."""
+        return b"".join(
+            message.get("body", b"")
+            for message in self.sent
+            if message["type"] == "http.response.body"
+        ).decode("utf-8")
 
     async def post(self, app: _ASGIApp, path: str) -> int:
         """POST the body to *path* through *app* and return the response status."""

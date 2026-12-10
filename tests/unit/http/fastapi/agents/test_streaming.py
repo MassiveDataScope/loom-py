@@ -9,6 +9,7 @@ the frame bytes: the constructor is the claim.
 
 from __future__ import annotations
 
+from contextlib import aclosing
 from decimal import Decimal
 
 import pytest
@@ -24,6 +25,7 @@ from loom.ai.abc import (
 )
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.event import AiEvent
+from loom.core.identity import Identity
 from loom.http.fastapi.agents.streaming import AgentEventStream
 from loom.testing import make
 from tests.helpers.ai import EventReplay, ScriptedEngine, TimeoutWithContext
@@ -165,6 +167,20 @@ class TestInBandFailure:
         body = await SseBody.from_stream(AgentEventStream(failing))
 
         assert body.frame("error")["code"] == "TOOL_TIMEOUT"
+
+
+class TestHeartbeats:
+    async def test_pings_while_the_run_is_silent(
+        self, hanging_engine: ScriptedEngine, identity: Identity
+    ) -> None:
+        """The relay goes through the wire's heartbeat, so a silent run keeps the stream alive."""
+        async with (
+            hanging_engine.run_stream("prompt", identity=identity) as events,
+            aclosing(aiter(AgentEventStream(events, heartbeat_ms=1))) as frames,
+        ):
+            sent = [await anext(frames), await anext(frames)]
+
+        assert sent == [b'event: text_delta\ndata: {"text":"first"}\n\n', b": ping\n\n"]
 
 
 class TestCancellation:

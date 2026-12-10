@@ -444,10 +444,16 @@ def scripted_plan(
     name: str = AGENT,
     *,
     capabilities: Sequence[CompiledCapability] = (),
-    policies: PolicySpec | None = None,
+    policies: PolicySpec = TEST_POLICIES,
     state: StateShape | None = None,
+    on_output: CompiledOutputHook | None = None,
+    conversation: CompiledConversation | None = None,
 ) -> AgentPlan:
-    """Build a compiled plan with a decodable output and no secret material."""
+    """Build a compiled plan with a decodable output and no secret material.
+
+    ``None`` for *state*, *on_output* or *conversation* is the plan's own
+    "not declared".
+    """
     return AgentPlan(
         name=name,
         description=f"{name} test agent",
@@ -460,8 +466,10 @@ def scripted_plan(
             loom_type=msgspec_type(dict),
         ),
         capabilities=tuple(capabilities),
-        policies=policies if policies is not None else TEST_POLICIES,
+        policies=policies,
         metadata={},
+        on_output=on_output,
+        conversation=conversation,
     )
 
 
@@ -724,34 +732,19 @@ class LoadHistory(UseCase[Any, bytes | None]):
         return await self._recorder.load(cmd, caller)
 
 
-def conversational_plan(
-    name: str, *, hook: bool = True, loader: bool = False, policies: PolicySpec = TEST_POLICIES
-) -> AgentPlan:
-    """Build a plan whose ``on_output`` and ``conversation`` name the shared doubles.
+RECORD_TURN_HOOK = CompiledOutputHook(
+    usecase="conversations.record_turn_over_the_wire",
+    use_case=RecordTurn,
+    accepted=frozenset(info.name for info in msgspec.structs.fields(TurnCommand)),
+)
+"""An ``on_output`` hook running :class:`RecordTurn`."""
 
-    Args:
-        name: Agent name of the plan.
-        hook: Whether ``on_output`` names :class:`RecordTurn`.
-        loader: Whether ``conversation`` names :class:`LoadHistory`.
-        policies: The plan's limits; the hook and the loader are bounded by
-            ``tool_timeout_ms``.
-    """
-    plan = scripted_plan(name, policies=policies)
-    if hook:
-        on_output = CompiledOutputHook(
-            usecase="conversations.record_turn_over_the_wire",
-            use_case=RecordTurn,
-            accepted=frozenset(info.name for info in msgspec.structs.fields(TurnCommand)),
-        )
-        plan = msgspec.structs.replace(plan, on_output=on_output)
-    if loader:
-        conversation = CompiledConversation(
-            usecase="conversations.load_over_the_wire",
-            use_case=LoadHistory,
-            accepted=frozenset(info.name for info in msgspec.structs.fields(HistoryCommand)),
-        )
-        plan = msgspec.structs.replace(plan, conversation=conversation)
-    return plan
+LOAD_HISTORY = CompiledConversation(
+    usecase="conversations.load_over_the_wire",
+    use_case=LoadHistory,
+    accepted=frozenset(info.name for info in msgspec.structs.fields(HistoryCommand)),
+)
+"""A ``conversation`` loader running :class:`LoadHistory`."""
 
 
 class RecordingScriptedEngine(ScriptedEngine):

@@ -67,14 +67,15 @@ from tests.helpers.agents import (
     ACTIVE_ENDPOINT,
     AGENT,
     DEFAULT_MCP_SERVER,
+    LOAD_HISTORY,
     OPEN_STATE_SHAPE,
     OUTPUT_TWINS,
+    RECORD_TURN_HOOK,
     SCHEMA_STATE_SHAPE,
     UNHURRIED_POLICIES,
     ConversationRecorder,
     RecordingDepsFactory,
     RecordingScriptedEngine,
-    conversational_plan,
     make_mcp_capability,
     plan_with_output,
     scripted_plan,
@@ -179,7 +180,7 @@ class TestMounting:
     ) -> None:
         """Anonymity removes the identity and a conversation makes the id the credential."""
         plans = (
-            (conversational_plan(AGENT, loader=True),)
+            (scripted_plan(AGENT, on_output=RECORD_TURN_HOOK, conversation=LOAD_HISTORY),)
             if conversational
             else (scripted_plan(AGENT),)
         )
@@ -425,7 +426,9 @@ class TestConversationId:
         conversation_recorder: ConversationRecorder,
     ) -> None:
         """The value on the body reaches the command untouched."""
-        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+        async with agent_app(
+            deps=conversation_deps, plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),)
+        ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p", "conversation_id": "c-42"}
             )
@@ -442,7 +445,9 @@ class TestConversationId:
         conversation_recorder: ConversationRecorder,
     ) -> None:
         """A body without the field delivers ``None``."""
-        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+        async with agent_app(
+            deps=conversation_deps, plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),)
+        ) as served:
             await served.client.post(f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"})
 
             assert [command.conversation_id for command in conversation_recorder.commands] == [None]
@@ -472,7 +477,9 @@ class TestHookOverHttp:
         conversation_recorder: ConversationRecorder,
     ) -> None:
         """The ``/run`` body carries the id the hook saw and what the hook returned."""
-        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+        async with agent_app(
+            deps=conversation_deps, plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),)
+        ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
             )
@@ -491,7 +498,9 @@ class TestHookOverHttp:
         conversation_recorder: ConversationRecorder,
     ) -> None:
         """The ``final`` frame carries the id and the hook's result, and the hook ran first."""
-        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+        async with agent_app(
+            deps=conversation_deps, plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),)
+        ) as served:
             chunks: list[bytes] = []
 
             def _on_body(chunk: bytes) -> None:
@@ -516,7 +525,9 @@ class TestHookOverHttp:
     ) -> None:
         """The body is the fixed text plus the id; the exception detail stays server-side."""
         conversation_recorder.failure = ValueError("secret detail")
-        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+        async with agent_app(
+            deps=conversation_deps, plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),)
+        ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
             )
@@ -535,7 +546,9 @@ class TestHookOverHttp:
     ) -> None:
         """On ``/stream`` the same failure is one ``error`` frame carrying the id."""
         conversation_recorder.failure = ValueError("secret detail")
-        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+        async with agent_app(
+            deps=conversation_deps, plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),)
+        ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/stream", json={"prompt": "p"}
             )
@@ -555,14 +568,16 @@ class TestHookOverHttp:
     ) -> None:
         """A disconnect mid-hook neither cuts the record nor closes a running generator.
 
-        The hooks run unhurried: the claim is the slot and the commit, and a
-        one-second bound failed the admitted run's hook whenever the event loop
-        stalled past it.
+        The client leaves once the hook is entered, and the run is refused only
+        after the disconnect was delivered, so the hook settles abandoned: the
+        client never sees a terminal frame. The hooks run unhurried: the claim is
+        the slot and the commit, and a one-second bound failed the admitted
+        run's hook whenever the event loop stalled past it.
         """
         conversation_recorder.gate = asyncio.Event()
         async with agent_app(
             deps=conversation_deps,
-            plans=(conversational_plan(AGENT, policies=UNHURRIED_POLICIES),),
+            plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK, policies=UNHURRIED_POLICIES),),
             max_concurrent_runs=1,
         ) as served:
             with caplog.at_level(logging.WARNING):
@@ -570,8 +585,7 @@ class TestHookOverHttp:
                 request = asyncio.ensure_future(
                     client.post(served.app, f"{AGENTS_PREFIX}/{AGENT}/stream")
                 )
-                await conversation_recorder.entered.wait()
-                await asyncio.sleep(0.05)
+                await client.gone.wait()
 
                 refused = await served.client.post(
                     f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
@@ -583,6 +597,7 @@ class TestHookOverHttp:
                     f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
                 )
 
+        assert SseBody(client.body).names() == ["text_delta"]
         assert refused.status_code == 429
         assert refused.json()["code"] == AgentRunErrorCode.TOO_MANY_RUNS
         assert admitted.status_code == 200
@@ -597,7 +612,9 @@ class TestHookOverHttp:
     ) -> None:
         """A ``Forbidden`` raised by the hook keeps its meaning on the wire."""
         conversation_recorder.failure = Forbidden("triage of INC-1 is restricted")
-        async with agent_app(deps=conversation_deps, plans=(conversational_plan(AGENT),)) as served:
+        async with agent_app(
+            deps=conversation_deps, plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),)
+        ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
             )
@@ -650,7 +667,7 @@ class TestLoaderOverHttp:
         """A failed load is a coded 500 with the fixed text and the run's id, nothing else."""
         conversation_recorder.load_failure = ValueError("secret detail")
         async with agent_app(
-            deps=conversation_deps, plans=(conversational_plan(AGENT, hook=False, loader=True),)
+            deps=conversation_deps, plans=(scripted_plan(AGENT, conversation=LOAD_HISTORY),)
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p", "conversation_id": "c-42"}
@@ -673,7 +690,7 @@ class TestLoaderOverHttp:
         """On ``/stream`` the same failure is the single frame, with the same fields."""
         conversation_recorder.load_failure = ValueError("secret detail")
         async with agent_app(
-            deps=conversation_deps, plans=(conversational_plan(AGENT, hook=False, loader=True),)
+            deps=conversation_deps, plans=(scripted_plan(AGENT, conversation=LOAD_HISTORY),)
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/stream", json={"prompt": "p", "conversation_id": "c-42"}
@@ -696,7 +713,7 @@ class TestLoaderOverHttp:
         """A loader timeout is the single ``error`` frame with its own code and no ``final``."""
         conversation_recorder.load_failure = TimeoutError()
         async with agent_app(
-            deps=conversation_deps, plans=(conversational_plan(AGENT, hook=False, loader=True),)
+            deps=conversation_deps, plans=(scripted_plan(AGENT, conversation=LOAD_HISTORY),)
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/stream", json={"prompt": "p", "conversation_id": "c-42"}
@@ -719,7 +736,7 @@ class TestLoaderOverHttp:
         """A ``Forbidden`` raised by the loader keeps its meaning on the wire."""
         conversation_recorder.load_failure = Forbidden("thread c-42 belongs to another subject")
         async with agent_app(
-            deps=conversation_deps, plans=(conversational_plan(AGENT, hook=False, loader=True),)
+            deps=conversation_deps, plans=(scripted_plan(AGENT, conversation=LOAD_HISTORY),)
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p", "conversation_id": "c-42"}
@@ -739,7 +756,7 @@ class TestLoaderOverHttp:
         """An anonymous mount runs the loader as the anonymous identity, by value."""
         async with agent_app(
             deps=conversation_deps,
-            plans=(conversational_plan(AGENT, hook=False, loader=True),),
+            plans=(scripted_plan(AGENT, conversation=LOAD_HISTORY),),
             endpoints={AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=True)},
             middleware=(),
         ) as served:
@@ -1209,7 +1226,9 @@ class TestUsageOnTheAgentSpan:
         events = await self._agent_events("run", agent_app=agent_app)
 
         start = events.of(Scope.AGENT, EventKind.START)[0]
-        assert not [key for key in start.meta if key.startswith("gen_ai.usage.")]
+        usage_keys = [key for key in start.meta if key.startswith("gen_ai.usage.")]
+
+        assert usage_keys == []
 
     async def test_publishes_no_cost_when_the_model_has_no_price(
         self, agent_app: AgentAppFactory

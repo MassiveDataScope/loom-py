@@ -3,11 +3,14 @@
 ## 💥 Breaking
 
 - **http:** the agent stream encoders are objects (`loom.http.fastapi.agents`).
-  - `stream_sse(events, heartbeat_ms=...)` is `AgentEventStream(events)`, iterated
-    for its frames; `encode_sse_event(event)` is `AgentEventStream.frame(event)`.
-    `streaming` no longer re-exports `HEARTBEAT_FRAME`: import it from `transport`.
-  - `with_heartbeats(frames, heartbeat_ms=...)` is `HeartbeatStream(frames)`;
-    `heartbeat_ms` defaults to `HEARTBEAT_MS`.
+  - `stream_sse(events, heartbeat_ms=1000)` is
+    `AgentEventStream(events, heartbeat_ms=1000)`, iterated for its frames;
+    `encode_sse_event(event)` is `AgentEventStream.frame(event)`.
+  - `with_heartbeats(frames, heartbeat_ms=1000)` is
+    `HeartbeatStream(frames, heartbeat_ms=1000)` in the new `loom.http.sse`, which
+    also holds `HEARTBEAT_MS` (the default `heartbeat_ms`) and `HEARTBEAT_FRAME`:
+    import them from `loom.http.sse`, not from `agents.streaming` or
+    `agents.transport`.
   - The `/run` body struct is public as `endpoints.AgentRunRequest`, and the
     status of every run-error code is the total table `endpoints.RUN_ERROR_STATUS`.
     The statuses are unchanged.

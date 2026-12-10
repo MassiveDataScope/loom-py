@@ -45,13 +45,13 @@ from loom.core.use_case import Agent, Caller, Input, UseCase
 from loom.core.use_case.factory import main_repository
 from loom.testing import make
 from tests.helpers.agents import (
+    RECORD_TURN_HOOK,
     ConversationRecorder,
     CountingMcpClientFactory,
     RecordingDepsFactory,
     RecordingMcpSession,
     RecordTurn,
     StubMcpClient,
-    conversational_plan,
     make_mcp_capability,
     make_mcp_servers,
     scripted_plan,
@@ -540,7 +540,7 @@ class TestRejectionByOutputHook:
     ) -> None:
         engine = _ShapedEngine()
         provider = CountingEngineProvider(engines={_AGENT_NAME: engine})  # type: ignore[dict-item]
-        plan = conversational_plan(_AGENT_NAME, hook=True)
+        plan = scripted_plan(_AGENT_NAME, on_output=RECORD_TURN_HOOK)
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(),
@@ -573,7 +573,7 @@ class TestRejectionByOutputHook:
         agent_name = "incident-triage"
         engine = _ShapedEngine()
         provider = CountingEngineProvider(engines={agent_name: engine})  # type: ignore[dict-item]
-        plan = conversational_plan(agent_name, hook=True)
+        plan = scripted_plan(agent_name, on_output=RECORD_TURN_HOOK)
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(),
@@ -603,7 +603,7 @@ class TestRejectionByOutputHook:
     ) -> None:
         engine = _ShapedEngine()
         provider = CountingEngineProvider(engines={_AGENT_NAME: engine})  # type: ignore[dict-item]
-        plan = conversational_plan(_AGENT_NAME, hook=True)
+        plan = scripted_plan(_AGENT_NAME, on_output=RECORD_TURN_HOOK)
         host = AgentHost(
             plans=[plan],
             config=make_ai_config(),
