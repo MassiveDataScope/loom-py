@@ -12,6 +12,7 @@ in the process.
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from importlib.metadata import EntryPoint
@@ -53,6 +54,17 @@ REST_WITHOUT_ITS_MODULE = EntryPoint("app.rest", "loom.x:CHECKS", DEPLOY_CHECKS_
 """A check set in a module of loom that does not exist."""
 
 ONLY_BILLING = InstalledEntryPoints([BILLING])
+
+APP_WITH_AN_UNKNOWN_GROUP = {"name": "acme", "entry_points": ["acme.unknown"]}
+"""An ``app`` section declaring one required entry-point group nothing provides."""
+UNKNOWN_GROUP_MESSAGE = "app.entry_points group 'acme.unknown' has no installed entry point."
+UNKNOWN_GROUP_WARNING = (
+    "loom.checks.deploy_warned",
+    logging.WARNING,
+    {"loom.checks.id": "loom.discovery.W001", "loom.checks.message": UNKNOWN_GROUP_MESSAGE},
+    "",
+)
+"""The entry (``CapturedLog.entries``) a deployed start-up logs on ``loom.core.checks`` for it."""
 UNLOADABLE_BILLING = InstalledEntryPoints([BILLING_WITHOUT_ITS_GATEWAY])
 
 

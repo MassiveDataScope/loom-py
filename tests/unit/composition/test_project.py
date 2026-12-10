@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import math
 from collections.abc import Sequence
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any, assert_type
 
@@ -284,6 +285,19 @@ class TestInstalledEntryPoints:
     ) -> None:
         with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
             StoreSchema.from_config(fixture_project(), installed=NO_PLUGIN)
+
+    def test_the_schema_tools_scan_the_groups_of_the_given_entry_points(
+        self, fixture_project: ProjectFactory, installed: InstalledEntryPoints
+    ) -> None:
+        config = fixture_project(
+            sections={"app": {"name": "acme", "entry_points": ["acme.models"]}}
+        )
+        absent = EntryPoint("absent", "acme_absent_models", "acme.models")
+
+        with pytest.raises(
+            ConfigError, match="Cannot import discovered module 'acme_absent_models'"
+        ):
+            StoreSchema.from_config(config, installed=installed.with_entries(absent))
 
 
 class TestLoadSource:

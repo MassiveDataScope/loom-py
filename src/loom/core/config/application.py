@@ -37,9 +37,9 @@ class AppConfig(msgspec.Struct, kw_only=True):
     and use cases. ``entry_points`` lists entry-point groups: the module of every
     installed entry point in each group is scanned like an ``app.packages``
     entry. Each item is a group name (required) or ``{group: <name>, optional: true}``.
-    A required group no distribution provides is valid but the deploy checks and
-    ``loom check`` warn with ``loom.discovery.W001``, so a typo in a group name stays
-    visible; an optional one stays silent.
+    A required group no distribution provides is valid but start-up in a deployed
+    environment and ``loom check`` warn with ``loom.discovery.W001``, so a typo in a
+    group name stays visible; an optional one stays silent.
     """
 
     name: str

@@ -20,9 +20,11 @@ from loom.core.checks import (
     CheckScope,
     CheckSet,
     ChecksEvent,
+    CompositionCheck,
     DeployCheckError,
     Finding,
     InstalledChecks,
+    SkippedCheck,
     SkipReason,
     enforce_deploy_checks,
     run_deploy_checks,
@@ -31,8 +33,10 @@ from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.testing import make
 from tests.helpers.deploy_checks import (
     BILLING,
+    BILLING_CHECK,
     BILLING_WITHOUT_ITS_GATEWAY,
     ONLY_BILLING,
     REST_WITHOUT_ITS_MODULE,
@@ -109,7 +113,6 @@ class TestInstalledChecks:
             "stores",
             "stores.settings.cursors",
             "app.rest",
-            "app.entry_points",
         } <= names
 
     def test_a_missing_module_of_loom_propagates_unchanged(self) -> None:
@@ -317,6 +320,188 @@ class TestEnforceDeployChecks:
         log = CapturedLog(caplog)
         assert log.levels(ChecksEvent.DEPLOY_SILENCED) == [logging.WARNING]
         assert _ERROR_ID in log.rendered(ChecksEvent.DEPLOY_SILENCED)[0]
+
+
+_WIRING_PATH = "acme.wiring"
+_WIRED = {"wiring": {}}
+_WIRING_WARNING_ID = "acme.wiring.W001"
+_LOOSE_WIRING = make(Finding, message="the wiring is loose", hint="tighten it")
+_WIRING_WARNING = make(
+    CompositionCheck, check_id=_WIRING_WARNING_ID, path=_WIRING_PATH, find=lambda: _LOOSE_WIRING
+)
+_WIRING_ERROR = make(
+    CompositionCheck, check_id="acme.wiring.E001", path=_WIRING_PATH, find=lambda: _LOOSE_WIRING
+)
+_NEVER_RUN = make(
+    CompositionCheck, check_id=_WIRING_WARNING_ID, path=_WIRING_PATH, find=lambda: 1 / 0
+)
+
+
+class TestCompositionCheck:
+    @pytest.mark.parametrize(
+        ("scope", "expected"),
+        [
+            (CheckScope(), (("billing",), ())),
+            (
+                CheckScope(excluded=frozenset({"billing"})),
+                ((), (SkippedCheck("billing", SkipReason.EXCLUDED),)),
+            ),
+        ],
+        ids=["checked", "skipped"],
+    )
+    def test_a_shared_path_is_listed_once(
+        self,
+        scope: CheckScope,
+        expected: tuple[tuple[str, ...], tuple[SkippedCheck, ...]],
+    ) -> None:
+        check = make(
+            CompositionCheck,
+            check_id=_WIRING_WARNING_ID,
+            path="billing",
+            find=lambda: _LOOSE_WIRING,
+        )
+
+        report = run_deploy_checks(
+            _config(billing={}),
+            installed=ONLY_BILLING,
+            scope=scope,
+            application=CheckSet(),
+            composition=[check],
+        )
+
+        assert (report.checked, report.skipped) == expected
+
+    @pytest.mark.parametrize(
+        ("check", "level"),
+        [(_WIRING_WARNING, CheckLevel.WARNING), (_WIRING_ERROR, CheckLevel.ERROR)],
+        ids=["warning", "error"],
+    )
+    def test_its_finding_is_reported_among_the_check_sets_at_the_level_of_its_id(
+        self, check: CompositionCheck, level: CheckLevel
+    ) -> None:
+        report = run_deploy_checks(
+            _config(acme=_WIRED),
+            installed=InstalledEntryPoints([]),
+            application=_registry(warning=False),
+            composition=[check],
+        )
+
+        assert [(r.id, r.level, r.describe()) for r in report.results] == [
+            (check.check_id, level, f"{check.check_id}: the wiring is loose Hint: tighten it"),
+            (_ERROR_ID, CheckLevel.ERROR, f"{_ERROR_ID}: sample is unsafe Hint: set sample.safe"),
+        ]
+
+    def test_its_path_is_listed_as_checked_among_the_paths_of_the_check_sets(self) -> None:
+        report = run_deploy_checks(
+            _config(billing={}, acme=_WIRED),
+            installed=ONLY_BILLING,
+            application=CheckSet(),
+            composition=[_WIRING_WARNING],
+        )
+
+        assert report.checked == ("acme.wiring", "billing")
+
+    def test_a_path_the_process_leaves_out_is_listed_as_skipped_and_its_check_never_runs(
+        self,
+    ) -> None:
+        report = run_deploy_checks(
+            _config(acme=_WIRED),
+            installed=InstalledEntryPoints([]),
+            scope=CheckScope(excluded=frozenset({_WIRING_PATH})),
+            application=CheckSet(),
+            composition=[_NEVER_RUN],
+        )
+
+        assert (report.skipped, report.results) == (
+            (SkippedCheck("acme.wiring", SkipReason.EXCLUDED),),
+            (),
+        )
+
+    def test_a_silenced_id_does_not_run(self) -> None:
+        report = run_deploy_checks(
+            _config(acme=_WIRED, checks={"silenced": [_WIRING_WARNING_ID]}),
+            installed=InstalledEntryPoints([]),
+            application=CheckSet(),
+            composition=[_NEVER_RUN],
+        )
+
+        assert report.results == ()
+
+    def test_a_check_that_finds_nothing_reports_nothing(self) -> None:
+        finds_nothing = make(
+            CompositionCheck, check_id=_WIRING_WARNING_ID, path=_WIRING_PATH, find=lambda: None
+        )
+
+        report = run_deploy_checks(
+            _config(acme=_WIRED),
+            installed=InstalledEntryPoints([]),
+            application=CheckSet(),
+            composition=[finds_nothing],
+        )
+
+        assert report.results == ()
+
+    def test_an_id_outside_the_scheme_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="check id"):
+            CompositionCheck(check_id="wiring", path=_WIRING_PATH, find=lambda: _LOOSE_WIRING)
+
+    def test_an_id_a_check_set_also_registers_is_refused(self) -> None:
+        billing_again = make(
+            CompositionCheck, check_id=BILLING_CHECK, path=_WIRING_PATH, find=lambda: None
+        )
+
+        with pytest.raises(ValueError, match="registered by two check sets"):
+            run_deploy_checks(
+                _config(billing={}, acme=_WIRED),
+                installed=ONLY_BILLING,
+                composition=[billing_again],
+            )
+
+    @pytest.mark.parametrize("environment", [Environment.DEVELOPMENT, Environment.TEST])
+    def test_a_local_environment_runs_no_composition_check(self, environment: Environment) -> None:
+        report = enforce_deploy_checks(
+            _config(acme=_WIRED),
+            environment,
+            installed=InstalledEntryPoints([]),
+            application=CheckSet(),
+            composition=[_NEVER_RUN],
+        )
+
+        assert report is None
+
+    def test_startup_logs_a_composition_warning_before_it_fails_on_the_error_of_a_check(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with pytest.raises(DeployCheckError):
+            enforce_deploy_checks(
+                _config(acme=_WIRED),
+                Environment.PRODUCTION,
+                installed=InstalledEntryPoints([]),
+                application=_registry(warning=False),
+                composition=[_WIRING_WARNING],
+            )
+
+        assert CapturedLog(caplog, _LOGGER).events == [
+            (
+                "loom.checks.deploy_warned",
+                {
+                    "loom.checks.id": _WIRING_WARNING_ID,
+                    "loom.checks.message": _LOOSE_WIRING.message,
+                },
+            )
+        ]
+
+    def test_a_composition_error_fails_startup(self) -> None:
+        with pytest.raises(DeployCheckError) as caught:
+            enforce_deploy_checks(
+                _config(acme=_WIRED),
+                Environment.PRODUCTION,
+                installed=InstalledEntryPoints([]),
+                application=CheckSet(),
+                composition=[_WIRING_ERROR],
+            )
+
+        assert [result.id for result in caught.value.results] == ["acme.wiring.E001"]
 
 
 class TestApplicationCheckModules:

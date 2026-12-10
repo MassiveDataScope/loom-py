@@ -68,6 +68,9 @@
   Its `checkpoint_io()` is new: return a `loom.etl.checkpoint.CheckpointIO`,
   an object with `probe(name, base)` and `write(name, base, data, *, append)`
   for the engine's frame type.
+- **checks:** `CompositionCheck` rejects an invalid id at construction. When a
+  composition check and an installed check set use the same path, deploy reports
+  list that path once under `checked` or `skipped`.
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
@@ -225,6 +228,26 @@
   plans, which do not pickle), and only when the entry point of the configured
   engine and its target pickle themselves. A callable that holds an
   `InstalledEntryPoints` does not pickle, and neither does a lambda.
+- **discovery:** the scan reads the `app.entry_points` groups from an
+  `InstalledEntryPoints`, and `loom.discovery.W001` is no longer a deploy check
+  registered as an entry point.
+  - `PackageScanner(packages, entry_points=...)` requires the keyword `installed`,
+    the entry points its groups are read from.
+  - The `loom.deploy_checks` entry point `app.entry_points` is removed.
+    `EMPTY_ENTRY_POINT_GROUP_CHECK` and the W001 producer live in
+    `loom.core.discovery.checks`; `CompositionCheck` lives in `loom.core.checks`.
+  - `run_deploy_checks` and `enforce_deploy_checks` called by hand report
+    `loom.discovery.W001` only when they are given the composition checks. Every
+    entry point of loom passes them, so `loom check` and start-up report the warning
+    as before: same id, message and hint, same `checked:` and `skipped:` listing of
+    `app.entry_points`, and `checks.silenced` and `--skip app.entry_points` leave it out.
+  **Migration:** pass `installed=InstalledEntryPoints.read()` to `PackageScanner`, or
+  the `installed` of the `Project` at hand (`project.discovered` is that scan). Pass
+  `composition=CoreCompositionChecks(config=config, installed=installed).checks()`
+  (`loom.core.composition_checks`) to a hand call of `run_deploy_checks` or
+  `enforce_deploy_checks`. Reinstall an editable checkout's metadata with
+  `uv pip install --python .venv/bin/python --no-deps -e .`; a stale
+  `app.entry_points` entry point raises `ModuleNotFoundError`.
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.
@@ -1136,8 +1159,8 @@
   there, so entry points registered only in the code path are not in it. The deploy
   checks read their check sets from it, so
   `create_app(path, runtime=..., installed=InstalledEntryPoints.read().with_entries(entry))`
-  adds a check set without installing a distribution. Discovery
-  and engines still read the environment. `loom.http.fastapi.create_app` does not
+  adds a check set without installing a distribution. Engines
+  still read the environment. `loom.http.fastapi.create_app` does not
   take it yet. A Prefect flow run reads the environment once and shares it between
   its slices.
 
@@ -1149,7 +1172,17 @@
   and every root that already took `installed` now resolve their store plugins from
   it, so `installed.with_entries(entry)` adds a store plugin without installing a
   distribution. `StoreSchema.from_config` reads after `app.code_path` joins
-  `sys.path`. Discovery and engines still read the environment.
+  `sys.path`. Engines still read the environment.
+- **discovery:** `Project.discovered` and `StoreSchema.from_config` scan the
+  `app.entry_points` groups of their `installed`, so `installed.with_entries(entry)`
+  adds a scanned module without installing a distribution, and a configuration that
+  declares `app.entry_points` no longer reads the environment once per group.
+- **checks:** `CompositionCheck` (`loom.core.checks`) is a check of one
+  configuration path that needs more than the configuration, such as the installed
+  entry points. `CoreCompositionChecks(config=config, installed=installed).checks()` lists core's, and
+  `run_deploy_checks(..., composition=...)` and `enforce_deploy_checks(..., composition=...)`
+  run each as a one-check set: the check scope decides whether its path is checked
+  or skipped, a silenced id does not run, and a local environment runs none.
 
 - **ai:** `await AgentHost.probe_health()` probes every agent once and records the
   answers that `health(name)` returns, as one pass of the background probe does;

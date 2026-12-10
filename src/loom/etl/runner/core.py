@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from pyspark.sql import SparkSession
 
 from loom.core.checks import CheckScope, enforce_deploy_checks
+from loom.core.composition_checks import CoreCompositionChecks
 from loom.core.config import ConfigContext, ConfigResolver, ConfigSection
 from loom.core.config.convert import convert_config
 from loom.core.environment import Environment, resolve_environment
@@ -157,6 +158,9 @@ class ETLRunner:
                 resolved_environment,
                 installed=installed,
                 scope=CheckScope.without_rest(),
+                composition=CoreCompositionChecks(
+                    config=config_context, installed=installed
+                ).checks(),
             )
         return cls._assemble(
             config,
@@ -318,7 +322,11 @@ class ETLRunner:
         storage_config.validate(engine)
         observability = Observability.from_config(obs_config, environment=resolved_environment)
         enforce_deploy_checks(
-            context, resolved_environment, installed=installed, scope=CheckScope.without_rest()
+            context,
+            resolved_environment,
+            installed=installed,
+            scope=CheckScope.without_rest(),
+            composition=CoreCompositionChecks(config=context, installed=installed).checks(),
         )
         return cls._assemble(
             storage_config,

@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import importlib
-import importlib.metadata
 import inspect
 import os
 import pkgutil
 import sys
 from collections.abc import Iterable, Sequence
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loom.core.config import ConfigError
 from loom.core.config.entry_points import EntryPointGroup
 from loom.core.discovery.base import AppComponents
+
+if TYPE_CHECKING:
+    from loom.core.plugins.entrypoints import InstalledEntryPoints
 
 
 class PackageScanner:
@@ -27,13 +29,19 @@ class PackageScanner:
             group with no installed entry point is a valid, empty state; a
             required one is reported by ``loom check`` and the deploy checks
             (``loom.discovery.W001``), an optional one is not.
+        installed: The entry points the groups are read from.
     """
 
     def __init__(
-        self, packages: Sequence[str] = (), *, entry_points: Sequence[EntryPointGroup] = ()
+        self,
+        packages: Sequence[str] = (),
+        *,
+        entry_points: Sequence[EntryPointGroup] = (),
+        installed: InstalledEntryPoints,
     ) -> None:
         self._packages = packages
         self._entry_points = entry_points
+        self._installed = installed
 
     def package_names(self) -> list[str]:
         """Return the modules to scan: ``app.packages``, then the entry-point modules, sorted."""
@@ -42,7 +50,7 @@ class PackageScanner:
     def _entry_point_modules(self) -> list[str]:
         modules: set[str] = set()
         for group in self._entry_points:
-            provided = importlib.metadata.entry_points(group=group.name)
+            provided = self._installed.in_group(group.name)
             modules.update(entry_point.module for entry_point in provided)
         return sorted(modules)
 
@@ -51,7 +59,7 @@ class PackageScanner:
         return [
             group.name
             for group in self._entry_points
-            if not group.is_optional and not importlib.metadata.entry_points(group=group.name)
+            if not group.is_optional and not self._installed.in_group(group.name)
         ]
 
     def discover(self, *, agents: Sequence[str] = ()) -> AppComponents:

@@ -12,6 +12,7 @@ from loom.composition import phases
 from loom.composition.project import Project
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.checks import CheckScope, DeployReport, run_deploy_checks
+from loom.core.composition_checks import CoreCompositionChecks
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.config.keys import INTERPOLATION
@@ -67,6 +68,8 @@ class CheckedProject:
         import from it. The check packages installed under the
         ``loom.deploy_checks`` entry-point group run for the paths the
         configuration declares; ``app.rest`` always runs when ``app.entry`` is ``fastapi``.
+        The report also holds what the composition finds from the installed entry
+        points (``CoreCompositionChecks``), under the same scope.
 
         Args:
             *config_paths: See :func:`~loom.composition.create_app`.
@@ -112,7 +115,10 @@ class CheckedProject:
             config=ctx,
             environment=loaded.environment,
             report=run_deploy_checks(
-                ctx, installed=installed, scope=CheckScope.declared_by(ctx, excluded=excluded)
+                ctx,
+                installed=installed,
+                scope=CheckScope.declared_by(ctx, excluded=excluded),
+                composition=CoreCompositionChecks(config=ctx, installed=installed).checks(),
             ),
             config_root=loaded.config_root,
             code_path=code_path,

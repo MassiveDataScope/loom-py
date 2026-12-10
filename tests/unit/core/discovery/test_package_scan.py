@@ -14,7 +14,7 @@ from loom.core.discovery.scanner import PackageScanner
 from loom.core.stores import SERVER_PROFILE
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from tests.helpers.package_writer import PackageWriter
+from tests.helpers.package_writer import PackageWriter, ScannerFactory
 
 _MODEL = (
     "from loom.core.model import BaseModel\n"
@@ -40,24 +40,26 @@ class TestPackageScan:
         ],
     )
     def test_finds_a_model_at_any_depth(
-        self, write_package: PackageWriter, files: dict[str, str]
+        self, write_package: PackageWriter, files: dict[str, str], build_scanner: ScannerFactory
     ) -> None:
         write_package("acme_scan", files)
 
-        result = PackageScanner(["acme_scan"]).discover()
+        result = build_scanner("acme_scan").discover()
 
         assert [model.__name__ for model in result.models] == ["Product"]
 
-    def test_finds_nothing_outside_the_listed_package(self, write_package: PackageWriter) -> None:
+    def test_finds_nothing_outside_the_listed_package(
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
+    ) -> None:
         write_package("acme_inside", {"models.py": _MODEL.format(name="Inside", table="inside")})
         write_package("acme_outside", {"models.py": _MODEL.format(name="Outside", table="outside")})
 
-        result = PackageScanner(["acme_inside"]).discover()
+        result = build_scanner("acme_inside").discover()
 
         assert [model.__name__ for model in result.models] == ["Inside"]
 
     def test_skips_reexports_abstract_classes_and_inherited_table_names(
-        self, write_package: PackageWriter
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
     ) -> None:
         write_package(
             "acme_filters",
@@ -81,22 +83,24 @@ class TestPackageScan:
             },
         )
 
-        result = PackageScanner(["acme_filters"]).discover()
+        result = build_scanner("acme_filters").discover()
 
         assert [model.__name__ for model in result.models] == ["Product"]
         assert [installer.__name__ for installer in result.installers] == ["ConcreteInstaller"]
 
-    def test_an_alias_repeats_the_class_in_classes_only(self, write_package: PackageWriter) -> None:
+    def test_an_alias_repeats_the_class_in_classes_only(
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
+    ) -> None:
         models = [_MODEL.format(name=name, table=name.lower()) for name in ("Order", "Product")]
         write_package("acme_alias", {"models.py": "".join(models) + "Alias = Product\n"})
 
-        result = PackageScanner(["acme_alias"]).discover()
+        result = build_scanner("acme_alias").discover()
 
         assert [model.__name__ for model in result.models] == ["Order", "Product"]
         assert [cls.__name__ for cls in result.classes] == ["Order", "Product", "Product"]
 
     def test_classes_of_one_qualified_name_keep_the_module_member_order(
-        self, write_package: PackageWriter
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
     ) -> None:
         write_package(
             "acme_homonyms",
@@ -114,24 +118,26 @@ class TestPackageScan:
             },
         )
 
-        result = PackageScanner(["acme_homonyms"]).discover()
+        result = build_scanner("acme_homonyms").discover()
 
         assert [vars(callback)["tag"] for callback in result.callbacks] == ["alpha", "zulu"]
 
-    def test_a_module_that_fails_to_import_is_named(self, write_package: PackageWriter) -> None:
+    def test_a_module_that_fails_to_import_is_named(
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
+    ) -> None:
         write_package("acme_broken", {"broken.py": "raise RuntimeError('boom')\n"})
 
         with pytest.raises(ConfigError, match="acme_broken.broken") as error:
-            PackageScanner(["acme_broken"]).discover()
+            build_scanner("acme_broken").discover()
 
         assert isinstance(error.value.__cause__, RuntimeError)
 
-    def test_a_missing_package_is_named(self) -> None:
+    def test_a_missing_package_is_named(self, build_scanner: ScannerFactory) -> None:
         with pytest.raises(ConfigError, match="acme_missing"):
-            PackageScanner(["acme_missing"]).discover()
+            build_scanner("acme_missing").discover()
 
     def test_a_module_entry_is_scanned_alone_and_a_package_entry_walked(
-        self, write_package: PackageWriter
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
     ) -> None:
         root = write_package(
             "acme_walked",
@@ -140,12 +146,12 @@ class TestPackageScan:
         (root.parent / "acme_alone.py").write_text(_MODEL.format(name="Alone", table="alone"))
         (root.parent / "acme_sibling.py").write_text(_MODEL.format(name="Sibling", table="sibling"))
 
-        result = PackageScanner(["acme_alone", "acme_walked"]).discover()
+        result = build_scanner("acme_alone", "acme_walked").discover()
 
         assert [model.__name__ for model in result.models] == ["Alone", "Deep"]
 
     def test_a_class_imported_from_outside_the_listed_packages_is_not_collected(
-        self, write_package: PackageWriter
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
     ) -> None:
         write_package("acme_foreign", {"models.py": _MODEL.format(name="Foreign", table="foreign")})
         write_package(
@@ -156,37 +162,39 @@ class TestPackageScan:
             },
         )
 
-        result = PackageScanner(["acme_home"]).discover()
+        result = build_scanner("acme_home").discover()
 
         assert [model.__name__ for model in result.models] == ["Home"]
 
     def test_the_order_of_the_entries_does_not_change_the_result(
-        self, write_package: PackageWriter
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
     ) -> None:
         for name in ("acme_zulu", "acme_alpha", "acme_mike"):
             write_package(name, {"models.py": _MODEL.format(name=name.title(), table=name)})
 
-        forward = PackageScanner(["acme_alpha", "acme_mike", "acme_zulu"]).discover()
-        shuffled = PackageScanner(["acme_zulu", "acme_alpha", "acme_mike"]).discover()
+        forward = build_scanner("acme_alpha", "acme_mike", "acme_zulu").discover()
+        shuffled = build_scanner("acme_zulu", "acme_alpha", "acme_mike").discover()
 
         assert forward == shuffled
 
     def test_a_directory_with_modules_and_no_init_is_refused_naming_it(
-        self, write_package: PackageWriter
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
     ) -> None:
         write_package("acme_gap", {"loose/models.py": _MODEL.format(name="Loose", table="loose")})
 
         with pytest.raises(ConfigError, match=r"acme_gap/loose.*__init__\.py"):
-            PackageScanner(["acme_gap"]).discover()
+            build_scanner("acme_gap").discover()
 
     def test_a_directory_with_no_modules_and_no_init_is_ignored(
-        self, write_package: PackageWriter
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
     ) -> None:
         write_package("acme_assets", {"static/readme.txt": "x"})
 
-        assert PackageScanner(["acme_assets"]).discover().models == ()
+        assert build_scanner("acme_assets").discover().models == ()
 
-    def test_orders_installers_by_module_and_qualname(self, write_package: PackageWriter) -> None:
+    def test_orders_installers_by_module_and_qualname(
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
+    ) -> None:
         installer = "class {name}(Installer):\n    def install(self, container): pass\n"
         header = "from loom.core.di.installer import Installer\n"
         write_package(
@@ -197,7 +205,7 @@ class TestPackageScan:
             },
         )
 
-        result = PackageScanner(["acme_order"]).discover()
+        result = build_scanner("acme_order").discover()
 
         assert [(cls.__module__, cls.__name__) for cls in result.installers] == [
             ("acme_order.alpha", "Beta"),
@@ -229,16 +237,16 @@ class TestCallbackScan:
         ],
     )
     def test_finds_a_callback_at_any_depth(
-        self, write_package: PackageWriter, files: dict[str, str]
+        self, write_package: PackageWriter, files: dict[str, str], build_scanner: ScannerFactory
     ) -> None:
         write_package("acme_callbacks", files)
 
-        result = PackageScanner(["acme_callbacks"]).discover()
+        result = build_scanner("acme_callbacks").discover()
 
         assert [callback.__name__ for callback in result.callbacks] == ["AcmeCallback"]
 
     def test_skips_the_base_abstract_classes_and_reexports(
-        self, write_package: PackageWriter
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
     ) -> None:
         write_package(
             "acme_callback_filters",
@@ -257,11 +265,13 @@ class TestCallbackScan:
             },
         )
 
-        result = PackageScanner(["acme_callback_filters"]).discover()
+        result = build_scanner("acme_callback_filters").discover()
 
         assert [callback.__name__ for callback in result.callbacks] == ["Concrete"]
 
-    def test_orders_callbacks_by_module_and_qualname(self, write_package: PackageWriter) -> None:
+    def test_orders_callbacks_by_module_and_qualname(
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
+    ) -> None:
         write_package(
             "acme_callback_order",
             {
@@ -270,7 +280,7 @@ class TestCallbackScan:
             },
         )
 
-        result = PackageScanner(["acme_callback_order"]).discover()
+        result = build_scanner("acme_callback_order").discover()
 
         assert [(cls.__module__, cls.__name__) for cls in result.callbacks] == [
             ("acme_callback_order.alpha", "Beta"),
@@ -374,7 +384,7 @@ class TestProjectScan:
         assert len(scans) == 1
 
     def test_ignores_hidden_and_dunder_directories_without_reading_them(
-        self, write_package: PackageWriter
+        self, write_package: PackageWriter, build_scanner: ScannerFactory
     ) -> None:
         write_package(
             "acme_pruned",
@@ -385,7 +395,7 @@ class TestProjectScan:
             },
         )
 
-        result = PackageScanner(["acme_pruned"]).discover()
+        result = build_scanner("acme_pruned").discover()
 
         assert [model.__name__ for model in result.models] == ["Kept"]
 
