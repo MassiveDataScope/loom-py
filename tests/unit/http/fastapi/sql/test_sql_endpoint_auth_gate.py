@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import msgspec
 import pytest
 from fastapi import FastAPI
 
@@ -343,10 +344,12 @@ class TestSqlExposureRefusals:
 class TestSqlStartupWarningLocation:
     def test_a_direct_mount_warns_at_its_caller(self, sql_app: SqlApp) -> None:
         """A hand composition is pointed at its own ``mount_on`` call (the fixture here)."""
-        with pytest.warns(UserWarning, match=SQL_PATH) as warned:
-            sql_app(make_sql_config(analytics=EXTERNAL_CONNECTION))
+        writable = msgspec.structs.replace(EXTERNAL_CONNECTION, readonly=False)
 
-        assert Path(warned[-1].filename).name == "conftest.py"
+        with pytest.warns(UserWarning, match=SQL_PATH) as warned:
+            sql_app(make_sql_config(analytics=writable))
+
+        assert [Path(warning.filename).name for warning in warned] == ["conftest.py"] * 2
 
     def test_create_app_warns_at_the_runtime_mount(
         self, fixture_project: ProjectFactory, sql_section: SqlSection
