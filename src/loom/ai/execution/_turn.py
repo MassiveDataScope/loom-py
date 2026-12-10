@@ -233,8 +233,10 @@ class TurnCallbacks:
                 raise InternalError(f"the {call.step} was cancelled internally")
             return task.result()
         self._account(task, call)
+        if consumer_left is not None:
+            raise consumer_left
         await anyio.lowlevel.checkpoint_if_cancelled()
-        raise consumer_left or TimeoutError(f"the {call.step} exceeded tool_timeout_ms")
+        raise TimeoutError(f"the {call.step} exceeded tool_timeout_ms")
 
     def failure(
         self,

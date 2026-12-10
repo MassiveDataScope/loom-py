@@ -814,6 +814,7 @@ class TestIncompleteRuns:
 
 _TIGHT_BUDGET_MS = 200
 _TIGHT_BUDGET_S = _TIGHT_BUDGET_MS / 1000
+_LOOP_TURNS = 20
 
 
 class TestCancellationDuringTheHook:
@@ -902,8 +903,11 @@ class TestCancellationDuringTheHook:
         hook_deps: RecordingDepsFactory,
         tight_host: AgentHost,
     ) -> None:
-        """Cancels arriving faster than the budget never restart it: the hook is still cut."""
+        """Cancels arriving faster than the budget neither restart nor shorten it."""
+        loop = asyncio.get_running_loop()
+
         async with tight_host:
+            earliest_cut = loop.time() + _TIGHT_BUDGET_S
             consumer = asyncio.create_task(tight_host.run(_AGENT, "prompt", identity=identity))
             await recorder.entered.wait()
             async with asyncio.timeout(_TIGHT_BUDGET_S * 10):
@@ -913,7 +917,10 @@ class TestCancellationDuringTheHook:
             with pytest.raises(asyncio.CancelledError, match="^again$"):
                 await consumer
 
-        assert hook_deps.uow.log == ["begin", "rollback"]
+        assert (recorder.cancelled_at >= earliest_cut, hook_deps.uow.log) == (
+            True,
+            ["begin", "rollback"],
+        )
 
     async def test_holds_the_cancellation_without_redelivery_when_an_anyio_scope_cancels(
         self,
@@ -945,6 +952,31 @@ class TestCancellationDuringTheHook:
             ["begin", "commit"],
         )
 
+    async def test_keeps_the_first_cancellation_when_a_scope_cancels_after_it(
+        self,
+        identity: Identity,
+        recorder: Recorder,
+        hook_deps: RecordingDepsFactory,
+        single_slot_host: AgentHost,
+    ) -> None:
+        """A direct cancel held first wins over a scope cancelled later; the hook commits."""
+        recorder.gate = asyncio.Event()
+        consumer = ScopedConsumer()
+
+        async with single_slot_host:
+            task = asyncio.create_task(
+                consumer.consume(single_slot_host.run(_AGENT, "prompt", identity=identity))
+            )
+            await recorder.entered.wait()
+            task.cancel("first")
+            await asyncio.sleep(0)
+            consumer.scope.cancel()
+            recorder.gate.set()
+            with pytest.raises(asyncio.CancelledError, match="^first$"):
+                await task
+
+        assert hook_deps.uow.log == ["begin", "commit"]
+
     async def test_waits_for_the_rollback_when_an_anyio_scope_cancels_while_it_winds_down(
         self,
         identity: Identity,
@@ -962,9 +994,10 @@ class TestCancellationDuringTheHook:
             )
             await recorder.winding_down.wait()
             consumer.scope.cancel()
-            await asyncio.sleep(0.01)
+            await asyncio.sleep(0)
             cancels_once_held = task.cancelling()
-            await asyncio.sleep(0.02)
+            for _ in range(_LOOP_TURNS):
+                await asyncio.sleep(0)
             cancels_later = task.cancelling()
             waited_for_the_rollback = not task.done()
             recorder.rollback_gate.set()
