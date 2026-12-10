@@ -22,6 +22,7 @@ jobs:
   tests-fast:
     name: tests-fast (${{ matrix.python }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -38,10 +39,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      # Wheels only, so no sdist setup script runs while installing uv.
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       # Deselected rather than skipped: a skipped test reads as approved.
       - name: Run the fast lane
@@ -74,6 +75,7 @@ jobs:
 
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
       SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -97,10 +99,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # Wheels only, so no sdist setup script runs while installing uv.
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       # --no-build is unusable: antlr4-python3-runtime, required by omegaconf,
       # ships no wheel.
@@ -282,6 +284,7 @@ jobs:
   # No `--frozen` and no `uv.lock` here — resolving fresh is the entire point.
   pydantic-ai-canary:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -292,9 +295,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -396,6 +400,7 @@ jobs:
   # ---------------------------------------------------------------------------
   integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -405,9 +410,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash

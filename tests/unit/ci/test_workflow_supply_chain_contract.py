@@ -9,7 +9,7 @@ import pytest
 import yaml
 
 WORKFLOW_DIRECTORY = Path(__file__).parents[3] / ".github" / "workflows"
-PINNED_UV = "uv==0.10.2"
+PINNED_UV_VERSION = "0.10.2"
 _OPTIONS_TAKING_A_VALUE = frozenset(
     {
         "--only-binary",
@@ -119,22 +119,27 @@ class TestSupplyChainContract:
 
         assert unpinned == []
 
-    def test_every_workflow_installs_the_same_pinned_uv(self) -> None:
-        installed_uv = {
-            path.name: {
-                specifier
-                for command in _run_commands(path)
-                for specifier in _installed_specifiers(_tokens(command))
-                if specifier.startswith("uv==")
-            }
+    def test_every_workflow_sets_up_the_same_pinned_uv(self) -> None:
+        setups = [
+            cast(dict[str, Any], step.get("with", {})).get("version")
             for path in _workflow_paths()
-        }
-        workflows_installing_uv = {
-            name: specifiers for name, specifiers in installed_uv.items() if specifiers
-        }
+            for job in cast(
+                dict[str, Any],
+                cast(dict[str, Any], yaml.safe_load(path.read_text(encoding="utf-8")))["jobs"],
+            ).values()
+            for step in cast(list[dict[str, Any]], cast(dict[str, Any], job).get("steps", []))
+            if cast(str, step.get("uses", "")).startswith("astral-sh/setup-uv@")
+        ]
+        pip_installed_uv = [
+            command
+            for path in _workflow_paths()
+            for command in _run_commands(path)
+            if any(spec.startswith("uv") for spec in _installed_specifiers(_tokens(command)))
+        ]
 
-        assert workflows_installing_uv
-        assert all(specifiers == {PINNED_UV} for specifiers in workflows_installing_uv.values())
+        assert setups
+        assert set(setups) == {PINNED_UV_VERSION}
+        assert pip_installed_uv == []
 
     @pytest.mark.parametrize("workflow_path", _workflow_paths(), ids=lambda path: path.name)
     def test_every_action_and_called_workflow_is_pinned_to_a_commit(

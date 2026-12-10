@@ -38,6 +38,24 @@ jobs:
             exit 1
           fi
 
+  # Static security analysis of the workflows themselves: template injection,
+  # token scope, credential persistence, unpinned actions, risky triggers.
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: false
+
+      - name: Workflow hardening (zizmor)
+        run: uvx zizmor@1.33.1 --offline --min-severity medium --format github .github/workflows
+
   # The two lanes together are the whole of `-m "not integration"`, run on every
   # supported Python; the list lives only here. Only the PRIMARY_PYTHON leg
   # measures coverage, and the 3.14 leg adds the model coverage, so `validate`
@@ -45,6 +63,7 @@ jobs:
   tests-fast:
     name: tests-fast (${{ matrix.python }})
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -65,10 +84,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      # Wheels only, so no sdist setup script runs while installing uv.
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -156,6 +175,7 @@ jobs:
   # the parallelism out.
   tests-spark:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -175,10 +195,10 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # Wheels only, so no sdist setup script runs while installing uv.
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -214,6 +234,7 @@ jobs:
     needs: [tests-fast, tests-spark, integration, integration-postgres-14, dependency-audit]
     if: ${{ !cancelled() && needs.tests-fast.result == 'success' && needs.tests-spark.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.integration.result) && contains(fromJSON('["success", "skipped"]'), needs.integration-postgres-14.result) && contains(fromJSON('["success", "skipped"]'), needs.dependency-audit.result) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     permissions:
       contents: read
       pull-requests: write # the quality comment
@@ -234,10 +255,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      # Wheels only, so no sdist setup script runs while installing uv.
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: false
 
       - name: Configure uv environment path
         shell: bash
@@ -513,6 +534,7 @@ jobs:
   pydantic-ai-canary:
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -523,9 +545,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -612,6 +635,7 @@ jobs:
   pydantic-ai-floor:
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -621,9 +645,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -676,6 +701,7 @@ jobs:
   dependency-audit:
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -687,9 +713,10 @@ jobs:
         with:
           python-version: ${{ env.PRIMARY_PYTHON }}
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Install pip-audit
         run: |
@@ -714,6 +741,7 @@ jobs:
   integration-postgres-14:
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -723,9 +751,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -783,6 +812,7 @@ jobs:
     name: integration (${{ matrix.suite }})
     if: ${{ !startsWith(github.head_ref, 'release-please--') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -807,9 +837,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install uv
-        run: |
-          pip install --only-binary :all: "uv==0.10.2"
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
 
       - name: Configure uv environment path
         shell: bash
@@ -887,6 +918,7 @@ jobs:
     if: ${{ always() }}
     needs:
       - pr-title
+      - zizmor
       - tests-fast
       - tests-spark
       - validate
