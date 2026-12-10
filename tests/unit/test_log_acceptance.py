@@ -34,7 +34,8 @@ from loom.core.logger import log_context
 from loom.core.logger.formats import JsonFormatter
 from loom.core.logger.identity import LogIdentity
 from loom.core.logger.install import HANDLER_NAME
-from loom.core.logger.settings import LogFormatName, LogLevel, LogSettings
+from loom.core.logger.levels import LogLevel
+from loom.core.logger.settings import LogFormatName, LogSettings
 from loom.core.model.redaction import MASK, Dsn, RedactedMap, Secret
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability

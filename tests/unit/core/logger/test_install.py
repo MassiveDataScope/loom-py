@@ -10,7 +10,8 @@ from loom.core.environment import Environment
 from loom.core.environment_variables import LAMBDA_FUNCTION_VARIABLE, LAMBDA_LOG_FORMAT_VARIABLE
 from loom.core.logger.formats import JsonFormatter, LambdaFormatter, TextFormatter
 from loom.core.logger.install import HANDLER_NAME
-from loom.core.logger.settings import LogFormatName, LogLevel, LogSettings
+from loom.core.logger.levels import LogLevel
+from loom.core.logger.settings import LogFormatName, LogSettings
 from loom.testing import make
 from tests.helpers.loggers import CapturingHandler, LambdaLoggerHandler, configured
 

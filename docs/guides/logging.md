@@ -133,7 +133,7 @@ observability:
 
 Libraries that write a record per request or query start at `WARNING`: `asyncio`,
 `botocore`, `boto3`, `s3transfer`, `urllib3`, `httpx`, `httpcore` and
-`sqlalchemy.engine` (`QUIET_LIBRARIES` in `loom.core.logger.settings`): configuring
+`sqlalchemy.engine` (`QUIET_LIBRARIES` in `loom.core.logger.levels`): configuring
 logging sets these loggers' levels, so loom changes them even if your code set them
 before. A `named_levels` entry overrides one only under its exact logger name:
 `botocore: INFO` leaves `boto3` at `WARNING`.

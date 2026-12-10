@@ -17,7 +17,8 @@ from loom.core.log_names import SubKey
 from loom.core.logger.formats import RecordFields
 from loom.core.logger.identity import LogIdentity
 from loom.core.logger.install import configure_logging
-from loom.core.logger.settings import QUIET_LIBRARIES, LogSettings
+from loom.core.logger.levels import QUIET_LIBRARIES
+from loom.core.logger.settings import LogSettings
 from loom.core.logger.subject import SubjectHasher
 from loom.core.model.redaction import Secret
 from loom.testing import make
