@@ -6,7 +6,7 @@ name: ci-pr
 # Nothing here publishes: release.yml owns every upload.
 on:
   pull_request:
-    branches: ["master", "release/**"]
+    branches: ["master", "release/**", "multifeature/hexagonal-arch"]
   merge_group:
   # Only master: a push to a release branch would make this a release workflow
   # whose cached test jobs a pull request could poison; its pull requests
