@@ -84,6 +84,7 @@ class LoaderRecorder:
         gate: When set, an execution waits on it before completing.
         sleep_s: Time an execution sleeps before completing.
         failure: Exception an execution raises after its waits.
+        entered: Set when the first execution starts.
         cancelled: Whether an execution observed ``CancelledError``.
     """
 
@@ -92,11 +93,13 @@ class LoaderRecorder:
     gate: asyncio.Event | None = None
     sleep_s: float = 0.0
     failure: BaseException | None = None
+    entered: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled: bool = False
 
     async def load(self, command: Command, caller: Identity) -> object:
         """Record one execution, honouring the configured gate, sleep and failure."""
         self.calls.append(RecordedCall(command=command, caller=caller))
+        self.entered.set()
         try:
             if self.gate is not None:
                 await self.gate.wait()
@@ -320,6 +323,31 @@ def conversation_deps(container: LoomContainer) -> RecordingDepsFactory:
 
 
 class TestLoaderExecution:
+    async def test_completes_the_load_when_the_consumer_is_cancelled_twice(
+        self,
+        identity: Identity,
+        loader: LoaderRecorder,
+        conversation_deps: RecordingDepsFactory,
+        container: LoomContainer,
+    ) -> None:
+        """A loader outlasts its consumer as a hook does: one rule for every bounded step."""
+        loader.gate = asyncio.Event()
+        host = _host(ScriptedEngine(), _plan(), deps=conversation_deps, container=container)
+
+        async with host:
+            consumer = asyncio.create_task(
+                host.run(_AGENT, "prompt", identity=identity, conversation_id="c-42")
+            )
+            await loader.entered.wait()
+            consumer.cancel()
+            await asyncio.sleep(0)
+            consumer.cancel()
+            loader.gate.set()
+            with pytest.raises(asyncio.CancelledError):
+                await consumer
+
+        assert conversation_deps.uow.log == ["begin", "commit"]
+
     async def test_runs_the_loader_once_with_the_context_when_the_run_carries_a_conversation_id(
         self,
         identity: Identity,

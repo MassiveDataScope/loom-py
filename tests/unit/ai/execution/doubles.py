@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any, Protocol
+
 import msgspec
 
 from loom.ai.compiler import AgentPlan, CompiledInstruction, CompiledOutput
@@ -36,3 +38,13 @@ def incident_triage_plan() -> AgentPlan:
         policies=PolicySpec(),
         metadata={},
     )
+
+
+class HookCommandFactory(Protocol):
+    """Builds the command the hook of the ``turn`` fixture receives for one final event."""
+
+    def __call__(
+        self, output: object, accepted: frozenset[str], *, messages: bytes | None = None
+    ) -> dict[str, Any]:
+        """Return the command for a final event carrying *output* and *messages*."""
+        ...

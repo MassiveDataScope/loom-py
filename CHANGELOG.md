@@ -1083,6 +1083,18 @@
 
 ## 🐛 Fixes
 
+- **ai:** an agent's output hook and conversation loader keep running when their
+  consumer is cancelled again while they run. A client that disconnects is
+  cancelled at every checkpoint, which used to cut the step at the second
+  cancellation.
+  - The output hook now commits once however many times the consumer is
+    cancelled, instead of rolling back at the second cancellation.
+  - A conversation loader now completes when the run is abandoned.
+  - Each step is still cut at `tool_timeout_ms`, and a step cut at that bound is
+    waited on for its grace period before the consumer's cancellation
+    propagates.
+  - The consumer always receives its first cancellation.
+
 - **REST testing:** Building an app with `HttpTestHarness` preserves the log
   runtime on the supplied `Observability` instance.
 
