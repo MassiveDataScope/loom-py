@@ -23,7 +23,8 @@ from loom.http.fastapi.runtime import (
 from loom.prometheus.middleware import PrometheusMiddleware
 from loom.rest.selection import RouteSelection
 from loom.testing import make
-from tests.helpers.composition import ProjectFactory
+from tests.helpers.composition import NO_DOCS, ProjectFactory
+from tests.unit.http.doubles import JwtSection
 
 
 class TestRequestObservabilityStack:
@@ -91,3 +92,19 @@ class TestRequestObservabilityStack:
             'http_requests_total{method="GET",path_template="/records/{record_id}",'
             'status_code="200"} 1.0'
         ) in metrics
+
+    def test_an_authenticated_app_serves_its_metrics_without_credentials(
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+    ) -> None:
+        config_path = fixture_project(
+            rest={**NO_DOCS, "auth": {"jwt": jwt_section()}},
+            observability={"log": {"enabled": False}, "prometheus": {"enabled": True}},
+        )
+        app = create_app(
+            config_path, metrics_registry=CollectorRegistry(), environment="development"
+        )
+
+        with TestClient(app) as client:
+            status = client.get("/metrics").status_code
+
+        assert status == 200
