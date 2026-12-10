@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, ClassVar
 
@@ -57,6 +58,27 @@ DEFAULT_OUTPUT: Mapping[str, Any] = {"answer": "42"}
 def default_script(output: object = DEFAULT_OUTPUT) -> tuple[AgentEvent, ...]:
     """Return the canonical success script: one delta plus one ``final``."""
     return (TextDeltaEvent(text="ok"), FinalEvent(output=output, usage=DEFAULT_USAGE))
+
+
+@dataclass(frozen=True, slots=True)
+class EventReplay:
+    """An agent event stream replaying *events*, then raising *failure* when one is given.
+
+    Args:
+        events: Events to replay, in order.
+        failure: Raised once every event was replayed; without one the stream
+            simply ends.
+    """
+
+    events: Sequence[AgentEvent]
+    failure: Exception | None = None
+
+    async def __aiter__(self) -> AsyncIterator[AgentEvent]:
+        """Yield every event, then raise the failure."""
+        for event in self.events:
+            yield event
+        if self.failure is not None:
+            raise self.failure
 
 
 class ScriptedEngine:

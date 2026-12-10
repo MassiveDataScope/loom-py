@@ -41,11 +41,6 @@ class TestHookFailed:
         assert error.code is AgentRunErrorCode.HOOK_FAILED
         assert str(error) == "the output hook failed"
 
-    def test_hook_failed_has_an_explicit_http_status_mapping(self) -> None:
-        from loom.http.fastapi.agents.endpoints import _STATUS_BY_CODE
-
-        assert _STATUS_BY_CODE[AgentRunErrorCode.HOOK_FAILED] == 500
-
 
 class TestConversationLoadFailed:
     def test_conversation_load_failed_is_application_class_and_not_retriable(self) -> None:
@@ -54,11 +49,6 @@ class TestConversationLoadFailed:
 
         assert code.error_class is AgentRunErrorClass.APPLICATION
         assert code.is_retriable is False
-
-    def test_conversation_load_failed_has_an_explicit_http_status_mapping(self) -> None:
-        from loom.http.fastapi.agents.endpoints import _STATUS_BY_CODE
-
-        assert _STATUS_BY_CODE[AgentRunErrorCode.CONVERSATION_LOAD_FAILED] == 500
 
     def test_conversation_load_failed_message_is_the_fixed_text(self) -> None:
         """The client text is fixed (D8): it never carries the loader's detail."""
@@ -75,11 +65,6 @@ class TestConversationLoadTimeout:
 
         assert code.error_class is AgentRunErrorClass.INFRASTRUCTURE
         assert code.is_retriable is True
-
-    def test_conversation_load_timeout_has_an_explicit_http_status_mapping(self) -> None:
-        from loom.http.fastapi.agents.endpoints import _STATUS_BY_CODE
-
-        assert _STATUS_BY_CODE[AgentRunErrorCode.CONVERSATION_LOAD_TIMEOUT] == 504
 
     def test_conversation_load_timeout_message_is_the_fixed_text(self) -> None:
         """The client text is fixed: it never names the loader or its store."""

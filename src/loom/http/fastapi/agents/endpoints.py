@@ -57,20 +57,18 @@ from loom.core.tracing import get_trace_id
 from loom.http.asgi import RequestBodyLimit
 from loom.http.errors import INTERNAL_ERROR_MESSAGE, HttpErrorMapper
 from loom.http.fastapi.agents.response import AgentJSONResponse, error_response
-from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
+from loom.http.fastapi.agents.streaming import AgentEventStream
 from loom.http.fastapi.agents.transport import (
     BODY_OVERHEAD_BYTES,
-    HEARTBEAT_MS,
     TransportError,
     require_caller,
 )
 from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.sse import MEDIA_TYPE
 
 _logger = logging.getLogger(__name__)
 
-_MEDIA_TYPE_SSE: Final[str] = "text/event-stream"
-
-_STATUS_BY_CODE: Mapping[AgentRunErrorCode, int] = MappingProxyType(
+RUN_ERROR_STATUS: Final[Mapping[AgentRunErrorCode, int]] = MappingProxyType(
     {
         AgentRunErrorCode.OUTPUT_SCHEMA_VIOLATION: 422,
         AgentRunErrorCode.MAX_ITERATIONS_EXCEEDED: 422,
@@ -82,22 +80,46 @@ _STATUS_BY_CODE: Mapping[AgentRunErrorCode, int] = MappingProxyType(
         AgentRunErrorCode.TOOL_UNAVAILABLE: 503,
         AgentRunErrorCode.TOOL_TIMEOUT: 504,
         AgentRunErrorCode.RUN_TIMEOUT: 504,
+        AgentRunErrorCode.CONVERSATION_LOAD_TIMEOUT: 504,
         AgentRunErrorCode.TOO_MANY_RUNS: 429,
         AgentRunErrorCode.UNAUTHORIZED: 403,
         AgentRunErrorCode.HOOK_FAILED: 500,
         AgentRunErrorCode.CONVERSATION_LOAD_FAILED: 500,
-        AgentRunErrorCode.CONVERSATION_LOAD_TIMEOUT: 504,
+        AgentRunErrorCode.CANCELLED: 500,
+        AgentRunErrorCode.MCP_GRANT_UNKNOWN: 500,
+        AgentRunErrorCode.MCP_SERVER_NOT_GRANTED: 500,
+        AgentRunErrorCode.SQL_GRANT_UNKNOWN: 500,
+        AgentRunErrorCode.TOOL_UNKNOWN: 500,
+        AgentRunErrorCode.TOOL_UNTYPED: 500,
+        AgentRunErrorCode.TOOL_RESULT_UNSTRUCTURED: 500,
+        AgentRunErrorCode.TOOL_DECODE_FAILED: 500,
+        AgentRunErrorCode.TOOL_CALL_FAILED: 500,
+        AgentRunErrorCode.MCP_CALL_INTERRUPTED: 500,
+        AgentRunErrorCode.AGENT_CALL_CYCLE: 500,
+        AgentRunErrorCode.AGENT_CALL_TOO_DEEP: 500,
+        AgentRunErrorCode.AGENT_RUN_SHAPE_WITH_HOOK: 500,
+        AgentRunErrorCode.COST_NOT_MEASURABLE: 500,
     }
 )
+"""The HTTP status ``/run`` answers each run-error code with; every code has one.
+
+A ``500`` is deliberate for the application's own failures (``HOOK_FAILED``,
+``CONVERSATION_LOAD_FAILED``), for wiring bugs (an unknown grant or tool, a tool
+call that raised, a call cycle or depth), for a client-side cancellation and for
+a deployment defect (a ``max_usd`` against a model the price catalogue cannot
+price). ``MCP_CALL_INTERRUPTED`` and ``COST_NOT_MEASURABLE`` are not ``503``s
+even though the first is a transport failure and the second is classed
+``INFRASTRUCTURE``: a ``503`` is retried by default, and neither is retriable.
+"""
 
 
 _ABSENT_STATE: Final[frozenset[bytes]] = frozenset({b"", b"null"})
 """Raw bytes meaning "the caller sent no ``state``": the field's own default
 (an empty ``Raw``) and an explicit JSON ``null`` decode to these, and
-:class:`_AgentRunRequest` cannot tell them apart (see its own docstring)."""
+:class:`AgentRunRequest` cannot tell them apart (see its own docstring)."""
 
 
-class _AgentRunRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+class AgentRunRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """Body accepted by ``/run`` and ``/stream``: a prompt, an optional thread and state.
 
     ``conversation_id`` is opaque to the host: it selects the conversation the
@@ -154,7 +176,7 @@ class _AgentRunRequest(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unkno
             raise TransportError(422, "INVALID_STATE", str(exc)) from exc
 
 
-_REQUEST_DECODER = msgspec.json.Decoder(_AgentRunRequest)
+_REQUEST_DECODER = msgspec.json.Decoder(AgentRunRequest)
 
 
 @dataclass(frozen=True)
@@ -246,7 +268,7 @@ class AgentExposure:
 
     async def _read_request(
         self, request: Request, name: str
-    ) -> tuple[_AgentRunRequest, Mapping[str, Any] | None]:
+    ) -> tuple[AgentRunRequest, Mapping[str, Any] | None]:
         """Read and validate the body of one invocation, decoding ``state`` once.
 
         ``max_prompt_bytes`` caps the ``prompt`` field alone and
@@ -276,7 +298,7 @@ class AgentExposure:
 
     def _run_error_response(self, error: AgentRunError) -> Response:
         """Map a run-error code onto its published HTTP status; a ``5xx`` hides the message."""
-        status = _STATUS_BY_CODE.get(error.code, 500)
+        status = RUN_ERROR_STATUS[error.code]
         if status >= 500:
             _logger.error(
                 AiEvent.RUN_FAILED,
@@ -342,7 +364,7 @@ class AgentExposure:
             except TransportError as exc:
                 return error_response(exc.status_code, exc.code, exc.message)
             return StreamingResponse(
-                self._frames(name, body, identity, state, path=path), media_type=_MEDIA_TYPE_SSE
+                self._frames(name, body, identity, state, path=path), media_type=MEDIA_TYPE
             )
 
         return stream_agent
@@ -350,7 +372,7 @@ class AgentExposure:
     async def _frames(
         self,
         name: str,
-        body: _AgentRunRequest,
+        body: AgentRunRequest,
         identity: Identity,
         state: Mapping[str, Any] | None,
         *,
@@ -399,12 +421,12 @@ class AgentExposure:
                     state=state,
                 ) as events:
                     projected = self.host.projected_events(name, events)
-                    async for frame in stream_sse(annotated(projected), heartbeat_ms=HEARTBEAT_MS):
+                    async for frame in AgentEventStream(annotated(projected)):
                         yield frame
             except AgentRunError as exc:
                 if exc.usage is not None:
                     exc.usage.annotate(span)
-                yield encode_sse_event(ErrorEvent.from_exception(exc))
+                yield AgentEventStream.frame(ErrorEvent.from_exception(exc))
 
     def _health_handler(self, path: str) -> Callable[[Request, str], object]:
         """Build the handler serving the cached health of one agent.

@@ -402,11 +402,42 @@ TEST_POLICIES = make(
 )
 """Test-sized limits: no retry and short timeouts, so a failing run fails fast."""
 
+UNHURRIED_POLICIES = make(PolicySpec, retries=0, tool_timeout_ms=60_000)
+"""Limits that never cut a hook or a loader: a test whose claim is not a timeout
+stays green on a host whose event loop stalls for a second."""
+
 ACTIVE_ENDPOINT = make(AgentEndpointConfig, enabled=True, auth="external")
 """An HTTP stanza in force, verified by the deployment's own authenticator."""
 
 OPEN_STATE_SHAPE = StateShape(schema=None, loom_type=None)
 """The ``deps_type: dict`` waiver shape: no schema, no boundary type."""
+
+
+class DefaultedState(msgspec.Struct, forbid_unknown_fields=True):
+    """A declared state with one required field and one declared default."""
+
+    brand: str
+    km: int = 0
+
+
+class DefaultedStateModel(pydantic.BaseModel):
+    """Pydantic twin of :class:`DefaultedState`, same fields, same default."""
+
+    model_config = pydantic.ConfigDict(extra="forbid")
+
+    brand: str
+    km: int = 0
+
+
+SCHEMA_STATE_SHAPE = make(
+    StateShape, schema={"type": "object"}, loom_type=msgspec_type(DefaultedState)
+)
+"""The declared shape of :class:`DefaultedState`."""
+
+PYDANTIC_STATE_SHAPE = make(
+    StateShape, schema={"type": "object"}, loom_type=loom_type(DefaultedStateModel)
+)
+"""The declared shape of :class:`DefaultedStateModel`."""
 
 
 def scripted_plan(
@@ -693,15 +724,19 @@ class LoadHistory(UseCase[Any, bytes | None]):
         return await self._recorder.load(cmd, caller)
 
 
-def conversational_plan(name: str, *, hook: bool = True, loader: bool = False) -> AgentPlan:
+def conversational_plan(
+    name: str, *, hook: bool = True, loader: bool = False, policies: PolicySpec = TEST_POLICIES
+) -> AgentPlan:
     """Build a plan whose ``on_output`` and ``conversation`` name the shared doubles.
 
     Args:
         name: Agent name of the plan.
         hook: Whether ``on_output`` names :class:`RecordTurn`.
         loader: Whether ``conversation`` names :class:`LoadHistory`.
+        policies: The plan's limits; the hook and the loader are bounded by
+            ``tool_timeout_ms``.
     """
-    plan = scripted_plan(name)
+    plan = scripted_plan(name, policies=policies)
     if hook:
         on_output = CompiledOutputHook(
             usecase="conversations.record_turn_over_the_wire",

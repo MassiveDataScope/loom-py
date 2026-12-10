@@ -1,16 +1,9 @@
 """Transport rules shared by the HTTP and the A2A agent surfaces.
 
 Both surfaces put the same run behind two different wire protocols, so both
-need the same request-path rules: the failure that is still a status code, and
-the heartbeat race that keeps a silent stream alive without letting a timeout
-tear down the run it is protecting.
-
-This module owns those rules once. It is deliberately protocol-agnostic:
-:func:`with_heartbeats` relays already-encoded ``bytes``, so the HTTP surface
-can feed it SSE event frames and the A2A surface JSON-RPC envelopes, and
-neither has to reimplement the race. Everything above the frame — which frames
-exist, what they are named, how many an agent event projects to — stays with
-the transport that defines it.
+need the same request-path rules: the failure that is still a status code and
+the body cap around the declared field caps. The server-sent-events wire both
+stream over, heartbeats included, is :mod:`loom.http.sse`'s.
 
 The caller rule is here too: :func:`require_caller` is the one lock both
 surfaces ask before they look the agent up.
@@ -22,8 +15,7 @@ through and answers as :meth:`TransportError.prompt_too_large`.
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import AsyncIterator, MutableMapping
+from collections.abc import MutableMapping
 from typing import Any, Final
 
 from loom.core.identity import Identity
@@ -38,16 +30,6 @@ BODY_OVERHEAD_BYTES``; anything larger is refused before buffering
 beyond the cap. Every other surface using this constant has no ``state``
 field, so its own cap stays ``max_prompt_bytes + BODY_OVERHEAD_BYTES``.
 """
-
-HEARTBEAT_MS: Final[int] = 15_000
-"""Silence after which a streaming surface emits one comment frame.
-
-Well under the 30 s idle timeout of the common reverse proxies, and not
-configurable: it is a property of the transport, not of an agent.
-"""
-
-HEARTBEAT_FRAME: Final[bytes] = b": ping\n\n"
-"""SSE comment frame keeping a silent stream alive; clients ignore it."""
 
 
 class TransportError(Exception):
@@ -81,83 +63,6 @@ class TransportError(Exception):
         The message is the framework's standard ``413`` text.
         """
         return cls(413, "PROMPT_TOO_LARGE", HttpErrorResponse.payload_too_large(max_bytes).message)
-
-
-async def _next_frame(frames: AsyncIterator[bytes]) -> bytes | None:
-    """Await the next frame, reporting exhaustion as ``None``."""
-    try:
-        return await anext(frames)
-    except StopAsyncIteration:
-        return None
-
-
-async def _drain(pending: asyncio.Future[bytes | None] | None) -> None:
-    """Cancel the awaited frame and wait for it, so nothing outlives the stream.
-
-    The wait is shielded and repeated until the frame task is done. A server
-    that cancels its handler again at every checkpoint (an ``anyio`` cancel
-    scope does, after a disconnect) would otherwise cancel the frame task a
-    second time through the bare await — cutting the output hook it shields —
-    and then return early, letting the caller close a generator that task is
-    still running.
-    """
-    if pending is None:
-        return
-    pending.cancel()
-    while not pending.done():
-        try:
-            await asyncio.shield(pending)
-        except (Exception, asyncio.CancelledError):
-            continue
-
-
-async def with_heartbeats(
-    frames: AsyncIterator[bytes], *, heartbeat_ms: int
-) -> AsyncIterator[bytes]:
-    """Relay encoded frames, emitting a comment frame during long silences.
-
-    Every silence longer than *heartbeat_ms* produces one
-    :data:`HEARTBEAT_FRAME` and the race starts again. The awaited frame is
-    shielded from the heartbeat — a timeout must not tear down the run it is
-    keeping alive — and is cancelled and drained when the consumer goes away,
-    so no work outlives it.
-
-    The race lives in this generator rather than in a background task feeding a
-    queue: a background task survives the disconnect cancellation and keeps a
-    run burning tokens with nobody listening.
-
-    Args:
-        frames: Already-encoded frames to relay, in order; exhaustion ends the
-            stream.
-        heartbeat_ms: Silence after which a comment frame is emitted.
-
-    Yields:
-        The relayed frames, interleaved with heartbeat comment frames.
-
-    Example::
-
-        async for frame in with_heartbeats(encoded, heartbeat_ms=HEARTBEAT_MS):
-            ...
-    """
-    iterator = frames.__aiter__()
-    beat = heartbeat_ms / 1000
-    pending: asyncio.Future[bytes | None] | None = None
-    try:
-        while True:
-            if pending is None:
-                pending = asyncio.ensure_future(_next_frame(iterator))
-            try:
-                async with asyncio.timeout(beat):
-                    frame = await asyncio.shield(pending)
-            except TimeoutError:
-                yield HEARTBEAT_FRAME
-                continue
-            pending = None
-            if frame is None:
-                return
-            yield frame
-    finally:
-        await _drain(pending)
 
 
 async def require_caller(

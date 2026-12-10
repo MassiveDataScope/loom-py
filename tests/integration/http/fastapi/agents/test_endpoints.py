@@ -32,7 +32,6 @@ from loom.ai.abc import (
     ErrorEvent,
     FinalEvent,
     HealthState,
-    StateShape,
     TextDeltaEvent,
 )
 from loom.ai.errors import (
@@ -46,7 +45,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.errors import Forbidden
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.log_names import LogField
-from loom.core.model import loom_type, msgspec_type
+from loom.core.model import loom_type
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
@@ -70,6 +69,8 @@ from tests.helpers.agents import (
     DEFAULT_MCP_SERVER,
     OPEN_STATE_SHAPE,
     OUTPUT_TWINS,
+    SCHEMA_STATE_SHAPE,
+    UNHURRIED_POLICIES,
     ConversationRecorder,
     RecordingDepsFactory,
     RecordingScriptedEngine,
@@ -552,10 +553,17 @@ class TestHookOverHttp:
         conversation_recorder: ConversationRecorder,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A disconnect mid-hook neither cuts the record nor closes a running generator."""
+        """A disconnect mid-hook neither cuts the record nor closes a running generator.
+
+        The hooks run unhurried: the claim is the slot and the commit, and a
+        one-second bound failed the admitted run's hook whenever the event loop
+        stalled past it.
+        """
         conversation_recorder.gate = asyncio.Event()
         async with agent_app(
-            deps=conversation_deps, plans=(conversational_plan(AGENT),), max_concurrent_runs=1
+            deps=conversation_deps,
+            plans=(conversational_plan(AGENT, policies=UNHURRIED_POLICIES),),
+            max_concurrent_runs=1,
         ) as served:
             with caplog.at_level(logging.WARNING):
                 client = StreamingClient(_PROMPT, leave=conversation_recorder.entered)
@@ -785,16 +793,6 @@ class TestBodyCap:
         assert (response.status_code, len(failures)) == expected
 
 
-class _StateWithDefault(msgspec.Struct, forbid_unknown_fields=True):
-    """A state shape with one required field and one declared default."""
-
-    brand: str
-    km: int = 0
-
-
-_SCHEMA_STATE = StateShape(schema={"type": "object"}, loom_type=msgspec_type(_StateWithDefault))
-
-
 class TestState:
     """``state``'s single decode, its own cap and the normalised mapping (T304)."""
 
@@ -803,7 +801,7 @@ class TestState:
     ) -> None:
         engine = RecordingScriptedEngine()
         async with agent_app(
-            plans=[scripted_plan(AGENT, state=_SCHEMA_STATE)], engines={AGENT: engine}
+            plans=[scripted_plan(AGENT, state=SCHEMA_STATE_SHAPE)], engines={AGENT: engine}
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run",
@@ -835,7 +833,7 @@ class TestState:
         """AC-008: a malformed state never reaches the engine — no run, no usage."""
         engine = RecordingScriptedEngine()
         async with agent_app(
-            plans=[scripted_plan(AGENT, state=_SCHEMA_STATE)], engines={AGENT: engine}
+            plans=[scripted_plan(AGENT, state=SCHEMA_STATE_SHAPE)], engines={AGENT: engine}
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "assess", "state": {}}
@@ -886,7 +884,7 @@ class TestState:
     ) -> None:
         engine = RecordingScriptedEngine()
         async with agent_app(
-            plans=[scripted_plan(AGENT, state=_SCHEMA_STATE)], engines={AGENT: engine}
+            plans=[scripted_plan(AGENT, state=SCHEMA_STATE_SHAPE)], engines={AGENT: engine}
         ) as served:
             response = await served.client.post(
                 f"{AGENTS_PREFIX}/{AGENT}/stream",
@@ -914,9 +912,11 @@ class TestErrorMapping:
             (AgentRunErrorCode.TOO_MANY_RUNS, 429),
             (AgentRunErrorCode.UNAUTHORIZED, 403),
             (AgentRunErrorCode.HOOK_FAILED, 500),
+            (AgentRunErrorCode.CONVERSATION_LOAD_FAILED, 500),
             (AgentRunErrorCode.CONVERSATION_LOAD_TIMEOUT, 504),
             (AgentRunErrorCode.COST_NOT_MEASURABLE, 500),
         ],
+        ids=str,
     )
     async def test_maps_the_status_when_the_run_fails(
         self,

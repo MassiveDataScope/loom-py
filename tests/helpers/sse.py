@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -49,7 +49,7 @@ class SseBody:
     text: str
 
     @classmethod
-    async def from_stream(cls, stream: AsyncIterator[bytes]) -> SseBody:
+    async def from_stream(cls, stream: AsyncIterable[bytes]) -> SseBody:
         """Read every frame *stream* sends, until it ends."""
         return cls(b"".join([frame async for frame in stream]).decode("utf-8"))
 

@@ -2,6 +2,16 @@
 
 ## 💥 Breaking
 
+- **http:** the agent stream encoders are objects (`loom.http.fastapi.agents`).
+  - `stream_sse(events, heartbeat_ms=...)` is `AgentEventStream(events)`, iterated
+    for its frames; `encode_sse_event(event)` is `AgentEventStream.frame(event)`.
+    `streaming` no longer re-exports `HEARTBEAT_FRAME`: import it from `transport`.
+  - `with_heartbeats(frames, heartbeat_ms=...)` is `HeartbeatStream(frames)`;
+    `heartbeat_ms` defaults to `HEARTBEAT_MS`.
+  - The `/run` body struct is public as `endpoints.AgentRunRequest`, and the
+    status of every run-error code is the total table `endpoints.RUN_ERROR_STATUS`.
+    The statuses are unchanged.
+  **Migration:** iterate the objects above instead of calling the functions.
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's

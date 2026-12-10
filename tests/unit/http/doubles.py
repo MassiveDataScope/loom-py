@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import httpx
@@ -108,3 +110,17 @@ class HmacConfig(Protocol):
     """
 
     def __call__(self, secret: str | bytes = ..., /, **overrides: Any) -> JwtAuthConfig: ...
+
+
+@dataclass(frozen=True, slots=True)
+class HeldFrames:
+    """Encoded frames sent only once *release* is set, as a run that goes silent sends them."""
+
+    frames: tuple[bytes, ...] = (b"one", b"two")
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        """Wait for the release, then yield every frame."""
+        await self.release.wait()
+        for frame in self.frames:
+            yield frame
