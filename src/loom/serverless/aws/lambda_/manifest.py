@@ -203,12 +203,23 @@ class _ManifestBuilder:
         }
 
     def _http_event(self, name: str) -> dict[str, Any]:
-        """Publish the routes and authentication the HTTP function serves."""
+        """Publish the routes and authentication the HTTP function serves.
+
+        Each route says whether it is ``public``, as its declaration does, so a
+        gateway authorizer can skip it.
+        """
         served = HttpFunction.from_config(self._project.config, name, self._functions)
-        published = self._routes.select_routes(served.select).published_keys
-        routes = sorted(published, key=lambda route: (route.full_path, route.method))
+        published = self._routes.select_routes(served.select).published_routes
+        routes = sorted(published, key=lambda keyed: (keyed.key.full_path, keyed.key.method))
         return {
-            "routes": [{"method": route.method, "path": route.full_path} for route in routes],
+            "routes": [
+                {
+                    "method": keyed.key.method,
+                    "path": keyed.key.full_path,
+                    "public": keyed.route.public,
+                }
+                for keyed in routes
+            ],
             "auth": self._project.config.raw(served.auth_section or "app.rest.auth"),
         }
 

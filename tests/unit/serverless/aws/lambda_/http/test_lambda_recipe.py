@@ -71,7 +71,9 @@ class TestLambdaRecipe:
 
         manifest = DeployManifest.from_project(project, function="others")
 
-        assert {"method": "GET", "path": "/others/"} in manifest.functions["others"].event["routes"]
+        routes = manifest.functions["others"].event["routes"]
+
+        assert {"method": "GET", "path": "/others/", "public": False} in routes
 
     @pytest.mark.parametrize(
         ("field", "expected"),

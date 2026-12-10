@@ -112,7 +112,9 @@ from loom.serverless.aws.lambda_.manifest import DeployManifest
 
 project = Project.load(sys.argv[2], environment="test")
 manifest = DeployManifest.from_project(project)
-assert manifest.functions["public"].event["routes"] == [{"method": "GET", "path": "/ping/"}]
+assert manifest.functions["public"].event["routes"] == [
+    {"method": "GET", "path": "/ping/", "public": False}
+]
 """
 
 
