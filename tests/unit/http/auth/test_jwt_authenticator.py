@@ -166,6 +166,8 @@ class TestNothingPresented:
 
         assert await JwtAuthenticator(hmac_config()).authenticate(credentials) is None
 
+
+class TestRefusedToken:
     async def test_a_signed_token_naming_no_subject_is_refused(
         self, hmac_config: HmacConfig, sign: SignToken, bearer: Bearer
     ) -> None:

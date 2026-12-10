@@ -231,6 +231,7 @@ _REFUSED_HEADERS = {SUBJECT_HEADER: " "}
 _JWT = jwt_test_auth()
 _EXPIRED_TOKEN = {"authorization": f"Bearer {_JWT.token('ada', ttl_seconds=-3600)}"}
 _INVALID_TOKEN = 'Bearer error="invalid_token"'
+_KEYS_DOWN = FailingAuthenticator(AuthenticationUnavailable("keys down"))
 _ADA = make(
     Identity, subject="ada", attributes={"email": "ada@example.com"}, mechanism="test-header"
 )
@@ -317,7 +318,7 @@ class TestAgentLock:
             pytest.param(
                 "run",
                 True,
-                FailingAuthenticator(AuthenticationUnavailable("keys down")),
+                _KEYS_DOWN,
                 _ADA_HEADERS,
                 (503, None, []),
                 id="run-open-outage",
@@ -325,7 +326,7 @@ class TestAgentLock:
             pytest.param(
                 "stream",
                 True,
-                FailingAuthenticator(AuthenticationUnavailable("keys down")),
+                _KEYS_DOWN,
                 _ADA_HEADERS,
                 (503, None, []),
                 id="stream-open-outage",
@@ -333,14 +334,14 @@ class TestAgentLock:
             pytest.param(
                 "run",
                 False,
-                FailingAuthenticator(AuthenticationUnavailable("keys down")),
+                _KEYS_DOWN,
                 _ADA_HEADERS,
                 (503, None, []),
                 id="run-private-outage",
             ),
         ],
     )
-    async def test_an_open_agent_answers_what_the_mechanism_decides(
+    async def test_the_agent_answers_what_the_mechanism_decides(
         self,
         route: str,
         allow_anonymous: bool,
