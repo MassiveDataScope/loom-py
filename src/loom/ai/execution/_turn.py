@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 from typing import Any, Final
 
 import anyio
+import anyio.lowlevel
 import msgspec
 
 from loom.ai.abc import AgentEvent, Conversation, ErrorEvent, FinalEvent
@@ -213,6 +215,7 @@ class TurnCallbacks:
                 arrived; raised only once the use case ended, or was cut at
                 the bound and had its grace to wind down.  A cancellation is
                 held, never acted on: it changes neither phase nor deadline.
+                A cancelled ``anyio`` scope gets its own cancellation instead.
             TimeoutError: When the use case was cut at the bound.
             RuntimeError: When the use case ended cancelled without being cut.
             InvalidUse: When the host holds no application invoker.
@@ -224,11 +227,13 @@ class TurnCallbacks:
         cut = task.cancel()
         held_while_winding_down = await self._wait(task, deadline + _CANCEL_GRACE_S)
         consumer_left = held_while_running or held_while_winding_down
-        if consumer_left is None and not cut:
+        scope_left = anyio.current_effective_deadline() == -math.inf
+        if consumer_left is None and not cut and not scope_left:
             if task.cancelled():
                 raise InternalError(f"the {call.step} was cancelled internally")
             return task.result()
         self._account(task, call)
+        await anyio.lowlevel.checkpoint_if_cancelled()
         raise consumer_left or TimeoutError(f"the {call.step} exceeded tool_timeout_ms")
 
     def failure(

@@ -284,15 +284,6 @@ def _tool_script(output: object) -> tuple[AgentEvent, ...]:
     )
 
 
-async def _collect(host: AgentHost, identity: Identity, **kwargs: Any) -> list[AgentEvent]:
-    """Consume a whole stream and return its events."""
-    events: list[AgentEvent] = []
-    async with host.run_stream(_AGENT, "prompt", identity=identity, **kwargs) as stream:
-        async for event in stream:
-            events.append(event)
-    return events
-
-
 @pytest.fixture
 def recorder(container: LoomContainer) -> Recorder:
     """Recorder the hook use cases resolve from the container."""
@@ -603,8 +594,8 @@ class TestHookFailures:
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
         host = hook_host(engine, RecordAnswer)
 
-        async with host:
-            events = await _collect(host, identity)
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
+            events = [event async for event in stream]
 
         terminal = [event for event in events if isinstance(event, ErrorEvent | FinalEvent)]
         assert len(terminal) == 1
@@ -625,8 +616,8 @@ class TestHookFailures:
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
         host = hook_host(engine, RecordAnswer)
 
-        async with host:
-            events = await _collect(host, identity)
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
+            events = [event async for event in stream]
 
         terminal = [event for event in events if isinstance(event, ErrorEvent | FinalEvent)]
         assert len(terminal) == 1
@@ -723,7 +714,8 @@ class TestIncompleteRuns:
         host = hook_host(engine, RecordAnswer)
 
         async with host:
-            events = await _collect(host, identity)
+            async with host.run_stream(_AGENT, "prompt", identity=identity) as stream:
+                events = [event async for event in stream]
             with pytest.raises(AgentRunError) as failure:
                 await host.run(_AGENT, "prompt", identity=identity)
 
@@ -746,8 +738,8 @@ class TestIncompleteRuns:
             engine, RecordAnswer, policies=msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
         )
 
-        async with host:
-            events = await _collect(host, identity)
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
+            events = [event async for event in stream]
 
         error = events[-1]
         assert isinstance(error, ErrorEvent)
@@ -803,8 +795,8 @@ class TestIncompleteRuns:
         engine = ScriptedEngine(script=(TextDeltaEvent(text="ok"),))
         host = hook_host(engine, RecordAnswer)
 
-        async with host:
-            events = await _collect(host, identity)
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
+            events = [event async for event in stream]
 
         terminal = [event for event in events if isinstance(event, ErrorEvent | FinalEvent)]
         assert len(terminal) == 1
@@ -903,25 +895,25 @@ class TestCancellationDuringTheHook:
 
         assert (waited_for_the_rollback, hook_deps.uow.log) == (True, ["begin", "rollback"])
 
-    async def test_cuts_the_hook_at_its_first_deadline_when_cancelled_again_later(
-        self, identity: Identity, recorder: Recorder, tight_host: AgentHost
+    async def test_cuts_the_hook_at_its_deadline_however_often_the_consumer_is_cancelled(
+        self,
+        identity: Identity,
+        recorder: Recorder,
+        hook_deps: RecordingDepsFactory,
+        tight_host: AgentHost,
     ) -> None:
-        """A cancel at 75% of the budget does not restart it: the cut lands before 150%."""
-        loop = asyncio.get_running_loop()
-
+        """Cancels arriving faster than the budget never restart it: the hook is still cut."""
         async with tight_host:
-            earliest_cut = loop.time() + _TIGHT_BUDGET_S
             consumer = asyncio.create_task(tight_host.run(_AGENT, "prompt", identity=identity))
             await recorder.entered.wait()
-            latest_cut = loop.time() + _TIGHT_BUDGET_S * 1.5
-            consumer.cancel("first")
-            await asyncio.sleep(_TIGHT_BUDGET_S * 0.75)
-            consumer.cancel("second")
-            await recorder.winding_down.wait()
-            with pytest.raises(asyncio.CancelledError):
+            async with asyncio.timeout(_TIGHT_BUDGET_S * 10):
+                while not recorder.winding_down.is_set():
+                    consumer.cancel("again")
+                    await asyncio.sleep(_TIGHT_BUDGET_S / 4)
+            with pytest.raises(asyncio.CancelledError, match="^again$"):
                 await consumer
 
-        assert earliest_cut <= recorder.cancelled_at <= latest_cut
+        assert hook_deps.uow.log == ["begin", "rollback"]
 
     async def test_holds_the_cancellation_without_redelivery_when_an_anyio_scope_cancels(
         self,
@@ -947,7 +939,43 @@ class TestCancellationDuringTheHook:
             recorder.gate.set()
             await task
 
-        assert (cancels_later, hook_deps.uow.log) == (cancels_once_held, ["begin", "commit"])
+        assert (cancels_later, consumer.scope.cancelled_caught, hook_deps.uow.log) == (
+            cancels_once_held,
+            True,
+            ["begin", "commit"],
+        )
+
+    async def test_waits_for_the_rollback_when_an_anyio_scope_cancels_while_it_winds_down(
+        self,
+        identity: Identity,
+        recorder: Recorder,
+        hook_deps: RecordingDepsFactory,
+        tight_host: AgentHost,
+    ) -> None:
+        """A scope cancelled during the grace re-cancels at every checkpoint; the wait holds."""
+        recorder.rollback_gate = asyncio.Event()
+        consumer = ScopedConsumer()
+
+        async with tight_host:
+            task = asyncio.create_task(
+                consumer.consume(tight_host.run(_AGENT, "prompt", identity=identity))
+            )
+            await recorder.winding_down.wait()
+            consumer.scope.cancel()
+            await asyncio.sleep(0.01)
+            cancels_once_held = task.cancelling()
+            await asyncio.sleep(0.02)
+            cancels_later = task.cancelling()
+            waited_for_the_rollback = not task.done()
+            recorder.rollback_gate.set()
+            await task
+
+        assert (
+            cancels_later,
+            waited_for_the_rollback,
+            consumer.scope.cancelled_caught,
+            hook_deps.uow.log,
+        ) == (cancels_once_held, True, True, ["begin", "rollback"])
 
 
 # ---------------------------------------------------------------------------
@@ -1011,8 +1039,8 @@ class TestConversationId:
         engine = ScriptedEngine(script=default_script({"answer": "42"}))
         host = hook_host(engine, RecordAnswer)
 
-        async with host:
-            events = await _collect(host, identity)
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
+            events = [event async for event in stream]
 
         command = recorder.calls[0].command
         assert isinstance(command, AnswerCommand)
