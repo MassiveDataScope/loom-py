@@ -142,7 +142,7 @@ class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fiel
 
     @property
     def documentation_paths(self) -> tuple[str, ...]:
-        """The docs, redoc and schema paths FastAPI serves; a ``null`` URL serves none."""
+        """The configured docs, redoc and schema URLs; a ``null`` URL is omitted."""
         return tuple(path for path in (self.docs_url, self.redoc_url, self.openapi_url) if path)
 
     def mount_cors(self, app: Starlette) -> None:

@@ -66,7 +66,12 @@ class TestStartupExclusions:
     ) -> None:
         """The schema maps every route and field: publishing it anonymously is a slip."""
         config_path = fixture_project(rest={"auth": {"jwt": jwt_section()}})
-        with pytest.warns(UserWarning, match="schema"):
+        with pytest.warns(
+            UserWarning,
+            match=re.escape(
+                "Authentication is enabled but /openapi.json, /docs, /redoc are served without it"
+            ),
+        ):
             create_app(config_path)
 
     def test_withholding_the_schema_silences_the_warning(
