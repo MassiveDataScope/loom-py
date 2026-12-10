@@ -1,16 +1,24 @@
-"""An application check module written to disk, for the runners' deploy-check tests.
+"""Check sets and application check modules for the deploy-check tests.
 
-Each call writes a module registering one error check under an area unique
-to the test directory, so the global registry never holds two checks with
-one id. The check fails only when the configuration sets its trigger key,
-so it stays inert for every other test in the process.
+The entry points target check sets of this module, or modules that do not
+import, so a test builds the installed set it needs from them.
+
+Each call of :func:`write_failing_check_module` writes a module registering
+one error check under an area unique to the test directory, so the global
+registry never holds two checks with one id. The check fails only when the
+configuration sets its trigger key, so it stays inert for every other test
+in the process.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from importlib.metadata import EntryPoint
 from pathlib import Path
+
+from loom.core.checks import DEPLOY_CHECKS_GROUP, CheckSet, Finding
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 
 _NON_IDENTIFIER = re.compile(r"\W", re.ASCII)
 _SOURCE = """\
@@ -23,6 +31,29 @@ def _triggered(config):
         return None
     return Finding(message="{trigger} is set", hint="unset {trigger}")
 """
+
+BILLING_CHECK = "billing.gateway.E001"
+
+BILLING_CHECKS = CheckSet()
+BILLING_CHECKS.register(BILLING_CHECK)(
+    lambda config: Finding(message="gateway is sandbox", hint="use live")
+)
+
+SHIPPING_CHECKS = CheckSet()
+"""Registers the id of ``BILLING_CHECKS`` a second time."""
+SHIPPING_CHECKS.register(BILLING_CHECK)(lambda config: None)
+
+BILLING = EntryPoint("billing", f"{__name__}:BILLING_CHECKS", DEPLOY_CHECKS_GROUP)
+SHIPPING = EntryPoint("shipping", f"{__name__}:SHIPPING_CHECKS", DEPLOY_CHECKS_GROUP)
+BILLING_WITHOUT_ITS_GATEWAY = EntryPoint(
+    "billing", "acme_gateway.checks:CHECKS", DEPLOY_CHECKS_GROUP
+)
+"""A check set whose module needs ``acme_gateway``, which is never installed."""
+REST_WITHOUT_ITS_MODULE = EntryPoint("app.rest", "loom.x:CHECKS", DEPLOY_CHECKS_GROUP)
+"""A check set in a module of loom that does not exist."""
+
+ONLY_BILLING = InstalledEntryPoints([BILLING])
+UNLOADABLE_BILLING = InstalledEntryPoints([BILLING_WITHOUT_ITS_GATEWAY])
 
 
 @dataclass(frozen=True)

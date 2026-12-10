@@ -22,6 +22,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.testing import HttpTestHarness, Override
 from tests.integration.rest.test_order_routes import OrderBudget, OrdersInterface, OrderStore
 
@@ -136,7 +137,7 @@ def write_project(
 
 
 @pytest.fixture
-def order_client(request: pytest.FixtureRequest) -> TestClient:
+def order_client(request: pytest.FixtureRequest, installed: InstalledEntryPoints) -> TestClient:
     """Serve the shop with a fresh order store and request budget."""
     budget = OrderBudget(getattr(request, "param", 10))
     harness = HttpTestHarness(
@@ -145,4 +146,4 @@ def order_client(request: pytest.FixtureRequest) -> TestClient:
             Override.instance(OrderBudget, budget),
         ]
     )
-    return harness.build_app(interfaces=[OrdersInterface])
+    return harness.build_app(interfaces=[OrdersInterface], installed=installed)

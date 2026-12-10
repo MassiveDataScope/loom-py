@@ -17,12 +17,14 @@ import yaml
 from loom.composition import Project
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.rest.model import RestInterface
 from loom.testing import LambdaTestClient
 from tests.helpers.composition import (
     ProjectFactory,
     composition_project,
 )
+from tests.helpers.deploy_checks import BILLING
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
 from tests.helpers.package_writer import PackageWriter
@@ -212,17 +214,45 @@ class ArchiveOrders(UseCase[object, int]):
 
 
 @pytest.fixture
-def mount_function(catalogue_config: str) -> Iterator[Callable[[str], LambdaTestClient]]:
+def mount_function(
+    catalogue_config: str, installed: InstalledEntryPoints
+) -> Iterator[Callable[[str], LambdaTestClient]]:
     """Serve one HTTP function of the catalogue through its client; close each after the test."""
     clients: list[LambdaTestClient] = []
 
     def mount(function: str) -> LambdaTestClient:
-        clients.append(LambdaTestClient(catalogue_config, function=function, environment="test"))
+        clients.append(
+            LambdaTestClient(
+                catalogue_config, function=function, environment="test", installed=installed
+            )
+        )
         return clients[-1]
 
     yield mount
     for client in clients:
         client.close()
+
+
+@pytest.fixture
+def billing_in_the_code_path(
+    fixture_project: ProjectFactory, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """The configuration of a project declaring ``billing``, its check set registered in its code.
+
+    The code directory holds the ``.dist-info`` that registers ``BILLING``. Loading
+    the project puts that directory on ``sys.path``, which is restored after the test.
+    """
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    config = fixture_project(sections={"billing": {"gateway": "sandbox"}})
+    dist_info = Path(config).parent / "acme_billing-0.1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: acme-billing\nVersion: 0.1.0\n"
+    )
+    (dist_info / "entry_points.txt").write_text(
+        f"[{BILLING.group}]\n{BILLING.name} = {BILLING.value}\n"
+    )
+    return config
 
 
 @pytest.fixture
@@ -307,9 +337,9 @@ def catalogue_config(tmp_path: Path, write_package: PackageWriter) -> str:
 
 
 @pytest.fixture
-def catalogue_project(catalogue_config: str) -> Project:
+def catalogue_project(catalogue_config: str, installed: InstalledEntryPoints) -> Project:
     """The catalogue application, loaded once for the test."""
-    return Project.load(catalogue_config, environment="test")
+    return Project.load(catalogue_config, environment="test", installed=installed)
 
 
 @pytest.fixture

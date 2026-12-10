@@ -7,6 +7,7 @@ import sys
 import textwrap
 import urllib.request
 from collections.abc import Callable, Iterator
+from importlib.metadata import EntryPoints, entry_points
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -18,6 +19,7 @@ from prefect import Flow
 from prefect.context import FlowRunContext
 from prefect.settings import PREFECT_LOGGING_TO_API_ENABLED, temporary_settings
 
+from loom.core.plugins import entrypoints as entrypoints_module
 from loom.prefect import backfill_flow, deploy_flow, etl_flow
 from loom.prefect.manifest import RunManifest
 from loom.prefect.notify import NotifyEvent
@@ -82,6 +84,22 @@ def deployment_storage(write_yaml, tmp_path, monkeypatch):
             root: {tmp_path / "lineage"}
         """,
     )
+
+
+@pytest.fixture
+def environment_reads(monkeypatch: pytest.MonkeyPatch) -> list[EntryPoints]:
+    """What each call loom makes to the stdlib ``entry_points`` returned, in order.
+
+    It spies on the stdlib boundary of ``loom.core.plugins.entrypoints``, not on loom's own code.
+    """
+    reads: list[EntryPoints] = []
+
+    def recorded() -> EntryPoints:
+        reads.append(entry_points())
+        return reads[-1]
+
+    monkeypatch.setattr(entrypoints_module, "entry_points", recorded)
+    return reads
 
 
 @pytest.fixture

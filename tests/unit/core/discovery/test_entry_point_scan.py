@@ -17,6 +17,7 @@ from loom.core.config.entry_points import EntryPointGroup
 from loom.core.discovery.checks import EMPTY_ENTRY_POINT_GROUP_CHECK
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.environment import Environment
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.package_writer import DistributionWriter, PackageWriter
 
@@ -181,11 +182,14 @@ class TestEmptyGroupWarnsAtStartupAndInCheck:
         assert discovered.models == ()
         assert CapturedLog(caplog, "loom.core.discovery.scanner").events == []
 
-    def test_the_startup_deploy_checks_report_it(self) -> None:
+    def test_the_startup_deploy_checks_report_it(self, installed: InstalledEntryPoints) -> None:
         raw = {"app": {"name": "acme", "entry_points": ["acme.unknown"]}}
 
         report = enforce_deploy_checks(
-            ConfigContext.from_dict(raw), Environment.PRODUCTION, scope=CheckScope()
+            ConfigContext.from_dict(raw),
+            Environment.PRODUCTION,
+            installed=installed,
+            scope=CheckScope(),
         )
 
         assert report is not None

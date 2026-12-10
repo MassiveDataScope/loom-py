@@ -10,6 +10,7 @@ import msgspec
 
 from loom.core.environment import Environment, confirm_environment, loom_variable
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl.compiler import flatten_step_names
 from loom.etl.compiler._plan import PipelinePlan, iter_processes, iter_steps_in_process
 from loom.etl.pipeline import ETLPipeline
@@ -97,7 +98,10 @@ class EtlFlowBody:
         import prefect  # noqa: PLC0415
 
         runner = ETLRunner.from_yaml(
-            config_path, extra_observers=observers, environment=environment
+            config_path,
+            extra_observers=observers,
+            environment=environment,
+            installed=InstalledEntryPoints.read(),
         )
         pending_set = set(pending)
 

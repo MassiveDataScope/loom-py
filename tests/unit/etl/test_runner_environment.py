@@ -17,9 +17,11 @@ import pytest
 import yaml
 
 from loom.core.checks import DeployCheckError
+from loom.core.config import ConfigContext
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
+from loom.etl import StorageConfig
 from loom.etl.runner import ETLRunner
-from tests.helpers.deploy_checks import FailingCheckModule, write_failing_check_module
+from tests.helpers.deploy_checks import ONLY_BILLING, FailingCheckModule, write_failing_check_module
 
 
 @pytest.fixture
@@ -63,6 +65,26 @@ class TestRunnerEnvironment:
 
         with pytest.raises(DeployCheckError, match=check.check_id):
             ETLRunner.from_yaml(path)
+
+    def test_a_deployed_runner_from_yaml_runs_the_check_sets_it_is_given(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "etl.yaml"
+        path.write_text(yaml.safe_dump({"storage": _storage(tmp_path), "billing": {}}))
+
+        with pytest.raises(DeployCheckError, match=r"billing\.gateway\.E001"):
+            ETLRunner.from_yaml(str(path), environment="production", installed=ONLY_BILLING)
+
+    def test_a_deployed_runner_from_config_runs_the_check_sets_it_is_given(self) -> None:
+        context = ConfigContext.from_dict({"billing": {}})
+
+        with pytest.raises(DeployCheckError, match=r"billing\.gateway\.E001"):
+            ETLRunner.from_config(
+                StorageConfig(),
+                config_context=context,
+                environment="production",
+                installed=ONLY_BILLING,
+            )
 
     def test_a_local_runner_runs_no_check(self, tmp_path: Path, check: FailingCheckModule) -> None:
         runner = ETLRunner.from_yaml(_yaml(tmp_path, check), environment="development")

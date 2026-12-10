@@ -30,6 +30,16 @@
   Authentication excludes a path for every method, so a second route at an
   excluded path (an `auth: external` SQL endpoint at `/docs`, a `POST` beside the
   metrics scrape) was served without credentials.
+- **checks:** `enforce_deploy_checks(config, environment, ...)` requires the
+  keyword `installed`, the `InstalledEntryPoints` its check sets are read from.
+  `run_deploy_checks` takes it as an option and reads the environment when omitted.
+  **Migration:** pass `installed=InstalledEntryPoints.read()`, or the `installed`
+  of the `Project` at hand.
+- **composition:** `Project(...)` and `CheckedProject(...)` built field by field
+  require `installed`, and so does `Project.from_loaded`. `Project.load` and
+  `CheckedProject.load` are unchanged: they read the environment when
+  `installed` is omitted.
+  **Migration:** pass `installed=InstalledEntryPoints.read()`.
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.
@@ -898,6 +908,25 @@
   entry with the same group and name replaces the held one in its place. An
   object built by hand is the whole set. `select_entry_point`, `load_entry_point`
   and `registered_names` delegate to it and behave as before.
+
+- **composition:** the entry points take an optional `installed`, the
+  `InstalledEntryPoints` plugins resolve from: `loom.composition.create_app`,
+  `Project.load`, `CheckedProject.load`, `loom.celery.auto.create_app`,
+  `bootstrap_worker`, `HttpTestHarness.build_app`, `LambdaTestClient` and
+  `LambdaWorker` (through their options), `ETLRunner.from_config`,
+  `from_yaml`, `from_spark` and `from_dict`, the Bytewax
+  `StreamingRunner.from_context`, `from_yaml`, `from_dict` and `run`, and
+  `run_deploy_checks`. Omitted, each call of a root reads the environment once;
+  check sets are no longer cached for the process, so pass the same `installed`
+  to reuse one read. `Project.load` reads after `app.code_path` joins
+  `sys.path`; a caller passing `installed` read it before that directory was
+  there, so entry points registered only in the code path are not in it. The deploy
+  checks read their check sets from it, so
+  `create_app(path, runtime=..., installed=InstalledEntryPoints.read().with_entries(entry))`
+  adds a check set without installing a distribution. Store backends, discovery
+  and engines still read the environment. `loom.http.fastapi.create_app` does not
+  take it yet. A Prefect flow run reads the environment once and shares it between
+  its slices.
 
 - **ai:** `await AgentHost.probe_health()` probes every agent once and records the
   answers that `health(name)` returns, as one pass of the background probe does;

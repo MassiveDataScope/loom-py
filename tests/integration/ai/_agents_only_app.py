@@ -118,6 +118,10 @@ class _FakeEntryPoints:
     make that lookup fail too.
     """
 
+    @property
+    def groups(self) -> set[str]:
+        return {*_real_entry_points().groups, _GROUP}
+
     def select(self, *, group: str) -> Sequence[object]:
         if group == _GROUP:
             return (_FakeEntryPoint(),)

@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from loom.core.model import BaseModel, ColumnField
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope
@@ -59,17 +60,17 @@ def collect_memory_mutations() -> CollectMutations:
 
 
 @pytest.fixture(scope="module")
-def override_harness() -> Iterator[BuiltHarness]:
+def override_harness(installed: InstalledEntryPoints) -> Iterator[BuiltHarness]:
     """One harness serving a seeded product, built once for the module."""
     baseline = InMemoryRepository(Product)
     baseline.seed(make(Product, id=1, name="baseline"))
     harness = HttpTestHarness(overrides=[Override.repository(Product, baseline)])
-    with harness.build_app(interfaces=[ProductInterface]) as client:
+    with harness.build_app(interfaces=[ProductInterface], installed=installed) as client:
         yield BuiltHarness(harness=harness, client=client, composed=harness.application)
 
 
 @pytest.fixture
-def restock_client(activity: JobActivity) -> Iterator[TestClient]:
+def restock_client(activity: JobActivity, installed: InstalledEntryPoints) -> Iterator[TestClient]:
     """A client of the restock route, its jobs recording into *activity*."""
     harness = HttpTestHarness(
         overrides=[
@@ -77,5 +78,5 @@ def restock_client(activity: JobActivity) -> Iterator[TestClient]:
             Override.instance(JobActivity, activity),
         ]
     )
-    with harness.build_app(interfaces=[RestockInterface]) as client:
+    with harness.build_app(interfaces=[RestockInterface], installed=installed) as client:
         yield client

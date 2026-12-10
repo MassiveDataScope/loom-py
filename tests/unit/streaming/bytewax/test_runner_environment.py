@@ -28,6 +28,7 @@ from loom.core.environment_variables import ENVIRONMENT_VARIABLE  # noqa: E402
 from loom.streaming.bytewax.runner import StreamingRunner  # noqa: E402
 from loom.streaming.graph._flow import StreamFlow  # noqa: E402
 from tests.helpers.deploy_checks import (  # noqa: E402
+    ONLY_BILLING,
     FailingCheckModule,
     write_failing_check_module,
 )
@@ -82,6 +83,28 @@ class TestDeployedRunnerChecks:
         with pytest.raises(DeployCheckError, match=check.check_id):
             StreamingRunner.from_dict(bytewax_stream_flow, config)
 
+    def test_a_deployed_runner_runs_the_check_sets_it_is_given(
+        self, bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult]
+    ) -> None:
+        with pytest.raises(DeployCheckError, match=r"billing\.gateway\.E001"):
+            StreamingRunner.from_dict(
+                bytewax_stream_flow,
+                {"kafka": _KAFKA, "billing": {}},
+                environment="production",
+                installed=ONLY_BILLING,
+            )
+
+    def test_a_deployed_runner_from_yaml_runs_the_check_sets_it_is_given(
+        self, bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult], tmp_path: Path
+    ) -> None:
+        path = tmp_path / "streaming.yaml"
+        path.write_text(yaml.safe_dump({"kafka": _KAFKA, "billing": {}}), encoding="utf-8")
+
+        with pytest.raises(DeployCheckError, match=r"billing\.gateway\.E001"):
+            StreamingRunner.from_yaml(
+                bytewax_stream_flow, str(path), environment="production", installed=ONLY_BILLING
+            )
+
 
 class TestLocalRunner:
     def test_a_local_runner_runs_no_check(
@@ -112,6 +135,19 @@ class TestRunWithConfigChecks:
 
         with pytest.raises(DeployCheckError, match=check.check_id):
             runner.run(flow=bytewax_stream_flow, config=config, environment="production")
+
+    def test_run_with_a_config_runs_the_check_sets_it_is_given(
+        self, bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult]
+    ) -> None:
+        config = ConfigContext.from_dict({"kafka": _KAFKA, "billing": {}})
+
+        with pytest.raises(DeployCheckError, match=r"billing\.gateway\.E001"):
+            StreamingRunner().run(
+                flow=bytewax_stream_flow,
+                config=config,
+                environment="production",
+                installed=ONLY_BILLING,
+            )
 
 
 class TestRunnerLoggerEnvironment:

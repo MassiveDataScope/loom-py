@@ -15,6 +15,7 @@ import asyncio
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
+from importlib.metadata import Distribution, EntryPoint
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -26,6 +27,7 @@ from loom.core.concurrency import run_to_completion
 from loom.core.model import LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository.registry import repository_for
+from tests.helpers.deploy_checks import BILLING_WITHOUT_ITS_GATEWAY
 from tests.helpers.persistence import SessionManagerAt
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 from tests.unit.core.locator_fixtures.cross_store import SQLITE_STORE
@@ -75,6 +77,25 @@ class DriverCloseProbe(asyncio.Event):
                 await super().invalidate()
 
         return ObservedSession
+
+
+@pytest.fixture
+def billing_of_a_distribution(tmp_path: Path) -> EntryPoint:
+    """``BILLING_WITHOUT_ITS_GATEWAY`` as ``acme-billing`` registers it.
+
+    The ``gateway`` and ``sandbox`` extras of the distribution require ``acme-gateway``.
+    """
+    entry = BILLING_WITHOUT_ITS_GATEWAY
+    dist_info = tmp_path / "acme_billing-0.1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: acme-billing\nVersion: 0.1.0\n"
+        'Requires-Dist: acme-gateway>=1; extra == "gateway"\n'
+        'Requires-Dist: acme_gateway; extra == "sandbox"\n'
+    )
+    (dist_info / "entry_points.txt").write_text(f"[{entry.group}]\n{entry.name} = {entry.value}\n")
+    (registered,) = Distribution.at(dist_info).entry_points
+    return registered
 
 
 @pytest.fixture

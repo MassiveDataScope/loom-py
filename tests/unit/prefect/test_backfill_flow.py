@@ -82,6 +82,18 @@ def _windows(runner: MagicMock) -> list[tuple[datetime, datetime]]:
 
 
 class TestBackfillFlow:
+    def test_three_slices_read_the_environment_once_and_the_engine_group_once(
+        self, deployment_backfills, environment_reads
+    ) -> None:
+        flow = deployment_backfills()
+
+        flow.fn(
+            updated_at_from=datetime(2024, 1, 1, tzinfo=UTC),
+            updated_at_to=datetime(2024, 1, 3, tzinfo=UTC),
+        )
+
+        assert len(environment_reads) == 2
+
     def test_n_day_window_yields_n_daily_runs(self, tmp_path: Path, runner: MagicMock) -> None:
         flow = _build_flow(tmp_path)
         flow.fn(
