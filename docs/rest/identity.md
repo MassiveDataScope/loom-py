@@ -163,6 +163,55 @@ Use `requires_roles` for "who may reach this endpoint" and `Caller()` for "what 
 caller may see". They compose: a route can require a role and the use case can still
 narrow the data to the caller's own rows.
 
+## Public routes
+
+A route that must be served without credentials declares it on the route; an
+auto-CRUD interface names the operations it opens:
+
+```python
+class ProductsInterface(RestInterface[Product]):
+    prefix = "/products"
+    auto = True
+    include = ("create", "get", "list")
+    public = ("list", "get")  # create still needs a token
+
+
+class CatalogInterface(RestInterface[Product]):
+    prefix = "/catalog"
+    routes = (
+        RestRoute(use_case=ListFeatured, method="GET", path="/featured", public=True),
+    )
+```
+
+```yaml
+app:
+  rest:
+    interfaces:
+      products:
+        prefix: /products
+        auto: true
+        model: shop.models:Product
+        include: [create, get, list]
+        public: [list, get]
+```
+
+- There is no interface-wide switch. Each public operation is named, so adding an
+  operation to `include` later never publishes it by accident.
+- A public route has no caller. Start-up refuses one that requires roles (on the
+  route or its interface) or whose use case's `execute` declares `Caller()`, and a
+  `public` entry naming an operation the interface does not generate, or set on an
+  interface that generates no CRUD route.
+- `Agent()`, `Mcp()` and `Input()` are accepted on a public route; the handle runs as
+  the anonymous caller.
+- Not detected at start-up: `Caller()` taken by a constructor (of the use case or of a
+  dependency) and `current_identity()` read in a use case body. Both see no caller and
+  fail closed at run time.
+
+```{note}
+Declaration only: a declared public route is served without credentials from a later
+release; until then it is authenticated like any other route.
+```
+
 ---
 
 ## Configuring authentication

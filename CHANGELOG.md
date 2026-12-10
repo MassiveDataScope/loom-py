@@ -836,6 +836,33 @@
 
 ## ✨ Features
 
+- **rest:** A route declares that it is served without credentials:
+  `RestRoute(..., public=True)`, and an auto-CRUD interface names its public
+  operations, `public = ("list", "get")`. YAML mirrors both
+  (`app.rest.interfaces.<name>.public: [list, get]` and `public: true` on a
+  route). There is no interface-wide switch: a later addition to `include` is
+  never published by accident. **Declaration only: a declared public route is
+  served without credentials from a later release; until then it is
+  authenticated like any other route.** Refused at start-up:
+  - `public` naming an operation the interface does not generate (outside
+    `include`, unknown, or a `/{id}` operation over a composite key), or
+    `public` on an interface that generates no CRUD route;
+  - a public route that requires roles, itself or through its interface:
+    ```
+    Products: route (GET, '/{id}') is public and requires roles ('admin',);
+    a public route has no caller to hold a role
+    ```
+  - a public route whose use case's `execute` declares `Caller()`:
+    ```
+    Products: route (GET, '/{id}') is public but ListMine.execute declares
+    Caller(); a public route has no caller
+    ```
+  `Agent()`, `Mcp()` and `Input()` stay accepted on a public route; the handle
+  runs as the anonymous caller. Not detected: `Caller()` taken by a constructor
+  (of the use case or of a dependency) and `current_identity()` read in a body;
+  both fail closed at run time. `ExecuteSignature.declares_caller` says whether
+  `execute` declares `Caller()`.
+
 - **plugins:** `InstalledEntryPoints` (`loom.core.plugins.entrypoints`) holds a
   set of entry points grouped once and resolves plugins from it with the loader's
   policy: `select`, `load`, `names` and `in_group`. `InstalledEntryPoints.read()`

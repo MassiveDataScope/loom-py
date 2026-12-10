@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import dataclasses
 import types
-from typing import Any
+from typing import Any, TypeVar
 
 import pytest
 
 from loom.core.errors import InvalidValue
+from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
+from loom.core.use_case.markers import Agent, Caller, Input, Mcp
+from loom.core.use_case.use_case import UseCase
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.model import RestInterface, RestRoute
 from loom.rest.selection import InterfaceCompilationError, RouteSources
@@ -49,6 +52,24 @@ class SelectionItem(BaseModel):
 class Records(RestInterface[CompositeKeyed]):
     prefix = "/records"
     auto = True
+
+
+_Unbound = TypeVar("_Unbound")
+
+
+class ReadMine(UseCase[Any, str]):
+    async def execute(self, caller: Identity = Caller()) -> str:
+        return caller.subject
+
+
+class AskTriage(UseCase[Any, str]):
+    async def execute(
+        self,
+        cmd: Any = Input(),
+        triage: Any = Agent("acme-triage"),
+        crm: Any = Mcp("acme-crm", include=["find_*"]),
+    ) -> str:
+        return "triaged"
 
 
 class TestDeclaredRoutes:
@@ -116,6 +137,74 @@ class TestDeclaredRoutes:
         with pytest.raises(InvalidValue, match=r"\(account_id, id\)"):
             RouteSources.from_interfaces(python=[by_id])
 
+    @pytest.mark.parametrize(
+        ("model", "include", "public", "message"),
+        [
+            (
+                SelectionItem,
+                ("create",),
+                ("get",),
+                "IFace: public names ['get'], which include does not generate; "
+                "the generated operations are create",
+            ),
+            (
+                SelectionItem,
+                (),
+                ("fetch",),
+                "IFace: public names ['fetch'], which include does not generate; "
+                "the generated operations are create, get, list, update, delete",
+            ),
+            (
+                CompositeKeyed,
+                (),
+                ("get",),
+                "IFace: public names ['get'], which include does not generate; "
+                "the generated operations are create, list",
+            ),
+        ],
+        ids=["outside-include", "unknown", "composite-key"],
+    )
+    def test_public_naming_an_operation_not_generated_is_refused(
+        self,
+        rest_interface: RestInterfaceFactory,
+        model: type[Any],
+        include: tuple[str, ...],
+        public: tuple[str, ...],
+        message: str,
+    ) -> None:
+        items = rest_interface(model=model, auto=True, include=include, public=public)
+
+        with pytest.raises(InvalidValue) as error:
+            items.declared_routes()
+
+        assert str(error.value) == message
+
+    @pytest.mark.parametrize(
+        ("routes", "auto", "reason"),
+        [
+            ((_POST,), False, "'auto' is off"),
+            ((_POST,), True, "'routes' are written"),
+            ((), True, "the interface names no model (RestInterface[Model])"),
+        ],
+        ids=["auto-off", "written-routes", "no-model"],
+    )
+    def test_public_on_an_interface_that_generates_no_crud_is_refused(
+        self,
+        rest_interface: RestInterfaceFactory,
+        routes: tuple[RestRoute, ...],
+        auto: bool,
+        reason: str,
+    ) -> None:
+        items = rest_interface(*routes, model=_Unbound, auto=auto, public=("list",))
+
+        with pytest.raises(InvalidValue) as error:
+            items.declared_routes()
+
+        assert str(error.value) == (
+            "IFace: public ('list',) names auto-CRUD operations, but no CRUD route is "
+            f"generated: {reason}; set `public` on each written route instead"
+        )
+
 
 class TestSelection:
     def test_a_python_list_passed_in_is_copied_not_aliased(
@@ -136,6 +225,53 @@ class TestSelection:
 
         with pytest.raises(InterfaceCompilationError, match=r"is missing 'method'\.$"):
             RouteSources.from_interfaces(python=[rest_interface(route)])
+
+    @pytest.mark.parametrize(
+        ("route", "interface_roles", "message"),
+        [
+            (
+                dataclasses.replace(_GET, public=True, requires_roles=("admin",)),
+                (),
+                "IFace: route (GET, '/{user_id}') is public and requires roles ('admin',); "
+                "a public route has no caller to hold a role",
+            ),
+            (
+                dataclasses.replace(_GET, public=True),
+                ("admin",),
+                "IFace: route (GET, '/{user_id}') is public and requires roles ('admin',); "
+                "a public route has no caller to hold a role",
+            ),
+            (
+                dataclasses.replace(_GET, public=True, use_case=ReadMine),
+                (),
+                "IFace: route (GET, '/{user_id}') is public but ReadMine.execute declares "
+                "Caller(); a public route has no caller",
+            ),
+        ],
+        ids=["roles", "interface-roles", "caller"],
+    )
+    def test_a_public_route_with_a_caller_requirement_is_refused(
+        self,
+        rest_interface: RestInterfaceFactory,
+        route: RestRoute,
+        interface_roles: tuple[str, ...],
+        message: str,
+    ) -> None:
+        users = rest_interface(route, requires_roles=interface_roles)
+
+        with pytest.raises(InterfaceCompilationError) as error:
+            RouteSources.from_interfaces(python=[users])
+
+        assert str(error.value) == message
+
+    def test_a_public_route_whose_use_case_takes_other_markers_is_selected(
+        self, rest_interface: RestInterfaceFactory
+    ) -> None:
+        triage = rest_interface(dataclasses.replace(_GET, public=True, use_case=AskTriage))
+
+        selection = RouteSources.from_interfaces(python=[triage]).select_routes()
+
+        assert selection.published_keys == (("GET", "/users/{user_id}"),)
 
     def test_published_keys_match_mounted_keys_in_order(
         self, rest_compiler: RestInterfaceCompiler, rest_interface: RestInterfaceFactory

@@ -13,6 +13,7 @@ from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationF
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
+from loom.rest.config import RestInterfaceConfig
 from loom.rest.model import DeclaredFields, PaginationMode, RestInterface, RestRoute
 
 
@@ -28,6 +29,7 @@ class RestInterfaceOptions(PaginationOptions, total=False):
     filterable: DeclaredFields
     include: tuple[str, ...]
     profile_default: str
+    public: tuple[str, ...]
     requires_roles: tuple[str, ...]
     sortable: DeclaredFields
 
@@ -41,6 +43,12 @@ class RestInterfaceFactory(Protocol):
         model: type[Any] = ...,
         **attrs: Unpack[RestInterfaceOptions],
     ) -> type[RestInterface[Any]]: ...
+
+
+class TicketConfig(Protocol):
+    """Declare the auto-CRUD ``tickets`` entry over ``Ticket``, with *overrides*."""
+
+    def __call__(self, **overrides: Any) -> RestInterfaceConfig: ...
 
 
 class PrepareRoute(Protocol):

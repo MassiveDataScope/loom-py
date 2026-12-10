@@ -76,21 +76,38 @@ class KeyedRoute:
 
     @classmethod
     def from_route(cls, interface: type[RestInterface[Any]], route: RestRoute) -> Self:
-        """Key *route* under *interface* and check its result against its status.
+        """Key *route* under *interface*; check its result against its status and its caller.
 
         Raises:
-            InterfaceCompilationError: The route declares no method, or it
-                declares status ``201`` while its use case returns ``Created``.
-            CompilationError: The use case's result is malformed (see
-                :meth:`~loom.core.engine.signature.ExecuteSignature.result_types`).
+            InterfaceCompilationError: The route declares no method; it declares
+                status ``201`` while its use case returns ``Created``; or it is
+                public while it or its interface requires roles, or while its
+                use case declares ``Caller()``.
+            CompilationError: The use case's signature cannot be read (see
+                :class:`~loom.core.engine.signature.ExecuteSignature`).
         """
         keyed = cls(RouteKey.from_route(interface, route), route, ExecuteSignature(route.use_case))
+        name = interface.__qualname__
         _, created_type = keyed.signature.result_types
         if created_type is not None and route.status_code == HTTPStatus.CREATED:
             raise InterfaceCompilationError(
-                f"{interface.__qualname__}: route {keyed.written_label} has status_code 201 "
+                f"{name}: route {keyed.written_label} has status_code 201 "
                 "and its use case returns Created, which answers 201 itself; declare the "
                 "status of the other result instead."
+            )
+        if not route.public:
+            return keyed
+        roles = route.requires_roles or interface.requires_roles
+        if roles:
+            raise InterfaceCompilationError(
+                f"{name}: route {keyed.written_label} is public and requires roles {roles!r}; "
+                "a public route has no caller to hold a role"
+            )
+        if keyed.signature.declares_caller:
+            raise InterfaceCompilationError(
+                f"{name}: route {keyed.written_label} is public but "
+                f"{route.use_case.__qualname__}.execute declares Caller(); "
+                "a public route has no caller"
             )
         return keyed
 

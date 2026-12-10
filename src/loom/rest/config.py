@@ -129,6 +129,7 @@ class RestRouteConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
         filterable: Columns callers may filter on, or ``all`` for
             :data:`~loom.rest.model.ALL`.
         sortable: Columns callers may sort by, or ``all``.
+        public: Whether the route is served without credentials.
     """
 
     use_case: str
@@ -145,6 +146,7 @@ class RestRouteConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     requires_roles: tuple[str, ...] = ()
     filterable: tuple[str, ...] | Literal["all"] | None = None
     sortable: tuple[str, ...] | Literal["all"] | None = None
+    public: bool = False
 
     def _build_route(self, references: _InterfaceReferences) -> RestRoute:
         """Build the route and resolve its use case within this interface."""
@@ -163,6 +165,7 @@ class RestRouteConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
             requires_roles=self.requires_roles,
             filterable=_declared_fields(self.filterable),
             sortable=_declared_fields(self.sortable),
+            public=self.public,
         )
 
 
@@ -198,6 +201,8 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
         filterable: Columns callers may filter the interface's routes on, or
             ``all`` for :data:`~loom.rest.model.ALL`.
         sortable: Columns callers may sort the interface's routes by, or ``all``.
+        public: The auto-CRUD operations served without credentials, as
+            :attr:`~loom.rest.model.RestInterface.public`.
     """
 
     prefix: str = ""
@@ -214,6 +219,7 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
     requires_roles: tuple[str, ...] = ()
     filterable: tuple[str, ...] | Literal["all"] | None = None
     sortable: tuple[str, ...] | Literal["all"] | None = None
+    public: tuple[str, ...] = ()
 
     def build_interface(self, interface_name: str) -> type[RestInterface[Any]]:
         """Build a REST interface subclass from this named entry."""
@@ -234,6 +240,7 @@ class RestInterfaceConfig(msgspec.Struct, kw_only=True, forbid_unknown_fields=Tr
             "requires_roles": self.requires_roles,
             "filterable": _declared_fields(self.filterable),
             "sortable": _declared_fields(self.sortable),
+            "public": self.public,
             "__module__": __name__,
             "__qualname__": class_name,
             "__doc__": (
