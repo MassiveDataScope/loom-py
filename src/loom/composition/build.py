@@ -12,6 +12,7 @@ from loom.core.environment import Environment
 
 if TYPE_CHECKING:
     from loom.composition.recipe import Runtime
+    from loom.core.plugins.entrypoints import InstalledEntryPoints
 
 T = TypeVar("T")
 
@@ -24,6 +25,7 @@ def create_app(
     environment: Environment | str | None = None,
     code_path: str | None = None,
     resolvers: Sequence[ConfigResolver] = (),
+    installed: InstalledEntryPoints | None = None,
 ) -> T: ...
 
 
@@ -35,6 +37,7 @@ def create_app(
     environment: Environment | str | None = None,
     code_path: str | None = None,
     resolvers: Sequence[ConfigResolver] = (),
+    installed: InstalledEntryPoints | None = None,
 ) -> object: ...
 
 
@@ -45,6 +48,7 @@ def create_app(
     environment: Environment | str | None = None,
     code_path: str | None = None,
     resolvers: Sequence[ConfigResolver] = (),
+    installed: InstalledEntryPoints | None = None,
 ) -> object:
     """Compose an application from configuration and mount *runtime*'s transport on it.
 
@@ -59,6 +63,10 @@ def create_app(
         code_path: Overrides ``app.code_path``, relative to the first config file.
         resolvers: Resolvers for ``${name:key}`` placeholders, ahead of the
             built-in ``secrets`` and ``ssm``.
+        installed: The entry points plugins resolve from; read from the environment when
+            omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+            An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+            store plugins and check sets are entry points too and are not added.
 
     Returns:
         What *runtime* binds: an ASGI app, a Celery app, a handler.
@@ -76,6 +84,7 @@ def create_app(
         code_path=code_path,
         resolvers=resolvers,
         caller="create_app",
+        installed=installed,
     )
     return project.serve(runtime if runtime is not None else _runtime_from_entry(project))
 

@@ -14,6 +14,7 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.execution import current_execution
 from loom.core.identity import ANONYMOUS, Identity, current_identity, reset_identity, set_identity
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.use_case.factory import UseCaseFactory
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
@@ -83,7 +84,9 @@ def executor(compiler: UseCaseCompiler) -> UseCaseExecutor:
 
 
 @pytest.fixture
-def lambda_route_client(tmp_path: Path, caller: Identity | None) -> Iterator[LambdaTestClient]:
+def lambda_route_client(
+    tmp_path: Path, caller: Identity | None, installed: InstalledEntryPoints
+) -> Iterator[LambdaTestClient]:
     auth = AcmeAuthenticator(caller) if caller is not None else None
     route = {"use_case": f"{AcmeRouted.__module__}:AcmeRouted", "method": "GET", "path": "/"}
     config = write_project(
@@ -98,7 +101,7 @@ def lambda_route_client(tmp_path: Path, caller: Identity | None) -> Iterator[Lam
         container.register(AcmeSession, AcmeSession, scope=Scope.REQUEST)
 
     runtime = WithOverrides(LambdaRuntime(authenticator=auth), register)
-    handler = create_app(config, runtime=runtime, environment="test")
+    handler = create_app(config, runtime=runtime, environment="test", installed=installed)
     assert isinstance(handler, LambdaHTTPHandler)
     try:
         yield LambdaTestClient(handler)

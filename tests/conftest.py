@@ -22,12 +22,13 @@ from loom.core.engine.plan import ExecutionPlan
 from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.model.enums import StoreFill
-from loom.core.plugins.entrypoints import list_entry_points
+from loom.core.plugins.entrypoints import InstalledEntryPoints, list_entry_points
 from loom.testing.golden import GoldenHarness, _serialize_result, serialize_plan
 from loom.testing.jobs import JobTestData
 from tests.helpers.aws import ACCOUNT, FAKE_KEY, REGION, drop_sdk_overrides, is_moto_answering
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.extras import BOTO3_ISLAND, without_extra
+from tests.helpers.installed import environment_entry_points
 from tests.helpers.jobs import JobActivity
 from tests.helpers.loggers import (  # noqa: F401
     keyless_subject_hasher,
@@ -466,6 +467,15 @@ def _entry_points_read_afresh() -> Iterator[None]:
     list_entry_points.cache_clear()
     yield
     list_entry_points.cache_clear()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def installed() -> InstalledEntryPoints:
+    """The entry points of the environment as it was at session start.
+
+    Autouse, so each worker reads before any test puts a directory on ``sys.path``.
+    """
+    return environment_entry_points()
 
 
 @pytest.fixture(scope="session", autouse=True)

@@ -10,6 +10,7 @@ from loom.core.checks import CheckScope, enforce_deploy_checks
 from loom.core.environment import confirm_environment, loom_variable
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.observability import Observability, Scope
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl.maintenance._runner import MaintenanceRunner
 from loom.etl.maintenance._step import MaintenanceStep
 from loom.etl.runner.config_loader import _load_context, _parse_sections
@@ -68,7 +69,12 @@ def maintenance_flow(
         context = _load_context(actual_path, environment=environment)
         storage_config, observability_config = _parse_sections(context)
         observability = Observability.from_config(observability_config, environment=environment)
-        enforce_deploy_checks(context, environment, scope=CheckScope.without_rest())
+        enforce_deploy_checks(
+            context,
+            environment,
+            installed=InstalledEntryPoints.read(),
+            scope=CheckScope.without_rest(),
+        )
         with observability.span(Scope.MAINTENANCE, step.__name__):
             report = MaintenanceRunner.from_config(storage_config).run(step, params=params)
             set_run_summary(_maintenance_summary(report, decoded))

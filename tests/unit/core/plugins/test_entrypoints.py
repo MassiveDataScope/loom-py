@@ -23,6 +23,7 @@ from loom.core.plugins.entrypoints import (
     EntryPointError,
     EntryPointNotFoundError,
     InstalledEntryPoints,
+    MissingDependency,
     PluginsEvent,
     PluginsKey,
     list_entry_points,
@@ -352,6 +353,25 @@ class TestWithEntries:
         assert {"dynamodb", "mongo", "none", "sqlalchemy"} <= set(
             installed.names("loom.stores.plugins")
         )
+
+    def test_lists_a_replaced_name_once_and_loads_its_new_target(self) -> None:
+        installed = InstalledEntryPoints([SUPPORTED]).with_entries(UNSUPPORTED)
+
+        assert installed.names(GROUP) == ("pydantic-ai",)
+        assert installed.load(GROUP, NAME, on_duplicate="error") is UnsupportedEngine
+
+    def test_a_set_built_by_hand_holds_no_plugin_of_loom(self) -> None:
+        assert InstalledEntryPoints([SUPPORTED]).names("loom.stores.plugins") == ()
+
+
+class TestMissingDependency:
+    def test_names_the_top_level_module_of_a_missing_submodule(self) -> None:
+        error = ModuleNotFoundError(name="acme_gateway.client")
+
+        missing = MissingDependency.from_import_error(error, SUPPORTED)
+
+        assert missing is not None
+        assert missing.module == "acme_gateway"
 
 
 class TestApiVersionRequirement:

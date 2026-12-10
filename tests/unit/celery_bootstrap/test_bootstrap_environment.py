@@ -8,17 +8,21 @@ ones (a worker serves no HTTP), and registers the environment in its container.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 import yaml
 
 import loom.rest.checks as rest_checks
+from loom.celery.auto import create_app
 from loom.celery.bootstrap import bootstrap_worker
+from loom.core.checks import DeployCheckError
 from loom.core.config.checks import EMBEDDED_PASSWORD_CHECK
 from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
+from tests.helpers.deploy_checks import ONLY_BILLING
 from tests.helpers.loggers import CapturedLog
 
 _CELERY = {
@@ -72,6 +76,17 @@ class TestBootstrapEnvironment:
         assert EMBEDDED_PASSWORD_CHECK in messages
         assert rest_checks.AUTHENTICATION_CHECK not in messages
         assert rest_checks.SCHEMA_CHECK not in messages
+
+    @pytest.mark.parametrize(
+        "build", [bootstrap_worker, create_app], ids=["bootstrap_worker", "create_app"]
+    )
+    def test_a_deployed_worker_runs_the_check_sets_it_is_given(
+        self, tmp_path: Path, build: Callable[..., object]
+    ) -> None:
+        config = _write(tmp_path / "worker.yaml", {"celery": _CELERY, "billing": {}})
+
+        with pytest.raises(DeployCheckError, match=r"billing\.gateway\.E001"):
+            build(config, environment="production", installed=ONLY_BILLING)
 
     def test_files_and_a_directory_together_are_refused(self, tmp_path: Path) -> None:
         config = _write(tmp_path / "base.yaml", {"celery": _CELERY})

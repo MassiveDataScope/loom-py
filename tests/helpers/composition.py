@@ -33,6 +33,7 @@ from loom.core.stores import SERVER_PROFILE
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.abc import UnitOfWorkFactory
 from loom.testing.jobs import RecordingJobTransport
+from tests.helpers.installed import environment_entry_points
 
 NO_DOCS: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
 """An ``app.rest`` section publishing no schema and no docs, as a deployed API does."""
@@ -316,6 +317,7 @@ def composition_project(
         observability_config=ctx.section_or_default(
             ConfigSection.OBSERVABILITY, ObservabilityConfig, ObservabilityConfig()
         ),
+        installed=environment_entry_points(),
     )
 
 

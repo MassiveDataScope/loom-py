@@ -52,7 +52,7 @@ from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogEvent, LogField, LogKey, ValueKind
-from loom.core.plugins.entrypoints import MissingDependency, list_entry_points
+from loom.core.plugins.entrypoints import InstalledEntryPoints, MissingDependency
 
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
@@ -353,8 +353,15 @@ class _Selection:
     skipped: tuple[SkippedCheck, ...]
 
     @classmethod
-    def choose(cls, config: ConfigContext, scope: CheckScope, application: CheckSet) -> _Selection:
-        """Load the installed sets *scope* uses, then add *application*.
+    def choose(
+        cls,
+        config: ConfigContext,
+        scope: CheckScope,
+        application: CheckSet,
+        *,
+        installed: InstalledEntryPoints,
+    ) -> _Selection:
+        """Load the sets of *installed* that *scope* uses, then add *application*.
 
         Raises:
             ModuleNotFoundError: When a used set misses a module of loom.
@@ -364,8 +371,8 @@ class _Selection:
         checks: dict[str, DeployCheck] = {}
         checked: list[str] = []
         skipped: list[SkippedCheck] = []
-        installed = (InstalledChecks(e) for e in list_entry_points(DEPLOY_CHECKS_GROUP))
-        for entry in sorted(installed, key=lambda e: e.path):
+        check_sets = (InstalledChecks(e) for e in installed.in_group(DEPLOY_CHECKS_GROUP))
+        for entry in sorted(check_sets, key=lambda e: e.path):
             reason = scope.skip_reason(entry.path, config)
             if reason is not None:
                 skipped.append(SkippedCheck(entry.path, reason))
@@ -405,6 +412,7 @@ class _ChecksConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fi
 def run_deploy_checks(
     config: ConfigContext,
     *,
+    installed: InstalledEntryPoints | None = None,
     scope: CheckScope = UNSCOPED,
     application: CheckSet = DEPLOY_CHECKS,
 ) -> DeployReport:
@@ -412,6 +420,10 @@ def run_deploy_checks(
 
     Args:
         config: Loaded configuration the checks read.
+        installed: The entry points plugins resolve from; read from the environment when
+            omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+            An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+            store plugins and check sets are entry points too and are not added.
         scope: The paths the process requires or leaves out; a path neither
             required nor excluded is used when the configuration declares it.
         application: The application's own set, which always runs; loom's by default.
@@ -431,7 +443,9 @@ def run_deploy_checks(
     section = _checks_section(config)
     _import_modules(section.modules)
     silenced = _silenced(section.silenced)
-    selection = _Selection.choose(config, scope, application)
+    if installed is None:
+        installed = InstalledEntryPoints.read()
+    selection = _Selection.choose(config, scope, application, installed=installed)
     results = tuple(
         CheckResult(id=check_id, message=finding.message, hint=finding.hint)
         for check_id, check in selection.checks.items()
@@ -459,6 +473,7 @@ def enforce_deploy_checks(
     config: ConfigContext,
     environment: Environment,
     *,
+    installed: InstalledEntryPoints,
     scope: CheckScope = UNSCOPED,
     application: CheckSet = DEPLOY_CHECKS,
 ) -> DeployReport | None:
@@ -469,6 +484,7 @@ def enforce_deploy_checks(
     Args:
         config: Loaded configuration the checks read.
         environment: Resolved environment; only production and staging run checks.
+        installed: The entry points the check sets are read from.
         scope: See :func:`run_deploy_checks`.
         application: See :func:`run_deploy_checks`.
 
@@ -486,7 +502,7 @@ def enforce_deploy_checks(
     if not environment.is_deployed:
         _logger.warning(ChecksEvent.DEPLOY_SKIPPED, extra={LogField.ENVIRONMENT: str(environment)})
         return None
-    report = run_deploy_checks(config, scope=scope, application=application)
+    report = run_deploy_checks(config, installed=installed, scope=scope, application=application)
     if report.silenced:
         _logger.warning(
             ChecksEvent.DEPLOY_SILENCED,

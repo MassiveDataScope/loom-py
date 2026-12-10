@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
@@ -23,6 +23,7 @@ from loom.core.job.config import JobShutdown
 from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import load_catalog
 
 
@@ -36,6 +37,8 @@ class CheckedProject:
         report: Findings of the deploy checks, and the paths checked and skipped.
         config_root: Directory of the first configuration file.
         code_path: Application code directory, already on ``sys.path``.
+        installed: The entry points the check sets were read from, shared by
+            :attr:`project` and :meth:`startup_project`.
     """
 
     config: ConfigContext
@@ -43,6 +46,7 @@ class CheckedProject:
     report: DeployReport
     config_root: Path
     code_path: Path
+    installed: InstalledEntryPoints = field(compare=False, repr=False)
 
     @classmethod
     def load(
@@ -51,6 +55,7 @@ class CheckedProject:
         config_dir: str | None = None,
         environment: Environment | str | None = None,
         excluded: Collection[str] = (),
+        installed: InstalledEntryPoints | None = None,
     ) -> CheckedProject:
         """Load the configuration as written and run every deploy check, whatever the environment.
 
@@ -69,6 +74,10 @@ class CheckedProject:
             environment: See :func:`~loom.composition.create_app`.
             excluded: Configuration paths whose checks the process does not
                 run, such as ``"app.rest"`` for a process serving no HTTP.
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
 
         Returns:
             The loaded configuration with the findings and the silenced ids.
@@ -97,12 +106,17 @@ class CheckedProject:
                 "non-string value cannot name the directory its check modules import from"
             )
         code_path = add_code_path(raw_code_path, loaded.config_root)
+        if installed is None:
+            installed = InstalledEntryPoints.read()
         checked = cls(
             config=ctx,
             environment=loaded.environment,
-            report=run_deploy_checks(ctx, scope=CheckScope.declared_by(ctx, excluded=excluded)),
+            report=run_deploy_checks(
+                ctx, installed=installed, scope=CheckScope.declared_by(ctx, excluded=excluded)
+            ),
             config_root=loaded.config_root,
             code_path=code_path,
+            installed=installed,
         )
         phases.check_installers(ctx, checked.discovered.installers)
         JobShutdown.check_written(ctx)
@@ -129,6 +143,7 @@ class CheckedProject:
             app=convert_section(self.config.raw(ConfigSection.APP), ConfigSection.APP, AppConfig),
             observability=Observability.noop(),
             observability_config=ObservabilityConfig(),
+            installed=self.installed,
         )
 
     def startup_project(self, *, log_stream: TextIO | None = None) -> Project:
@@ -146,7 +161,7 @@ class CheckedProject:
         loaded = LoadedConfig(
             config=self.config, environment=self.environment, config_root=self.config_root
         )
-        return Project.from_loaded(loaded, log_stream=log_stream)
+        return Project.from_loaded(loaded, installed=self.installed, log_stream=log_stream)
 
     @property
     def discovered(self) -> AppComponents:

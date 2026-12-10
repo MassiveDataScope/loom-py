@@ -199,6 +199,7 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.environment import Environment
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.job.event import JobEvent
 trigger = {"source": "jobs", "queue": {"name": "q"}}
 project = Project(
@@ -209,6 +210,7 @@ project = Project(
     app=AppConfig(name="lambda-sqs", entry="worker"),
     observability=Observability.noop(),
     observability_config=ObservabilityConfig(),
+    installed=InstalledEntryPoints([]),
 )
 LambdaRuntime().recipe(project)
 loaded = ("fastapi", "starlette", "mangum", "pydantic", "celery")

@@ -52,6 +52,7 @@ from loom.core.use_case.factory import UseCaseFactory
 if TYPE_CHECKING:
     from loom.core.engine.execution_observer import ExecutionObserver
     from loom.core.job.job import Job
+    from loom.core.plugins.entrypoints import InstalledEntryPoints
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ def bootstrap_worker(
     jobs: Sequence[type[Job[Any]]] = (),
     execution_observer: ExecutionObserver | None = None,
     resolvers: Sequence[ConfigResolver] = (),
+    installed: InstalledEntryPoints | None = None,
 ) -> WorkerBootstrapResult:
     """Bootstrap a Celery worker process and register all Job tasks.
 
@@ -117,6 +119,10 @@ def bootstrap_worker(
         resolvers: Resolvers for ``${name:key}`` placeholders, registered
             before the built-in ``secrets`` and ``ssm`` defaults.  A resolver
             named like a default replaces it.
+        installed: The entry points plugins resolve from; read from the environment when
+            omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+            An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+            store plugins and check sets are entry points too and are not added.
 
     Returns:
         :class:`WorkerBootstrapResult` with the container, factory, and
@@ -149,6 +155,7 @@ def bootstrap_worker(
         code_path=None,
         resolvers=resolvers,
         caller="bootstrap_worker",
+        installed=installed,
     )
     runtime = CeleryRuntime(
         jobs=jobs,

@@ -18,6 +18,7 @@ from loom.core.config.convert import convert_config
 from loom.core.environment import Environment, resolve_environment
 from loom.core.observability.observability import Observability
 from loom.core.observability.protocol import LifecycleObserver
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.runner import flush_runner
 from loom.etl.checkpoint import CheckpointStore, TempCleaner
 from loom.etl.compiler import ETLCompiler, filter_plan
@@ -106,6 +107,7 @@ class ETLRunner:
         config_context: ConfigContext | None = None,
         agents: AgentBatchRunner | None = None,
         environment: Environment | str | None = None,
+        installed: InstalledEntryPoints | None = None,
     ) -> ETLRunner:
         """Build an :class:`ETLRunner` from resolved config objects.
 
@@ -125,11 +127,17 @@ class ETLRunner:
                 Spark every declaration is refused at compile time with
                 ``AGENT_UNSUPPORTED_ENGINE``: agents map Polars frames only.
             environment: Environment of the run; overrides ``LOOM_ENV``.
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
 
         Raises:
             DeployCheckError: When a deploy check of level error fails in
                 production or staging.
         """
+        if installed is None:
+            installed = InstalledEntryPoints.read()
         engine = resolve_engine(config, spark)
         config.validate(engine)
         resolved_environment = resolve_environment(environment)
@@ -139,7 +147,10 @@ class ETLRunner:
         )
         if config_context is not None:
             enforce_deploy_checks(
-                config_context, resolved_environment, scope=CheckScope.without_rest()
+                config_context,
+                resolved_environment,
+                installed=installed,
+                scope=CheckScope.without_rest(),
             )
         return cls._assemble(
             config,
@@ -152,6 +163,7 @@ class ETLRunner:
             extra_observers=extra_observers,
             config_context=config_context,
             agents=agents,
+            installed=installed,
         )
 
     @classmethod
@@ -168,6 +180,7 @@ class ETLRunner:
         extra_observers: Sequence[LifecycleObserver] | None = None,
         config_context: ConfigContext | None = None,
         agents: AgentBatchRunner | None = None,
+        installed: InstalledEntryPoints,
     ) -> ETLRunner:
         """Wire the backends once the environment, logger and checks are settled."""
         reader, writer = make_backends(config, engine, spark)
@@ -202,6 +215,7 @@ class ETLRunner:
         dispatcher: ParallelDispatcher | None = None,
         extra_observers: Sequence[LifecycleObserver] | None = None,
         environment: Environment | str | None = None,
+        installed: InstalledEntryPoints | None = None,
     ) -> ETLRunner:
         """Load config from a YAML file or a config directory and build an :class:`ETLRunner`.
 
@@ -233,7 +247,13 @@ class ETLRunner:
                 instances forwarded to :meth:`from_config`.
             environment: Environment of the run; overrides ``LOOM_ENV``. Picks
                 the overlay of a config directory.
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
         """
+        if installed is None:
+            installed = InstalledEntryPoints.read()
         resolved_environment = resolve_environment(environment)
         context = _load_context(path, resolvers=resolvers, environment=resolved_environment)
         _log.debug(EtlEvent.YAML_LOADED, extra={EtlKey.URI: path})
@@ -241,7 +261,9 @@ class ETLRunner:
         engine = resolve_engine(storage_config, spark)
         storage_config.validate(engine)
         observability = Observability.from_config(obs_config, environment=resolved_environment)
-        enforce_deploy_checks(context, resolved_environment, scope=CheckScope.without_rest())
+        enforce_deploy_checks(
+            context, resolved_environment, installed=installed, scope=CheckScope.without_rest()
+        )
         return cls._assemble(
             storage_config,
             obs_config,
@@ -252,6 +274,7 @@ class ETLRunner:
             extra_observers=extra_observers,
             config_context=context,
             agents=make_agent_runner(context, config_dir(path), engine=engine),
+            installed=installed,
         )
 
     @classmethod
@@ -263,11 +286,18 @@ class ETLRunner:
         dispatcher: ParallelDispatcher | None = None,
         cleaner: TempCleaner | None = None,
         environment: Environment | str | None = None,
+        installed: InstalledEntryPoints | None = None,
     ) -> ETLRunner:
         """Build an :class:`ETLRunner` using Spark as the execution engine.
 
         *environment* drives the logger defaults; with no configuration file
         there is nothing for the deploy checks to read.
+
+        Args:
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
         """
         config = StorageConfig(engine="spark")
         return cls.from_config(
@@ -277,6 +307,7 @@ class ETLRunner:
             dispatcher=dispatcher,
             cleaner=cleaner,
             environment=environment,
+            installed=installed,
         )
 
     @classmethod
@@ -289,6 +320,7 @@ class ETLRunner:
         dispatcher: ParallelDispatcher | None = None,
         cleaner: TempCleaner | None = None,
         environment: Environment | str | None = None,
+        installed: InstalledEntryPoints | None = None,
     ) -> ETLRunner:
         """Build an :class:`ETLRunner` from pre-resolved plain Python dicts.
 
@@ -299,6 +331,12 @@ class ETLRunner:
         mapping keyed by logical name. A ``path.profile: <name>`` key is
         replaced by the fields of ``storage.profiles[<name>]`` the path does
         not set itself.
+
+        Args:
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
 
         Raises:
             ConfigError: When a mapping entry carries a ``name`` different from
@@ -320,6 +358,7 @@ class ETLRunner:
             dispatcher=dispatcher,
             cleaner=cleaner,
             environment=environment,
+            installed=installed,
         )
 
     def run(
