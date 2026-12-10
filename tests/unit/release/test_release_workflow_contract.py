@@ -174,37 +174,70 @@ class TestOnlyMasterMakesTheLatestRelease:
 class TestARunKnowsItsRelease:
     """A run publishes the tag release-please created or the last one PyPI lacks."""
 
+    WHEEL_AND_SDIST = json.dumps(
+        {"urls": [{"packagetype": "bdist_wheel"}, {"packagetype": "sdist"}]}
+    )
+    SDIST_ONLY = json.dumps({"urls": [{"packagetype": "sdist"}]})
+
     @pytest.mark.parametrize(
         ("created", "tags", "pypi", "expected"),
         [
-            ("v12.0.0", [], "", "v12.0.0"),
-            ("", ["v12.0.0", "v12"], "404", "v12.0.0"),
-            ("", ["v12.0.0"], "200", ""),
-            ("", ["v12"], "", ""),
-            ("", [], "", ""),
+            ("v12.0.0", [], None, "v12.0.0"),
+            ("", ["v12.0.0", "v12"], ("404", "{}"), "v12.0.0"),
+            ("", ["v12.0.0"], ("200", WHEEL_AND_SDIST), ""),
+            ("", ["v12.0.0"], ("200", SDIST_ONLY), "v12.0.0"),
+            ("", ["v12"], None, ""),
+            ("", ["v12.0.0rc1"], None, ""),
+            ("", [], None, ""),
         ],
-        ids=["just-created", "missing-on-pypi", "already-on-pypi", "major-tag-only", "no-release"],
+        ids=[
+            "just-created",
+            "missing-on-pypi",
+            "complete-on-pypi",
+            "partial-upload",
+            "major-tag-only",
+            "prerelease-shaped",
+            "no-release",
+        ],
     )
     def test_the_release_is_the_created_tag_or_the_last_one_pypi_lacks(
-        self, created: str, tags: list[str], pypi: str, expected: str, tmp_path: Path
+        self,
+        created: str,
+        tags: list[str],
+        pypi: tuple[str, str] | None,
+        expected: str,
+        tmp_path: Path,
     ) -> None:
         passed, output = self._run(created, tags, pypi, tmp_path)
         assert passed, output
         assert f"tag={expected}\n" in output
         assert f"version={expected.removeprefix('v')}\n" in output
+        asked = tmp_path / "asked"
+        if pypi is not None:
+            assert asked.read_text().split()[-1] == "https://pypi.org/pypi/loom-kernel/12.0.0/json"
+        else:
+            assert not asked.exists()
 
     def test_a_release_tagged_on_an_earlier_commit_is_still_found(self, tmp_path: Path) -> None:
-        passed, output = self._run("", ["v12.0.0"], "404", tmp_path, later_commits=1)
+        passed, output = self._run("", ["v12.0.0"], ("404", "{}"), tmp_path, later_commits=1)
         assert passed, output
         assert "tag=v12.0.0\n" in output
 
-    def test_an_unreadable_pypi_fails_the_run(self, tmp_path: Path) -> None:
-        passed, output = self._run("", ["v12.0.0"], "503", tmp_path)
+    @pytest.mark.parametrize(
+        "pypi", [("503", "{}"), ("fail", "")], ids=["pypi-error", "unreachable"]
+    )
+    def test_an_unreadable_pypi_fails_the_run(self, pypi: tuple[str, str], tmp_path: Path) -> None:
+        passed, output = self._run("", ["v12.0.0"], pypi, tmp_path)
         assert not passed, output
 
     @staticmethod
     def _run(
-        created: str, tags: list[str], pypi: str, tmp_path: Path, *, later_commits: int = 0
+        created: str,
+        tags: list[str],
+        pypi: tuple[str, str] | None,
+        tmp_path: Path,
+        *,
+        later_commits: int = 0,
     ) -> tuple[bool, str]:
         repository = GitRepository.create(tmp_path / "repository")
         repository.commit(*tags)
@@ -212,14 +245,29 @@ class TestARunKnowsItsRelease:
             repository.commit()
         fake_bin = tmp_path / "bin"
         fake_bin.mkdir()
+        status, body = pypi or ("unexpected", "")
+        (tmp_path / "pypi.json").write_text(body)
         curl = fake_bin / "curl"
-        curl.write_text(f"#!/bin/sh\nprintf %s {pypi or 'unexpected'}\n")
+        curl.write_text(
+            "#!/bin/sh\n"
+            f'echo "$@" > "{tmp_path / "asked"}"\n'
+            f'[ "{status}" = fail ] && exit 7\n'
+            'while [ "$#" -gt 0 ]; do\n'
+            f'  [ "$1" = -o ] && cp "{tmp_path / "pypi.json"}" "$2"\n'
+            "  shift\n"
+            "done\n"
+            f"printf %s {status}\n"
+        )
         curl.chmod(0o755)
         return _run_step(
             "release.yml",
             "release",
             "tag",
-            {"CREATED": created, "PATH": f"{fake_bin}:{os.environ['PATH']}"},
+            {
+                "CREATED": created,
+                "RUNNER_TEMP": str(tmp_path),
+                "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            },
             tmp_path,
             cwd=repository.path,
         )
@@ -490,7 +538,10 @@ class TestEveryOtherPushShipsADevBuild:
         (tmp_path / "dist").mkdir()
         (tmp_path / "dist" / "loom_kernel-12.0.0-py3-none-any.whl").touch()
         passed, output = _run_step("release.yml", "dev-publish", "dev", {}, tmp_path, cwd=tmp_path)
-        assert not passed, output
+        assert passed, output
+        assert "ship=false\n" in output
+        for step in _steps("release.yml", "dev-publish")[2:]:
+            assert step["if"] == "${{ steps.dev.outputs.ship == 'true' }}", step["name"]
 
     def test_it_uploads_to_testpypi_with_the_oidc_identity(self) -> None:
         upload = _step_using("release.yml", "dev-publish", "pypa/gh-action-pypi-publish")

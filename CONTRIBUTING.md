@@ -28,10 +28,12 @@ the run summary of `release.yml` links it. Pushes that land while a release run
 is busy are built together, as the latest of them.
 
 If a release run fails, re-run it: a run publishes the last release in its
-history that PyPI does not have yet, so the re-run, or the next push, builds
-and publishes that tag. Release tags are immutable. If release-please failed after tagging, first label the merged
-release pull request `autorelease: tagged` in place of `autorelease: pending`,
-so the re-run does not try to release it again.
+history whose wheel or sdist PyPI lacks, so the re-run, or the next push,
+builds that tag and uploads what is missing. Until then, pushes to `master`
+ship no dev build. Release tags are immutable. If release-please failed after
+tagging, first label the merged release pull request `autorelease: tagged` in
+place of `autorelease: pending`, so the re-run does not try to release it
+again.
 
 The version comes from the tag through `hatch-vcs`. `version.txt` and
 `.release-please-manifest.json` are release-please's record of the last

@@ -79,8 +79,8 @@ jobs:
           manifest-file: .release-please-manifest.json
 
   # The release this run publishes: the tag release-please just created or,
-  # failing that, the last release in this commit's history if PyPI does not
-  # have it yet. A re-run, or any later push, so finishes a release whose run
+  # failing that, the last release in this commit's history if PyPI lacks its
+  # wheel or its sdist. A re-run, or any later push, so finishes a release whose run
   # failed or was replaced in the queue.
   release:
     needs: release-please
@@ -107,11 +107,19 @@ jobs:
           tag="$CREATED"
           if [ -z "$tag" ]; then
             tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)"
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag=""
           fi
           if [ -n "$tag" ] && [ -z "$CREATED" ]; then
-            status="$(curl -sS -o /dev/null -w '%{http_code}' "${PYPI_PROJECT}/${tag#v}/json")"
+            files="$RUNNER_TEMP/pypi-release.json"
+            status="$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o "$files" -w '%{http_code}' "${PYPI_PROJECT}/${tag#v}/json")"
             case "$status" in
-              200) tag="" ;;
+              200)
+                if jq -e '[.urls[].packagetype] | (index("bdist_wheel") != null and index("sdist") != null)' "$files" > /dev/null; then
+                  tag=""
+                else
+                  echo "$tag is on PyPI without its wheel or sdist: this run uploads what is missing"
+                fi
+                ;;
               404) echo "$tag is released on GitHub but not on PyPI: this run publishes it" ;;
               *) echo "::error::PyPI answered $status for ${tag#v}"; exit 1 ;;
             esac
@@ -259,7 +267,9 @@ jobs:
           name: distributions
           path: dist
 
-      - name: Require a dev version
+      # A re-run of a release push whose release PyPI already has builds the
+      # release commit itself: its version is the release, which never ships here.
+      - name: Ship only a dev version
         id: dev
         run: |
           set -euo pipefail
@@ -267,18 +277,22 @@ jobs:
           version="${wheel[0]#dist/loom_kernel-}"
           version="${version%-py3-none-any.whl}"
           if [[ "$version" != *.dev* ]]; then
-            echo "::error::${version} is a release version, not a dev build. Re-running a release run builds its tag."
-            exit 1
+            echo "${version} is a release PyPI already has: no dev build to ship"
+            echo "ship=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          echo "ship=true" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Publish the dev build to TestPyPI
+        if: ${{ steps.dev.outputs.ship == 'true' }}
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
         with:
           repository-url: https://test.pypi.org/legacy/
           skip-existing: true
 
       - name: Link the dev build
+        if: ${{ steps.dev.outputs.ship == 'true' }}
         env:
           VERSION: ${{ steps.dev.outputs.version }}
         run: |
