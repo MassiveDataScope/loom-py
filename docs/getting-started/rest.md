@@ -40,7 +40,7 @@ class ProductInterface(RestInterface[Product]):
 
 Wire it up:
 
-In `config/api.yaml`:
+In `config/base.yaml`:
 
 ```yaml
 app:
@@ -69,11 +69,11 @@ observability:
 
 `signing: ephemeral` is for `development.yaml` only; `production.yaml` configures keys.
 
-```python
-# main.py
-from loom.http.fastapi.app import create_app
+Start it. There is no `main.py`: the factory reads `./config` (or the
+directory `LOOM_CONFIG_DIR` names) by itself.
 
-app = create_app("config/api.yaml")
+```bash
+LOOM_ENV=development uvicorn --factory loom.http.fastapi.app:create_app
 ```
 
 Run it with `LOOM_ENV=development`. Without the variable loom starts in
@@ -383,9 +383,9 @@ class AddressRestInterface(RestInterface[Address]):
 
 ## Bootstrap with YAML
 
-The `create_app()` factory wires everything — DB, cache, DI, routes — from a YAML config:
+The `create_app` factory wires everything — DB, cache, DI, routes — from a YAML config:
 
-In `config/api.yaml`:
+In `config/base.yaml`:
 
 ```yaml
 app:
@@ -418,12 +418,15 @@ observability:
 
 `signing: ephemeral` is for `development.yaml` only; `production.yaml` configures keys.
 
-```python
-# main.py — 3 lines
-from loom.http.fastapi.app import create_app
+Start it with no `main.py`:
 
-app = create_app("config/api.yaml")
+```bash
+LOOM_ENV=development uvicorn --factory loom.http.fastapi.app:create_app
 ```
+
+The factory reads `base.yaml`, then `<LOOM_ENV>.yaml`, from `./config` or
+`LOOM_CONFIG_DIR`. uvicorn prints its own log lines in its own format;
+a later release adds `loom serve` for one format.
 
 For larger projects, list the packages that contain application components:
 
@@ -513,7 +516,7 @@ of every interface router and outside the OpenAPI schema:
 Manager) and `ssm` (SSM Parameter Store), by default. An app booted through the
 factory reads a secret with no code beyond the factory call:
 
-In `config/api.yaml`:
+In `config/base.yaml`:
 
 ```yaml
 stores:
@@ -526,12 +529,6 @@ sql:
     analytics:
       backend: clickhouse
       url: ${ssm:/prod/store/analytics-url}
-```
-
-```python
-from loom.http.fastapi.app import create_app
-
-app = create_app("config/api.yaml")
 ```
 
 The built-in resolvers use boto3's default region and credential chain, and
@@ -554,10 +551,11 @@ class VaultResolver:
         return read_vault_secret(key)
 
 
-app = create_app("config/api.yaml", resolvers=[VaultResolver()])
+app = create_app(resolvers=[VaultResolver()])
 ```
 
-A resolver you pass with the same name as a built-in wins; a built-in default
+Resolvers are code, so this page keeps a module here. Start it with
+`uvicorn main:app`. A resolver you pass with the same name as a built-in wins; a built-in default
 never replaces a resolver already registered earlier in the process, so
 calling the factory more than once is safe. `load_config` registers no
 defaults, and resolvers passed to it explicitly replace an earlier registration
@@ -565,7 +563,7 @@ of the same name.
 
 ### Binding your own ports with an installer
 
-`create_app` verifies constructor dependencies at startup. Put an `Installer`
+The application verifies constructor dependencies at startup. Put an `Installer`
 in a package listed under `app.packages` to register an application port:
 
 ```python
@@ -574,7 +572,6 @@ from typing import Protocol
 from loom.core.di import Installer
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.http.fastapi.app import create_app
 
 
 class Clock(Protocol):
@@ -590,8 +587,6 @@ class ClockInstaller(Installer):
     def install(self, container: LoomContainer) -> None:
         container.register(Clock, SystemClock, scope=Scope.APPLICATION)
 
-
-app = create_app("config/api.yaml")
 ```
 
 Installers run in module and qualname order before verification. A missing

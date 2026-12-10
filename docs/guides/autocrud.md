@@ -112,7 +112,7 @@ routes — pass `()` for all five.
 
 Wire the interface to FastAPI via the YAML config:
 
-In `config/api.yaml`:
+In `config/base.yaml`:
 
 ```yaml
 app:
@@ -135,19 +135,18 @@ stores:
 
 `signing: ephemeral` is for `development.yaml` only; `production.yaml` configures keys.
 
-```python
-# main.py
-from loom.http.fastapi.app import create_app
+Start it with no `main.py`. The factory reads `./config` by itself:
 
-app = create_app("config/api.yaml")
+```bash
+LOOM_ENV=development uvicorn --factory loom.http.fastapi.app:create_app
 ```
 
-Run it with `LOOM_ENV=development`. Without it loom starts as production, runs
+Without `LOOM_ENV` loom starts as production, runs
 the deploy checks, and refuses an API that authenticates nobody
 (`loom.rest.E001`). See
 [Environments, configuration and deploy checks](../getting-started/environments.md).
 
-Three lines of application code. The framework handles DB wiring, DI, and route mounting.
+No application code beyond the model. The framework handles DB wiring, DI, and route mounting.
 
 ## When to add explicit use cases
 

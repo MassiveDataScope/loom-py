@@ -88,13 +88,12 @@ config/
 .env                 # LOOM_ENV=development, for local runs (see below)
 ```
 
-```python
-from loom.http.fastapi.app import create_app
-
-app = create_app(config_dir="config")
+```bash
+uvicorn --factory loom.http.fastapi.app:create_app
 ```
 
-`create_app(config_dir=...)` loads `base.yaml`, then `<environment>.yaml` when
+The factory reads `./config`, or the directory `LOOM_CONFIG_DIR` names. It
+loads `base.yaml`, then `<environment>.yaml` when
 it exists. An environment without an overlay runs on the base alone; a
 directory without `base.yaml` is a startup error. The Celery
 `create_app(config_dir=...)` and `bootstrap_worker(config_dir=...)` do the
@@ -462,8 +461,15 @@ app:
 ```
 
 ```python
-app = create_app(config_dir="config", authenticator=MyMtlsAuthenticator())
+# main.py
+from loom.http.fastapi.app import create_app
+
+app = create_app(authenticator=MyMtlsAuthenticator())
 ```
+
+Start it with `uvicorn main:app`. This is the only case that needs a module:
+the authenticator will move to configuration, and then the plain
+`uvicorn --factory` command will start this application too.
 
 `create_app` refuses an `authenticator` without `custom: true`, `custom: true`
 without an `authenticator`, and `custom: true` beside `jwt`. `loom check
