@@ -1,0 +1,36 @@
+# Command line
+
+The `loom` command is installed with the `cli` extra. Run `loom --help` for the
+list of commands and `loom <command> --help` for the options of each.
+
+## `loom serve`
+
+Starts the HTTP application of a configuration directory, with uvicorn's
+records in loom's log format. It needs the `rest` extra
+(`pip install "loom-kernel[rest]"`).
+
+```bash
+loom serve config --env development --port 8000
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `CONFIG_DIR` (argument) | `LOOM_CONFIG_DIR`, else `./config` | Directory with `base.yaml` and the overlay of the environment. |
+| `--env` | `LOOM_ENV`, else production | Environment that picks the overlay. |
+| `--host` | `127.0.0.1` | Interface to bind. |
+| `--port` | `8000` | Port to bind. |
+| `--workers` | `1` | Worker processes. |
+| `--reload` | off | Restart on source changes, for development. |
+
+The command exports the directory and the environment as `LOOM_CONFIG_DIR` and
+`LOOM_ENV`, which every worker reads, and starts
+`loom.http.fastapi.app:create_app` with no argument. A configuration error is
+printed as one line and the command exits with status `1`, as `loom check` does.
+
+With `--workers` above one, or with `--reload`, the supervising process logs
+nothing below `WARNING`, so the line with the bound address is not shown; the
+served application logs in loom's format.
+
+Any other server option (timeouts, TLS, proxy headers) is uvicorn's: run
+`uvicorn --factory loom.http.fastapi.app:create_app` with the same
+`LOOM_CONFIG_DIR` and `LOOM_ENV` variables.
