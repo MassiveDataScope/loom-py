@@ -599,14 +599,6 @@ class AgentErrorCode(IssueCode):
         "A2A_EXPOSE_EMPTY",
         Template("a2a exposure is enabled but names no agent", component="a2a", field="a2a.expose"),
     )
-    AUTH_EXCLUSION_OVERLAPS_AGENTS = (
-        "AUTH_EXCLUSION_OVERLAPS_AGENTS",
-        Template(
-            "authentication exclusions cover agent invocation paths: {paths}",
-            component="auth",
-            field="auth.exclude",
-        ),
-    )
     A2A_AGENT_UNREACHABLE = (
         "A2A_AGENT_UNREACHABLE",
         Template("remote a2a agent '{agent}' is unreachable: {reason}", component="{agent}"),
@@ -818,6 +810,32 @@ class AgentRunErrorCode(StrEnum):
     AGENT_CALL_TOO_DEEP = "AGENT_CALL_TOO_DEEP"
     AGENT_RUN_SHAPE_WITH_HOOK = "AGENT_RUN_SHAPE_WITH_HOOK"
 
+    @property
+    def error_class(self) -> AgentRunErrorClass:
+        """The failure class the retry policy reads.
+
+        The mapping is total: every member has an entry, so a new code without
+        a class fails immediately instead of silently defaulting to a
+        retriable class.
+
+        Raises:
+            KeyError: If the code has no registered class.
+        """
+        return _RUN_ERROR_CLASSES[self]
+
+    @property
+    def is_retriable(self) -> bool:
+        """Whether a run that failed with this code may be retried by the caller.
+
+        Only :data:`AgentRunErrorClass.INFRASTRUCTURE` failures are retriable,
+        with the explicit exceptions of :data:`_NEVER_RETRIED`:
+        ``COST_NOT_MEASURABLE`` (the provider call has already been billed) and
+        ``MCP_CALL_INTERRUPTED`` (the MCP call may already have run).
+        """
+        if self in _NEVER_RETRIED:
+            return False
+        return self.error_class is AgentRunErrorClass.INFRASTRUCTURE
+
 
 class AgentRunError(Exception):
     """A run failed with a stable, machine-readable code.
@@ -938,25 +956,6 @@ DENIALS: Final[tuple[type[Exception], ...]] = (
 """Application denials mapped to ``UNAUTHORIZED``."""
 
 
-def run_error_class(code: AgentRunErrorCode) -> AgentRunErrorClass:
-    """Return the failure class of a run-time error code.
-
-    The mapping is total: every member of :class:`AgentRunErrorCode` has an
-    entry, so a new code without a class fails immediately instead of silently
-    defaulting to a retriable class.
-
-    Args:
-        code: Run-time error code to classify.
-
-    Returns:
-        The class the retry policy must read.
-
-    Raises:
-        KeyError: If the code has no registered class.
-    """
-    return _RUN_ERROR_CLASSES[code]
-
-
 _NEVER_RETRIED: frozenset[AgentRunErrorCode] = frozenset(
     {AgentRunErrorCode.COST_NOT_MEASURABLE, AgentRunErrorCode.MCP_CALL_INTERRUPTED}
 )
@@ -965,32 +964,11 @@ _NEVER_RETRIED: frozenset[AgentRunErrorCode] = frozenset(
 An explicit exception list, not a change to :data:`AgentRunErrorClass`:
 ``COST_NOT_MEASURABLE`` stays ``INFRASTRUCTURE`` (mapped to HTTP 500, not
 503, so callers and gateways do not retry it without consulting
-:func:`is_retriable`) but is raised only after the run's provider call has
+:attr:`AgentRunErrorCode.is_retriable`) but is raised only after the run's provider call has
 already returned and already been billed, so retrying would only spend the
 caller's money again on a gap it does not control. ``MCP_CALL_INTERRUPTED``
 is the same carve-out for a different reason: the MCP call it reports may
 already have run on the server, so a retried run could run it twice."""
-
-
-def is_retriable(code: AgentRunErrorCode) -> bool:
-    """Return whether a run-time failure may be retried by the caller.
-
-    Only :data:`AgentRunErrorClass.INFRASTRUCTURE` failures are retriable,
-    with the explicit exceptions of :data:`_NEVER_RETRIED`:
-    ``COST_NOT_MEASURABLE`` (the provider call has already been billed) and
-    ``MCP_CALL_INTERRUPTED`` (the MCP call may already have run).
-
-    Args:
-        code: Run-time error code to test.
-
-    Returns:
-        ``True`` when the code's class is ``INFRASTRUCTURE``; ``False`` for
-        every other class, and for the codes of :data:`_NEVER_RETRIED`
-        despite their ``INFRASTRUCTURE`` class.
-    """
-    if code in _NEVER_RETRIED:
-        return False
-    return run_error_class(code) is AgentRunErrorClass.INFRASTRUCTURE
 
 
 def require_authenticated(who: str) -> Identity:

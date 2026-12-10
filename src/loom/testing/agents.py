@@ -11,11 +11,13 @@ unmodified against the fake and against any real engine adapter.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
 from types import MappingProxyType
 
 from loom.ai.abc import (
+    TERMINAL_EVENTS,
     AgentEngine,
     AgentEvent,
     AgentResult,
@@ -28,7 +30,7 @@ from loom.ai.abc import (
     Prompt,
     TextDeltaEvent,
 )
-from loom.ai.errors import AgentRunErrorClass, AgentRunErrorCode, is_retriable, run_error_class
+from loom.ai.errors import AgentRunErrorClass, AgentRunErrorCode
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.identity import Identity
 from loom.core.model import LoomFrozenStruct
@@ -66,25 +68,6 @@ def _default_script(output: object | None) -> tuple[AgentEvent, ...]:
     )
 
 
-def _validated_terminal(events: tuple[AgentEvent, ...]) -> FinalEvent | ErrorEvent:
-    """Return the script's terminal event, rejecting malformed scripts."""
-    if not events:
-        raise InvalidValue("script must contain at least one event")
-    terminal = events[-1]
-    if not isinstance(terminal, FinalEvent | ErrorEvent):
-        raise InvalidType(
-            "script must end in a terminal event (FinalEvent or ErrorEvent); "
-            f"last event is {type(terminal).__name__}"
-        )
-    for position, event in enumerate(events[:-1]):
-        if isinstance(event, FinalEvent | ErrorEvent):
-            raise InvalidValue(
-                f"script has a terminal {type(event).__name__} at position {position}; "
-                "only the last event may be terminal"
-            )
-    return terminal
-
-
 class FakeAgentEngine:
     """Deterministic, offline :class:`~loom.ai.abc.AgentEngine` test double.
 
@@ -114,9 +97,27 @@ class FakeAgentEngine:
     def __init__(
         self, *, script: Sequence[AgentEvent] | None = None, output: object | None = None
     ) -> None:
-        events = _default_script(output) if script is None else tuple(script)
-        self._terminal = _validated_terminal(events)
-        self._script = events
+        self._script = _default_script(output) if script is None else tuple(script)
+        self._terminal = self._validated_terminal()
+
+    def _validated_terminal(self) -> FinalEvent | ErrorEvent:
+        """Return the script's terminal event, rejecting malformed scripts."""
+        events = self._script
+        if not events:
+            raise InvalidValue("script must contain at least one event")
+        terminal = events[-1]
+        if not isinstance(terminal, TERMINAL_EVENTS):
+            raise InvalidType(
+                "script must end in a terminal event (FinalEvent or ErrorEvent); "
+                f"last event is {type(terminal).__name__}"
+            )
+        for position, event in enumerate(events[:-1]):
+            if isinstance(event, TERMINAL_EVENTS):
+                raise InvalidValue(
+                    f"script has a terminal {type(event).__name__} at position {position}; "
+                    "only the last event may be terminal"
+                )
+        return terminal
 
     async def run(
         self,
@@ -231,16 +232,14 @@ _SUITE_OUTPUT: Mapping[str, str] = MappingProxyType({"answer": "contract"})
 _SUITE_USAGE = AgentUsage(input_tokens=3, output_tokens=5, requests=1, duration_ms=7)
 
 
-def _success_scenario() -> ContractScenario:
-    events: tuple[AgentEvent, ...] = (
+_SUCCESS = ContractScenario(
+    expected_output=_SUITE_OUTPUT,
+    events=(
         TextDeltaEvent(text="contract "),
         FinalEvent(output=_SUITE_OUTPUT, usage=_SUITE_USAGE),
-    )
-    return ContractScenario(expected_output=_SUITE_OUTPUT, events=events)
-
-
-def _error_scenario(code: AgentRunErrorCode) -> ContractScenario:
-    return ContractScenario(error_code=code)
+    ),
+)
+"""The scenario of a run that succeeds, used by every check that is not about failure."""
 
 
 def _assert_valid_usage(usage: object) -> None:
@@ -258,131 +257,123 @@ def _assert_valid_usage(usage: object) -> None:
     assert usage.cost is None or usage.cost >= 0, "cost must be absent or >= 0"
 
 
-async def _collect_events(engine: AgentEngine) -> list[AgentEvent]:
-    events: list[AgentEvent] = []
-    async with engine.run_stream(_SUITE_PROMPT, identity=_SUITE_IDENTITY) as stream:
-        async for event in stream:
-            events.append(event)
-    return events
-
-
-async def _check_run_returns_result(
-    factory: Callable[[ContractScenario], AgentEngine],
-) -> None:
-    engine = factory(_success_scenario())
-    result = await engine.run(_SUITE_PROMPT, identity=_SUITE_IDENTITY)
-    assert isinstance(result, AgentResult), "run() must return an AgentResult"
-    assert result.output == _SUITE_OUTPUT, "run() output must match the scenario"
-    _assert_valid_usage(result.usage)
-
-
-async def _check_stream_success_ends_in_final(
-    factory: Callable[[ContractScenario], AgentEngine],
-) -> None:
-    events = await _collect_events(factory(_success_scenario()))
-    finals = [event for event in events if isinstance(event, FinalEvent)]
-    assert len(finals) == 1, "a success stream must contain exactly one FinalEvent"
-    assert isinstance(events[-1], FinalEvent), "the FinalEvent must be the last event"
-    assert not any(isinstance(event, ErrorEvent) for event in events), (
-        "a success stream must not contain an ErrorEvent"
-    )
-
-
-async def _check_stream_error_ends_in_error(
-    factory: Callable[[ContractScenario], AgentEngine],
-) -> None:
-    events = await _collect_events(factory(_error_scenario(AgentRunErrorCode.PROVIDER_UNAVAILABLE)))
-    errors = [event for event in events if isinstance(event, ErrorEvent)]
-    assert len(errors) == 1, "an error stream must contain exactly one ErrorEvent"
-    assert isinstance(events[-1], ErrorEvent), "the ErrorEvent must be the last event"
-    assert not any(isinstance(event, FinalEvent) for event in events), (
-        "an error stream must not contain a FinalEvent"
-    )
-
-
-async def _check_usage_only_on_final(
-    factory: Callable[[ContractScenario], AgentEngine],
-) -> None:
-    events = await _collect_events(factory(_success_scenario()))
-    for event in events:
-        if isinstance(event, FinalEvent):
-            _assert_valid_usage(event.usage)
-            continue
-        assert "usage" not in type(event).__struct_fields__, (
-            f"{type(event).__name__} must not carry a usage field; only FinalEvent does"
-        )
-
-
 _NEVER_RETRIED_DESPITE_INFRASTRUCTURE: frozenset[AgentRunErrorCode] = frozenset(
     {AgentRunErrorCode.COST_NOT_MEASURABLE, AgentRunErrorCode.MCP_CALL_INTERRUPTED}
 )
 """Codes FR-028's own class-implies-retriable rule does not hold for.
 
 Kept as a closed, documented list rather than only inferred from
-:func:`~loom.ai.errors.is_retriable`'s behaviour, so a future code added to
+:attr:`~loom.ai.errors.AgentRunErrorCode.is_retriable`'s behaviour, so a future code added to
 that function's private carve-out without updating this contract fails the
 assertion below."""
 
 
-async def _check_error_code_taxonomy(
-    factory: Callable[[ContractScenario], AgentEngine],
-) -> None:
-    for code in AgentRunErrorCode:
-        events = await _collect_events(factory(_error_scenario(code)))
-        terminal = events[-1]
-        assert isinstance(terminal, ErrorEvent), f"the stream for {code} must end in an ErrorEvent"
-        assert terminal.code is code, f"ErrorEvent.code must be {code}, got {terminal.code}"
-        retriable = (
-            run_error_class(code) is AgentRunErrorClass.INFRASTRUCTURE
-            and code not in _NEVER_RETRIED_DESPITE_INFRASTRUCTURE
+@dataclass(frozen=True, slots=True)
+class AgentEngineContract:
+    """The shared :class:`~loom.ai.abc.AgentEngine` contract, checked against one engine factory.
+
+    Every check exercises only the protocol surface and the ``loom.ai`` value
+    types, never an engine's internals, so the same contract validates the
+    fake and any real engine adapter.
+
+    Args:
+        engine_factory: Builds one engine exhibiting the behaviour a
+            :class:`ContractScenario` describes; called once per check.
+    """
+
+    engine_factory: Callable[[ContractScenario], AgentEngine]
+
+    def checks(self) -> tuple[tuple[str, Callable[[], Coroutine[None, None, None]]], ...]:
+        """Every check of the contract, named as a failure reports it."""
+        return (
+            ("run_returns_result", self._check_run_returns_result),
+            ("stream_success_ends_in_final", self._check_stream_success_ends_in_final),
+            ("stream_error_ends_in_error", self._check_stream_error_ends_in_error),
+            ("usage_only_on_final", self._check_usage_only_on_final),
+            ("error_code_taxonomy", self._check_error_code_taxonomy),
+            ("stream_close_is_deterministic", self._check_stream_close_is_deterministic),
+            ("health_reports_known_status", self._check_health_reports_known_status),
         )
-        assert is_retriable(code) == retriable, (
-            f"is_retriable({code}) must be True iff its class is INFRASTRUCTURE (FR-028), "
-            f"except the documented codes in _NEVER_RETRIED_DESPITE_INFRASTRUCTURE"
+
+    async def _collect_events(self, scenario: ContractScenario) -> list[AgentEvent]:
+        events: list[AgentEvent] = []
+        async with self.engine_factory(scenario).run_stream(
+            _SUITE_PROMPT, identity=_SUITE_IDENTITY
+        ) as stream:
+            async for event in stream:
+                events.append(event)
+        return events
+
+    async def _check_run_returns_result(self) -> None:
+        engine = self.engine_factory(_SUCCESS)
+        result = await engine.run(_SUITE_PROMPT, identity=_SUITE_IDENTITY)
+        assert isinstance(result, AgentResult), "run() must return an AgentResult"
+        assert result.output == _SUITE_OUTPUT, "run() output must match the scenario"
+        _assert_valid_usage(result.usage)
+
+    async def _check_stream_success_ends_in_final(self) -> None:
+        events = await self._collect_events(_SUCCESS)
+        finals = [event for event in events if isinstance(event, FinalEvent)]
+        assert len(finals) == 1, "a success stream must contain exactly one FinalEvent"
+        assert isinstance(events[-1], FinalEvent), "the FinalEvent must be the last event"
+        assert not any(isinstance(event, ErrorEvent) for event in events), (
+            "a success stream must not contain an ErrorEvent"
         )
 
+    async def _check_stream_error_ends_in_error(self) -> None:
+        events = await self._collect_events(
+            ContractScenario(error_code=AgentRunErrorCode.PROVIDER_UNAVAILABLE)
+        )
+        errors = [event for event in events if isinstance(event, ErrorEvent)]
+        assert len(errors) == 1, "an error stream must contain exactly one ErrorEvent"
+        assert isinstance(events[-1], ErrorEvent), "the ErrorEvent must be the last event"
+        assert not any(isinstance(event, FinalEvent) for event in events), (
+            "an error stream must not contain a FinalEvent"
+        )
 
-async def _check_stream_close_is_deterministic(
-    factory: Callable[[ContractScenario], AgentEngine],
-) -> None:
-    engine = factory(_success_scenario())
-    async with engine.run_stream(_SUITE_PROMPT, identity=_SUITE_IDENTITY) as stream:
-        await anext(stream)
-    try:
-        await anext(stream)
-    except (StopAsyncIteration, RuntimeError):
-        return
-    raise AssertionError("the iterator must be closed after leaving run_stream()")
+    async def _check_usage_only_on_final(self) -> None:
+        events = await self._collect_events(_SUCCESS)
+        for event in events:
+            if isinstance(event, FinalEvent):
+                _assert_valid_usage(event.usage)
+                continue
+            assert "usage" not in type(event).__struct_fields__, (
+                f"{type(event).__name__} must not carry a usage field; only FinalEvent does"
+            )
 
+    async def _check_error_code_taxonomy(self) -> None:
+        for code in AgentRunErrorCode:
+            events = await self._collect_events(ContractScenario(error_code=code))
+            terminal = events[-1]
+            assert isinstance(terminal, ErrorEvent), (
+                f"the stream for {code} must end in an ErrorEvent"
+            )
+            assert terminal.code is code, f"ErrorEvent.code must be {code}, got {terminal.code}"
+            retriable = (
+                code.error_class is AgentRunErrorClass.INFRASTRUCTURE
+                and code not in _NEVER_RETRIED_DESPITE_INFRASTRUCTURE
+            )
+            assert code.is_retriable == retriable, (
+                f"{code}.is_retriable must be True iff its class is INFRASTRUCTURE (FR-028), "
+                f"except the documented codes in _NEVER_RETRIED_DESPITE_INFRASTRUCTURE"
+            )
 
-async def _check_health_reports_known_status(
-    factory: Callable[[ContractScenario], AgentEngine],
-) -> None:
-    status = await factory(_success_scenario()).health()
-    assert isinstance(status, HealthStatus), "health() must return a HealthStatus"
-    assert status.status in {"ok", "degraded", "unavailable"}, (
-        f"unknown health status {status.status!r}"
-    )
+    async def _check_stream_close_is_deterministic(self) -> None:
+        engine = self.engine_factory(_SUCCESS)
+        async with engine.run_stream(_SUITE_PROMPT, identity=_SUITE_IDENTITY) as stream:
+            await anext(stream)
+        try:
+            await anext(stream)
+        except (StopAsyncIteration, RuntimeError):
+            return
+        raise AssertionError("the iterator must be closed after leaving run_stream()")
 
-
-_CONTRACT_CHECKS: tuple[
-    tuple[str, Callable[[Callable[[ContractScenario], AgentEngine]], Awaitable[None]]], ...
-] = (
-    ("run_returns_result", _check_run_returns_result),
-    ("stream_success_ends_in_final", _check_stream_success_ends_in_final),
-    ("stream_error_ends_in_error", _check_stream_error_ends_in_error),
-    ("usage_only_on_final", _check_usage_only_on_final),
-    ("error_code_taxonomy", _check_error_code_taxonomy),
-    ("stream_close_is_deterministic", _check_stream_close_is_deterministic),
-    ("health_reports_known_status", _check_health_reports_known_status),
-)
-
-
-async def _run_check(
-    check: Callable[[Callable[[ContractScenario], AgentEngine]], Awaitable[None]],
-    factory: Callable[[ContractScenario], AgentEngine],
-) -> None:
-    await check(factory)
+    async def _check_health_reports_known_status(self) -> None:
+        status = await self.engine_factory(_SUCCESS).health()
+        assert isinstance(status, HealthStatus), "health() must return a HealthStatus"
+        assert status.status in {"ok", "degraded", "unavailable"}, (
+            f"unknown health status {status.status!r}"
+        )
 
 
 def agent_engine_contract_suite(
@@ -411,8 +402,8 @@ def agent_engine_contract_suite(
     Raises:
         AssertionError: If a check fails; the message names the check.
     """
-    for name, check in _CONTRACT_CHECKS:
+    for name, check in AgentEngineContract(engine_factory).checks():
         try:
-            asyncio.run(_run_check(check, engine_factory))
+            asyncio.run(check())
         except AssertionError as error:
             raise AssertionError(f"contract check '{name}' failed: {error}") from error

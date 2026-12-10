@@ -7,9 +7,11 @@ from enum import StrEnum
 from typing import Self
 
 import msgspec
+from opentelemetry.trace import Span, StatusCode
 from opentelemetry.util.types import AttributeValue
 
 from loom.core.errors.summary import ErrorSummary
+from loom.core.log_names import LogField
 from loom.core.model import LoomFrozenStruct
 
 
@@ -226,6 +228,19 @@ class LifecycleEvent(LoomFrozenStruct, frozen=True, kw_only=True):
             attrs["id"] = self.id
         attrs.update({key: _as_attribute(value) for key, value in self.meta.items()})
         return attrs
+
+    def stamp_outcome(self, span: Span) -> None:
+        """Copy the outcome of this closing ``END`` or ``ERROR`` event onto *span*."""
+        if self.duration_ms is not None:
+            span.set_attribute("duration_ms", self.duration_ms)
+        if self.kind is EventKind.ERROR:
+            if self.failure is None:
+                span.set_status(StatusCode.ERROR)
+                return
+            span.set_status(StatusCode.ERROR, self.failure.describe())
+            span.add_event("exception", dict(self.failure.fields(LogField.EXCEPTION_TYPE)))
+            return
+        span.set_status(StatusCode.OK)
 
 
 __all__ = [

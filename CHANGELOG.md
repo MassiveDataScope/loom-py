@@ -11,25 +11,98 @@
     without authentication or JWT audience, and a multi-role connection no
     mechanism binds. The binding refusal now fails when the object is built (at
     composition) instead of at mount, with the same message.
-  - `mount_on` refuses an identity-bound endpoint whose path is excluded from
-    authentication, so a hand-written composition meets that refusal too;
-    `create_app` raises the same `ConfigError`, after discovery instead of before.
-  - `mount_on` refuses to mount once the application's exclusions were verified:
-    routes added after `create_app` returns are never checked against them.
   - A hand composition calling `mount_on` now gets the SQL start-up warnings,
     pointed at its own call.
   **Migration:** build `SqlExposure(sql_config, auth)` with the application's
-  resolved authentication and call `mount_on` before the exclusions are verified.
-- **http:** start-up refuses an excluded path declared by more than one top-level
-  route, a mount included, naming each route and its methods:
-  ```
-  Authentication excludes '/docs', but 2 routes declare that path: 'swagger_ui_html'
-  (GET, HEAD), 'execute_sql_analytics' (POST): the exclusion would answer every one
-  of them without any credentials. ...
-  ```
-  Authentication excludes a path for every method, so a second route at an
-  excluded path (an `auth: external` SQL endpoint at `/docs`, a `POST` beside the
-  metrics scrape) was served without credentials.
+  resolved authentication.
+- **http:** authentication is decided at the route the router matched, not by a
+  list of paths. `AuthenticationMiddleware` leaves the request's caller on the
+  scope, unverified, and never answers itself; every private route verifies it as
+  the first step of its handler, before its body is read or its use case runs, and
+  a public route never asks the mechanism.
+  - A route declared `public` is served without credentials: a token sent to it is
+    ignored, its use case runs as `ANONYMOUS`, and it keeps answering while the
+    mechanism is unavailable.
+  - `/health` reads `app.rest.health_public`, the schema and documentation pages
+    `app.rest.docs_public`, the metrics scrape `observability.prometheus.public`
+    (all default `true`); SQL endpoints are private whenever the application
+    authenticates; agent run, stream, health and A2A follow `allow_anonymous`.
+  - A request without a bearer token is answered `401` with
+    `WWW-Authenticate: Bearer`; a token the mechanism refuses with
+    `WWW-Authenticate: Bearer error="invalid_token"` (RFC 6750 §3.1). An
+    unavailable mechanism answers `503` with the generic message
+    `The service is temporarily unavailable`.
+  - `loom.http.authentication_refused` is logged by the route and carries
+    `http.route`, the route template.
+  - The mechanism is asked at most once per request, and only by a private route.
+    A middleware that wants the caller reads
+    `await RequestCaller.from_scope(scope).identity()`; `current_identity()` no longer
+    reads the caller outside a use case, and middleware configured in
+    `app.rest.middleware` now runs for refused requests too.
+  - Routes added to the application by hand are not guarded: a handler that needs
+    a caller asks `await RequestCaller.from_scope(request.scope).identity_for(template,
+    is_locked=True)` on its first line.
+  - Removed: `AuthExclusions` (`loom.http.fastapi.auth.exclusions`), the
+    `exclude_paths` argument of `AuthenticationMiddleware`, and every start-up
+    refusal that compared paths (a catch-all route capturing `/health` or the
+    schema, an excluded path declared twice, a SQL path or agent invocation path
+    excluded), and `JwtAuthMiddleware`. `exclude_paths` under `app.rest.auth`
+    or `app.rest.auth.jwt` is refused at start-up. `CompiledApi.from_kernel` and `FastAPIRouter` take a required
+    `authenticates` keyword.
+  **Migration:** declare `public` on the routes served without credentials and
+  set `health_public`, `docs_public` or `prometheus.public` instead of listing
+  paths in `exclude_paths`.
+- **ai, http:** the agent and A2A surfaces and their helpers are members of the
+  objects they read.
+  - `is_retriable(code)` and `run_error_class(code)` are `code.is_retriable` and
+    `code.error_class` on `AgentRunErrorCode`; `loom.ai` no longer exports
+    `is_retriable`.
+  - `build_agent_card(plan, config, mechanism=..., prefix=...)` is
+    `AgentCard(plan, config, mechanism, prefix).document`.
+  - `mount_agent_endpoints(app, ...)` and `mount_a2a_endpoints(app, ...)` are
+    `AgentExposure(host, config, auth, ...).mount_on(app)` and
+    `A2AExposure(host, config, plans, auth, ...).mount_on(app)`; both take the
+    application's `ResolvedAuth`.
+  - `mount_health(app, probes)` and `reject_health_collision(app)` are
+    `HealthEndpoint(probes).mount_on(app)` and `.reject_collision(app)`.
+  - From `loom.ai.transport`: `always_closed(span)` is `span.end_on_exit()`,
+    `failure_event(exc)` is `ErrorEvent.from_exception(exc)`,
+    `usage_attributes(usage)` and `annotate_usage(span, usage)` are
+    `usage.span_attributes` and `usage.annotate(span)`, `project_output(...)` is
+    `result.with_builtin_output(output_type)`, `with_projected_output(...)` is
+    `host.projected_events(name, events)`, and `result_payload(result)` is
+    `result.wire_payload`.
+  - `loom.ai.transport` moved to `loom.http.fastapi.agents.transport`, with
+    `require_caller`; `AgentHost.run_and_annotate` is `projected_run`, which
+    also projects the output.
+  - `require_authenticator` and `require_jwt_audience` are one
+    `ResolvedAuth.require_verified_callers(subject)`.
+  - `agent_engine_contract_suite` runs the checks of the new
+    `loom.testing.agents.AgentEngineContract(engine_factory)`.
+  - `loom.ai.abc.TERMINAL_EVENTS` is the one tuple of terminal stream events.
+  **Migration:** call the members above and import from the new module.
+- **http:** the `Authenticator` decides; nothing guesses from headers.
+  - `authenticate` returns an `Identity`, `None` when nothing it reads was
+    presented, raises `InvalidCredentials` for a presented credential it refuses
+    and `AuthenticationUnavailable` when it cannot decide. `JwtAuthenticator`
+    follows it; `has_authorization` is removed.
+  - A private route answers `None` with a plain `Bearer` challenge,
+    `InvalidCredentials` with `Bearer error="invalid_token"` and an outage with
+    `503`. An agent declaring `allow_anonymous` asks the mechanism too: it runs
+    anonymous only on `None`, and refuses an expired or invalid credential.
+  - The agent and A2A surfaces answer a refusal with the standard error body,
+    trace id included, through the application's error handlers.
+  - The documentation lock covers only the pages FastAPI serves: `docs_public:
+    false` starts with `docs_url: null` or `openapi_url: null`, and the
+    anonymous-schema warning lists only served paths.
+  **Migration:** an authenticator that returned `None` for a refused credential
+  raises `InvalidCredentials`.
+- **http:** one verb for the lock. `ResolvedAuth.guard` is `lock_paths`,
+  `RestConfig.guard_documentation` is `lock_documentation`, and
+  `RequestCaller.identity_for(route, is_public=...)` takes `is_locked=...`, with
+  the meaning inverted.
+  **Migration:** call `identity_for(route, is_locked=True)` where the code passed
+  `is_public=False`.
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.
@@ -64,6 +137,7 @@
 
   if TYPE_CHECKING:
       from uuid import UUID
+
 
   class GetOrder(UseCase[Order, Order]):
       async def execute(self, order_id: UUID) -> Order: ...
@@ -869,9 +943,7 @@
   operations, `public = ("list", "get")`. YAML mirrors both
   (`app.rest.interfaces.<name>.public: [list, get]` and `public: true` on a
   route). There is no interface-wide switch: a later addition to `include` is
-  never published by accident. **Declaration only: a declared public route is
-  served without credentials from a later release; until then it is
-  authenticated like any other route.** Refused at start-up:
+  never published by accident. Refused at start-up:
   - `public` naming an operation the interface does not generate (outside
     `include`, unknown, or a `/{id}` operation over a composite key), or
     `public` on an interface that generates no CRUD route;

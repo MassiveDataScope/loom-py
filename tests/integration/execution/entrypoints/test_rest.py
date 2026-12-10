@@ -1,42 +1,32 @@
 """REST routes and the REST adapter run as the request's caller, passed explicitly.
 
-The authentication middleware installs the request's caller and starts its
-delegation. Each REST entry point reads that caller once, at the boundary,
-and passes it to the executor: an unauthenticated request runs as an explicit
+Each REST entry point reads the request's caller once, at the boundary (the
+lock of a private route verifies it), and passes it to the executor, which
+starts its delegation: an unauthenticated request runs as an explicit
 ``ANONYMOUS`` caller (T02 security F3), not with no caller.
 """
 
 from __future__ import annotations
 
-import time
-from collections.abc import AsyncIterator, Callable
-from typing import Any
+from collections.abc import Callable
 
 import pytest
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import (
     Identity,
-    captured_delegation,
-    current_caller,
-    reset_identity,
-    set_identity,
 )
-from loom.core.identity.context import IdentityEvent, IdentityKey
-from loom.core.log_names import LogField
 from loom.core.observability.observability import Observability
 from loom.core.use_case.factory import UseCaseFactory
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.rest.compiler import RestInterfaceCompiler
 from loom.rest.selection import RouteSources
-from tests.helpers.delegation import acting_as, assert_new_delegation
-from tests.helpers.loggers import CapturedLog, user_hash
 
-from .doubles import ALICE, BOB, CALLERS, AcmeAuthenticator, AcmeRoutes, as_caller
+from .doubles import ALICE, CALLERS, AcmeAuthenticator, AcmeRoutes, as_caller
 
 
 @pytest.fixture
@@ -48,7 +38,9 @@ def client(factory: UseCaseFactory, compiler: UseCaseCompiler) -> Callable[..., 
         routes = RestInterfaceCompiler(compiler).compile_selection(
             RouteSources.from_interfaces(python=[AcmeRoutes]).select_routes()
         )
-        FastAPIRouter(app, factory, UseCaseExecutor(compiler), Observability.noop()).mount(routes)
+        FastAPIRouter(
+            app, factory, UseCaseExecutor(compiler), Observability.noop(), authenticates=False
+        ).mount(routes)
         return TestClient(as_caller(app, caller))  # type: ignore[arg-type]
 
     return serve
@@ -70,55 +62,26 @@ class TestRestRoute:
         }
 
 
-class TestAuthenticationMiddleware:
-    """It installs ``(caller, now + window)`` for the request, unfixed: the request starts there."""
+class TestPrivateRoute:
+    """The lock of a private route verifies the caller the use case then runs as."""
 
-    def test_installs_the_caller_with_a_delegation_of_the_configured_window(
-        self, window: float
+    def test_runs_as_the_caller_its_lock_verified(
+        self, factory: UseCaseFactory, compiler: UseCaseCompiler
     ) -> None:
-        seen: dict[str, Any] = {}
-
-        async def app(scope: Any, receive: Any, send: Any) -> None:
-            seen["caller"], seen["deadline"] = captured_delegation()
-            reset_identity(set_identity(seen["caller"]))  # unfixed: a transport may install
-            await send({"type": "http.response.start", "status": 204, "headers": []})
-            await send({"type": "http.response.body", "body": b""})
-
-        before = time.time()
-        served = AuthenticationMiddleware(app, authenticator=AcmeAuthenticator(ALICE))
-        response = TestClient(served).get("/acme")  # type: ignore[arg-type]
-
-        assert response.status_code == 204
-        assert seen["caller"] == ALICE
-        assert_new_delegation(seen["deadline"], before, window)
-
-    def test_a_dependency_replacing_the_request_caller_is_a_logged_switch(
-        self, switches: CapturedLog
-    ) -> None:
-        async def as_bob() -> AsyncIterator[None]:
-            with acting_as(BOB):
-                yield
-
-        api = FastAPI()
-
-        @api.get("/acme", dependencies=[Depends(as_bob)])
-        async def who() -> dict[str, str | None]:
-            caller = current_caller()
-            return {"caller": None if caller is None else caller.subject}
-
-        served = AuthenticationMiddleware(api, authenticator=AcmeAuthenticator(ALICE))
-        response = TestClient(served).get("/acme")  # type: ignore[arg-type]
-
-        assert response.json() == {"caller": BOB.subject}
-        [(event, fields)] = switches.events
-        assert (
-            event,
-            fields[IdentityKey.PREVIOUS_USER_HASH],
-            fields[LogField.USER_HASH],
-            fields[LogField.USE_CASE],
-        ) == (
-            IdentityEvent.CALLER_SWITCHED,
-            user_hash(ALICE.subject),
-            user_hash(BOB.subject),
-            "transport",
+        app = FastAPI()
+        routes = RestInterfaceCompiler(compiler).compile_selection(
+            RouteSources.from_interfaces(python=[AcmeRoutes]).select_routes()
         )
+        FastAPIRouter(
+            app, factory, UseCaseExecutor(compiler), Observability.noop(), authenticates=True
+        ).mount(routes)
+        served = AuthenticationMiddleware(app, authenticator=AcmeAuthenticator(ALICE))
+
+        response = TestClient(served).get("/acme/")  # type: ignore[arg-type]
+
+        assert response.json() == {
+            "built_as": ALICE.subject,
+            "runs_as": ALICE.subject,
+            "same_execution": True,
+            "ambient": ALICE.subject,
+        }

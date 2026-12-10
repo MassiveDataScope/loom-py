@@ -1,6 +1,7 @@
 """``state`` decode, its own cap and the normalised mapping (T304, T305).
 
-``_decode_state`` is the seam ``http/fastapi/agents/endpoints.py`` parses a request's
+``_AgentRunRequest.decoded_state`` is the seam ``http/fastapi/agents/endpoints.py``
+parses a request's
 raw ``state`` bytes through, exactly once, against one agent's declared
 shape (FR-008). These tests exercise it directly, without a live ASGI
 client, because the seam is a plain function with no transport dependency.
@@ -13,9 +14,10 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from loom.ai.abc import StateShape
-from loom.ai.transport import TransportError
 from loom.core.model import loom_type, msgspec_type
-from loom.http.fastapi.agents.endpoints import _decode_state
+from loom.http.fastapi.agents.endpoints import _AgentRunRequest
+from loom.http.fastapi.agents.transport import TransportError
+from loom.testing import make
 from tests.helpers.agents import OPEN_STATE_SHAPE
 
 _AGENT = "appraiser"
@@ -51,26 +53,39 @@ def _raw(payload: bytes) -> msgspec.Raw:
     Mirrors what ``_AgentRunRequest.state`` actually holds: the shared
     request decoder stops at the field without parsing it, so a value this
     function passes through may be syntactically invalid JSON — exactly the
-    case :func:`_decode_state` must still catch.
+    case :meth:`_AgentRunRequest.decoded_state` must still catch.
     """
     return msgspec.Raw(payload)
 
 
 class TestNoStateGiven:
     def test_returns_none_regardless_of_the_declared_shape(self) -> None:
-        assert _decode_state(_AGENT, _SCHEMA_SHAPE, msgspec.Raw()) is None
-        assert _decode_state(_AGENT, None, msgspec.Raw()) is None
+        assert (
+            make(_AgentRunRequest, prompt="p", state=msgspec.Raw()).decoded_state(
+                _AGENT, _SCHEMA_SHAPE
+            )
+            is None
+        )
+        assert (
+            make(_AgentRunRequest, prompt="p", state=msgspec.Raw()).decoded_state(_AGENT, None)
+            is None
+        )
 
     def test_an_explicit_json_null_is_also_no_state_given(self) -> None:
         """``_AgentRunRequest`` cannot tell an omitted field from an explicit ``null``."""
-        assert _decode_state(_AGENT, _SCHEMA_SHAPE, _raw(b"null")) is None
+        assert (
+            make(_AgentRunRequest, prompt="p", state=_raw(b"null")).decoded_state(
+                _AGENT, _SCHEMA_SHAPE
+            )
+            is None
+        )
 
 
 class TestDecodedStateAgainstNoDeclaredShape:
     def test_refuses_with_422_naming_the_agent(self) -> None:
         payload = _raw(b'{"brand": "civic"}')
         with pytest.raises(TransportError) as excinfo:
-            _decode_state(_AGENT, None, payload)
+            make(_AgentRunRequest, prompt="p", state=payload).decoded_state(_AGENT, None)
 
         assert excinfo.value.status_code == 422
         assert excinfo.value.code == "STATE_NOT_DECLARED"
@@ -93,7 +108,9 @@ class TestStateAgainstASchemaShape:
         default from the normalised one ('brand=civic, km=0'). This is the
         test that would have caught the raw-mapping design.
         """
-        state = _decode_state(_AGENT, shape, _raw(b'{"brand": "civic"}'))
+        state = make(_AgentRunRequest, prompt="p", state=_raw(b'{"brand": "civic"}')).decoded_state(
+            _AGENT, shape
+        )
 
         assert state == {"brand": "civic", "km": 0}
 
@@ -102,7 +119,7 @@ class TestStateAgainstASchemaShape:
     ) -> None:
         payload = _raw(b"not json")
         with pytest.raises(TransportError) as excinfo:
-            _decode_state(_AGENT, shape, payload)
+            make(_AgentRunRequest, prompt="p", state=payload).decoded_state(_AGENT, shape)
 
         assert excinfo.value.status_code == 422
         assert excinfo.value.code == "INVALID_STATE"
@@ -111,7 +128,7 @@ class TestStateAgainstASchemaShape:
         """The compiled decoder forbids unknown fields, matching the output side (FR-017)."""
         payload = _raw(b'{"brand": "civic", "extra": 1}')
         with pytest.raises(TransportError) as excinfo:
-            _decode_state(_AGENT, shape, payload)
+            make(_AgentRunRequest, prompt="p", state=payload).decoded_state(_AGENT, shape)
 
         assert excinfo.value.status_code == 422
         assert excinfo.value.code == "INVALID_STATE"
@@ -126,7 +143,7 @@ class TestStateAgainstASchemaShape:
         """
         payload = _raw(b"{}")
         with pytest.raises(TransportError) as excinfo:
-            _decode_state(_AGENT, _SCHEMA_SHAPE, payload)
+            make(_AgentRunRequest, prompt="p", state=payload).decoded_state(_AGENT, _SCHEMA_SHAPE)
 
         assert excinfo.value.status_code == 422
         assert excinfo.value.code == "INVALID_STATE"
@@ -134,14 +151,18 @@ class TestStateAgainstASchemaShape:
 
 class TestStateAgainstTheOpenDictShape:
     def test_decodes_a_plain_mapping_with_no_defaults_to_apply(self) -> None:
-        state = _decode_state(_AGENT, OPEN_STATE_SHAPE, _raw(b'{"anything": "goes"}'))
+        state = make(
+            _AgentRunRequest, prompt="p", state=_raw(b'{"anything": "goes"}')
+        ).decoded_state(_AGENT, OPEN_STATE_SHAPE)
 
         assert state == {"anything": "goes"}
 
     def test_malformed_bytes_are_refused_with_422(self) -> None:
         payload = _raw(b"not json")
         with pytest.raises(TransportError) as excinfo:
-            _decode_state(_AGENT, OPEN_STATE_SHAPE, payload)
+            make(_AgentRunRequest, prompt="p", state=payload).decoded_state(
+                _AGENT, OPEN_STATE_SHAPE
+            )
 
         assert excinfo.value.status_code == 422
         assert excinfo.value.code == "INVALID_STATE"

@@ -61,10 +61,12 @@ Migrating from a hand-written schema is copying the ref into the model:
 orders = FromTable("sales.orders").with_schema(OrderSchema)
 target = IntoTable("sales.customer_totals").upsert(keys=("customer_id",))
 
+
 # after
 class CustomerTotal(BaseModel):
     __tablename__ = "sales.customer_totals"
     ...
+
 
 orders = FromTable(Order)
 target = IntoTable(CustomerTotal).upsert()
@@ -125,8 +127,8 @@ Without `keys`, `upsert()` and `update()` merge on `conflict_key_of(Model)`: the
 business key, else the primary key.
 
 ```python
-IntoTable(CustomerTotal).upsert()                                    # customer_id
-IntoTable(CustomerTotal).upsert(keys=(CustomerTotal.c.orders,))      # another key
+IntoTable(CustomerTotal).upsert()  # customer_id
+IntoTable(CustomerTotal).upsert(keys=(CustomerTotal.c.orders,))  # another key
 IntoTable(CustomerTotal).update(update_only=(CustomerTotal.c.spent,))
 ```
 

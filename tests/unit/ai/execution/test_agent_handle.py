@@ -181,7 +181,7 @@ class _NativeRecordingEngine:
     """An engine whose ``native()`` records the resolved state it received.
 
     A mutation to :meth:`AgentHost.native` that passes the caller's raw
-    ``state`` straight through instead of the value ``_resolve_state``
+    ``state`` straight through instead of the value ``_AgentSlot.resolved_state``
     computed leaves every test pinning ``STATE_UNDECLARED`` alone green: that
     refusal fires whichever value is forwarded. This double is what a test
     needs to tell the two apart.

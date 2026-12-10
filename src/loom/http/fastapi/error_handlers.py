@@ -25,11 +25,12 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ExceptionHandler
 
-from loom.core.errors import BODY_FIELD
+from loom.core.errors import BODY_FIELD, CodedError, Unauthenticated
 from loom.core.errors.codes import ErrorCode
 from loom.core.log_names import LogField
 from loom.core.tracing import get_trace_id
 from loom.http.asgi import ErrorField
+from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent
 from loom.http.fastapi.response import MsgspecJSONResponse
@@ -39,6 +40,7 @@ _FALLBACK_CODE = "http_error"
 _BODY_LOCATION = "body"
 
 _logger = logging.getLogger(__name__)
+_error_mapper = HttpErrorMapper()
 
 
 def register_error_handlers(app: Starlette) -> None:
@@ -46,7 +48,9 @@ def register_error_handlers(app: Starlette) -> None:
 
     Starlette's own ``HTTPException`` (the routing ``404`` and ``405``) answers
     with FastAPI's default handler, ``Allow`` header included, on a bare
-    Starlette application too.
+    Starlette application too. A refusal of the lock every private route asks
+    (:meth:`~loom.http.auth.middleware.RequestCaller.identity_for`) answers
+    its ``401`` or ``503`` wherever it is raised, a hand-added route included.
 
     Args:
         app: Application whose exception handlers are being configured.
@@ -56,6 +60,14 @@ def register_error_handlers(app: Starlette) -> None:
     app.add_exception_handler(
         StarletteHTTPException, cast(ExceptionHandler, http_exception_handler)
     )
+    app.add_exception_handler(Unauthenticated, _handle_refused_caller)
+    app.add_exception_handler(AuthenticationUnavailable, _handle_refused_caller)
+
+
+async def _handle_refused_caller(request: Request, exc: Exception) -> Response:
+    """Answer a refused or unverifiable caller with the mapped error and its challenge."""
+    refusal = _error_mapper.response_for(cast(CodedError, exc)).to_exception(HTTPException)
+    return await _handle_http_exception(request, refusal)
 
 
 async def _handle_validation_error(request: Request, exc: Exception) -> Response:

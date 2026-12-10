@@ -12,11 +12,9 @@ from loom.composition import (
     CompositionStateError,
     Project,
     Recipe,
-    Runtime,
     create_app,
 )
 from loom.core.bootstrap import BootstrapError
-from loom.core.config.errors import ConfigError
 from loom.core.stores import LAMBDA_PROFILE
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.selection import InterfaceCompilationError
@@ -112,21 +110,11 @@ class TestLambdaRecipe:
 
         assert application.sql.config is not None
 
-    @pytest.mark.parametrize("adapter", [FastAPIRuntime, LambdaRuntime])
-    def test_an_exclusion_reaching_a_templated_route_aborts_startup(
-        self, contract_project: ProjectFactory, adapter: Callable[[], Runtime[object]]
-    ) -> None:
-        config = contract_project(exclude_paths=("/items/everything",))
-        composed = adapter()
-
-        with pytest.raises(ConfigError, match=r"served by the route '/items/\{item_id\}'"):
-            create_app(config, runtime=composed, environment=_TEST)
-
-    def test_a_route_at_a_default_exclusion_requires_a_token_on_lambda(
+    def test_a_business_route_at_the_health_path_requires_a_token_on_lambda(
         self,
         open_lambda: Callable[..., LambdaProject],
     ) -> None:
-        project = open_lambda(exclude_paths=None, health_route=True)
+        project = open_lambda(health_route=True)
 
         reply = lambda_client(project.handler)("POST", "/health")
 
@@ -135,7 +123,7 @@ class TestLambdaRecipe:
     def test_fastapi_refuses_a_route_at_its_health_path(
         self, contract_project: ProjectFactory
     ) -> None:
-        config = contract_project(exclude_paths=None, health_route=True)
+        config = contract_project(health_route=True)
         adapter = FastAPIRuntime()
 
         with pytest.raises(InterfaceCompilationError, match="reserved for the readiness route"):

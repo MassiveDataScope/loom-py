@@ -14,9 +14,12 @@ from types import MappingProxyType
 from typing import Protocol, runtime_checkable
 
 from loom.core.identity import AuthenticationMechanism, Identity
-from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 
-__all__ = ["AuthenticationUnavailable", "Authenticator", "RequestCredentials"]
+__all__ = ["AuthenticationUnavailable", "Authenticator", "InvalidCredentials", "RequestCredentials"]
+
+_AUTHORIZATION_HEADER = "authorization"
+_BEARER_SCHEME = "bearer"
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,6 +64,18 @@ class RequestCredentials:
         """
         return self.headers.get(name.lower())
 
+    @property
+    def bearer_token(self) -> str | None:
+        """The token of a ``Bearer`` ``Authorization`` header, or ``None`` without one.
+
+        Another scheme or an empty token is no bearer token (RFC 6750 §2.1).
+        """
+        scheme, _, token = (self.header(_AUTHORIZATION_HEADER) or "").strip().partition(" ")
+        token = token.strip()
+        if scheme.lower() != _BEARER_SCHEME or not token:
+            return None
+        return token
+
 
 @runtime_checkable
 class Authenticator(AuthenticationMechanism, Protocol):
@@ -68,6 +83,14 @@ class Authenticator(AuthenticationMechanism, Protocol):
 
     Implementations must be stateless with respect to the request and safe to
     share across concurrent calls: one instance serves the whole application.
+    It is asked at most once per request, the first time a route that requires
+    a caller, or an agent open to anonymous callers, resolves it.
+
+    The mechanism alone decides whether the request presented a credential:
+    loom never guesses it from a header. Its three answers are an identity,
+    ``None`` for a request presenting nothing it reads, and
+    :class:`InvalidCredentials` for a credential it refuses; it raises
+    :class:`AuthenticationUnavailable` when it cannot decide.
 
     Example::
 
@@ -77,9 +100,11 @@ class Authenticator(AuthenticationMechanism, Protocol):
 
             async def authenticate(self, credentials):
                 key = credentials.header("x-api-key")
-                owner = await self._keys.owner_of(key) if key else None
-                if owner is None:
+                if key is None:
                     return None
+                owner = await self._keys.owner_of(key)
+                if owner is None:
+                    raise InvalidCredentials()
                 return Identity(subject=owner.id, roles=owner.roles, mechanism=self.name)
     """
 
@@ -90,11 +115,14 @@ class Authenticator(AuthenticationMechanism, Protocol):
             credentials: Headers, path and peer address of the request.
 
         Returns:
-            The verified identity, or ``None`` to refuse the request.  The
-            refusal carries no reason on purpose: the response must not become
-            an oracle about which part of the credentials failed.
+            The verified identity, or ``None`` when the request presents no
+            credential this mechanism reads.
 
         Raises:
+            InvalidCredentials: When the request presented a credential and
+                the mechanism refused it. The refusal carries no reason on
+                purpose: the response must not become an oracle about which
+                part of the credential failed.
             AuthenticationUnavailable: When the credentials cannot be verified
                 right now because a dependency of the mechanism is down.
         """

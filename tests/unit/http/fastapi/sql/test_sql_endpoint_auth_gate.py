@@ -18,11 +18,9 @@ from typing import Any
 
 import msgspec
 import pytest
-from fastapi import FastAPI
 
 from loom.core.config.errors import ConfigError
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
-from loom.core.stores.sql.service import NullSqlQueryService
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.app import create_app
@@ -38,7 +36,6 @@ from tests.unit.http.fastapi.sql.doubles import (
     EXTERNAL_SETTING,
     IDENTITY_ENDPOINT,
     IDENTITY_SETTING,
-    NO_OBSERVABILITY,
     ROLE_BINDING,
     ROLELESS,
     SQL_PATH,
@@ -53,12 +50,6 @@ _UNBOUND_REFUSAL = (
     "any allowlisted role. Either configure a mechanism that provides roles (for JWT: "
     "'app.rest.auth.jwt.roles_claim'), or leave 'allowed_roles' empty and pin a single "
     "'default_role'."
-)
-
-_EXCLUDED_REFUSAL = (
-    "SQL connection 'analytics': the endpoint path {path!r} is listed in the "
-    "authentication 'exclude_paths', which would serve it without authentication. "
-    "Remove it from the exclusion list."
 )
 
 _IDENTITY_CONFIG = make(
@@ -196,80 +187,21 @@ class TestSqlEndpointAuthStartupFailures:
         with pytest.raises(ConfigError, match="Exactly one authentication mechanism"):
             create_app(config_path, authenticator=ROLE_BINDING)
 
-    @pytest.mark.parametrize(
-        ("endpoint", "jwt", "match"),
-        [
-            pytest.param(
-                IDENTITY_SETTING,
-                {"audience": None},
-                re.escape(
-                    "SQL connection 'analytics': the endpoint requires a verified caller but "
-                    "'app.rest.auth.jwt.audience' is not set."
-                ),
-                id="no-audience",
-            ),
-            pytest.param(
-                IDENTITY_SETTING,
-                {"exclude_paths": ["/docs", SQL_PATH]},
-                re.escape(_EXCLUDED_REFUSAL.format(path=SQL_PATH)),
-                id="default-path-excluded",
-            ),
-            pytest.param(
-                {**IDENTITY_SETTING, "path": "/query/analytics"},
-                {"exclude_paths": ["/query/analytics"]},
-                re.escape(_EXCLUDED_REFUSAL.format(path="/query/analytics")),
-                id="custom-path-excluded",
-            ),
-            pytest.param(
-                {**IDENTITY_SETTING, "path": "/docs"},
-                {},
-                re.escape(_EXCLUDED_REFUSAL.format(path="/docs")),
-                id="documentation-path-opened-by-default",
-            ),
-            pytest.param(
-                {**IDENTITY_SETTING, "path": "/health"},
-                {},
-                re.escape(_EXCLUDED_REFUSAL.format(path="/health")),
-                id="health-path-opened-by-default",
-            ),
-        ],
-    )
-    def test_a_jwt_that_cannot_guard_the_endpoint_fails_at_startup(
-        self,
-        endpoint: dict[str, Any],
-        jwt: dict[str, Any],
-        match: str,
-        fixture_project: ProjectFactory,
-        jwt_section: JwtSection,
-        sql_section: SqlSection,
-    ) -> None:
-        """Tokens for other services, or a path served anonymously, void the identity binding."""
-        config_path = fixture_project(
-            sql=sql_section(endpoint), rest={"auth": {"jwt": jwt_section(**jwt)}}
-        )
-
-        with pytest.raises(ConfigError, match=f"^{match}"):
-            create_app(config_path)
-
-    def test_an_external_endpoint_on_an_excluded_literal_path_fails_at_startup(
+    def test_a_jwt_without_an_audience_fails_at_startup(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
     ) -> None:
-        """A second route on an excluded path would be served without credentials too."""
+        """Tokens for other services void the identity binding."""
         config_path = fixture_project(
-            sql=sql_section({**EXTERNAL_SETTING, "path": "/docs"}),
-            rest={"auth": {"jwt": jwt_section()}},
+            sql=sql_section(IDENTITY_SETTING), rest={"auth": {"jwt": jwt_section(audience=None)}}
         )
 
         with pytest.raises(
             ConfigError,
             match="^"
             + re.escape(
-                "Authentication excludes '/docs', but 2 routes declare that path: "
-                "'swagger_ui_html' (GET, HEAD), 'execute_sql_analytics' (POST): the exclusion "
-                "would answer every one of them without any credentials. Remove it from "
-                "'exclude_paths', or declare the other routes under another path."
-            )
-            + "$",
+                "SQL connection 'analytics': the endpoint requires a verified caller but "
+                "'app.rest.auth.jwt.audience' is not set."
+            ),
         ):
             create_app(config_path)
 
@@ -314,30 +246,6 @@ class TestSqlExposureRefusals:
 
         assert str(refused.value) == _UNBOUND_REFUSAL.format(
             reason="the 'accepting' authentication mechanism provides none"
-        )
-
-    def test_mount_refuses_an_identity_endpoint_whose_path_is_excluded(
-        self, sql_app: SqlApp
-    ) -> None:
-        """The exclusions are read when the endpoint is mounted, in every composition root."""
-        with pytest.raises(ConfigError) as refused:
-            sql_app(_IDENTITY_CONFIG, authenticator=ROLE_BINDING, excluded=(SQL_PATH,))
-
-        assert str(refused.value) == _EXCLUDED_REFUSAL.format(path=SQL_PATH)
-
-    def test_mount_after_the_exclusions_were_verified_is_refused(self) -> None:
-        """A route added once ``verify`` ran would never be checked against the exclusions."""
-        auth = ResolvedAuth.unauthenticated()
-        app = FastAPI()
-        auth.exclusions.verify(app)
-        exposure = SqlExposure(make_sql_config(analytics=EXTERNAL_CONNECTION), auth)
-
-        with pytest.raises(ConfigError) as refused:
-            exposure.mount_on(app, NullSqlQueryService(), NO_OBSERVABILITY)
-
-        assert str(refused.value) == (
-            "Authentication exclusions are closed once verified: SQL endpoints mounted now "
-            "would not be checked against them."
         )
 
 

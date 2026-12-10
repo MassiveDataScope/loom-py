@@ -48,7 +48,7 @@ INDIRECT_CALLS: Mapping[str, tuple[str, ...]] = {
         "tests/integration/ai/test_capabilities.py::"
         "test_refuses_a_plan_granting_use_cases_when_the_container_holds_no_invoker",
     ),
-    "ai/config.py::_validate_remote_url": (
+    "ai/config.py::issues": (
         "tests/unit/ai/test_config.py::test_fails_with_mcp_url_invalid_when_the_url_is_not_safe",
         "tests/unit/ai/test_config.py::test_fails_with_a2a_url_invalid_when_the_url_is_not_safe",
     ),

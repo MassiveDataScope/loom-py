@@ -28,9 +28,9 @@ from loom.ai.abc import (
 )
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.event import AiEvent
-from loom.ai.transport import HEARTBEAT_FRAME
 from loom.core.identity import Identity
 from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
+from loom.http.fastapi.agents.transport import HEARTBEAT_FRAME
 from tests.helpers.ai import DEFAULT_USAGE, ScriptedEngine, TimeoutWithContext
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.sse import SseBody, SseFrame
@@ -243,14 +243,8 @@ class TestInBandFailure:
 class TestDispatchWithoutReflection:
     """The encoder dispatches on the event class, never on reflection (T084)."""
 
-    def test_dispatches_by_class_when_encoding(self) -> None:
-        """The module-level dispatch map covers exactly the five event types."""
-        expected = {TextDeltaEvent, ToolCallEvent, ToolResultEvent, ErrorEvent, FinalEvent}
-
-        assert set(streaming_module._DISPATCH) == expected
-
     def test_uses_no_isinstance_when_encoding(self) -> None:
-        """No ``isinstance`` chain in the module: dispatch is a map lookup."""
+        """No ``isinstance`` chain in the module: the frame name is the event's own tag."""
         source = Path(str(streaming_module.__file__)).read_text(encoding="utf-8")
 
         assert "isinstance(" not in source

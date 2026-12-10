@@ -29,15 +29,6 @@ from loom.http.auth.keys import (
     KeySet,
 )
 
-DEFAULT_EXCLUDE_PATHS: tuple[str, ...] = (
-    "/docs",
-    "/redoc",
-    "/openapi.json",
-    "/metrics",
-    "/health",
-)
-"""Paths served without authentication unless the application says otherwise."""
-
 MAX_LEEWAY_SECONDS: Final = 300
 """Largest clock-skew tolerance a verifier accepts: RFC 7519 §4.1.4 asks for a
 small leeway, and a larger one quietly extends every token's lifetime."""
@@ -153,7 +144,7 @@ class _PublicKeys:
 
 
 class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """Validated settings for :class:`~loom.http.auth.middleware.JwtAuthMiddleware`.
+    """Validated settings of the JWT verifier, :class:`~loom.http.auth.jwt.JwtAuthenticator`.
 
     Binds from the ``app.rest.auth.jwt`` config section.  Validation runs on
     construction (fail-fast): exactly one key source, each algorithm fit for
@@ -186,7 +177,6 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             case-insensitively and without an ``application/`` prefix; empty
             accepts any. Set ``("at+jwt",)`` for an RFC 9068 access-token IdP,
             so an ID token cannot pass as an access token.
-        exclude_paths: Exact request paths that bypass authentication.
         roles_claim: Name of the verified claim carrying the roles the caller
             is authorized to use.  Consumed by the SQL endpoint: the effective
             roles are the claim values intersected with the connection
@@ -217,7 +207,6 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
     issuer: str | None = None
     leeway_seconds: int = 0
     accepted_types: tuple[str, ...] = ()
-    exclude_paths: tuple[str, ...] = DEFAULT_EXCLUDE_PATHS
     roles_claim: str | None = None
 
     def __repr__(self) -> str:
@@ -230,7 +219,6 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             f" issuer={self.issuer!r},"
             f" leeway_seconds={self.leeway_seconds!r},"
             f" accepted_types={self.accepted_types!r},"
-            f" exclude_paths={self.exclude_paths!r},"
             f" roles_claim={self.roles_claim!r})"
         )
 
@@ -241,7 +229,6 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
         *,
         previous_keys: Mapping[str, JwtPublicKey] | None = None,
         leeway_seconds: int = 0,
-        exclude_paths: tuple[str, ...] = DEFAULT_EXCLUDE_PATHS,
     ) -> JwtAuthConfig:
         """Build the verifier of the tokens *issuer* mints.
 
@@ -257,7 +244,6 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
                 for one rotation window, each with its own algorithm. Reusing
                 ``issuer.kid`` is refused: the derived key cannot be overridden.
             leeway_seconds: Clock-skew tolerance, at most :data:`MAX_LEEWAY_SECONDS`.
-            exclude_paths: Exact request paths that bypass authentication.
 
         Returns:
             A validated ``JwtAuthConfig``.
@@ -275,7 +261,6 @@ class JwtAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             roles_claim=issuer.roles_claim,
             accepted_types=(issuer.typ,) if issuer.typ else (),
             leeway_seconds=leeway_seconds,
-            exclude_paths=exclude_paths,
         )
 
     @property
@@ -432,12 +417,10 @@ class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
     Attributes:
         jwt: The built-in JWT verifier's settings.
         custom: Whether the authenticator is supplied in code, to ``create_app``.
-        exclude_paths: Exact request paths served without authentication.
     """
 
     jwt: JwtAuthConfig | None = None
     custom: bool = False
-    exclude_paths: tuple[str, ...] = DEFAULT_EXCLUDE_PATHS
 
     def require_declared_mechanism(self, authenticator: Authenticator | None) -> None:
         """Refuse a mechanism this section does not name, or names twice.
@@ -472,7 +455,6 @@ class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
 
 
 __all__ = [
-    "DEFAULT_EXCLUDE_PATHS",
     "MAX_ISSUER_TTL_SECONDS",
     "MAX_LEEWAY_SECONDS",
     "RESERVED_CLAIMS",

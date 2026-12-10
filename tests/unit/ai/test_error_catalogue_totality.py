@@ -37,13 +37,13 @@ _DEFAULT_500_CODES: frozenset[AgentRunErrorCode] = frozenset(
         AgentRunErrorCode.TOOL_DECODE_FAILED,
         AgentRunErrorCode.TOOL_CALL_FAILED,
         # Not a 503: that status is retried by default, and the interrupted
-        # call may already have run (is_retriable(MCP_CALL_INTERRUPTED) is False).
+        # call may already have run (MCP_CALL_INTERRUPTED.is_retriable is False).
         AgentRunErrorCode.MCP_CALL_INTERRUPTED,
         AgentRunErrorCode.AGENT_CALL_CYCLE,
         AgentRunErrorCode.AGENT_CALL_TOO_DEEP,
         AgentRunErrorCode.AGENT_RUN_SHAPE_WITH_HOOK,
         # Kept out of the 503s despite its INFRASTRUCTURE class: 503 is
-        # retried by default, and is_retriable(COST_NOT_MEASURABLE) is
+        # retried by default, and COST_NOT_MEASURABLE.is_retriable is
         # False (see errors.py).
         AgentRunErrorCode.COST_NOT_MEASURABLE,
     }
@@ -52,7 +52,7 @@ _DEFAULT_500_CODES: frozenset[AgentRunErrorCode] = frozenset(
 
 class TestErrorCatalogueTotality:
     def test_every_run_error_class_is_mapped(self) -> None:
-        """``run_error_class`` raises ``KeyError`` for a code it does not know."""
+        """``AgentRunErrorCode.error_class`` raises ``KeyError`` for a code it does not know."""
         assert set(_RUN_ERROR_CLASSES) == set(AgentRunErrorCode)
 
     def test_every_a2a_detail_is_mapped(self) -> None:

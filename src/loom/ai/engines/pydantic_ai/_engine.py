@@ -57,7 +57,7 @@ from loom.ai.engines.pydantic_ai._history import (
     run_kwargs,
 )
 from loom.ai.engines.pydantic_ai._output import decode_output
-from loom.ai.errors import AgentRunError, AgentRunErrorCode, is_retriable
+from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.event import AiEvent, AiKey
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
@@ -261,7 +261,7 @@ class PydanticAIEngine:
         """Run the agent, streaming events decoded into *output_type* for this call only.
 
         An optional engine capability, read with ``getattr`` by
-        :func:`~loom.ai.execution._lifecycle._open_engine_stream`. pydantic-ai
+        :meth:`~loom.ai.execution._lifecycle._AgentSlot.open_stream`. pydantic-ai
         validates the answer against *output_type*; loom's own output check
         of a ``msgspec.Struct`` plan is skipped.
 
@@ -401,7 +401,7 @@ class PydanticAIEngine:
         """
         if self._plan.capabilities:
             return False
-        return is_retriable(code) and attempt + 1 < self._attempts
+        return code.is_retriable and attempt + 1 < self._attempts
 
     def _record(self, code: AgentRunErrorCode | None) -> None:
         """Record this attempt's outcome; the single writer of :attr:`_last_failure`.
@@ -683,7 +683,7 @@ class PydanticAIEngine:
         Raises:
             AgentRunError: ``COST_NOT_MEASURABLE``, propagated to
                 :meth:`_events` exactly as any other attempt failure — but
-                never retried, because :func:`~loom.ai.errors.is_retriable`
+                never retried, because :attr:`~loom.ai.errors.AgentRunErrorCode.is_retriable`
                 excludes it.
         """
         unpriced = self._apply_unpriced_spend_policy(result)

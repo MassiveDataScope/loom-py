@@ -140,8 +140,14 @@ class _HarnessRuntime:
         )
 
     def mount(self, application: Application) -> FastAPI:
-        """Mount the routes on *application*'s kernel; each request returns once its jobs ran."""
-        api = CompiledApi.from_kernel(application.kernel, self._routes, defaults=self._defaults)
+        """Mount the routes on *application*'s kernel; each request returns once its jobs ran.
+
+        The harness authenticates no one: a route runs as the identity a
+        test's middleware installs, public or not.
+        """
+        api = CompiledApi.from_kernel(
+            application.kernel, self._routes, authenticates=False, defaults=self._defaults
+        )
         app = api.mount_fastapi(
             observability=application.observability,
             middleware=self._middleware,

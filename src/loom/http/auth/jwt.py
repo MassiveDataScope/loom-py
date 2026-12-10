@@ -21,6 +21,7 @@ from loom.core.errors.summary import ErrorSummary
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX, Identity
 from loom.http.auth.abc import RequestCredentials
 from loom.http.auth.config import ATTRIBUTE_CLAIM_PREFIX, RESERVED_CLAIMS, JwtAuthConfig
+from loom.http.auth.errors import InvalidCredentials
 from loom.http.auth.issuer import JwtIssuer as JwtIssuer
 from loom.http.auth.keys import FixedKey, Key, load_pyjwt
 from loom.http.event import HttpEvent
@@ -30,8 +31,6 @@ _logger = logging.getLogger(__name__)
 MECHANISM_NAME = "jwt"
 """Label recorded on every identity this mechanism issues."""
 
-_AUTHORIZATION_HEADER = "authorization"
-_BEARER_SCHEME = "bearer"
 _SUBJECT_CLAIM = "sub"
 
 
@@ -95,16 +94,21 @@ class JwtAuthenticator:
             credentials: Headers and path of the request.
 
         Returns:
-            The verified identity, or ``None`` when the header is absent, uses
-            another scheme, or the token fails verification.
+            The verified identity, or ``None`` when the request presents no
+            ``Bearer`` token.
+
+        Raises:
+            InvalidCredentials: When the token fails verification or names no
+                subject.
         """
-        token = _bearer_token(credentials.header(_AUTHORIZATION_HEADER))
+        token = credentials.bearer_token
         if token is None:
             return None
         claims = self._decode(token)
-        if claims is None:
-            return None
-        return self._to_identity(claims)
+        identity = None if claims is None else self._to_identity(claims)
+        if identity is None:
+            raise InvalidCredentials()
+        return identity
 
     def _decode(self, token: str) -> Mapping[str, Any] | None:
         key = self._key_for(token)
@@ -169,9 +173,23 @@ class JwtAuthenticator:
         return Identity(
             subject=subject,
             roles=self._roles(claims),
-            attributes=_attributes(claims, self._excluded_claims),
+            attributes=self._attributes(claims),
             mechanism=MECHANISM_NAME,
         )
+
+    def _attributes(self, claims: Mapping[str, Any]) -> dict[str, str]:
+        """Project the caller-describing claims onto identity attributes.
+
+        Only string-valued custom claims cross: structured claims would smuggle
+        unverifiable shapes into a domain value object, and the registered
+        claims and the roles claim describe the token rather than the caller.
+        """
+        crossing = {
+            name: value
+            for name, value in claims.items()
+            if name not in self._excluded_claims and isinstance(value, str)
+        }
+        return _unreserved(_unprefixed(crossing))
 
     def _roles(self, claims: Mapping[str, Any]) -> tuple[str, ...]:
         """The roles the configured claim grants; none when no roles claim is configured."""
@@ -194,17 +212,6 @@ def _media_type(kind: str) -> str:
     return rest if "/" not in rest else lowered
 
 
-def _bearer_token(header: str | None) -> str | None:
-    """Return the ``Bearer`` token carried by an ``Authorization`` header."""
-    if header is None:
-        return None
-    scheme, _, token = header.strip().partition(" ")
-    token = token.strip()
-    if scheme.lower() != _BEARER_SCHEME or not token:
-        return None
-    return token
-
-
 def _roles_from_claim(value: Any) -> tuple[str, ...]:
     """Read the roles claim as ``str`` or ``list[str]``, refusing anything else.
 
@@ -221,21 +228,6 @@ def _roles_from_claim(value: Any) -> tuple[str, ...]:
 def _is_role(item: Any) -> bool:
     """A non-empty string: the only shape a role takes."""
     return isinstance(item, str) and bool(item)
-
-
-def _attributes(claims: Mapping[str, Any], excluded: frozenset[str]) -> dict[str, str]:
-    """Project the caller-describing claims onto identity attributes.
-
-    Only string-valued custom claims cross: structured claims would smuggle
-    unverifiable shapes into a domain value object, and the registered claims
-    describe the token rather than the caller.
-    """
-    crossing = {
-        name: value
-        for name, value in claims.items()
-        if name not in excluded and isinstance(value, str)
-    }
-    return _unreserved(_unprefixed(crossing))
 
 
 def _unprefixed(crossing: Mapping[str, str]) -> dict[str, str]:

@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from starlette.applications import Starlette
+from starlette.routing import Route
 
 from loom.core.checks import silenced_checks
 from loom.core.config.errors import ConfigError
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
-from loom.http.auth.middleware import AuthenticationMiddleware
-from loom.http.fastapi.auth.exclusions import AuthExclusions
+from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
 
 if TYPE_CHECKING:
@@ -28,19 +29,16 @@ class ResolvedAuth:
     Args:
         authenticator: Mechanism authenticating callers, or ``None`` when the
             application configures none.
-        exclusions: Paths served without authentication; the one list the
-            middleware, every surface and the startup checks read.
         jwt_config: JWT settings when the built-in mechanism is the one in use.
     """
 
     authenticator: Authenticator | None
-    exclusions: AuthExclusions
     jwt_config: JwtAuthConfig | None
 
     @classmethod
     def unauthenticated(cls) -> ResolvedAuth:
         """The resolution of an application that declares no authentication mechanism."""
-        return cls(authenticator=None, exclusions=AuthExclusions(()), jwt_config=None)
+        return cls(authenticator=None, jwt_config=None)
 
     @classmethod
     def from_config(
@@ -65,18 +63,15 @@ class ResolvedAuth:
         jwt_cfg = auth_cfg.jwt
         auth_cfg.require_declared_mechanism(authenticator)
         if authenticator is not None:
-            return cls(
-                authenticator=authenticator,
-                exclusions=AuthExclusions.from_config(auth_cfg.exclude_paths),
-                jwt_config=None,
-            )
+            return cls(authenticator=authenticator, jwt_config=None)
         if jwt_cfg is not None:
-            return cls(
-                authenticator=JwtAuthenticator(jwt_cfg),
-                exclusions=AuthExclusions.from_config(jwt_cfg.exclude_paths),
-                jwt_config=jwt_cfg,
-            )
+            return cls(authenticator=JwtAuthenticator(jwt_cfg), jwt_config=jwt_cfg)
         return cls.unauthenticated()
+
+    @property
+    def authenticates(self) -> bool:
+        """Whether the application verifies its callers: only then does a private route refuse."""
+        return self.authenticator is not None
 
     def mount(self, app: Starlette) -> None:
         """Mount :class:`AuthenticationMiddleware` when a mechanism is configured.
@@ -85,13 +80,38 @@ class ResolvedAuth:
         and 401 bodies carry a trace id. A missing ``pyjwt`` extra surfaces at app
         startup as an ``ImportError`` with an install hint (fail-closed).
         """
-        if self.authenticator is None:
+        if not self.authenticates:
             return
         app.add_middleware(
-            AuthenticationMiddleware,
-            authenticator=self.authenticator,
-            exclude_paths=self.exclusions,
+            AuthenticationMiddleware, authenticator=cast(Authenticator, self.authenticator)
         )
+
+    def lock_paths(self, app: Starlette, paths: Collection[str], *, is_public: bool) -> None:
+        """Lock the routes of *app* at *paths*, so each verifies its caller before it answers.
+
+        For the surfaces loom mounts with no handler of its own to put the
+        lock in: health, metrics and documentation. Nothing changes for a
+        public surface or in an application that authenticates no one.
+
+        Args:
+            app: The application the routes are mounted on.
+            paths: The route templates of the surface.
+            is_public: The surface's own ``public`` setting.
+
+        Raises:
+            ConfigError: When a path names no route of *app*, which would
+                leave it unlocked.
+        """
+        if is_public or not self.authenticates:
+            return
+        locked: set[str] = set()
+        for route in app.router.routes:
+            if isinstance(route, Route) and route.path in paths:
+                route.app = RequestCaller.locked_app(route.app, route.path)
+                locked.add(route.path)
+        unmatched = sorted(set(paths) - locked)
+        if unmatched:
+            raise ConfigError(f"No route to lock at {', '.join(unmatched)}.")
 
     def require_deployed_claims(self, ctx: ConfigContext, environment: Environment) -> None:
         """Refuse a deployed JWT verifier whose resolved ``aud`` or ``iss`` is unset.
@@ -123,43 +143,34 @@ class ResolvedAuth:
                     f"set it, or list {check} under checks.silenced."
                 )
 
-    def require_authenticator(self, subject: str) -> Authenticator:
-        """Return the mechanism that verifies the callers of ``subject``.
-
-        Args:
-            subject: What is being gated, formatted for the message, for
-                example ``"SQL connection 'analytics'"``.
-
-        Raises:
-            ConfigError: When the application configures no authentication.
-        """
-        if self.authenticator is not None:
-            return self.authenticator
-        raise ConfigError(
-            f"{subject}: the endpoint requires a verified caller but the "
-            "application configures no authentication. Add the 'app.rest.auth.jwt' section "
-            "or pass create_app(authenticator=...)."
-        )
-
-    def require_jwt_audience(self, subject: str) -> None:
-        """Refuse a JWT verifier without a validated ``aud`` for ``subject``.
+    def require_verified_callers(self, subject: str) -> Authenticator:
+        """Return the mechanism that verifies the callers of ``subject``, refusing a weak one.
 
         Args:
             subject: What is being gated, formatted for the message, for
                 example ``"SQL connection 'analytics'"`` or ``"Agent 'analyst'"``.
 
         Raises:
-            ConfigError: When the JWT mechanism is in use and sets no audience.
+            ConfigError: When the application configures no authentication,
+                or when the JWT mechanism is in use and sets no audience:
+                without a validated ``aud`` any token signed by the same key
+                would be accepted as that verified caller.
         """
-        if self.jwt_config is None or self.jwt_config.audience is not None:
-            return
-        raise ConfigError(
-            f"{subject}: the endpoint requires a verified caller but "
-            "'app.rest.auth.jwt.audience' is not set. Without a validated 'aud' any "
-            "token signed by the same key — including tokens minted for another "
-            "service — would be accepted as that verified caller, with whatever "
-            "claims it carries."
-        )
+        if not self.authenticates:
+            raise ConfigError(
+                f"{subject}: the endpoint requires a verified caller but the "
+                "application configures no authentication. Add the 'app.rest.auth.jwt' section "
+                "or pass create_app(authenticator=...)."
+            )
+        if self.jwt_config is not None and self.jwt_config.audience is None:
+            raise ConfigError(
+                f"{subject}: the endpoint requires a verified caller but "
+                "'app.rest.auth.jwt.audience' is not set. Without a validated 'aud' any "
+                "token signed by the same key — including tokens minted for another "
+                "service — would be accepted as that verified caller, with whatever "
+                "claims it carries."
+            )
+        return cast(Authenticator, self.authenticator)
 
     def roles_source_detail(self, bound_mechanism: str | None) -> str:
         """Name the JWT claim carrying the roles, when the JWT mechanism binds them.

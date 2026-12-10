@@ -11,6 +11,7 @@ capability handle stay inside the process.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Final
 
 from loom.ai.compiler import AgentPlan
@@ -73,8 +74,8 @@ def agent_url(base_url: str, name: str, *, prefix: str = DEFAULT_A2A_PREFIX) -> 
 def card_path(name: str, *, prefix: str = DEFAULT_A2A_PREFIX) -> str:
     """Build the well-known path serving one agent's card.
 
-    The path is per agent so the authentication exclusion registered for it
-    matches the card alone and never the invocation surface.
+    The path is per agent and answers without credentials; the invocation
+    surface beside it locks itself.
 
     Args:
         name: Agent name.
@@ -86,23 +87,9 @@ def card_path(name: str, *, prefix: str = DEFAULT_A2A_PREFIX) -> str:
     return f"{prefix}/{name}/.well-known/agent-card.json"
 
 
-def _skill(plan: AgentPlan) -> Mapping[str, object]:
-    return {
-        "id": plan.name,
-        "name": plan.name,
-        "description": plan.description,
-        "tags": list(SKILL_TAGS),
-    }
-
-
-def build_agent_card(
-    plan: AgentPlan,
-    config: A2AConfig,
-    *,
-    mechanism: str | None,
-    prefix: str = DEFAULT_A2A_PREFIX,
-) -> Mapping[str, object]:
-    """Project a compiled agent into its public A2A agent card.
+@dataclass(frozen=True, slots=True)
+class AgentCard:
+    """The public A2A agent card of one compiled agent.
 
     Only the agent's identity, its endpoint, the modes actually served and the
     security scheme in use are published. Instructions, model binding, region,
@@ -115,22 +102,36 @@ def build_agent_card(
             one with no A2A representation, publishes no security scheme.
         prefix: Path prefix the A2A surface is mounted under.
 
-    Returns:
-        The agent card, ready to be serialised as JSON.
-
     Example::
 
-        card = build_agent_card(plan, config, mechanism="jwt")
+        document = AgentCard(plan, config, mechanism="jwt").document
     """
-    return {
-        "protocolVersion": PROTOCOL_VERSION,
-        "name": plan.name,
-        "description": plan.description,
-        "url": agent_url(config.base_url.reveal(), plan.name, prefix=prefix),
-        "version": str(plan.spec_version),
-        "capabilities": dict(_TRANSPORT_CAPABILITIES),
-        "defaultInputModes": list(_INPUT_MODES),
-        "defaultOutputModes": list(_OUTPUT_MODES),
-        "skills": [_skill(plan)],
-        "securitySchemes": _security_schemes(mechanism),
-    }
+
+    plan: AgentPlan
+    config: A2AConfig
+    mechanism: str | None
+    prefix: str = DEFAULT_A2A_PREFIX
+
+    @property
+    def document(self) -> Mapping[str, object]:
+        """The card, ready to be serialised as JSON."""
+        plan = self.plan
+        return {
+            "protocolVersion": PROTOCOL_VERSION,
+            "name": plan.name,
+            "description": plan.description,
+            "url": agent_url(self.config.base_url.reveal(), plan.name, prefix=self.prefix),
+            "version": str(plan.spec_version),
+            "capabilities": dict(_TRANSPORT_CAPABILITIES),
+            "defaultInputModes": list(_INPUT_MODES),
+            "defaultOutputModes": list(_OUTPUT_MODES),
+            "skills": [
+                {
+                    "id": plan.name,
+                    "name": plan.name,
+                    "description": plan.description,
+                    "tags": list(SKILL_TAGS),
+                }
+            ],
+            "securitySchemes": _security_schemes(self.mechanism),
+        }

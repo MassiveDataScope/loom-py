@@ -7,12 +7,12 @@ published and no endpoint exists.
 | Direction | What it means | Status |
 |---|---|---|
 | **Outbound** | your agent delegates to a remote agent (`kind: a2a` capability) | wired end to end |
-| **Inbound** | other agents call *your* agent, and read its card | the surface exists; mounting it is a manual `mount_a2a_endpoints` call |
+| **Inbound** | other agents call *your* agent, and read its card | the surface exists; mounting it is a manual `A2AExposure(...).mount_on(app)` call |
 
 ```{admonition} Inbound mounting is not automatic yet
 :class: warning
 `create_app` wires the HTTP surface (`/run`, `/stream`, `/health`) but does
-**not** yet call `mount_a2a_endpoints`. Publishing an agent over A2A today
+**not** yet mount `A2AExposure`. Publishing an agent over A2A today
 means calling it yourself against the app you built. This is tracked work,
 not a design decision — the projection, the card and the server are complete
 and tested; only the automatic wiring in `auto.py` is outstanding.
@@ -140,8 +140,7 @@ direction for a decision this consequential.
 
 Served per agent at `{prefix}/{name}/.well-known/agent-card.json` — `/a2a` by
 default. The path is **per agent** rather than at the deployment root, because
-`expose` is a list and one root path cannot serve N agents. It is also what lets
-the authentication exclusion match the card alone.
+`expose` is a list and one root path cannot serve N agents.
 
 ```json
 {
@@ -301,12 +300,13 @@ you already run**, unchanged. The agent layer defines no authentication of its
 own. An A2A caller is an identity like any other, and an anonymous one is
 refused unless that specific agent opted out.
 
-**Only the card is unauthenticated.** `mount_a2a_endpoints` registers the
-well-known card path as the sole authentication exclusion, and start-up fails if
-the deployment excludes any other path under the A2A or agents prefix.
-Exclusions are matched as **exact strings**, so a hand-written `/a2a` exclusion
-would silently open the entire invocation surface — which is why the guard
-exists rather than trusting the deployment to write the narrow one.
+**Only the card is unauthenticated.** The card route never asks for a caller;
+the JSON-RPC route asks the same lock every private route asks, before it reads
+the body, and answers a refusal with the same `401` or `503`. An agent whose
+endpoint sets `allow_anonymous` asks the mechanism too: it runs as `ANONYMOUS`
+only when the caller presents nothing, and still refuses a credential the
+mechanism refuses. No path list decides it, so no setting can open the
+invocation surface by accident.
 
 ### Untrusted input
 

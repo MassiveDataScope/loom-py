@@ -8,10 +8,9 @@ from typing import Any
 
 import httpx
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from loom.core.identity import current_identity
 from loom.core.model.redaction import Secret
 from loom.http.auth.abc import Authenticator, RequestCredentials
 from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
@@ -19,53 +18,49 @@ from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.issuer import JwtIssuer
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.keys import JwtAlgorithm
-from loom.http.auth.middleware import AuthenticationMiddleware, JwtAuthMiddleware
+from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
+from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE, TEST_ISSUER
-from tests.helpers.asgi import AsgiRecorder, RecordingApp, http_scope
+from tests.helpers.asgi import http_scope
 from tests.helpers.authenticators import (
     SUBJECT_HEADER,
     FailingAuthenticator,
     HeaderAuthenticator,
-    RefusingAuthenticator,
 )
 from tests.helpers.loggers import CapturedLog
 from tests.unit.http.auth.doubles import (
     AUTH_LOGGER,
-    GUARDED_PATH,
     JWT_LOGGER,
     KID,
+    LOCKED_PATH,
     OPEN_PATH,
     OUTAGE,
     Bearer,
-    GuardedApp,
-    GuardedCall,
-    GuardedGet,
+    CallerOf,
     IdentityApp,
     IssuerConfig,
     JwtGet,
     KeyMaterial,
+    LockedGet,
+    LockedRouteApp,
     Verifier,
 )
 from tests.unit.http.doubles import ROLES_CLAIM, AsgiClient
 
 
 @pytest.fixture
-def middleware() -> AuthenticationMiddleware:
-    """The authentication middleware refusing every caller in front of :func:`RecordingApp()`."""
-    return AuthenticationMiddleware(RecordingApp(), authenticator=RefusingAuthenticator())
-
-
-@pytest.fixture
 def identity_app() -> IdentityApp:
-    """Build a fresh app whose guarded route answers with the identity it ran as."""
+    """Build a fresh app whose private route answers with the identity the lock verified."""
 
     def build() -> FastAPI:
         app = FastAPI()
+        register_error_handlers(app)
 
-        @app.get(GUARDED_PATH)
-        async def who() -> dict[str, Any]:
-            identity = current_identity()
+        @app.get(LOCKED_PATH)
+        async def who(request: Request) -> dict[str, Any]:
+            caller = RequestCaller.from_scope(request.scope)
+            identity = await caller.identity_for(LOCKED_PATH, is_locked=True)
             return {
                 "subject": identity.subject,
                 "roles": list(identity.roles),
@@ -79,28 +74,23 @@ def identity_app() -> IdentityApp:
 
 
 @pytest.fixture
-def guarded_app(identity_app: IdentityApp) -> GuardedApp:
-    def build(authenticator: Authenticator, *, exclude_paths: tuple[str, ...] = ()) -> FastAPI:
+def locked_route_app(identity_app: IdentityApp) -> LockedRouteApp:
+    def build(authenticator: Authenticator) -> FastAPI:
         app = identity_app()
 
         @app.get(OPEN_PATH)
-        async def health() -> dict[str, str]:
-            return {"subject": current_identity().subject}
+        async def health(request: Request) -> dict[str, str]:
+            caller = RequestCaller.from_scope(request.scope)
+            return {"subject": (await caller.identity_for(OPEN_PATH, is_locked=False)).subject}
 
-        @app.get("/boom")
-        async def boom() -> dict[str, str]:
-            raise RuntimeError("handler exploded")
-
-        app.add_middleware(
-            AuthenticationMiddleware, authenticator=authenticator, exclude_paths=exclude_paths
-        )
+        app.add_middleware(AuthenticationMiddleware, authenticator=authenticator)
         return app
 
     return build
 
 
 @pytest.fixture
-def guarded_get(asgi_client: AsgiClient) -> GuardedGet:
+def locked_get(asgi_client: AsgiClient) -> LockedGet:
     async def get(app: FastAPI, path: str, subject: str | None = None) -> httpx.Response:
         headers = {} if subject is None else {SUBJECT_HEADER: subject}
         async with asgi_client(app, raise_app_exceptions=False) as client:
@@ -110,27 +100,28 @@ def guarded_get(asgi_client: AsgiClient) -> GuardedGet:
 
 
 @pytest.fixture
-def guarded_call(trace_id: str) -> GuardedCall:
-    async def call(authenticator: Authenticator, *headers: tuple[bytes, bytes]) -> AsgiRecorder:
-        middleware = AuthenticationMiddleware(RecordingApp(), authenticator=authenticator)
-        recorder = AsgiRecorder()
-        await recorder.call(middleware, http_scope(path=GUARDED_PATH, headers=list(headers)))
-        return recorder
+def caller_of() -> CallerOf:
+    def caller(authenticator: Authenticator, *headers: tuple[bytes, bytes]) -> RequestCaller:
+        return RequestCaller(authenticator, http_scope(path=LOCKED_PATH, headers=list(headers)))
 
-    return call
+    return caller
 
 
 @pytest.fixture
-async def refused_response(guarded_app: GuardedApp, guarded_get: GuardedGet) -> httpx.Response:
-    """The answer to an anonymous request on the guarded route."""
-    return await guarded_get(guarded_app(HeaderAuthenticator()), GUARDED_PATH)
+async def refused_response(
+    locked_route_app: LockedRouteApp, locked_get: LockedGet
+) -> httpx.Response:
+    """The answer to an anonymous request on the locked route."""
+    return await locked_get(locked_route_app(HeaderAuthenticator()), LOCKED_PATH)
 
 
 @pytest.fixture
-async def outage_response(guarded_app: GuardedApp, guarded_get: GuardedGet) -> httpx.Response:
-    """The answer on the guarded route while the mechanism reports :data:`OUTAGE`."""
+async def outage_response(
+    locked_route_app: LockedRouteApp, locked_get: LockedGet
+) -> httpx.Response:
+    """The answer on the locked route while the mechanism reports :data:`OUTAGE`."""
     authenticator = FailingAuthenticator(AuthenticationUnavailable(OUTAGE))
-    return await guarded_get(guarded_app(authenticator), GUARDED_PATH)
+    return await locked_get(locked_route_app(authenticator), LOCKED_PATH)
 
 
 @pytest.fixture
@@ -180,10 +171,10 @@ def issuer_config() -> IssuerConfig:
 @pytest.fixture
 def jwt_get(identity_app: IdentityApp) -> JwtGet:
     def get(
-        config: JwtAuthConfig, authorization: str | None = None, path: str = GUARDED_PATH
+        config: JwtAuthConfig, authorization: str | None = None, path: str = LOCKED_PATH
     ) -> httpx.Response:
         app = identity_app()
-        app.add_middleware(JwtAuthMiddleware, config=config)
+        app.add_middleware(AuthenticationMiddleware, authenticator=JwtAuthenticator(config))
         headers = {} if authorization is None else {"Authorization": authorization}
         with TestClient(app, raise_server_exceptions=False) as client:
             return client.get(path, headers=headers)

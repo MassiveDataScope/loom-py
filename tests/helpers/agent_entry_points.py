@@ -39,13 +39,16 @@ class AiProjectWriter(Protocol):
         agents: Mapping[str, Mapping[str, Any]],
         *,
         rest: dict[str, Any] | None = None,
+        sql: dict[str, Any] | None = None,
+        observability: dict[str, Any] | None = None,
         **ai: Any,
     ) -> str:
         """Write one spec per agent and a config; return its path.
 
         Each spec is :data:`ANSWER_SPEC` named after its agent, with the
-        agent's own fields on top. The config's ``ai:`` section adds *ai* and
-        its ``app.rest`` section is *rest*.
+        agent's own fields on top. The config's ``ai:`` section adds *ai*;
+        its ``app.rest``, ``sql`` and ``observability`` sections are *rest*,
+        *sql* and *observability*.
         """
         ...
 

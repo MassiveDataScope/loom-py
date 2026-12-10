@@ -52,7 +52,6 @@ from loom.ai.errors import (
     AgentRunError,
     AgentRunErrorClass,
     AgentRunErrorCode,
-    is_retriable,
 )
 from loom.ai.execution import AgentHealth, AgentHost
 from loom.ai.inference import InferenceTarget
@@ -65,7 +64,6 @@ __all__ = [
     "AgentRunErrorClass",
     "AgentRunErrorCode",
     "HealthState",
-    "is_retriable",
     "A2AConfig",
     "AgentAnswer",
     "AgentEndpointConfig",

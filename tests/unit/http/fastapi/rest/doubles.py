@@ -16,8 +16,9 @@ from loom.core.di.container import LoomContainer
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.use_case import UseCase
+from loom.http.auth.abc import Authenticator
 from loom.rest.model import RestInterface
-from loom.testing import make
+from loom.testing import LambdaTestClient, make
 
 UNSUPPORTED_QUERY = (400, "unsupported_query")
 """Status and code of a query the route does not accept."""
@@ -144,3 +145,74 @@ class RecordingFactory(UseCaseFactory):
         """Record *use_case_type*, then build it as the real factory does."""
         self.built.append(use_case_type)
         return super().build(use_case_type)
+
+
+PUBLIC_APP_SOURCE = '''\
+"""Routes an authenticated application serves with and without credentials."""
+
+from __future__ import annotations
+
+from loom.core.identity import ANONYMOUS, current_identity
+from loom.core.model import BaseModel, ColumnField
+from loom.core.use_case.use_case import UseCase
+from loom.rest.model import RestInterface, RestRoute
+
+
+class Item(BaseModel):
+    __tablename__ = "public_items"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=50)
+
+
+class IsAnonymous(UseCase[Item, bool]):
+    def __init__(self) -> None:
+        super().__init__()
+
+    async def execute(self, item_id: int) -> bool:
+        return current_identity() == ANONYMOUS
+
+
+class ShelfName(UseCase[Item, str]):
+    def __init__(self) -> None:
+        super().__init__()
+
+    async def execute(self, shelf: str) -> str:
+        return shelf
+
+
+class ItemInterface(RestInterface[Item]):
+    prefix = "/items"
+    auto = True
+    include = ("create", "get", "list")
+    public = ("list", "get")
+
+
+class ProductInterface(RestInterface[Item]):
+    prefix = "/products"
+    routes = (
+        RestRoute(use_case=IsAnonymous, method="GET", path="/{item_id}", public=True),
+        RestRoute(use_case=IsAnonymous, method="DELETE", path="/{item_id}"),
+    )
+
+
+class ShelfInterface(RestInterface[Item]):
+    prefix = "/shelves"
+    routes = (
+        RestRoute(use_case=ShelfName, method="GET", path="/{shelf}"),
+        RestRoute(use_case=IsAnonymous, method="GET", path="/{item_id}", public=True),
+    )
+'''
+"""Public and private routes sharing templates, the private shelf mounted before the public one."""
+
+
+class CustomClient(Protocol):
+    """A client of :data:`PUBLIC_APP_SOURCE`, authenticated by *authenticator*."""
+
+    def __call__(self, authenticator: Authenticator) -> TestClient | LambdaTestClient: ...
+
+
+class AnonymousWalk(Protocol):
+    """The status *client* answers each request of the walk with, sent without credentials."""
+
+    def __call__(self, client: TestClient | LambdaTestClient) -> dict[tuple[str, str], int]: ...

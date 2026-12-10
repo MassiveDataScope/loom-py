@@ -223,6 +223,11 @@ def current_identity() -> Identity:
     Never returns ``None``: with no caller it yields ``ANONYMOUS``, so
     consumers cannot accidentally treat "unknown" as "authorized".
 
+    Inside a use-case run only: an HTTP request's caller is installed when its
+    use case runs. A middleware or a hand-added route reads it with
+    ``await RequestCaller.from_scope(scope).identity()``
+    (:class:`~loom.http.auth.middleware.RequestCaller`).
+
     Returns:
         The acting identity, or the anonymous one.
     """

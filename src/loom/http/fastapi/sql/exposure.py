@@ -50,8 +50,7 @@ class SqlExposure:
             authenticator = self.auth.authenticator
             if connection.sql_endpoint.is_identity_bound:
                 subject = f"SQL connection {name!r}"
-                authenticator = self.auth.require_authenticator(subject)
-                self.auth.require_jwt_audience(subject)
+                authenticator = self.auth.require_verified_callers(subject)
             connection.require_identity_binding(name, authenticator)
 
     @classmethod
@@ -76,29 +75,18 @@ class SqlExposure:
     ) -> None:
         """Mount one endpoint per opted-in connection on *app*, then warn about each.
 
-        The exclusions are read here, at mount: an identity-bound endpoint must
-        not be one of them. They must still be open: a route added after
-        :meth:`~loom.http.fastapi.auth.exclusions.AuthExclusions.verify` (after
-        ``create_app`` returns) is never checked against them. The startup
-        warnings name the caller of this method.
-
-        Raises:
-            ConfigError: When the exclusions were already verified, or the path
-                of an identity-bound endpoint is excluded from authentication.
+        In an application that authenticates, every endpoint refuses an
+        anonymous caller. The startup warnings name the caller of this method.
         """
-        exclusions = self.auth.exclusions
-        exclusions.require_open("SQL endpoints mounted now would not be checked against them")
         for name in self.config.mounted_endpoints():
             connection = self.config.connections[name]
-            endpoint = connection.sql_endpoint
-            if endpoint.is_identity_bound:
-                exclusions.refuse(f"SQL connection {name!r}", endpoint.mount_path(name))
             SqlEndpoint(
                 name=name,
                 connection=connection,
                 service=service,
                 observability=observability,
                 bound_mechanism=connection.bound_mechanism(self.auth.authenticator),
+                auth=self.auth,
             ).mount_on(app)
         self._warn()
 

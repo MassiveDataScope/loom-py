@@ -98,7 +98,7 @@ class TestFastApiRuntime:
     def test_a_second_mount_on_the_same_adapter_is_refused(
         self, fixture_project: ProjectFactory
     ) -> None:
-        """The authentication exclusions are verified and closed by the first mount."""
+        """One recipe serves one application: its routes and their locks are mounted once."""
         adapter = FastAPIRuntime()
         application = Project.load(fixture_project("first"), environment="test").compose(adapter)
         adapter.mount(application)
@@ -133,7 +133,7 @@ class TestCompiledApi:
         kernel = build_kernel(AcmePingUseCase)
 
         with pytest.raises(InvalidType) as error:
-            CompiledApi.from_kernel(kernel, routes=cast(RouteSelection, []))
+            CompiledApi.from_kernel(kernel, routes=cast(RouteSelection, []), authenticates=False)
 
         assert str(error.value) == (
             "REST routes must be a RouteSelection instance, got list. "
@@ -144,7 +144,9 @@ class TestCompiledApi:
         kernel = build_kernel(AcmePingUseCase)
 
         with pytest.raises(TypeError, match="RouteSelection"):
-            CompiledApi.from_kernel(kernel, cast(RouteSelection, [PingInterface]))
+            CompiledApi.from_kernel(
+                kernel, cast(RouteSelection, [PingInterface]), authenticates=False
+            )
 
     def test_an_uncompiled_use_case_raises(
         self, build_kernel: BuildKernel, select_routes: SelectRoutes
@@ -153,7 +155,7 @@ class TestCompiledApi:
         routes = select_routes(PingInterface)
 
         with pytest.raises(InterfaceCompilationError, match="the kernel did not compile"):
-            CompiledApi.from_kernel(kernel, routes)
+            CompiledApi.from_kernel(kernel, routes, authenticates=False)
 
     @pytest.mark.parametrize(
         "codec_bindings",

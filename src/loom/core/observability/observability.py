@@ -42,7 +42,6 @@ from loom.core.observability.protocol import LifecycleObserver, SpanFlusher
 from loom.core.observability.span import (
     LoomSpan,
     SpanIdentity,
-    apply_terminal_state,
     elapsed_ms,
 )
 from loom.core.observability.topology import ROOT_SCOPES
@@ -283,7 +282,7 @@ class Observability:
         Example::
 
             handle = runtime.open_span(Scope.AGENT, "agent_run", agent=name)
-            with always_closed(handle):
+            with handle.end_on_exit():
                 async for frame in frames:
                     yield frame
         """
@@ -307,7 +306,7 @@ class Observability:
 
     def _close_span(self, otel_span: Span, event: LifecycleEvent) -> None:
         """Stamp the outcome on the span and emit its closing event."""
-        apply_terminal_state(otel_span, event)
+        event.stamp_outcome(otel_span)
         self.emit(event)
 
     @classmethod

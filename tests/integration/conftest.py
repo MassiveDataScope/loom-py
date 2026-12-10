@@ -29,7 +29,6 @@ if TYPE_CHECKING:
     from loom.core.identity import Identity
     from loom.core.observability.observability import Observability
     from loom.http.auth.abc import Authenticator
-    from loom.http.fastapi.auth.exclusions import AuthExclusions
     from tests.helpers.agent_apps import (
         AgentAppFactory,
         AgentConfigFactory,
@@ -126,6 +125,8 @@ def ai_project(fixture_project: ProjectFactory, fake_engine: None) -> AiProjectW
         agents: Mapping[str, Mapping[str, Any]],
         *,
         rest: dict[str, Any] | None = None,
+        sql: dict[str, Any] | None = None,
+        observability: dict[str, Any] | None = None,
         **ai: Any,
     ) -> str:
         ai_section = {
@@ -134,7 +135,9 @@ def ai_project(fixture_project: ProjectFactory, fake_engine: None) -> AiProjectW
             "models": {"default": {"provider": "fake", "model": "fake-model"}},
             **ai,
         }
-        config_path = fixture_project(rest=rest, sections={"ai": ai_section})
+        config_path = fixture_project(
+            rest=rest, sql=sql, observability=observability, sections={"ai": ai_section}
+        )
         for name, fields in agents.items():
             spec_path = Path(config_path).parent / "ai" / "agents" / name / "agent.yaml"
             spec_path.parent.mkdir(parents=True)
@@ -251,14 +254,6 @@ def agent_authenticator(identity: Identity) -> Authenticator | None:
 
 
 @pytest.fixture
-def agent_exclusions() -> AuthExclusions:
-    """The paths a served app serves without credentials: none until a surface opens one."""
-    from loom.http.fastapi.auth.exclusions import AuthExclusions
-
-    return AuthExclusions(())
-
-
-@pytest.fixture
 def agent_app(
     deps: DepsFactory,
     agent_host: AgentHostFactory,
@@ -266,13 +261,13 @@ def agent_app(
     agent_surfaces: Sequence[AgentSurface],
     agent_middleware: Sequence[Middleware],
     agent_authenticator: Authenticator | None,
-    agent_exclusions: AuthExclusions,
 ) -> AgentAppFactory:
     """Serve an entered host over in-process HTTP, built from the folder's defaults."""
     import httpx
     from fastapi import FastAPI
 
     from loom.core.observability.observability import Observability
+    from loom.http.fastapi.error_handlers import register_error_handlers
     from tests.helpers.agent_apps import SERVED_BASE_URL, AgentDeployment, ServedAgents
     from tests.helpers.agents import AGENT, scripted_plan
 
@@ -295,9 +290,8 @@ def agent_app(
         host = agent_host(config=config, plans=plans, engines=engines, deps=deps)
         async with host:
             app = FastAPI(middleware=list(middleware))
-            deployment = AgentDeployment(
-                host, config, plans, authenticator, agent_exclusions, observability
-            )
+            register_error_handlers(app)
+            deployment = AgentDeployment(host, config, plans, authenticator, observability)
             for surface in surfaces:
                 surface.mount(app, deployment)
             transport = httpx.ASGITransport(app=app)

@@ -21,7 +21,7 @@ from loom.ai.abc import AgentEngine, ErrorEvent
 from loom.ai.engines.pydantic_ai._engine import PydanticAIEngine
 from loom.ai.engines.pydantic_ai._errors import classify
 from loom.ai.engines.pydantic_ai._events import IGNORED_EVENT_KINDS, MAPPED_EVENT_KINDS
-from loom.ai.errors import AgentRunErrorClass, AgentRunErrorCode, is_retriable, run_error_class
+from loom.ai.errors import AgentRunErrorClass, AgentRunErrorCode
 from loom.ai.event import AiEvent
 from loom.ai.execution import AgentRunError
 from loom.core.di import LoomContainer
@@ -85,15 +85,15 @@ class TestClassification:
             AgentRunErrorCode.PROVIDER_UNAVAILABLE,
             AgentRunErrorCode.PROVIDER_RATE_LIMITED,
         ):
-            assert run_error_class(code) is AgentRunErrorClass.INFRASTRUCTURE
-            assert is_retriable(code)
+            assert code.error_class is AgentRunErrorClass.INFRASTRUCTURE
+            assert code.is_retriable
 
     def test_a_schema_violation_is_not_retriable(self) -> None:
         """Model behaviour is final at this level; retrying it is the caller's call."""
         code = AgentRunErrorCode.OUTPUT_SCHEMA_VIOLATION
 
-        assert run_error_class(code) is AgentRunErrorClass.MODEL_BEHAVIOUR
-        assert not is_retriable(code)
+        assert code.error_class is AgentRunErrorClass.MODEL_BEHAVIOUR
+        assert not code.is_retriable
 
 
 class TestRetryPolicy:

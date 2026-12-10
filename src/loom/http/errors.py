@@ -22,10 +22,12 @@ from loom.core.errors.codes import ErrorCode
 from loom.http import asgi
 from loom.http.asgi import (
     BEARER_CHALLENGE,
+    INVALID_TOKEN_CHALLENGE,
     RETRY_AFTER_HEADER,
     WWW_AUTHENTICATE_HEADER,
     HttpErrorResponse,
 )
+from loom.http.auth.errors import InvalidCredentials
 from loom.http.event import HttpEvent, HttpKey
 
 _DESCRIPTION_MAX_LENGTH = 256
@@ -56,6 +58,8 @@ class HttpErrorMapper:
       request content and a query string is not content)
     - :class:`~loom.core.errors.RateLimited` → ``429`` with a ``Retry-After``
       header carrying its whole seconds
+    - :class:`~loom.http.auth.errors.InvalidCredentials` → ``401`` with the
+      ``Bearer error="invalid_token"`` challenge of RFC 6750 §3.1
     - :class:`~loom.core.errors.InsufficientAuthentication` → ``401`` with the
       RFC 9470 step-up challenge (``error="insufficient_user_authentication"``,
       ``error_description``, and ``max_age`` / ``acr_values`` when given)
@@ -269,6 +273,8 @@ class HttpErrorMapper:
     def _headers(self, error: CodedError, status: HTTPStatus) -> tuple[tuple[str, str], ...]:
         if isinstance(error, InsufficientAuthentication):
             return ((WWW_AUTHENTICATE_HEADER, self._step_up_challenge(error)),)
+        if isinstance(error, InvalidCredentials):
+            return tuple(INVALID_TOKEN_CHALLENGE.items())
         if status is HTTPStatus.UNAUTHORIZED:
             return tuple(BEARER_CHALLENGE.items())
         if isinstance(error, RateLimited):

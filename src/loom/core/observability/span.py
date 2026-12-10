@@ -12,14 +12,14 @@ swallowed by OTEL as a *"Failed to detach context"* log line, and in between
 frames leaks the span into whatever the consumer is doing. ``LoomSpan`` never
 attaches, so neither can happen.
 
-Only :class:`LoomSpan` is public here. ``SpanIdentity`` and
-``apply_terminal_state`` are internal to the observability package.
+Only :class:`LoomSpan` is public here. ``SpanIdentity`` is internal to the
+observability package.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import Self
@@ -29,13 +29,11 @@ from opentelemetry.trace import (
     Link,
     Span,
     SpanContext,
-    StatusCode,
     Tracer,
     use_span,
 )
 
-from loom.core.log_names import LogField
-from loom.core.observability.event import EventKind, LifecycleEvent, Scope
+from loom.core.observability.event import LifecycleEvent, Scope
 
 
 def elapsed_ms(started: float) -> float:
@@ -126,27 +124,6 @@ class SpanIdentity:
             error=exc,
             meta=self.meta,
         )
-
-
-def apply_terminal_state(span: Span, event: LifecycleEvent) -> None:
-    """Copy the outcome carried by a closing lifecycle event onto its span.
-
-    Internal to the observability package.
-
-    Args:
-        span: Span being closed.
-        event: ``END`` or ``ERROR`` event describing the outcome.
-    """
-    if event.duration_ms is not None:
-        span.set_attribute("duration_ms", event.duration_ms)
-    if event.kind is EventKind.ERROR:
-        if event.failure is None:
-            span.set_status(StatusCode.ERROR)
-            return
-        span.set_status(StatusCode.ERROR, event.failure.describe())
-        span.add_event("exception", dict(event.failure.fields(LogField.EXCEPTION_TYPE)))
-        return
-    span.set_status(StatusCode.OK)
 
 
 class LoomSpan:
@@ -340,6 +317,33 @@ class LoomSpan:
             end_time_ns=end_time_ns,
         )
 
+    @contextmanager
+    def end_on_exit(self) -> Generator[None]:
+        """Close this span whatever ends the body, a client disconnect included.
+
+        A client that walks away from a stream ends the generator serving it
+        with ``CancelledError`` or ``GeneratorExit``, neither an
+        ``Exception``, so without this every abandoned stream would leave a
+        span that emitted ``START`` and nothing else. A disconnect closes the
+        span as a normal end: the run was not the thing that failed; an
+        ``Exception`` closes it as a failure.
+
+        Example::
+
+            with observability.open_span(Scope.AGENT, "agent_run").end_on_exit():
+                ...
+        """
+        try:
+            yield
+        except Exception as exc:
+            self.fail(exc)
+            raise
+        except BaseException:
+            self.end()
+            raise
+        else:
+            self.end()
+
     def _closing_identity(self) -> SpanIdentity:
         return self._identity.with_meta(self._closing)
 
@@ -361,7 +365,7 @@ class LoomSpan:
         if self._closed:
             return
         self._closed = True
-        apply_terminal_state(self._span, event)
+        event.stamp_outcome(self._span)
         self._apply_annotations(event)
         with use_span(
             self._span, end_on_exit=False, record_exception=False, set_status_on_exception=False

@@ -15,7 +15,7 @@ from pydantic_ai.usage import RequestUsage
 
 from loom.ai.abc import AgentEngine, ErrorEvent
 from loom.ai.declarative import PolicySpec
-from loom.ai.errors import AgentRunError, AgentRunErrorCode, is_retriable
+from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.core.identity import Identity
 from tests.helpers.pydantic_ai_engine import ScriptedUsageModel, build_engine, encode, make_plan
 
@@ -58,7 +58,7 @@ class TestUsageLimitStopsARun:
         with pytest.raises(AgentRunError) as failure:
             await engine.run(_PROMPT, identity=_IDENTITY)
 
-        assert not is_retriable(failure.value.code)
+        assert not failure.value.code.is_retriable
 
     async def test_a_streamed_run_fails_the_same_way(self) -> None:
         engine = _over_budget_engine(max_total_tokens=10)

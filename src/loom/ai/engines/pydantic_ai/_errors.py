@@ -3,7 +3,7 @@
 Classification is a lookup, not a chain of ``isinstance`` branches over
 message text: the HTTP status decides the infrastructure sub-class, and the
 exception type decides the rest. Only the ``INFRASTRUCTURE`` class is
-retriable, and :func:`~loom.ai.errors.is_retriable` is the single authority on
+retriable, and :attr:`~loom.ai.errors.AgentRunErrorCode.is_retriable` is the single authority on
 that — this module never re-encodes the rule.
 
 An :class:`~loom.ai.errors.AgentRunError` raised further down (a capability

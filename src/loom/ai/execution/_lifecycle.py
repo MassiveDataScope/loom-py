@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from types import MappingProxyType, TracebackType
@@ -77,6 +77,7 @@ from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
 from loom.core.log_names import LogField
 from loom.core.model import LoomFrozenStruct, LoomType
+from loom.core.observability.span import LoomSpan
 from loom.core.stores.sql.config import SqlConfig
 from loom.core.use_case.invoker import ApplicationInvoker
 
@@ -129,6 +130,74 @@ class _AgentSlot:
 
     plan: AgentPlan
     engine: AgentEngine
+
+    def resolved_state(self, state: object | None) -> Mapping[str, Any] | None:
+        """Resolve one run's ``state`` against the plan's shape, before any engine call.
+
+        Args:
+            state: Caller-supplied state, already decoded and normalised, or ``None``.
+
+        Returns:
+            :meth:`StateShape.resolve`'s state; ``None`` with no shape and no state.
+
+        Raises:
+            AgentRunError: ``STATE_UNDECLARED`` when *state* is given and the
+                plan declares no shape; ``STATE_REQUIRED`` as
+                :meth:`StateShape.resolve` raises it.
+        """
+        name = self.plan.name
+        if self.plan.state is not None:
+            return self.plan.state.resolve(name, state)
+        if state is not None:
+            raise AgentRunError(
+                AgentRunErrorCode.STATE_UNDECLARED,
+                f"agent {name!r} declares no state (no 'deps_type' or 'deps_schema'); "
+                "remove 'state' from this call or declare a state shape on the artefact",
+            )
+        return None
+
+    def open_stream(
+        self,
+        prompt: Prompt,
+        *,
+        identity: Identity,
+        conversation: Conversation | None,
+        output_type: type[Any] | None,
+        state: Mapping[str, Any] | None,
+    ) -> AbstractAsyncContextManager[AsyncIterator[AgentEvent]]:
+        """Open the engine's event stream, shaped for this call when asked.
+
+        :class:`~loom.ai.abc.AgentEngine` itself takes no ``output_type``: its
+        ``run``/``run_stream`` signature is pinned to exactly ``prompt``,
+        ``identity``, ``conversation`` and ``state`` (see the public-surface test
+        that enforces it). An engine that wants to serve
+        :meth:`~loom.ai.abc.AgentHandle.run`'s ``expect`` and ``run_text`` opts in
+        through the separate, optional ``run_stream_shaped`` method instead, read
+        with ``getattr`` the way :data:`~loom.ai.abc.NativeToolSupport` is.
+
+        Raises:
+            NotImplementedError: When *output_type* is given and the engine
+                declares no ``run_stream_shaped``. Not expected in a deployment
+                running the pydantic-ai engine, which implements it.
+        """
+        engine = self.engine
+        if output_type is None:
+            return engine.run_stream(
+                prompt, identity=identity, conversation=conversation, state=state
+            )
+        shaped = getattr(engine, "run_stream_shaped", None)
+        if shaped is None:
+            raise NotImplementedError(
+                f"{type(engine).__name__} does not support a per-run output shape: "
+                "it declares no 'run_stream_shaped'"
+            )
+        return shaped(  # type: ignore[no-any-return]
+            prompt,
+            identity=identity,
+            conversation=conversation,
+            output_type=output_type,
+            state=state,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,6 +500,41 @@ class AgentHost:
             )
         return result
 
+    async def projected_run(
+        self,
+        span: LoomSpan,
+        name: str,
+        prompt: Prompt,
+        *,
+        identity: Identity,
+        conversation_id: str | None = None,
+        state: object | None = None,
+    ) -> AgentResult:
+        """Run one agent as a transport serves it: usage on *span*, output in builtins.
+
+        The result's output is projected as :meth:`projected_events` projects a
+        stream's final event, so both wire surfaces publish the same body.
+
+        A run that made three model round trips and then failed its output
+        schema cost as much as one that succeeded, so a failure publishes the
+        usage it carries too; otherwise a model that fails often would rank
+        better on cost. Every surface reports the same ``gen_ai.usage``
+        attributes this way, whichever one the caller used.
+
+        Raises:
+            AgentRunError: Whatever the run failed with, unchanged.
+        """
+        try:
+            result = await self.run(
+                name, prompt, identity=identity, conversation_id=conversation_id, state=state
+            )
+        except AgentRunError as exc:
+            if exc.usage is not None:
+                exc.usage.annotate(span)
+            raise
+        result.usage.annotate(span)
+        return result.with_builtin_output(self.output_type(name))
+
     def run_stream(
         self,
         name: str,
@@ -552,8 +656,7 @@ class AgentHost:
         Raises:
             AgentCompilationError: Aggregating every fatal start-up failure.
         """
-        mcp, a2a = _remote_capabilities(self._plans.values())
-        mcp = _merge_use_case_mcp(mcp, self._use_case_mcp)
+        mcp, a2a = self._remote_capabilities()
         if not mcp and not a2a:
             return False
         opened: list[_OpenedClient] = []
@@ -571,7 +674,14 @@ class AgentHost:
             self._register_opened(stack, opened)
         tolerated = bool(unreachable) and self._tolerates_unreachable()
         if tolerated:
-            _log_tolerated(unreachable)
+            for issue in unreachable:
+                _logger.warning(
+                    AiEvent.REMOTE_CLIENT_SKIPPED,
+                    extra={
+                        AiKey.CONFIG_PATH: issue.component,
+                        LogField.ERROR_CODE: str(issue.code),
+                    },
+                )
             unreachable = []
         if unwired or unreachable:
             raise AgentCompilationError([*unwired, *unreachable])
@@ -857,7 +967,7 @@ class AgentHost:
     ) -> AsyncGenerator[AsyncIterator[AgentEvent]]:
         slot = self._require_slot(name)
         _check_conversation_id(conversation_id)
-        resolved_state = _resolve_state(name, slot.plan.state, state)
+        resolved_state = slot.resolved_state(state)
         async with self._chain_bound(name), self._admitted(name):
             with ExecutionScope(identity):
                 callbacks = TurnCallbacks(
@@ -868,8 +978,7 @@ class AgentHost:
                     invoker=self._invoker,
                 )
                 conversation = await callbacks.conversation()
-                engine_stream = _open_engine_stream(
-                    slot.engine,
+                engine_stream = slot.open_stream(
                     prompt,
                     identity=identity,
                     conversation=conversation,
@@ -939,9 +1048,9 @@ class AgentHost:
         """Return one agent's compiled boundary type for its answer.
 
         Read at every wire surface — ``/run``, the SSE ``final`` frame and
-        both A2A paths — so the answer is projected to builtins by the
-        transport helper, never decoded again: the engine already validated
-        and built it once at run time.
+        both A2A paths — so the answer is projected to builtins
+        (:meth:`~loom.ai.abc.CompletedRun.with_builtin_output`), never decoded
+        again: the engine already validated and built it once at run time.
 
         Args:
             name: Agent whose output type is read.
@@ -953,6 +1062,43 @@ class AgentHost:
             KeyError: When no agent is named *name*.
         """
         return self._require_plan(name).output.loom_type
+
+    def _remote_capabilities(
+        self,
+    ) -> tuple[tuple[CompiledMcpCapability, ...], tuple[CompiledA2ACapability, ...]]:
+        """One MCP and one A2A capability per registered name across every plan.
+
+        Clients are shared per worker, not per agent and never per call, so
+        two agents naming the same server open a single connection. The name
+        is the unit of sharing, not the URL: two entries of ``ai.mcp_servers``
+        may share a host while differing in credential reference or deadline.
+        Each declaring use case's own server is folded in, one capability per
+        server name: both sources open the same client.
+        """
+        mcp: dict[str, CompiledMcpCapability] = {}
+        a2a: dict[str, CompiledA2ACapability] = {}
+        for plan in self._plans.values():
+            for capability in plan.capabilities:
+                if type(capability) is CompiledMcpCapability:
+                    mcp.setdefault(capability.server, capability)
+                elif type(capability) is CompiledA2ACapability:
+                    a2a.setdefault(capability.agent, capability)
+        for grant in self._use_case_mcp:
+            mcp.setdefault(grant.capability.server, grant.capability)
+        return tuple(mcp.values()), tuple(a2a.values())
+
+    async def projected_events(
+        self, name: str, events: AsyncIterator[AgentEvent]
+    ) -> AsyncIterator[AgentEvent]:
+        """Relay agent *name*'s *events*, its terminal ``final`` event's output in builtins.
+
+        Every other event is yielded unchanged, so a consumer downstream (the
+        SSE encoder, the A2A projector) never sees the engine's validated
+        instance.
+        """
+        output_type = self.output_type(name)
+        async for event in events:
+            yield event.with_builtin_output(output_type) if isinstance(event, FinalEvent) else event
 
     def grants(self, name: str) -> AgentGrants:
         """Return one agent's own resolved grants, built once at start-up.
@@ -995,7 +1141,7 @@ class AgentHost:
                 ``native``.
         """
         slot = self._require_slot(name)
-        resolved_state = _resolve_state(name, slot.plan.state, state)
+        resolved_state = slot.resolved_state(state)
         if not isinstance(slot.engine, NativeCapableEngine):
             raise NotImplementedError(
                 f"{type(slot.engine).__name__} publishes no native form: it declares no 'native'"
@@ -1137,75 +1283,6 @@ class AgentHost:
         return slot
 
 
-def _open_engine_stream(
-    engine: AgentEngine,
-    prompt: Prompt,
-    *,
-    identity: Identity,
-    conversation: Conversation | None,
-    output_type: type[Any] | None,
-    state: Mapping[str, Any] | None,
-) -> AbstractAsyncContextManager[AsyncIterator[AgentEvent]]:
-    """Open the engine's event stream, shaped for this call when asked.
-
-    :class:`~loom.ai.abc.AgentEngine` itself takes no ``output_type``: its
-    ``run``/``run_stream`` signature is pinned to exactly ``prompt``,
-    ``identity``, ``conversation`` and ``state`` (see the public-surface test
-    that enforces it). An engine that wants to serve
-    :meth:`~loom.ai.abc.AgentHandle.run`'s ``expect`` and ``run_text`` opts in
-    through the separate, optional ``run_stream_shaped`` method instead, read
-    with ``getattr`` the way :data:`~loom.ai.abc.NativeToolSupport` is.
-
-    Raises:
-        NotImplementedError: When *output_type* is given and the engine
-            declares no ``run_stream_shaped``. Not expected in a deployment
-            running the pydantic-ai engine, which implements it.
-    """
-    if output_type is None:
-        return engine.run_stream(prompt, identity=identity, conversation=conversation, state=state)
-    shaped = getattr(engine, "run_stream_shaped", None)
-    if shaped is None:
-        raise NotImplementedError(
-            f"{type(engine).__name__} does not support a per-run output shape: "
-            "it declares no 'run_stream_shaped'"
-        )
-    return shaped(  # type: ignore[no-any-return]
-        prompt,
-        identity=identity,
-        conversation=conversation,
-        output_type=output_type,
-        state=state,
-    )
-
-
-def _resolve_state(
-    name: str, shape: StateShape | None, state: object | None
-) -> Mapping[str, Any] | None:
-    """Resolve one run's ``state`` against *shape*, before any engine call.
-
-    Args:
-        name: Agent this run targets, named in a raised error.
-        shape: The agent's declared state shape, or ``None``.
-        state: Caller-supplied state, already decoded and normalised, or ``None``.
-
-    Returns:
-        :meth:`StateShape.resolve`'s state; ``None`` with no shape and no state.
-
-    Raises:
-        AgentRunError: ``STATE_UNDECLARED`` when *state* is given and *shape*
-            is ``None``; ``STATE_REQUIRED`` as :meth:`StateShape.resolve` raises it.
-    """
-    if shape is not None:
-        return shape.resolve(name, state)
-    if state is not None:
-        raise AgentRunError(
-            AgentRunErrorCode.STATE_UNDECLARED,
-            f"agent {name!r} declares no state (no 'deps_type' or 'deps_schema'); "
-            "remove 'state' from this call or declare a state shape on the artefact",
-        )
-    return None
-
-
 def _check_conversation_id(conversation_id: str | None) -> None:
     """Refuse an out-of-bound ``conversation_id``: a programming error, not a run failure."""
     if conversation_id is None:
@@ -1214,69 +1291,3 @@ def _check_conversation_id(conversation_id: str | None) -> None:
         raise InvalidValue(
             f"conversation_id must be between 1 and {CONVERSATION_ID_MAX_LENGTH} characters long"
         )
-
-
-def _log_tolerated(issues: Iterable[AgentCompilationIssue]) -> None:
-    """Report the clients start-up went on without, without leaking their address.
-
-    Only the stable code and the registered name reach WARNING: the issue's
-    message carries a reason built from ``str(exc)`` of an arbitrary transport,
-    which can name a URL, and under ``ai.remote_clients: optional`` it would
-    otherwise land in routine logs on every boot. The reason is not logged.
-
-    Args:
-        issues: The tolerated connection failures, one per client.
-    """
-    for issue in issues:
-        _logger.warning(
-            AiEvent.REMOTE_CLIENT_SKIPPED,
-            extra={AiKey.CONFIG_PATH: issue.component, LogField.ERROR_CODE: str(issue.code)},
-        )
-
-
-def _remote_capabilities(
-    plans: Iterable[AgentPlan],
-) -> tuple[tuple[CompiledMcpCapability, ...], tuple[CompiledA2ACapability, ...]]:
-    """Return one MCP and one A2A capability per registered name across every plan.
-
-    Clients are shared per worker, not per agent and never per call,
-    so two agents naming the same server open a single connection. The name is
-    the unit of sharing, not the URL: two entries of ``ai.mcp_servers`` may
-    legitimately share a host while differing in credential reference or
-    deadline.
-
-    Args:
-        plans: Compiled plans of this worker.
-
-    Returns:
-        The de-duplicated MCP capabilities and A2A capabilities.
-    """
-    mcp: dict[str, CompiledMcpCapability] = {}
-    a2a: dict[str, CompiledA2ACapability] = {}
-    for plan in plans:
-        for capability in plan.capabilities:
-            if type(capability) is CompiledMcpCapability:
-                mcp.setdefault(capability.server, capability)
-            elif type(capability) is CompiledA2ACapability:
-                a2a.setdefault(capability.agent, capability)
-    return tuple(mcp.values()), tuple(a2a.values())
-
-
-def _merge_use_case_mcp(
-    mcp: tuple[CompiledMcpCapability, ...], use_case_mcp: Sequence[UseCaseMcpGrant]
-) -> tuple[CompiledMcpCapability, ...]:
-    """Fold each declaring use case's own server into the set the host opens.
-
-    One capability per server name; both sources open the same client.
-
-    Args:
-        mcp: MCP capabilities every compiled agent plan declares, de-duplicated.
-        use_case_mcp: Every verified ``Mcp()`` marker binding.
-
-    Returns:
-        *mcp* with one capability appended per use-case-only server name.
-    """
-    merged: dict[str, CompiledMcpCapability] = {capability.server: capability for capability in mcp}
-    for grant in use_case_mcp:
-        merged.setdefault(grant.capability.server, grant.capability)
-    return tuple(merged.values())

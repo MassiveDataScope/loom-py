@@ -13,10 +13,8 @@ from loom.ai.config import A2AConfig, AiConfig
 from loom.core.model.redaction import Dsn
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
-from loom.http.fastapi.auth.exclusions import AuthExclusions
 from tests.helpers.agent_apps import (
     A2A_BASE_URL,
-    A2A_PREFIX,
     A2ASurface,
     AgentAppFactory,
     AgentConfigFactory,
@@ -47,39 +45,9 @@ def agent_surfaces() -> Sequence[AgentSurface]:
 
 
 @pytest.fixture
-def excluded_paths() -> tuple[str, ...]:
-    """The operator's ``exclude_paths``: none; a test parametrizes its own."""
-    return ()
-
-
-@pytest.fixture
-def agent_exclusions(excluded_paths: tuple[str, ...]) -> AuthExclusions:
-    """The paths a served app serves without credentials: :func:`excluded_paths` as written."""
-    return AuthExclusions(excluded_paths)
-
-
-@pytest.fixture
-def agent_middleware(agent_exclusions: AuthExclusions) -> Sequence[Middleware]:
-    """The middleware a served app runs: authentication given :func:`agent_exclusions`."""
-    return (
-        Middleware(
-            AuthenticationMiddleware,
-            authenticator=HeaderAuthenticator(),
-            exclude_paths=agent_exclusions,
-        ),
-    )
-
-
-@pytest.fixture
-def copied_list_middleware() -> Sequence[Middleware]:
-    """Authentication given its own list opening an invocation path, not the app's exclusions."""
-    return (
-        Middleware(
-            AuthenticationMiddleware,
-            authenticator=HeaderAuthenticator(),
-            exclude_paths=AuthExclusions((f"{A2A_PREFIX}/{AGENT}",)),
-        ),
-    )
+def agent_middleware() -> Sequence[Middleware]:
+    """The middleware a served app runs: authentication by :class:`HeaderAuthenticator`."""
+    return (Middleware(AuthenticationMiddleware, authenticator=HeaderAuthenticator()),)
 
 
 @pytest.fixture

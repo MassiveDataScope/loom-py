@@ -131,7 +131,7 @@ def compile_capabilities(
         mcp_servers=config.mcp_servers,
         a2a_agents=config.a2a_agents,
         source_path=source_path,
-        anonymous=_is_anonymous(spec.name, config),
+        anonymous=config.is_anonymous_allowed(spec.name),
         inference=inference,
         native_tools=native_tools,
         model_role=spec.model_role,
@@ -203,11 +203,6 @@ def _skill_collision_issues(
                     )
                 )
     return issues
-
-
-def _is_anonymous(agent_name: str, config: AiConfig) -> bool:
-    endpoint = config.endpoints.get(agent_name)
-    return endpoint is not None and endpoint.allow_anonymous
 
 
 def _compile_usecase(capability: UsecaseCapability, context: _Context) -> _HandlerResult:

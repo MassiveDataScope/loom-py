@@ -32,7 +32,6 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
-from loom.ai.transport import always_closed
 from loom.core.config.observability import OtelConfig
 from loom.core.errors.summary import ErrorSummary
 from loom.core.model.redaction import Dsn
@@ -321,7 +320,7 @@ class TestSpanAcrossAsendBoundaries:
     @staticmethod
     def _frames(handle: LoomSpan, *, fail: bool = False) -> AsyncGenerator[str, None]:
         async def _generate() -> AsyncGenerator[str, None]:
-            with always_closed(handle):
+            with handle.end_on_exit():
                 yield "first"
                 if fail:
                     raise RuntimeError("stream broke")
@@ -423,7 +422,7 @@ class TestSpanAcrossAsendBoundaries:
         frames = self._frames(handle)
         assert await frames.asend(None) == "first"
         await frames.aclose()
-        # ``aclose`` already closed the span through ``always_closed``; closing
+        # ``aclose`` already closed the span through ``LoomSpan.end_on_exit``; closing
         # it a second time must not export a second span or emit a second END.
         handle.end()
 

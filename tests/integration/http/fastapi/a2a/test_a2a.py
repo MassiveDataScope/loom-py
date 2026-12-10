@@ -1,6 +1,6 @@
 """Inbound A2A surface: card, JSON-RPC methods and streaming parity (T135, T136).
 
-Drives ``mount_a2a_endpoints`` over a live :class:`AgentHost` backed by
+Drives :class:`A2AExposure` over a live :class:`AgentHost` backed by
 scripted engines, asserting ``specs/001-ai-agent-layer/contracts/a2a.md``:
 the published card validates against the A2A SDK, the streamed events are the
 same union the HTTP surface projects (FR-039a), the capability wiring never
@@ -9,7 +9,7 @@ and only the card is anonymous (FR-041b).
 
 The application is wired with the real
 :class:`~loom.http.auth.middleware.AuthenticationMiddleware`, so the exclusion
-``mount_a2a_endpoints`` registers is exercised end to end instead of simulated.
+``A2AExposure.mount_on`` registers is exercised end to end instead of simulated.
 Nothing here touches the network: engines replay a script and every request
 goes through an in-process ASGI transport.
 """
@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping
 from typing import Any, cast
 
 import msgspec
@@ -48,18 +48,21 @@ from loom.ai.errors import (
     AgentRunErrorCode,
 )
 from loom.ai.event import AiEvent, AiKey
-from loom.ai.transport import TransportError
 from loom.core.config.errors import ConfigError
-from loom.core.identity import Identity
+from loom.core.identity import ANONYMOUS, Identity
 from loom.core.log_names import LogField
 from loom.core.model import loom_type
 from loom.core.model.redaction import Dsn
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
-from loom.http.fastapi.a2a.server import mount_a2a_endpoints
-from loom.http.fastapi.auth.exclusions import AuthExclusions
+from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.fastapi.a2a.server import A2AExposure
+from loom.http.fastapi.agents.transport import TransportError
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.testing import make
+from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.agent_apps import (
     A2A_BASE_URL,
     A2A_PREFIX,
@@ -77,6 +80,7 @@ from tests.helpers.agents import (
     OUTPUT_TWINS,
     ConversationRecorder,
     RecordingDepsFactory,
+    RecordingScriptedEngine,
     conversational_plan,
     plan_with_output,
     scripted_plan,
@@ -89,7 +93,7 @@ from tests.helpers.ai import (
     make_ai_config,
 )
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
-from tests.helpers.authenticators import FOREIGN_EXCLUSIONS_REFUSAL
+from tests.helpers.authenticators import SUBJECT_HEADER
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.openapi import AppSurface
@@ -211,7 +215,7 @@ class TestOptionality:
     """With no ``ai.a2a`` section nothing at all is published (T149, FR-041)."""
 
     async def test_mounts_no_routes_when_there_is_no_a2a_section(
-        self, agent_host: AgentHostFactory, agent_exclusions: AuthExclusions
+        self, agent_host: AgentHostFactory
     ) -> None:
         """No section means no card route and no invocation route."""
         config = make_ai_config(endpoints={AGENT: ACTIVE_ENDPOINT})
@@ -220,9 +224,7 @@ class TestOptionality:
 
         async with host:
             app = FastAPI()
-            mount_a2a_endpoints(
-                app, host=host, config=config, plans=plans, exclusions=agent_exclusions
-            )
+            A2AExposure(host, config, plans, ResolvedAuth.unauthenticated()).mount_on(app)
 
         assert not AppSurface(app).paths_under(A2A_PREFIX)
 
@@ -936,6 +938,16 @@ class TestBodyLimit:
         assert (response.json()["error"]["code"], len(failures)) == expected
 
 
+_CALLER_HEADERS = {SUBJECT_HEADER: "a2a-caller"}
+_JWT = jwt_test_auth()
+_CALLER = make(
+    Identity,
+    subject="a2a-caller",
+    attributes={"email": "a2a-caller@example.com"},
+    mechanism="test-header",
+)
+
+
 class TestResponseProtocol:
     """Where the protocol boundary sits: authentication outside, the rest inside.
 
@@ -946,22 +958,68 @@ class TestResponseProtocol:
     object, whatever the failure.
     """
 
-    async def test_responds_a_flat_401_when_the_verified_caller_is_missing(
+    async def test_responds_the_standard_401_when_the_verified_caller_is_missing(
         self, agent_app: AgentAppFactory
     ) -> None:
         """Authentication precedes the protocol, so it answers outside it.
 
-        In this wiring the mounted middleware refuses first; ``require_caller``
-        is the same refusal one layer in, for the deployments that mount none.
-        Either way the answer is an HTTP status, never a JSON-RPC envelope.
+        ``require_caller`` asks the lock every private route asks: the answer
+        is an HTTP status with the bearer challenge, never a JSON-RPC envelope.
         """
         async with agent_app() as served:
             response = await served.client.post(
                 f"{A2A_PREFIX}/{AGENT}", json=A2AMessage("message/send").body()
             )
 
-        assert response.status_code == 401
+        assert (response.status_code, response.headers["www-authenticate"]) == (401, "Bearer")
         assert "jsonrpc" not in response.text
+
+    async def test_an_open_agent_refuses_an_expired_token(self, agent_app: AgentAppFactory) -> None:
+        """A client that sent a credential learns it failed, as RFC 6750 asks."""
+        engine = RecordingScriptedEngine()
+        endpoints = {AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=True)}
+        authenticator = JwtAuthenticator(_JWT.config)
+        middleware = (Middleware(AuthenticationMiddleware, authenticator=authenticator),)
+        expired = {"authorization": f"Bearer {_JWT.token('a2a-caller', ttl_seconds=-3600)}"}
+        async with agent_app(
+            endpoints=endpoints, middleware=middleware, engines={AGENT: engine}
+        ) as served:
+            response = await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", json=A2AMessage("message/send").body(), headers=expired
+            )
+
+        assert (response.status_code, response.headers["www-authenticate"], engine.identities) == (
+            401,
+            'Bearer error="invalid_token"',
+            [],
+        )
+
+    @pytest.mark.parametrize(
+        ("allow_anonymous", "headers", "identities"),
+        [
+            pytest.param(False, _CALLER_HEADERS, [_CALLER], id="private"),
+            pytest.param(True, _CALLER_HEADERS, [_CALLER], id="anonymous-allowed-verified-caller"),
+            pytest.param(True, {}, [ANONYMOUS], id="anonymous-allowed-no-credentials"),
+        ],
+    )
+    async def test_the_run_is_handed_the_caller_require_caller_resolved(
+        self,
+        allow_anonymous: bool,
+        headers: Mapping[str, str],
+        identities: list[Identity],
+        agent_app: AgentAppFactory,
+    ) -> None:
+        """The agent runs as the verified caller, ``ANONYMOUS`` only when no one presented one."""
+        engine = RecordingScriptedEngine()
+        endpoints = {
+            AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=allow_anonymous)
+        }
+        async with agent_app(endpoints=endpoints, engines={AGENT: engine}) as served:
+            await served.client.post(
+                f"{A2A_PREFIX}/{AGENT}", json=A2AMessage("message/send").body(), headers=headers
+            )
+
+        assert engine.identities == identities
 
     @pytest.mark.parametrize(
         ("body", "expected_code", "expected_id"),
@@ -1017,77 +1075,3 @@ class TestResponseProtocol:
             payload["id"],
         ) == (200, "2.0", expected_code, expected_id)
         assert "code" not in payload
-
-
-class TestEffectiveExclusions:
-    """Only the card may be excluded from authentication (T141, T151 B3, M1, FR-041b)."""
-
-    @pytest.mark.parametrize(
-        ("excluded_paths", "surface"),
-        [
-            ((A2A_PREFIX,), make(A2ASurface)),
-            ((f"{A2A_PREFIX}/{AGENT}",), make(A2ASurface)),
-            ((AGENTS_PREFIX,), make(A2ASurface)),
-            ((f"{AGENTS_PREFIX}/{AGENT}/run",), make(A2ASurface)),
-            (("/bots/analyst/run",), make(A2ASurface, agents_prefix="/bots")),
-        ],
-        ids=[
-            "a2a-prefix",
-            "a2a-invocation",
-            "agents-prefix",
-            "agents-invocation",
-            "moved-agents-prefix",
-        ],
-    )
-    async def test_fails_to_start_when_the_exclusion_covers_an_invocation(
-        self, agent_app: AgentAppFactory, excluded_paths: tuple[str, ...], surface: A2ASurface
-    ) -> None:
-        """Any exclusion under the A2A or the mounted agents prefix other than a card aborts."""
-        with pytest.raises(AgentCompilationError, match=re.escape(excluded_paths[0])) as raised:
-            async with agent_app(surfaces=(surface,)):
-                pass  # pragma: no cover
-
-        assert raised.value.issues[0].code is AgentErrorCode.AUTH_EXCLUSION_OVERLAPS_AGENTS
-
-    async def test_fails_to_start_when_the_middleware_holds_another_list(
-        self, agent_app: AgentAppFactory, copied_list_middleware: Sequence[Middleware]
-    ) -> None:
-        """The guard reads what the middleware serves, so a list it was not given opens nothing."""
-        with pytest.raises(ConfigError, match=f"^{re.escape(FOREIGN_EXCLUSIONS_REFUSAL)}$"):
-            async with agent_app(middleware=copied_list_middleware):
-                pass  # pragma: no cover
-
-    async def test_fails_to_start_without_an_authentication_middleware(
-        self, agent_app: AgentAppFactory
-    ) -> None:
-        """A card cannot be served without credentials by a middleware nobody mounted."""
-        with pytest.raises(
-            ConfigError,
-            match="^"
-            + re.escape(
-                "No 'AuthenticationMiddleware' is mounted on the application, so "
-                "['/a2a/analyst/.well-known/agent-card.json'] cannot be excluded from "
-                "authentication. Mount it through create_app() before adding exclusions."
-            )
-            + "$",
-        ):
-            async with agent_app(middleware=()):
-                pass  # pragma: no cover
-
-    @pytest.mark.parametrize(
-        ("excluded_paths", "surface"),
-        [
-            (("/a2a/analyst/.well-known/agent-card.json",), make(A2ASurface)),
-            (("/health", "/docs"), make(A2ASurface)),
-            (("/agents/analyst/run",), make(A2ASurface, agents_prefix="/bots")),
-        ],
-        ids=["card-only", "outside-both-prefixes", "unused-default-prefix"],
-    )
-    async def test_serves_the_card_when_no_exclusion_covers_an_invocation(
-        self, agent_app: AgentAppFactory, excluded_paths: tuple[str, ...], surface: A2ASurface
-    ) -> None:
-        """Exclusions the surface accepts leave it started, serving its card anonymously."""
-        async with agent_app(surfaces=(surface,)) as served:
-            response = await served.client.get(card_path(AGENT, prefix=A2A_PREFIX))
-
-        assert response.status_code == 200

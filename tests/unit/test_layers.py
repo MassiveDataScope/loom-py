@@ -35,28 +35,27 @@ _FASTAPI_ROOT = sorted(entry.stem for entry in _FASTAPI.glob("*.py") if entry.na
 """Every shared module at the ``loom.http.fastapi`` root, named from the files."""
 
 _FASTAPI_ROOT_EDGES: dict[str, tuple[str, ...]] = {
-    "health": ("loom.http.fastapi.auth.exclusions",),
     "runtime": (
-        "loom.http.fastapi.agents.publication",
-        "loom.http.fastapi.auth.exclusions",
+        "loom.http.fastapi.a2a.server",
+        "loom.http.fastapi.agents.endpoints",
         "loom.http.fastapi.auth.wiring",
         "loom.http.fastapi.rest.router",
         "loom.http.fastapi.sql.endpoints",
         "loom.http.fastapi.sql.exposure",
     ),
 }
-"""The surface modules a root module may import: runtime mounts them; health opens its path."""
+"""The surface modules a root module may import: runtime mounts them."""
 
 _FASTAPI_FOLDER_EDGES: dict[str, tuple[str, ...]] = {
     "auth": (),
     "rest": ("loom.http.fastapi.response",),
     "sql": ("loom.http.fastapi.response", "loom.http.fastapi.auth.wiring"),
-    "agents": (
-        "loom.http.fastapi.response",
+    "agents": ("loom.http.fastapi.response", "loom.http.fastapi.auth.wiring"),
+    "a2a": (
+        "loom.http.fastapi.agents.response",
+        "loom.http.fastapi.agents.transport",
         "loom.http.fastapi.auth.wiring",
-        "loom.http.fastapi.a2a.server",
     ),
-    "a2a": ("loom.http.fastapi.agents.response", "loom.http.fastapi.auth.exclusions"),
 }
 """What each ``loom.http.fastapi`` folder may import from the rest of the adapter."""
 

@@ -12,16 +12,14 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 
 from loom.ai.abc import (
+    TERMINAL_EVENTS,
     AgentEvent,
     ErrorEvent,
-    FinalEvent,
     ToolCallEvent,
     ToolResultEvent,
 )
 from loom.ai.declarative import PolicySpec
 from loom.ai.errors import AgentRunErrorCode
-
-_TERMINAL_EVENT_TYPES: frozenset[type] = frozenset({ErrorEvent, FinalEvent})
 
 
 class _RunSupervisor:
@@ -89,7 +87,7 @@ class _RunSupervisor:
         if type(event) is ToolResultEvent:
             self._observe_tool_result(event)
             return None
-        self.terminated = type(event) in _TERMINAL_EVENT_TYPES
+        self.terminated = type(event) in TERMINAL_EVENTS
         return None
 
     def _observe_tool_call(self, event: ToolCallEvent) -> ErrorEvent | None:

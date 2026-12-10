@@ -48,25 +48,24 @@ class TestCallerWithoutIdentity:
     @pytest.mark.parametrize(
         "connection", [{}, {"default_role": READER_ROLE}], ids=["no-default", "default-role"]
     )
-    def test_a_request_without_identity_is_denied_with_the_standard_body(
+    def test_a_request_without_identity_is_refused_before_any_role(
         self,
         connection: dict[str, Any],
         executor: FakeSqlExecutor,
         roles_app: RolesApp,
         post_sql: PostSql,
     ) -> None:
-        """No identity means no caller: 403, nothing run, ``default_role`` never a fallback."""
+        """No identity means no caller: the lock answers 401, ``default_role`` never a fallback."""
         client = TestClient(roles_app(executor, **connection), raise_server_exceptions=False)
 
         response = post_sql(client)
 
         assert (response.status_code, response.json(), executor.calls) == (
-            403,
+            401,
             {
                 "detail": {
-                    "code": "forbidden",
-                    "message": "SQL connection 'analytics' derives its roles from the verified "
-                    "identity, which carries no allowed role for this connection",
+                    "code": "unauthenticated",
+                    "message": "Authentication required: missing or invalid credentials.",
                     "trace_id": None,
                 }
             },
@@ -78,7 +77,7 @@ class TestEffectiveRoles:
     @pytest.mark.parametrize(
         ("identity", "body", "connection", "expected"),
         [
-            pytest.param(ANONYMOUS, {}, {}, (403, []), id="anonymous-is-not-a-caller"),
+            pytest.param(ANONYMOUS, {}, {}, (401, []), id="anonymous-is-not-a-caller"),
             pytest.param(
                 make(Identity, subject="user-1", roles=()), {}, {}, (403, []), id="no-role-held"
             ),

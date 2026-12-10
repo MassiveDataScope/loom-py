@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from loom.core.identity import Identity
-from loom.http.auth.abc import RequestCredentials
+from loom.http.auth.abc import Authenticator, InvalidCredentials, RequestCredentials
 from loom.testing import make
 
 SUBJECT_HEADER = "x-subject"
@@ -12,16 +12,9 @@ SUBJECT_HEADER = "x-subject"
 ROLES_HEADER = "x-roles"
 """The header :class:`HeaderAuthenticator` reads the caller's comma-separated roles from."""
 
-FOREIGN_EXCLUSIONS_REFUSAL = (
-    "The mounted 'AuthenticationMiddleware' was not given the application's AuthExclusions, "
-    "so the paths it serves without credentials are not the ones verified. Mount it through "
-    "create_app(), or pass that object as its 'exclude_paths'."
-)
-"""Why startup aborts when the authentication middleware was given another exclusion list."""
-
 
 class RefusingAuthenticator:
-    """Authenticator that never accepts anyone, to prove preflights bypass it."""
+    """Authenticator that reads nothing and so accepts no one, to prove preflights bypass it."""
 
     name = "never"
     provides_roles = False
@@ -34,8 +27,9 @@ class RefusingAuthenticator:
 class HeaderAuthenticator:
     """Authenticates the subject and roles plain headers name: deliberately not a JWT.
 
-    The identity carries the subject's ``email`` attribute; every credential it
-    is asked about is kept in :attr:`seen`.
+    No subject header presents nothing; a blank one is a credential it
+    refuses. The identity carries the subject's ``email`` attribute; every
+    credential it is asked about is kept in :attr:`seen`.
     """
 
     name = "test-header"
@@ -49,6 +43,8 @@ class HeaderAuthenticator:
         subject = credentials.header(SUBJECT_HEADER)
         if subject is None:
             return None
+        if not subject.strip():
+            raise InvalidCredentials()
         roles = tuple(role for role in (credentials.header(ROLES_HEADER) or "").split(",") if role)
         return make(
             Identity,
@@ -84,3 +80,17 @@ class FailingAuthenticator:
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         raise self._error
+
+
+class RecordingAuthenticator:
+    """Asks *mechanism* and keeps the path of every request it was asked about in :attr:`seen`."""
+
+    def __init__(self, mechanism: Authenticator) -> None:
+        self._mechanism = mechanism
+        self.name = mechanism.name
+        self.provides_roles = mechanism.provides_roles
+        self.seen: list[str] = []
+
+    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
+        self.seen.append(credentials.path)
+        return await self._mechanism.authenticate(credentials)

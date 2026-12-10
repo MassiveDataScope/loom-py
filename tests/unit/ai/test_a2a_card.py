@@ -31,8 +31,8 @@ from loom.ai.a2a.card import (
     DEFAULT_A2A_PREFIX,
     PROTOCOL_VERSION,
     SKILL_TAGS,
+    AgentCard,
     agent_url,
-    build_agent_card,
     card_path,
 )
 from loom.ai.a2a.events import A2AEventProjector
@@ -254,7 +254,7 @@ def _card(
     base_url: str = _BASE_URL,
 ) -> Mapping[str, object]:
     """Build a card from ``plan`` under the given authentication mechanism."""
-    return build_agent_card(plan or _plan(), _config(base_url), mechanism=mechanism)
+    return AgentCard(plan or _plan(), _config(base_url), mechanism).document
 
 
 def _capability_named(card: Mapping[str, object], key: str) -> object:

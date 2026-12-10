@@ -1,6 +1,6 @@
 """HTTP surface of the agent host (T086-T095, T098).
 
-Drives ``mount_agent_endpoints`` over a live :class:`AgentHost` backed by
+Drives :class:`AgentExposure` over a live :class:`AgentHost` backed by
 scripted engines, asserting the wire contract in
 ``specs/001-ai-agent-layer/contracts/http-sse.md``: double opt-in mounting,
 401 before 404, the body cap enforced while reading, the run-error status
@@ -24,6 +24,7 @@ import httpx
 import msgspec
 import pytest
 from fastapi import FastAPI
+from starlette.middleware import Middleware
 from starlette.types import ASGIApp
 
 from loom.ai.abc import (
@@ -49,7 +50,14 @@ from loom.core.model import loom_type, msgspec_type
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
-from loom.http.fastapi.agents.endpoints import mount_agent_endpoints
+from loom.http.auth.abc import Authenticator
+from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.http.fastapi.agents.endpoints import AgentExposure
+from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.testing import make
+from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.agent_apps import (
     AGENTS_PREFIX,
     AgentAppFactory,
@@ -77,6 +85,7 @@ from tests.helpers.ai import (
     StubDepsFactory,
 )
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive, StreamingClient
+from tests.helpers.authenticators import SUBJECT_HEADER, FailingAuthenticator, HeaderAuthenticator
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
@@ -149,9 +158,9 @@ class TestMounting:
 
         async with host:
             with pytest.raises(ConfigError):
-                mount_agent_endpoints(
-                    app, host=host, config=config, authenticator=None, prefix=AGENTS_PREFIX
-                )
+                AgentExposure(
+                    host, config, ResolvedAuth.unauthenticated(), prefix=AGENTS_PREFIX
+                ).mount_on(app)
 
     @pytest.mark.parametrize(
         ("allow_anonymous", "conversational"),
@@ -215,6 +224,150 @@ class TestAuthenticationBeforeExistence:
             )
 
             assert response.status_code == 401
+
+
+_ADA_HEADERS = {SUBJECT_HEADER: "ada"}
+_REFUSED_HEADERS = {SUBJECT_HEADER: " "}
+_JWT = jwt_test_auth()
+_EXPIRED_TOKEN = {"authorization": f"Bearer {_JWT.token('ada', ttl_seconds=-3600)}"}
+_INVALID_TOKEN = 'Bearer error="invalid_token"'
+_KEYS_DOWN = FailingAuthenticator(AuthenticationUnavailable("keys down"))
+_ADA = make(
+    Identity, subject="ada", attributes={"email": "ada@example.com"}, mechanism="test-header"
+)
+
+
+class TestAgentLock:
+    """Run, stream and health ask the route's lock, unless the endpoint allows anonymous."""
+
+    @pytest.mark.parametrize(
+        ("allow_anonymous", "headers", "answer"),
+        [
+            pytest.param(False, _REFUSED_HEADERS, (401, _INVALID_TOKEN, 1, []), id="private"),
+            pytest.param(False, _ADA_HEADERS, (200, None, 1, [_ADA]), id="private-verified-caller"),
+            pytest.param(True, {}, (200, None, 1, [ANONYMOUS]), id="anonymous-allowed"),
+            pytest.param(
+                True,
+                _REFUSED_HEADERS,
+                (401, _INVALID_TOKEN, 1, []),
+                id="anonymous-allowed-refused-credential",
+            ),
+            pytest.param(
+                True,
+                _ADA_HEADERS,
+                (200, None, 1, [_ADA]),
+                id="anonymous-allowed-verified-caller",
+            ),
+        ],
+    )
+    async def test_allow_anonymous_decides_whether_a_run_must_verify(
+        self,
+        allow_anonymous: bool,
+        headers: dict[str, str],
+        answer: tuple[int, str | None, int, list[Identity]],
+        agent_app: AgentAppFactory,
+    ) -> None:
+        """Both ask the mechanism once; only a private agent refuses a request with nothing."""
+        authenticator = HeaderAuthenticator()
+        engine = RecordingScriptedEngine()
+        endpoints = {
+            AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=allow_anonymous)
+        }
+        middleware = (Middleware(AuthenticationMiddleware, authenticator=authenticator),)
+        async with agent_app(
+            endpoints=endpoints, middleware=middleware, engines={AGENT: engine}
+        ) as served:
+            response = await served.client.post(
+                f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}, headers=headers
+            )
+
+        assert (
+            response.status_code,
+            response.headers.get("www-authenticate"),
+            len(authenticator.seen),
+            engine.identities,
+        ) == answer
+
+    @pytest.mark.parametrize(
+        ("route", "allow_anonymous", "authenticator", "headers", "answer"),
+        [
+            pytest.param(
+                "run",
+                True,
+                JwtAuthenticator(_JWT.config),
+                _EXPIRED_TOKEN,
+                (401, _INVALID_TOKEN, []),
+                id="run-expired-jwt",
+            ),
+            pytest.param(
+                "stream",
+                True,
+                JwtAuthenticator(_JWT.config),
+                _EXPIRED_TOKEN,
+                (401, _INVALID_TOKEN, []),
+                id="stream-expired-jwt",
+            ),
+            pytest.param(
+                "stream",
+                True,
+                HeaderAuthenticator(),
+                _ADA_HEADERS,
+                (200, None, [_ADA]),
+                id="stream-header",
+            ),
+            pytest.param(
+                "run",
+                True,
+                _KEYS_DOWN,
+                _ADA_HEADERS,
+                (503, None, []),
+                id="run-open-outage",
+            ),
+            pytest.param(
+                "stream",
+                True,
+                _KEYS_DOWN,
+                _ADA_HEADERS,
+                (503, None, []),
+                id="stream-open-outage",
+            ),
+            pytest.param(
+                "run",
+                False,
+                _KEYS_DOWN,
+                _ADA_HEADERS,
+                (503, None, []),
+                id="run-private-outage",
+            ),
+        ],
+    )
+    async def test_the_agent_answers_what_the_mechanism_decides(
+        self,
+        route: str,
+        allow_anonymous: bool,
+        authenticator: Authenticator,
+        headers: dict[str, str],
+        answer: tuple[int, str | None, list[Identity]],
+        agent_app: AgentAppFactory,
+    ) -> None:
+        """An expired token is refused, and a credential outside ``Authorization`` verifies."""
+        engine = RecordingScriptedEngine()
+        endpoints = {
+            AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=allow_anonymous)
+        }
+        middleware = (Middleware(AuthenticationMiddleware, authenticator=authenticator),)
+        async with agent_app(
+            endpoints=endpoints, middleware=middleware, engines={AGENT: engine}
+        ) as served:
+            response = await served.client.post(
+                f"{AGENTS_PREFIX}/{AGENT}/{route}", json={"prompt": "p"}, headers=headers
+            )
+
+        assert (
+            response.status_code,
+            response.headers.get("www-authenticate"),
+            engine.identities,
+        ) == answer
 
 
 class TestRun:
@@ -1112,26 +1265,17 @@ class TestUsageOnTheAgentSpan:
 class TestHealth:
     """``GET /health`` is cached, redacted for anonymous callers (T093/T094)."""
 
-    async def test_omits_checks_when_the_caller_is_anonymous(
+    async def test_an_open_agent_answers_an_anonymous_caller_the_aggregate_only(
         self, agent_app: AgentAppFactory
     ) -> None:
-        """An anonymous caller gets the aggregate only (FR-029c)."""
+        """No ``checks``, so no dependency identifier, reaches an anonymous caller (FR-029c)."""
         plan = scripted_plan(AGENT, capabilities=(make_mcp_capability(DEFAULT_MCP_SERVER),))
-        async with agent_app(plans=(plan,), middleware=()) as served:
+        endpoints = {AGENT: msgspec.structs.replace(ACTIVE_ENDPOINT, allow_anonymous=True)}
+        async with agent_app(plans=(plan,), endpoints=endpoints, middleware=()) as served:
+            await served.host.probe_health()
             response = await served.client.get(f"{AGENTS_PREFIX}/{AGENT}/health")
 
-            assert "checks" not in response.json()
-
-    async def test_reveals_no_dependency_when_the_caller_is_anonymous(
-        self, agent_app: AgentAppFactory
-    ) -> None:
-        """No dependency identifier appears anywhere in the anonymous body."""
-        plan = scripted_plan(AGENT, capabilities=(make_mcp_capability(DEFAULT_MCP_SERVER),))
-        async with agent_app(plans=(plan,), middleware=()) as served:
-            body = (await served.client.get(f"{AGENTS_PREFIX}/{AGENT}/health")).text
-
-            assert "tools.internal" not in body
-            assert "mcp:" not in body
+        assert (response.status_code, response.json()) == (200, {"status": "ok"})
 
     async def test_returns_checks_when_the_caller_is_authenticated(
         self, agent_app: AgentAppFactory

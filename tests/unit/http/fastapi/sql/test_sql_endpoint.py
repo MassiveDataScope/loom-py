@@ -254,7 +254,7 @@ class TestSqlEndpointBodyCap:
     def test_the_413_body_is_the_standard_payload_too_large_body(
         self, executor: FakeSqlExecutor, external_client: ExternalClient
     ) -> None:
-        """The 413 carries the same bytes as the application-wide body cap and runs nothing."""
+        """The 413 carries the standard error body of an application and runs nothing."""
         client = external_client(executor, max_sql_bytes=64)
 
         response = client.post(
@@ -263,8 +263,8 @@ class TestSqlEndpointBodyCap:
 
         assert (response.status_code, response.content, executor.calls) == (
             413,
-            b'{"detail":{"code":"payload_too_large","message":"Request body exceeds the maximum'
-            b' accepted size (65600 bytes)","trace_id":null}}',
+            b'{"detail":{"trace_id":null,"code":"payload_too_large","message":"Request body'
+            b' exceeds the maximum accepted size (65600 bytes)"}}',
             [],
         )
 

@@ -79,11 +79,15 @@ class PrometheusObservabilityConfig(
             metrics are served on ``/metrics`` (suitable for long-running
             services). When set, metrics are pushed at runner shutdown.
         config: Scrape endpoint configuration.
+        public: Whether the scrape endpoint of an HTTP application answers
+            callers without credentials when the application authenticates.
+            Defaults to ``True``.
     """
 
     enabled: bool = False
     pushgateway_url: Dsn | None = None
     config: PrometheusConfig | None = None
+    public: bool = True
 
     @property
     def scrape_port(self) -> int | None:

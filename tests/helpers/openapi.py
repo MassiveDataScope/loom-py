@@ -7,6 +7,7 @@ components, so a test asks for an operation instead of drilling into JSON.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -14,8 +15,10 @@ from typing import Any, Protocol
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from starlette.routing import Route
 
 from loom.rest.model import RestInterface
+from loom.testing import LambdaTestClient
 
 COMPONENT_REF = "#/components/schemas/"
 """Where a published ``$ref`` points: the document's schema components."""
@@ -142,6 +145,9 @@ class OpenApiDocument:
         return node
 
 
+_PATH_PARAMETER = re.compile(r"\{[^}]+\}")
+
+
 @dataclass(frozen=True, slots=True)
 class AppSurface:
     """The route table of one FastAPI application."""
@@ -167,6 +173,56 @@ class AppSurface:
     def openapi(self) -> OpenApiDocument:
         """The OpenAPI document the application generates."""
         return OpenApiDocument(self.app.openapi())
+
+    def requests(
+        self, parameter: str, *, schema_only: bool = False, with_head: bool = False
+    ) -> list[tuple[str, str]]:
+        """Every method of every route, each path parameter replaced by *parameter*, sorted.
+
+        Methods accumulate per path, so two routes on one path keep both. *schema_only*
+        keeps the API routes the schema documents; *with_head* adds ``HEAD`` beside ``GET``.
+        """
+        served: dict[str, set[str]] = {}
+        for route in self.app.routes:
+            if self._is_walked(route, schema_only=schema_only):
+                served.setdefault(route.path, set()).update(route.methods or {"GET"})
+        walked = {
+            (method, _PATH_PARAMETER.sub(parameter, path))
+            for path, methods in served.items()
+            for method in methods
+        }
+        heads = {("HEAD", path) for method, path in walked if with_head and method == "GET"}
+        return sorted(walked | heads)
+
+    def answers(
+        self,
+        client: TestClient | LambdaTestClient,
+        parameter: str,
+        *,
+        schema_only: bool = False,
+        with_head: bool = False,
+    ) -> dict[tuple[str, str], int]:
+        """The status *client* answers to each of :meth:`requests`, sent without credentials."""
+        return {
+            request: client.request(*request).status_code
+            for request in self.requests(parameter, schema_only=schema_only, with_head=with_head)
+        }
+
+    def opened(
+        self, client: TestClient | LambdaTestClient, parameter: str
+    ) -> dict[tuple[str, str], int]:
+        """Each of :meth:`answers` that is not ``401``."""
+        return {
+            request: status
+            for request, status in self.answers(client, parameter).items()
+            if status != 401
+        }
+
+    @staticmethod
+    def _is_walked(route: object, *, schema_only: bool) -> bool:
+        if schema_only:
+            return isinstance(route, APIRoute) and route.include_in_schema
+        return isinstance(route, Route)
 
 
 class InterfaceDocument(Protocol):

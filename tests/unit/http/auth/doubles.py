@@ -20,21 +20,21 @@ from loom.http.auth.abc import Authenticator, RequestCredentials
 from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.keys import JwtAlgorithm
+from loom.http.auth.middleware import RequestCaller
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE
-from tests.helpers.asgi import AsgiRecorder
 
 KID = "2026-08"
 """The key id an :class:`IssuerConfig` stamps on its tokens."""
 
-GUARDED_PATH = "/who"
-"""The route of a guarded app that echoes the caller's identity."""
+LOCKED_PATH = "/who"
+"""The route of a locked app that echoes the caller's identity."""
 
 OPEN_PATH = "/health"
-"""The route of a guarded app that answers with the caller's subject only."""
+"""The public route of a locked app, answering with the subject it runs as."""
 
 AUTH_LOGGER = "loom.http.auth.middleware"
-"""The logger the authentication middleware writes its refusals and outages to."""
+"""The logger the lock of a private route writes its refusals and outages to."""
 
 JWT_LOGGER = "loom.http.auth.jwt"
 """The logger the JWT authenticator writes the tokens it refuses to."""
@@ -138,15 +138,17 @@ class IssuerConfig(Protocol):
     def __call__(self, key: str, algorithm: str = ..., /, **overrides: Any) -> JwtIssuerConfig: ...
 
 
-class GuardedApp(Protocol):
-    """An app echoing the caller at :data:`GUARDED_PATH` behind *authenticator*."""
+class LockedRouteApp(Protocol):
+    """An app behind *authenticator*: :data:`LOCKED_PATH` private, :data:`OPEN_PATH` public.
 
-    def __call__(
-        self, authenticator: Authenticator, *, exclude_paths: tuple[str, ...] = ...
-    ) -> FastAPI: ...
+    Each route asks the lock itself, as a route added by hand does; each
+    answers with the subject it runs as.
+    """
+
+    def __call__(self, authenticator: Authenticator) -> FastAPI: ...
 
 
-class GuardedGet(Protocol):
+class LockedGet(Protocol):
     """``GET path`` on *app* as the caller *subject* names, ``x-subject`` left out without it."""
 
     async def __call__(
@@ -154,16 +156,16 @@ class GuardedGet(Protocol):
     ) -> httpx.Response: ...
 
 
-class GuardedCall(Protocol):
-    """Drive the bare authentication middleware with *headers*; the recorder keeps what it sent."""
+class CallerOf(Protocol):
+    """The caller of a ``GET`` to :data:`LOCKED_PATH` sending *headers*, before anyone asks."""
 
-    async def __call__(
+    def __call__(
         self, authenticator: Authenticator, *headers: tuple[bytes, bytes]
-    ) -> AsgiRecorder: ...
+    ) -> RequestCaller: ...
 
 
 class JwtGet(Protocol):
-    """GET *path* through ``JwtAuthMiddleware`` built from *config*, sending *authorization*."""
+    """GET *path* through the JWT verifier built from *config*, sending *authorization*."""
 
     def __call__(
         self, config: JwtAuthConfig, authorization: str | None = ..., path: str = ...
@@ -171,7 +173,7 @@ class JwtGet(Protocol):
 
 
 class IdentityApp(Protocol):
-    """A fresh app whose :data:`GUARDED_PATH` answers with the identity it ran as."""
+    """A fresh app whose :data:`LOCKED_PATH` answers with the identity it ran as."""
 
     def __call__(self) -> FastAPI: ...
 

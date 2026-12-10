@@ -31,7 +31,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from loom.core.errors import BODY_FIELD, CodedError, RuleViolationError
-from loom.core.identity import current_identity
+from loom.core.identity import Identity
 from loom.core.log_names import LogField
 from loom.core.model import LoomFrozenStruct
 from loom.core.observability.event import Scope
@@ -45,8 +45,10 @@ from loom.http.asgi import (
     HttpErrorResponse,
     RequestBodyLimit,
 )
+from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent, HttpKey
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.response import MsgspecJSONResponse
 from loom.http.json import ENCODER
 
@@ -85,10 +87,11 @@ class _SqlJSONResponse(MsgspecJSONResponse):
 class SqlEndpoint:
     """The ``POST`` route serving SQL queries over one connection.
 
-    The roles are resolved before the span opens, so a refused request opens
-    none: through the caller's identity when *bound_mechanism* names the
-    mechanism binding them, else from the body alone. The service checks them
-    again as the last barrier.
+    In an application that authenticates, the caller is verified first,
+    before the body is read. The roles are resolved before the span opens,
+    so a refused request opens none: through the caller's identity when
+    *bound_mechanism* names the mechanism binding them, else from the body
+    alone. The service checks them again as the last barrier.
 
     Args:
         name: The connection served.
@@ -97,6 +100,8 @@ class SqlEndpoint:
         observability: Runtime emitting one span per request.
         bound_mechanism: The mechanism binding the caller's roles to this
             connection; ``None`` when the connection is single-role by config.
+        auth: The application's resolved authentication; when it verifies
+            callers, an anonymous one is refused.
     """
 
     name: str
@@ -104,6 +109,7 @@ class SqlEndpoint:
     service: SqlQueryService
     observability: Observability
     bound_mechanism: str | None
+    auth: ResolvedAuth
 
     @property
     def path(self) -> str:
@@ -116,7 +122,11 @@ class SqlEndpoint:
         return f"execute_sql_{self.name}"
 
     def mount_on(self, app: FastAPI) -> None:
-        """Register the route on *app* and announce it with a startup WARNING."""
+        """Register the route on *app* and announce it with a startup WARNING.
+
+        The route needs no wrapper: its endpoint takes the bare request, so
+        nothing is resolved before :meth:`serve` asks the lock.
+        """
         app.add_api_route(
             self.path,
             self.serve,
@@ -134,9 +144,17 @@ class SqlEndpoint:
         )
 
     async def serve(self, request: Request) -> Response:
-        """Answer one query with the envelope, or with the framework standard error body."""
+        """Answer one query with the envelope, or with the framework standard error body.
+
+        The caller is read first, before the body and outside the failure
+        handling: this is the route's lock, and a refusal or an outage is its
+        answer, never a failure of the endpoint.
+        """
+        identity = await RequestCaller.from_scope(request.scope).identity_for(
+            self.path, is_locked=self.auth.authenticates
+        )
         try:
-            return await self._answer(request)
+            return await self._answer(request, identity)
         except HTTPException:
             raise
         except CodedError as exc:
@@ -155,15 +173,14 @@ class SqlEndpoint:
             )
             return MsgspecJSONResponse.internal_error()
 
-    async def _answer(self, request: Request) -> Response:
-        """Read, decode, authorise and run the query of *request*."""
+    async def _answer(self, request: Request, identity: Identity) -> Response:
+        """Read, decode, authorise and run the query of *request* as *identity*."""
         body_limit = RequestBodyLimit(self.connection.max_sql_bytes + _BODY_OVERHEAD_BYTES)
         body = await body_limit.read(request)
         if body is None:
             too_large = HttpErrorResponse.payload_too_large(body_limit.max_bytes)
             raise too_large.to_exception(HTTPException)
         query = self._decode(body)
-        identity = current_identity()
         requested = (
             self.connection.roles_for_identity(self.name, identity, query.roles)
             if self.bound_mechanism is not None
