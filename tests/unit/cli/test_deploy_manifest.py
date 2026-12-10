@@ -54,7 +54,7 @@ class ListOrders(UseCase[Order, int]):
 class OrdersInterface(RestInterface[Order]):
     prefix = "/orders"
     routes = (
-        RestRoute(use_case=GetOrder, method="get", path="/{order_id}"),
+        RestRoute(use_case=GetOrder, method="get", path="/{order_id}", public=True),
         RestRoute(use_case=ListOrders, method="GET", path=""),
         RestRoute(use_case=ListOrders, method="DELETE", path=""),
     )
@@ -179,7 +179,12 @@ def _config(package: str) -> dict[str, Any]:
                     "health": {
                         "prefix": "/status",
                         "routes": [
-                            {"use_case": f"{package}.api:ListOrders", "method": "GET", "path": ""}
+                            {
+                                "use_case": f"{package}.api:ListOrders",
+                                "method": "GET",
+                                "path": "",
+                                "public": True,
+                            }
                         ],
                     }
                 },
@@ -250,7 +255,7 @@ def _expected() -> dict[str, Any]:
                 "source": "http",
                 "via": None,
                 "event": {
-                    "routes": [{"method": "POST", "path": "/admin/purge"}],
+                    "routes": [{"method": "POST", "path": "/admin/purge", "public": False}],
                     "auth": admin_auth,
                 },
                 "secrets": ["/shop/admin-key", "/shop/jwt"],
@@ -291,9 +296,9 @@ def _expected() -> dict[str, Any]:
                 "via": None,
                 "event": {
                     "routes": [
-                        {"method": "GET", "path": "/orders"},
-                        {"method": "GET", "path": "/orders/{order_id}"},
-                        {"method": "GET", "path": "/status"},
+                        {"method": "GET", "path": "/orders", "public": False},
+                        {"method": "GET", "path": "/orders/{order_id}", "public": True},
+                        {"method": "GET", "path": "/status", "public": True},
                     ],
                     "auth": app_auth,
                 },

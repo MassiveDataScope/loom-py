@@ -938,6 +938,10 @@
 
 ## ✨ Features
 
+- **lambda:** each route of an http function in the deploy manifest carries
+  `public`, the value of its declaration (`{"method": "GET", "path": "/orders/", "public": true}`),
+  so an API Gateway authorizer can skip it. `manifest_version` stays 3: a field was added.
+
 - **rest:** A route declares that it is served without credentials:
   `RestRoute(..., public=True)`, and an auto-CRUD interface names its public
   operations, `public = ("list", "get")`. YAML mirrors both

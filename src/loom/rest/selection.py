@@ -238,9 +238,14 @@ class RouteSelection:
         return (*self.python, *self.config)
 
     @property
+    def published_routes(self) -> tuple[KeyedRoute, ...]:
+        """Every served route, in mount order."""
+        return tuple(keyed for served in self.interfaces for keyed in served.served)
+
+    @property
     def published_keys(self) -> tuple[RouteKey, ...]:
         """The key of every served route, in mount order."""
-        return tuple(keyed.key for served in self.interfaces for keyed in served.served)
+        return tuple(keyed.key for keyed in self.published_routes)
 
 
 class _RouteOrigin(StrEnum):

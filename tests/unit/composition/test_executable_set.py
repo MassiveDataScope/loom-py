@@ -55,16 +55,16 @@ _COMPILABLES = {
 """Every use case and job each composition compiles, keyed or not."""
 
 _PUBLISHED = {
-    "orders": [{"method": "GET", "path": "/orders/count"}],
+    "orders": [{"method": "GET", "path": "/orders/count", "public": False}],
     "catalogue": [
-        {"method": "POST", "path": "/customers/"},
-        {"method": "DELETE", "path": "/customers/{id}"},
-        {"method": "GET", "path": "/customers/{id}"},
-        {"method": "PATCH", "path": "/customers/{id}"},
-        {"method": "GET", "path": "/ping/"},
-        {"method": "GET", "path": "/products/"},
-        {"method": "GET", "path": "/products/{id}"},
-        {"method": "GET", "path": "/suppliers/"},
+        {"method": "POST", "path": "/customers/", "public": False},
+        {"method": "DELETE", "path": "/customers/{id}", "public": False},
+        {"method": "GET", "path": "/customers/{id}", "public": False},
+        {"method": "PATCH", "path": "/customers/{id}", "public": False},
+        {"method": "GET", "path": "/ping/", "public": False},
+        {"method": "GET", "path": "/products/", "public": False},
+        {"method": "GET", "path": "/products/{id}", "public": False},
+        {"method": "GET", "path": "/suppliers/", "public": False},
     ],
 }
 """The routes each HTTP function publishes; disabled routes and other groupings are absent."""
