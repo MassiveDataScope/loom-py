@@ -12,7 +12,7 @@ from loom.cli.app import app
 from loom.core.config.errors import ConfigError
 from tests.unit.cli.conftest import RecordingServer
 
-runner = CliRunner()
+runner = CliRunner(env={"COLUMNS": "400"})
 
 FACTORY_CALL: dict[str, Any] = {"factory": True, "log_config": None}
 
