@@ -172,48 +172,57 @@ class TestOnlyMasterMakesTheLatestRelease:
 
 
 class TestARunKnowsItsRelease:
-    """A re-run finishes a release: it finds the release tag on its own commit."""
+    """A run publishes the tag release-please created or the last one PyPI lacks."""
 
     @pytest.mark.parametrize(
-        ("created", "tags", "expected"),
+        ("created", "tags", "pypi", "expected"),
         [
-            ("v12.0.0", [], "v12.0.0"),
-            ("", ["v12.0.0", "v12"], "v12.0.0"),
-            ("", ["v12"], ""),
-            ("", [], ""),
+            ("v12.0.0", [], "", "v12.0.0"),
+            ("", ["v12.0.0", "v12"], "404", "v12.0.0"),
+            ("", ["v12.0.0"], "200", ""),
+            ("", ["v12"], "", ""),
+            ("", [], "", ""),
         ],
-        ids=["just-created", "re-run", "major-tag-only", "no-release"],
+        ids=["just-created", "missing-on-pypi", "already-on-pypi", "major-tag-only", "no-release"],
     )
-    def test_the_release_is_the_created_tag_or_the_tag_on_the_commit(
-        self, created: str, tags: list[str], expected: str, tmp_path: Path
+    def test_the_release_is_the_created_tag_or_the_last_one_pypi_lacks(
+        self, created: str, tags: list[str], pypi: str, expected: str, tmp_path: Path
     ) -> None:
-        repository = GitRepository.create(tmp_path / "origin.git")
-        repository.commit(*tags)
-        head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=repository.path,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-        passed, output = _run_step(
-            "release.yml",
-            "release",
-            "tag",
-            {
-                "CREATED": created,
-                "GITHUB_SHA": head,
-                "GITHUB_SERVER_URL": tmp_path.as_uri(),
-                "GITHUB_REPOSITORY": "origin",
-            },
-            tmp_path,
-        )
+        passed, output = self._run(created, tags, pypi, tmp_path)
         assert passed, output
         assert f"tag={expected}\n" in output
         assert f"version={expected.removeprefix('v')}\n" in output
 
-    def test_it_runs_when_release_please_failed(self) -> None:
-        assert _job("release.yml", "release")["if"] == "${{ !cancelled() }}"
+    def test_a_release_tagged_on_an_earlier_commit_is_still_found(self, tmp_path: Path) -> None:
+        passed, output = self._run("", ["v12.0.0"], "404", tmp_path, later_commits=1)
+        assert passed, output
+        assert "tag=v12.0.0\n" in output
+
+    def test_an_unreadable_pypi_fails_the_run(self, tmp_path: Path) -> None:
+        passed, output = self._run("", ["v12.0.0"], "503", tmp_path)
+        assert not passed, output
+
+    @staticmethod
+    def _run(
+        created: str, tags: list[str], pypi: str, tmp_path: Path, *, later_commits: int = 0
+    ) -> tuple[bool, str]:
+        repository = GitRepository.create(tmp_path / "repository")
+        repository.commit(*tags)
+        for _ in range(later_commits):
+            repository.commit()
+        fake_bin = tmp_path / "bin"
+        fake_bin.mkdir()
+        curl = fake_bin / "curl"
+        curl.write_text(f"#!/bin/sh\nprintf %s {pypi or 'unexpected'}\n")
+        curl.chmod(0o755)
+        return _run_step(
+            "release.yml",
+            "release",
+            "tag",
+            {"CREATED": created, "PATH": f"{fake_bin}:{os.environ['PATH']}"},
+            tmp_path,
+            cwd=repository.path,
+        )
 
 
 class TestTheBuildShipsTheTagOrTheCommit:

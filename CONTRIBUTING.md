@@ -27,11 +27,11 @@ Any other push to `master` publishes a dev build (`X.Y.Z.devN`) to TestPyPI;
 the run summary of `release.yml` links it. Pushes that land while a release run
 is busy are built together, as the latest of them.
 
-If a release run fails, re-run it: a run finds its release from the release
-tag on its commit, so the re-run builds and publishes that tag. Release tags are
-immutable. If release-please failed after tagging, label the merged release
-pull request `autorelease: tagged` in place of `autorelease: pending`, so the
-next run does not try to release it again.
+If a release run fails, re-run it: a run publishes the last release in its
+history that PyPI does not have yet, so the re-run, or the next push, builds
+and publishes that tag. Release tags are immutable. If release-please failed after tagging, first label the merged
+release pull request `autorelease: tagged` in place of `autorelease: pending`,
+so the re-run does not try to release it again.
 
 The version comes from the tag through `hatch-vcs`. `version.txt` and
 `.release-please-manifest.json` are release-please's record of the last

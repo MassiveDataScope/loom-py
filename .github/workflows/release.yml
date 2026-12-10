@@ -9,11 +9,11 @@ name: release
 # waiting before it. Every upload lives in this file: PyPI's and TestPyPI's
 # trusted publishers both name it, each bound to its own environment.
 #
-# A run knows its release from release-please or, when re-run, from the release
-# tag on its own commit, so re-running a release run that failed finishes the
-# upload. Release tags are immutable; if release-please failed after tagging,
-# label the merged release pull request `autorelease: tagged` in place of
-# `autorelease: pending`.
+# A run publishes the tag release-please created or, failing that, the last
+# release in its history that PyPI does not have, so re-running a failed release
+# run, or any later push, finishes the upload. Release tags are immutable; if
+# release-please failed after tagging, label the merged release pull request
+# `autorelease: tagged` in place of `autorelease: pending`.
 #
 # A release/X.Y branch, cut from a tag only when an older line needs a fix that
 # master cannot ship yet, gets its own release pull request and releases the
@@ -78,30 +78,43 @@ jobs:
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-  # The release this push made: the tag release-please just created, or, on a
-  # re-run, the release tag on this commit; empty for any other push. It runs
-  # when release-please failed too, so a release it tagged before failing ships.
+  # The release this run publishes: the tag release-please just created or,
+  # failing that, the last release in this commit's history if PyPI does not
+  # have it yet. A re-run, or any later push, so finishes a release whose run
+  # failed or was replaced in the queue.
   release:
     needs: release-please
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
     steps:
-      - name: The release tag of this commit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The release this run publishes
         id: tag
         env:
           CREATED: ${{ needs.release-please.outputs.tag }}
+          PYPI_PROJECT: https://pypi.org/pypi/loom-kernel
         run: |
           set -euo pipefail
           tag="$CREATED"
           if [ -z "$tag" ]; then
-            tag="$(git ls-remote --tags "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" \
-              | awk -v sha="$GITHUB_SHA" '$1 == sha {sub("refs/tags/", "", $2); sub("\\^\\{\\}$", "", $2); print $2}' \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)"
+            tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)"
+          fi
+          if [ -n "$tag" ] && [ -z "$CREATED" ]; then
+            status="$(curl -sS -o /dev/null -w '%{http_code}' "${PYPI_PROJECT}/${tag#v}/json")"
+            case "$status" in
+              200) tag="" ;;
+              404) echo "$tag is released on GitHub but not on PyPI: this run publishes it" ;;
+              *) echo "::error::PyPI answered $status for ${tag#v}"; exit 1 ;;
+            esac
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
