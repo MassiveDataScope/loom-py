@@ -215,7 +215,8 @@ class TurnCallbacks:
                 arrived; raised only once the use case ended, or was cut at
                 the bound and had its grace to wind down.  A cancellation is
                 held, never acted on: it changes neither phase nor deadline.
-                A cancelled ``anyio`` scope gets its own cancellation instead.
+                A cancelled ``anyio`` scope gets its own cancellation when
+                none was held.
             TimeoutError: When the use case was cut at the bound.
             RuntimeError: When the use case ended cancelled without being cut.
             InvalidUse: When the host holds no application invoker.
