@@ -1,0 +1,12 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "c4955bba8a40a77aa9aa1bf55de2b74ff053ae32",
+  "include-component-in-tag": false,
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "package-name": "loom-kernel",
+      "changelog-path": "CHANGELOG.md"
+    }
+  }
+}
