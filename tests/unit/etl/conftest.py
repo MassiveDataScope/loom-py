@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 def counting_installed(installed: InstalledEntryPoints) -> InstalledEntryPoints:
     """An installed set whose ETL engines record construction."""
     CountingEtlEngine.instances = 0
+    CountingEtlEngine.run_calls = 0
     CountingEtlEngine.backend_calls = 0
     CountingEtlEngine.lineage_calls = 0
     CountingEtlEngine.client_calls = 0

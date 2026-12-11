@@ -23,6 +23,7 @@ class CountingEtlEngine:
     """Count what a runner asks of the ETL engine port during assembly."""
 
     instances = 0
+    run_calls = 0
     backend_calls = 0
     lineage_calls = 0
     client_calls = 0
@@ -33,6 +34,7 @@ class CountingEtlEngine:
         type(self).instances += 1
 
     def for_run(self, storage: StorageConfig, spark: Any = None) -> RunBackends:
+        type(self).run_calls += 1
         return CountingRunBackends()
 
 

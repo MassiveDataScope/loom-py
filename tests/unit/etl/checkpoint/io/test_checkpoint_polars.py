@@ -10,7 +10,11 @@ import fsspec.core as fsspec_core
 import polars as pl
 import pytest
 
+from loom.core.model.redaction import Dsn, RedactedMap
 from loom.etl.checkpoint._io._polars import _PolarsCheckpointIO
+from loom.etl.engines.polars.engine import PolarsEtlEngine
+from loom.etl.storage._config import StorageConfig, TempConfig
+from loom.testing import make
 
 
 class TestCheckpointPolarsWriter:
@@ -55,12 +59,20 @@ class TestCheckpointPolarsWriter:
         monkeypatch.setattr(fsspec_core, "url_to_fs", _url_to_fs)
 
         frame = MagicMock(spec=pl.LazyFrame)
-        backend = _PolarsCheckpointIO(
-            storage_options={
-                "aws_server_side_encryption": "aws:kms",
-                "aws_sse_kms_key_id": "alias/loom-temp",
-            }
+        config = make(
+            StorageConfig,
+            temp=make(
+                TempConfig,
+                root=Dsn("s3://bucket/tmp"),
+                storage_options=RedactedMap(
+                    {
+                        "aws_server_side_encryption": "aws:kms",
+                        "aws_sse_kms_key_id": "alias/loom-temp",
+                    }
+                ),
+            ),
         )
+        backend = PolarsEtlEngine().for_run(config).checkpoint_io()
         backend.write("orders", "s3://bucket/tmp", frame, append=False)
 
         frame.sink_ipc.assert_called_once()

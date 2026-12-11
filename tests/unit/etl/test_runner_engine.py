@@ -112,11 +112,12 @@ class TestETLRunnerEngine:
 
         assert (
             CountingEtlEngine.instances,
+            CountingEtlEngine.run_calls,
             CountingEtlEngine.backend_calls,
             CountingEtlEngine.lineage_calls,
             CountingEtlEngine.client_calls,
             CountingEtlEngine.checkpoint_calls,
-        ) == (1, 1, 1, 1, 1)
+        ) == (1, 1, 1, 1, 1, 1)
 
     def test_from_config_asks_for_no_lineage_writer_nor_checkpoint_io_it_does_not_declare(
         self, counting_installed: InstalledEntryPoints

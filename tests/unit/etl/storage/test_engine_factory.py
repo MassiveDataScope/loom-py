@@ -17,7 +17,6 @@ from loom.core.config import ConfigError  # noqa: E402
 from loom.core.connections import ClickHouseConnection  # noqa: E402
 from loom.core.errors import InvalidUse  # noqa: E402
 from loom.core.model.redaction import Dsn, RedactedMap, Secret  # noqa: E402
-from loom.etl.checkpoint._io._polars import _PolarsCheckpointIO  # noqa: E402
 from loom.etl.checkpoint._io._spark import _SparkCheckpointIO  # noqa: E402
 from loom.etl.engines.spark.engine import SparkEtlEngine  # noqa: E402
 from loom.etl.event import EtlEvent, EtlKey  # noqa: E402
@@ -258,25 +257,6 @@ class TestEtlEngineClientExecutor:
 
 
 class TestEtlEngineCheckpointIO:
-    def test_the_polars_engine_builds_the_polars_backend_for_temp_storage_options(
-        self, etl_engines: EtlEngines
-    ) -> None:
-        config = StorageConfig(
-            temp=TempConfig(
-                root=Dsn("s3://bucket/checkpoints"),
-                storage_options=RedactedMap(
-                    {
-                        "aws_server_side_encryption": "aws:kms",
-                        "aws_sse_kms_key_id": "alias/loom-temp",
-                    }
-                ),
-            )
-        )
-
-        result = etl_engines.load("polars").for_run(config).checkpoint_io()
-
-        assert isinstance(result, _PolarsCheckpointIO)
-
     def test_the_spark_engine_builds_the_spark_backend(self, etl_engines: EtlEngines) -> None:
         from unittest.mock import MagicMock
 

@@ -638,7 +638,7 @@ def _ensure_unique_names(names: Any, *, context: str) -> None:
 
 
 def _is_cloud_uri(path: str) -> bool:
-    return is_cloud_path(path) and bool(urlparse(path).netloc)
+    return is_cloud_path(path) and bool(urlparse(path).netloc.strip())
 
 
 def _validate_writer(writer: dict[str, Any], *, context: str) -> None:

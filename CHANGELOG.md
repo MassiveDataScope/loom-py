@@ -57,6 +57,10 @@
     is `StorageConfig.run_engine(spark)`.
   - `CheckpointIO`, the type `checkpoint_io()` returns, is exported from
     `loom.etl.checkpoint`.
+  - Invalid checkpoint roots, including cloud URIs with a whitespace-only
+    authority, raise `ConfigError` during storage validation, before lineage
+    validation. The message starts with `storage.temp.root must be a cloud URI`
+    instead of `checkpoint_root must be a cloud URI`.
   **Migration:** in a third-party engine, write a class built from
   `(storage, spark)` and return it from `for_run`. Its `io()`,
   `lineage_writer(lineage)` and `client_executor()` take the bodies of

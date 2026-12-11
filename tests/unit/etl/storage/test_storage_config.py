@@ -25,6 +25,7 @@ from loom.etl.storage._config import (
     convert_storage_config,
 )
 from loom.etl.storage._file_locator import FileLocation, MappingFileLocator
+from loom.testing import make
 
 _UNITY = CatalogConnection(workspace=Dsn("https://dbc.example"), token=Secret("token-123"))
 
@@ -70,12 +71,11 @@ class TestStorageConfig:
             pytest.param(" s3://bucket/x", id="leading-space"),
             pytest.param("\ts3://bucket/x", id="leading-tab"),
             pytest.param("s\n3://bucket/x", id="newline-in-scheme"),
+            pytest.param("s3:// ", id="blank-authority"),
         ],
     )
-    def test_validate_rejects_a_checkpoint_root_whose_scheme_holds_whitespace(
-        self, root: str
-    ) -> None:
-        config = StorageConfig(temp=TempConfig(root=Dsn(root)))
+    def test_validate_rejects_a_checkpoint_root_with_invalid_whitespace(self, root: str) -> None:
+        config = make(StorageConfig, temp=make(TempConfig, root=Dsn(root)))
 
         with pytest.raises(ConfigError) as error:
             config.validate()

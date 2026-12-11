@@ -212,9 +212,8 @@ class ETLRunner:
                 backend=backends.checkpoint_io(),
                 cleaner=resolved_cleaner,
             )
-        unserved = UnservedAgents.for_engine(engine)
-        if unserved is not None and agents is not None and not isinstance(agents, UnservedAgents):
-            agents = unserved
+        if agents is not None and not isinstance(agents, UnservedAgents):
+            agents = UnservedAgents.for_engine(engine) or agents
         return cls(
             reader,
             writer,

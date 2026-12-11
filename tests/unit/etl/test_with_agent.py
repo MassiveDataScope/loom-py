@@ -465,12 +465,10 @@ class TestSparkEngine:
     ) -> None:
         script = (
             "import sys\n"
-            "from importlib.metadata import EntryPoint\n"
             "from loom.core.plugins.entrypoints import InstalledEntryPoints\n"
             "from loom.etl.runner import ETLRunner\n"
-            "spark = EntryPoint(name='spark', group='loom.etl.engines', "
-            "value='tests.unit.etl.engine_doubles:CountingEtlEngine')\n"
-            "installed = InstalledEntryPoints.read().with_entries(spark)\n"
+            "from tests.unit.etl.engine_doubles import COUNTING_DOUBLE_AS_SPARK\n"
+            "installed = InstalledEntryPoints.read().with_entries(COUNTING_DOUBLE_AS_SPARK)\n"
             "ETLRunner.from_yaml(sys.argv[1], spark=object(), installed=installed)\n"
             "leaked = sorted(m for m in sys.modules if m == 'loom.ai' "
             "or m.startswith('loom.ai.'))\n"
