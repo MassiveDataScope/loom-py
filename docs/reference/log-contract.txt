@@ -16,7 +16,9 @@ event loom.ai.price_model_unused
 event loom.ai.remote_client_skipped
 event loom.ai.remote_plaintext_accepted
 event loom.ai.row_failed
+event loom.ai.run_abandoned_at_bound
 event loom.ai.run_failed
+event loom.ai.run_failed_after_consumer_left
 event loom.ai.run_failed_from_cause
 event loom.ai.step_cancelled_at_bound
 event loom.ai.step_completed_after_consumer_left
