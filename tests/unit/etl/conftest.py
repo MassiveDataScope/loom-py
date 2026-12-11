@@ -14,8 +14,9 @@ from loom.etl import ETLParams
 from loom.etl.runner._engines import EtlEngines
 from loom.testing import make
 from tests.unit.etl.engine_doubles import (
+    COUNTING_DOUBLE_AS_SPARK,
     COUNTING_POLARS_ENGINE,
-    CountingPolarsEtlEngine,
+    CountingEtlEngine,
 )
 
 if TYPE_CHECKING:
@@ -25,11 +26,14 @@ if TYPE_CHECKING:
 @pytest.fixture
 def counting_installed(installed: InstalledEntryPoints) -> InstalledEntryPoints:
     """An installed set whose ETL engines record construction."""
-    CountingPolarsEtlEngine.instances = 0
-    CountingPolarsEtlEngine.backend_calls = 0
-    CountingPolarsEtlEngine.lineage_calls = 0
-    CountingPolarsEtlEngine.client_calls = 0
-    return installed.with_entries(COUNTING_POLARS_ENGINE)
+    CountingEtlEngine.instances = 0
+    CountingEtlEngine.run_calls = 0
+    CountingEtlEngine.backend_calls = 0
+    CountingEtlEngine.lineage_calls = 0
+    CountingEtlEngine.client_calls = 0
+    CountingEtlEngine.checkpoint_calls = 0
+    CountingEtlEngine.lineage_refs = []
+    return installed.with_entries(COUNTING_POLARS_ENGINE, COUNTING_DOUBLE_AS_SPARK)
 
 
 @pytest.fixture

@@ -142,10 +142,10 @@ class TestRunnerEnvironment:
         self, tmp_path: Path, check: FailingCheckModule, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         path = _yaml(tmp_path, check)
-        make_agent_runner = MagicMock()
-        monkeypatch.setattr("loom.etl.runner.core.make_agent_runner", make_agent_runner)
+        agents_from = MagicMock()
+        monkeypatch.setattr(ETLRunner, "_agents_from", agents_from)
 
         with pytest.raises(DeployCheckError):
             ETLRunner.from_yaml(path, environment="production")
 
-        make_agent_runner.assert_not_called()
+        agents_from.assert_not_called()

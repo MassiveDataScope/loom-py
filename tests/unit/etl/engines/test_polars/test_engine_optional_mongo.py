@@ -31,7 +31,7 @@ class TestOptionalMongoProvider:
                 engine="polars",
                 defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn({str(tmp_path)!r}))),
             )
-            reader, writer = PolarsEtlEngine().create_backends(config)
+            reader, writer = PolarsEtlEngine().for_run(config).io()
             print(type(reader).__name__, type(writer).__name__)
             """
         )
@@ -61,6 +61,6 @@ class TestOptionalMongoProvider:
         provider = PolarsEtlEngine()
 
         with pytest.raises(MissingExtraError, match="needs the 'mongo' extra") as raised:
-            provider.create_backends(config)
+            provider.for_run(config).io()
 
         assert raised.value.extra == "mongo"

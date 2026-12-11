@@ -7,10 +7,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from decimal import Decimal
-from typing import Any, NoReturn
+from typing import Any, NoReturn, Self
 
 from loom.core.errors import InternalError
 from loom.etl.ports.contracts import AgentBatchRunner, AgentIssue, AgentIssueKind
+from loom.etl.storage._config import StorageEngine
 
 
 class UnservedAgents(AgentBatchRunner):
@@ -27,6 +28,13 @@ class UnservedAgents(AgentBatchRunner):
             f"agents map Polars frames only, and this runner executes on {engine!r}; "
             "run the step with storage.engine 'polars'"
         )
+
+    @classmethod
+    def for_engine(cls, engine: StorageEngine) -> Self | None:
+        """The runner refusing every agent on *engine*, or ``None`` when *engine* serves agents."""
+        if engine is StorageEngine.POLARS:
+            return None
+        return cls(engine)
 
     def validate(
         self, name: str, output_type: type[Any], *, max_usd: Decimal | None

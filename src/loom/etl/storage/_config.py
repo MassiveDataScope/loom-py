@@ -29,9 +29,10 @@ from loom.core.connections import (
     ConnectionSettings,
     MongoConnection,
 )
+from loom.core.errors import InvalidUse
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap, Secret, reveal_for_driver
-from loom.etl._uri import CLOUD_SCHEMES
+from loom.etl._uri import is_cloud_path
 from loom.etl.schema import ColumnSchema, LoomDtype
 from loom.etl.storage._location import DeltaWriteOptions, PathLocation, TableLocation
 
@@ -439,6 +440,21 @@ class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
 
         StorageLocator.from_config(self, engine or StorageEngine(self.engine))
 
+    def run_engine(self, spark: Any) -> StorageEngine:
+        """The engine of a run: Spark when a session is given, else the declared one.
+
+        Raises:
+            InvalidUse: The config declares Spark and no session is given.
+        """
+        if spark is not None:
+            return StorageEngine.SPARK
+        if self.engine == StorageEngine.SPARK.value:
+            raise InvalidUse(
+                "A SparkSession is required when storage.engine='spark'. "
+                "Pass spark=<session> to ETLRunner.from_yaml() or ETLRunner.from_config()."
+            )
+        return StorageEngine(self.engine)
+
     @property
     def checkpoint_root(self) -> str:
         """Checkpoint root URI."""
@@ -622,10 +638,7 @@ def _ensure_unique_names(names: Any, *, context: str) -> None:
 
 
 def _is_cloud_uri(path: str) -> bool:
-    parsed = urlparse(path.strip())
-    if parsed.scheme.lower() not in CLOUD_SCHEMES:
-        return False
-    return bool(parsed.netloc)
+    return is_cloud_path(path) and bool(urlparse(path).netloc.strip())
 
 
 def _validate_writer(writer: dict[str, Any], *, context: str) -> None:

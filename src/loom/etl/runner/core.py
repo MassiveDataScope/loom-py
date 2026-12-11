@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Protocol, cast
 
 from loom.core.errors import InvalidUse
 
@@ -13,20 +14,22 @@ if TYPE_CHECKING:
     from pyspark.sql import SparkSession
 
 from loom.core.checks import CheckScope, enforce_deploy_checks
-from loom.core.config import ConfigContext, ConfigResolver
+from loom.core.config import ConfigContext, ConfigResolver, ConfigSection
 from loom.core.config.convert import convert_config
 from loom.core.environment import Environment, resolve_environment
 from loom.core.observability.observability import Observability
 from loom.core.observability.protocol import LifecycleObserver
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.plugins.optional import import_optional
 from loom.core.runner import flush_runner
-from loom.etl.checkpoint import CheckpointStore, TempCleaner
+from loom.etl.checkpoint import CheckpointStore, FsspecTempCleaner, TempCleaner
 from loom.etl.compiler import ETLCompiler, filter_plan
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.executor import ETLExecutor, ParallelDispatcher
 from loom.etl.lineage._config import ETLObservabilityConfig
 from loom.etl.lineage._observer import LineageObserver
 from loom.etl.lineage._records import RunContext
+from loom.etl.lineage.sinks import TableLineageStore
 from loom.etl.pipeline._pipeline import ETLPipeline
 from loom.etl.ports.contracts import (
     AgentBatchRunner,
@@ -34,14 +37,8 @@ from loom.etl.ports.contracts import (
     SourceReader,
     TargetWriter,
 )
+from loom.etl.runner._agents import UnservedAgents
 from loom.etl.runner._engines import EtlEngines
-from loom.etl.runner._wiring import (
-    agents_for_engine,
-    make_agent_runner,
-    make_checkpoint_store,
-    make_lineage_store,
-    resolve_engine,
-)
 from loom.etl.runner.config_loader import _load_context, _parse_sections, config_dir
 from loom.etl.storage._config import (
     StorageConfig,
@@ -51,6 +48,16 @@ from loom.etl.storage._config import (
 )
 
 _log = logging.getLogger(__name__)
+
+_AGENTS_ISLAND: Final = "loom.ai.etl"
+
+
+class _AgentsIsland(Protocol):
+    """What :data:`_AGENTS_ISLAND` publishes."""
+
+    def agent_runner(
+        self, context: ConfigContext, *, root: Path, installed: InstalledEntryPoints
+    ) -> AgentBatchRunner: ...
 
 
 class ETLRunner:
@@ -137,7 +144,7 @@ class ETLRunner:
         """
         if installed is None:
             installed = InstalledEntryPoints.read()
-        engine = resolve_engine(config, spark)
+        engine = config.run_engine(spark)
         config.validate(engine)
         resolved_environment = resolve_environment(environment)
         resolved_obs_config = obs_config or ETLObservabilityConfig()
@@ -182,28 +189,77 @@ class ETLRunner:
         installed: InstalledEntryPoints,
     ) -> ETLRunner:
         """Wire the backends once the environment, logger and checks are settled."""
-        etl_engine = EtlEngines(installed).load(engine)
-        reader, writer = etl_engine.create_backends(config, spark)
-        if obs_config.lineage.enabled:
-            lineage_store = make_lineage_store(config, obs_config.lineage, etl_engine, spark)
-            if lineage_store is not None:
-                observability = Observability(
-                    [*observability.observers, LineageObserver(lineage_store)]
-                )
+        backends = EtlEngines(installed).load(engine).for_run(config, spark)
+        reader, writer = backends.io()
+        lineage = obs_config.lineage
+        if lineage.enabled:
+            lineage.validate()
+            lineage_store = TableLineageStore(
+                backends.lineage_writer(lineage), database=lineage.database
+            )
+            observability = Observability(
+                [*observability.observers, LineageObserver(lineage_store)]
+            )
         if extra_observers:
             observability = Observability([*observability.observers, *extra_observers])
-        checkpoint_store = make_checkpoint_store(config, spark, cleaner)
-        client_executor = etl_engine.create_client_executor(config, spark)
+        checkpoint_store = None
+        if config.checkpoint_root:
+            resolved_cleaner = cleaner or FsspecTempCleaner(
+                storage_options=config.checkpoint_storage_options or {}
+            )
+            checkpoint_store = CheckpointStore(
+                root=config.checkpoint_root,
+                backend=backends.checkpoint_io(),
+                cleaner=resolved_cleaner,
+            )
+        if agents is not None and not isinstance(agents, UnservedAgents):
+            agents = UnservedAgents.for_engine(engine) or agents
         return cls(
             reader,
             writer,
             observability,
             dispatcher,
             checkpoint_store,
-            client_executor,
+            backends.client_executor(),
             config_context,
-            agents_for_engine(agents, engine),
+            agents,
         )
+
+    @staticmethod
+    def _agents_from(
+        context: ConfigContext,
+        root: Path,
+        *,
+        engine: StorageEngine,
+        installed: InstalledEntryPoints,
+    ) -> AgentBatchRunner | None:
+        """Build the agent runner of the config's ``ai:`` section, or return ``None``.
+
+        The AI pillar is loaded by module path only when the section is present
+        and the engine serves agents, so a pipeline without agents never imports
+        it. On any other engine the runner refuses every ``WithAgent`` at compile
+        time.
+
+        Args:
+            context: Config the runner is built from.
+            root: Directory holding the YAML; ``ai.root`` resolves against it.
+            engine: The engine of the run.
+            installed: The entry points of the root; the agent runner resolves
+                its AI engine among them.
+
+        Returns:
+            The runner, or ``None`` when the config declares no ``ai:`` section.
+
+        Raises:
+            MissingExtraError: When the ``etl-polars`` extra is not installed.
+        """
+        if not context.has(ConfigSection.AI):
+            return None
+        unserved = UnservedAgents.for_engine(engine)
+        if unserved is not None:
+            return unserved
+        island = cast(_AgentsIsland, import_optional(_AGENTS_ISLAND, extra="etl-polars"))
+        return island.agent_runner(context, root=root, installed=installed)
 
     @classmethod
     def from_yaml(
@@ -258,7 +314,7 @@ class ETLRunner:
         context = _load_context(path, resolvers=resolvers, environment=resolved_environment)
         _log.debug(EtlEvent.YAML_LOADED, extra={EtlKey.URI: path})
         storage_config, obs_config = _parse_sections(context)
-        engine = resolve_engine(storage_config, spark)
+        engine = storage_config.run_engine(spark)
         storage_config.validate(engine)
         observability = Observability.from_config(obs_config, environment=resolved_environment)
         enforce_deploy_checks(
@@ -273,7 +329,7 @@ class ETLRunner:
             dispatcher=dispatcher,
             extra_observers=extra_observers,
             config_context=context,
-            agents=make_agent_runner(context, config_dir(path), engine=engine, installed=installed),
+            agents=cls._agents_from(context, config_dir(path), engine=engine, installed=installed),
             installed=installed,
         )
 

@@ -54,12 +54,12 @@ from loom.etl.checkpoint._scope import CheckpointScope
 
 
 @runtime_checkable
-class _CheckpointIO(Protocol):
+class CheckpointIO(Protocol):
     """Physical I/O contract for one DataFrame backend.
 
     Both :class:`~loom.etl.checkpoint._io._polars._PolarsCheckpointIO` and
     :class:`~loom.etl.checkpoint._io._spark._SparkCheckpointIO` satisfy this
-    protocol.  ``CheckpointStore`` holds a single ``_CheckpointIO`` chosen
+    protocol.  ``CheckpointStore`` holds a single ``CheckpointIO`` chosen
     at construction time, keeping ``put`` / ``get`` free of backend branches.
     """
 
@@ -108,7 +108,7 @@ class CheckpointStore:
     def __init__(
         self,
         root: str,
-        backend: _CheckpointIO | None = None,
+        backend: CheckpointIO | None = None,
         cleaner: TempCleaner | None = None,
     ) -> None:
         self._root = root.rstrip("/")

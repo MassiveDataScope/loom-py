@@ -41,6 +41,33 @@
   or name the model (`AuditRoutes[Order]`, `LibraryBase[Order]`).
 - **etl (internal):** the ETL engine loader takes the root's installed entry
   points. Compose runners through `ETLRunner.from_*(installed=...)`.
+- **etl:** the `loom.etl.engines` plugin contract changes. An engine has one
+  method, `EtlEngine.for_run(storage, spark=None)`, which returns the
+  `RunBackends` of one run: `io()`, `lineage_writer(lineage)`,
+  `client_executor()` and `checkpoint_io()`. `create_backends`,
+  `create_lineage_writer` and `create_client_executor` are removed, and the
+  engine now builds the checkpoint I/O the runner used to choose. `EtlEngine`
+  and `RunBackends` are imported from `loom.etl.ports.contracts`
+  (`EtlEngine` was in `loom.etl.runner._engines`).
+  - The Spark engine requires the session once, in `for_run`; the separate
+    refusal of `create_lineage_writer` without a session is gone with the method.
+  - The warning `CHECKPOINT_ENCRYPTION_IGNORED` keeps its event and fields and
+    is logged by `loom.etl.engines.spark.engine`.
+  - Internal: `loom.etl.runner._wiring` is removed; `resolve_engine(config, spark)`
+    is `StorageConfig.run_engine(spark)`.
+  - `CheckpointIO`, the type `checkpoint_io()` returns, is exported from
+    `loom.etl.checkpoint`.
+  - Invalid checkpoint roots, including cloud URIs with a whitespace-only
+    authority, raise `ConfigError` during storage validation, before lineage
+    validation. The message starts with `storage.temp.root must be a cloud URI`
+    instead of `checkpoint_root must be a cloud URI`.
+  **Migration:** in a third-party engine, write a class built from
+  `(storage, spark)` and return it from `for_run`. Its `io()`,
+  `lineage_writer(lineage)` and `client_executor()` take the bodies of
+  `create_backends`, `create_lineage_writer` and `create_client_executor`.
+  Its `checkpoint_io()` is new: return a `loom.etl.checkpoint.CheckpointIO`,
+  an object with `probe(name, base)` and `write(name, base, data, *, append)`
+  for the engine's frame type.
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
