@@ -1,8 +1,8 @@
 """The A2A methods themselves: ``message/send``, ``message/stream``, the rest.
 
 One handler per method, over :class:`~loom.ai.execution.AgentHost`, reusing
-the pure event projection of :mod:`loom.ai.a2a.events`. The heartbeat race
-comes from :mod:`loom.http.fastapi.agents.transport`, shared with the HTTP
+the pure event projection of :mod:`loom.ai.a2a.events`. The stream is
+:class:`~loom.http.fastapi.sse.EventStreamResponse`, shared with the HTTP
 surface; the run and its span from
 :meth:`~loom.ai.execution.AgentHost.projected_run`.
 
@@ -14,12 +14,12 @@ serialised form — the choice :mod:`loom.ai.a2a.events` already made.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 from uuid import uuid4
 
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import Response
 
 from loom.ai.a2a.events import A2AEventProjector, TaskState
 from loom.ai.abc import CONVERSATION_ID_MAX_LENGTH, ErrorEvent
@@ -43,12 +43,10 @@ from loom.http.fastapi.a2a.rpc import (
     unsupported_error,
 )
 from loom.http.fastapi.agents.response import AgentJSONResponse
-from loom.http.fastapi.agents.transport import HEARTBEAT_MS, with_heartbeats
+from loom.http.fastapi.sse import EventStreamResponse
 from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
-
-_MEDIA_TYPE_SSE: Final[str] = "text/event-stream"
 
 _DATA_PREFIX: Final[bytes] = b"data: "
 _FRAME_SUFFIX: Final[bytes] = b"\n\n"
@@ -269,42 +267,27 @@ class A2AMethods:
         )
         task_id = uuid4().hex
 
-        async def _framed() -> AsyncIterator[bytes]:
-            span = self.observability.open_span(
-                Scope.AGENT,
-                "agent_run",
-                trace_id=get_trace_id(),
-                route=f"{self.prefix}/{call.agent.name}",
-                method="POST",
-                agent=call.agent.name,
-                mechanism=call.identity.mechanism,
-            )
-            with span.end_on_exit():
-                async for frame in self._run_frames(
-                    call, prompt, task_id=task_id, context_id=context_id
-                ):
-                    yield frame
+        return EventStreamResponse(
+            self._run_frames(call, prompt, task_id=task_id, context_id=context_id)
+        )
 
-        return StreamingResponse(_framed(), media_type=_MEDIA_TYPE_SSE)
-
-    def _run_frames(
+    async def _run_frames(
         self, call: Call, prompt: str, *, task_id: str, context_id: str
-    ) -> AsyncIterator[bytes]:
-        """Project one run onto A2A frames, heartbeats and terminal failure included.
-
-        The run is entered and left by the task consuming the frames;
-        heartbeats relay the run's events inside it.
-        """
+    ) -> AsyncGenerator[bytes]:
+        """Project one run onto A2A frames under its span, terminal failure included."""
         projector = A2AEventProjector(
             task_id=task_id, context_id=context_id, max_steps=call.agent.max_steps
         )
-
-        async def _projected(events: AsyncIterator[Any]) -> AsyncIterator[bytes]:
-            async for event in events:
-                for projected in projector.project(event):
-                    yield _sse_frame(call.request_id, projected)
-
-        async def _frames() -> AsyncIterator[bytes]:
+        span = self.observability.open_span(
+            Scope.AGENT,
+            "agent_run",
+            trace_id=get_trace_id(),
+            route=f"{self.prefix}/{call.agent.name}",
+            method="POST",
+            agent=call.agent.name,
+            mechanism=call.identity.mechanism,
+        )
+        with span.end_on_exit():
             yield _sse_frame(
                 call.request_id, _task(task_id, context_id, {"state": TaskState.SUBMITTED})
             )
@@ -312,14 +295,10 @@ class A2AMethods:
                 async with self.host.run_stream(
                     call.agent.name, prompt, identity=call.identity, conversation_id=context_id
                 ) as events:
-                    projected_events = self.host.projected_events(call.agent.name, events)
-                    async for frame in with_heartbeats(
-                        _projected(projected_events), heartbeat_ms=HEARTBEAT_MS
-                    ):
-                        yield frame
+                    async for event in self.host.projected_events(call.agent.name, events):
+                        for projected in projector.project(event):
+                            yield _sse_frame(call.request_id, projected)
             except Exception as exc:
                 _logger.warning(AiEvent.STREAM_FAILED, exc_info=exc)
                 for projected in projector.project(ErrorEvent.from_exception(exc)):
                     yield _sse_frame(call.request_id, projected)
-
-        return _frames()

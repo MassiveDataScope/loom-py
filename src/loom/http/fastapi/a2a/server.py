@@ -4,9 +4,9 @@ Serves the A2A protocol on top of
 :class:`~loom.ai.execution.AgentHost`, reusing the pure projections of
 :mod:`loom.ai.a2a.card` and :mod:`loom.ai.a2a.events`. Nothing here re-derives
 the card or the event mapping: this module is transport only. The body cap is
-:class:`~loom.http.asgi.RequestBodyLimit`; the caller rule and the heartbeat
-race every agent transport shares come from
-:mod:`loom.http.fastapi.agents.transport`, and the run span from
+:class:`~loom.http.asgi.RequestBodyLimit`; the caller rule every agent
+transport shares comes from :mod:`loom.http.fastapi.agents.transport`, the
+stream from :class:`~loom.http.fastapi.sse.EventStreamResponse`, and the run span from
 :meth:`~loom.ai.execution.AgentHost.projected_run` under
 :meth:`~loom.core.observability.span.LoomSpan.end_on_exit`.
 

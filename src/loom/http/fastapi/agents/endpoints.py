@@ -24,7 +24,7 @@ they are properties of an agent transport, not of this wire protocol.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from types import MappingProxyType
@@ -33,7 +33,7 @@ from typing import Annotated, Any, Final
 import msgspec
 from fastapi import FastAPI
 from starlette.requests import Request
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import Response
 
 from loom.ai.abc import (
     CONVERSATION_ID_MAX_LENGTH,
@@ -60,15 +60,13 @@ from loom.http.fastapi.agents.response import AgentJSONResponse, error_response
 from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
 from loom.http.fastapi.agents.transport import (
     BODY_OVERHEAD_BYTES,
-    HEARTBEAT_MS,
     TransportError,
     require_caller,
 )
 from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi.sse import EventStreamResponse
 
 _logger = logging.getLogger(__name__)
-
-_MEDIA_TYPE_SSE: Final[str] = "text/event-stream"
 
 RUN_ERROR_STATUS: Final[Mapping[AgentRunErrorCode, int]] = MappingProxyType(
     {
@@ -365,9 +363,7 @@ class AgentExposure:
                 body, state = await self._read_request(request, name)
             except TransportError as exc:
                 return error_response(exc.status_code, exc.code, exc.message)
-            return StreamingResponse(
-                self._frames(name, body, identity, state, path=path), media_type=_MEDIA_TYPE_SSE
-            )
+            return EventStreamResponse(self._frames(name, body, identity, state, path=path))
 
         return stream_agent
 
@@ -379,7 +375,7 @@ class AgentExposure:
         state: Mapping[str, Any] | None,
         *,
         path: str,
-    ) -> AsyncIterator[bytes]:
+    ) -> AsyncGenerator[bytes]:
         """Drive one run inside the response's own task and encode it as SSE.
 
         The run's single span is opened here, not around the handler: the
@@ -423,7 +419,7 @@ class AgentExposure:
                     state=state,
                 ) as events:
                     projected = self.host.projected_events(name, events)
-                    async for frame in stream_sse(annotated(projected), heartbeat_ms=HEARTBEAT_MS):
+                    async for frame in stream_sse(annotated(projected)):
                         yield frame
             except AgentRunError as exc:
                 if exc.usage is not None:

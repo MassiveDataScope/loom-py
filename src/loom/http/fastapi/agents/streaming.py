@@ -1,7 +1,7 @@
 """Server-sent-events encoding of the agent event stream.
 
 The wire contract: five event names, fixed payload field names, exactly one terminal frame,
-``usage`` only on ``final``, and comment frames during long silences.
+and ``usage`` only on ``final``.
 
 Two properties are deliberate and load-bearing:
 
@@ -9,24 +9,21 @@ Two properties are deliberate and load-bearing:
   ``wire_payload``, read once per event. A chain of type tests, or reading a
   type's name at run time, would be reflection on the most frequent event of
   the whole pillar.
-* Encoding is all this module owns. The heartbeat race that interleaves comment
-  frames is the same one the A2A surface needs over a different frame
-  encoding, so it lives in :mod:`loom.http.fastapi.agents.transport` and
-  :func:`stream_sse` is the composition of the two.
+* Encoding is all this module owns. The connection, its pings and its end on
+  disconnect belong to :class:`~loom.http.fastapi.sse.EventStreamResponse`.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Final, cast
 
 from loom.ai.abc import TERMINAL_EVENTS, AgentEvent, ErrorEvent
 from loom.ai.event import AiEvent
-from loom.http.fastapi.agents.transport import HEARTBEAT_FRAME, with_heartbeats
 from loom.http.json import ENCODER
 
-__all__ = ["HEARTBEAT_FRAME", "encode_sse_event", "stream_sse"]
+__all__ = ["encode_sse_event", "stream_sse"]
 
 _logger = logging.getLogger("loom.http.fastapi.agents.streaming")
 
@@ -56,11 +53,21 @@ def encode_sse_event(event: AgentEvent) -> bytes:
     return _EVENT_PREFIX + name + _DATA_PREFIX + ENCODER.encode(event.wire_payload) + _FRAME_SUFFIX
 
 
-async def _encoded_events(events: AsyncIterator[AgentEvent]) -> AsyncIterator[bytes]:
+async def stream_sse(events: AsyncIterator[AgentEvent]) -> AsyncGenerator[bytes]:
     """Encode an agent event stream as SSE frames, terminal frame last.
 
     A failure raised once the status line is long gone can only travel in-band,
     so it becomes this stream's single terminal frame.
+
+    Args:
+        events: Agent events to encode, terminal event last.
+
+    Yields:
+        One frame per event, ending at the single terminal frame.
+
+    Example::
+
+        frames = stream_sse(events)
     """
     try:
         async for event in events:
@@ -70,26 +77,3 @@ async def _encoded_events(events: AsyncIterator[AgentEvent]) -> AsyncIterator[by
     except Exception as exc:
         _logger.warning(AiEvent.STREAM_FAILED, exc_info=exc)
         yield encode_sse_event(ErrorEvent.from_exception(exc))
-
-
-def stream_sse(events: AsyncIterator[AgentEvent], *, heartbeat_ms: int) -> AsyncIterator[bytes]:
-    """Encode an agent event stream as SSE frames, with heartbeats.
-
-    Composition of this module's encoder with the transport-wide heartbeat
-    race of :func:`~loom.http.fastapi.agents.transport.with_heartbeats`: encoding is what the
-    HTTP contract owns, the race is not.
-
-    Args:
-        events: Agent events to encode, terminal event last.
-        heartbeat_ms: Silence after which a comment frame is emitted.
-
-    Returns:
-        The encoded SSE frames, ending at the single terminal frame and
-        interleaved with heartbeat comment frames.
-
-    Example::
-
-        async for frame in stream_sse(events, heartbeat_ms=15000):
-            ...
-    """
-    return with_heartbeats(_encoded_events(events), heartbeat_ms=heartbeat_ms)
