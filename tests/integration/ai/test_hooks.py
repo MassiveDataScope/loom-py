@@ -11,6 +11,7 @@ import asyncio
 import gc
 import logging
 import math
+import warnings
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -1155,6 +1156,9 @@ class TestRunIsolation:
         self, identity: Identity, hook_host: HookHostFactory
     ) -> None:
         host = hook_host(ScriptedEngine(), RecordAnswer)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            gc.collect()
 
         async with host, host.run_stream(_AGENT, "prompt", identity=identity):
             pass
