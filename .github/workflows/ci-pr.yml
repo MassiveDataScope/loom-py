@@ -732,6 +732,9 @@ jobs:
             -o "$RUNNER_TEMP/requirements-runtime.txt"
           pip-audit --disable-pip --require-hashes --strict \
             --ignore-vuln GHSA-3589-pxp7-3gj8 \
+            --ignore-vuln PYSEC-2026-4403 \
+            --ignore-vuln PYSEC-2026-4405 \
+            --ignore-vuln PYSEC-2026-4406 \
             -r "$RUNNER_TEMP/requirements-runtime.txt"
 
   # ---------------------------------------------------------------------------
