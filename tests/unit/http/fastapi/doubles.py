@@ -113,13 +113,13 @@ class HeldFrames:
 
     Attributes:
         release: Set to send the second half.
-        closed: True once the frames generator ran its cleanup.
+        closed_by: The task that ran the frames' cleanup, once it ran.
     """
 
     before: tuple[bytes, ...]
     after: tuple[bytes, ...]
     release: asyncio.Event = field(default_factory=asyncio.Event)
-    closed: bool = False
+    closed_by: asyncio.Task[Any] | None = None
 
     async def frames(self) -> AsyncGenerator[bytes]:
         """Yield *before*, wait for the release, then yield *after*."""
@@ -130,7 +130,7 @@ class HeldFrames:
             for frame in self.after:
                 yield frame
         finally:
-            self.closed = True
+            self.closed_by = asyncio.current_task()
 
 
 class StalledClient(AsgiRecorder):

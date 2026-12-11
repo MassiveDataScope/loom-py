@@ -15,9 +15,10 @@ _SECOND = b'event: text_delta\ndata: {"text":"second"}\n\n'
 
 class TestEventStreamResponse:
     async def test_pings_through_a_silence_then_relays_what_follows_in_order(self) -> None:
-        """Each frame is one body message, the ping is ``: ping``, the end an empty body."""
+        """Each frame is one body message, the ping ``: ping`` every 15 s, the end an empty body."""
         held = HeldFrames(before=(_FIRST,), after=(_SECOND,))
         response = EventStreamResponse(held.frames())
+        production_interval = response.ping_interval
         response.ping_interval = 0.02
         client = StreamingClient(
             b"", leave=asyncio.Event(), on_frame=lambda chunk: chunk == _PING and held.release.set()
@@ -27,13 +28,16 @@ class TestEventStreamResponse:
             await client.call(response, http_scope(method="POST"))
 
         bodies = [sent["body"] for sent in client.sent if sent["type"] == "http.response.body"]
-        assert (bodies[:2], [body for body in bodies if body != _PING]) == (
+        assert (production_interval, bodies[:2], [body for body in bodies if body != _PING]) == (
+            15,
             [_FIRST, _PING],
             [_FIRST, _SECOND, b""],
         )
 
-    async def test_closes_the_frames_when_the_client_leaves_during_a_send(self) -> None:
-        """A client gone mid-send leaves the frames suspended; the response closes them."""
+    async def test_closes_the_frames_in_the_relay_task_when_the_client_leaves_during_a_send(
+        self,
+    ) -> None:
+        """A client gone mid-send leaves the frames suspended; the relaying task closes them."""
         held = HeldFrames(before=(_FIRST, _SECOND), after=())
 
         async with asyncio.timeout(1):
@@ -41,4 +45,4 @@ class TestEventStreamResponse:
                 EventStreamResponse(held.frames()), http_scope(method="POST")
             )
 
-        assert held.closed is True
+        assert held.closed_by not in (None, asyncio.current_task())

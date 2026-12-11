@@ -16,7 +16,7 @@ Two properties are deliberate and load-bearing:
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Final, cast
 
 from loom.ai.abc import TERMINAL_EVENTS, AgentEvent, ErrorEvent
@@ -53,7 +53,7 @@ def encode_sse_event(event: AgentEvent) -> bytes:
     return _EVENT_PREFIX + name + _DATA_PREFIX + ENCODER.encode(event.wire_payload) + _FRAME_SUFFIX
 
 
-async def stream_sse(events: AsyncIterator[AgentEvent]) -> AsyncIterator[bytes]:
+async def stream_sse(events: AsyncIterator[AgentEvent]) -> AsyncGenerator[bytes]:
     """Encode an agent event stream as SSE frames, terminal frame last.
 
     A failure raised once the status line is long gone can only travel in-band,

@@ -1004,8 +1004,9 @@ class TestStream:
             assert (
                 response.headers["content-type"].split(";")[0],
                 response.headers["x-accel-buffering"],
+                response.headers["cache-control"],
                 SseBody(response.text).names(),
-            ) == ("text/event-stream", "no", ["text_delta", "final"])
+            ) == ("text/event-stream", "no", "no-store", ["text_delta", "final"])
 
     async def test_responds_401_when_it_fails_before_the_first_byte(
         self, agent_app: AgentAppFactory

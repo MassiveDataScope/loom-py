@@ -79,11 +79,15 @@
   `loom.http.fastapi.sse.EventStreamResponse`. loom no longer keeps its own
   connection, heartbeat or disconnect machinery: `with_heartbeats`,
   `HEARTBEAT_MS` and `HEARTBEAT_FRAME` are removed from
-  `loom.http.fastapi.agents.transport`, and `stream_sse(events)` no longer
+  `loom.http.fastapi.agents.transport`, `HEARTBEAT_FRAME` from
+  `loom.http.fastapi.agents.streaming`, and `stream_sse(events)` no longer
   takes `heartbeat_ms`.
-  - The frames are the same bytes, and a silence still sends the comment frame
-    `: ping` every 15 s. The responses also carry `Cache-Control: no-store`
-    and `X-Accel-Buffering: no`, so a proxy does not buffer the stream.
+  - The frames are the same bytes. The comment frame `: ping` is now sent every
+    15 s from the start of the stream, whether or not frames flow; before, the
+    15 s restarted after each frame. The responses also carry
+    `Cache-Control: no-store` and `X-Accel-Buffering: no`, so a proxy does not
+    buffer the stream.
+  - The frames are closed by the task that relays them.
   - Importing `sse-starlette` wraps `uvicorn`'s exit handler, so open streams end
     when the server starts to shut down. Call
     `sse_starlette.sse.AppStatus.disable_automatic_graceful_drain()` to opt out.
