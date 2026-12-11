@@ -13,11 +13,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
 from types import MappingProxyType, TracebackType
 from typing import Any, Self, cast
 from uuid import uuid4
+
+import anyio
+from anyio.streams.memory import MemoryObjectSendStream
 
 from loom.ai._filters import select_names
 from loom.ai.abc import (
@@ -69,7 +72,8 @@ from loom.ai.execution._mcp import (
     listing_timeout_issues,
     mcp_session_for,
 )
-from loom.ai.execution._turn import TurnCallbacks
+from loom.ai.execution._turn import RunStream, TurnCallbacks
+from loom.core.concurrency import held_task
 from loom.core.di import LoomContainer
 from loom.core.errors import InvalidUse, InvalidValue, UnknownKey
 from loom.core.errors.summary import ErrorSummary
@@ -88,6 +92,9 @@ A2AClientFactory = Callable[[CompiledA2ACapability], AbstractAsyncContextManager
 """Builds the (not yet opened) client of one compiled A2A capability."""
 
 _EMPTY_CHECKS: Mapping[str, HealthState] = MappingProxyType({})
+
+_RUN_EVENT_BUFFER_SIZE = 16
+"""How many events the run may get ahead of a slow consumer."""
 
 
 class AgentHealth(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -546,8 +553,8 @@ class AgentHost:
     ) -> AbstractAsyncContextManager[AsyncIterator[AgentEvent]]:
         """Run one agent, streaming its supervised events.
 
-        The stream is an async context manager so the engine connection behind
-        it closes deterministically instead of waiting for the collector.
+        The run executes in its own task. Exiting early cancels it and waits
+        for engine cleanup up to a bound.
 
         Args:
             name: Agent to run.
@@ -570,12 +577,12 @@ class AgentHost:
             ValueError: On entry, when ``conversation_id`` is empty or longer
                 than :data:`~loom.ai.abc.CONVERSATION_ID_MAX_LENGTH`.
             AgentRunError: On entry, when the worker's ``max_concurrent_runs``
-                is already taken (``TOO_MANY_RUNS``), the conversation cannot
-                be loaded (``CONVERSATION_LOAD_FAILED``,
-                ``CONVERSATION_LOAD_TIMEOUT``), ``state`` is given against an
+                is already taken (``TOO_MANY_RUNS``), ``state`` is given against an
                 artefact declaring none (``STATE_UNDECLARED``), or ``state``
                 is omitted against a shape with a field that has no default
-                (``STATE_REQUIRED``).
+                (``STATE_REQUIRED``). On the first pull, when the conversation
+                cannot be loaded (``CONVERSATION_LOAD_FAILED``,
+                ``CONVERSATION_LOAD_TIMEOUT``).
         """
         return self._run_stream(
             name, prompt, identity=identity, conversation_id=conversation_id, state=state
@@ -969,30 +976,78 @@ class AgentHost:
         _check_conversation_id(conversation_id)
         resolved_state = slot.resolved_state(state)
         async with self._chain_bound(name), self._admitted(name):
-            with ExecutionScope(identity):
-                callbacks = TurnCallbacks(
-                    plan=slot.plan,
-                    identity=identity,
-                    interaction_id=uuid4().hex,
-                    conversation_id=conversation_id,
-                    invoker=self._invoker,
-                )
-                conversation = await callbacks.conversation()
-                engine_stream = slot.open_stream(
+            callbacks = TurnCallbacks(
+                plan=slot.plan,
+                identity=identity,
+                interaction_id=uuid4().hex,
+                conversation_id=conversation_id,
+                invoker=self._invoker,
+            )
+            outbox, events = anyio.create_memory_object_stream[AgentEvent](_RUN_EVENT_BUFFER_SIZE)
+            space_available = asyncio.Event()
+            run = RunStream(
+                task=held_task(
+                    self._drive(
+                        slot,
+                        callbacks,
+                        prompt,
+                        output_type,
+                        resolved_state,
+                        outbox,
+                        space_available,
+                    )
+                ),
+                events=events,
+                callbacks=callbacks,
+                space_available=space_available,
+            )
+            cancelled: asyncio.CancelledError | None = None
+            try:
+                with ExecutionScope(identity):
+                    yield run
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+                raise
+            finally:
+                await run.settle(cancelled)
+
+    async def _drive(
+        self,
+        slot: _AgentSlot,
+        callbacks: TurnCallbacks,
+        prompt: Prompt,
+        output_type: type[Any] | None,
+        state: Mapping[str, Any] | None,
+        outbox: MemoryObjectSendStream[AgentEvent],
+        space_available: asyncio.Event,
+    ) -> None:
+        """Run the engine and forward each event in this task.
+
+        The outbox closes last, without another await, so end of stream
+        means the task's result is ready. A full buffer pauses the run before
+        it pulls another event from the engine.
+        """
+        with outbox, ExecutionScope(callbacks.identity):
+            conversation = await callbacks.conversation()
+            async with (
+                slot.open_stream(
                     prompt,
-                    identity=identity,
+                    identity=callbacks.identity,
                     conversation=conversation,
                     output_type=output_type,
-                    state=resolved_state,
-                )
-                async with engine_stream as events:
-                    supervised = supervised_events(events, slot.plan.policies)
-                    hooked = callbacks.events(supervised)
+                    state=state,
+                ) as engine_events,
+                aclosing(supervised_events(engine_events, slot.plan.policies)) as supervised,
+                aclosing(callbacks.events(supervised)) as hooked,
+            ):
+                async for event in hooked:
                     try:
-                        yield hooked
-                    finally:
-                        await hooked.aclose()
-                        await supervised.aclose()
+                        outbox.send_nowait(event)
+                    except anyio.WouldBlock:
+                        await outbox.send(event)
+                    if outbox.statistics().current_buffer_used == _RUN_EVENT_BUFFER_SIZE:
+                        space_available.clear()
+                        await space_available.wait()
 
     @asynccontextmanager
     async def _chain_bound(self, name: str) -> AsyncGenerator[None]:

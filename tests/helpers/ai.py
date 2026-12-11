@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, ClassVar
 
+import anyio
+
 from loom.ai.abc import (
     AgentEngine,
     AgentEvent,
@@ -95,6 +97,9 @@ class ScriptedEngine:
         health_status: Status reported by :meth:`health`.
         health_gate: When set, :meth:`health` waits on it before answering, so
             a test can hold the background probe open indefinitely.
+        close_gate: When set, the stream waits for it even after cancellation.
+        holds_scope: Keep an anyio task group open across iteration.
+        failure: Exception raised after the last scripted event.
         health_failures: Number of first probes that raise, as a provider that
             is briefly down would, before :meth:`health` answers again.
     """
@@ -107,6 +112,9 @@ class ScriptedEngine:
         health_status: HealthState = HealthState.OK,
         health_gate: asyncio.Event | None = None,
         health_failures: int = 0,
+        close_gate: asyncio.Event | None = None,
+        holds_scope: bool = False,
+        failure: Exception | None = None,
     ) -> None:
         self.script: tuple[AgentEvent, ...] = tuple(
             script if script is not None else default_script()
@@ -115,6 +123,12 @@ class ScriptedEngine:
         self.health_status = health_status
         self.health_gate = health_gate
         self.health_failures = health_failures
+        self.close_gate = close_gate
+        self.holds_scope = holds_scope
+        self.failure = failure
+        self.close_cause: BaseException | None = None
+        self.unwound = False
+        self.closed = False
         self.probes = 0
         self._probed = asyncio.Condition()
         self.emitted: list[AgentEvent] = []
@@ -137,9 +151,14 @@ class ScriptedEngine:
                 self.started.set()
                 self.emitted.append(event)
                 yield event
+            if self.failure is not None:
+                raise self.failure
         except asyncio.CancelledError:
             self.cancelled = True
             raise
+        finally:
+            await asyncio.sleep(0)
+            self.unwound = True
 
     def run_stream(
         self,
@@ -154,15 +173,35 @@ class ScriptedEngine:
         self.stream_count += 1
         self.conversations.append(conversation)
 
-        @asynccontextmanager
-        async def _stream() -> AsyncGenerator[AsyncIterator[AgentEvent]]:
-            iterator = self._iterate()
-            try:
-                yield iterator
-            finally:
-                await iterator.aclose()
+        if self.holds_scope:
+            return self._scoped_stream()
+        return self._stream()
 
-        return _stream()
+    @asynccontextmanager
+    async def _scoped_stream(self) -> AsyncGenerator[AsyncIterator[AgentEvent]]:
+        async with anyio.create_task_group(), self._stream() as iterator:
+            yield iterator
+
+    @asynccontextmanager
+    async def _stream(self) -> AsyncGenerator[AsyncIterator[AgentEvent]]:
+        iterator = self._iterate()
+        close_gate = self.close_gate
+        try:
+            yield iterator
+        except BaseException as exc:
+            self.close_cause = exc
+            raise
+        else:
+            self.close_cause = None
+        finally:
+            await iterator.aclose()
+            if close_gate is not None:
+                while not close_gate.is_set():
+                    try:
+                        await close_gate.wait()
+                    except asyncio.CancelledError:
+                        continue
+            self.closed = True
 
     async def run(
         self,

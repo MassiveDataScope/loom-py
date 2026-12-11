@@ -943,6 +943,8 @@ class AgentEngine(Protocol):
         Returns an async context manager rather than a bare iterator so that
         closing the stream — and the provider connection behind it — is
         deterministic on exit instead of being left to the garbage collector.
+        The host enters, iterates and exits the stream in the same task.
+        After cancellation, the host waits for cleanup up to its wind-down bound.
 
         Args:
             prompt: Prompt for this run: text, or text and attachments in

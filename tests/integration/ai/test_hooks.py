@@ -8,6 +8,7 @@ recording unit of work.  No network, no database, no model.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 from collections.abc import AsyncIterator, Awaitable
 from dataclasses import dataclass, field
@@ -32,12 +33,13 @@ from loom.ai.errors import (
     AgentErrorCode,
     AgentRunErrorCode,
 )
+from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost, AgentRunError
 from loom.ai.execution._turn import TurnCallbacks
 from loom.core.command import Command
 from loom.core.di import LoomContainer
 from loom.core.errors import Forbidden
-from loom.core.execution import ExecutionScope
+from loom.core.execution import ExecutionScope, execution_identity
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.use_case import Caller, Input, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
@@ -755,7 +757,7 @@ class TestIncompleteRuns:
         hook_host: HookHostFactory,
     ) -> None:
         """Leaving after the first delta closes the generators; nothing is recorded."""
-        engine = ScriptedEngine(script=default_script({"answer": "42"}))
+        engine = ScriptedEngine(delays_ms=(0, 60_000))
         host = hook_host(engine, RecordAnswer)
 
         async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
@@ -765,6 +767,32 @@ class TestIncompleteRuns:
 
         assert recorder.calls == []
         assert hook_deps.uow.log == []
+
+    async def test_unwinds_the_iterator_when_a_scope_abandons_the_run(
+        self, identity: Identity, hook_host: HookHostFactory, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        engine = ScriptedEngine(delays_ms=(0, 60_000))
+        host = hook_host(engine, RecordAnswer)
+        consumer = make(ScopedConsumer, scope=anyio.CancelScope())
+
+        async with host:
+            task = asyncio.create_task(
+                consumer.consume(host.run(_AGENT, "prompt", identity=identity))
+            )
+            await engine.started.wait()
+            await anyio.wait_all_tasks_blocked()
+            consumer.scope.cancel()
+            await task
+
+        abandoned = any(
+            record.msg == AiEvent.RUN_ABANDONED_AT_BOUND.value for record in caplog.records
+        )
+        assert (engine.cancelled, engine.unwound, engine.closed, abandoned) == (
+            True,
+            True,
+            True,
+            False,
+        )
 
     async def test_closes_with_provider_unavailable_when_the_engine_emits_no_terminal_event(
         self,
@@ -1016,7 +1044,134 @@ class TestCancellationDuringTheHook:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("recorder")
+class TestRunIsolation:
+    async def test_abandons_a_stalled_close_and_frees_the_slot(
+        self, identity: Identity, hook_host: HookHostFactory, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        close_gate = asyncio.Event()
+        engine = ScriptedEngine(close_gate=close_gate)
+        host = hook_host(
+            engine,
+            RecordAnswer,
+            max_concurrent_runs=1,
+            policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=_TIGHT_BUDGET_MS),
+        )
+
+        async with host:
+            task = asyncio.create_task(host.run(_AGENT, "prompt", identity=identity))
+            await anyio.wait_all_tasks_blocked()
+            task.cancel()
+            try:
+                await asyncio.wait({task}, timeout=5)
+                assert task.done()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+                engine.close_gate = None
+                await host.run(_AGENT, "prompt", identity=identity)
+            finally:
+                close_gate.set()
+                await anyio.wait_all_tasks_blocked()
+
+        assert [
+            (record.levelno, record.__dict__[AiKey.AGENT], bool(record.__dict__[AiKey.INTERACTION]))
+            for record in caplog.records
+            if record.msg == AiEvent.RUN_ABANDONED_AT_BOUND.value
+        ] == [(logging.WARNING, _AGENT, True)]
+
+    @pytest.mark.parametrize("cut", [False, True], ids=["normal", "scope-cancel"])
+    async def test_closes_an_engine_that_holds_a_scope(
+        self, identity: Identity, hook_host: HookHostFactory, cut: bool
+    ) -> None:
+        delays = (0, 60_000) if cut else ()
+        engine = ScriptedEngine(holds_scope=True, delays_ms=delays)
+        host = hook_host(engine, RecordAnswer)
+        consumer = make(ScopedConsumer, scope=anyio.CancelScope())
+
+        async with host:
+            task = asyncio.create_task(
+                consumer.consume(host.run(_AGENT, "prompt", identity=identity))
+            )
+            if cut:
+                await engine.started.wait()
+                await anyio.wait_all_tasks_blocked()
+                consumer.scope.cancel()
+            await task
+
+        assert engine.closed
+
+    @pytest.mark.parametrize(
+        ("ending", "cause"),
+        [("exhausted", type(None)), ("failed", RuntimeError), ("left", asyncio.CancelledError)],
+        ids=["exhausted", "run-failure", "consumer-left"],
+    )
+    async def test_engine_exit_receives_the_run_outcome(
+        self, identity: Identity, hook_host: HookHostFactory, ending: str, cause: type[object]
+    ) -> None:
+        failure = RuntimeError("script failed")
+        if ending == "failed":
+            engine = ScriptedEngine(script=default_script()[:1], failure=failure)
+        else:
+            engine = ScriptedEngine(delays_ms=(0, 60_000) if ending == "left" else ())
+        host = hook_host(engine, RecordAnswer)
+
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
+            await anext(events)
+            if ending == "failed":
+                with pytest.raises(RuntimeError, match="script failed"):
+                    await anext(events)
+            elif ending == "exhausted":
+                async for _ in events:
+                    pass
+
+        assert type(engine.close_cause) is cause
+
+    async def test_the_engine_is_at_most_sixteen_events_ahead(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        delta = make(TextDeltaEvent, text="delta")
+        engine = ScriptedEngine(script=(delta,) * 32)
+        host = hook_host(engine, RecordAnswer)
+
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
+            await anext(events)
+            await anyio.wait_all_tasks_blocked()
+            emitted = len(engine.emitted)
+
+        assert emitted == 17
+
+    async def test_the_stream_body_acts_as_the_caller_and_restores_the_prior_identity(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        consumer = make(Identity, subject="consumer", mechanism="test")
+        host = hook_host(ScriptedEngine(), RecordAnswer)
+
+        with ExecutionScope(consumer):
+            async with host, host.run_stream(_AGENT, "prompt", identity=identity):
+                acting = execution_identity()
+            restored = execution_identity()
+
+        assert (acting, restored) == (identity, consumer)
+
+
 class TestOrderInStream:
+    async def test_commits_the_hook_when_the_consumer_never_pulls_the_final_event(
+        self,
+        identity: Identity,
+        recorder: Recorder,
+        hook_deps: RecordingDepsFactory,
+        hook_host: HookHostFactory,
+    ) -> None:
+        recorder.gate = asyncio.Event()
+        host = hook_host(ScriptedEngine(), RecordAnswer)
+
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
+            await anext(stream)
+            await anyio.wait_all_tasks_blocked()
+            recorder.gate.set()
+
+        assert hook_deps.uow.log == ["begin", "commit"]
+
     async def test_runs_the_hook_before_delivering_final_when_it_streams(
         self,
         identity: Identity,

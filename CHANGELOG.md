@@ -1054,6 +1054,11 @@
 
 ## Changed
 
+- **ai:** Conversation-load failures from `AgentHost.run_stream` surface on the
+  first pull. The provider can start as soon as the context is entered.
+- **ai:** The output hook runs when the run ends, even if the consumer left
+  before reading the final event.
+
 - **http:** The names that cross modules in `loom.http.fastapi` and
   `loom.http.auth` are public and say what they hold. Behaviour and config keys
   are unchanged; the Prometheus scrape path still comes from
@@ -1082,6 +1087,10 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- **ai:** Each streamed agent run executes in its own task. Consumer cancellation
+  reaches a running engine once. The host gives cleanup the tool timeout plus two
+  grace periods, logs abandonment if it outlasts the bound, and releases the slot.
 
 - **ai:** an agent's output hook and conversation loader keep running when their
   consumer is cancelled again while they run. A client that disconnects is
