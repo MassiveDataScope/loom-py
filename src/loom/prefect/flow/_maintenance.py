@@ -7,7 +7,7 @@ from typing import Any
 import msgspec
 
 from loom.core.checks import CheckScope, enforce_deploy_checks
-from loom.core.composition_checks import CoreCompositionChecks
+from loom.core.discovery.checks import EmptyEntryPointGroups
 from loom.core.environment import confirm_environment, loom_variable
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.observability import Observability, Scope
@@ -76,7 +76,7 @@ def maintenance_flow(
             environment,
             installed=installed,
             scope=CheckScope.without_rest(),
-            composition=CoreCompositionChecks(config=context, installed=installed).checks(),
+            composition=(EmptyEntryPointGroups(context, installed).as_check(),),
         )
         with observability.span(Scope.MAINTENANCE, step.__name__):
             report = MaintenanceRunner.from_config(storage_config).run(step, params=params)

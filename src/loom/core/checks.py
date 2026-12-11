@@ -45,6 +45,8 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import groupby
+from operator import attrgetter
 from typing import TYPE_CHECKING, Final
 
 import msgspec
@@ -378,7 +380,7 @@ class DeployReport:
 
 @dataclass(frozen=True)
 class _Selection:
-    """The checks a run executes, and the installed paths it ran or left out."""
+    """The checks a run executes and the paths it checks or skips."""
 
     checks: dict[str, DeployCheck]
     checked: tuple[str, ...]
@@ -404,20 +406,17 @@ class _Selection:
         checks: dict[str, DeployCheck] = {}
         checked: list[str] = []
         skipped: list[SkippedCheck] = []
-        listed: set[str] = set()
         check_sets = (InstalledChecks(e) for e in installed.in_group(DEPLOY_CHECKS_GROUP))
         entries: tuple[InstalledChecks | CompositionCheck, ...] = (*check_sets, *composition)
-        for entry in sorted(entries, key=lambda e: e.path):
-            reason = scope.skip_reason(entry.path, config)
-            if entry.path not in listed:
-                if reason is not None:
-                    skipped.append(SkippedCheck(entry.path, reason))
-                else:
-                    checked.append(entry.path)
-                listed.add(entry.path)
+        path_of = attrgetter("path")
+        for path, sets in groupby(sorted(entries, key=path_of), key=path_of):
+            reason = scope.skip_reason(path, config)
             if reason is not None:
+                skipped.append(SkippedCheck(path, reason))
                 continue
-            entry.load().add_to(checks)
+            checked.append(path)
+            for entry in sets:
+                entry.load().add_to(checks)
         application.add_to(checks)
         return cls(checks=checks, checked=tuple(checked), skipped=tuple(skipped))
 

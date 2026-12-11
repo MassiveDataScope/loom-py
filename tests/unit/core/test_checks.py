@@ -335,41 +335,70 @@ _WIRING_ERROR = make(
 _NEVER_RUN = make(
     CompositionCheck, check_id=_WIRING_WARNING_ID, path=_WIRING_PATH, find=lambda: 1 / 0
 )
+_BILLING_EXTRAS = _registry(error=False)
 
 
 class TestCompositionCheck:
     @pytest.mark.parametrize(
+        ("installed", "composition", "check_ids"),
+        [
+            (
+                ONLY_BILLING,
+                (
+                    make(
+                        CompositionCheck,
+                        check_id=_WIRING_WARNING_ID,
+                        path="billing",
+                        find=lambda: _LOOSE_WIRING,
+                    ),
+                ),
+                (BILLING_CHECK, _WIRING_WARNING_ID),
+            ),
+            (
+                make(
+                    InstalledEntryPoints,
+                    entries=[
+                        BILLING,
+                        EntryPoint("billing", f"{__name__}:_BILLING_EXTRAS", DEPLOY_CHECKS_GROUP),
+                    ],
+                ),
+                (),
+                (BILLING_CHECK, _WARNING_ID),
+            ),
+        ],
+        ids=["installed-and-composition", "two-installed"],
+    )
+    @pytest.mark.parametrize(
         ("scope", "expected"),
         [
-            (CheckScope(), (("billing",), ())),
+            (make(CheckScope), (("billing",), ())),
             (
-                CheckScope(excluded=frozenset({"billing"})),
-                ((), (SkippedCheck("billing", SkipReason.EXCLUDED),)),
+                make(CheckScope, excluded=frozenset({"billing"})),
+                ((), (make(SkippedCheck, path="billing", reason=SkipReason.EXCLUDED),)),
             ),
         ],
         ids=["checked", "skipped"],
     )
     def test_a_shared_path_is_listed_once(
         self,
+        installed: InstalledEntryPoints,
+        composition: tuple[CompositionCheck, ...],
+        check_ids: tuple[str, ...],
         scope: CheckScope,
         expected: tuple[tuple[str, ...], tuple[SkippedCheck, ...]],
     ) -> None:
-        check = make(
-            CompositionCheck,
-            check_id=_WIRING_WARNING_ID,
-            path="billing",
-            find=lambda: _LOOSE_WIRING,
-        )
-
         report = run_deploy_checks(
             _config(billing={}),
-            installed=ONLY_BILLING,
+            installed=installed,
             scope=scope,
             application=CheckSet(),
-            composition=[check],
+            composition=composition,
         )
 
-        assert (report.checked, report.skipped) == expected
+        assert (report.checked, report.skipped, tuple(result.id for result in report.results)) == (
+            *expected,
+            check_ids if expected[0] else (),
+        )
 
     @pytest.mark.parametrize(
         ("check", "level"),

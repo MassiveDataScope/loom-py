@@ -68,9 +68,9 @@
   Its `checkpoint_io()` is new: return a `loom.etl.checkpoint.CheckpointIO`,
   an object with `probe(name, base)` and `write(name, base, data, *, append)`
   for the engine's frame type.
-- **checks:** `CompositionCheck` rejects an invalid id at construction. When a
-  composition check and an installed check set use the same path, deploy reports
-  list that path once under `checked` or `skipped`.
+- **checks:** `CompositionCheck` rejects an invalid id at construction. Deploy
+  reports list each configuration path once under `checked` or `skipped`, even
+  when several installed check sets or composition checks share it.
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
@@ -243,10 +243,10 @@
     `app.entry_points`, and `checks.silenced` and `--skip app.entry_points` leave it out.
   **Migration:** pass `installed=InstalledEntryPoints.read()` to `PackageScanner`, or
   the `installed` of the `Project` at hand (`project.discovered` is that scan). Pass
-  `composition=CoreCompositionChecks(config=config, installed=installed).checks()`
-  (`loom.core.composition_checks`) to a hand call of `run_deploy_checks` or
-  `enforce_deploy_checks`. Reinstall an editable checkout's metadata with
-  `uv pip install --python .venv/bin/python --no-deps -e .`; a stale
+  `composition=(EmptyEntryPointGroups(config, installed).as_check(),)` to direct
+  calls to `run_deploy_checks` or `enforce_deploy_checks`. Import
+  `EmptyEntryPointGroups` from `loom.core.discovery.checks`. Reinstall an editable
+  checkout's metadata with `uv pip install --python .venv/bin/python --no-deps -e .`; a stale
   `app.entry_points` entry point raises `ModuleNotFoundError`.
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
@@ -1179,8 +1179,9 @@
   declares `app.entry_points` no longer reads the environment once per group.
 - **checks:** `CompositionCheck` (`loom.core.checks`) is a check of one
   configuration path that needs more than the configuration, such as the installed
-  entry points. `CoreCompositionChecks(config=config, installed=installed).checks()` lists core's, and
-  `run_deploy_checks(..., composition=...)` and `enforce_deploy_checks(..., composition=...)`
+  entry points. `EmptyEntryPointGroups(config, installed).as_check()` supplies the
+  discovery warning. `run_deploy_checks(..., composition=...)` and
+  `enforce_deploy_checks(..., composition=...)`
   run each as a one-check set: the check scope decides whether its path is checked
   or skipped, a silenced id does not run, and a local environment runs none.
 

@@ -293,13 +293,9 @@ class TestEmptyGroupInLoomCheck:
         assert [result.describe() for result in checked.report.warnings] == [
             f"{_CHECK}: {UNKNOWN_GROUP_MESSAGE} Hint: {_HINT}"
         ]
-
-    def test_loom_check_warning_is_not_an_error(self, unknown_group_config: str) -> None:
-        checked = CheckedProject.load(unknown_group_config, environment="test")
-
         assert checked.report.errors == ()
 
-    def test_the_warning_can_be_silenced_for_an_optional_group(
+    def test_the_warning_can_be_silenced_for_a_required_group(
         self, write_groups_config: GroupsConfigWriter
     ) -> None:
         config = write_groups_config(["acme.unknown"], silenced=[_CHECK])
@@ -391,13 +387,12 @@ class TestOptionalGroup:
         ("entry_points", "messages"),
         [
             ([_OPTIONAL_UNKNOWN], []),
-            ([{"group": "acme.unknown"}], [UNKNOWN_GROUP_MESSAGE]),
             (
                 ["acme.typo", _OPTIONAL_UNKNOWN, {"group": "acme.other"}],
                 ["app.entry_points group 'acme.typo', 'acme.other' has no installed entry point."],
             ),
         ],
-        ids=["optional", "required", "mixed"],
+        ids=["optional", "mixed"],
     )
     def test_only_a_required_empty_group_warns(
         self,
@@ -409,16 +404,11 @@ class TestOptionalGroup:
 
         assert [warning.message for warning in checked.report.warnings] == messages
 
-    @pytest.mark.parametrize(
-        ("entry", "warns"),
-        [(_OPTIONAL_UNKNOWN, False), ("acme.unknown", True)],
-        ids=["optional", "required"],
-    )
-    def test_loom_check_output_names_the_check_only_for_a_required_group(
-        self, write_groups_config: GroupsConfigWriter, entry: object, warns: bool
+    def test_loom_check_does_not_warn_for_an_optional_group(
+        self, write_groups_config: GroupsConfigWriter
     ) -> None:
-        config = write_groups_config([entry])
+        config = write_groups_config([_OPTIONAL_UNKNOWN])
 
         result = CliRunner().invoke(app, ["check", "--deploy", config, "--skip", "app.rest"])
 
-        assert (_CHECK in result.output) is warns, result.output
+        assert _CHECK not in result.output, result.output

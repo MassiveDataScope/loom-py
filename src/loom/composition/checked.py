@@ -12,12 +12,12 @@ from loom.composition import phases
 from loom.composition.project import Project
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.checks import CheckScope, DeployReport, run_deploy_checks
-from loom.core.composition_checks import CoreCompositionChecks
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import convert_section
 from loom.core.discovery.base import AppComponents
+from loom.core.discovery.checks import EmptyEntryPointGroups
 from loom.core.engine.declared_observers import check_written_execution_observers
 from loom.core.environment import Environment, select_config_sources
 from loom.core.job.config import JobShutdown
@@ -68,8 +68,8 @@ class CheckedProject:
         import from it. The check packages installed under the
         ``loom.deploy_checks`` entry-point group run for the paths the
         configuration declares; ``app.rest`` always runs when ``app.entry`` is ``fastapi``.
-        The report also holds what the composition finds from the installed entry
-        points (``CoreCompositionChecks``), under the same scope.
+        Under the same scope, the report warns about required
+        ``app.entry_points`` groups with no installed entry point.
 
         Args:
             *config_paths: See :func:`~loom.composition.create_app`.
@@ -118,7 +118,7 @@ class CheckedProject:
                 ctx,
                 installed=installed,
                 scope=CheckScope.declared_by(ctx, excluded=excluded),
-                composition=CoreCompositionChecks(config=ctx, installed=installed).checks(),
+                composition=(EmptyEntryPointGroups(ctx, installed).as_check(),),
             ),
             config_root=loaded.config_root,
             code_path=code_path,
