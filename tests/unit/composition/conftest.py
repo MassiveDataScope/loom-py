@@ -29,7 +29,6 @@ from tests.helpers.composition import (
     composition_project,
 )
 from tests.helpers.deploy_checks import BILLING
-from tests.helpers.jobs import BROKER
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
 from tests.helpers.package_writer import PackageWriter
@@ -436,6 +435,8 @@ class StoreWorkerProject(Protocol):
 
 @pytest.fixture
 def store_worker_project() -> StoreWorkerProject:
+    from tests.helpers.jobs import BROKER
+
     def build(stores: dict[str, Any]) -> Project:
         return composition_project(
             ConfigContext.from_dict({"stores": stores, "celery": BROKER}),

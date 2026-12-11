@@ -4,17 +4,15 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 
 from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.database import DatabaseConfig, PoolConfig
 from loom.core.stores.profile import SERVER_PROFILE
-from loom.prometheus import PrometheusMiddleware
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
@@ -24,6 +22,9 @@ from tests.unit.prometheus.doubles import (
     PoolSample,
     RecordedSamples,
 )
+
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
 
 
 @pytest.fixture
@@ -112,6 +113,11 @@ def recorded(registry: CollectorRegistry) -> RecordedSamples:
 
 @pytest.fixture
 def client(registry: CollectorRegistry) -> TestClient:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from loom.prometheus import PrometheusMiddleware
+
     async def read_product(product_id: str) -> str:
         return product_id
 

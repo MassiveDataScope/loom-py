@@ -38,7 +38,7 @@ class _CountingResolver:
         self.values = values
         self.calls: Counter[str] = Counter()
 
-    def resolve(self, key: str, *, _root_: object) -> object:
+    def resolve(self, key: str, *, _root_: object = None) -> object:
         del _root_
         self.calls[key] += 1
         return self.values[key]
