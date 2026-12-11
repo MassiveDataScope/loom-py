@@ -12,7 +12,7 @@ import gc
 import logging
 import math
 import warnings
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -73,6 +73,7 @@ from tests.helpers.loggers import CapturedLog
 _AGENT = "incident-triage"
 _ACME_OTHER = Identity(subject="acme-other", roles=("analyst",), mechanism="test")
 _DENIED_MESSAGE = "the caller is not allowed to perform this operation"
+_SHORT_BUDGET = msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
 
 
 # ---------------------------------------------------------------------------
@@ -726,9 +727,7 @@ class TestIncompleteRuns:
     ) -> None:
         """A ``RUN_TIMEOUT`` breach is terminal, named, and runs no hook."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}), delays_ms=(0, 400))
-        host = hook_host(
-            engine, RecordAnswer, policies=msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
-        )
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
 
         async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
             events = [event async for event in stream]
@@ -1038,8 +1037,7 @@ class TestRunIsolation:
         self, identity: Identity, hook_host: HookHostFactory
     ) -> None:
         engine = ScriptedEngine(delays_ms=(0, 60_000), unwind_ms=80)
-        policies = msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
-        host = hook_host(engine, RecordAnswer, policies=policies)
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
 
         async with (
             host,
@@ -1059,12 +1057,31 @@ class TestRunIsolation:
             asyncio.CancelledError,
         )
 
+    async def test_a_deadline_passed_while_the_consumer_lagged_stops_the_next_pull(
+        self, identity: Identity, hook_host: HookHostFactory, recorder: Recorder
+    ) -> None:
+        deltas = [make(TextDeltaEvent, text="x") for _ in range(20)]
+        engine = ScriptedEngine(script=[*deltas, make(FinalEvent, output={"answer": "42"})])
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
+
+        async with (
+            host,
+            asyncio.timeout(5),
+            host.run_stream(_AGENT, "prompt", identity=identity) as events,
+        ):
+            first = await anext(events)
+            await asyncio.sleep(0.06)
+            seen = [first, *[event async for event in events]]
+
+        assert {type(event) for event in seen[:-1]} == {TextDeltaEvent}
+        assert isinstance(seen[-1], ErrorEvent)
+        assert (seen[-1].code, recorder.calls) == (AgentRunErrorCode.RUN_TIMEOUT, [])
+
     async def test_leaving_before_reading_the_timeout_does_not_recancel(
         self, identity: Identity, hook_host: HookHostFactory, close_gate: asyncio.Event
     ) -> None:
         engine = ScriptedEngine(delays_ms=(0, 60_000), close_gate=close_gate)
-        policies = msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
-        host = hook_host(engine, RecordAnswer, policies=policies)
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
 
         async with (
             host,
@@ -1118,8 +1135,7 @@ class TestRunIsolation:
         self, identity: Identity, hook_host: HookHostFactory, recorder: Recorder
     ) -> None:
         recorder.sleep_s = 0.06
-        policies = msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
-        host = hook_host(ScriptedEngine(), RecordAnswer, policies=policies)
+        host = hook_host(ScriptedEngine(), RecordAnswer, policies=_SHORT_BUDGET)
 
         async with host:
             result = await host.run(_AGENT, "prompt", identity=identity)
@@ -1133,17 +1149,10 @@ class TestRunIsolation:
         recorder: Recorder,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        class LateFinalEngine(ScriptedEngine):
-            async def _iterate(self) -> AsyncGenerator[AgentEvent, None]:
-                try:
-                    async for event in super()._iterate():
-                        yield event
-                except asyncio.CancelledError:
-                    yield make(FinalEvent, output={"answer": "42"})
-
-        engine = LateFinalEngine(delays_ms=(0, 60_000))
-        policies = msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
-        host = hook_host(engine, RecordAnswer, policies=policies)
+        engine = ScriptedEngine(
+            delays_ms=(0, 60_000), event_after_cancel=make(FinalEvent, output={"answer": "42"})
+        )
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
 
         async with host:
             with pytest.raises(AgentRunError) as failure:

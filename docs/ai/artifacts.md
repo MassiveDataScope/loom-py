@@ -497,9 +497,10 @@ The hook runs after the model has finished, but **inside** the run: the
 `tool_timeout_ms` to complete and 1 s of grace after cancellation. A run
 that reaches its engine deadline reports the timeout while the engine
 unwinds. On stream exit, the host allows up to `tool_timeout_ms + 2 s`
-for cleanup before releasing the permit. Allow
-`run_timeout_ms + tool_timeout_ms + 2 s` for the engine deadline and
-wind-down, plus `tool_timeout_ms + 1 s` if a
+for cleanup before releasing the permit. In the worst case, a run reaches
+its final event just before the deadline, its hook uses all of its time and
+its close stalls: allow `run_timeout_ms + 2 × tool_timeout_ms + 3 s`, plus
+`tool_timeout_ms + 1 s` if a
 [`conversation`](#conversation--loading-the-prior-turns) loader runs first.
 A hook or engine that exceeds its grace runs detached afterwards, and
 the permit is released.

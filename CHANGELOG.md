@@ -2,8 +2,8 @@
 
 ## 💥 Breaking
 
-- **ai:** The engine's stream exit receives `CancelledError` on a run or tool
-  deadline. The timeout event arrives at the deadline while the engine
+- **ai:** On a run or tool deadline, an engine that lets the cancellation
+  propagate receives `CancelledError` at its stream exit. The timeout event arrives at the deadline while the engine
   unwinds. A `TimeoutError` raised by the engine surfaces as an engine error.
 - **ai:** Conversation-load failures from `AgentHost.run_stream` surface on the
   first pull instead of on context entry.

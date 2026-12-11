@@ -128,6 +128,8 @@ class ScriptedEngine:
         holds_scope: Keep an anyio task group open across iteration.
         failure: Exception raised after the last scripted event.
         close_failure: Exception raised after closing the stream.
+        event_after_cancel: Event yielded instead of re-raising a cancellation,
+            as an engine that swallows it would.
         health_failures: Number of first probes that raise, as a provider that
             is briefly down would, before :meth:`health` answers again.
     """
@@ -145,6 +147,7 @@ class ScriptedEngine:
         holds_scope: bool = False,
         failure: Exception | None = None,
         close_failure: Exception | None = None,
+        event_after_cancel: AgentEvent | None = None,
     ) -> None:
         self.script: tuple[AgentEvent, ...] = tuple(
             script if script is not None else default_script()
@@ -158,6 +161,7 @@ class ScriptedEngine:
         self.holds_scope = holds_scope
         self.failure = failure
         self.close_failure = close_failure
+        self.event_after_cancel = event_after_cancel
         self.close_cause: BaseException | None = None
         self.unwound = False
         self.closed = False
@@ -188,7 +192,9 @@ class ScriptedEngine:
                 raise self.failure
         except asyncio.CancelledError:
             self.cancel_count += 1
-            raise
+            if self.event_after_cancel is None:
+                raise
+            yield self.event_after_cancel
         finally:
             try:
                 await asyncio.sleep(self.unwind_ms / 1000)

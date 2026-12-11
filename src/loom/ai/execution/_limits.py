@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
+import anyio.lowlevel
 from anyio import ClosedResourceError
 
 from loom.ai.abc import (
@@ -41,7 +42,7 @@ class RunSupervisor:
         self._loop = asyncio.get_running_loop()
         self._expire = expire
         self._expired = False
-        self._run_deadline: float
+        self._run_deadline = self._loop.time() + policies.run_timeout_ms / 1000
         self._policies = policies
         self._tool_deadline: float | None = None
         self._pending_tool: str | None = None
@@ -53,9 +54,9 @@ class RunSupervisor:
         self, engine_events: AsyncIterator[AgentEvent]
     ) -> AsyncGenerator[AgentEvent, None]:
         """Forward engine events with a deadline armed only during each pull."""
-        self._run_deadline = self._loop.time() + self._policies.run_timeout_ms / 1000
         iterator = engine_events.__aiter__()
         while True:
+            await self._expire_if_overdue()
             timer = self._loop.call_at(self.deadline, self._report_expiry)
             try:
                 event = await anext(iterator)
@@ -72,6 +73,17 @@ class RunSupervisor:
             yield event
             if self.terminated:
                 return
+
+    async def _expire_if_overdue(self) -> None:
+        """Expire the run now if its deadline passed while it was not pulling.
+
+        A timer armed for a past time fires only after an engine that resumes at
+        once has already answered, so the expiry is reported here and the
+        cancellation it requests is taken at this checkpoint, before the pull.
+        """
+        if self._loop.time() >= self.deadline:
+            self._report_expiry()
+            await anyio.lowlevel.checkpoint()
 
     def _report_expiry(self) -> None:
         self._expired = True
