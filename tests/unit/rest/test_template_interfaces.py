@@ -6,9 +6,10 @@ from typing import Annotated, Any, Generic, TypeVar
 
 import pytest
 
-from loom.core.errors import InvalidUse, InvalidValue
+from loom.core.errors import InvalidUse
 from loom.core.model import BaseModel, ColumnField
 from loom.rest.model import RestInterface, RestRoute
+from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
 from tests.unit.rest.doubles import GetUserUseCase, ReadScannedRoutes
 
@@ -23,7 +24,7 @@ _PARCEL_CRUD = (
     ("DELETE", "/parcels/{id}"),
 )
 _UNKNOWN_MODEL = (
-    "{interface} generates CRUD routes over Parcel, which discovery did not find. "
+    "Parcels generates CRUD routes over Parcel, which discovery did not find. "
     "Add its package to app.packages so its repository is registered."
 )
 
@@ -60,11 +61,6 @@ class ListedParcels(ListTemplate[Parcel]):
     prefix = "/listed-parcels"
 
 
-class DirectParcels(RestInterface[Parcel]):
-    prefix = "/direct-parcels"
-    auto = True
-
-
 class Health(RestInterface):
     prefix = "/health"
     routes = WrittenTemplate.routes
@@ -72,7 +68,6 @@ class Health(RestInterface):
 
 class UnnamedParcels(CrudTemplate):
     prefix = "/unnamed-parcels"
-    public = ("list",)
 
 
 class UnnamedDepots(Health, CrudTemplate):
@@ -91,6 +86,10 @@ class FirstNamedParcels(TwoTemplates[Parcel, str]):
     prefix = "/first-named-parcels"
 
 
+class SecondNamedParcels(TwoTemplates[_Model, Parcel]):
+    pass
+
+
 class NarrowedParcels(ListTemplate[_Narrowed], RestInterface[Parcel]):
     prefix = "/narrowed-parcels"
 
@@ -98,10 +97,6 @@ class NarrowedParcels(ListTemplate[_Narrowed], RestInterface[Parcel]):
 class PlainParcels(CrudTemplate, RestInterface[Parcel]):
     prefix = "/plain-parcels"
     include = ("list",)
-
-
-class LabelledParcels(Parcels, WrittenTemplate):
-    prefix = "/labelled-parcels"
 
 
 class AuditedParcels(Health, RestInterface[Parcel]):
@@ -151,47 +146,29 @@ class SkippedParcels(SkipsInitSubclass, RestInterface[Parcel]):
     is_template = False
 
 
-class AutoWithoutModel(RestInterface):
-    prefix = "/models"
-    auto = True
-    public = ("list",)
-
-
 class TestTemplateInterfaces:
     @pytest.mark.parametrize(
         ("interface", "model", "is_template"),
         [
-            (CrudTemplate, None, True),
-            (Parcels, Parcel, False),
-            (ReturnedParcels, Parcel, False),
-            (ListTemplate, None, True),
-            (ListedParcels, Parcel, False),
-            (Health, None, False),
             (RestInterface, None, True),
-            (UnnamedParcels, None, True),
             (AuditedParcels, Parcel, False),
             (DatedParcels, Parcel, False),
             (DatedReturns, Parcel, False),
             (PairedParcels, Parcel, False),
             (NarrowedParcels, Parcel, False),
             (FirstNamedParcels, Parcel, False),
+            (SecondNamedParcels, Parcel, False),
             (AnnotatedReturns, None, False),
         ],
         ids=[
-            "template",
-            "specialised",
-            "leaf",
-            "template-of-template",
-            "two-levels",
-            "no-model",
             "the-base-class",
-            "template-subclassed-without-a-model",
             "base-without-a-model-first",
             "generic-mixin-first",
             "specialised-mixin-first",
             "two-parameter-template",
             "model-named-after-a-template",
             "first-of-two-templates",
+            "second-of-two-templates",
             "unhashable-argument",
         ],
     )
@@ -209,17 +186,12 @@ class TestTemplateInterfaces:
             ),
             ((CrudTemplate, ListTemplate, ListedParcels, Parcel), (("GET", "/listed-parcels/"),)),
             ((WrittenTemplate, OpenTemplate, Health), (("GET", "/health/"),)),
-            (
-                (CrudTemplate, WrittenTemplate, LabelledParcels, Parcel),
-                (("GET", "/labelled-parcels/"),),
-            ),
             ((CrudTemplate, PlainParcels, Parcel), (("GET", "/plain-parcels/"),)),
         ],
         ids=[
             "specialised-and-leaf",
             "two-template-levels",
             "template-with-routes",
-            "model-named-beside-a-bare-template",
             "model-named-after-a-bare-template",
         ],
     )
@@ -233,14 +205,13 @@ class TestTemplateInterfaces:
 
         assert selection.published_keys == published
 
-    @pytest.mark.parametrize("interface", [DirectParcels, Parcels], ids=["direct", "specialised"])
     def test_generated_crud_over_a_model_discovery_did_not_find_is_refused(
-        self, scanned_routes: ReadScannedRoutes, interface: type[RestInterface[Any]]
+        self, scanned_routes: ReadScannedRoutes
     ) -> None:
         with pytest.raises(InvalidUse) as error:
-            scanned_routes(CrudTemplate, interface)
+            scanned_routes(CrudTemplate, Parcels)
 
-        assert str(error.value) == _UNKNOWN_MODEL.format(interface=interface.__name__)
+        assert str(error.value) == _UNKNOWN_MODEL
 
     @pytest.mark.parametrize(
         ("classes", "message"),
@@ -267,28 +238,17 @@ class TestTemplateInterfaces:
 
         assert str(error.value) == message
 
-    @pytest.mark.parametrize(
-        ("interface", "message"),
-        [
-            (
-                UnnamedParcels,
-                "UnnamedParcels: public ('list',) names auto-CRUD operations, but no CRUD route "
-                "is generated: the model is still a type variable; name it when subclassing the "
-                "template (Template[Model]); set `public` on each written route instead",
-            ),
-            (
-                AutoWithoutModel,
-                "AutoWithoutModel: public ('list',) names auto-CRUD operations, but no CRUD "
-                "route is generated: the interface names no model (RestInterface[Model]); "
-                "set `public` on each written route instead",
-            ),
-        ],
-        ids=["template-subclassed-without-a-model", "no-model"],
-    )
-    def test_an_interface_without_a_model_says_why_it_generates_no_crud(
-        self, interface: type[RestInterface[Any]], message: str
-    ) -> None:
-        with pytest.raises(InvalidValue) as error:
-            interface.declared_routes()
+    def test_explicit_composition_refuses_a_template_with_written_routes(self) -> None:
+        with pytest.raises(
+            InterfaceCompilationError,
+            match=r"^WrittenTemplate: a template cannot be served; name its model in a subclass\.$",
+        ):
+            RouteSources.from_interfaces(python=(WrittenTemplate,))
 
-        assert str(error.value) == message
+    def test_explicit_composition_refuses_a_template_subclass_without_subscripts(self) -> None:
+        with pytest.raises(
+            InvalidUse,
+            match=r"^UnnamedParcels inherits from the template CrudTemplate without naming its "
+            r"model: write CrudTemplate\[Model\]$",
+        ):
+            RouteSources.from_interfaces(python=(UnnamedParcels,))

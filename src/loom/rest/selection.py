@@ -129,13 +129,19 @@ class DeclaredInterface:
         """Read the declaration of *interface* once, key each route and check the declaration.
 
         Raises:
-            InterfaceCompilationError: The prefix is empty or holds a placeholder,
-                the interface declares no route, one method and path is written
-                twice, or a route fails :meth:`KeyedRoute.from_route`.
+            InterfaceCompilationError: The interface is a template, its prefix is empty
+                or holds a placeholder, it declares no route, one method and path is
+                written twice, or a route fails :meth:`KeyedRoute.from_route`.
             CompilationError: As :meth:`KeyedRoute.from_route`.
+            InvalidUse: As :meth:`~loom.rest.model.RestInterface.refuse_faulty_definition`.
             InvalidValue: As :meth:`~loom.rest.model.RestInterface.declared_routes`.
         """
+        interface.refuse_faulty_definition()
         name = interface.__qualname__
+        if interface.is_template:
+            raise InterfaceCompilationError(
+                f"{name}: a template cannot be served; name its model in a subclass."
+            )
         if not interface.prefix:
             raise InterfaceCompilationError(
                 f"{name}: 'prefix' must be a non-empty string (e.g. '/users')."
@@ -315,6 +321,7 @@ class RouteSources:
         Raises:
             InterfaceCompilationError: As :meth:`DeclaredInterface.from_interface`.
             CompilationError: As :meth:`DeclaredInterface.from_interface`.
+            InvalidUse: As :meth:`DeclaredInterface.from_interface`.
             InvalidValue: As :meth:`~loom.rest.model.RestInterface.declared_routes`.
         """
         return cls(

@@ -184,14 +184,9 @@ class TestDeclaredRoutes:
         [
             ((_POST,), False, "'auto' is off"),
             ((_POST,), True, "'routes' are written"),
-            (
-                (),
-                True,
-                "the model is still a type variable; name it when subclassing the "
-                "template (Template[Model])",
-            ),
+            ((), True, "the interface names no model (RestInterface[Model])"),
         ],
-        ids=["auto-off", "written-routes", "unnamed-model"],
+        ids=["auto-off", "written-routes", "no-model"],
     )
     def test_public_on_an_interface_that_generates_no_crud_is_refused(
         self,

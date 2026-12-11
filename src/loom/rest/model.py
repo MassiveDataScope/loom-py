@@ -27,6 +27,7 @@ Usage::
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, ClassVar, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
@@ -247,9 +248,11 @@ class RestInterface(Generic[T]):
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Read :attr:`model` and :attr:`is_template` of the new class from its bases."""
         super().__init_subclass__(**kwargs)
-        argument = cls._model_argument()
-        cls.model = argument if isinstance(argument, type) else None
-        cls.is_template = isinstance(argument, TypeVar)
+        arguments = tuple(cls._model_arguments())
+        cls.model = next((argument for argument in arguments if isinstance(argument, type)), None)
+        cls.is_template = cls.model is None and any(
+            isinstance(argument, TypeVar) for argument in arguments
+        )
         cls.__definition_read = True
 
     @classmethod
@@ -259,30 +262,25 @@ class RestInterface(Generic[T]):
         return written
 
     @classmethod
-    def _model_argument(cls) -> Any:
-        """What this class gives ``RestInterface`` as its model, read through its templates.
-
-        Returns:
-            The model of the first base that names one; when none does, the
-            type variable the first template base leaves free; else ``None``.
-        """
-        free_variable = None
+    def _model_arguments(cls) -> Iterator[Any]:
+        """Yield the model arguments given to ``RestInterface`` in written base order."""
         for base in cls._written_bases():
             origin = get_origin(base) or base
             if not (isinstance(origin, type) and issubclass(origin, RestInterface)):
                 continue
+            subscripts = get_args(base)
             if origin is RestInterface:
-                argument = next(iter(get_args(base)), None)
-            else:
-                argument = origin._model_argument()
-            if isinstance(argument, TypeVar):
-                specialised = dict(zip(origin.__parameters__, get_args(base), strict=False))
-                argument = specialised.get(argument, argument)
-            if isinstance(argument, type):
-                return argument
-            if free_variable is None and isinstance(argument, TypeVar):
-                free_variable = argument
-        return free_variable
+                yield from subscripts
+                continue
+            specialised = (
+                dict(zip(origin.__parameters__, subscripts, strict=False)) if subscripts else {}
+            )
+            for argument in origin._model_arguments():
+                yield (
+                    specialised.get(argument, argument)
+                    if isinstance(argument, TypeVar)
+                    else argument
+                )
 
     @classmethod
     def refuse_faulty_definition(cls) -> None:
@@ -365,11 +363,6 @@ class RestInterface(Generic[T]):
             return "'auto' is off"
         if cls.routes:
             return "'routes' are written"
-        if cls.is_template:
-            return (
-                "the model is still a type variable; name it when subclassing the "
-                "template (Template[Model])"
-            )
         return "the interface names no model (RestInterface[Model])"
 
 

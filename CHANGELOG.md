@@ -25,8 +25,13 @@
 - **rest:** an interface class whose model is still a type variable is a
   template and is no longer served, also when it writes routes.
   - `class AuditRoutes(RestInterface[T])` with a prefix and written routes was
-    served; now it is left out without an error and only its specialisations
-    (`class OrderAudit(AuditRoutes[Order])`) are served.
+    served. Discovery now skips it and serves its specialisations
+    (`class OrderAudit(AuditRoutes[Order])`). Passing the template explicitly
+    to route composition raises `InterfaceCompilationError`. Explicit
+    composition also checks for faulty definitions, as discovery does.
+  - If a template inherits several model arguments, specialising any one of
+    them can supply the concrete model. The first concrete model in base order
+    wins.
   - A class that inherits from such a class without subscripting it
     (`class Health(LibraryBase)`, where `LibraryBase(RestInterface[T])` comes
     from another package) was served; now it is refused at start-up:

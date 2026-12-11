@@ -96,6 +96,7 @@ names a model wins, also over a base that leaves it as a type variable.
 
 A template is never served, even when it declares a prefix and routes: drop
 the type variable from a class that is meant to be served as it is.
+Passing a template explicitly to route composition raises `InterfaceCompilationError`.
 
 ## Filter and sort list routes
 
