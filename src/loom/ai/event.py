@@ -20,6 +20,8 @@ class AiEvent(LogEvent):
     ENDPOINT_AGENT_NOT_COMPILED = "loom.ai.endpoint_agent_not_compiled"
     ENDPOINT_MOUNTED = "loom.ai.endpoint_mounted"
     ENDPOINT_FAILED = "loom.ai.endpoint_failed"
+    RUN_ABANDONED_AT_BOUND = "loom.ai.run_abandoned_at_bound"
+    RUN_FAILED_AFTER_CONSUMER_LEFT = "loom.ai.run_failed_after_consumer_left"
     RUN_FAILED = "loom.ai.run_failed"
     RUN_FAILED_FROM_CAUSE = "loom.ai.run_failed_from_cause"
     ROW_FAILED = "loom.ai.row_failed"

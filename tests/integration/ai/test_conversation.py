@@ -675,24 +675,24 @@ class TestLoaderFailures:
         assert "2049" not in str(error)
         assert "2048" not in str(error)
 
-    async def test_raises_on_entry_when_the_loader_fails_in_stream(
+    async def test_raises_on_first_pull_when_the_loader_fails_in_stream(
         self,
         identity: Identity,
         loader: LoaderRecorder,
         conversation_deps: RecordingDepsFactory,
         container: LoomContainer,
     ) -> None:
-        """``run_stream`` raises before any event, so no stream ever opens."""
+        """The loader failure reaches the first pull before the engine opens."""
         loader.failure = ValueError("secret detail")
         engine = ScriptedEngine()
         host = _host(engine, _plan(), deps=conversation_deps, container=container)
 
-        async with host:
+        async with (
+            host,
+            host.run_stream(_AGENT, "prompt", identity=identity, conversation_id="c-42") as stream,
+        ):
             with pytest.raises(AgentRunError) as failure:
-                async with host.run_stream(
-                    _AGENT, "prompt", identity=identity, conversation_id="c-42"
-                ):
-                    pytest.fail("the stream opened despite the loader failure")
+                await anext(stream)
 
         assert failure.value.code is AgentRunErrorCode.CONVERSATION_LOAD_FAILED
         assert failure.value.interaction_id is not None

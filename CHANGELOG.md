@@ -2,6 +2,15 @@
 
 ## 💥 Breaking
 
+- **ai:** Conversation-load failures from `AgentHost.run_stream` surface on the
+  first pull instead of on context entry.
+- **ai:** Caller cancellation received during stream cleanup takes precedence
+  over an exception leaving the stream body. The body exception is its cause.
+- **ai:** A run's stream ends at its terminal event. The host then waits up to
+  the wind-down bound for the engine to close; a failure while closing is logged as
+  `loom.ai.run_failed_after_consumer_left` instead of being raised to a caller
+  that already holds the run's result.
+
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
@@ -1054,6 +1063,10 @@
 
 ## Changed
 
+- **ai:** The provider can start as soon as the stream context is entered. The
+  output hook runs when the run reaches its final event, even if the consumer
+  leaves before reading it.
+
 - **http:** The names that cross modules in `loom.http.fastapi` and
   `loom.http.auth` are public and say what they hold. Behaviour and config keys
   are unchanged; the Prometheus scrape path still comes from
@@ -1082,6 +1095,12 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- **ai:** Each streamed agent run executes in its own task. Leaving before the
+  terminal event cancels production once. After a terminal event, engine cleanup
+  continues without cancellation. The host gives cleanup the tool timeout plus two
+  grace periods, logs abandonment if it outlasts the bound, and releases the slot.
+  It also logs run failures the consumer left without retrieving.
 
 - **ai:** an agent's output hook and conversation loader keep running when their
   consumer is cancelled again while they run. A client that disconnects is

@@ -13,11 +13,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
 from types import MappingProxyType, TracebackType
-from typing import Any, Self, cast
+from typing import Any, Final, Self, cast
 from uuid import uuid4
+
+import anyio
+from anyio.streams.memory import MemoryObjectSendStream
 
 from loom.ai._filters import select_names
 from loom.ai.abc import (
@@ -69,7 +72,8 @@ from loom.ai.execution._mcp import (
     listing_timeout_issues,
     mcp_session_for,
 )
-from loom.ai.execution._turn import TurnCallbacks
+from loom.ai.execution._turn import RunStream, TurnCallbacks
+from loom.core.concurrency import held_task
 from loom.core.di import LoomContainer
 from loom.core.errors import InvalidUse, InvalidValue, UnknownKey
 from loom.core.errors.summary import ErrorSummary
@@ -88,6 +92,9 @@ A2AClientFactory = Callable[[CompiledA2ACapability], AbstractAsyncContextManager
 """Builds the (not yet opened) client of one compiled A2A capability."""
 
 _EMPTY_CHECKS: Mapping[str, HealthState] = MappingProxyType({})
+
+_RUN_EVENT_BUFFER_SIZE: Final[int] = 16
+"""How many events the run may get ahead of a slow consumer."""
 
 
 class AgentHealth(LoomFrozenStruct, frozen=True, kw_only=True):
@@ -155,6 +162,39 @@ class _AgentSlot:
                 "remove 'state' from this call or declare a state shape on the artefact",
             )
         return None
+
+    async def drive(
+        self,
+        callbacks: TurnCallbacks,
+        prompt: Prompt,
+        output_type: type[Any] | None,
+        state: Mapping[str, Any] | None,
+        outbox: MemoryObjectSendStream[AgentEvent],
+    ) -> None:
+        """Run the engine for one admitted run and forward each event to *outbox*.
+
+        Runs in the run's own task, acting as the run's caller. A full buffer
+        pauses the run before it pulls another event from the engine; the
+        task's completion callback closes the outbox.
+        """
+        with ExecutionScope(callbacks.identity):
+            conversation = await callbacks.conversation()
+            async with (
+                self.open_stream(
+                    prompt,
+                    identity=callbacks.identity,
+                    conversation=conversation,
+                    output_type=output_type,
+                    state=state,
+                ) as engine_events,
+                aclosing(supervised_events(engine_events, self.plan.policies)) as supervised,
+                aclosing(callbacks.events(supervised)) as hooked,
+            ):
+                async for event in hooked:
+                    try:
+                        outbox.send_nowait(event)
+                    except anyio.WouldBlock:
+                        await outbox.send(event)
 
     def open_stream(
         self,
@@ -546,8 +586,11 @@ class AgentHost:
     ) -> AbstractAsyncContextManager[AsyncIterator[AgentEvent]]:
         """Run one agent, streaming its supervised events.
 
-        The stream is an async context manager so the engine connection behind
-        it closes deterministically instead of waiting for the collector.
+        The run executes in its own task, and the stream ends at its terminal
+        event. Leaving before that event cancels production. Exiting the
+        context waits up to a bound for the engine to close; a failure while
+        closing after the terminal event is logged as
+        ``loom.ai.run_failed_after_consumer_left``, not raised.
 
         Args:
             name: Agent to run.
@@ -570,12 +613,12 @@ class AgentHost:
             ValueError: On entry, when ``conversation_id`` is empty or longer
                 than :data:`~loom.ai.abc.CONVERSATION_ID_MAX_LENGTH`.
             AgentRunError: On entry, when the worker's ``max_concurrent_runs``
-                is already taken (``TOO_MANY_RUNS``), the conversation cannot
-                be loaded (``CONVERSATION_LOAD_FAILED``,
-                ``CONVERSATION_LOAD_TIMEOUT``), ``state`` is given against an
+                is already taken (``TOO_MANY_RUNS``), ``state`` is given against an
                 artefact declaring none (``STATE_UNDECLARED``), or ``state``
                 is omitted against a shape with a field that has no default
-                (``STATE_REQUIRED``).
+                (``STATE_REQUIRED``). On the first pull, when the conversation
+                cannot be loaded (``CONVERSATION_LOAD_FAILED``,
+                ``CONVERSATION_LOAD_TIMEOUT``).
         """
         return self._run_stream(
             name, prompt, identity=identity, conversation_id=conversation_id, state=state
@@ -969,30 +1012,32 @@ class AgentHost:
         _check_conversation_id(conversation_id)
         resolved_state = slot.resolved_state(state)
         async with self._chain_bound(name), self._admitted(name):
-            with ExecutionScope(identity):
-                callbacks = TurnCallbacks(
-                    plan=slot.plan,
-                    identity=identity,
-                    interaction_id=uuid4().hex,
-                    conversation_id=conversation_id,
-                    invoker=self._invoker,
-                )
-                conversation = await callbacks.conversation()
-                engine_stream = slot.open_stream(
-                    prompt,
-                    identity=identity,
-                    conversation=conversation,
-                    output_type=output_type,
-                    state=resolved_state,
-                )
-                async with engine_stream as events:
-                    supervised = supervised_events(events, slot.plan.policies)
-                    hooked = callbacks.events(supervised)
-                    try:
-                        yield hooked
-                    finally:
-                        await hooked.aclose()
-                        await supervised.aclose()
+            callbacks = TurnCallbacks(
+                plan=slot.plan,
+                identity=identity,
+                interaction_id=uuid4().hex,
+                conversation_id=conversation_id,
+                invoker=self._invoker,
+            )
+            outbox, events = anyio.create_memory_object_stream[AgentEvent](_RUN_EVENT_BUFFER_SIZE)
+            run = RunStream(
+                task=held_task(slot.drive(callbacks, prompt, output_type, resolved_state, outbox)),
+                events=events,
+                wind_down_s=callbacks.wind_down_s,
+                log_fields=callbacks.log_fields,
+            )
+            run.task.add_done_callback(lambda _: outbox.close())
+            failure: BaseException | None = None
+            try:
+                with ExecutionScope(identity):
+                    yield run
+            except BaseException as exc:
+                failure = exc
+                raise
+            finally:
+                held = await run.settle()
+                if held is not None and not isinstance(failure, asyncio.CancelledError):
+                    raise held from failure
 
     @asynccontextmanager
     async def _chain_bound(self, name: str) -> AsyncGenerator[None]:

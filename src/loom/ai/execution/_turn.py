@@ -1,19 +1,19 @@
-"""One admitted run: its context, its conversation loader and its output hook."""
+"""A run task, its event stream, and its application callbacks."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import math
-from collections.abc import AsyncGenerator, AsyncIterator
-from dataclasses import dataclass
-from typing import Any, Final
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Final, Self
 
 import anyio
 import anyio.lowlevel
 import msgspec
+from anyio.streams.memory import MemoryObjectReceiveStream
 
-from loom.ai.abc import AgentEvent, Conversation, ErrorEvent, FinalEvent
+from loom.ai.abc import TERMINAL_EVENTS, AgentEvent, Conversation, ErrorEvent, FinalEvent
 from loom.ai.compiler._plan import (
     HOOK_MESSAGES_FIELD,
     HOOK_OUTPUT_FIELD,
@@ -62,6 +62,16 @@ class TurnCallbacks:
     interaction_id: str
     conversation_id: str | None
     invoker: ApplicationInvoker | None
+
+    @property
+    def wind_down_s(self) -> float:
+        """Time a run has to finish its bounded step and close."""
+        return self.plan.policies.tool_timeout_ms / 1000 + 2 * _CANCEL_GRACE_S
+
+    @property
+    def log_fields(self) -> dict[str, str]:
+        """Log correlation fields shared by the run and its steps."""
+        return {AiKey.AGENT: self.plan.name, AiKey.INTERACTION: self.interaction_id}
 
     def command(self, accepted: frozenset[str], **extra: object) -> dict[str, Any]:
         """Build the command a use case of the run receives, filtered to its Input's names.
@@ -197,9 +207,9 @@ class TurnCallbacks:
         )
 
     async def bounded(self, call: CompiledUseCaseCall, command: dict[str, Any]) -> object:
-        """Run *call*'s use case shielded from the consumer and bounded by ``tool_timeout_ms``.
+        """Run *call*'s use case shielded from run cancellation and bounded by ``tool_timeout_ms``.
 
-        One sequence, whatever cancels the consumer and whenever: wait until
+        The sequence holds even if the run is cancelled: wait until
         the bound, cut the use case if it still runs, wait until the bound
         plus its grace for it to wind down, then account for its outcome.
 
@@ -211,12 +221,10 @@ class TurnCallbacks:
             What the use case returned.
 
         Raises:
-            asyncio.CancelledError: The consumer's first cancellation, if any
+            asyncio.CancelledError: The run's first cancellation, if any
                 arrived; raised only once the use case ended, or was cut at
                 the bound and had its grace to wind down.  A cancellation is
                 held, never acted on: it changes neither phase nor deadline.
-                A cancelled ``anyio`` scope gets its own cancellation when
-                none was held.
             TimeoutError: When the use case was cut at the bound.
             RuntimeError: When the use case ended cancelled without being cut.
             InvalidUse: When the host holds no application invoker.
@@ -224,19 +232,17 @@ class TurnCallbacks:
         """
         deadline = asyncio.get_running_loop().time() + self.plan.policies.tool_timeout_ms / 1000
         task = asyncio.ensure_future(self._invoke(call, command))
-        held_while_running = await self._wait(task, deadline)
+        held_while_running = await wait_holding_cancellations(task, deadline)
         cut = task.cancel()
-        held_while_winding_down = await self._wait(task, deadline + _CANCEL_GRACE_S)
+        held_while_winding_down = await wait_holding_cancellations(task, deadline + _CANCEL_GRACE_S)
         consumer_left = held_while_running or held_while_winding_down
-        scope_left = anyio.current_effective_deadline() == -math.inf
-        if consumer_left is None and not cut and not scope_left:
+        if consumer_left is None and not cut:
             if task.cancelled():
                 raise InternalError(f"the {call.step} was cancelled internally")
             return task.result()
         self._account(task, call)
         if consumer_left is not None:
             raise consumer_left
-        await anyio.lowlevel.checkpoint_if_cancelled()
         raise TimeoutError(f"the {call.step} exceeded tool_timeout_ms")
 
     def failure(
@@ -271,11 +277,7 @@ class TurnCallbacks:
         return AgentRunError(code, message, interaction_id=self.interaction_id)
 
     def _step_fields(self, call: CompiledUseCaseCall) -> dict[str, str]:
-        return {
-            AiKey.STEP: call.step,
-            AiKey.AGENT: self.plan.name,
-            AiKey.INTERACTION: self.interaction_id,
-        }
+        return {AiKey.STEP: call.step, **self.log_fields}
 
     def history(self, loader: CompiledConversation, value: object) -> bytes | None:
         """Accept the loader's ``None`` or ``bytes`` within ``max_history_bytes``.
@@ -309,26 +311,6 @@ class TurnCallbacks:
             raise InvalidUse("the container holds no ApplicationInvoker")
         return await self.invoker.invoke(call.use_case, params=None, payload=command)
 
-    @staticmethod
-    async def _wait(task: asyncio.Future[object], until: float) -> asyncio.CancelledError | None:
-        """Wait for *task* until *until*, holding every cancellation that arrives meanwhile.
-
-        The ``anyio`` shield keeps a cancelled scope from redelivering its
-        cancellation at every loop iteration.
-
-        Returns:
-            The first cancellation held, or ``None`` when none arrived.
-        """
-        loop = asyncio.get_running_loop()
-        held: asyncio.CancelledError | None = None
-        with anyio.CancelScope(shield=True):
-            while not task.done() and (remaining := until - loop.time()) > 0:
-                try:
-                    await asyncio.wait({task}, timeout=remaining)
-                except asyncio.CancelledError as cancellation:  # NOSONAR S7497
-                    held = held or cancellation
-        return held
-
     def _account(self, task: asyncio.Future[object], call: CompiledUseCaseCall) -> None:
         """Cut *task* if it is still running, and log how it ended without its consumer."""
         if not task.done():
@@ -346,3 +328,95 @@ class TurnCallbacks:
             )
             return
         _logger.info(AiEvent.STEP_COMPLETED_AFTER_CONSUMER_LEFT, extra=self._step_fields(call))
+
+
+@dataclass(slots=True)
+class RunStream:
+    """One run in its own task, handing events to a single consumer."""
+
+    task: asyncio.Task[None]
+    events: MemoryObjectReceiveStream[AgentEvent]
+    wind_down_s: float
+    log_fields: Mapping[str, str]
+    finished: bool = field(default=False, init=False)
+    outcome_seen: bool = field(default=False, init=False)
+
+    def __aiter__(self) -> Self:
+        return self
+
+    async def __anext__(self) -> AgentEvent:
+        if self.finished:
+            raise StopAsyncIteration
+        try:
+            try:
+                event = self.events.receive_nowait()
+            except anyio.WouldBlock:
+                event = await self.events.receive()
+        except anyio.EndOfStream:
+            self.finished = self.outcome_seen = True
+            self.task.result()
+            raise StopAsyncIteration from None
+        if isinstance(event, TERMINAL_EVENTS):
+            self.finished = True
+        return event
+
+    async def settle(self) -> asyncio.CancelledError | None:
+        """Cancel unfinished production and wait for cleanup up to the wind-down bound.
+
+        The run is cancelled at most once: now while it still produces, or at
+        the bound when it had finished producing but its close still runs.
+
+        Returns:
+            The first consumer cancellation that arrived while waiting, held
+            natively or pending in an ``anyio`` scope, or ``None``.
+        """
+        if not self.finished:
+            self.task.cancel()
+        bound = asyncio.get_running_loop().time() + self.wind_down_s
+        held = await wait_holding_cancellations(self.task, bound)
+        self.events.close()
+        self._account()
+        if held is None:
+            try:
+                await anyio.lowlevel.checkpoint_if_cancelled()
+            except asyncio.CancelledError as pending:  # NOSONAR S7497
+                held = pending
+        return held
+
+    def _account(self) -> None:
+        if not self.task.done():
+            if self.finished:
+                self.task.cancel()
+            self.task.add_done_callback(self._log_failure)
+            _logger.warning(AiEvent.RUN_ABANDONED_AT_BOUND, extra=self.log_fields)
+            return
+        if not self.outcome_seen:
+            self._log_failure(self.task)
+
+    def _log_failure(self, task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and (failure := task.exception()) is not None:
+            _logger.error(
+                AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT, extra=self.log_fields, exc_info=failure
+            )
+
+
+async def wait_holding_cancellations(
+    task: asyncio.Future[Any], until: float
+) -> asyncio.CancelledError | None:
+    """Wait for *task* until *until*, holding every cancellation that arrives meanwhile.
+
+    The ``anyio`` shield keeps a cancelled scope from redelivering its
+    cancellation at every loop iteration.
+
+    Returns:
+        The first cancellation held, or ``None`` when none arrived.
+    """
+    loop = asyncio.get_running_loop()
+    held: asyncio.CancelledError | None = None
+    with anyio.CancelScope(shield=True):
+        while not task.done() and (remaining := until - loop.time()) > 0:
+            try:
+                await asyncio.wait({task}, timeout=remaining)
+            except asyncio.CancelledError as cancellation:  # NOSONAR S7497
+                held = held or cancellation
+    return held

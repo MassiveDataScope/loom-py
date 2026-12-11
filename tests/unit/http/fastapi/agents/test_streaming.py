@@ -207,8 +207,8 @@ class TestCancellation:
         """The engine sees ``CancelledError``, no task survives, and nothing more is sent."""
         survivors = await cancel_mid_stream(hanging_engine)
 
-        assert (hanging_engine.cancelled, survivors, hanging_engine.emitted) == (
-            True,
+        assert (hanging_engine.cancel_count, survivors, hanging_engine.emitted) == (
+            1,
             set(),
             [TextDeltaEvent(text="first")],
         )
