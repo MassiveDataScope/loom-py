@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -83,12 +83,38 @@ class EventReplay:
             raise self.failure
 
 
+class ScopedConsumer:
+    """Await a run inside a scope that re-delivers cancellation."""
+
+    def __init__(self) -> None:
+        self.scope = anyio.CancelScope()
+
+    async def consume(self, run: Awaitable[object]) -> None:
+        """Await the run inside the consumer's scope."""
+        with self.scope:
+            await run
+
+
+class StreamConsumer:
+    """Leave a stream after one event, optionally with a body failure."""
+
+    def __init__(self, stream: AbstractAsyncContextManager[AsyncIterator[AgentEvent]]) -> None:
+        self._stream = stream
+
+    async def read_first_event(self, failure: Exception | None = None) -> None:
+        """Read one event and leave the stream context."""
+        async with self._stream as events:
+            await anext(events)
+            if failure is not None:
+                raise failure
+
+
 class ScriptedEngine:
     """Offline :class:`~loom.ai.abc.AgentEngine` double with explicit delays.
 
     ``FakeAgentEngine`` replays a script instantly, which cannot express the
     timing the limit and cancellation tests need.  This double adds a declared
-    per-event delay and records whether the stream observed cancellation.
+    per-event delay and counts the cancellations the stream observes.
 
     Args:
         script: Events to replay, terminal event last.
@@ -100,6 +126,7 @@ class ScriptedEngine:
         close_gate: When set, the stream waits for it even after cancellation.
         holds_scope: Keep an anyio task group open across iteration.
         failure: Exception raised after the last scripted event.
+        close_failure: Exception raised after closing the stream.
         health_failures: Number of first probes that raise, as a provider that
             is briefly down would, before :meth:`health` answers again.
     """
@@ -115,6 +142,7 @@ class ScriptedEngine:
         close_gate: asyncio.Event | None = None,
         holds_scope: bool = False,
         failure: Exception | None = None,
+        close_failure: Exception | None = None,
     ) -> None:
         self.script: tuple[AgentEvent, ...] = tuple(
             script if script is not None else default_script()
@@ -126,13 +154,14 @@ class ScriptedEngine:
         self.close_gate = close_gate
         self.holds_scope = holds_scope
         self.failure = failure
+        self.close_failure = close_failure
         self.close_cause: BaseException | None = None
         self.unwound = False
         self.closed = False
         self.probes = 0
         self._probed = asyncio.Condition()
         self.emitted: list[AgentEvent] = []
-        self.cancelled = False
+        self.cancel_count = 0
         self.started = asyncio.Event()
         self.stream_count = 0
         self.conversations: list[Conversation | None] = []
@@ -154,7 +183,7 @@ class ScriptedEngine:
             if self.failure is not None:
                 raise self.failure
         except asyncio.CancelledError:
-            self.cancelled = True
+            self.cancel_count += 1
             raise
         finally:
             await asyncio.sleep(0)
@@ -185,7 +214,6 @@ class ScriptedEngine:
     @asynccontextmanager
     async def _stream(self) -> AsyncGenerator[AsyncIterator[AgentEvent]]:
         iterator = self._iterate()
-        close_gate = self.close_gate
         try:
             yield iterator
         except BaseException as exc:
@@ -193,13 +221,17 @@ class ScriptedEngine:
             raise
         finally:
             await iterator.aclose()
-            if close_gate is not None:
-                while not close_gate.is_set():
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            if self.close_gate is not None:
+                while not self.close_gate.is_set():
                     try:
-                        await close_gate.wait()
+                        await self.close_gate.wait()
                     except asyncio.CancelledError:
-                        continue
+                        self.cancel_count += 1
             self.closed = True
+            if self.close_failure is not None:
+                raise self.close_failure
 
     async def run(
         self,

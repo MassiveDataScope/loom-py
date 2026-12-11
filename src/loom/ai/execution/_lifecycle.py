@@ -16,7 +16,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Se
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
 from types import MappingProxyType, TracebackType
-from typing import Any, Self, cast
+from typing import Any, Final, Self, cast
 from uuid import uuid4
 
 import anyio
@@ -93,7 +93,7 @@ A2AClientFactory = Callable[[CompiledA2ACapability], AbstractAsyncContextManager
 
 _EMPTY_CHECKS: Mapping[str, HealthState] = MappingProxyType({})
 
-_RUN_EVENT_BUFFER_SIZE = 16
+_RUN_EVENT_BUFFER_SIZE: Final[int] = 16
 """How many events the run may get ahead of a slow consumer."""
 
 
@@ -553,8 +553,9 @@ class AgentHost:
     ) -> AbstractAsyncContextManager[AsyncIterator[AgentEvent]]:
         """Run one agent, streaming its supervised events.
 
-        The run executes in its own task. Exiting early cancels it and waits
-        for engine cleanup up to a bound.
+        The run executes in its own task. Leaving before receiving a terminal
+        event or reaching exhaustion cancels production. Exiting the context
+        waits for engine cleanup up to a bound.
 
         Args:
             name: Agent to run.
@@ -992,14 +993,18 @@ class AgentHost:
                 wind_down_s=callbacks.wind_down_s,
                 log_fields=callbacks.log_fields,
             )
+            run.task.add_done_callback(lambda _: outbox.close())
+            failure: BaseException | None = None
             try:
                 with ExecutionScope(identity):
                     yield run
-            except BaseException:
-                await run.settle()
+            except BaseException as exc:
+                failure = exc
                 raise
-            if (held := await run.settle()) is not None:
-                raise held
+            finally:
+                held = await run.settle()
+                if held is not None and not isinstance(failure, asyncio.CancelledError):
+                    raise held from failure
 
     async def _drive(
         self,
@@ -1012,11 +1017,10 @@ class AgentHost:
     ) -> None:
         """Run the engine and forward each event in this task.
 
-        The outbox closes last, without another await, so end of stream
-        means the task's result is ready. A full buffer pauses the run before
-        it pulls another event from the engine.
+        A full buffer pauses the run before it pulls another event from the
+        engine. The task's completion callback closes the outbox.
         """
-        with outbox, ExecutionScope(callbacks.identity):
+        with ExecutionScope(callbacks.identity):
             conversation = await callbacks.conversation()
             async with (
                 slot.open_stream(

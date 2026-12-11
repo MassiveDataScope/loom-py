@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+import anyio
+import msgspec
 import pytest
 from fastapi.testclient import TestClient
 
@@ -40,6 +43,7 @@ from tests.helpers.agents import (
     CANARY,
     STDIO_AGENT,
     STDIO_SERVER_NAME,
+    TEST_POLICIES,
     CapabilityDepsFactory,
     MarkerExecutor,
     ScriptedToolModel,
@@ -47,7 +51,37 @@ from tests.helpers.agents import (
     make_mcp_servers,
     scripted_plan,
 )
-from tests.helpers.ai import make_ai_config
+from tests.helpers.ai import ScriptedEngine, make_ai_config
+
+
+@pytest.fixture
+async def close_gate() -> AsyncIterator[asyncio.Event]:
+    """Release a blocked engine close during teardown."""
+    gate = asyncio.Event()
+    yield gate
+    gate.set()
+    await anyio.wait_all_tasks_blocked()
+
+
+@pytest.fixture
+def stalled_close_host(
+    agent_host: AgentHostFactory, close_gate: asyncio.Event
+) -> tuple[AgentHost, ScriptedEngine]:
+    """Serve one stalled engine and one healthy engine through a single run slot."""
+    engine = ScriptedEngine(delays_ms=(0, 60_000), close_gate=close_gate)
+    return (
+        agent_host(
+            config=make_ai_config(max_concurrent_runs=1),
+            plans=[
+                scripted_plan(
+                    "stalled", policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=10)
+                ),
+                scripted_plan("ready"),
+            ],
+            engines={"stalled": engine, "ready": ScriptedEngine()},
+        ),
+        engine,
+    )
 
 
 @pytest.fixture

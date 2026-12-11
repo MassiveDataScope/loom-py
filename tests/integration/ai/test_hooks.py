@@ -8,9 +8,10 @@ recording unit of work.  No network, no database, no model.
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import math
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -58,11 +59,14 @@ from tests.helpers.agents import (
 from tests.helpers.ai import (
     DEFAULT_USAGE,
     CountingEngineProvider,
+    ScopedConsumer,
     ScriptedEngine,
+    StreamConsumer,
     StubDepsFactory,
     default_script,
     make_ai_config,
 )
+from tests.helpers.loggers import CapturedLog
 
 _AGENT = "incident-triage"
 _ACME_OTHER = Identity(subject="acme-other", roles=("analyst",), mechanism="test")
@@ -149,22 +153,6 @@ class Recorder:
             raise
         if self.failure is not None:
             raise self.failure
-
-
-@dataclass
-class ScopedConsumer:
-    """Awaits one run inside an ``anyio`` cancel scope, as a server awaits a request it abandons.
-
-    Attributes:
-        scope: Cancelled by the test when the client goes away.
-    """
-
-    scope: anyio.CancelScope = field(default_factory=anyio.CancelScope)
-
-    async def consume(self, run: Awaitable[object]) -> None:
-        """Await *run* inside :attr:`scope`."""
-        with self.scope:
-            await run
 
 
 class TriageCommand(Command, frozen=True, kw_only=True):
@@ -773,7 +761,7 @@ class TestIncompleteRuns:
     ) -> None:
         engine = ScriptedEngine(delays_ms=(0, 60_000))
         host = hook_host(engine, RecordAnswer)
-        consumer = make(ScopedConsumer, scope=anyio.CancelScope())
+        consumer = ScopedConsumer()
 
         async with host:
             task = asyncio.create_task(
@@ -784,11 +772,9 @@ class TestIncompleteRuns:
             consumer.scope.cancel()
             await task
 
-        abandoned = any(
-            record.msg == AiEvent.RUN_ABANDONED_AT_BOUND.value for record in caplog.records
-        )
-        assert (engine.cancelled, engine.unwound, engine.closed, abandoned) == (
-            True,
+        abandoned = AiEvent.RUN_ABANDONED_AT_BOUND in CapturedLog(caplog).messages
+        assert (engine.cancel_count, engine.unwound, engine.closed, abandoned) == (
+            1,
             True,
             True,
             False,
@@ -1046,59 +1032,138 @@ class TestCancellationDuringTheHook:
 
 @pytest.mark.usefixtures("recorder")
 class TestRunIsolation:
-    async def test_abandons_a_stalled_close_and_frees_the_slot(
-        self, identity: Identity, hook_host: HookHostFactory, caplog: pytest.LogCaptureFixture
+    async def test_logs_a_stalled_close_at_the_bound(
+        self,
+        identity: Identity,
+        stalled_close_host: tuple[AgentHost, ScriptedEngine],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        close_gate = asyncio.Event()
-        engine = ScriptedEngine(close_gate=close_gate)
-        host = hook_host(
-            engine,
-            RecordAnswer,
-            max_concurrent_runs=1,
-            policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=_TIGHT_BUDGET_MS),
+        host, engine = stalled_close_host
+        loop = asyncio.get_running_loop()
+
+        async with host, asyncio.timeout(5):
+            async with host.run_stream("stalled", "prompt", identity=identity) as events:
+                await anext(events)
+                started = loop.time()
+            elapsed = loop.time() - started
+            await anyio.wait_all_tasks_blocked()
+
+        entries = [
+            (level, fields[AiKey.AGENT], bool(fields[AiKey.INTERACTION]))
+            for event, level, fields, _ in CapturedLog(caplog).entries
+            if event == AiEvent.RUN_ABANDONED_AT_BOUND
+        ]
+        assert (entries, elapsed >= 2.01, engine.cancel_count) == (
+            [(logging.WARNING, "stalled", True)],
+            True,
+            1,
         )
 
-        async with host:
-            task = asyncio.create_task(host.run(_AGENT, "prompt", identity=identity))
-            await anyio.wait_all_tasks_blocked()
-            task.cancel()
-            try:
-                await asyncio.wait({task}, timeout=5)
-                assert task.done()
-                with pytest.raises(asyncio.CancelledError):
-                    await task
-                engine.close_gate = None
-                await host.run(_AGENT, "prompt", identity=identity)
-            finally:
-                close_gate.set()
-                await anyio.wait_all_tasks_blocked()
-
-        assert [
-            (record.levelno, record.__dict__[AiKey.AGENT], bool(record.__dict__[AiKey.INTERACTION]))
-            for record in caplog.records
-            if record.msg == AiEvent.RUN_ABANDONED_AT_BOUND.value
-        ] == [(logging.WARNING, _AGENT, True)]
-
-    @pytest.mark.parametrize("cut", [False, True], ids=["normal", "scope-cancel"])
-    async def test_closes_an_engine_that_holds_a_scope(
-        self, identity: Identity, hook_host: HookHostFactory, cut: bool
+    async def test_frees_the_slot_when_close_stalls(
+        self, identity: Identity, stalled_close_host: tuple[AgentHost, ScriptedEngine]
     ) -> None:
-        delays = (0, 60_000) if cut else ()
-        engine = ScriptedEngine(holds_scope=True, delays_ms=delays)
+        host, _ = stalled_close_host
+        consumer = StreamConsumer(host.run_stream("stalled", "prompt", identity=identity))
+
+        async with host, asyncio.timeout(5):
+            await consumer.read_first_event()
+            result = await host.run("ready", "prompt", identity=identity)
+
+        assert result.output == {"answer": "42"}
+
+    async def test_closes_an_engine_that_holds_a_scope_after_a_normal_run(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        engine = ScriptedEngine(holds_scope=True)
         host = hook_host(engine, RecordAnswer)
-        consumer = make(ScopedConsumer, scope=anyio.CancelScope())
+
+        async with host:
+            await host.run(_AGENT, "prompt", identity=identity)
+
+        assert engine.closed
+
+    async def test_closes_an_engine_that_holds_a_scope_after_scope_cancellation(
+        self, identity: Identity, hook_host: HookHostFactory, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        engine = ScriptedEngine(holds_scope=True, delays_ms=(0, 60_000))
+        host = hook_host(engine, RecordAnswer)
+        consumer = ScopedConsumer()
 
         async with host:
             task = asyncio.create_task(
                 consumer.consume(host.run(_AGENT, "prompt", identity=identity))
             )
-            if cut:
-                await engine.started.wait()
-                await anyio.wait_all_tasks_blocked()
-                consumer.scope.cancel()
+            await engine.started.wait()
+            await anyio.wait_all_tasks_blocked()
+            consumer.scope.cancel()
             await task
 
-        assert engine.closed
+        failures = CapturedLog(caplog).named(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT)
+        assert (engine.cancel_count, engine.closed, failures) == (1, True, [])
+
+    async def test_leaving_after_the_final_event_preserves_engine_close(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        engine = ScriptedEngine(script=default_script()[1:])
+        host = hook_host(engine, RecordAnswer)
+
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
+            assert isinstance(await anext(events), FinalEvent)
+
+        assert (engine.unwound, engine.closed, engine.close_cause) == (True, True, None)
+
+    async def test_raising_the_error_event_preserves_engine_close(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        event = make(ErrorEvent, code=AgentRunErrorCode.PROVIDER_UNAVAILABLE, message="unavailable")
+        engine = ScriptedEngine(script=[event])
+        host = hook_host(engine, RecordAnswer)
+
+        async with host:
+            with pytest.raises(AgentRunError, match="^unavailable$"):
+                await host.run(_AGENT, "prompt", identity=identity)
+
+        assert (engine.unwound, engine.closed, engine.close_cause) == (True, True, None)
+
+    @pytest.mark.filterwarnings(
+        "error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning"
+    )
+    async def test_closes_the_outbox_when_the_consumer_leaves_before_the_run_starts(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        host = hook_host(ScriptedEngine(), RecordAnswer)
+
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity):
+            pass
+        gc.collect()
+
+    async def test_logs_the_close_failure_when_the_consumer_leaves_early(
+        self, identity: Identity, hook_host: HookHostFactory, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        engine = ScriptedEngine(delays_ms=(0, 60_000), close_failure=RuntimeError("close failed"))
+        host = hook_host(engine, RecordAnswer)
+        consumer = StreamConsumer(host.run_stream(_AGENT, "prompt", identity=identity))
+
+        async with host:
+            await consumer.read_first_event()
+
+        assert CapturedLog(caplog).exception_types(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT) == [
+            RuntimeError
+        ]
+
+    async def test_logs_a_buffered_failure_the_consumer_did_not_retrieve(
+        self, identity: Identity, hook_host: HookHostFactory, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        engine = ScriptedEngine(script=default_script()[:1], failure=RuntimeError("script failed"))
+        host = hook_host(engine, RecordAnswer)
+
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
+            await anyio.wait_all_tasks_blocked()
+            await anext(events)
+
+        assert CapturedLog(caplog).exception_types(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT) == [
+            RuntimeError
+        ]
 
     async def test_engine_exits_without_an_exception_when_the_run_is_exhausted(
         self, identity: Identity, hook_host: HookHostFactory
@@ -1113,7 +1178,7 @@ class TestRunIsolation:
         assert engine.close_cause is None
 
     async def test_engine_exit_receives_the_run_failure(
-        self, identity: Identity, hook_host: HookHostFactory
+        self, identity: Identity, hook_host: HookHostFactory, caplog: pytest.LogCaptureFixture
     ) -> None:
         failure = RuntimeError("script failed")
         engine = ScriptedEngine(script=default_script()[:1], failure=failure)
@@ -1124,7 +1189,13 @@ class TestRunIsolation:
             with pytest.raises(RuntimeError, match="script failed"):
                 await anext(events)
 
-        assert engine.close_cause is failure
+        assert (
+            engine.close_cause,
+            CapturedLog(caplog).named(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT),
+        ) == (
+            failure,
+            [],
+        )
 
     async def test_engine_exit_receives_the_cancellation_when_the_consumer_leaves(
         self, identity: Identity, hook_host: HookHostFactory
@@ -1164,26 +1235,32 @@ class TestRunIsolation:
 
         assert (acting, restored) == (identity, consumer)
 
-    async def test_keeps_a_cancellation_that_arrives_while_the_run_closes(
-        self, identity: Identity, hook_host: HookHostFactory
+    @pytest.mark.parametrize(
+        "body_failure", [None, RuntimeError("consumer failed")], ids=["normal", "body-failed"]
+    )
+    async def test_keeps_the_first_cancellation_that_arrives_while_the_run_closes(
+        self,
+        identity: Identity,
+        hook_host: HookHostFactory,
+        close_gate: asyncio.Event,
+        body_failure: Exception | None,
     ) -> None:
-        close_gate = asyncio.Event()
         engine = ScriptedEngine(delays_ms=(0, 60_000), close_gate=close_gate)
         host = hook_host(engine, RecordAnswer)
+        consumer = StreamConsumer(host.run_stream(_AGENT, "prompt", identity=identity))
 
-        async def read_first_event() -> None:
-            async with host.run_stream(_AGENT, "prompt", identity=identity) as events:
-                await anext(events)
-
-        async with host:
-            task = asyncio.create_task(read_first_event())
+        async with host, asyncio.timeout(5):
+            task = asyncio.create_task(consumer.read_first_event(body_failure))
             await engine.started.wait()
             await anyio.wait_all_tasks_blocked()
-            task.cancel()
+            task.cancel("first")
+            await anyio.wait_all_tasks_blocked()
+            task.cancel("second")
             close_gate.set()
-            await asyncio.wait({task}, timeout=5)
+            with pytest.raises(asyncio.CancelledError, match="^first$") as caught:
+                await task
 
-        assert task.cancelled()
+        assert (caught.value.__cause__, engine.cancel_count) == (body_failure, 1)
 
 
 class TestOrderInStream:

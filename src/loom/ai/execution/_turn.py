@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Self
 
@@ -12,7 +12,7 @@ import anyio
 import msgspec
 from anyio.streams.memory import MemoryObjectReceiveStream
 
-from loom.ai.abc import AgentEvent, Conversation, ErrorEvent, FinalEvent
+from loom.ai.abc import TERMINAL_EVENTS, AgentEvent, Conversation, ErrorEvent, FinalEvent
 from loom.ai.compiler._plan import (
     HOOK_MESSAGES_FIELD,
     HOOK_OUTPUT_FIELD,
@@ -64,7 +64,7 @@ class TurnCallbacks:
 
     @property
     def wind_down_s(self) -> float:
-        """Time a cancelled run has to finish its bounded step and close."""
+        """Time a run has to finish its bounded step and close."""
         return self.plan.policies.tool_timeout_ms / 1000 + 2 * _CANCEL_GRACE_S
 
     @property
@@ -329,14 +329,16 @@ class TurnCallbacks:
         _logger.info(AiEvent.STEP_COMPLETED_AFTER_CONSUMER_LEFT, extra=self._step_fields(call))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class RunStream:
     """One run in its own task, handing events to a single consumer."""
 
     task: asyncio.Task[None]
     events: MemoryObjectReceiveStream[AgentEvent]
     wind_down_s: float
-    log_fields: dict[str, str]
+    log_fields: Mapping[str, str]
+    finished: bool = False
+    outcome_seen: bool = False
 
     def __aiter__(self) -> Self:
         return self
@@ -344,34 +346,39 @@ class RunStream:
     async def __anext__(self) -> AgentEvent:
         try:
             try:
-                return self.events.receive_nowait()
+                event = self.events.receive_nowait()
             except anyio.WouldBlock:
-                return await self.events.receive()
+                event = await self.events.receive()
         except anyio.EndOfStream:
+            self.finished = self.outcome_seen = True
             self.task.result()
             raise StopAsyncIteration from None
+        if isinstance(event, TERMINAL_EVENTS):
+            self.finished = True
+        return event
 
     async def settle(self) -> asyncio.CancelledError | None:
-        """Cancel the run once, holding later cancellations until cleanup ends or times out.
+        """Cancel unfinished production and wait for cleanup up to the wind-down bound.
 
         Returns:
-            The first cancellation held while waiting, or ``None``; the caller
-            re-raises it unless an exception already propagates.
+            The first consumer cancellation held while waiting, or ``None``.
         """
-        cut = self.task.cancel()
+        if not self.finished:
+            self.task.cancel()
         bound = asyncio.get_running_loop().time() + self.wind_down_s
         held = await wait_holding_cancellations(self.task, bound)
         self.events.close()
-        self._account(cut)
+        self._account()
         return held
 
-    def _account(self, cut: bool) -> None:
+    def _account(self) -> None:
         if not self.task.done():
-            self.task.cancel()
             self.task.add_done_callback(discard_outcome)
             _logger.warning(AiEvent.RUN_ABANDONED_AT_BOUND, extra=self.log_fields)
             return
-        if cut and not self.task.cancelled() and (failure := self.task.exception()) is not None:
+        if self.outcome_seen or self.task.cancelled():
+            return
+        if (failure := self.task.exception()) is not None:
             _logger.error(
                 AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT, extra=self.log_fields, exc_info=failure
             )
