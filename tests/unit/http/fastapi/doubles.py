@@ -7,8 +7,10 @@ from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar, Protocol
 
+from anyio.lowlevel import checkpoint
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.types import Message
 
 from loom.core.bootstrap import Kernel
 from loom.core.config import ConfigContext
@@ -19,7 +21,7 @@ from loom.core.stores.profile import StorePluginContext
 from loom.core.use_case.use_case import UseCase
 from loom.http.auth.abc import Authenticator
 from loom.testing import LambdaTestClient
-from tests.helpers.asgi import AsgiRecorder
+from tests.helpers.asgi import AsgiRecorder, StreamingClient
 
 HEALTH_PATH = "/health"
 """Where every composed app answers its health probe."""
@@ -113,28 +115,38 @@ class HeldFrames:
 
     Attributes:
         release: Set to send the second half.
-        closed_by: The task that ran the frames' cleanup, once it ran.
+        yielded_by: The task that yielded a frame.
+        closed_by: The task that completed the frames' cleanup.
     """
 
     before: tuple[bytes, ...]
     after: tuple[bytes, ...]
     release: asyncio.Event = field(default_factory=asyncio.Event)
+    yielded_by: asyncio.Task[Any] | None = None
     closed_by: asyncio.Task[Any] | None = None
+
+    def release_on_comment(self, chunk: bytes) -> None:
+        """Resume the frames when the client receives an SSE comment."""
+        if chunk.startswith(b":"):
+            self.release.set()
 
     async def frames(self) -> AsyncGenerator[bytes]:
         """Yield *before*, wait for the release, then yield *after*."""
         try:
             for frame in self.before:
+                self.yielded_by = asyncio.current_task()
                 yield frame
             await self.release.wait()
             for frame in self.after:
+                self.yielded_by = asyncio.current_task()
                 yield frame
         finally:
+            await checkpoint()
             self.closed_by = asyncio.current_task()
 
 
 class StalledClient(AsgiRecorder):
-    """A client whose connection stalls on the second body chunk, then drops.
+    """A client whose connection stalls on the second body chunk.
 
     The response is cancelled while it waits on that send: its frames are left
     suspended at the frame being sent, as on a real socket that stopped draining.
@@ -142,16 +154,27 @@ class StalledClient(AsgiRecorder):
 
     def __init__(self) -> None:
         super().__init__(b"")
-        self._stalled = asyncio.Event()
+        self.stalled = asyncio.Event()
+        self.leave = asyncio.Event()
 
     async def receive(self) -> dict[str, Any]:
-        """Report the client gone once a send stalled."""
-        await self._stalled.wait()
+        """Report the client gone when asked to leave."""
+        await self.leave.wait()
         return {"type": "http.disconnect"}
 
     async def send(self, message: dict[str, Any]) -> None:
         """Keep *message*; stall forever on the second body chunk."""
         await super().send(message)
         if sum(sent["type"] == "http.response.body" for sent in self.sent) == 2:
-            self._stalled.set()
+            self.stalled.set()
             await asyncio.Event().wait()
+
+
+class BrokenPipeClient(StreamingClient):
+    """A client whose socket fails as soon as the server sends a body chunk."""
+
+    async def send(self, message: Message) -> None:
+        """Raise a broken pipe on the first body chunk."""
+        if message["type"] == "http.response.body":
+            raise BrokenPipeError
+        await super().send(message)

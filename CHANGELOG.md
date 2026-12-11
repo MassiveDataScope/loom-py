@@ -87,15 +87,22 @@
     15 s restarted after each frame. The responses also carry
     `Cache-Control: no-store` and `X-Accel-Buffering: no`, so a proxy does not
     buffer the stream.
-  - The frames are closed by the task that relays them.
+  - The relay task closes the frames and shields awaited cleanup from
+    cancellation on disconnect and shutdown. Frame generators must keep their
+    cleanup bounded.
   - Importing `sse-starlette` wraps `uvicorn`'s exit handler, so open streams end
     when the server starts to shut down. Call
     `sse_starlette.sse.AppStatus.disable_automatic_graceful_drain()` to opt out.
+    `AppStatus.should_exit` is process-wide and stays set after a `uvicorn`
+    shutdown. Set `AppStatus.should_exit = False` before serving again in the
+    same process, for example between test apps.
   - The output hook's guarantee against a client that leaves does not depend on
     the transport: it lives in the agent turn.
   **Migration:** drop `heartbeat_ms=` from `stream_sse` calls, and return
   `EventStreamResponse(frames)` where a `StreamingResponse` relayed
-  `with_heartbeats(frames)`.
+  `with_heartbeats(frames)`. `stream_sse` now yields data frames only, so replace
+  `StreamingResponse(stream_sse(...))` with `EventStreamResponse(stream_sse(...))`
+  to keep the pings.
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's

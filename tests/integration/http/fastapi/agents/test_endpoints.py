@@ -1128,33 +1128,40 @@ class TestStreamTracing:
 
         assert len(events.of(Scope.AGENT, EventKind.END)) == 1
 
-    async def test_closes_the_span_when_the_client_abandons_the_stream(
+    async def test_settles_the_run_when_the_client_abandons_the_stream(
         self, agent_app: AgentAppFactory
     ) -> None:
-        """A disconnect terminates the span: an abandoned stream leaks no open span.
-
-        The second delta never arrives, so the run is still in flight, and its
-        span still open, when the client disconnects after the first.
-        """
+        """A disconnect cancels the run, closes its span, and frees its slot."""
         recorder = EventCollector()
         engine = ScriptedEngine(
             script=(
-                TextDeltaEvent(text="Demand "),
-                TextDeltaEvent(text="rose "),
-                FinalEvent(output=DEFAULT_OUTPUT, usage=DEFAULT_USAGE),
+                make(TextDeltaEvent, text="Demand rose "),
+                make(FinalEvent, output=DEFAULT_OUTPUT, usage=DEFAULT_USAGE),
             ),
-            delays_ms=(0, 60_000, 0),
+            delays_ms=(0, 60_000),
         )
         async with agent_app(
-            engines={AGENT: engine}, observability=Observability([recorder])
+            engines={AGENT: engine},
+            observability=Observability([recorder]),
+            max_concurrent_runs=1,
         ) as served:
-            await StreamingClient.leaving_after_first_frame(_PROMPT).post(
-                served.app, f"{AGENTS_PREFIX}/{AGENT}/stream"
+            client = StreamingClient.leaving_after_first_frame(_PROMPT)
+            async with asyncio.timeout(3):
+                await client.post(served.app, f"{AGENTS_PREFIX}/{AGENT}/stream")
+                await engine.closing.wait()
+
+            agent_kinds = recorder.kinds(Scope.AGENT)
+            assert engine.started.is_set()
+            assert engine.cancel_count == 1
+            assert agent_kinds[0] is EventKind.START
+            assert agent_kinds[-1] in (EventKind.END, EventKind.ERROR)
+
+            engine.delays_ms = ()
+            admitted = await served.client.post(
+                f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
             )
 
-        agent_kinds = recorder.kinds(Scope.AGENT)
-        assert agent_kinds[0] is EventKind.START
-        assert agent_kinds[-1] in (EventKind.END, EventKind.ERROR)
+        assert admitted.status_code == 200
 
     async def test_attributes_the_agent_and_the_mechanism_when_serving_a_stream(
         self, agent_app: AgentAppFactory, identity: Identity

@@ -16,8 +16,10 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from functools import partial
 
+from anyio import CancelScope
 from sse_starlette import EventSourceResponse, ServerSentEvent
-from starlette.types import Send
+from starlette.requests import ClientDisconnect
+from starlette.types import Message, Send
 
 __all__ = ["EventStreamResponse"]
 
@@ -30,11 +32,10 @@ class EventStreamResponse(EventSourceResponse):
     the stream (the library's default): well under the 30 s idle timeout of the
     common reverse proxies.
 
-    The frames are closed by the task that relays them, whatever ended the
-    relay. A client that leaves while a frame is being sent cancels the relay
-    with the frames suspended at that frame; the library leaves them to the
-    garbage collector, which would close them from another task, away from the
-    run state they hold.
+    The relay task closes frames suspended during a send, including on client
+    disconnect and server shutdown. Frame generators must keep their cleanup
+    bounded because the close is shielded from cancellation. Loom's run stream
+    bounds its cleanup with the run's wind-down policy.
 
     Args:
         frames: Encoded frames, in order; exhaustion ends the stream.
@@ -51,12 +52,16 @@ class EventStreamResponse(EventSourceResponse):
         self._frames = frames
 
     async def _stream_response(self, send: Send) -> None:
-        """Relay the frames, then close them in this task, whatever ended the relay.
+        """Relay frames and close them in the relay task before it exits."""
 
-        A run behind the frames lives in its own task and waits for its cleanup
-        through the relay's pending cancellation, so the close needs no shield.
-        """
+        async def send_frame(message: Message) -> None:
+            try:
+                await send(message)
+            except OSError as exc:
+                raise ClientDisconnect() from exc
+
         try:
-            await super()._stream_response(send)
+            await super()._stream_response(send_frame)
         finally:
-            await self._frames.aclose()
+            with CancelScope(shield=True):
+                await self._frames.aclose()

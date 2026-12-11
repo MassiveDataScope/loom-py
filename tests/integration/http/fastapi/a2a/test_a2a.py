@@ -16,6 +16,7 @@ goes through an in-process ASGI transport.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -93,7 +94,7 @@ from tests.helpers.ai import (
     StubDepsFactory,
     make_ai_config,
 )
-from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive
+from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive, StreamingClient, http_scope
 from tests.helpers.authenticators import SUBJECT_HEADER
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
@@ -377,6 +378,46 @@ class TestOutputProjection:
 
 class TestStreaming:
     """``message/stream`` projects the same union the HTTP surface projects."""
+
+    async def test_releases_the_run_slot_when_the_client_disconnects(
+        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
+    ) -> None:
+        engine = ScriptedEngine(
+            script=(
+                make(TextDeltaEvent, text="Demand rose "),
+                make(FinalEvent, output=DEFAULT_OUTPUT, usage=DEFAULT_USAGE),
+            ),
+            delays_ms=(0, 60_000),
+        )
+        body = make(A2AMessage, method="message/stream").body()
+        client = StreamingClient(msgspec.json.encode(body), leave=engine.started)
+        scope = http_scope(
+            method="POST",
+            path=f"{A2A_PREFIX}/{AGENT}",
+            query_string=b"",
+            headers=[
+                (b"content-type", b"application/json"),
+                *(
+                    (name.lower().encode(), value.encode())
+                    for name, value in caller_headers.items()
+                ),
+            ],
+        )
+        async with agent_app(
+            engines={AGENT: engine}, surfaces=(A2ASurface(), AgentsSurface()), max_concurrent_runs=1
+        ) as served:
+            async with asyncio.timeout(3):
+                await client.call(served.app, scope)
+                await engine.closing.wait()
+
+            assert engine.cancel_count == 1
+
+            engine.delays_ms = ()
+            admitted = await served.client.post(
+                f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}, headers=caller_headers
+            )
+
+        assert admitted.status_code == 200
 
     async def test_emits_the_initial_task_and_the_projected_events(
         self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
