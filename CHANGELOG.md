@@ -6,8 +6,8 @@
   first pull instead of on context entry.
 - **ai:** Caller cancellation received during stream cleanup takes precedence
   over an exception leaving the stream body. The body exception is its cause.
-- **ai:** A run's stream ends at its terminal event. The engine is then closed by
-  the host within the wind-down bound; a failure while closing is logged as
+- **ai:** A run's stream ends at its terminal event. The host then waits up to
+  the wind-down bound for the engine to close; a failure while closing is logged as
   `loom.ai.run_failed_after_consumer_left` instead of being raised to a caller
   that already holds the run's result.
 

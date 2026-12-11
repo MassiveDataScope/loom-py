@@ -586,9 +586,11 @@ class AgentHost:
     ) -> AbstractAsyncContextManager[AsyncIterator[AgentEvent]]:
         """Run one agent, streaming its supervised events.
 
-        The run executes in its own task. Leaving before receiving a terminal
-        event or reaching exhaustion cancels production. Exiting the context
-        waits for engine cleanup up to a bound.
+        The run executes in its own task, and the stream ends at its terminal
+        event. Leaving before that event cancels production. Exiting the
+        context waits up to a bound for the engine to close; a failure while
+        closing after the terminal event is logged as
+        ``loom.ai.run_failed_after_consumer_left``, not raised.
 
         Args:
             name: Agent to run.

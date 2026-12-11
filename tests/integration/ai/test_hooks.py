@@ -1333,13 +1333,18 @@ class TestRunIsolation:
         )
 
         async with host, asyncio.timeout(5):
-            await host.run(_AGENT, "prompt", identity=identity)
+            result = await host.run(_AGENT, "prompt", identity=identity)
             close_gate.set()
             await anyio.wait_all_tasks_blocked()
 
-        assert CapturedLog(caplog).exception_types(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT) == [
-            RuntimeError
-        ]
+        log = CapturedLog(caplog)
+        assert (
+            log.exception_types(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT),
+            [
+                (fields[AiKey.AGENT], fields[AiKey.INTERACTION])
+                for fields in log.named(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT)
+            ],
+        ) == ([RuntimeError], [(_AGENT, result.interaction_id)])
 
     async def test_a_scope_cancelled_while_the_run_closes_wins_over_the_body_failure(
         self, identity: Identity, hook_host: HookHostFactory, close_gate: asyncio.Event
