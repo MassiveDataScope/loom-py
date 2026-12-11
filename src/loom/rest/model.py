@@ -272,9 +272,7 @@ class RestInterface(Generic[T]):
             if origin is RestInterface:
                 yield from subscripts
                 continue
-            specialised = (
-                dict(zip(origin.__parameters__, subscripts, strict=False)) if subscripts else {}
-            )
+            specialised = dict(zip(origin.__parameters__, subscripts, strict=False))
             for argument in origin._model_arguments():
                 yield (
                     specialised.get(argument, argument)
