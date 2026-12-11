@@ -54,6 +54,7 @@ from ._doubles import (
     ConfiguredCallsFactory,
     CountingCacheStore,
     GatewayFactory,
+    PairOutcomes,
     PlainCodeWidgetRepository,
     RunsAndEntries,
     ScopedRepository,
@@ -328,6 +329,20 @@ def runs_and_entries(configured_calls: ConfiguredCallsFactory) -> RunsAndEntries
         return runs, len(backend.data)
 
     return run
+
+
+@pytest.fixture
+def pair_outcomes(runs_and_entries: RunsAndEntries) -> PairOutcomes:
+    async def measure(
+        first: object, second: object
+    ) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
+        return (
+            await runs_and_entries(first, second),
+            await runs_and_entries(first, first),
+            await runs_and_entries(second, second),
+        )
+
+    return measure
 
 
 @pytest.fixture

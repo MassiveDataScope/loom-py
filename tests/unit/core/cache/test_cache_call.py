@@ -43,11 +43,13 @@ from tests.helpers.loggers import CapturedLog
 from ._doubles import (
     CALL_TTL,
     QUERY_Q_KEY,
+    SEPARATE_AND_CACHED,
     CallConfigFactory,
     ConfiguredCallsFactory,
     CountingCacheStore,
     ExplodingCodec,
     GatewayFactory,
+    PairOutcomes,
     RaisingBackend,
     ReadOutageBackend,
     RunsAndEntries,
@@ -414,12 +416,7 @@ _NESTED_ARGUMENT_IDS = [
 
 
 class TestAValueDoesNotShareTheKeyOfWhatItRendersTo:
-    """AC1: the type of an argument separates entries, not only its content.
-
-    Here and below, the two ``(1, 1)`` asserts beside each ``(2, 2)`` are the
-    positive control: a renderer that refused every argument would also run the
-    body twice for any pair, with nothing cached.
-    """
+    """AC1: the type of an argument separates entries, not only its content."""
 
     def test_every_shape_renders_to_a_different_value(self) -> None:
         """Ten types whose renderings used to collapse onto four scalars."""
@@ -435,11 +432,9 @@ class TestAValueDoesNotShareTheKeyOfWhatItRendersTo:
 
     @pytest.mark.parametrize(("typed", "erased"), _ERASED_SCALARS, ids=_ERASED_SCALAR_IDS)
     async def test_the_two_are_two_entries_and_each_one_is_still_cached(
-        self, typed: Any, erased: Any, runs_and_entries: RunsAndEntries
+        self, typed: Any, erased: Any, pair_outcomes: PairOutcomes
     ) -> None:
-        assert await runs_and_entries(typed, erased) == (2, 2)
-        assert await runs_and_entries(typed, typed) == (1, 1)
-        assert await runs_and_entries(erased, erased) == (1, 1)
+        assert await pair_outcomes(typed, erased) == SEPARATE_AND_CACHED
 
 
 class TestANestedValueKeepsItsType:
@@ -457,11 +452,9 @@ class TestANestedValueKeepsItsType:
 
     @pytest.mark.parametrize(("typed", "erased"), _NESTED_ARGUMENTS, ids=_NESTED_ARGUMENT_IDS)
     async def test_the_two_are_two_entries_and_each_one_is_still_cached(
-        self, typed: Any, erased: Any, runs_and_entries: RunsAndEntries
+        self, typed: Any, erased: Any, pair_outcomes: PairOutcomes
     ) -> None:
-        assert await runs_and_entries(typed, erased) == (2, 2)
-        assert await runs_and_entries(typed, typed) == (1, 1)
-        assert await runs_and_entries(erased, erased) == (1, 1)
+        assert await pair_outcomes(typed, erased) == SEPARATE_AND_CACHED
 
 
 class TestTheShapeOfAContainerIsPartOfTheKey:
@@ -482,11 +475,9 @@ class TestTheShapeOfAContainerIsPartOfTheKey:
         assert _render(make(Query, when="x")) != _render({"when": "x"})
 
     async def test_a_list_and_a_tuple_are_two_entries_and_each_one_is_still_cached(
-        self, runs_and_entries: RunsAndEntries
+        self, pair_outcomes: PairOutcomes
     ) -> None:
-        assert await runs_and_entries(["a", "b"], ("a", "b")) == (2, 2)
-        assert await runs_and_entries(["a", "b"], ["a", "b"]) == (1, 1)
-        assert await runs_and_entries(("a", "b"), ("a", "b")) == (1, 1)
+        assert await pair_outcomes(["a", "b"], ("a", "b")) == SEPARATE_AND_CACHED
 
 
 class TestAMappingKeepsEveryPair:
@@ -502,13 +493,11 @@ class TestAMappingKeepsEveryPair:
         assert _render({AcmeCallColour.RED: 1, "red": 2}) != _render({"red": 2})
 
     async def test_the_two_mappings_are_two_entries_and_each_one_is_still_cached(
-        self, runs_and_entries: RunsAndEntries
+        self, pair_outcomes: PairOutcomes
     ) -> None:
         mixed = {AcmeCallColour.RED: 1, "red": 2}
 
-        assert await runs_and_entries(mixed, {"red": 2}) == (2, 2)
-        assert await runs_and_entries(mixed, mixed) == (1, 1)
-        assert await runs_and_entries({"red": 2}, {"red": 2}) == (1, 1)
+        assert await pair_outcomes(mixed, {"red": 2}) == SEPARATE_AND_CACHED
 
     def test_two_keys_with_identical_renderings_are_still_two_pairs(self) -> None:
         """A ``dict`` built from the pairs would keep one of them and lose the other.
@@ -530,13 +519,11 @@ class TestTheTypeLabelCannotBeForged:
         assert forged[0] == "builtins.list"
 
     async def test_the_forged_pair_and_the_datetime_are_two_entries(
-        self, runs_and_entries: RunsAndEntries
+        self, pair_outcomes: PairOutcomes
     ) -> None:
         forged = ["datetime.datetime", "2020-01-01T00:00:00"]
 
-        assert await runs_and_entries(datetime(2020, 1, 1), forged) == (2, 2)
-        assert await runs_and_entries(datetime(2020, 1, 1), datetime(2020, 1, 1)) == (1, 1)
-        assert await runs_and_entries(forged, forged) == (1, 1)
+        assert await pair_outcomes(datetime(2020, 1, 1), forged) == SEPARATE_AND_CACHED
 
 
 class TestAnObjectMsgspecExpandsIsWalkedOnce:
@@ -567,13 +554,11 @@ class TestAnObjectMsgspecExpandsIsWalkedOnce:
         )
 
     async def test_two_attrs_arguments_are_two_entries_and_each_one_is_cached(
-        self, runs_and_entries: RunsAndEntries
+        self, pair_outcomes: PairOutcomes
     ) -> None:
         first, second = Sensor(name="a", reading=1), Sensor(name="b", reading=1)
 
-        assert await runs_and_entries(first, second) == (2, 2)
-        assert await runs_and_entries(first, first) == (1, 1)
-        assert await runs_and_entries(second, second) == (1, 1)
+        assert await pair_outcomes(first, second) == SEPARATE_AND_CACHED
 
 
 class TestThePairOrderOfAMappingIsTotal:

@@ -47,7 +47,6 @@ class TestDbPoolMetrics:
             pass
         async with manager.engine.connect():
             pass
-        await manager.close()
 
         assert pool_sample("loom_db_pool_checkout_seconds_count") == 3
 
@@ -60,7 +59,6 @@ class TestDbPoolMetrics:
             with pytest.raises(PoolTimeoutError):
                 async with manager.engine.connect():
                     pass
-        await manager.close()
 
         assert pool_sample("loom_db_pool_checkout_timeouts_total") == 1
 
@@ -77,9 +75,9 @@ class TestDbPoolMetrics:
         PrometheusPoolMetrics(registry, application="shop", entrypoint="worker")
 
     async def test_a_collected_engine_stops_being_reported(
-        self, pool_manager: PoolManagerFactory, pool_sample: PoolSample
+        self, unclosed_pool_manager: PoolManagerFactory, pool_sample: PoolSample
     ) -> None:
-        manager = pool_manager()
+        manager = unclosed_pool_manager()
         await manager.close()
         del manager
         gc.collect()
@@ -115,8 +113,8 @@ class TestDbPoolMetrics:
     async def test_a_rebuilt_engine_replaces_the_series_of_the_previous_one(
         self, pool_manager: PoolManagerFactory, registry: CollectorRegistry
     ) -> None:
-        _previous = pool_manager(size=1)
-        _rebuilt = pool_manager(size=3)
+        pool_manager(size=1)
+        pool_manager(size=3)
 
         sizes = [
             sample.value

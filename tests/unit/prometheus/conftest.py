@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import weakref
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -41,14 +40,8 @@ def registry() -> CollectorRegistry:
 
 
 @pytest.fixture
-async def pool_manager(
-    tmp_path: Path, registry: CollectorRegistry
-) -> AsyncIterator[PoolManagerFactory]:
-    """Factory building session managers of the shop server, closed after the test.
-
-    The managers are held weakly, so a test can still let one be collected.
-    """
-    built: weakref.WeakSet[SessionManager] = weakref.WeakSet()
+def unclosed_pool_manager(tmp_path: Path, registry: CollectorRegistry) -> PoolManagerFactory:
+    """Build session managers that the test must close itself."""
 
     def build(*, size: int = 1, instrumented: bool = True) -> SessionManager:
         config = make(
@@ -61,14 +54,27 @@ async def pool_manager(
             if instrumented
             else None
         )
-        manager = SessionManager.build(
+        return SessionManager.build(
             config, SERVER_PROFILE, pool_metrics=sink, database=DEFAULT_STORE
         )
-        built.add(manager)
+
+    return build
+
+
+@pytest.fixture
+async def pool_manager(
+    unclosed_pool_manager: PoolManagerFactory,
+) -> AsyncIterator[PoolManagerFactory]:
+    """Keep every built session manager alive and close it at teardown."""
+    built: list[SessionManager] = []
+
+    def build(*, size: int = 1, instrumented: bool = True) -> SessionManager:
+        manager = unclosed_pool_manager(size=size, instrumented=instrumented)
+        built.append(manager)
         return manager
 
     yield build
-    for manager in list(built):
+    for manager in built:
         await manager.close()
 
 

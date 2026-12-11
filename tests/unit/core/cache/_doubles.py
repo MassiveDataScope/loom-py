@@ -1243,6 +1243,22 @@ class RunsAndEntries(Protocol):
     async def __call__(self, *arguments: Any) -> tuple[int, int]: ...
 
 
+class PairOutcomes(Protocol):
+    """Measure separate cache entries and repeat hits for a pair of arguments.
+
+    Returns the body runs and stored entries for three fresh caches: one
+    with both arguments, one with the first twice, and one with the second
+    twice. The repeat calls check that both arguments can be cached.
+    """
+
+    async def __call__(
+        self, first: object, second: object
+    ) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]: ...
+
+
+SEPARATE_AND_CACHED = ((2, 2), (1, 1), (1, 1))
+
+
 class RaisingBackend(CountingCacheStore):
     """Backend whose writes fail the way a rejected serialization does.
 
