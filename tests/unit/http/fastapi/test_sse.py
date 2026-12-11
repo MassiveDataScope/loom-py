@@ -58,11 +58,24 @@ class TestEventStreamResponse:
         assert held.yielded_by is not None
         assert held.closed_by is held.yielded_by
 
-    async def test_send_oserror_surfaces_as_client_disconnect(self) -> None:
-        held = make(HeldFrames, before=(_FIRST,), after=())
+    @pytest.mark.parametrize(
+        ("before", "spec_version", "raised"),
+        [
+            ((_FIRST,), "2.4", ClientDisconnect),
+            ((), "2.4", ClientDisconnect),
+            ((_FIRST,), "2.3", BrokenPipeError),
+        ],
+        ids=["frame", "ping", "before-asgi-2.4"],
+    )
+    async def test_a_broken_send_raises_what_starlette_raises(
+        self, before: tuple[bytes, ...], spec_version: str, raised: type[BaseException]
+    ) -> None:
+        held = make(HeldFrames, before=before, after=())
+        response = EventStreamResponse(held.frames())
+        response.ping_interval = 0.02
         client = BrokenPipeClient(b"", leave=asyncio.Event())
-        scope = http_scope(method="POST", asgi={"spec_version": "2.4"})
+        scope = http_scope(method="POST", asgi={"spec_version": spec_version})
 
         async with asyncio.timeout(1):
-            with pytest.raises(ClientDisconnect):
-                await client.call(EventStreamResponse(held.frames()), scope)
+            with pytest.RaisesGroup(raised, allow_unwrapped=True, flatten_subgroups=True):
+                await client.call(response, scope)

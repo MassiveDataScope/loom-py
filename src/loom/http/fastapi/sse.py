@@ -19,7 +19,7 @@ from functools import partial
 from anyio import CancelScope
 from sse_starlette import EventSourceResponse, ServerSentEvent
 from starlette.requests import ClientDisconnect
-from starlette.types import Message, Send
+from starlette.types import Message, Receive, Scope, Send
 
 __all__ = ["EventStreamResponse"]
 
@@ -51,17 +51,28 @@ class EventStreamResponse(EventSourceResponse):
         )
         self._frames = frames
 
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve the stream, reporting a broken connection as Starlette does.
+
+        From ASGI 2.4 on, a send that fails with ``OSError``, a frame's or a
+        ping's, raises ``ClientDisconnect``, as ``StreamingResponse`` does.
+        """
+        spec = scope.get("asgi", {}).get("spec_version", "2.0")
+        if tuple(map(int, spec.split("."))) >= (2, 4):
+            send = partial(self._send_or_disconnect, send)
+        await super().__call__(scope, receive, send)
+
     async def _stream_response(self, send: Send) -> None:
         """Relay frames and close them in the relay task before it exits."""
-
-        async def send_frame(message: Message) -> None:
-            try:
-                await send(message)
-            except OSError as exc:
-                raise ClientDisconnect() from exc
-
         try:
-            await super()._stream_response(send_frame)
+            await super()._stream_response(send)
         finally:
             with CancelScope(shield=True):
                 await self._frames.aclose()
+
+    @staticmethod
+    async def _send_or_disconnect(send: Send, message: Message) -> None:
+        try:
+            await send(message)
+        except OSError as exc:
+            raise ClientDisconnect from exc
