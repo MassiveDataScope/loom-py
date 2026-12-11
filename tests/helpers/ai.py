@@ -163,6 +163,7 @@ class ScriptedEngine:
         self.emitted: list[AgentEvent] = []
         self.cancel_count = 0
         self.started = asyncio.Event()
+        self.closing = asyncio.Event()
         self.stream_count = 0
         self.conversations: list[Conversation | None] = []
 
@@ -223,6 +224,7 @@ class ScriptedEngine:
             await iterator.aclose()
             await asyncio.sleep(0)
             await asyncio.sleep(0)
+            self.closing.set()
             if self.close_gate is not None:
                 while not self.close_gate.is_set():
                     try:

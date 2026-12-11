@@ -1289,10 +1289,9 @@ class TestRunIsolation:
 
         async with host, asyncio.timeout(5):
             task = asyncio.create_task(consumer.read_first_event(body_failure))
-            await engine.started.wait()
-            await anyio.wait_all_tasks_blocked()
+            await engine.closing.wait()
             task.cancel("first")
-            await anyio.wait_all_tasks_blocked()
+            await asyncio.sleep(0)
             task.cancel("second")
             close_gate.set()
             with pytest.raises(asyncio.CancelledError, match="^first$") as caught:
@@ -1359,8 +1358,7 @@ class TestRunIsolation:
             task = asyncio.create_task(
                 consumer.consume(stream.read_first_event(RuntimeError("body failed")))
             )
-            await engine.started.wait()
-            await anyio.wait_all_tasks_blocked()
+            await engine.closing.wait()
             consumer.scope.cancel()
             close_gate.set()
             await task
