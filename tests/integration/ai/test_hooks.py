@@ -1060,7 +1060,7 @@ class TestRunIsolation:
     async def test_a_deadline_passed_while_the_consumer_lagged_stops_the_next_pull(
         self, identity: Identity, hook_host: HookHostFactory, recorder: Recorder
     ) -> None:
-        deltas = [make(TextDeltaEvent, text="x") for _ in range(20)]
+        deltas = [make(TextDeltaEvent, text=str(position)) for position in range(20)]
         engine = ScriptedEngine(script=[*deltas, make(FinalEvent, output={"answer": "42"})])
         host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
 
@@ -1073,9 +1073,30 @@ class TestRunIsolation:
             await asyncio.sleep(0.06)
             seen = [first, *[event async for event in events]]
 
-        assert {type(event) for event in seen[:-1]} == {TextDeltaEvent}
+        assert seen[:-1] == deltas[: len(seen) - 1]
         assert isinstance(seen[-1], ErrorEvent)
         assert (seen[-1].code, recorder.calls) == (AgentRunErrorCode.RUN_TIMEOUT, [])
+
+    async def test_the_timeout_follows_the_events_queued_before_it(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        deltas = [make(TextDeltaEvent, text=str(position)) for position in range(3)]
+        engine = ScriptedEngine(
+            script=[*deltas, make(FinalEvent, output={"answer": "42"})], delays_ms=(0, 0, 0, 60_000)
+        )
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
+
+        async with (
+            host,
+            asyncio.timeout(5),
+            host.run_stream(_AGENT, "prompt", identity=identity) as events,
+        ):
+            await engine.closing.wait()
+            seen = [event async for event in events]
+
+        assert seen[:-1] == deltas
+        assert isinstance(seen[-1], ErrorEvent)
+        assert seen[-1].code == AgentRunErrorCode.RUN_TIMEOUT
 
     async def test_leaving_before_reading_the_timeout_does_not_recancel(
         self, identity: Identity, hook_host: HookHostFactory, close_gate: asyncio.Event
