@@ -8,11 +8,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+import yaml
 
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl import ETLParams
 from loom.etl.runner._engines import EtlEngines
 from loom.testing import make
+from tests.helpers.deploy_checks import FailingCheckModule, write_failing_check_module
 from tests.unit.etl.engine_doubles import (
     COUNTING_DOUBLE_AS_SPARK,
     COUNTING_POLARS_ENGINE,
@@ -33,6 +35,7 @@ def counting_installed(installed: InstalledEntryPoints) -> InstalledEntryPoints:
     CountingEtlEngine.client_calls = 0
     CountingEtlEngine.checkpoint_calls = 0
     CountingEtlEngine.lineage_refs = []
+    CountingEtlEngine.table_path_uris = []
     return installed.with_entries(COUNTING_POLARS_ENGINE, COUNTING_DOUBLE_AS_SPARK)
 
 
@@ -101,3 +104,26 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
     target = Path("tests/unit/etl/test_module_contracts.py").as_posix()
     items.sort(key=lambda item: target in item.nodeid)
+
+
+@pytest.fixture
+def lake_storage(tmp_path: Path) -> dict[str, object]:
+    """Storage config shared by runner YAML and direct runner tests."""
+    return {"defaults": {"table_path": {"uri": str(tmp_path / "lake")}}}
+
+
+@pytest.fixture
+def check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FailingCheckModule:
+    module = write_failing_check_module(tmp_path)
+    monkeypatch.syspath_prepend(str(module.directory))
+    return module
+
+
+@pytest.fixture
+def runner_yaml(tmp_path: Path, lake_storage: dict[str, object], check: FailingCheckModule) -> str:
+    """A deployed runner YAML that triggers the failing *check*."""
+    area, key = check.trigger.split(".")
+    document = {"storage": lake_storage, "checks": check.checks_section(), area: {key: True}}
+    path = tmp_path / "etl.yaml"
+    path.write_text(yaml.safe_dump(document), encoding="utf-8")
+    return str(path)

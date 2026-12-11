@@ -43,29 +43,21 @@ def fake_executor() -> FakeSqlExecutor:
 def make_service() -> ServiceFactory:
     """Factory building a ``SqlQueryService`` over a fake 'analytics' connection."""
 
-    def _make(executor: FakeSqlExecutor, connection: SqlConnectionConfig) -> SqlQueryService:
-        return SqlQueryService(
-            executors={"analytics": executor},
-            config=make_sql_config(analytics=connection),
-        )
+    def build(executor: FakeSqlExecutor, connection: SqlConnectionConfig) -> SqlQueryService:
+        return executor.query_service(make_sql_config(analytics=connection))
 
-    return _make
+    return build
 
 
 @pytest.fixture
-def caller_bound(
-    fake_executor: FakeSqlExecutor, make_service: ServiceFactory
-) -> CallerBoundFactory:
+def caller_bound(fake_executor: FakeSqlExecutor) -> CallerBoundFactory:
     """Factory building a ``CallerBoundSql`` over ``fake_executor`` as 'analytics'."""
 
     def build(
         connection: SqlConnectionConfig, *, observability: Observability | None = None
     ) -> CallerBoundSql:
-        return CallerBoundSql(
-            make_service(fake_executor, connection),
-            make_sql_config(analytics=connection),
-            observability,
-        )
+        config = make_sql_config(analytics=connection)
+        return CallerBoundSql(fake_executor.query_service(config), config, observability)
 
     return build
 

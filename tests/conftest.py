@@ -253,18 +253,18 @@ def activity() -> JobActivity:
     return JobActivity()
 
 
-def _clear_builtin_resolvers() -> None:
-    for name in _BUILTIN_RESOLVER_NAMES:
-        if OmegaConf.has_resolver(name):
-            OmegaConf.clear_resolver(name)
-
-
 @pytest.fixture
 def clear_builtin_resolvers() -> Iterator[None]:
     """Unregister the built-in resolvers before and after the test."""
-    _clear_builtin_resolvers()
+
+    def clear() -> None:
+        for name in _BUILTIN_RESOLVER_NAMES:
+            if OmegaConf.has_resolver(name):
+                OmegaConf.clear_resolver(name)
+
+    clear()
     yield
-    _clear_builtin_resolvers()
+    clear()
 
 
 @pytest.fixture(autouse=True)

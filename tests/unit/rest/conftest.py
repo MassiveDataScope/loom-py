@@ -6,6 +6,7 @@ import sys
 import types
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
 from typing import TYPE_CHECKING, Any, Unpack
@@ -16,7 +17,9 @@ from fastapi.testclient import TestClient
 from httpx2 import Response as ClientResponse
 
 from loom.composition import Application, Project
+from loom.composition._sql import SqlWiring, resolve_sql
 from loom.core.command import Command
+from loom.core.config import ConfigContext
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
@@ -365,3 +368,16 @@ def config_dir(tmp_path: Path) -> Path:
         yaml.safe_dump({"app": {"rest": {"title": "Local API"}}}), encoding="utf-8"
     )
     return tmp_path
+
+
+@pytest.fixture
+def sql_wiring() -> SqlWiring:
+    """Wire one fake analytics connection without a driver registry."""
+    from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
+
+    config = make_sql_config(analytics=make_connection_config())
+    return replace(
+        resolve_sql(ConfigContext.from_dict({})),
+        config=config,
+        service=FakeSqlExecutor().query_service(config),
+    )

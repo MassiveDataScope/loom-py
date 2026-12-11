@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
-
-from loom.core.bootstrap import Kernel
-from loom.core.di import LoomContainer
-from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.engine.executor import UseCaseExecutor
+from loom.composition import Application, Project, Recipe
+from loom.core.discovery.base import AppComponents
 from loom.core.job.job import Job
-from loom.core.use_case.factory import UseCaseFactory
-from loom.core.use_case.invoker import AppInvoker
-from loom.core.use_case.registry import UseCaseRegistry
+from loom.core.stores.profile import WORKER_PROFILE
 from loom.core.use_case.use_case import UseCase
+from loom.testing import make
 
 
 class SendReceiptUseCase(UseCase[object, object]):
@@ -27,23 +22,13 @@ class AcmePingJob(Job[int]):
         return 1
 
 
-def kernel_runtime(*use_case_types: type[UseCase[Any, Any]]) -> Kernel:
-    """Build a real, minimal ``Kernel`` with the given use cases compiled."""
-    container = LoomContainer()
-    compiler = UseCaseCompiler()
-    for uc in use_case_types:
-        compiler.compile(uc)
-    factory = UseCaseFactory(container)
-    for uc in use_case_types:
-        factory.register(uc)
-    executor = UseCaseExecutor(compiler)
-    registry = UseCaseRegistry.build(list(use_case_types))
-    invoker = AppInvoker(factory=factory, executor=executor, registry=registry)
-    return Kernel(
-        container=container,
-        compiler=compiler,
-        factory=factory,
-        executor=executor,
-        registry=registry,
-        invoker=invoker,
-    )
+class AcmeProbeAdapter:
+    """Compose a minimal application for SQL startup probe tests."""
+
+    def recipe(self, project: Project) -> Recipe:
+        return Recipe(
+            profile=WORKER_PROFILE, discovered=make(AppComponents, models=(), use_cases=())
+        )
+
+    def mount(self, application: Application) -> Application:
+        return application

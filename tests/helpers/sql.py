@@ -13,11 +13,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from clickhouse_connect.driver.exceptions import DatabaseError
-
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.sql.abc import SqlColumn, SqlExecutionOptions, SqlQueryResult
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
+from loom.core.stores.sql.service import SqlQueryService
 from loom.testing import make
 
 DEFAULT_URL = "http://clickhouse.test:8123"
@@ -101,6 +100,10 @@ class FakeSqlExecutor:
         self._error = error
         self._delay_seconds = delay_seconds
 
+    def query_service(self, config: SqlConfig) -> SqlQueryService:
+        """A ``SqlQueryService`` over *config* whose ``analytics`` connection runs on this fake."""
+        return SqlQueryService(executors={"analytics": self}, config=config)
+
     @property
     def roles_run(self) -> list[tuple[str, ...]]:
         """The roles each executed statement ran with, in order."""
@@ -121,7 +124,7 @@ class FakeSqlExecutor:
         """Record the call and return the fixed result (or raise the error)."""
         if self._delay_seconds:
             await asyncio.sleep(self._delay_seconds)
-        self.calls.append(ExecutorCall(sql=sql, parameters=parameters, options=options))
+        self.calls.append(make(ExecutorCall, sql=sql, parameters=parameters, options=options))
         if self._error is not None:
             raise self._error
         return self._result
@@ -214,7 +217,8 @@ class FakeClickHouseClient:
     ) -> FakeDriverQueryResult:
         """Record the call and emulate server-side role/limit/offset."""
         self.queries.append(
-            ClientQueryCall(
+            make(
+                ClientQueryCall,
                 query=query,
                 parameters=dict(parameters) if parameters is not None else None,
                 settings=dict(settings) if settings is not None else None,
@@ -242,6 +246,8 @@ class FakeClickHouseClient:
         roles = (setting,) if isinstance(setting, str) else tuple(setting)
         for role in roles:
             if role not in self._known_roles:
+                from clickhouse_connect.driver.exceptions import DatabaseError
+
                 raise DatabaseError(
                     f"HTTPDriver for {DEFAULT_URL} received ClickHouse error code 511\n"
                     f"Code: 511. DB::Exception: There is no role `{role}` "
@@ -272,6 +278,16 @@ class RecordingClientFactory:
         self.calls: list[dict[str, Any]] = []
         self.created: list[FakeClickHouseClient] = []
         self._queue: list[FakeClickHouseClient] = list(clients)
+
+    @property
+    def role_probes(self) -> int:
+        """Number of client queries carrying a role setting."""
+        return sum(
+            1
+            for client in self.created
+            for call in client.queries
+            if call.settings is not None and "role" in call.settings
+        )
 
     async def __call__(self, **kwargs: Any) -> FakeClickHouseClient:
         self.calls.append(dict(kwargs))

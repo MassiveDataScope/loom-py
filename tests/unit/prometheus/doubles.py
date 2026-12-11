@@ -25,3 +25,9 @@ class PoolManagerFactory(Protocol):
     """Build a ``SessionManager`` on a pool of *size*, reporting its pool when *instrumented*."""
 
     def __call__(self, *, size: int = 1, instrumented: bool = True) -> SessionManager: ...
+
+
+class RecordedSamples(Protocol):
+    """``(labels, value)`` of every sample named *name* the registry holds."""
+
+    def __call__(self, name: str) -> list[tuple[dict[str, str], float]]: ...
