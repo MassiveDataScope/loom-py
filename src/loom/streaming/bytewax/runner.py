@@ -22,6 +22,7 @@ from loom.core.config import (
     ConfigSection,
 )
 from loom.core.config.application import LoadedConfig
+from loom.core.discovery.checks import EmptyEntryPointGroups
 from loom.core.environment import Environment, resolve_environment
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.model import LoomFrozenStruct
@@ -232,7 +233,11 @@ class StreamingRunner:
             observability_cfg, environment=resolved_environment
         )
         enforce_deploy_checks(
-            config, resolved_environment, installed=installed, scope=CheckScope.without_rest()
+            config,
+            resolved_environment,
+            installed=installed,
+            scope=CheckScope.without_rest(),
+            composition=(EmptyEntryPointGroups(config, installed).as_check(),),
         )
         plan = compile_flow(flow, config=config, installed=installed)
         runtime = config.section_or_default(

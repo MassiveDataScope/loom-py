@@ -25,13 +25,17 @@ from bytewax.dataflow import Dataflow  # noqa: E402
 from loom.core.checks import DeployCheckError  # noqa: E402
 from loom.core.config import ConfigContext, ConfigError  # noqa: E402
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE  # noqa: E402
+from loom.core.plugins.entrypoints import InstalledEntryPoints  # noqa: E402
 from loom.streaming.bytewax.runner import StreamingRunner  # noqa: E402
 from loom.streaming.graph._flow import StreamFlow  # noqa: E402
 from tests.helpers.deploy_checks import (  # noqa: E402
+    APP_WITH_AN_UNKNOWN_GROUP,
     ONLY_BILLING,
+    UNKNOWN_GROUP_WARNING,
     FailingCheckModule,
     write_failing_check_module,
 )
+from tests.helpers.loggers import CapturedLog  # noqa: E402
 from tests.helpers.store_plugins import NO_PLUGIN  # noqa: E402
 from tests.unit.streaming.bytewax.cases import AcmeOrder, AcmeResult  # noqa: E402
 
@@ -105,6 +109,20 @@ class TestDeployedRunnerChecks:
             StreamingRunner.from_yaml(
                 bytewax_stream_flow, str(path), environment="production", installed=ONLY_BILLING
             )
+
+    def test_a_deployed_runner_warns_of_an_entry_point_group_nothing_provides(
+        self,
+        bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult],
+        installed: InstalledEntryPoints,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        config = {"kafka": _KAFKA, "app": APP_WITH_AN_UNKNOWN_GROUP}
+
+        StreamingRunner.from_dict(
+            bytewax_stream_flow, config, environment="production", installed=installed
+        )
+
+        assert CapturedLog(caplog, "loom.core.checks").entries == [UNKNOWN_GROUP_WARNING]
 
     def test_a_runner_compiles_with_the_store_plugins_it_is_given(
         self, bytewax_stream_flow: StreamFlow[AcmeOrder, AcmeResult]

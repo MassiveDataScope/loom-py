@@ -19,9 +19,17 @@ import yaml
 from loom.core.checks import DeployCheckError
 from loom.core.config import ConfigContext
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl import StorageConfig
 from loom.etl.runner import ETLRunner
-from tests.helpers.deploy_checks import ONLY_BILLING, FailingCheckModule, write_failing_check_module
+from tests.helpers.deploy_checks import (
+    APP_WITH_AN_UNKNOWN_GROUP,
+    ONLY_BILLING,
+    UNKNOWN_GROUP_WARNING,
+    FailingCheckModule,
+    write_failing_check_module,
+)
+from tests.helpers.loggers import CapturedLog
 
 
 @pytest.fixture
@@ -85,6 +93,28 @@ class TestRunnerEnvironment:
                 environment="production",
                 installed=ONLY_BILLING,
             )
+
+    def test_a_deployed_runner_from_yaml_warns_of_an_entry_point_group_nothing_provides(
+        self, tmp_path: Path, installed: InstalledEntryPoints, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        path = tmp_path / "etl.yaml"
+        document = {"storage": _storage(tmp_path), "app": APP_WITH_AN_UNKNOWN_GROUP}
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+
+        ETLRunner.from_yaml(str(path), environment="production", installed=installed)
+
+        assert CapturedLog(caplog, "loom.core.checks").entries == [UNKNOWN_GROUP_WARNING]
+
+    def test_a_deployed_runner_from_config_warns_of_an_entry_point_group_nothing_provides(
+        self, installed: InstalledEntryPoints, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        context = ConfigContext.from_dict({"app": APP_WITH_AN_UNKNOWN_GROUP})
+
+        ETLRunner.from_config(
+            StorageConfig(), config_context=context, environment="production", installed=installed
+        )
+
+        assert CapturedLog(caplog, "loom.core.checks").entries == [UNKNOWN_GROUP_WARNING]
 
     def test_a_local_runner_runs_no_check(self, tmp_path: Path, check: FailingCheckModule) -> None:
         runner = ETLRunner.from_yaml(_yaml(tmp_path, check), environment="development")

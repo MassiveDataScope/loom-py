@@ -143,7 +143,9 @@ class StoreSchema:
         )
         database = spec.decode(DatabaseConfig)
         stores = catalog.models_by_store(
-            PackageScanner(app.packages, entry_points=app.entry_points).discover().models
+            PackageScanner(app.packages, entry_points=app.entry_points, installed=installed)
+            .discover()
+            .models
         )
         models = stores.get(store, ())
         skipped = sorted(key for key, held in stores.items() if held and key != store)

@@ -1,4 +1,4 @@
-"""Fixtures that write packages and install entry points, and their types.
+"""Fixtures that write packages, scan them and install entry points, and their types.
 
 The root conftest registers ``write_package``, ``scanned_package`` and ``installed_entry_points``.
 """
@@ -10,17 +10,35 @@ import importlib
 import itertools
 import sys
 import types
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any, Protocol
 
 import pytest
 
+from loom.core.config.entry_points import EntryPointGroup
+from loom.core.discovery.scanner import PackageScanner
+
 PackageWriter = Callable[[str, dict[str, str]], Path]
 """Writes the package named by the first argument with the files of the second; returns its root."""
 
-DistributionWriter = Callable[[str, dict[str, list[str]]], Path]
-"""Installs the distribution named by the first argument, with its modules by entry-point group."""
+
+class GroupsConfigWriter(Protocol):
+    """Writes an application declaring *entry_points* and silencing *silenced*; returns its path."""
+
+    def __call__(self, entry_points: Sequence[object], *, silenced: Sequence[str] = ...) -> str: ...
+
+
+class ScannerFactory(Protocol):
+    """Builds the scanner of *packages* and *groups* where exactly *entries* are installed."""
+
+    def __call__(
+        self,
+        *packages: str,
+        groups: Sequence[EntryPointGroup] = ...,
+        entries: Sequence[EntryPoint] = ...,
+    ) -> PackageScanner: ...
 
 
 class EntryPointInstaller(Protocol):

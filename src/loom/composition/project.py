@@ -195,9 +195,9 @@ class Project:
         Raises:
             ConfigError: When a package cannot be scanned.
         """
-        return PackageScanner(self.app.packages, entry_points=self.app.entry_points).discover(
-            agents=self.app.agents
-        )
+        return PackageScanner(
+            self.app.packages, entry_points=self.app.entry_points, installed=self.installed
+        ).discover(agents=self.app.agents)
 
     @functools.cached_property
     def catalog(self) -> StoreCatalog:

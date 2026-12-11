@@ -29,6 +29,9 @@ The application factories call :func:`enforce_deploy_checks`, which runs the
 checks only in production and staging. ``loom check --deploy`` runs
 :func:`run_deploy_checks` through ``CheckedProject.load``, which runs them whatever
 the environment, for CI.
+A check that needs more than the configuration, such as the installed entry
+points, is a :class:`CompositionCheck`: an entry point passes them as
+``composition`` and each runs as the one check of its configuration path.
 An id listed under ``checks.silenced`` in the configuration does not run, and
 enforcing logs a warning naming every silenced id. This module's logger has
 its own WARNING level, so a quieter parent does not hide these warnings.
@@ -42,6 +45,8 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import groupby
+from operator import attrgetter
 from typing import TYPE_CHECKING, Final
 
 import msgspec
@@ -318,14 +323,43 @@ class InstalledChecks:
 
 
 @dataclass(frozen=True)
+class CompositionCheck:
+    """A check of one configuration path, bound to what the composition holds.
+
+    The way in for a finding no check set can make because it needs more than
+    the configuration. It runs as a check set of one: the scope decides by its
+    path, ``checks.silenced`` silences its id, and nothing runs before then.
+
+    Attributes:
+        check_id: Stable id its finding is reported under.
+        path: Configuration path the check judges.
+        find: Runs the check: a :class:`Finding`, or ``None``.
+    """
+
+    check_id: str
+    path: str
+    find: Callable[[], Finding | None]
+
+    def __post_init__(self) -> None:
+        """Validate the check id when the check is constructed."""
+        _require_id(self.check_id)
+
+    def load(self) -> CheckSet:
+        """Return the check as a set of one, as an installed check set loads."""
+        checks = CheckSet()
+        checks.register(self.check_id)(lambda _config: self.find())
+        return checks
+
+
+@dataclass(frozen=True)
 class DeployReport:
     """Outcome of one run of the deploy checks.
 
     Attributes:
         results: Every finding, in registration order of its check.
         silenced: Ids listed under ``checks.silenced``, in configuration order.
-        checked: Configuration paths whose installed checks ran.
-        skipped: Configuration paths whose installed checks did not run.
+        checked: Configuration paths whose checks ran.
+        skipped: Configuration paths whose checks did not run.
     """
 
     results: tuple[CheckResult, ...]
@@ -346,7 +380,7 @@ class DeployReport:
 
 @dataclass(frozen=True)
 class _Selection:
-    """The checks a run executes, and the installed paths it ran or left out."""
+    """The checks a run executes and the paths it checks or skips."""
 
     checks: dict[str, DeployCheck]
     checked: tuple[str, ...]
@@ -360,8 +394,9 @@ class _Selection:
         application: CheckSet,
         *,
         installed: InstalledEntryPoints,
+        composition: Iterable[CompositionCheck] = (),
     ) -> _Selection:
-        """Load the sets of *installed* that *scope* uses, then add *application*.
+        """Load the sets of *installed* and *composition* that *scope* uses, then add *application*.
 
         Raises:
             ModuleNotFoundError: When a used set misses a module of loom.
@@ -372,13 +407,16 @@ class _Selection:
         checked: list[str] = []
         skipped: list[SkippedCheck] = []
         check_sets = (InstalledChecks(e) for e in installed.in_group(DEPLOY_CHECKS_GROUP))
-        for entry in sorted(check_sets, key=lambda e: e.path):
-            reason = scope.skip_reason(entry.path, config)
+        entries: tuple[InstalledChecks | CompositionCheck, ...] = (*check_sets, *composition)
+        path_of = attrgetter("path")
+        for path, sets in groupby(sorted(entries, key=path_of), key=path_of):
+            reason = scope.skip_reason(path, config)
             if reason is not None:
-                skipped.append(SkippedCheck(entry.path, reason))
+                skipped.append(SkippedCheck(path, reason))
                 continue
-            checked.append(entry.path)
-            entry.load().add_to(checks)
+            checked.append(path)
+            for entry in sets:
+                entry.load().add_to(checks)
         application.add_to(checks)
         return cls(checks=checks, checked=tuple(checked), skipped=tuple(skipped))
 
@@ -415,6 +453,7 @@ def run_deploy_checks(
     installed: InstalledEntryPoints | None = None,
     scope: CheckScope = UNSCOPED,
     application: CheckSet = DEPLOY_CHECKS,
+    composition: Iterable[CompositionCheck] = (),
 ) -> DeployReport:
     """Import ``checks.modules``, then run the checks of every path *scope* uses.
 
@@ -427,6 +466,8 @@ def run_deploy_checks(
         scope: The paths the process requires or leaves out; a path neither
             required nor excluded is used when the configuration declares it.
         application: The application's own set, which always runs; loom's by default.
+        composition: The checks the composition runs itself; each runs when
+            *scope* uses its path, as the check set of that path.
 
     Returns:
         The findings, the silenced ids, and the paths checked and skipped.
@@ -445,7 +486,9 @@ def run_deploy_checks(
     silenced = _silenced(section.silenced)
     if installed is None:
         installed = InstalledEntryPoints.read()
-    selection = _Selection.choose(config, scope, application, installed=installed)
+    selection = _Selection.choose(
+        config, scope, application, installed=installed, composition=composition
+    )
     results = tuple(
         CheckResult(id=check_id, message=finding.message, hint=finding.hint)
         for check_id, check in selection.checks.items()
@@ -476,6 +519,7 @@ def enforce_deploy_checks(
     installed: InstalledEntryPoints,
     scope: CheckScope = UNSCOPED,
     application: CheckSet = DEPLOY_CHECKS,
+    composition: Iterable[CompositionCheck] = (),
 ) -> DeployReport | None:
     """Run the deploy checks at startup when *environment* is deployed.
 
@@ -487,6 +531,7 @@ def enforce_deploy_checks(
         installed: The entry points the check sets are read from.
         scope: See :func:`run_deploy_checks`.
         application: See :func:`run_deploy_checks`.
+        composition: See :func:`run_deploy_checks`.
 
     Returns:
         The report, or ``None`` when the environment runs no check.
@@ -502,7 +547,13 @@ def enforce_deploy_checks(
     if not environment.is_deployed:
         _logger.warning(ChecksEvent.DEPLOY_SKIPPED, extra={LogField.ENVIRONMENT: str(environment)})
         return None
-    report = run_deploy_checks(config, installed=installed, scope=scope, application=application)
+    report = run_deploy_checks(
+        config,
+        installed=installed,
+        scope=scope,
+        application=application,
+        composition=composition,
+    )
     if report.silenced:
         _logger.warning(
             ChecksEvent.DEPLOY_SILENCED,
@@ -569,6 +620,7 @@ __all__ = [
     "CheckResult",
     "CheckScope",
     "CheckSet",
+    "CompositionCheck",
     "UNSCOPED",
     "DeployCheck",
     "DeployCheckError",

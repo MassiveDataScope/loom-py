@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Final
 
+from loom.core.config.keys import INTERPOLATION
 from loom.core.errors import InvalidType, InvalidValue
 
 _GROUP_KEY: Final = "group"
@@ -16,9 +17,8 @@ class EntryPointGroup:
     """An entry-point group the application scans, required unless declared optional.
 
     Declared as a plain string (a required group) or as a mapping
-    ``{group: <name>, optional: true}``. The scanner, the
-    ``loom.discovery.W001`` check and ``loom check`` all read this object, so the
-    shape is decoded once.
+    ``{group: <name>, optional: true}``. The scanner and its
+    ``loom.discovery.W001`` finding read this object, so the shape is decoded once.
 
     Args:
         name: The entry-point group.
@@ -59,6 +59,29 @@ class EntryPointGroup:
         if not isinstance(is_optional, bool):
             raise InvalidType(f"{_OPTIONAL_KEY!r} must be true or false")
         return cls(name, is_optional=is_optional)
+
+    @classmethod
+    def from_literal_items(cls, declared: object) -> list[EntryPointGroup]:
+        """Decode the groups of ``app.entry_points`` whose name is written out, in declared order.
+
+        Args:
+            declared: The value of ``app.entry_points`` as written, placeholders unresolved.
+
+        Returns:
+            The groups that decode and whose name holds no placeholder; none when
+            *declared* is not a list.
+        """
+        if not isinstance(declared, list):
+            return []
+        groups: list[EntryPointGroup] = []
+        for item in declared:
+            try:
+                group = cls.from_declared(item)
+            except ValueError:
+                continue
+            if INTERPOLATION not in group.name:
+                groups.append(group)
+        return groups
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, EntryPointGroup):

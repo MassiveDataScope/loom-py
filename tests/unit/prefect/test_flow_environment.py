@@ -32,7 +32,12 @@ from loom.prefect._meta import FlowIdentity
 from loom.prefect.flow import _backfill_body, _body, _maintenance
 from loom.prefect.flow._signature import synthesise_flow_signature
 from loom.prefect.notify import NotifyEvent
-from tests.helpers.deploy_checks import write_failing_check_module
+from tests.helpers.deploy_checks import (
+    APP_WITH_AN_UNKNOWN_GROUP,
+    UNKNOWN_GROUP_WARNING,
+    write_failing_check_module,
+)
+from tests.helpers.loggers import CapturedLog
 from tests.unit.prefect.doubles import (
     AcmeMaintenance,
     AcmeMaintenanceParams,
@@ -257,6 +262,29 @@ class TestRuns:
 
         with pytest.raises(DeployCheckError, match=check.check_id):
             flow.fn(env="production")
+
+    def test_a_deployed_maintenance_run_warns_of_an_entry_point_group_nothing_provides(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        storage = tmp_path / "storage.yaml"
+        document = {
+            "storage": {"defaults": {"table_path": {"uri": str(tmp_path / "lake")}}},
+            "app": APP_WITH_AN_UNKNOWN_GROUP,
+        }
+        storage.write_text(yaml.safe_dump(document), encoding="utf-8")
+        monkeypatch.setenv(ENVIRONMENT_VARIABLE, "production")
+        flow = maintenance_flow(
+            name="env-maintenance",
+            step=AcmeMaintenance,
+            params_type=AcmeMaintenanceParams,
+            config_path=_flow_yaml(tmp_path),
+            source_file=_SOURCE_FILE,
+            storage_config_path=str(storage),
+        )
+
+        flow.fn(env="production")
+
+        assert CapturedLog(caplog, "loom.core.checks").entries == [UNKNOWN_GROUP_WARNING]
 
 
 class TestDeployments:

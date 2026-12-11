@@ -28,8 +28,9 @@ sys.modules["fastapi"] = None
 
 import loom.stores.sqlalchemy.alembic
 from loom.core.discovery import PackageScanner
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 
-result = PackageScanner(["app_models"]).discover()
+result = PackageScanner(["app_models"], installed=InstalledEntryPoints([])).discover()
 
 assert [model.__name__ for model in result.models] == ["Kind"], result
 assert "loom.rest" not in sys.modules, sorted(m for m in sys.modules if m.startswith("loom.rest"))

@@ -1,36 +1,56 @@
 from __future__ import annotations
 
-import importlib
+from collections.abc import Sequence
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
+import yaml
 
 from loom.composition import Project
+from loom.core.config.entry_points import EntryPointGroup
+from loom.core.discovery.scanner import PackageScanner
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from tests.helpers.package_writer import DistributionWriter, PackageWriter
+from tests.helpers.deploy_checks import APP_WITH_AN_UNKNOWN_GROUP
+from tests.helpers.package_writer import GroupsConfigWriter, PackageWriter, ScannerFactory
 
 
 @pytest.fixture
-def install_distribution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DistributionWriter:
-    """Install a ``.dist-info`` whose entry points name modules of ``write_package``."""
+def write_groups_config(tmp_path: Path) -> GroupsConfigWriter:
+    """Write the configuration of an application that declares the given entry-point groups."""
 
-    monkeypatch.syspath_prepend(str(tmp_path))
+    def write(entry_points: Sequence[object], *, silenced: Sequence[str] = ()) -> str:
+        document = {
+            "app": {**APP_WITH_AN_UNKNOWN_GROUP, "entry_points": list(entry_points)},
+            "checks": {"silenced": list(silenced)},
+        }
+        config = tmp_path / "app.yaml"
+        config.write_text(yaml.safe_dump(document), encoding="utf-8")
+        return str(config)
 
-    def install(name: str, groups: dict[str, list[str]]) -> Path:
-        dist_info = tmp_path / f"{name.replace('-', '_')}-0.1.0.dist-info"
-        dist_info.mkdir()
-        (dist_info / "METADATA").write_text(
-            f"Metadata-Version: 2.1\nName: {name}\nVersion: 0.1.0\n"
+    return write
+
+
+@pytest.fixture
+def unknown_group_config(write_groups_config: GroupsConfigWriter) -> str:
+    """The configuration of an application whose one required group nothing provides."""
+    return write_groups_config(APP_WITH_AN_UNKNOWN_GROUP["entry_points"])
+
+
+@pytest.fixture
+def build_scanner() -> ScannerFactory:
+    """Build a scanner whose installed entry points are exactly the ones given, none by default."""
+
+    def build(
+        *packages: str,
+        groups: Sequence[EntryPointGroup] = (),
+        entries: Sequence[EntryPoint] = (),
+    ) -> PackageScanner:
+        return PackageScanner(
+            packages, entry_points=groups, installed=InstalledEntryPoints(entries)
         )
-        sections = (
-            f"[{group}]\n" + "".join(f"{module} = {module}\n" for module in modules)
-            for group, modules in groups.items()
-        )
-        (dist_info / "entry_points.txt").write_text("\n".join(sections))
-        importlib.invalidate_caches()
-        return dist_info
 
-    return install
+    return build
 
 
 @pytest.fixture
