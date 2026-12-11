@@ -14,7 +14,7 @@ serialised form — the choice :mod:`loom.ai.a2a.events` already made.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 from uuid import uuid4
@@ -47,7 +47,6 @@ from loom.http.fastapi.sse import EventStreamResponse
 from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
-
 
 _DATA_PREFIX: Final[bytes] = b"data: "
 _FRAME_SUFFIX: Final[bytes] = b"\n\n"
@@ -268,41 +267,27 @@ class A2AMethods:
         )
         task_id = uuid4().hex
 
-        async def _framed() -> AsyncIterator[bytes]:
-            span = self.observability.open_span(
-                Scope.AGENT,
-                "agent_run",
-                trace_id=get_trace_id(),
-                route=f"{self.prefix}/{call.agent.name}",
-                method="POST",
-                agent=call.agent.name,
-                mechanism=call.identity.mechanism,
-            )
-            with span.end_on_exit():
-                async for frame in self._run_frames(
-                    call, prompt, task_id=task_id, context_id=context_id
-                ):
-                    yield frame
+        return EventStreamResponse(
+            self._run_frames(call, prompt, task_id=task_id, context_id=context_id)
+        )
 
-        return EventStreamResponse(_framed())
-
-    def _run_frames(
+    async def _run_frames(
         self, call: Call, prompt: str, *, task_id: str, context_id: str
-    ) -> AsyncIterator[bytes]:
-        """Project one run onto A2A frames, terminal failure included.
-
-        The run is entered and left by the task consuming the frames.
-        """
+    ) -> AsyncGenerator[bytes]:
+        """Project one run onto A2A frames under its span, terminal failure included."""
         projector = A2AEventProjector(
             task_id=task_id, context_id=context_id, max_steps=call.agent.max_steps
         )
-
-        async def _projected(events: AsyncIterator[Any]) -> AsyncIterator[bytes]:
-            async for event in events:
-                for projected in projector.project(event):
-                    yield _sse_frame(call.request_id, projected)
-
-        async def _frames() -> AsyncIterator[bytes]:
+        span = self.observability.open_span(
+            Scope.AGENT,
+            "agent_run",
+            trace_id=get_trace_id(),
+            route=f"{self.prefix}/{call.agent.name}",
+            method="POST",
+            agent=call.agent.name,
+            mechanism=call.identity.mechanism,
+        )
+        with span.end_on_exit():
             yield _sse_frame(
                 call.request_id, _task(task_id, context_id, {"state": TaskState.SUBMITTED})
             )
@@ -310,12 +295,10 @@ class A2AMethods:
                 async with self.host.run_stream(
                     call.agent.name, prompt, identity=call.identity, conversation_id=context_id
                 ) as events:
-                    projected_events = self.host.projected_events(call.agent.name, events)
-                    async for frame in _projected(projected_events):
-                        yield frame
+                    async for event in self.host.projected_events(call.agent.name, events):
+                        for projected in projector.project(event):
+                            yield _sse_frame(call.request_id, projected)
             except Exception as exc:
                 _logger.warning(AiEvent.STREAM_FAILED, exc_info=exc)
                 for projected in projector.project(ErrorEvent.from_exception(exc)):
                     yield _sse_frame(call.request_id, projected)
-
-        return _frames()

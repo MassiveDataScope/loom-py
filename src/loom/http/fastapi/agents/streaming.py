@@ -67,7 +67,7 @@ async def stream_sse(events: AsyncIterator[AgentEvent]) -> AsyncIterator[bytes]:
 
     Example::
 
-        return EventStreamResponse(stream_sse(events))
+        frames = stream_sse(events)
     """
     try:
         async for event in events:

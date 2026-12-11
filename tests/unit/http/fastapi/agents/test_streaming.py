@@ -9,7 +9,6 @@ the frame bytes: the constructor is the claim.
 
 from __future__ import annotations
 
-import asyncio
 from decimal import Decimal
 
 import pytest
@@ -26,12 +25,11 @@ from loom.ai.abc import (
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.event import AiEvent
 from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
-from loom.http.fastapi.sse import EventStreamResponse
 from loom.testing import make
 from tests.helpers.ai import EventReplay, ScriptedEngine, TimeoutWithContext
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.sse import SseBody
-from tests.unit.http.fastapi.agents.doubles import HeldReplay, MidStreamCancel, ResponseBody
+from tests.unit.http.fastapi.agents.doubles import MidStreamCancel
 
 _USAGE = AgentUsage(
     input_tokens=1840,
@@ -167,40 +165,6 @@ class TestInBandFailure:
         body = await SseBody.from_stream(stream_sse(aiter(failing)))
 
         assert body.frame("error")["code"] == "TOOL_TIMEOUT"
-
-
-class TestResponse:
-    """The response relays each frame unchanged and pings with a comment frame in silences."""
-
-    async def test_pings_through_a_silence_then_relays_what_follows_in_order(self) -> None:
-        """Each frame is one body message; the ping is ``: ping``; the end is an empty body."""
-        run = HeldReplay(
-            before=(TextDeltaEvent(text="first"),),
-            after=(
-                TextDeltaEvent(text="second"),
-                FinalEvent(output={"answer": "42"}, usage=_USAGE),
-            ),
-        )
-        response = EventStreamResponse(stream_sse(aiter(run)))
-        response.ping_interval = 0.02
-        body = ResponseBody(pings_wanted=2)
-
-        async with asyncio.timeout(1):
-            served = asyncio.create_task(
-                response({"type": "http"}, ResponseBody.never_disconnects, body)
-            )
-            await body.pinged.wait()
-            run.release.set()
-            await served
-
-        assert body.chunks == [
-            b'event: text_delta\ndata: {"text":"first"}\n\n',
-            b": ping\n\n",
-            b": ping\n\n",
-            b'event: text_delta\ndata: {"text":"second"}\n\n',
-            _FINAL_FRAME,
-            b"",
-        ]
 
 
 class TestCancellation:

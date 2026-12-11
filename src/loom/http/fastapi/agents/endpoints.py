@@ -24,7 +24,7 @@ they are properties of an agent transport, not of this wire protocol.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
 from types import MappingProxyType
@@ -67,7 +67,6 @@ from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.sse import EventStreamResponse
 
 _logger = logging.getLogger(__name__)
-
 
 RUN_ERROR_STATUS: Final[Mapping[AgentRunErrorCode, int]] = MappingProxyType(
     {
@@ -376,7 +375,7 @@ class AgentExposure:
         state: Mapping[str, Any] | None,
         *,
         path: str,
-    ) -> AsyncIterator[bytes]:
+    ) -> AsyncGenerator[bytes]:
         """Drive one run inside the response's own task and encode it as SSE.
 
         The run's single span is opened here, not around the handler: the

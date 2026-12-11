@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import asyncio
+from collections.abc import AsyncGenerator, Sequence
+from dataclasses import dataclass, field
 from typing import Any, ClassVar, Protocol
 
 from fastapi import FastAPI
@@ -17,6 +19,7 @@ from loom.core.stores.profile import StorePluginContext
 from loom.core.use_case.use_case import UseCase
 from loom.http.auth.abc import Authenticator
 from loom.testing import LambdaTestClient
+from tests.helpers.asgi import AsgiRecorder
 
 HEALTH_PATH = "/health"
 """Where every composed app answers its health probe."""
@@ -102,3 +105,53 @@ class BuildKernel(Protocol):
     """A kernel that compiled *use_cases*, built as every application builds its core."""
 
     def __call__(self, *use_cases: type[UseCase[Any, Any]]) -> Kernel: ...
+
+
+@dataclass(slots=True)
+class HeldFrames:
+    """Encoded frames sent in two halves, held apart until :attr:`release` is set.
+
+    Attributes:
+        release: Set to send the second half.
+        closed: True once the frames generator ran its cleanup.
+    """
+
+    before: tuple[bytes, ...]
+    after: tuple[bytes, ...]
+    release: asyncio.Event = field(default_factory=asyncio.Event)
+    closed: bool = False
+
+    async def frames(self) -> AsyncGenerator[bytes]:
+        """Yield *before*, wait for the release, then yield *after*."""
+        try:
+            for frame in self.before:
+                yield frame
+            await self.release.wait()
+            for frame in self.after:
+                yield frame
+        finally:
+            self.closed = True
+
+
+class StalledClient(AsgiRecorder):
+    """A client whose connection stalls on the second body chunk, then drops.
+
+    The response is cancelled while it waits on that send: its frames are left
+    suspended at the frame being sent, as on a real socket that stopped draining.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(b"")
+        self._stalled = asyncio.Event()
+
+    async def receive(self) -> dict[str, Any]:
+        """Report the client gone once a send stalled."""
+        await self._stalled.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(self, message: dict[str, Any]) -> None:
+        """Keep *message*; stall forever on the second body chunk."""
+        await super().send(message)
+        if sum(sent["type"] == "http.response.body" for sent in self.sent) == 2:
+            self._stalled.set()
+            await asyncio.Event().wait()
