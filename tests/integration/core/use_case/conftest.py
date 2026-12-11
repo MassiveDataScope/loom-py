@@ -13,7 +13,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.core.model import BaseModel, LoomStruct
 from loom.core.stores.repository import CursorCodec
-from loom.core.stores.sql import CallerBoundSql, SqlQueryResult, SqlQueryService
+from loom.core.stores.sql import CallerBoundSql, SqlQueryResult
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy import build_sqlalchemy_repository_registration_module
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -53,8 +53,7 @@ def fake_executor() -> FakeSqlExecutor:
 def caller_bound(fake_executor: FakeSqlExecutor) -> CallerBoundSql:
     """A ``CallerBoundSql`` over ``fake_executor`` as the 'analytics' connection."""
     config = make_sql_config(analytics=make_connection_config())
-    service = SqlQueryService(executors={"analytics": fake_executor}, config=config)
-    return CallerBoundSql(service, config)
+    return CallerBoundSql(fake_executor.query_service(config), config)
 
 
 @pytest.fixture

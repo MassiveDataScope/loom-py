@@ -29,12 +29,16 @@ class CountingEtlEngine:
     client_calls = 0
     checkpoint_calls = 0
     lineage_refs: list[TableRef] = []
+    table_path_uris: list[str] = []
 
     def __init__(self) -> None:
         type(self).instances += 1
 
     def for_run(self, storage: StorageConfig, spark: Any = None) -> RunBackends:
         type(self).run_calls += 1
+        table_path = storage.defaults.table_path
+        if table_path is not None:
+            type(self).table_path_uris.append(str(table_path.uri))
         return CountingRunBackends()
 
 

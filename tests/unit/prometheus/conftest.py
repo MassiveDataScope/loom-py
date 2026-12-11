@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from prometheus_client import CollectorRegistry
@@ -15,7 +16,15 @@ from loom.core.stores.profile import SERVER_PROFILE
 from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
-from tests.unit.prometheus.doubles import InstrumentContract, PoolManagerFactory, PoolSample
+from tests.unit.prometheus.doubles import (
+    InstrumentContract,
+    PoolManagerFactory,
+    PoolSample,
+    RecordedSamples,
+)
+
+if TYPE_CHECKING:
+    from fastapi.testclient import TestClient
 
 
 @pytest.fixture
@@ -87,3 +96,36 @@ def pool_sample(registry: CollectorRegistry) -> PoolSample:
         return registry.get_sample_value(name, labels)
 
     return sample
+
+
+@pytest.fixture
+def recorded(registry: CollectorRegistry) -> RecordedSamples:
+    def samples(name: str) -> list[tuple[dict[str, str], float]]:
+        return [
+            (sample.labels, sample.value)
+            for metric in registry.collect()
+            for sample in metric.samples
+            if sample.name == name
+        ]
+
+    return samples
+
+
+@pytest.fixture
+def client(registry: CollectorRegistry) -> TestClient:
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from loom.prometheus import PrometheusMiddleware
+
+    async def read_product(product_id: str) -> str:
+        return product_id
+
+    async def fail(product_id: str) -> None:
+        raise RuntimeError(product_id)
+
+    app = FastAPI()
+    app.add_api_route("/products/{product_id}", read_product, methods=["GET"])
+    app.add_api_route("/products/{product_id}/failure", fail, methods=["GET"])
+    app.add_middleware(PrometheusMiddleware, registry=registry)
+    return TestClient(app, raise_server_exceptions=False)

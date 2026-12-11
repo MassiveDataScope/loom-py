@@ -25,8 +25,8 @@ from tests.helpers.sql import FakeSqlExecutor
 
 from ._doubles import CompiledRun
 
-_VERIFIED = make(Identity, roles=("role_viz_sales",))
-_FORGED = make(Identity, roles=("role_viz_reader",))
+_VERIFIED = make(Identity, subject="alice", roles=("role_viz_sales",))
+_FORGED = make(Identity, subject="root", roles=("role_viz_reader",))
 
 
 class ListSales(UseCase[object, SqlQueryResult]):
@@ -94,7 +94,7 @@ class TestCallerBoundSqlIntegration:
     ) -> None:
         """The refusal follows the verified identity, whatever the params claim."""
         use_case = ListSales(caller_bound)
-        intruder = make(Identity, roles=("role_intruder",))
+        intruder = make(Identity, subject="mallory", roles=("role_intruder",))
         with pytest.raises(RolesNotBoundError):
             await run_compiled(use_case, identity=intruder, params={"identity": _VERIFIED})
         assert fake_executor.calls == []

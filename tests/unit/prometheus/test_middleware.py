@@ -2,52 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 from starlette.responses import PlainTextResponse
 
 from loom.prometheus import PrometheusMiddleware
 from tests.helpers.asgi import AsgiRecorder, RecordingApp
+from tests.unit.prometheus.doubles import RecordedSamples
 
 _UNMATCHED_PATH_TEMPLATE = "__unmatched__"
-RecordedSamples = Callable[[str], list[tuple[dict[str, str], float]]]
 
 
 class TestPrometheusMiddlewareHTTP:
-    @pytest.fixture
-    def registry(self) -> CollectorRegistry:
-        return CollectorRegistry()
-
-    @pytest.fixture
-    def recorded(self, registry: CollectorRegistry) -> RecordedSamples:
-        def samples(name: str) -> list[tuple[dict[str, str], float]]:
-            return [
-                (sample.labels, sample.value)
-                for metric in registry.collect()
-                for sample in metric.samples
-                if sample.name == name
-            ]
-
-        return samples
-
-    @pytest.fixture
-    def client(self, registry: CollectorRegistry) -> TestClient:
-        async def read_product(product_id: str) -> str:
-            return product_id
-
-        async def fail(product_id: str) -> None:
-            raise RuntimeError(product_id)
-
-        app = FastAPI()
-        app.add_api_route("/products/{product_id}", read_product, methods=["GET"])
-        app.add_api_route("/products/{product_id}/failure", fail, methods=["GET"])
-        app.add_middleware(PrometheusMiddleware, registry=registry)
-        return TestClient(app, raise_server_exceptions=False)
-
     @pytest.mark.parametrize(
         ("method", "path", "path_template", "status_code"),
         [

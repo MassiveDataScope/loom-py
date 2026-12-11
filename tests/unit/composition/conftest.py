@@ -10,18 +10,19 @@ from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol
+from typing import Any, NamedTuple, Protocol
 
 import pytest
 import pytest_asyncio
 import yaml
 
-from loom.composition import Project
+from loom.composition import AppConfig, Application, Project
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.stores.catalog import StoreCatalog
 from loom.rest.model import RestInterface
-from loom.testing import LambdaTestClient
+from loom.testing import LambdaTestClient, make
 from tests.helpers.composition import (
     SQLITE_STORE,
     ProjectFactory,
@@ -31,7 +32,15 @@ from tests.helpers.deploy_checks import BILLING
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
 from tests.helpers.package_writer import PackageWriter
+from tests.helpers.persistence import record_catalogs
+from tests.helpers.sql import (
+    DEFAULT_ROLES,
+    DEFAULT_URL,
+    FakeClickHouseClient,
+    RecordingClientFactory,
+)
 from tests.helpers.store_plugins import FAKE, WITHOUT_ITS_DRIVER
+from tests.unit.composition.doubles import AcmeProbeAdapter
 
 __all__ = ["event_loops"]
 
@@ -382,3 +391,61 @@ def catalogue_app(catalogue_project: Project) -> ModuleType:
     """The ``catalogue_app`` package the catalogue application scans, to reach its models."""
     del catalogue_project
     return importlib.import_module("catalogue_app")
+
+
+class ClickHouseProbe(NamedTuple):
+    application: Application
+    driver: RecordingClientFactory
+
+
+class ClickHouseProbeFactory(Protocol):
+    def __call__(self, *clients: FakeClickHouseClient) -> ClickHouseProbe: ...
+
+
+@pytest.fixture
+def probe_application(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ClickHouseProbeFactory:
+    """Install a recording ClickHouse driver serving *clients*, then compose the application."""
+    from loom.stores.clickhouse import registry as clickhouse_registry
+
+    connection = {
+        "backend": "clickhouse",
+        "url": DEFAULT_URL,
+        "allowed_roles": list(DEFAULT_ROLES),
+        "default_role": DEFAULT_ROLES[0],
+    }
+
+    def build(*clients: FakeClickHouseClient) -> ClickHouseProbe:
+        driver = RecordingClientFactory(*clients)
+        monkeypatch.setattr(clickhouse_registry, "create_driver_client", driver)
+        project = composition_project(
+            ConfigContext.from_dict(
+                {"app": {"name": "sql"}, "sql": {"connections": {"analytics": connection}}}
+            ),
+            code_path=tmp_path,
+            config_root=tmp_path,
+        )
+        return ClickHouseProbe(project.compose(AcmeProbeAdapter()), driver)
+
+    return build
+
+
+class StoreWorkerProject(Protocol):
+    def __call__(self, stores: dict[str, Any]) -> Project: ...
+
+
+@pytest.fixture
+def store_worker_project() -> StoreWorkerProject:
+    from tests.helpers.jobs import BROKER
+
+    def build(stores: dict[str, Any]) -> Project:
+        return composition_project(
+            ConfigContext.from_dict({"stores": stores, "celery": BROKER}),
+            app=make(AppConfig, name="worker"),
+        )
+
+    return build
+
+
+@pytest.fixture
+def catalogs(monkeypatch: pytest.MonkeyPatch) -> list[StoreCatalog]:
+    return record_catalogs(monkeypatch)

@@ -4,24 +4,16 @@ from __future__ import annotations
 
 import pytest
 
-from loom.composition._sql import SqlWiring, register_sql_collaborators
+from loom.composition._sql import SqlWiring, register_sql_collaborators, resolve_sql
+from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
 from loom.core.identity import Identity
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
-from loom.core.stores.sql import CallerBoundSql, NullSqlQueryService, SqlQueryService
+from loom.core.stores.sql import CallerBoundSql, SqlQueryService
 from loom.core.stores.sql.abc import RolesNotBoundError
 from loom.testing import make
 from tests.helpers.lifecycle import EventCollector
-from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
-
-
-@pytest.fixture
-def sql_wiring() -> SqlWiring:
-    """The wiring of one fake ``analytics`` connection, without a registry."""
-    config = make_sql_config(analytics=make_connection_config())
-    service = SqlQueryService(executors={"analytics": FakeSqlExecutor()}, config=config)
-    return SqlWiring(config=config, registry=None, service=service)
 
 
 class TestSqlCollaboratorRegistration:
@@ -39,7 +31,7 @@ class TestSqlCollaboratorRegistration:
         container = LoomContainer()
         register_sql_collaborators(
             container,
-            SqlWiring(config=None, registry=None, service=NullSqlQueryService()),
+            resolve_sql(ConfigContext.from_dict({})),
             Observability.noop(),
         )
         assert isinstance(container.resolve(CallerBoundSql), CallerBoundSql)
@@ -51,7 +43,7 @@ class TestSqlCollaboratorRegistration:
         container = LoomContainer()
         register_sql_collaborators(container, sql_wiring, Observability.noop())
         sql = container.resolve(CallerBoundSql)
-        identity = make(Identity, roles=("role_intruder",))
+        identity = make(Identity, subject="user-1", roles=("role_intruder",))
         with pytest.raises(RolesNotBoundError):
             await sql.execute("SELECT 1", connection="analytics", identity=identity)
 
@@ -66,7 +58,7 @@ class TestSqlCollaboratorRegistration:
         await sql.execute(
             "SELECT 1",
             connection="analytics",
-            identity=make(Identity, roles=("role_viz_sales",)),
+            identity=make(Identity, subject="user-1", roles=("role_viz_sales",)),
         )
         started, _closed = observer.events
         assert (started.scope, started.kind) == (Scope.READ, EventKind.START)
