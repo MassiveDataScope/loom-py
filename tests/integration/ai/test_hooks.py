@@ -48,6 +48,7 @@ from loom.core.use_case.keys import use_case_key
 from loom.testing import make
 from tests.helpers.agents import (
     TEST_POLICIES,
+    UNHURRIED_POLICIES,
     CountingMcpClientFactory,
     RecordingDepsFactory,
     RecordingMcpSession,
@@ -1283,7 +1284,7 @@ class TestRunIsolation:
         body_failure: Exception | None,
     ) -> None:
         engine = ScriptedEngine(delays_ms=(0, 60_000), close_gate=close_gate)
-        host = hook_host(engine, RecordAnswer)
+        host = hook_host(engine, RecordAnswer, policies=UNHURRIED_POLICIES)
         consumer = StreamConsumer(host.run_stream(_AGENT, "prompt", identity=identity))
 
         async with host, asyncio.timeout(5):
@@ -1350,7 +1351,7 @@ class TestRunIsolation:
         self, identity: Identity, hook_host: HookHostFactory, close_gate: asyncio.Event
     ) -> None:
         engine = ScriptedEngine(delays_ms=(0, 60_000), close_gate=close_gate)
-        host = hook_host(engine, RecordAnswer)
+        host = hook_host(engine, RecordAnswer, policies=UNHURRIED_POLICIES)
         stream = StreamConsumer(host.run_stream(_AGENT, "prompt", identity=identity))
         consumer = ScopedConsumer()
 
