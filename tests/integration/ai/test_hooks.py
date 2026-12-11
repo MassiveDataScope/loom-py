@@ -1059,6 +1059,28 @@ class TestRunIsolation:
             1,
         )
 
+    async def test_cancels_a_finished_run_once_when_its_close_outlives_the_bound(
+        self,
+        identity: Identity,
+        hook_host: HookHostFactory,
+        close_gate: asyncio.Event,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        engine = ScriptedEngine(script=default_script()[1:], close_gate=close_gate)
+        host = hook_host(
+            engine,
+            RecordAnswer,
+            policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=10),
+        )
+
+        async with host, asyncio.timeout(5):
+            async with host.run_stream(_AGENT, "prompt", identity=identity) as events:
+                await anext(events)
+            await anyio.wait_all_tasks_blocked()
+
+        abandoned = CapturedLog(caplog).named(AiEvent.RUN_ABANDONED_AT_BOUND)
+        assert (engine.cancel_count, len(abandoned)) == (1, 1)
+
     async def test_frees_the_slot_when_close_stalls(
         self, identity: Identity, stalled_close_host: tuple[AgentHost, ScriptedEngine]
     ) -> None:

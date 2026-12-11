@@ -360,6 +360,9 @@ class RunStream:
     async def settle(self) -> asyncio.CancelledError | None:
         """Cancel unfinished production and wait for cleanup up to the wind-down bound.
 
+        The run is cancelled at most once: now while it still produces, or at
+        the bound when it had finished producing but its close still runs.
+
         Returns:
             The first consumer cancellation held while waiting, or ``None``.
         """
@@ -373,6 +376,8 @@ class RunStream:
 
     def _account(self) -> None:
         if not self.task.done():
+            if self.finished:
+                self.task.cancel()
             self.task.add_done_callback(discard_outcome)
             _logger.warning(AiEvent.RUN_ABANDONED_AT_BOUND, extra=self.log_fields)
             return
