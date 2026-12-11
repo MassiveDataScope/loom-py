@@ -9,7 +9,9 @@ back into an :class:`~loom.ai.errors.AgentRunError`.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
+
+from anyio import ClosedResourceError
 
 from loom.ai.abc import (
     TERMINAL_EVENTS,
@@ -22,7 +24,7 @@ from loom.ai.declarative import PolicySpec
 from loom.ai.errors import AgentRunErrorCode
 
 
-class _RunSupervisor:
+class RunSupervisor:
     """Enforces the per-run limits of one plan over its event stream.
 
     Keeps the whole limit vocabulary in one place so ``/run`` and ``/stream``
@@ -32,18 +34,48 @@ class _RunSupervisor:
 
     Args:
         policies: Validated execution limits of the plan being run.
+        expire: Synchronous callback that stops the run and publishes the timeout.
     """
 
-    def __init__(self, policies: PolicySpec) -> None:
-        loop = asyncio.get_running_loop()
-        self._now = loop.time
-        self._run_deadline = loop.time() + policies.run_timeout_ms / 1000
+    def __init__(self, policies: PolicySpec, expire: Callable[[ErrorEvent], None]) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._expire = expire
+        self._expired = False
+        self._run_deadline: float
         self._policies = policies
         self._tool_deadline: float | None = None
         self._pending_tool: str | None = None
         self._pending_call: str | None = None
         self._iterations = 0
         self.terminated = False
+
+    async def events(
+        self, engine_events: AsyncIterator[AgentEvent]
+    ) -> AsyncGenerator[AgentEvent, None]:
+        """Forward engine events with a deadline armed only during each pull."""
+        self._run_deadline = self._loop.time() + self._policies.run_timeout_ms / 1000
+        iterator = engine_events.__aiter__()
+        while True:
+            timer = self._loop.call_at(self.deadline, self._report_expiry)
+            try:
+                event = await anext(iterator)
+            except StopAsyncIteration:
+                return
+            finally:
+                timer.cancel()
+            if self._expired:
+                raise ClosedResourceError
+            breach = self.observe(event)
+            if breach is not None:
+                yield breach
+                return
+            yield event
+            if self.terminated:
+                return
+
+    def _report_expiry(self) -> None:
+        self._expired = True
+        self._expire(self.timeout_event())
 
     @property
     def deadline(self) -> float:
@@ -99,7 +131,7 @@ class _RunSupervisor:
             )
         self._pending_tool = event.tool
         self._pending_call = event.call_id
-        self._tool_deadline = self._now() + self._policies.tool_timeout_ms / 1000
+        self._tool_deadline = self._loop.time() + self._policies.tool_timeout_ms / 1000
         return None
 
     def _observe_tool_result(self, event: ToolResultEvent) -> None:
@@ -108,30 +140,6 @@ class _RunSupervisor:
         self._pending_tool = None
         self._pending_call = None
         self._tool_deadline = None
-
-
-async def supervised_events(
-    events: AsyncIterator[AgentEvent], policies: PolicySpec
-) -> AsyncGenerator[AgentEvent, None]:
-    """Forward an engine stream while enforcing the plan's per-run limits."""
-    supervisor = _RunSupervisor(policies)
-    iterator = events.__aiter__()
-    while True:
-        try:
-            async with asyncio.timeout_at(supervisor.deadline):
-                event = await anext(iterator)
-        except StopAsyncIteration:
-            return
-        except TimeoutError:
-            yield supervisor.timeout_event()
-            return
-        breach = supervisor.observe(event)
-        if breach is not None:
-            yield breach
-            return
-        yield event
-        if supervisor.terminated:
-            return
 
 
 async def cancel_task(task: asyncio.Task[None]) -> None:

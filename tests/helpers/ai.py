@@ -120,6 +120,7 @@ class ScriptedEngine:
         script: Events to replay, terminal event last.
         delays_ms: Delay before each event, positionally aligned with
             ``script``; missing positions default to ``0``.
+        unwind_ms: Time the iterator takes to unwind.
         health_status: Status reported by :meth:`health`.
         health_gate: When set, :meth:`health` waits on it before answering, so
             a test can hold the background probe open indefinitely.
@@ -136,6 +137,7 @@ class ScriptedEngine:
         *,
         script: Sequence[AgentEvent] | None = None,
         delays_ms: Sequence[int] = (),
+        unwind_ms: int = 0,
         health_status: HealthState = HealthState.OK,
         health_gate: asyncio.Event | None = None,
         health_failures: int = 0,
@@ -148,6 +150,7 @@ class ScriptedEngine:
             script if script is not None else default_script()
         )
         self.delays_ms = tuple(delays_ms)
+        self.unwind_ms = unwind_ms
         self.health_status = health_status
         self.health_gate = health_gate
         self.health_failures = health_failures
@@ -187,7 +190,11 @@ class ScriptedEngine:
             self.cancel_count += 1
             raise
         finally:
-            await asyncio.sleep(0)
+            try:
+                await asyncio.sleep(self.unwind_ms / 1000)
+            except asyncio.CancelledError:
+                self.cancel_count += 1
+                raise
             self.unwound = True
 
     def run_stream(

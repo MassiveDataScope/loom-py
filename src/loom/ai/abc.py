@@ -944,6 +944,9 @@ class AgentEngine(Protocol):
         closing the stream — and the provider connection behind it — is
         deterministic on exit instead of being left to the garbage collector.
         The host enters, iterates and exits the stream in the same task.
+        It cancels the run at most once, when the consumer leaves or a
+        deadline expires. The engine's stream exit then receives
+        ``CancelledError``.
         After cancellation, the host waits for cleanup up to its wind-down bound.
 
         Args:

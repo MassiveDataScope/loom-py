@@ -2,6 +2,9 @@
 
 ## 💥 Breaking
 
+- **ai:** The engine's stream exit receives `CancelledError` on a run or tool
+  deadline. The timeout event arrives at the deadline while the engine
+  unwinds. A `TimeoutError` raised by the engine surfaces as an engine error.
 - **ai:** Conversation-load failures from `AgentHost.run_stream` surface on the
   first pull instead of on context entry.
 - **ai:** Caller cancellation received during stream cleanup takes precedence
@@ -1230,6 +1233,8 @@
 
 ## 🐛 Fixes
 
+- **ai:** A run deadline never cancels the run twice. A stalled unwind after
+  a deadline is bounded and logged as `loom.ai.run_abandoned_at_bound`.
 - **ai:** Each streamed agent run executes in its own task. Leaving before the
   terminal event cancels production once. After a terminal event, engine cleanup
   continues without cancellation. The host gives cleanup the tool timeout plus two

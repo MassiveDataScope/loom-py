@@ -20,7 +20,6 @@ from typing import Any, Final, Self, cast
 from uuid import uuid4
 
 import anyio
-from anyio.streams.memory import MemoryObjectSendStream
 
 from loom.ai._filters import select_names
 from loom.ai.abc import (
@@ -62,7 +61,7 @@ from loom.ai.errors import (
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution._chain import enter_agent_call, exit_agent_call
 from loom.ai.execution._grants import AgentGrants, McpGrant
-from loom.ai.execution._limits import cancel_task, supervised_events
+from loom.ai.execution._limits import RunSupervisor, cancel_task
 from loom.ai.execution._mcp import (
     FilterTarget,
     McpClientFactory,
@@ -73,7 +72,6 @@ from loom.ai.execution._mcp import (
     mcp_session_for,
 )
 from loom.ai.execution._turn import RunStream, TurnCallbacks
-from loom.core.concurrency import held_task
 from loom.core.di import LoomContainer
 from loom.core.errors import InvalidUse, InvalidValue, UnknownKey
 from loom.core.errors.summary import ErrorSummary
@@ -165,18 +163,18 @@ class _AgentSlot:
 
     async def drive(
         self,
-        callbacks: TurnCallbacks,
+        run: RunStream,
         prompt: Prompt,
         output_type: type[Any] | None,
         state: Mapping[str, Any] | None,
-        outbox: MemoryObjectSendStream[AgentEvent],
     ) -> None:
-        """Run the engine for one admitted run and forward each event to *outbox*.
+        """Run the engine for one admitted run and forward its events to the outbox.
 
         Runs in the run's own task, acting as the run's caller. A full buffer
         pauses the run before it pulls another event from the engine; the
         task's completion callback closes the outbox.
         """
+        callbacks = run.callbacks
         with ExecutionScope(callbacks.identity):
             conversation = await callbacks.conversation()
             async with (
@@ -187,14 +185,16 @@ class _AgentSlot:
                     output_type=output_type,
                     state=state,
                 ) as engine_events,
-                aclosing(supervised_events(engine_events, self.plan.policies)) as supervised,
+                aclosing(
+                    RunSupervisor(self.plan.policies, run.expire).events(engine_events)
+                ) as supervised,
                 aclosing(callbacks.events(supervised)) as hooked,
             ):
                 async for event in hooked:
                     try:
-                        outbox.send_nowait(event)
+                        run.outbox.send_nowait(event)
                     except anyio.WouldBlock:
-                        await outbox.send(event)
+                        await run.outbox.send(event)
 
     def open_stream(
         self,
@@ -1020,13 +1020,8 @@ class AgentHost:
                 invoker=self._invoker,
             )
             outbox, events = anyio.create_memory_object_stream[AgentEvent](_RUN_EVENT_BUFFER_SIZE)
-            run = RunStream(
-                task=held_task(slot.drive(callbacks, prompt, output_type, resolved_state, outbox)),
-                events=events,
-                wind_down_s=callbacks.wind_down_s,
-                log_fields=callbacks.log_fields,
-            )
-            run.task.add_done_callback(lambda _: outbox.close())
+            run = RunStream(events=events, outbox=outbox, callbacks=callbacks)
+            run.start(slot.drive(run, prompt, output_type, resolved_state))
             failure: BaseException | None = None
             try:
                 with ExecutionScope(identity):

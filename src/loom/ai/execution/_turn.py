@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Coroutine
 from dataclasses import dataclass, field
 from typing import Any, Final, Self
 
 import anyio
 import anyio.lowlevel
 import msgspec
-from anyio.streams.memory import MemoryObjectReceiveStream
+from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 
 from loom.ai.abc import TERMINAL_EVENTS, AgentEvent, Conversation, ErrorEvent, FinalEvent
 from loom.ai.compiler._plan import (
@@ -33,7 +33,7 @@ from loom.ai.errors import (
     AgentRunErrorCode,
 )
 from loom.ai.event import AiEvent, AiKey
-from loom.core.concurrency import discard_outcome
+from loom.core.concurrency import discard_outcome, held_task
 from loom.core.errors import InternalError, InvalidType, InvalidUse, InvalidValue
 from loom.core.identity import Identity
 from loom.core.use_case.invoker import ApplicationInvoker
@@ -165,7 +165,7 @@ class TurnCallbacks:
         """
         async for event in events:
             if type(event) is ErrorEvent:
-                yield msgspec.structs.replace(event, interaction_id=self.interaction_id)
+                yield self.terminal_error(event)
                 return
             if type(event) is FinalEvent:
                 yield await self.terminal(event)
@@ -176,6 +176,10 @@ class TurnCallbacks:
             message=NO_TERMINAL_MESSAGE.format(agent=self.plan.name),
             interaction_id=self.interaction_id,
         )
+
+    def terminal_error(self, event: ErrorEvent) -> ErrorEvent:
+        """Attach this run's interaction ID to its terminal error."""
+        return msgspec.structs.replace(event, interaction_id=self.interaction_id)
 
     async def terminal(self, final: FinalEvent) -> FinalEvent | ErrorEvent:
         """Run the hook, if any, and produce the stream's terminal event.
@@ -334,12 +338,32 @@ class TurnCallbacks:
 class RunStream:
     """One run in its own task, handing events to a single consumer."""
 
-    task: asyncio.Task[None]
     events: MemoryObjectReceiveStream[AgentEvent]
-    wind_down_s: float
-    log_fields: Mapping[str, str]
+    outbox: MemoryObjectSendStream[AgentEvent]
+    callbacks: TurnCallbacks
+    task: asyncio.Task[None] = field(init=False)
     finished: bool = field(default=False, init=False)
     outcome_seen: bool = field(default=False, init=False)
+    stopped: bool = field(default=False, init=False)
+    expiry: ErrorEvent | None = field(default=None, init=False)
+
+    def start(self, production: Coroutine[Any, Any, None]) -> None:
+        """Start the run and close the outbox when production ends."""
+        self.task = held_task(production)
+        self.task.add_done_callback(lambda _: self.outbox.close())
+
+    def expire(self, event: ErrorEvent) -> None:
+        """Stop the run and expose its terminal timeout behind buffered events."""
+        if self.stopped:
+            return
+        self._stop()
+        self.expiry = self.callbacks.terminal_error(event)
+        self.outbox.close()
+
+    def _stop(self) -> None:
+        if not self.stopped:
+            self.stopped = True
+            self.task.cancel()
 
     def __aiter__(self) -> Self:
         return self
@@ -353,7 +377,10 @@ class RunStream:
             except anyio.WouldBlock:
                 event = await self.events.receive()
         except anyio.EndOfStream:
-            self.finished = self.outcome_seen = True
+            self.finished = True
+            if self.expiry is not None:
+                return self.expiry
+            self.outcome_seen = True
             self.task.result()
             raise StopAsyncIteration from None
         if isinstance(event, TERMINAL_EVENTS):
@@ -363,16 +390,16 @@ class RunStream:
     async def settle(self) -> asyncio.CancelledError | None:
         """Cancel unfinished production and wait for cleanup up to the wind-down bound.
 
-        The run is cancelled at most once: now while it still produces, or at
-        the bound when it had finished producing but its close still runs.
+        A deadline may have already cancelled the run. Any unfinished cleanup
+        is abandoned at the bound.
 
         Returns:
             The first consumer cancellation that arrived while waiting, held
             natively or pending in an ``anyio`` scope, or ``None``.
         """
         if not self.finished:
-            self.task.cancel()
-        bound = asyncio.get_running_loop().time() + self.wind_down_s
+            self._stop()
+        bound = asyncio.get_running_loop().time() + self.callbacks.wind_down_s
         held = await wait_holding_cancellations(self.task, bound)
         self.events.close()
         self._account()
@@ -385,10 +412,9 @@ class RunStream:
 
     def _account(self) -> None:
         if not self.task.done():
-            if self.finished:
-                self.task.cancel()
+            self._stop()
             self.task.add_done_callback(self._log_failure)
-            _logger.warning(AiEvent.RUN_ABANDONED_AT_BOUND, extra=self.log_fields)
+            _logger.warning(AiEvent.RUN_ABANDONED_AT_BOUND, extra=self.callbacks.log_fields)
             return
         if not self.outcome_seen:
             self._log_failure(self.task)
@@ -396,7 +422,9 @@ class RunStream:
     def _log_failure(self, task: asyncio.Task[None]) -> None:
         if not task.cancelled() and (failure := task.exception()) is not None:
             _logger.error(
-                AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT, extra=self.log_fields, exc_info=failure
+                AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT,
+                extra=self.callbacks.log_fields,
+                exc_info=failure,
             )
 
 
