@@ -61,6 +61,43 @@ operation. `include` is the only remedy: on DynamoDB use
 `app.rest.disable_routes` only hides it; its use case is still composed and
 checked.
 
+## Share defaults with a template
+
+An interface that leaves the model as a type variable is a template: it holds
+what several interfaces share and is never served itself. Each specialisation
+names its model and gets its own CRUD routes.
+
+```python
+from typing import TypeVar
+
+T = TypeVar("T")
+
+
+class StaffCrud(RestInterface[T]):
+    auto = True
+    requires_roles = ("staff",)
+
+
+class ProductInterface(StaffCrud[Product]):
+    prefix = "/products"
+```
+
+`ProductInterface.model` is `Product` and `StaffCrud.is_template` is `True`.
+A subclass of `ProductInterface`, or a second template built on `StaffCrud`,
+reads the model the same way.
+
+A second template built on the first subscripts it with a type variable,
+`class ReadOnlyStaffCrud(StaffCrud[T])`, and is not served either. Write it
+that way, not `class ReadOnlyStaffCrud(StaffCrud, Generic[T])`: a class that
+inherits from a template without subscripting it
+(`class ProductInterface(StaffCrud)`) is refused at start-up, naming the
+template to subscript. When an interface has several bases, the first that
+names a model wins, also over a base that leaves it as a type variable.
+
+A template is never served, even when it declares a prefix and routes: drop
+the type variable from a class that is meant to be served as it is.
+Passing a template explicitly to route composition raises `InterfaceCompilationError`.
+
 ## Filter and sort list routes
 
 A list route filters and sorts only on the columns it declares `filterable`

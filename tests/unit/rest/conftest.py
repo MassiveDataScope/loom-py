@@ -34,6 +34,7 @@ from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.config import RestInterfaceConfig, RestRouteConfig
+from loom.rest.discovery import RestRoutes
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.compiled_routes import (
@@ -58,6 +59,7 @@ from tests.unit.rest.doubles import (
     InstallCapabilityDiscovery,
     ListUsersUseCase,
     PrepareRoute,
+    ReadScannedRoutes,
     ReportUseCase,
     RestInterfaceFactory,
     RestInterfaceOptions,
@@ -187,7 +189,7 @@ _CAPABILITY_SCAN = "rest_capability_scan"
 
 @pytest.fixture
 def discover(monkeypatch: pytest.MonkeyPatch) -> InstallCapabilityDiscovery:
-    """Provide the capability tests with an explicit discovery result."""
+    """Provide the REST tests with an explicit discovery result."""
 
     def install(*interfaces: type, models: tuple[type[BaseModel], ...]) -> None:
         module = types.ModuleType(interfaces[0].__module__)
@@ -195,6 +197,18 @@ def discover(monkeypatch: pytest.MonkeyPatch) -> InstallCapabilityDiscovery:
         monkeypatch.setitem(sys.modules, _CAPABILITY_SCAN, module)
 
     return install
+
+
+@pytest.fixture
+def scanned_routes(discover: InstallCapabilityDiscovery) -> ReadScannedRoutes:
+    """Read the REST declarations of an application whose scan finds the given classes."""
+
+    def read(*classes: type) -> RestRoutes:
+        discover(*classes, models=())
+        config = store_context(app={"name": "demo", "packages": [_CAPABILITY_SCAN]})
+        return RestRoutes(composition_project(config))
+
+    return read
 
 
 @pytest.fixture
