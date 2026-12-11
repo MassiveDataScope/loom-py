@@ -335,7 +335,8 @@ class RunStream:
 
     task: asyncio.Task[None]
     events: MemoryObjectReceiveStream[AgentEvent]
-    callbacks: TurnCallbacks
+    wind_down_s: float
+    log_fields: dict[str, str]
 
     def __aiter__(self) -> Self:
         return self
@@ -343,35 +344,36 @@ class RunStream:
     async def __anext__(self) -> AgentEvent:
         try:
             try:
-                event = self.events.receive_nowait()
+                return self.events.receive_nowait()
             except anyio.WouldBlock:
-                event = await self.events.receive()
+                return await self.events.receive()
         except anyio.EndOfStream:
             self.task.result()
             raise StopAsyncIteration from None
-        return event
 
-    async def settle(self, cancelled: asyncio.CancelledError | None) -> None:
-        """Cancel the run once, holding later cancellations until cleanup ends or times out."""
+    async def settle(self) -> asyncio.CancelledError | None:
+        """Cancel the run once, holding later cancellations until cleanup ends or times out.
+
+        Returns:
+            The first cancellation held while waiting, or ``None``; the caller
+            re-raises it unless an exception already propagates.
+        """
         cut = self.task.cancel()
-        bound = asyncio.get_running_loop().time() + self.callbacks.wind_down_s
+        bound = asyncio.get_running_loop().time() + self.wind_down_s
         held = await wait_holding_cancellations(self.task, bound)
         self.events.close()
         self._account(cut)
-        if held is not None and cancelled is None:
-            raise held
+        return held
 
     def _account(self, cut: bool) -> None:
         if not self.task.done():
             self.task.cancel()
             self.task.add_done_callback(discard_outcome)
-            _logger.warning(AiEvent.RUN_ABANDONED_AT_BOUND, extra=self.callbacks.log_fields)
+            _logger.warning(AiEvent.RUN_ABANDONED_AT_BOUND, extra=self.log_fields)
             return
         if cut and not self.task.cancelled() and (failure := self.task.exception()) is not None:
             _logger.error(
-                AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT,
-                extra=self.callbacks.log_fields,
-                exc_info=failure,
+                AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT, extra=self.log_fields, exc_info=failure
             )
 
 

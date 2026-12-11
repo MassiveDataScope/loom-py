@@ -191,8 +191,6 @@ class ScriptedEngine:
         except BaseException as exc:
             self.close_cause = exc
             raise
-        else:
-            self.close_cause = None
         finally:
             await iterator.aclose()
             if close_gate is not None:

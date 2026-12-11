@@ -1100,31 +1100,42 @@ class TestRunIsolation:
 
         assert engine.closed
 
-    @pytest.mark.parametrize(
-        ("ending", "cause"),
-        [("exhausted", type(None)), ("failed", RuntimeError), ("left", asyncio.CancelledError)],
-        ids=["exhausted", "run-failure", "consumer-left"],
-    )
-    async def test_engine_exit_receives_the_run_outcome(
-        self, identity: Identity, hook_host: HookHostFactory, ending: str, cause: type[object]
+    async def test_engine_exits_without_an_exception_when_the_run_is_exhausted(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        engine = ScriptedEngine()
+        host = hook_host(engine, RecordAnswer)
+
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
+            async for _ in events:
+                pass
+
+        assert engine.close_cause is None
+
+    async def test_engine_exit_receives_the_run_failure(
+        self, identity: Identity, hook_host: HookHostFactory
     ) -> None:
         failure = RuntimeError("script failed")
-        if ending == "failed":
-            engine = ScriptedEngine(script=default_script()[:1], failure=failure)
-        else:
-            engine = ScriptedEngine(delays_ms=(0, 60_000) if ending == "left" else ())
+        engine = ScriptedEngine(script=default_script()[:1], failure=failure)
         host = hook_host(engine, RecordAnswer)
 
         async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
             await anext(events)
-            if ending == "failed":
-                with pytest.raises(RuntimeError, match="script failed"):
-                    await anext(events)
-            elif ending == "exhausted":
-                async for _ in events:
-                    pass
+            with pytest.raises(RuntimeError, match="script failed"):
+                await anext(events)
 
-        assert type(engine.close_cause) is cause
+        assert engine.close_cause is failure
+
+    async def test_engine_exit_receives_the_cancellation_when_the_consumer_leaves(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        engine = ScriptedEngine(delays_ms=(0, 60_000))
+        host = hook_host(engine, RecordAnswer)
+
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
+            await anext(events)
+
+        assert type(engine.close_cause) is asyncio.CancelledError
 
     async def test_the_engine_stops_sixteen_events_ahead_plus_the_one_it_holds(
         self, identity: Identity, hook_host: HookHostFactory
@@ -1152,6 +1163,27 @@ class TestRunIsolation:
             restored = execution_identity()
 
         assert (acting, restored) == (identity, consumer)
+
+    async def test_keeps_a_cancellation_that_arrives_while_the_run_closes(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        close_gate = asyncio.Event()
+        engine = ScriptedEngine(delays_ms=(0, 60_000), close_gate=close_gate)
+        host = hook_host(engine, RecordAnswer)
+
+        async def read_first_event() -> None:
+            async with host.run_stream(_AGENT, "prompt", identity=identity) as events:
+                await anext(events)
+
+        async with host:
+            task = asyncio.create_task(read_first_event())
+            await engine.started.wait()
+            await anyio.wait_all_tasks_blocked()
+            task.cancel()
+            close_gate.set()
+            await asyncio.wait({task}, timeout=5)
+
+        assert task.cancelled()
 
 
 class TestOrderInStream:

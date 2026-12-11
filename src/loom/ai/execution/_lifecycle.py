@@ -989,17 +989,17 @@ class AgentHost:
                     self._drive(slot, callbacks, prompt, output_type, resolved_state, outbox)
                 ),
                 events=events,
-                callbacks=callbacks,
+                wind_down_s=callbacks.wind_down_s,
+                log_fields=callbacks.log_fields,
             )
-            cancelled: asyncio.CancelledError | None = None
             try:
                 with ExecutionScope(identity):
                     yield run
-            except asyncio.CancelledError as exc:
-                cancelled = exc
+            except BaseException:
+                await run.settle()
                 raise
-            finally:
-                await run.settle(cancelled)
+            if (held := await run.settle()) is not None:
+                raise held
 
     async def _drive(
         self,
