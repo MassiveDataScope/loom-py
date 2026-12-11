@@ -45,10 +45,7 @@ from typing import Any
 
 import yaml
 
-import loom.http.fastapi.app  # noqa: F401
-from loom.composition import create_app
-from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.http.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.app import create_app
 
 SENTINEL = "AGENTS_ONLY_APP_OK"
 _ENGINE_NAME = "agentsonly-fake"
@@ -100,10 +97,18 @@ ENGINE = EntryPoint(_ENGINE_NAME, f"{__name__}:_EngineProvider", _GROUP)
 
 
 def _write_project(root: Path) -> str:
-    """Write the ``agentsonly`` package, one agent artifact and the YAML config."""
+    """Write the package, its engine registration, one agent and the YAML config."""
     package = root / "agentsonly"
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
+    dist_info = root / "agentsonly-0.1.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: agentsonly\nVersion: 0.1.0\n", encoding="utf-8"
+    )
+    (dist_info / "entry_points.txt").write_text(
+        f"[{ENGINE.group}]\n{ENGINE.name} = {ENGINE.value}\n", encoding="utf-8"
+    )
     agents = root / "agents"
     agents.mkdir()
     (agents / f"{_AGENT}.yaml").write_text(yaml.safe_dump(_AGENT_SPEC), encoding="utf-8")
@@ -126,6 +131,7 @@ def _write_project(root: Path) -> str:
 
 
 def _assert_block_effective() -> None:
+    """Verify the blocked dependency prevents loading the SQLAlchemy store schema."""
     try:
         import loom.stores.sqlalchemy.schema  # noqa: F401
     except ModuleNotFoundError:
@@ -134,10 +140,11 @@ def _assert_block_effective() -> None:
 
 
 def main(root: Path) -> int:
+    """Run the agents-only boot probe in a fresh interpreter."""
     try:
         config_path = _write_project(root)
-        installed = InstalledEntryPoints.read().with_entries(ENGINE)
-        app = create_app(config_path, runtime=FastAPIRuntime(), installed=installed)
+        sys.path.insert(0, str(root))
+        app = create_app(config_path)
         if app is None:
             raise RuntimeError("create_app returned no application")
         _assert_block_effective()
