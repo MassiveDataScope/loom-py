@@ -391,6 +391,7 @@ class TestStreaming:
             )
 
         results = SseBody(response.text).rpc_results()
+        assert response.headers["x-accel-buffering"] == "no"
         assert [result["kind"] for result in results] == [
             "task",
             "artifact-update",

@@ -42,3 +42,31 @@ class HeldReplay:
         await self.release.wait()
         for event in self.after:
             yield event
+
+
+@dataclass(slots=True)
+class ResponseBody:
+    """An ASGI ``send`` recording each body message, as a server would put it on the wire.
+
+    Attributes:
+        chunks: The body of every ``http.response.body`` message, in order.
+        pinged: Set once :attr:`pings_wanted` comment pings were sent.
+    """
+
+    pings_wanted: int
+    chunks: list[bytes] = field(default_factory=list)
+    pinged: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def __call__(self, message: dict[str, Any]) -> None:
+        """Record *message*'s body, if it carries one."""
+        if message["type"] != "http.response.body":
+            return
+        self.chunks.append(message["body"])
+        if self.chunks.count(b": ping\n\n") >= self.pings_wanted:
+            self.pinged.set()
+
+    @staticmethod
+    async def never_disconnects() -> dict[str, Any]:
+        """An ASGI ``receive`` whose client stays for the whole test."""
+        await asyncio.Event().wait()
+        return {"type": "http.disconnect"}

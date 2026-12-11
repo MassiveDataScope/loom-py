@@ -1,8 +1,8 @@
 """The A2A methods themselves: ``message/send``, ``message/stream``, the rest.
 
 One handler per method, over :class:`~loom.ai.execution.AgentHost`, reusing
-the pure event projection of :mod:`loom.ai.a2a.events`. The heartbeat race
-comes from :mod:`loom.http.fastapi.agents.transport`, shared with the HTTP
+the pure event projection of :mod:`loom.ai.a2a.events`. The stream is
+:class:`~loom.http.fastapi.sse.EventStreamResponse`, shared with the HTTP
 surface; the run and its span from
 :meth:`~loom.ai.execution.AgentHost.projected_run`.
 
@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 from uuid import uuid4
 
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import Response
 
 from loom.ai.a2a.events import A2AEventProjector, TaskState
 from loom.ai.abc import CONVERSATION_ID_MAX_LENGTH, ErrorEvent
@@ -43,12 +43,11 @@ from loom.http.fastapi.a2a.rpc import (
     unsupported_error,
 )
 from loom.http.fastapi.agents.response import AgentJSONResponse
-from loom.http.fastapi.agents.transport import HEARTBEAT_MS, with_heartbeats
+from loom.http.fastapi.sse import EventStreamResponse
 from loom.http.json import ENCODER
 
 _logger = logging.getLogger(__name__)
 
-_MEDIA_TYPE_SSE: Final[str] = "text/event-stream"
 
 _DATA_PREFIX: Final[bytes] = b"data: "
 _FRAME_SUFFIX: Final[bytes] = b"\n\n"
@@ -285,15 +284,14 @@ class A2AMethods:
                 ):
                     yield frame
 
-        return StreamingResponse(_framed(), media_type=_MEDIA_TYPE_SSE)
+        return EventStreamResponse(_framed())
 
     def _run_frames(
         self, call: Call, prompt: str, *, task_id: str, context_id: str
     ) -> AsyncIterator[bytes]:
-        """Project one run onto A2A frames, heartbeats and terminal failure included.
+        """Project one run onto A2A frames, terminal failure included.
 
-        The run is entered and left by the task consuming the frames;
-        heartbeats relay the run's events inside it.
+        The run is entered and left by the task consuming the frames.
         """
         projector = A2AEventProjector(
             task_id=task_id, context_id=context_id, max_steps=call.agent.max_steps
@@ -313,9 +311,7 @@ class A2AMethods:
                     call.agent.name, prompt, identity=call.identity, conversation_id=context_id
                 ) as events:
                     projected_events = self.host.projected_events(call.agent.name, events)
-                    async for frame in with_heartbeats(
-                        _projected(projected_events), heartbeat_ms=HEARTBEAT_MS
-                    ):
+                    async for frame in _projected(projected_events):
                         yield frame
             except Exception as exc:
                 _logger.warning(AiEvent.STREAM_FAILED, exc_info=exc)

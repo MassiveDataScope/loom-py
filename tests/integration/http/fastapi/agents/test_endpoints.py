@@ -994,7 +994,7 @@ class TestStream:
     async def test_emits_the_frames_in_order_when_the_identity_is_valid(
         self, agent_app: AgentAppFactory
     ) -> None:
-        """An SSE response whose frames arrive in script order, ending in the terminal event."""
+        """An unbuffered SSE response whose frames arrive in script order, terminal event last."""
         engine = ScriptedEngine(script=self._script())
         async with agent_app(engines={AGENT: engine}) as served:
             response = await served.client.post(
@@ -1003,8 +1003,9 @@ class TestStream:
 
             assert (
                 response.headers["content-type"].split(";")[0],
+                response.headers["x-accel-buffering"],
                 SseBody(response.text).names(),
-            ) == ("text/event-stream", ["text_delta", "final"])
+            ) == ("text/event-stream", "no", ["text_delta", "final"])
 
     async def test_responds_401_when_it_fails_before_the_first_byte(
         self, agent_app: AgentAppFactory

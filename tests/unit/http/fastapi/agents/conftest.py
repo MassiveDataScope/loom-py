@@ -40,7 +40,7 @@ def cancel_mid_stream(identity: Identity) -> MidStreamCancel:
 
     async def consume(engine: ScriptedEngine, seen: asyncio.Event) -> None:
         async with engine.run_stream("prompt", identity=identity) as events:
-            async for _frame in stream_sse(events, heartbeat_ms=1000):
+            async for _frame in stream_sse(events):
                 seen.set()
 
     async def cancel(engine: ScriptedEngine) -> set[asyncio.Task[Any]]:

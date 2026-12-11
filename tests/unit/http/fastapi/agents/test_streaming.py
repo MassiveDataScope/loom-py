@@ -10,7 +10,6 @@ the frame bytes: the constructor is the claim.
 from __future__ import annotations
 
 import asyncio
-from contextlib import aclosing
 from decimal import Decimal
 
 import pytest
@@ -27,11 +26,12 @@ from loom.ai.abc import (
 from loom.ai.errors import AgentRunErrorCode
 from loom.ai.event import AiEvent
 from loom.http.fastapi.agents.streaming import encode_sse_event, stream_sse
+from loom.http.fastapi.sse import EventStreamResponse
 from loom.testing import make
 from tests.helpers.ai import EventReplay, ScriptedEngine, TimeoutWithContext
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.sse import SseBody
-from tests.unit.http.fastapi.agents.doubles import HeldReplay, MidStreamCancel
+from tests.unit.http.fastapi.agents.doubles import HeldReplay, MidStreamCancel, ResponseBody
 
 _USAGE = AgentUsage(
     input_tokens=1840,
@@ -108,9 +108,6 @@ _FRAME_IDS = [
 
 _DELTA = TextDeltaEvent(text="a")
 
-_QUIET_MS = 15_000
-"""A heartbeat interval no test run stays silent for."""
-
 _FAILING_RUN = EventReplay(
     (TextDeltaEvent(text="Demand rose "),), RuntimeError("provider exploded")
 )
@@ -143,9 +140,7 @@ class TestTermination:
     async def test_ends_at_the_single_terminal_frame(
         self, terminal: AgentEvent, names: list[str]
     ) -> None:
-        body = await SseBody.from_stream(
-            stream_sse(aiter(EventReplay((_DELTA, terminal, _DELTA))), heartbeat_ms=_QUIET_MS)
-        )
+        body = await SseBody.from_stream(stream_sse(aiter(EventReplay((_DELTA, terminal, _DELTA)))))
 
         assert body.names() == names
 
@@ -154,14 +149,14 @@ class TestInBandFailure:
     """A failure after the first byte can only travel in-band (FR-032)."""
 
     async def test_ends_with_an_error_frame_when_it_fails_after_the_first_delta(self) -> None:
-        body = await SseBody.from_stream(stream_sse(aiter(_FAILING_RUN), heartbeat_ms=_QUIET_MS))
+        body = await SseBody.from_stream(stream_sse(aiter(_FAILING_RUN)))
 
         assert body.names() == ["text_delta", "error"]
 
     async def test_logs_the_failure_with_its_exception(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        await SseBody.from_stream(stream_sse(aiter(_FAILING_RUN), heartbeat_ms=_QUIET_MS))
+        await SseBody.from_stream(stream_sse(aiter(_FAILING_RUN)))
 
         assert CapturedLog(caplog).exception_types(AiEvent.STREAM_FAILED) == [RuntimeError]
 
@@ -169,14 +164,16 @@ class TestInBandFailure:
         """The HTTP encoding keeps the code a deployment subclass carries."""
         failing = EventReplay((_DELTA,), TimeoutWithContext("sql_analytics"))
 
-        body = await SseBody.from_stream(stream_sse(aiter(failing), heartbeat_ms=_QUIET_MS))
+        body = await SseBody.from_stream(stream_sse(aiter(failing)))
 
         assert body.frame("error")["code"] == "TOOL_TIMEOUT"
 
 
-class TestHeartbeats:
+class TestResponse:
+    """The response relays each frame unchanged and pings with a comment frame in silences."""
+
     async def test_pings_through_a_silence_then_relays_what_follows_in_order(self) -> None:
-        """Each silent interval sends a ping; the run's next events still arrive, in order."""
+        """Each frame is one body message; the ping is ``: ping``; the end is an empty body."""
         run = HeldReplay(
             before=(TextDeltaEvent(text="first"),),
             after=(
@@ -184,18 +181,26 @@ class TestHeartbeats:
                 FinalEvent(output={"answer": "42"}, usage=_USAGE),
             ),
         )
-        async with (
-            aclosing(stream_sse(aiter(run), heartbeat_ms=20)) as frames,
-            asyncio.timeout(0.5),
-        ):
-            during = (await anext(frames), await anext(frames), await anext(frames))
-            run.release.set()
-            after = [frame async for frame in frames]
+        response = EventStreamResponse(stream_sse(aiter(run)))
+        response.ping_interval = 0.02
+        body = ResponseBody(pings_wanted=2)
 
-        assert (during, after) == (
-            (b'event: text_delta\ndata: {"text":"first"}\n\n', b": ping\n\n", b": ping\n\n"),
-            [b'event: text_delta\ndata: {"text":"second"}\n\n', _FINAL_FRAME],
-        )
+        async with asyncio.timeout(1):
+            served = asyncio.create_task(
+                response({"type": "http"}, ResponseBody.never_disconnects, body)
+            )
+            await body.pinged.wait()
+            run.release.set()
+            await served
+
+        assert body.chunks == [
+            b'event: text_delta\ndata: {"text":"first"}\n\n',
+            b": ping\n\n",
+            b": ping\n\n",
+            b'event: text_delta\ndata: {"text":"second"}\n\n',
+            _FINAL_FRAME,
+            b"",
+        ]
 
 
 class TestCancellation:

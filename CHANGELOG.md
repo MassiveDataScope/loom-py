@@ -74,6 +74,24 @@
 - **checks:** `CompositionCheck` rejects an invalid id at construction. Deploy
   reports list each configuration path once under `checked` or `skipped`, even
   when several installed check sets or composition checks share it.
+- **http:** the agent and A2A streams are served by `sse-starlette`, a new
+  dependency of the `rest` extra, through
+  `loom.http.fastapi.sse.EventStreamResponse`. loom no longer keeps its own
+  connection, heartbeat or disconnect machinery: `with_heartbeats`,
+  `HEARTBEAT_MS` and `HEARTBEAT_FRAME` are removed from
+  `loom.http.fastapi.agents.transport`, and `stream_sse(events)` no longer
+  takes `heartbeat_ms`.
+  - The frames are the same bytes, and a silence still sends the comment frame
+    `: ping` every 15 s. The responses also carry `Cache-Control: no-store`
+    and `X-Accel-Buffering: no`, so a proxy does not buffer the stream.
+  - Importing `sse-starlette` wraps `uvicorn`'s exit handler, so open streams end
+    when the server starts to shut down. Call
+    `sse_starlette.sse.AppStatus.disable_automatic_graceful_drain()` to opt out.
+  - The output hook's guarantee against a client that leaves does not depend on
+    the transport: it lives in the agent turn.
+  **Migration:** drop `heartbeat_ms=` from `stream_sse` calls, and return
+  `EventStreamResponse(frames)` where a `StreamingResponse` relayed
+  `with_heartbeats(frames)`.
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
