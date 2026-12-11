@@ -1,12 +1,13 @@
-"""Engine and provider resolution for the AI pillar.
+"""What loom asks of a resolved engine plugin, and of a provider's SDK and settings.
 
-Resolves the configured engine through :mod:`loom.core.plugins.entrypoints`
-(group ``loom.ai.engines``, duplicates rejected) and offers the two
-helpers engines use to fail fast on missing provider SDKs and settings.
+:meth:`loom.ai.config.AiConfig.resolve_engine_plugin` resolves the configured
+engine (group ``loom.ai.engines``, duplicates rejected); this module holds what
+it does with the loaded object, the structural reads of the resolved plugin,
+and the two helpers engines use to fail fast on missing provider SDKs and settings.
 
-This module never imports a concrete engine: the entry point is loaded by
-name and the handshake is a ``getattr`` on the loaded object, never an
-``isinstance`` check, so the contract stays structural.
+This module never imports a concrete engine: the handshake is a ``getattr`` on
+the loaded object, never an ``isinstance`` check, so the contract stays
+structural.
 """
 
 from __future__ import annotations
@@ -24,13 +25,7 @@ from loom.ai.abc import AgentEnginePlugin, NativeToolSupport
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.inference import InferenceTarget
-from loom.core.plugins.entrypoints import (
-    ApiVersionMismatchError,
-    ApiVersionRequirement,
-    DuplicateEntryPointError,
-    EntryPointNotFoundError,
-    load_entry_point,
-)
+from loom.core.plugins.entrypoints import ApiVersionMismatchError, ApiVersionRequirement
 from loom.core.plugins.optional import MissingExtraError, import_optional
 
 _logger = logging.getLogger(__name__)
@@ -48,41 +43,6 @@ _ENGINE_API_REQUIREMENT = ApiVersionRequirement(
     attribute=ENGINE_API_ATTRIBUTE,
     supported=SUPPORTED_ENGINE_APIS,
 )
-
-
-def resolve_engine_plugin(name: str) -> AgentEnginePlugin:
-    """Resolve the engine provider registered under ``name``.
-
-    Loads the entry point in group ``loom.ai.engines`` with duplicates
-    rejected, instantiates it when it targets a class, and verifies the
-    :data:`ENGINE_API_ATTRIBUTE` handshake via ``getattr`` on the resulting
-    object, so an engine declaring its version in ``__init__`` is accepted.
-
-    Args:
-        name: Entry-point name from ``ai.engine``.
-
-    Returns:
-        The provider instance, handshake verified.
-
-    Raises:
-        AgentCompilationError: With ``ENGINE_NOT_FOUND`` (listing the
-            installed engines), ``ENGINE_DUPLICATE`` (listing every claiming
-            distribution) or ``ENGINE_API_MISMATCH`` (missing or unsupported
-            handshake version).
-    """
-    try:
-        loaded = load_entry_point(ENGINE_ENTRY_POINT_GROUP, name, on_duplicate="error")
-    except DuplicateEntryPointError as exc:
-        raise AgentCompilationError(
-            [AgentErrorCode.ENGINE_DUPLICATE.issue(component=name, distributions=exc.distributions)]
-        ) from exc
-    except EntryPointNotFoundError as exc:
-        raise AgentCompilationError(
-            [AgentErrorCode.ENGINE_NOT_FOUND.issue(component=name, available=exc.available)]
-        ) from exc
-    provider = loaded() if isinstance(loaded, type) else loaded
-    _verify_engine_api(name, provider)
-    return cast(AgentEnginePlugin, provider)
 
 
 def require_provider_sdk(provider: str, module: str, extra: str) -> ModuleType:
@@ -132,6 +92,30 @@ def require_provider_setting(provider: str, setting: str, value: object | None) 
         raise AgentCompilationError(
             [AgentErrorCode.PROVIDER_SETTING_MISSING.issue(component=provider, setting=setting)]
         )
+
+
+def engine_plugin_from(name: str, loaded: object) -> AgentEnginePlugin:
+    """Return the engine plugin an entry point of the engine group loaded.
+
+    A class is instantiated with no arguments and anything else is used as is;
+    the :data:`ENGINE_API_ATTRIBUTE` handshake is then read with ``getattr`` on
+    the resulting object, so an engine declaring its version in ``__init__`` is
+    accepted.
+
+    Args:
+        name: Engine name, for the error that names the offender.
+        loaded: What the entry point's ``load()`` returned.
+
+    Returns:
+        The plugin instance, handshake verified.
+
+    Raises:
+        AgentCompilationError: With ``ENGINE_API_MISMATCH`` when the handshake
+            version is missing or unsupported.
+    """
+    plugin = loaded() if isinstance(loaded, type) else loaded
+    _verify_engine_api(name, plugin)
+    return cast("AgentEnginePlugin", plugin)
 
 
 def _verify_engine_api(name: str, provider: object) -> None:
@@ -185,7 +169,8 @@ def engine_native_tool_support(provider: object) -> NativeToolSupport | None:
 
     Example::
 
-        support = engine_native_tool_support(resolve_engine_plugin("pydantic-ai"))
+        provider = config.resolve_engine_plugin(installed=installed)
+        support = engine_native_tool_support(provider)
     """
     return cast("NativeToolSupport | None", getattr(provider, "native_tool_support", None))
 
@@ -236,7 +221,8 @@ def engine_client_factories(
 
     Example::
 
-        mcp, a2a = engine_client_factories(resolve_engine_plugin("pydantic-ai"))
+        provider = config.resolve_engine_plugin(installed=installed)
+        mcp, a2a = engine_client_factories(provider)
     """
     mcp = cast("McpClientFactory | None", getattr(provider, "mcp_client_factory", None))
     a2a = cast("A2AClientFactory | None", getattr(provider, "a2a_client_factory", None))
@@ -249,9 +235,9 @@ def configure_engine_mcp_connect_timeout(provider: object, seconds: float) -> No
     Read structurally with ``getattr``, the same optional shape as
     ``engine_client_factories``: an engine that declares no
     ``configure_mcp_connect_timeout`` method is silently left at its own
-    default. :func:`resolve_engine_plugin` constructs every provider with
-    no arguments, so ``ai.startup_timeout_ms`` can only reach the engine
-    after resolution, through this call.
+    default. :func:`engine_plugin_from` constructs every provider with no
+    arguments, so ``ai.startup_timeout_ms`` can only reach the engine after
+    resolution, through this call.
 
     Args:
         provider: Engine provider resolved from the entry point group.

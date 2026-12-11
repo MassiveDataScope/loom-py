@@ -1,6 +1,6 @@
 """Self-description of a live application (US7, T152-T153).
 
-Drives :func:`loom.http.fastapi.app.create_app` over a temporary project
+Drives ``create_app``, serving FastAPI, over a temporary project
 whose ``ai:`` section declares three agents, then asks the resulting app to
 describe itself through ``describe_fastapi_app``.  Two properties are under
 test:
@@ -30,7 +30,7 @@ from fastapi import FastAPI
 from loom.ai.describe import AGENTS_CONTRIBUTOR, AGENTS_SECTION, describe_agents
 from loom.http.fastapi.app import create_app, describe_fastapi_app
 from loom.http.fastapi.runtime import _AGENTS_CONTRIBUTOR, _AGENTS_SECTION
-from tests.helpers.agent_entry_points import ENGINE_NAME
+from tests.helpers.agent_entry_points import ENGINE_NAME, CreateAiApp
 
 _APP_MODULE = "loom_aidescribe_fixture_app"
 
@@ -296,10 +296,9 @@ def _walk_keys(value: Any) -> Iterator[str]:
 
 
 @pytest.fixture
-def described_app(tmp_path: Path, fake_engine: None) -> FastAPI:
+def described_app(tmp_path: Path, create_ai_app: CreateAiApp) -> FastAPI:
     """Build the three-agent application whose description is under test."""
-    del fake_engine
-    return create_app(_write_project(tmp_path))
+    return create_ai_app(_write_project(tmp_path))
 
 
 @pytest.fixture

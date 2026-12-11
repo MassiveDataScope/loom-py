@@ -11,6 +11,7 @@ from typing import Any, Final, Protocol, cast
 
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.errors import InvalidUse
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.plugins.optional import import_optional
 from loom.etl._uri import is_cloud_path
 from loom.etl.checkpoint import CheckpointStore, FsspecTempCleaner, TempCleaner
@@ -148,11 +149,13 @@ def make_client_executor(
 class _AgentsIsland(Protocol):
     """What :data:`_AGENTS_ISLAND` publishes."""
 
-    def agent_runner(self, context: ConfigContext, *, root: Path) -> AgentBatchRunner: ...
+    def agent_runner(
+        self, context: ConfigContext, *, root: Path, installed: InstalledEntryPoints
+    ) -> AgentBatchRunner: ...
 
 
 def make_agent_runner(
-    context: ConfigContext, root: Path, *, engine: StorageEngine
+    context: ConfigContext, root: Path, *, engine: StorageEngine, installed: InstalledEntryPoints
 ) -> AgentBatchRunner | None:
     """Build the agent runner of the config's ``ai:`` section, or return ``None``.
 
@@ -164,6 +167,8 @@ def make_agent_runner(
         context: Config the runner was built from.
         root: Directory holding the YAML; ``ai.root`` resolves against it.
         engine: The engine of the run (see :func:`resolve_engine`).
+        installed: The entry points of the root; the runner resolves its AI
+            engine among them.
 
     Returns:
         The runner, or ``None`` when the config declares no ``ai:`` section.
@@ -176,7 +181,7 @@ def make_agent_runner(
     if engine is not StorageEngine.POLARS:
         return UnservedAgents(engine)
     island = cast(_AgentsIsland, import_optional(_AGENTS_ISLAND, extra="etl-polars"))
-    return island.agent_runner(context, root=root)
+    return island.agent_runner(context, root=root, installed=installed)
 
 
 def agents_for_engine(

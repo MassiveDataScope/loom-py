@@ -172,6 +172,30 @@
   `project.catalog.resolve_plugin(key, default=name)`. To build a plugin by its name
   alone, without the store messages:
   `installed.load(PLUGIN_ENTRY_POINT_GROUP, name, on_duplicate="error")()`.
+- **ai:** the engine plugin resolves from an `InstalledEntryPoints`, and the loose
+  reader of the `loom.ai.engines` group is gone.
+  - `resolve_engine_plugin(name)` (`loom.ai.registry`) is replaced by
+    `AiConfig.resolve_engine_plugin(installed=...)`, which resolves the engine
+    `ai.engine` names, with the same handshake and the same errors.
+  - `engine_plugin_from(name, loaded)` (`loom.ai.registry`) is new and public: the
+    plugin an engine entry point loaded, a class instantiated with no arguments,
+    handshake verified.
+  - `build_agent_host(config, root=...)` requires `engine_plugin`; it no longer
+    resolves `config.engine` itself.
+  - `PolarsAgentRunner(config, root=...)` requires `engine_plugin`, the callable
+    building the plugin of each host. `ETLRunner.from_yaml` and the other
+    constructors pass the engine of their own `installed`.
+  - `loom.ai.etl.agent_runner(context, root=...)` requires the keyword `installed`.
+
+  **Migration:** `ai_config.resolve_engine_plugin(installed=InstalledEntryPoints.read())`,
+  or the `installed` of the `Project` at hand, and pass the result as
+  `build_agent_host(..., engine_plugin=...)`. For a runner built by hand, call
+  `loom.ai.etl.agent_runner(context, root=..., installed=InstalledEntryPoints.read())`:
+  it returns the runner `ETLRunner.from_yaml` builds. That runner pickles until it
+  has compiled an agent (`validate`, `version` or `map` make it hold the compiled
+  plans, which do not pickle), and only when the entry point of the configured
+  engine and its target pickle themselves. A callable that holds an
+  `InstalledEntryPoints` does not pickle, and neither does a lambda.
 - **plugins:** `check_api_version(obj, requirement)` is now the method
   `ApiVersionRequirement.check(obj)`, with the same contract.
   **Migration:** call `requirement.check(plugin)`.

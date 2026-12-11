@@ -70,7 +70,7 @@ class PydanticAIEnginePlugin:
     Every MCP toolset this provider builds starts at
     :data:`~loom.ai.engines.pydantic_ai._mcp.DEFAULT_MCP_CONNECT_TIMEOUT_SECONDS`
     for its connection and ``initialize`` handshake, because
-    :func:`~loom.ai.registry.resolve_engine_plugin` constructs this class
+    :meth:`~loom.ai.config.AiConfig.resolve_engine_plugin` constructs this class
     with no arguments. The composition root instead calls
     :meth:`configure_mcp_connect_timeout` once it has read
     ``ai.startup_timeout_ms``.

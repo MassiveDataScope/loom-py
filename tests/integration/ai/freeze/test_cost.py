@@ -32,7 +32,9 @@ from typing import Any
 
 import pytest
 
+from tests.helpers.agent_entry_points import installed_with_engine
 from tests.helpers.aws_island import FakeAwsIsland
+from tests.helpers.installed import environment_entry_points
 
 # fastmcp lives in the optional 'mcp-tests' group; skip before anything that imports it.
 pytest.importorskip("fastmcp", reason="fastmcp is not installed: uv sync --group mcp-tests")
@@ -40,7 +42,6 @@ pytest.importorskip("fastmcp", reason="fastmcp is not installed: uv sync --group
 import yaml  # noqa: E402
 from httpcore2._backends.auto import AutoBackend  # noqa: E402
 
-from loom.ai import registry  # noqa: E402
 from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin, _mcp  # noqa: E402
 from loom.ai.engines.pydantic_ai import _transport as _transport  # noqa: E402
 from loom.ai.errors import AgentRunErrorCode  # noqa: E402
@@ -328,7 +329,6 @@ def _function_with_a_spare_server(
     """T06's function, plus an agent no use case or job reaches, granted a second server."""
     monkeypatch.setattr(_transport, "time", _WallClock())
     provider = PydanticAIEnginePlugin(model_resolver=_Model().model)
-    monkeypatch.setattr(registry, "resolve_engine_plugin", lambda name: provider)
     path = Path(_write_project(tmp_path, server.url, trigger, agents=True))
     config = yaml.safe_load(path.read_text(encoding="utf-8"))
     spare_server = {"url": spare.url, "timeout_ms": 5000, "auth": {"kind": _TOKEN_KIND}}
@@ -340,7 +340,12 @@ def _function_with_a_spare_server(
     spec |= {"name": "idle", "capabilities": [grant]}
     (agents / "idle.yaml").write_text(yaml.safe_dump(spec), encoding="utf-8")
     function = "worker" if trigger == "jobs" else None
-    return create_app(str(path), runtime=LambdaRuntime(function=function), environment="test")
+    return create_app(
+        str(path),
+        runtime=LambdaRuntime(function=function),
+        environment="test",
+        installed=installed_with_engine("pydantic-ai", provider),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -403,7 +408,12 @@ def probe_function(
             monkeypatch.setenv(probe.CURSOR_KEY_VARIABLE, _CURSOR_KEY)
             monkeypatch.setenv("A3_JWT_SECRET", _PROBE_SECRET)
             config = probe.project(tmp_path, server.url)
-            handler = create_app(str(config), runtime=LambdaRuntime(), environment="test")
+            handler = create_app(
+                str(config),
+                runtime=LambdaRuntime(),
+                environment="test",
+                installed=environment_entry_points().with_entries(probe.ENGINE),
+            )
             stack.callback(handler.close)
             return _ProbeFunction(server, handler, clock, capsys)
 

@@ -23,7 +23,6 @@ from loom.ai.etl._frames import answers_frame, no_answers, prompt_rows, require_
 from loom.ai.etl._ledger import SpendLedger
 from loom.ai.etl._validation import validation_issues
 from loom.ai.execution import AgentHost
-from loom.ai.registry import resolve_engine_plugin
 from loom.core.errors import InvalidValue, UnknownKey
 from loom.core.model import loom_type
 from loom.etl.ports.contracts import AgentIssue
@@ -46,8 +45,7 @@ class PolarsAgentRunner:
     Args:
         config: Parsed ``ai:`` section.
         root: Directory the artifact globs are resolved against.
-        engine_plugin: Builds the engine of each host; resolved
-            from ``config.engine`` when omitted.
+        engine_plugin: Builds the engine plugin of each host.
     """
 
     def __init__(
@@ -55,11 +53,11 @@ class PolarsAgentRunner:
         config: AiConfig,
         *,
         root: Path,
-        engine_plugin: Callable[[], AgentEnginePlugin] | None = None,
+        engine_plugin: Callable[[], AgentEnginePlugin],
     ) -> None:
         self._config = config
         self._root = root
-        self._engine_plugin = engine_plugin or partial(resolve_engine_plugin, config.engine)
+        self._engine_plugin = engine_plugin
         self._compiled: dict[str, tuple[AgentPlan, ...]] = {}
 
     def validate(

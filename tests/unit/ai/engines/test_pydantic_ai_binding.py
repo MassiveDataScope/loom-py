@@ -17,6 +17,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.models.typesafe import TypeSafeModel
 
 from loom.ai.compiler import AgentPlan, CompiledInstruction
+from loom.ai.config import AiConfig
 from loom.ai.engines.pydantic_ai._models import SUPPORTED_PROVIDERS, resolve_model
 from loom.ai.engines.pydantic_ai._spec import build_agent_spec, build_output_type
 from loom.ai.engines.pydantic_ai.plugin import PydanticAIEnginePlugin
@@ -25,6 +26,8 @@ from loom.ai.inference import InferenceTarget
 from loom.core.config import ConfigError
 from loom.core.di import LoomContainer
 from loom.core.model.redaction import Dsn
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.testing import make
 from tests.helpers.pydantic_ai_engine import (
     STRICT_SCHEMA,
     NullDeps,
@@ -463,12 +466,13 @@ class TestInstructionsAndDescriptionKeywords:
 
 
 class TestEntryPoint:
-    def test_the_engine_resolves_by_entry_point_when_requested_by_name(self) -> None:
+    def test_the_engine_resolves_by_entry_point_when_requested_by_name(
+        self, installed: InstalledEntryPoints
+    ) -> None:
         """``ai.engine: pydantic-ai`` resolves, handshake included (FR-021)."""
         from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
-        from loom.ai.registry import resolve_engine_plugin
 
-        provider = resolve_engine_plugin("pydantic-ai")
+        provider = make(AiConfig, engine="pydantic-ai").resolve_engine_plugin(installed=installed)
 
         assert isinstance(provider, PydanticAIEnginePlugin)
         assert PydanticAIEnginePlugin.LOOM_AI_ENGINE_API == 2

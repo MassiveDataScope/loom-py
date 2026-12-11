@@ -12,6 +12,7 @@ from typing import Any
 import anyio
 import msgspec
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from loom.ai.abc import AgentEngine
@@ -22,14 +23,17 @@ from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
 from loom.ai.errors import AgentCompilationError, AgentCompilationIssue
 from loom.ai.execution import AgentHost
 from loom.ai.inference import InferenceTarget
+from loom.composition import create_app as compose_app
 from loom.core.di import LoomContainer
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.core.model.redaction import RedactedMap
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.use_case.registry import UseCaseRegistry
 from loom.http.fastapi.app import create_app
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.testing import make
 from tests.helpers.agent_apps import (
     AgentHostFactory,
@@ -37,7 +41,13 @@ from tests.helpers.agent_apps import (
     RemoteHostFactory,
     StdioHostFactory,
 )
-from tests.helpers.agent_entry_points import AiProjectWriter, JwtRestSection, StartIssues
+from tests.helpers.agent_entry_points import (
+    FAKE_ENGINE,
+    AiProjectWriter,
+    CreateAiApp,
+    JwtRestSection,
+    StartIssues,
+)
 from tests.helpers.agents import (
     AGENT,
     CANARY,
@@ -245,6 +255,18 @@ def jwt_rest(tmp_path: Path) -> JwtRestSection:
         return {"auth": {"jwt": {"algorithms": ["HS256"], **jwt, "secret_path": str(secret_path)}}}
 
     return build
+
+
+@pytest.fixture
+def create_ai_app(installed: InstalledEntryPoints) -> CreateAiApp:
+    """Build the FastAPI application of a configuration served by the in-process engine."""
+
+    def create(config_path: str) -> FastAPI:
+        return compose_app(
+            config_path, runtime=FastAPIRuntime(), installed=installed.with_entries(FAKE_ENGINE)
+        )
+
+    return create
 
 
 @pytest.fixture

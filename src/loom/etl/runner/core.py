@@ -273,7 +273,7 @@ class ETLRunner:
             dispatcher=dispatcher,
             extra_observers=extra_observers,
             config_context=context,
-            agents=make_agent_runner(context, config_dir(path), engine=engine),
+            agents=make_agent_runner(context, config_dir(path), engine=engine, installed=installed),
             installed=installed,
         )
 

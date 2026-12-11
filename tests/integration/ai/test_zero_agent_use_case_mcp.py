@@ -6,7 +6,7 @@ deployment whose only AI usage is ``Mcp()`` no longer has to ship a filler
 agent artifact it never runs. Every other empty-artifact deployment still
 aborts with ``AGENT_SPECS_MISSING``, exactly as before this train.
 
-Drives :func:`loom.http.fastapi.app.create_app` over a temporary project
+Drives ``create_app``, serving FastAPI, over a temporary project
 discovered by manifest, mirroring ``tests/integration/ai/test_agent_specs_source.py``.
 The engine entry point is faked in-process and the app lifespan is never
 entered: no provider SDK, no network, no credential.
@@ -24,8 +24,7 @@ import yaml
 
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.engine.executor import UseCaseExecutor
-from loom.http.fastapi.app import create_app
-from tests.helpers.agent_entry_points import ENGINE_NAME
+from tests.helpers.agent_entry_points import ENGINE_NAME, CreateAiApp
 
 _APP_MODULE = "loom_zeroagentmcp_fixture_app"
 _MANIFEST_MODULE = "loom_zeroagentmcp_fixture_manifest"
@@ -116,24 +115,25 @@ def _codes(failure: AgentCompilationError) -> tuple[AgentErrorCode, ...]:
 class TestOnlyMcpWithNoAgentArtefacts:
     """``ai.mcp_servers`` populated, zero artifacts, one use case declaring ``Mcp()``."""
 
-    @pytest.mark.usefixtures("fake_engine")
-    def test_starts_when_a_use_case_declares_the_marker(self, tmp_path: Path) -> None:
+    def test_starts_when_a_use_case_declares_the_marker(
+        self, tmp_path: Path, create_ai_app: CreateAiApp
+    ) -> None:
         config_path = _write_project(tmp_path, declares_use_case=True)
 
-        create_app(config_path)  # no raise: D1 tolerates the empty artifact set
+        create_ai_app(config_path)  # no raise: D1 tolerates the empty artifact set
 
-    @pytest.mark.usefixtures("fake_engine")
-    def test_still_aborts_with_no_use_case_declaring_it(self, tmp_path: Path) -> None:
+    def test_still_aborts_with_no_use_case_declaring_it(
+        self, tmp_path: Path, create_ai_app: CreateAiApp
+    ) -> None:
         config_path = _write_project(tmp_path, declares_use_case=False)
 
         with pytest.raises(AgentCompilationError) as failure:
-            create_app(config_path)
+            create_ai_app(config_path)
 
         assert AgentErrorCode.AGENT_SPECS_MISSING in _codes(failure.value)
 
-    @pytest.mark.usefixtures("fake_engine")
     def test_an_unknown_server_dies_as_marker_unknown_not_as_server_unknown(
-        self, tmp_path: Path
+        self, tmp_path: Path, create_ai_app: CreateAiApp
     ) -> None:
         """``MarkerDeclarations.verify`` catches the unknown name before
         ``compile_mcp_capability`` sees it: ``MCP_SERVER_UNKNOWN`` never appears."""
@@ -145,15 +145,17 @@ class TestOnlyMcpWithNoAgentArtefacts:
         Path(config_path).write_text(yaml.safe_dump(broken_config), encoding="utf-8")
 
         with pytest.raises(AgentCompilationError) as failure:
-            create_app(config_path)
+            create_ai_app(config_path)
 
         codes = _codes(failure.value)
         assert AgentErrorCode.MCP_MARKER_UNKNOWN in codes
         assert AgentErrorCode.MCP_SERVER_UNKNOWN not in codes
 
-    @pytest.mark.usefixtures("fake_engine")
     def test_create_app_actually_calls_bind_mcp_resolver(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        create_ai_app: CreateAiApp,
     ) -> None:
         """H4: pins the ``create_app`` call site itself, not just the function it calls.
 
@@ -174,6 +176,6 @@ class TestOnlyMcpWithNoAgentArtefacts:
         monkeypatch.setattr(UseCaseExecutor, "bind_mcp_resolver", _recording_bind)
         config_path = _write_project(tmp_path, declares_use_case=True)
 
-        create_app(config_path)
+        create_ai_app(config_path)
 
         assert calls, "create_app never called UseCaseExecutor.bind_mcp_resolver"

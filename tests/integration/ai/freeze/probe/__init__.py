@@ -45,6 +45,7 @@ import os
 import time
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
+from importlib.metadata import EntryPoint
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Final
@@ -54,7 +55,6 @@ from httpcore2._backends.auto import AutoBackend
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 
-from loom.ai import registry
 from loom.ai.abc import AgentHandle, McpHandle
 from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin, _mcp
 from loom.core.command import Command
@@ -197,6 +197,9 @@ _PROVIDER = PydanticAIEnginePlugin(
     model_resolver=lambda target: FunctionModel(_respond, stream_function=_stream)
 )
 
+ENGINE: Final = EntryPoint("pydantic-ai", f"{__name__}:_PROVIDER", "loom.ai.engines")
+"""The scripted engine, registered under the name the configuration asks for."""
+
 
 def patches() -> list[tuple[object, str, object]]:
     """``(target, attribute, value)`` for each patch the probe needs, not yet applied."""
@@ -217,7 +220,6 @@ def patches() -> list[tuple[object, str, object]]:
     return [
         (AutoBackend, "connect_tcp", counted_connect),
         (_mcp._ToolsetSession, "list_tools", timed_listing),
-        (registry, "resolve_engine_plugin", lambda name: _PROVIDER),
     ]
 
 
@@ -304,11 +306,13 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(name)
     if not _HANDLER:
         from loom.composition import create_app
+        from loom.core.plugins.entrypoints import InstalledEntryPoints
         from loom.serverless.aws.lambda_ import LambdaRuntime
 
         install()
         auth = json.loads(os.environ.get("A3_MCP_AUTH", "null"))
         directory = Path(os.environ.get("A3_DIRECTORY", "/tmp/a3"))  # noqa: S108
         config = project(directory, os.environ["A3_MCP_URL"], auth=auth)
-        _HANDLER.append(create_app(str(config), runtime=LambdaRuntime()))
+        installed = InstalledEntryPoints.read().with_entries(ENGINE)
+        _HANDLER.append(create_app(str(config), runtime=LambdaRuntime(), installed=installed))
     return _HANDLER[0]
