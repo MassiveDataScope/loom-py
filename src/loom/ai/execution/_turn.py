@@ -336,7 +336,6 @@ class RunStream:
     task: asyncio.Task[None]
     events: MemoryObjectReceiveStream[AgentEvent]
     callbacks: TurnCallbacks
-    space_available: asyncio.Event
 
     def __aiter__(self) -> Self:
         return self
@@ -350,7 +349,6 @@ class RunStream:
         except anyio.EndOfStream:
             self.task.result()
             raise StopAsyncIteration from None
-        self.space_available.set()
         return event
 
     async def settle(self, cancelled: asyncio.CancelledError | None) -> None:

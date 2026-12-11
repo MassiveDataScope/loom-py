@@ -984,22 +984,12 @@ class AgentHost:
                 invoker=self._invoker,
             )
             outbox, events = anyio.create_memory_object_stream[AgentEvent](_RUN_EVENT_BUFFER_SIZE)
-            space_available = asyncio.Event()
             run = RunStream(
                 task=held_task(
-                    self._drive(
-                        slot,
-                        callbacks,
-                        prompt,
-                        output_type,
-                        resolved_state,
-                        outbox,
-                        space_available,
-                    )
+                    self._drive(slot, callbacks, prompt, output_type, resolved_state, outbox)
                 ),
                 events=events,
                 callbacks=callbacks,
-                space_available=space_available,
             )
             cancelled: asyncio.CancelledError | None = None
             try:
@@ -1019,7 +1009,6 @@ class AgentHost:
         output_type: type[Any] | None,
         state: Mapping[str, Any] | None,
         outbox: MemoryObjectSendStream[AgentEvent],
-        space_available: asyncio.Event,
     ) -> None:
         """Run the engine and forward each event in this task.
 
@@ -1045,9 +1034,6 @@ class AgentHost:
                         outbox.send_nowait(event)
                     except anyio.WouldBlock:
                         await outbox.send(event)
-                    if outbox.statistics().current_buffer_used == _RUN_EVENT_BUFFER_SIZE:
-                        space_available.clear()
-                        await space_available.wait()
 
     @asynccontextmanager
     async def _chain_bound(self, name: str) -> AsyncGenerator[None]:

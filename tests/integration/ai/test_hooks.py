@@ -1126,7 +1126,7 @@ class TestRunIsolation:
 
         assert type(engine.close_cause) is cause
 
-    async def test_the_engine_is_at_most_sixteen_events_ahead(
+    async def test_the_engine_stops_sixteen_events_ahead_plus_the_one_it_holds(
         self, identity: Identity, hook_host: HookHostFactory
     ) -> None:
         delta = make(TextDeltaEvent, text="delta")
@@ -1138,7 +1138,7 @@ class TestRunIsolation:
             await anyio.wait_all_tasks_blocked()
             emitted = len(engine.emitted)
 
-        assert emitted == 17
+        assert emitted == 1 + 16 + 1
 
     async def test_the_stream_body_acts_as_the_caller_and_restores_the_prior_identity(
         self, identity: Identity, hook_host: HookHostFactory
