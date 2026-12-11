@@ -72,6 +72,15 @@ class TestResolvePlugin:
         with pytest.raises(InvalidValue, match="store 'audit' resolves its plugin from other"):
             StoreCatalog(specs=specs, installed=NO_PLUGIN)
 
+    def test_a_catalog_keeps_its_specs_when_the_given_mapping_changes(self) -> None:
+        source = catalog_of(_FAKE_AUDIT_STORE, FAKE)
+        specs = dict(source.specs)
+        catalog = StoreCatalog(specs=specs, installed=source.installed)
+
+        specs.clear()
+
+        assert list(catalog.specs) == list(source.specs)
+
     def test_injected_entry_point_resolves_to_an_instance_of_its_class(self) -> None:
         catalog = catalog_of(_FAKE_AUDIT_STORE, FAKE)
 

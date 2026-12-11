@@ -324,6 +324,7 @@ class StoreCatalog:
     installed: InstalledEntryPoints = field(compare=False, repr=False)
 
     def __post_init__(self) -> None:
+        object.__setattr__(self, "specs", MappingProxyType(dict(self.specs)))
         for key, spec in self.specs.items():
             if spec.installed is not self.installed:
                 raise InvalidValue(
@@ -356,7 +357,7 @@ class StoreCatalog:
         reject_retired_sections(ctx)
         written = ctx.raw(ConfigSection.STORES)
         if written is None:
-            return cls(specs=MappingProxyType({}), installed=installed)
+            return cls(specs={}, installed=installed)
         if not isinstance(written, Mapping):
             raise ConfigError(f"{ConfigSection.STORES} must map each store name to its section")
         specs: dict[StoreKey, StoreSpec] = {}
@@ -370,7 +371,7 @@ class StoreCatalog:
                     f"{_path(key)} must be a mapping holding the store's backend and connection"
                 )
             specs[key] = StoreSpec._from_config(ctx, key, installed=installed)
-        return cls(specs=MappingProxyType(specs), installed=installed)
+        return cls(specs=specs, installed=installed)
 
     def resolve_plugin(self, key: StoreKey, *, default: str) -> StorePlugin:
         """Build the plugin serving store *key*: the one it declares, else *default*.

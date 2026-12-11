@@ -136,6 +136,8 @@
     `app.code_path` joins `sys.path`, as start-up does, so a plugin registered in
     the code directory is accepted; a non-literal `app.code_path` is now reported
     before an unknown or uninstalled store plugin.
+  - With no store plugin registered, an unknown `stores.<key>.backend` now says
+    `No store plugins are registered.` instead of an empty list.
 
   **Migration:** `StoreCatalog.from_config(ctx, installed=InstalledEntryPoints.read())`,
   or the `installed` of the `Project` at hand (`project.catalog` is that catalog);
