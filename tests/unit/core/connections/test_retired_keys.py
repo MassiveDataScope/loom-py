@@ -9,14 +9,14 @@ import pytest
 
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.connections import AwsClientConfig, ClickHouseConnection, MongoConnection
-from loom.core.stores.catalog import StoreKey, load_catalog
+from loom.core.stores.catalog import StoreKey
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.sql.config import reject_retired_sql_keys
 from loom.etl.storage._config import normalise_storage_section
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
 from loom.streaming.mongo._config import load_mongo_config
-from tests.helpers.persistence import build_backend
+from tests.helpers.persistence import build_backend, catalog_of
 
 _AWS_RETIRED = [
     ("endpoint_url", "http://localhost:8000", "url"),
@@ -105,7 +105,7 @@ class TestRetiredConnectionKeys:
         ctx = ConfigContext.from_dict({"stores": {"warehouse": store}})
 
         message = _names("stores.warehouse", retired, replacement)
-        spec = load_catalog(ctx).specs[StoreKey("warehouse")]
+        spec = catalog_of(ctx).specs[StoreKey("warehouse")]
         with pytest.raises(ConfigError, match=message):
             _clickhouse_connection(spec)
 

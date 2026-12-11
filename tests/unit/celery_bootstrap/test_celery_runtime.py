@@ -99,7 +99,7 @@ def worker_project(tmp_path: Path, scanned_package: ScanPackage) -> WorkerProjec
 
 def _default_backend(project: Project, recipe: Recipe) -> str:
     """The backend the composition builds the default store of *recipe* with."""
-    return project.resolve_store_plugin(DEFAULT_STORE, default=recipe.default_store_plugin).name
+    return project.catalog.resolve_plugin(DEFAULT_STORE, default=recipe.default_store_plugin).name
 
 
 class TestBackendRule:

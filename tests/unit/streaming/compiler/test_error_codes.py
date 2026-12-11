@@ -9,7 +9,6 @@ from typing import Any, ClassVar, cast
 import pytest
 from omegaconf import DictConfig, OmegaConf
 
-from loom.core.stores.catalog import StoreCatalog
 from loom.streaming import (
     BatchExpandStep,
     BatchStep,
@@ -51,6 +50,7 @@ from loom.streaming.compiler.phases.build_plan import (
     _build_storage_sink,
 )
 from loom.streaming.nodes._fork import ForkKind
+from tests.helpers.store_test_data import StoreTestData
 from tests.unit.streaming.compiler.cases import FakeStep, Order, Result
 
 
@@ -183,7 +183,7 @@ class TestBuildPhaseCodes:
         not_a_table = _NotATable()
         empty_config = OmegaConf.create({})
 
-        catalog = StoreCatalog(specs={})
+        catalog = StoreTestData().catalog()
         with pytest.raises(CompilationError) as exc_info:
             _build_storage_sink(not_a_table, empty_config, catalog)
 

@@ -6,7 +6,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from loom.core.config import ConfigContext
-from loom.core.stores.catalog import load_catalog
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.stores.catalog import StoreCatalog
 from loom.streaming.compiler._bindings import resolve_flow_bindings
 from loom.streaming.compiler._errors import CompilationIssue
 from loom.streaming.compiler._plan import CompilationError, CompiledPlan
@@ -27,6 +28,7 @@ def compile_flow(
     flow: StreamFlow[Any, Any],
     *,
     config: ConfigContext | Mapping[str, Any],
+    installed: InstalledEntryPoints | None = None,
 ) -> CompiledPlan:
     """Compile a flow into an immutable plan.
 
@@ -34,6 +36,12 @@ def compile_flow(
         flow: User-declared streaming flow.
         config: Canonical runtime config context used for binding
             resolution and Kafka settings extraction.
+        installed: The entry points plugins resolve from; read from the environment when
+            omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+            An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+            store plugins and check sets are entry points too and are not added.
+            Each call without it reads the environment: a process that calls this
+            repeatedly, such as a warm Lambda, reads once and passes ``installed``.
 
     Returns:
         Immutable :class:`CompiledPlan` ready for adapter wiring.
@@ -41,7 +49,9 @@ def compile_flow(
     Raises:
         CompilationError: If binding resolution or any validation phase fails.
     """
-    return _Compiler().compile(flow, _ensure_config_context(config))
+    if installed is None:
+        installed = InstalledEntryPoints.read()
+    return _Compiler().compile(flow, _ensure_config_context(config), installed=installed)
 
 
 class _Compiler:
@@ -52,7 +62,9 @@ class _Compiler:
     a single :class:`CompilationError` per phase gate.
     """
 
-    def compile(self, flow: StreamFlow[Any, Any], ctx: ConfigContext) -> CompiledPlan:
+    def compile(
+        self, flow: StreamFlow[Any, Any], ctx: ConfigContext, *, installed: InstalledEntryPoints
+    ) -> CompiledPlan:
         """Run all validation phases then build the compiled plan."""
         errors: list[CompilationIssue] = []
 
@@ -61,7 +73,7 @@ class _Compiler:
         if errors:
             raise CompilationError(errors)
 
-        catalog = load_catalog(ctx)
+        catalog = StoreCatalog.from_config(ctx, installed=installed)
         errors.extend(validate_kafka(resolved_flow, ctx))
         errors.extend(validate_delivery(resolved_flow, ctx))
         errors.extend(validate_mongo(resolved_flow, ctx))

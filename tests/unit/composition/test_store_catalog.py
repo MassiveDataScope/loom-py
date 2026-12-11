@@ -13,15 +13,14 @@ from typing import Any
 
 import pytest
 
-import loom.core.stores.catalog as stores_module
 import loom.stores.mongo.plugin as mongo_backend_module
 from loom.celery.runtime import CeleryRuntime
 from loom.composition import AppConfig, Project
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog, StoreSpec
+from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog
 from loom.http.fastapi.runtime import FastAPIRuntime
 from tests.helpers.composition import UUID4_ID_FIELD, ProjectFactory, composition_project
-from tests.helpers.persistence import record_catalogs
+from tests.helpers.persistence import catalog_of, record_catalogs
 from tests.unit.core.repository.mongo._fake import FakeMongoClient
 
 _CELERY = {"broker_url": "memory://", "result_backend": "cache+memory://"}
@@ -164,28 +163,10 @@ class TestStoreCatalog:
         store_resolutions: Counter[str],
     ) -> None:
         ctx = ConfigContext.from_dict({"stores": {"default": {"backend": "none", "url": "u"}}})
-        spec = StoreSpec(key=DEFAULT_STORE, backend="none", config=ctx)
+        spec = catalog_of(ctx).specs[DEFAULT_STORE]
 
         settings = spec.section()
         settings["url"] = "changed"
 
         assert spec.decode(dict) == {"url": "u"}
         assert store_resolutions == Counter({"stores.default": 1})
-
-    def test_the_catalog_reads_the_registered_backends_once(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        scans: list[str] = []
-        scan = stores_module.registered_names
-
-        def counted(group: str) -> tuple[str, ...]:
-            scans.append(group)
-            return scan(group)
-
-        monkeypatch.setattr(stores_module, "registered_names", counted)
-        stores = {key: {"backend": "sqlalchemy"} for key in ("default", "audit", "archive")}
-
-        stores_module.load_catalog(ConfigContext.from_dict({"stores": stores}))
-
-        assert scans == ["loom.stores.plugins"]

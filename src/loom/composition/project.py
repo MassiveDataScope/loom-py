@@ -25,13 +25,11 @@ from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.resources import Resource, ResourceKind, closing
-from loom.core.stores import resolve_store_plugin
-from loom.core.stores.catalog import StoreCatalog, StoreKey, load_catalog
+from loom.core.stores.catalog import StoreCatalog
 
 if TYPE_CHECKING:
     from loom.composition.recipe import Runtime
     from loom.core.discovery.base import AppComponents
-    from loom.core.stores import StorePlugin
 
 
 _log = logging.getLogger(__name__)
@@ -209,17 +207,7 @@ class Project:
             ConfigError: When the store catalog does not load, a retired
                 persistence key or a connection-only ``stores.default`` included.
         """
-        return load_catalog(self.config)
-
-    def resolve_store_plugin(self, key: StoreKey, *, default: str) -> StorePlugin:
-        """Build the backend ``stores.<key>.backend`` names; *default* without that store.
-
-        Raises:
-            ConfigError: As :attr:`catalog`, or when no backend is
-                registered under that name.
-        """
-        spec = self.catalog.specs.get(key)
-        return resolve_store_plugin(default) if spec is None else spec.resolve_plugin()
+        return StoreCatalog.from_config(self.config, installed=self.installed)
 
     def compose(
         self,

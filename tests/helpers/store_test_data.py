@@ -7,7 +7,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from loom.core.config import ConfigContext
-from loom.core.stores.catalog import StoreCatalog, load_catalog
+from loom.core.stores.catalog import StoreCatalog
+from tests.helpers.persistence import catalog_of
 
 _MONGO_DEFAULTS: Mapping[str, Any] = {"url": "mongodb://localhost", "database": "test"}
 
@@ -36,4 +37,4 @@ class StoreTestData:
 
     def catalog(self) -> StoreCatalog:
         """The catalog the declared stores load into."""
-        return load_catalog(self.context())
+        return catalog_of(self.context())

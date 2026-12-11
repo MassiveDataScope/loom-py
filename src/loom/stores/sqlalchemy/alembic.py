@@ -35,11 +35,12 @@ from loom.core.locator import add_code_path
 from loom.core.model.audited import AuditedTables
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.scoped import ScopedTable, ScopedTables
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
     SQLALCHEMY_BACKEND,
+    StoreCatalog,
     StoreKey,
-    load_catalog,
 )
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
@@ -103,7 +104,10 @@ class StoreSchema:
 
     @classmethod
     def from_config(
-        cls, *paths: str | os.PathLike[str], store: StoreKey = DEFAULT_STORE
+        cls,
+        *paths: str | os.PathLike[str],
+        store: StoreKey = DEFAULT_STORE,
+        installed: InstalledEntryPoints | None = None,
     ) -> StoreSchema:
         """Load, discover and compile the models of one store, as the application's runtime does.
 
@@ -114,18 +118,30 @@ class StoreSchema:
         follows :meth:`~loom.core.config.application.AppConfig.from_config`. The
         models of other stores are left out, and a log line names those stores.
 
+        Args:
+            *paths: The configuration files or directories, merged left to right.
+            store: The store whose models are compiled.
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
+                Each call without it reads the environment: a process that calls this
+                repeatedly, such as a warm Lambda, reads once and passes ``installed``.
+
         Raises:
             ConfigError: When a path is missing, a required key is absent or a
                 value has the wrong shape; the message names the key.
         """
         loaded = LoadedConfig.from_sources(*paths, resolvers=with_built_in_resolvers())
         app = AppConfig.from_config(loaded.config)
-        catalog = load_catalog(loaded.config)
+        add_code_path(app.code_path, loaded.config_root)
+        if installed is None:
+            installed = InstalledEntryPoints.read()
+        catalog = StoreCatalog.from_config(loaded.config, installed=installed)
         spec = catalog.require(
             store, backend=SQLALCHEMY_BACKEND, purpose="the application's schema"
         )
         database = spec.decode(DatabaseConfig)
-        add_code_path(app.code_path, loaded.config_root)
         stores = catalog.models_by_store(
             PackageScanner(app.packages, entry_points=app.entry_points).discover().models
         )

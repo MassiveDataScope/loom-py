@@ -20,6 +20,7 @@ from loom.core.model import BaseModel
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.resources import ResourceKind
 from loom.core.stores import StoreWiring
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.profile import (
     SERVER_PROFILE,
     PoolDefaults,
@@ -27,9 +28,11 @@ from loom.core.stores.profile import (
     StorePluginContext,
 )
 from loom.core.use_case.use_case import UseCase
+from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from tests.helpers.composition import ProjectFactory, coordinator_of
 from tests.helpers.deploy_checks import BILLING, ONLY_BILLING
+from tests.helpers.store_plugins import NO_PLUGIN, FakePlugin
 
 
 class AcmeTransportFreeAdapter:
@@ -255,6 +258,32 @@ class TestInstalledEntryPoints:
 
         assert "billing" in started.installed.names("loom.deploy_checks")
         assert "billing" in checked.report.checked
+
+    def test_check_and_start_up_both_resolve_a_store_plugin_the_code_path_registers(
+        self, ledger_in_the_code_path: str
+    ) -> None:
+        checked = CheckedProject.load(ledger_in_the_code_path, environment="test")
+        started = Project.load(ledger_in_the_code_path, environment="test")
+
+        ledger = StoreKey("ledger")
+        checked_plugin = checked.project.catalog.resolve_plugin(ledger, default="none")
+        started_plugin = started.catalog.resolve_plugin(ledger, default="none")
+
+        assert isinstance(checked_plugin, FakePlugin)
+        assert isinstance(started_plugin, FakePlugin)
+
+    def test_the_schema_tools_load_beside_a_store_plugin_the_code_path_registers(
+        self, ledger_in_the_code_path: str
+    ) -> None:
+        schema = StoreSchema.from_config(ledger_in_the_code_path)
+
+        assert schema.store == DEFAULT_STORE
+
+    def test_the_schema_tools_resolve_store_plugins_from_the_given_entry_points(
+        self, fixture_project: ProjectFactory
+    ) -> None:
+        with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
+            StoreSchema.from_config(fixture_project(), installed=NO_PLUGIN)
 
 
 class TestLoadSource:

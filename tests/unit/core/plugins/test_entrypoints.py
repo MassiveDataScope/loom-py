@@ -373,6 +373,43 @@ class TestMissingDependency:
         assert missing is not None
         assert missing.module == "acme_gateway"
 
+    @pytest.mark.parametrize(
+        ("module", "described"),
+        [
+            ("pymongo", "needs 'pymongo', which is not installed: install loom-kernel[mongo]"),
+            (
+                "pymongo.errors",
+                "needs 'pymongo', which is not installed: install loom-kernel[mongo]",
+            ),
+            ("boto3", "needs 'boto3', which is not installed: install loom-kernel[aws]"),
+            (
+                "typing_extensions",
+                "needs 'typing_extensions', which is not installed: install loom-kernel[typing]",
+            ),
+            (
+                "fastapi",
+                "needs 'fastapi', which is not installed: "
+                "install loom-kernel[rest] or loom-kernel[lambda]",
+            ),
+            ("acme_cache", "needs 'acme_cache', which is not installed"),
+        ],
+    )
+    def test_describes_the_module_and_the_extras_that_install_it(
+        self, module: str, described: str, audit_of_the_kernel: EntryPoint
+    ) -> None:
+        missing = MissingDependency.from_import_error(
+            ModuleNotFoundError(name=module), audit_of_the_kernel
+        )
+
+        assert missing is not None
+        assert missing.describe() == described
+
+    @pytest.mark.parametrize("module", ["loom.stores.mongo.plugin", "loom"])
+    def test_a_missing_loom_module_is_no_missing_dependency(self, module: str) -> None:
+        error = ModuleNotFoundError(name=module)
+
+        assert MissingDependency.from_import_error(error, SUPPORTED) is None
+
 
 class TestApiVersionRequirement:
     def test_accepts_an_object_declaring_a_supported_version(self) -> None:

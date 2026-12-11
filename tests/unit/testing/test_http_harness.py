@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from loom.core.command.base import Command
+from loom.core.config import ConfigError
 from loom.core.environment import Environment
 from loom.core.errors import Conflict, NotFound
 from loom.core.logger import LogIdentity, LogRuntime
@@ -25,6 +26,7 @@ from loom.testing.http_harness import HttpTestHarness
 from loom.testing.in_memory import InMemoryRepository
 from loom.testing.overrides import Override
 from tests.helpers.jobs import JobActivity
+from tests.helpers.store_plugins import NO_PLUGIN
 from tests.unit.testing._doubles import (
     AcmeUserRecord,
     BuiltHarness,
@@ -247,6 +249,14 @@ class ConfigStyleTagInterface(RestInterface[Tag]):
 
     prefix = "/tags"
     routes = (make(RestRoute, use_case=GetTagUseCase, method="GET", path="/{tag_id}"),)
+
+
+class TestInstalledEntryPoints:
+    def test_the_application_resolves_its_store_plugin_from_the_given_entry_points(self) -> None:
+        harness = HttpTestHarness()
+
+        with pytest.raises(ConfigError, match="Unknown store plugin 'none'. No store plugins"):
+            harness.build_app(interfaces=[ProductInterface], installed=NO_PLUGIN)
 
 
 class TestConfigInterfacesForwarding:
