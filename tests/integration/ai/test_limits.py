@@ -117,7 +117,7 @@ class TestConcurrentRuns:
 
 
 class TestExecutionBudget:
-    """``run_timeout_ms`` is a wall-clock budget for the whole run."""
+    """``run_timeout_ms`` starts with the first engine event pull."""
 
     async def test_ends_with_run_timeout_when_the_stream_is_slow(
         self,
@@ -216,4 +216,7 @@ class TestToolTimeout:
             with pytest.raises(AgentRunError) as failure:
                 await host.run(_AGENT, "prompt", identity=identity)
 
-        assert "sales:velocity" in str(failure.value)
+        assert (failure.value.code, str(failure.value)) == (
+            AgentRunErrorCode.TOOL_TIMEOUT,
+            "tool 'sales:velocity' exceeded tool_timeout_ms (20)",
+        )

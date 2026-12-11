@@ -73,6 +73,7 @@ from tests.helpers.loggers import CapturedLog
 _AGENT = "incident-triage"
 _ACME_OTHER = Identity(subject="acme-other", roles=("analyst",), mechanism="test")
 _DENIED_MESSAGE = "the caller is not allowed to perform this operation"
+_SHORT_BUDGET = msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
 
 
 # ---------------------------------------------------------------------------
@@ -726,9 +727,7 @@ class TestIncompleteRuns:
     ) -> None:
         """A ``RUN_TIMEOUT`` breach is terminal, named, and runs no hook."""
         engine = ScriptedEngine(script=default_script({"answer": "42"}), delays_ms=(0, 400))
-        host = hook_host(
-            engine, RecordAnswer, policies=msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30)
-        )
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
 
         async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
             events = [event async for event in stream]
@@ -1034,6 +1033,159 @@ class TestCancellationDuringTheHook:
 
 @pytest.mark.usefixtures("recorder")
 class TestRunIsolation:
+    async def test_deadline_reports_timeout_while_the_engine_unwinds(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        engine = ScriptedEngine(delays_ms=(0, 60_000), unwind_ms=80)
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
+
+        async with (
+            host,
+            asyncio.timeout(5),
+            host.run_stream(_AGENT, "prompt", identity=identity) as events,
+        ):
+            seen = [event async for event in events]
+            assert len(seen) == 2
+            assert isinstance(seen[0], TextDeltaEvent)
+            assert isinstance(seen[1], ErrorEvent)
+            assert (seen[1].code, engine.unwound) == (AgentRunErrorCode.RUN_TIMEOUT, False)
+
+        assert (engine.cancel_count, engine.unwound, engine.closed, type(engine.close_cause)) == (
+            1,
+            True,
+            True,
+            asyncio.CancelledError,
+        )
+
+    async def test_a_deadline_passed_while_the_consumer_lagged_stops_the_next_pull(
+        self, identity: Identity, hook_host: HookHostFactory, recorder: Recorder
+    ) -> None:
+        deltas = [make(TextDeltaEvent, text=str(position)) for position in range(20)]
+        engine = ScriptedEngine(script=[*deltas, make(FinalEvent, output={"answer": "42"})])
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
+
+        async with (
+            host,
+            asyncio.timeout(5),
+            host.run_stream(_AGENT, "prompt", identity=identity) as events,
+        ):
+            first = await anext(events)
+            await asyncio.sleep(0.06)
+            seen = [first, *[event async for event in events]]
+
+        assert seen[:-1] == deltas[: len(seen) - 1]
+        assert isinstance(seen[-1], ErrorEvent)
+        assert (seen[-1].code, recorder.calls) == (AgentRunErrorCode.RUN_TIMEOUT, [])
+
+    async def test_the_timeout_follows_the_events_queued_before_it(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        deltas = [make(TextDeltaEvent, text=str(position)) for position in range(3)]
+        engine = ScriptedEngine(
+            script=[*deltas, make(FinalEvent, output={"answer": "42"})], delays_ms=(0, 0, 0, 60_000)
+        )
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
+
+        async with (
+            host,
+            asyncio.timeout(5),
+            host.run_stream(_AGENT, "prompt", identity=identity) as events,
+        ):
+            await engine.closing.wait()
+            seen = [event async for event in events]
+
+        assert seen[:-1] == deltas
+        assert isinstance(seen[-1], ErrorEvent)
+        assert seen[-1].code == AgentRunErrorCode.RUN_TIMEOUT
+
+    async def test_leaving_before_reading_the_timeout_does_not_recancel(
+        self, identity: Identity, hook_host: HookHostFactory, close_gate: asyncio.Event
+    ) -> None:
+        engine = ScriptedEngine(delays_ms=(0, 60_000), close_gate=close_gate)
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
+
+        async with (
+            host,
+            asyncio.timeout(5),
+            host.run_stream(_AGENT, "prompt", identity=identity) as events,
+        ):
+            await anext(events)
+            await engine.closing.wait()
+            asyncio.get_running_loop().call_soon(close_gate.set)
+
+        assert engine.cancel_count == 1
+
+    async def test_deadline_does_not_recancel_after_the_consumer_leaves(
+        self, identity: Identity, hook_host: HookHostFactory
+    ) -> None:
+        engine = ScriptedEngine(delays_ms=(0, 60_000), unwind_ms=80)
+        policies = msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=40)
+        host = hook_host(engine, RecordAnswer, policies=policies)
+        consumer = StreamConsumer(host.run_stream(_AGENT, "prompt", identity=identity))
+
+        async with host:
+            await consumer.read_first_event()
+
+        assert (engine.cancel_count, engine.unwound) == (1, True)
+
+    async def test_deadline_abandons_a_stalled_close_without_cancelling_again(
+        self,
+        identity: Identity,
+        hook_host: HookHostFactory,
+        close_gate: asyncio.Event,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        engine = ScriptedEngine(delays_ms=(0, 60_000), close_gate=close_gate)
+        policies = msgspec.structs.replace(TEST_POLICIES, run_timeout_ms=30, tool_timeout_ms=10)
+        host = hook_host(engine, RecordAnswer, policies=policies)
+
+        async with host, asyncio.timeout(5):
+            task = asyncio.create_task(host.run(_AGENT, "prompt", identity=identity))
+            await engine.closing.wait()
+            try:
+                with pytest.raises(AgentRunError) as failure:
+                    await task
+                assert failure.value.code is AgentRunErrorCode.RUN_TIMEOUT
+            finally:
+                close_gate.set()
+
+        abandoned = CapturedLog(caplog).named(AiEvent.RUN_ABANDONED_AT_BOUND)
+        assert (engine.cancel_count, len(abandoned)) == (1, 1)
+
+    async def test_deadline_does_not_apply_to_the_hook(
+        self, identity: Identity, hook_host: HookHostFactory, recorder: Recorder
+    ) -> None:
+        recorder.sleep_s = 0.06
+        host = hook_host(ScriptedEngine(), RecordAnswer, policies=_SHORT_BUDGET)
+
+        async with host:
+            result = await host.run(_AGENT, "prompt", identity=identity)
+
+        assert isinstance(result.hook_result, TriageRecorded)
+
+    async def test_logs_a_final_event_from_an_engine_that_swallows_deadline_cancellation(
+        self,
+        identity: Identity,
+        hook_host: HookHostFactory,
+        recorder: Recorder,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        engine = ScriptedEngine(
+            delays_ms=(0, 60_000), event_after_cancel=make(FinalEvent, output={"answer": "42"})
+        )
+        host = hook_host(engine, RecordAnswer, policies=_SHORT_BUDGET)
+
+        async with host:
+            with pytest.raises(AgentRunError) as failure:
+                await host.run(_AGENT, "prompt", identity=identity)
+
+        logged = CapturedLog(caplog).exception_types(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT)
+        assert (failure.value.code, logged, recorder.calls) == (
+            AgentRunErrorCode.RUN_TIMEOUT,
+            [anyio.ClosedResourceError],
+            [],
+        )
+
     async def test_logs_a_stalled_close_at_the_bound(
         self,
         identity: Identity,
@@ -1219,16 +1371,21 @@ class TestRunIsolation:
 
         assert engine.close_cause is None
 
+    @pytest.mark.parametrize("error_type", [RuntimeError, TimeoutError], ids=["runtime", "timeout"])
     async def test_engine_exit_receives_the_run_failure(
-        self, identity: Identity, hook_host: HookHostFactory, caplog: pytest.LogCaptureFixture
+        self,
+        identity: Identity,
+        hook_host: HookHostFactory,
+        caplog: pytest.LogCaptureFixture,
+        error_type: type[Exception],
     ) -> None:
-        failure = RuntimeError("script failed")
+        failure = error_type("script failed")
         engine = ScriptedEngine(script=default_script()[:1], failure=failure)
         host = hook_host(engine, RecordAnswer)
 
         async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
             await anext(events)
-            with pytest.raises(RuntimeError, match="script failed"):
+            with pytest.raises(error_type, match="script failed"):
                 await anext(events)
 
         assert (

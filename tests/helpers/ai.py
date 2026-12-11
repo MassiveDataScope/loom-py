@@ -120,6 +120,7 @@ class ScriptedEngine:
         script: Events to replay, terminal event last.
         delays_ms: Delay before each event, positionally aligned with
             ``script``; missing positions default to ``0``.
+        unwind_ms: Time the iterator takes to unwind.
         health_status: Status reported by :meth:`health`.
         health_gate: When set, :meth:`health` waits on it before answering, so
             a test can hold the background probe open indefinitely.
@@ -127,6 +128,8 @@ class ScriptedEngine:
         holds_scope: Keep an anyio task group open across iteration.
         failure: Exception raised after the last scripted event.
         close_failure: Exception raised after closing the stream.
+        event_after_cancel: Event yielded instead of re-raising a cancellation,
+            as an engine that swallows it would.
         health_failures: Number of first probes that raise, as a provider that
             is briefly down would, before :meth:`health` answers again.
     """
@@ -136,6 +139,7 @@ class ScriptedEngine:
         *,
         script: Sequence[AgentEvent] | None = None,
         delays_ms: Sequence[int] = (),
+        unwind_ms: int = 0,
         health_status: HealthState = HealthState.OK,
         health_gate: asyncio.Event | None = None,
         health_failures: int = 0,
@@ -143,11 +147,13 @@ class ScriptedEngine:
         holds_scope: bool = False,
         failure: Exception | None = None,
         close_failure: Exception | None = None,
+        event_after_cancel: AgentEvent | None = None,
     ) -> None:
         self.script: tuple[AgentEvent, ...] = tuple(
             script if script is not None else default_script()
         )
         self.delays_ms = tuple(delays_ms)
+        self.unwind_ms = unwind_ms
         self.health_status = health_status
         self.health_gate = health_gate
         self.health_failures = health_failures
@@ -155,6 +161,7 @@ class ScriptedEngine:
         self.holds_scope = holds_scope
         self.failure = failure
         self.close_failure = close_failure
+        self.event_after_cancel = event_after_cancel
         self.close_cause: BaseException | None = None
         self.unwound = False
         self.closed = False
@@ -185,9 +192,15 @@ class ScriptedEngine:
                 raise self.failure
         except asyncio.CancelledError:
             self.cancel_count += 1
-            raise
+            if self.event_after_cancel is None:
+                raise
+            yield self.event_after_cancel
         finally:
-            await asyncio.sleep(0)
+            try:
+                await asyncio.sleep(self.unwind_ms / 1000)
+            except asyncio.CancelledError:
+                self.cancel_count += 1
+                raise
             self.unwound = True
 
     def run_stream(
