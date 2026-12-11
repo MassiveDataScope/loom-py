@@ -159,7 +159,7 @@ class TestBuildInterfacesFromConfig:
     def test_auto_crud_resolves_the_model_reference(self, ticket_config: TicketConfig) -> None:
         interface = ticket_config().build_interface("tickets")
 
-        assert interface.auto_crud_model() is Ticket
+        assert (interface.model, interface.auto_crud_model()) == (Ticket, Ticket)
         assert len(interface.declared_routes()) == 5
 
     def test_explicit_routes_take_precedence_over_auto(

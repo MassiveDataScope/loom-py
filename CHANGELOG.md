@@ -10,7 +10,30 @@
   the wind-down bound for the engine to close; a failure while closing is logged as
   `loom.ai.run_failed_after_consumer_left` instead of being raised to a caller
   that already holds the run's result.
-
+- **rest:** `RestInterface.model` is a class attribute, read once from the bases
+  when the interface class is defined; it is no longer called.
+  `auto_crud_model()` stays a classmethod.
+  - A leftover `Orders.model()` now calls the model class itself: it builds an
+    instance, or raises `TypeError` for its missing fields, instead of
+    returning the model. Search for `.model()` on interface classes.
+  - An interface class that declares its own `model` or `is_template` attribute
+    has it replaced when the class is defined.
+  - An interface whose base overrides `__init_subclass__` without calling
+    `super().__init_subclass__(**kwargs)` is refused at start-up, naming the
+    class; before, it was served.
+  **Migration:** `Orders.model` instead of `Orders.model()`.
+- **rest:** an interface class whose model is still a type variable is a
+  template and is no longer served, also when it writes routes.
+  - `class AuditRoutes(RestInterface[T])` with a prefix and written routes was
+    served; now it is left out without an error and only its specialisations
+    (`class OrderAudit(AuditRoutes[Order])`) are served.
+  - A class that inherits from such a class without subscripting it
+    (`class Health(LibraryBase)`, where `LibraryBase(RestInterface[T])` comes
+    from another package) was served; now it is refused at start-up:
+    `Health inherits from the template LibraryBase without naming its model:
+    write LibraryBase[Model]`.
+  **Migration:** drop the type variable (`class AuditRoutes(RestInterface)`)
+  or name the model (`AuditRoutes[Order]`, `LibraryBase[Order]`).
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
@@ -304,8 +327,8 @@
   too. A job with `@use_case_key` is in every registry, so a key it shares with
   a use case is refused in HTTP applications that used to boot.
 - **REST:** `RestInterface.routes` holds only written routes; read
-  `declared_routes()`. `auto_crud_model()` and `model()` are classmethods.
-  Nothing is written on the class when it is defined: generation errors (a
+  `declared_routes()`. `auto_crud_model()` is a classmethod and `model` a class
+  attribute. No route is written on the class when it is defined: generation errors (a
   composite key with an `/{id}` operation) are raised when the application is
   composed, and a subclass reads `auto`, `include` and the model itself instead
   of inheriting its parent's generated routes.
@@ -979,6 +1002,23 @@
 
 ## ✨ Features
 
+- **rest:** an interface can be a template. A class that leaves the model as a
+  type variable (`class CrudTemplate(RestInterface[T])`) holds what its
+  specialisations share (`auto`, `requires_roles`, written routes) and is never
+  served, even when it declares a prefix and routes. A specialisation
+  (`class Orders(CrudTemplate[Order])`), a subclass of one, and one reached
+  through a second template (`Template2(CrudTemplate[U])`) read their model
+  through the chain and generate its CRUD. Among several bases, the first that
+  names a model wins, also over a base that leaves it as a type variable.
+  `RestInterface.is_template` tells the two apart: it is
+  true while the model is still a type variable. A second-level template
+  subscripts the first (`class Narrow(CrudTemplate[U])`); a class that inherits
+  from a template without subscripting it (`class Orders(CrudTemplate)`) is
+  refused at start-up: `Orders inherits from the template CrudTemplate without
+  naming its model: write CrudTemplate[Model]`. An interface with no type
+  parameter (`class Health(RestInterface)`) is not a template. Before, the
+  specialisation found no model, and a template that wrote no route was itself
+  refused at start-up.
 - **http:** `loom.http.fastapi.agents.endpoints` publishes `AgentRunRequest`, the
   `/run` and `/stream` body, and `RUN_ERROR_STATUS`, the total table of the HTTP
   status each run-error code answers with. The statuses are unchanged; the

@@ -29,9 +29,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
+from typing import Any, ClassVar, Generic, Literal, TypeAlias, TypeVar, get_args, get_origin
 
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.model.struct import StrictStruct
 from loom.core.model.types import PositiveInt
 from loom.core.stores.repository.query import PaginationMode
@@ -220,33 +220,109 @@ class RestInterface(Generic[T]):
     sortable: DeclaredFields | None = None
     public: tuple[str, ...] = ()
 
+    __parameters__: ClassVar[tuple[TypeVar, ...]]
+    """The free type variables, as ``Generic`` sets them on every subclass."""
+    model: ClassVar[type[Any] | None] = None
+    """The concrete model this interface is declared over, read once when the class is defined.
+
+    The class given as ``RestInterface[Model]``, directly or through a
+    specialised template (``Template[Model]``, a subclass of it); ``None`` when
+    the interface names no model or its model is still a type variable. Among
+    several bases, the first that names a model wins, also over a base that
+    leaves it as a type variable.
+    """
+
+    is_template: ClassVar[bool] = True
+    """Whether the model is still a type variable, read once when the class is defined.
+
+    A template (``class CrudTemplate(RestInterface[T])``, or a second level
+    ``class Narrow(CrudTemplate[U])``) holds what its specialisations share;
+    discovery never serves it. An interface with no type parameter
+    (``class Health(RestInterface)``) is not a template.
+    """
+
+    __definition_read: ClassVar[bool] = True
+    """Written on every class :meth:`__init_subclass__` ran for."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """Read :attr:`model` and :attr:`is_template` of the new class from its bases."""
+        super().__init_subclass__(**kwargs)
+        argument = cls._model_argument()
+        cls.model = argument if isinstance(argument, type) else None
+        cls.is_template = isinstance(argument, TypeVar)
+        cls.__definition_read = True
+
     @classmethod
-    def model(cls) -> type[Any] | None:
-        """The concrete model this interface is declared over.
+    def _written_bases(cls) -> tuple[Any, ...]:
+        """The bases as the class statement wrote them, each with its subscript if it has one."""
+        written: tuple[Any, ...] = cls.__dict__.get("__orig_bases__", cls.__bases__)
+        return written
+
+    @classmethod
+    def _model_argument(cls) -> Any:
+        """What this class gives ``RestInterface`` as its model, read through its templates.
 
         Returns:
-            The class given as ``RestInterface[Model]``; ``None`` when the
-            interface names no model or its model is still a type variable.
+            The model of the first base that names one; when none does, the
+            type variable the first template base leaves free; else ``None``.
         """
-        for base in getattr(cls, "__orig_bases__", ()):
-            if get_origin(base) is not RestInterface:
+        free_variable = None
+        for base in cls._written_bases():
+            origin = get_origin(base) or base
+            if not (isinstance(origin, type) and issubclass(origin, RestInterface)):
                 continue
-            args = get_args(base)
-            if args and isinstance(args[0], type):
-                return args[0]
-        return None
+            if origin is RestInterface:
+                argument = next(iter(get_args(base)), None)
+            else:
+                argument = origin._model_argument()
+            if isinstance(argument, TypeVar):
+                specialised = dict(zip(origin.__parameters__, get_args(base), strict=False))
+                argument = specialised.get(argument, argument)
+            if isinstance(argument, type):
+                return argument
+            if free_variable is None and isinstance(argument, TypeVar):
+                free_variable = argument
+        return free_variable
+
+    @classmethod
+    def refuse_faulty_definition(cls) -> None:
+        """Refuse a class definition that would answer with a model it does not declare.
+
+        Raises:
+            InvalidUse: A base overrides ``__init_subclass__`` without calling
+                ``super().__init_subclass__(**kwargs)``, so the class would
+                answer :attr:`model` and :attr:`is_template` with its parent's
+                values; or the class inherits from a template without
+                subscripting it, so its model is still a type variable.
+        """
+        if "_RestInterface__definition_read" not in vars(cls):
+            raise InvalidUse(
+                f"{cls.__qualname__} was defined without RestInterface.__init_subclass__ running: "
+                "one of its bases overrides __init_subclass__ without calling "
+                "super().__init_subclass__(**kwargs)"
+            )
+        if not cls.is_template:
+            return
+        for base in cls._written_bases():
+            if not isinstance(base, type) or base is RestInterface:
+                continue
+            if issubclass(base, RestInterface) and base.is_template:
+                raise InvalidUse(
+                    f"{cls.__qualname__} inherits from the template {base.__qualname__} "
+                    f"without naming its model: write {base.__qualname__}[Model]"
+                )
 
     @classmethod
     def auto_crud_model(cls) -> type[Any] | None:
         """The model whose CRUD routes this declaration generates.
 
         Returns:
-            :meth:`model` when ``auto`` is set and the class writes no route;
+            :attr:`model` when ``auto`` is set and the class writes no route;
             ``None`` otherwise.
         """
         if not cls.auto or cls.routes:
             return None
-        return cls.model()
+        return cls.model
 
     @classmethod
     def declared_routes(cls) -> tuple[RestRoute, ...]:
@@ -289,6 +365,11 @@ class RestInterface(Generic[T]):
             return "'auto' is off"
         if cls.routes:
             return "'routes' are written"
+        if cls.is_template:
+            return (
+                "the model is still a type variable; name it when subclassing the "
+                "template (Template[Model])"
+            )
         return "the interface names no model (RestInterface[Model])"
 
 

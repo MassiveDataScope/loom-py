@@ -14,6 +14,7 @@ from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.config import RestInterfaceConfig
+from loom.rest.discovery import RestRoutes
 from loom.rest.model import DeclaredFields, PaginationMode, RestInterface, RestRoute
 
 
@@ -147,6 +148,12 @@ class InstallCapabilityDiscovery(Protocol):
     """Make *interfaces* and *models* what the capability scan discovers."""
 
     def __call__(self, *interfaces: type, models: tuple[type[BaseModel], ...]) -> None: ...
+
+
+class ReadScannedRoutes(Protocol):
+    """Read the REST declarations of an application whose scan finds *classes*."""
+
+    def __call__(self, *classes: type) -> RestRoutes: ...
 
 
 class ComposeRest(Protocol):

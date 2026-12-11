@@ -69,7 +69,8 @@ class RestRoutes:
             InvalidValue: An interface's ``include`` names a ``/{id}``
                 operation over a composite primary key.
             InvalidUse: An interface generates CRUD over a model discovery
-                did not find.
+                did not find, or as
+                :meth:`~loom.rest.model.RestInterface.refuse_faulty_definition`.
         """
         self._project = project
         configured = {
@@ -108,12 +109,15 @@ class RestRoutes:
 
     @staticmethod
     def _discover_interfaces(discovered: AppComponents) -> tuple[type[RestInterface[Any]], ...]:
-        """Return the scanned REST interface subclasses in scan order."""
-        return tuple(
-            cls
-            for cls in discovered.classes
-            if issubclass(cls, RestInterface) and cls is not RestInterface
-        )
+        """Return the scanned REST interfaces in scan order, templates left out.
+
+        Raises:
+            InvalidUse: As :meth:`~loom.rest.model.RestInterface.refuse_faulty_definition`.
+        """
+        scanned = [cls for cls in discovered.classes if issubclass(cls, RestInterface)]
+        for cls in scanned:
+            cls.refuse_faulty_definition()
+        return tuple(cls for cls in scanned if not cls.is_template)
 
     def _interface_config(self) -> dict[str, RestInterfaceConfig]:
         """Validate and decode ``app.rest.interfaces`` without resolving REST auth."""
