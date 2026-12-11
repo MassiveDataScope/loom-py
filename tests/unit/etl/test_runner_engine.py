@@ -13,16 +13,23 @@ from loom.core.config import ConfigError
 from loom.core.connections import ClickHouseConnection
 from loom.core.model.redaction import Dsn
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.etl import ETLPipeline
+from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.lineage._config import ETLObservabilityConfig, LineageConfig
 from loom.etl.runner import ETLRunner
 from loom.etl.runner._engines import EtlEngines
-from loom.etl.storage._config import StorageConfig
+from loom.etl.storage._config import StorageConfig, TempConfig
 from loom.testing import make
+from tests.unit.etl.doubles import RunDateIgnoredParams
 from tests.unit.etl.engine_doubles import (
     COUNTING_POLARS_ENGINE,
     REAL_POLARS_ENGINE,
-    CountingPolarsEtlEngine,
+    CountingEtlEngine,
 )
+
+
+class EmptyPipeline(ETLPipeline[RunDateIgnoredParams]):
+    processes = []
 
 
 class TestEtlEngines:
@@ -63,7 +70,7 @@ class TestEtlEngines:
             engine = engines.load("polars")
 
         assert (type(engine).__name__, [record.msg for record in caplog.records]) == (
-            "CountingPolarsEtlEngine",
+            "CountingEtlEngine",
             ["loom.plugins.entry_point_duplicated"],
         )
 
@@ -88,12 +95,13 @@ class TestEtlEngines:
 
 
 class TestETLRunnerEngine:
-    def test_from_config_loads_one_engine_for_backends_lineage_and_client(
+    def test_from_config_asks_one_engine_for_every_piece_the_config_declares(
         self, counting_installed: InstalledEntryPoints
     ) -> None:
         storage = make(
             StorageConfig,
             clickhouse=make(ClickHouseConnection, url=Dsn("clickhouse://host:8123/default")),
+            temp=make(TempConfig, root=Dsn("s3://bucket/checkpoints")),
         )
         observability = make(
             ETLObservabilityConfig,
@@ -103,11 +111,33 @@ class TestETLRunnerEngine:
         ETLRunner.from_config(storage, observability, installed=counting_installed)
 
         assert (
-            CountingPolarsEtlEngine.instances,
-            CountingPolarsEtlEngine.backend_calls,
-            CountingPolarsEtlEngine.lineage_calls,
-            CountingPolarsEtlEngine.client_calls,
-        ) == (1, 1, 1, 1)
+            CountingEtlEngine.instances,
+            CountingEtlEngine.backend_calls,
+            CountingEtlEngine.lineage_calls,
+            CountingEtlEngine.client_calls,
+            CountingEtlEngine.checkpoint_calls,
+        ) == (1, 1, 1, 1, 1)
+
+    def test_from_config_asks_for_no_lineage_writer_nor_checkpoint_io_it_does_not_declare(
+        self, counting_installed: InstalledEntryPoints
+    ) -> None:
+        ETLRunner.from_config(make(StorageConfig), installed=counting_installed)
+
+        assert (CountingEtlEngine.lineage_calls, CountingEtlEngine.checkpoint_calls) == (0, 0)
+
+    def test_a_run_writes_its_lineage_to_the_tables_of_the_declared_database(
+        self, counting_installed: InstalledEntryPoints
+    ) -> None:
+        observability = make(
+            ETLObservabilityConfig, lineage=make(LineageConfig, enabled=True, database="ops")
+        )
+        runner = ETLRunner.from_config(
+            make(StorageConfig), observability, installed=counting_installed
+        )
+
+        runner.run(EmptyPipeline, make(RunDateIgnoredParams))
+
+        assert CountingEtlEngine.lineage_refs == [TableRef("ops.pipeline_runs")]
 
     def test_from_yaml_forwards_installed(
         self, tmp_path: Path, counting_installed: InstalledEntryPoints
@@ -117,9 +147,9 @@ class TestETLRunnerEngine:
 
         ETLRunner.from_yaml(str(path), installed=counting_installed)
 
-        assert CountingPolarsEtlEngine.instances == 1
+        assert CountingEtlEngine.instances == 1
 
     def test_from_dict_forwards_installed(self, counting_installed: InstalledEntryPoints) -> None:
         ETLRunner.from_dict({"engine": "polars"}, installed=counting_installed)
 
-        assert CountingPolarsEtlEngine.instances == 1
+        assert CountingEtlEngine.instances == 1

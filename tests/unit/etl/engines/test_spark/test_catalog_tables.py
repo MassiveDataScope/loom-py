@@ -65,7 +65,7 @@ class TestSparkSessionEngine:
     ) -> None:
         unity = CatalogConnection(workspace=Dsn("https://dbc.example"), token=Secret("t"))
         config = StorageConfig(catalogs={"default": unity})
-        reader, _ = etl_engines.load("spark").create_backends(config, spark)
+        reader, _ = etl_engines.load("spark").for_run(config, spark).io()
 
         frame = reader.read(TableSourceSpec(alias="o", table_ref=TableRef(catalog_orders)), None)
 

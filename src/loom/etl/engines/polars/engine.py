@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, cast
 
 from loom.connections.aws import AwsClients
 from loom.connections.mongo import mongo_island
-from loom.core.connections.mongo import MongoConnection
+from loom.etl.checkpoint._io._polars import _PolarsCheckpointIO
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
 from loom.etl.io._registry import WriterRegistry
@@ -16,14 +17,19 @@ from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor, ClickHouseTargetWriter
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
-from loom.etl.ports.contracts import ClientCommandExecutor, SourceReader, TargetWriter
-from loom.etl.runner._engines import EtlEngine
+from loom.etl.ports.contracts import (
+    ClientCommandExecutor,
+    EtlEngine,
+    RunBackends,
+    SourceReader,
+    TargetWriter,
+)
 from loom.etl.storage._config import StorageConfig, StorageEngine
 from loom.etl.storage._locator import StorageLocator
 
 
 class PolarsEtlEngine(EtlEngine):
-    """Create Polars reader/writer pair from storage config.
+    """The Polars engine of the ``loom.etl.engines`` entry point group.
 
     Args:
         clients: The AWS clients the DynamoDB reader takes its client from;
@@ -33,23 +39,43 @@ class PolarsEtlEngine(EtlEngine):
     def __init__(self, clients: AwsClients | None = None) -> None:
         self._clients = clients or AwsClients()
 
-    def create_backends(
-        self,
-        config: StorageConfig,
-        spark: Any = None,
-    ) -> tuple[SourceReader, TargetWriter]:
-        _ = spark
-        locator = StorageLocator.from_config(config, StorageEngine.POLARS)
-        file_locator = config.to_file_locator()
+    def for_run(self, storage: StorageConfig, spark: Any = None) -> PolarsRunBackends:
+        """Bind the engine to *storage*; a Spark session plays no part on Polars."""
+        return PolarsRunBackends(storage, self._clients)
+
+
+@dataclass(frozen=True, slots=True)
+class PolarsRunBackends(RunBackends):
+    """What the Polars engine builds for one run.
+
+    Args:
+        storage: Resolved storage config of the run.
+        clients: The AWS clients the DynamoDB reader takes its client from.
+    """
+
+    storage: StorageConfig
+    clients: AwsClients
+
+    def io(self) -> tuple[SourceReader, TargetWriter]:
+        """Build the Polars reader and writer, with the ClickHouse writer when configured.
+
+        Raises:
+            MissingExtraError: ``storage.mongo`` is set and the ``mongo`` extra is not installed.
+        """
+        storage = self.storage
+        locator = StorageLocator.from_config(storage, StorageEngine.POLARS)
+        file_locator = storage.to_file_locator()
         mongo_reader = (
-            MongoSourceReader(_build_mongo_client(config.mongo), config.mongo.database)
-            if config.mongo is not None
+            MongoSourceReader(
+                mongo_island().build_mongo_client(storage.mongo), storage.mongo.database
+            )
+            if storage.mongo is not None
             else MongoSourceReader()
         )
-        clickhouse_reader = ClickHouseSourceReader(connection=config.clickhouse)
+        clickhouse_reader = ClickHouseSourceReader(connection=storage.clickhouse)
         dynamodb_reader = (
-            DynamoDBSourceReader(self._clients.client("dynamodb", config.dynamodb))
-            if config.dynamodb is not None
+            DynamoDBSourceReader(self.clients.client("dynamodb", storage.dynamodb))
+            if storage.dynamodb is not None
             else DynamoDBSourceReader()
         )
         polars_reader = PolarsSourceReader(
@@ -61,51 +87,37 @@ class PolarsEtlEngine(EtlEngine):
         )
         polars_writer = PolarsTargetWriter(
             locator,
-            missing_table_policy=config.missing_table_policy,
+            missing_table_policy=storage.missing_table_policy,
             file_locator=file_locator,
-            audit_config=config.audit,
+            audit_config=storage.audit,
         )
         writer: TargetWriter
-        if config.clickhouse is not None:
+        if storage.clickhouse is not None:
             writer = WriterRegistry(
                 polars_writer,
-                extra={"clickhouse": ClickHouseTargetWriter(connection=config.clickhouse)},
+                extra={"clickhouse": ClickHouseTargetWriter(connection=storage.clickhouse)},
             )
         else:
             writer = polars_writer
         return (polars_reader, writer)
 
-    def create_lineage_writer(
-        self,
-        config: StorageConfig,
-        lineage: LineageConfig,
-        spark: Any = None,
-    ) -> TargetLineageWriter:
-        _ = spark
+    def lineage_writer(self, lineage: LineageConfig) -> TargetLineageWriter:
+        """Build the writer of the lineage tables *lineage* places."""
         target_writer = PolarsTargetWriter(
-            lineage.locator(config, StorageEngine.POLARS),
-            missing_table_policy=config.missing_table_policy,
+            lineage.locator(self.storage, StorageEngine.POLARS),
+            missing_table_policy=self.storage.missing_table_policy,
         )
         return TargetLineageWriter(cast(RecordFrameTargetWriter, target_writer))
 
-    def create_client_executor(
-        self,
-        config: StorageConfig,
-        spark: Any = None,
-    ) -> ClientCommandExecutor | None:
-        _ = spark
-        if config.clickhouse is not None:
-            return ClickHouseClientExecutor(connection=config.clickhouse)
+    def client_executor(self) -> ClientCommandExecutor | None:
+        """Build the ClickHouse executor, or return ``None`` without a ClickHouse connection."""
+        if self.storage.clickhouse is not None:
+            return ClickHouseClientExecutor(connection=self.storage.clickhouse)
         return None
 
-
-def _build_mongo_client(connection: MongoConnection) -> Any:
-    """Build a PyMongo client for the ``storage.mongo`` connection.
-
-    Raises:
-        MissingExtraError: When the ``mongo`` extra is not installed.
-    """
-    return mongo_island().build_mongo_client(connection)
+    def checkpoint_io(self) -> _PolarsCheckpointIO:
+        """Build the checkpoint I/O over the temp storage options."""
+        return _PolarsCheckpointIO(self.storage.checkpoint_storage_options or {})
 
 
-__all__ = ["PolarsEtlEngine"]
+__all__ = ["PolarsEtlEngine", "PolarsRunBackends"]

@@ -34,9 +34,10 @@ from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.executor import ETLExecutor
 from loom.etl.ports import AgentIssue, AgentIssueKind
 from loom.etl.runner import ETLRunner
-from loom.etl.runner._wiring import agents_for_engine, make_agent_runner
-from loom.etl.storage._config import StorageEngine
+from loom.etl.runner._agents import UnservedAgents
+from loom.etl.storage._config import StorageConfig, StorageEngine
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
+from loom.testing import make
 from tests.helpers.agent_entry_points import ENGINE_NAME, FAKE_ENGINE
 from tests.unit.ai.etl._types import Reply as StrictReply
 from tests.unit.etl.doubles import RunDateIgnoredParams
@@ -447,48 +448,77 @@ class TestRunnerFromYaml:
 
 
 class TestSparkEngine:
-    def _context(self) -> ConfigContext:
-        return ConfigContext.from_dict({"ai": {"engine": "pydantic-ai", "models": {}}})
-
-    def test_a_spark_config_never_builds_the_agent_runner(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: InstalledEntryPoints
+    def test_a_spark_run_of_a_config_with_ai_refuses_every_agent(
+        self, tmp_path: Path, counting_installed: InstalledEntryPoints
     ) -> None:
-        def refuse(*args: object, **kwargs: object) -> object:
-            raise AssertionError("the agents island was imported")
-
-        monkeypatch.setattr("loom.etl.runner._wiring.import_optional", refuse)
-
-        agents = make_agent_runner(
-            self._context(), tmp_path, engine=StorageEngine.SPARK, installed=installed
+        runner = ETLRunner.from_yaml(
+            _pipeline_yaml(tmp_path), spark=object(), installed=counting_installed
         )
 
-        assert agents is not None
-        error = _compile_error(LabelStep, agents)
-        assert error.code is ETLErrorCode.AGENT_UNSUPPORTED_ENGINE
-        assert "spark" in str(error)
+        with pytest.raises(ETLCompilationError, match="spark") as error:
+            runner.run(_VersionPipeline, _PARAMS)
 
-    def test_a_spark_config_wraps_its_runner_once(
-        self, tmp_path: Path, installed: InstalledEntryPoints
+        assert error.value.code is ETLErrorCode.AGENT_UNSUPPORTED_ENGINE
+
+    def test_a_spark_run_of_a_config_with_ai_never_imports_the_ai_pillar(
+        self, tmp_path: Path
     ) -> None:
-        built = make_agent_runner(
-            self._context(), tmp_path, engine=StorageEngine.SPARK, installed=installed
+        script = (
+            "import sys\n"
+            "from importlib.metadata import EntryPoint\n"
+            "from loom.core.plugins.entrypoints import InstalledEntryPoints\n"
+            "from loom.etl.runner import ETLRunner\n"
+            "spark = EntryPoint(name='spark', group='loom.etl.engines', "
+            "value='tests.unit.etl.engine_doubles:CountingEtlEngine')\n"
+            "installed = InstalledEntryPoints.read().with_entries(spark)\n"
+            "ETLRunner.from_yaml(sys.argv[1], spark=object(), installed=installed)\n"
+            "leaked = sorted(m for m in sys.modules if m == 'loom.ai' "
+            "or m.startswith('loom.ai.'))\n"
+            "print(','.join(leaked))\n"
         )
 
-        assert agents_for_engine(built, StorageEngine.SPARK) is built
+        result = subprocess.run(
+            [sys.executable, "-c", script, _pipeline_yaml(tmp_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
 
-    def test_a_runner_given_to_a_spark_config_refuses_every_agent(self) -> None:
-        agents = agents_for_engine(_FakeAgents(), StorageEngine.SPARK)
+        assert result.stdout.strip() == ""
 
-        assert agents is not None
-        assert _compile_error(LabelStep, agents).code is ETLErrorCode.AGENT_UNSUPPORTED_ENGINE
+    def test_a_spark_run_keeps_a_runner_that_already_refuses(
+        self, counting_installed: InstalledEntryPoints
+    ) -> None:
+        runner = ETLRunner.from_config(
+            make(StorageConfig),
+            spark=object(),
+            agents=UnservedAgents("duckdb"),
+            installed=counting_installed,
+        )
 
-    def test_a_polars_config_keeps_its_runner(self) -> None:
-        agents = _FakeAgents()
+        with pytest.raises(ETLCompilationError, match="executes on 'duckdb'"):
+            runner.run(_VersionPipeline, _PARAMS)
 
-        assert agents_for_engine(agents, StorageEngine.POLARS) is agents
+    def test_a_runner_given_to_a_spark_run_refuses_every_agent(
+        self, counting_installed: InstalledEntryPoints
+    ) -> None:
+        runner = ETLRunner.from_config(
+            make(StorageConfig),
+            spark=object(),
+            agents=_FakeAgents(),
+            installed=counting_installed,
+        )
+
+        with pytest.raises(ETLCompilationError) as error:
+            runner.run(_VersionPipeline, _PARAMS)
+
+        assert error.value.code is ETLErrorCode.AGENT_UNSUPPORTED_ENGINE
+
+    def test_the_polars_engine_has_no_refusing_runner(self) -> None:
+        assert UnservedAgents.for_engine(StorageEngine.POLARS) is None
 
     def test_the_refusing_runner_cannot_be_run(self) -> None:
-        agents = agents_for_engine(_FakeAgents(), StorageEngine.SPARK)
+        agents = UnservedAgents.for_engine(StorageEngine.SPARK)
 
         assert agents is not None
         with pytest.raises(RuntimeError, match="Polars"):

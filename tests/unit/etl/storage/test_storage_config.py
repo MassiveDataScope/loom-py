@@ -64,6 +64,27 @@ class TestStorageConfig:
         with pytest.raises(ConfigError, match="cloud URI"):
             config.validate()
 
+    @pytest.mark.parametrize(
+        "root",
+        [
+            pytest.param(" s3://bucket/x", id="leading-space"),
+            pytest.param("\ts3://bucket/x", id="leading-tab"),
+            pytest.param("s\n3://bucket/x", id="newline-in-scheme"),
+        ],
+    )
+    def test_validate_rejects_a_checkpoint_root_whose_scheme_holds_whitespace(
+        self, root: str
+    ) -> None:
+        config = StorageConfig(temp=TempConfig(root=Dsn(root)))
+
+        with pytest.raises(ConfigError) as error:
+            config.validate()
+
+        assert str(error.value) == (
+            "storage.temp.root must be a cloud URI (s3://, gs://, abfss://, ...). "
+            "Local checkpoint roots are not supported."
+        )
+
     def test_validate_accepts_r2_checkpoint_root(self) -> None:
         config = StorageConfig(temp=TempConfig(root=Dsn("r2://my-bucket/checkpoints")))
         config.validate()

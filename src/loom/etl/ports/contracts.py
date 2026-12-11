@@ -5,8 +5,11 @@ backend implementations (Spark, Polars, stubs).
 
 Dependency direction
 --------------------
-``contracts.py`` depends only on ETL domain types (``TableRef``, ``SourceSpec``,
-``TargetSpec``). It does not import compiler or runner modules.
+``contracts.py`` depends at runtime only on ETL domain types (``TableRef``,
+``SourceSpec``, ``TargetSpec``). The storage, lineage and checkpoint types its
+signatures name are imported for type checking only, although importing the
+domain types already loads ``loom.etl.checkpoint`` (through
+``loom.etl.declarative.target``). It does not import compiler or runner modules.
 """
 
 from __future__ import annotations
@@ -23,7 +26,11 @@ from loom.etl.declarative.target import TargetSpec
 from loom.etl.schema._schema import ColumnSchema
 
 if TYPE_CHECKING:
+    from loom.etl.checkpoint import CheckpointIO
+    from loom.etl.lineage._config import LineageConfig
     from loom.etl.lineage._records import WriteContext
+    from loom.etl.lineage.sinks import LineageWriter
+    from loom.etl.storage._config import StorageConfig
 
 
 @runtime_checkable
@@ -322,6 +329,45 @@ class AgentBatchRunner(Protocol):
         ...
 
 
+class RunBackends(Protocol):
+    """What one ETL engine builds for one run, bound to its storage config."""
+
+    def io(self) -> tuple[SourceReader, TargetWriter]:
+        """Build the reader and writer of the run."""
+        ...
+
+    def lineage_writer(self, lineage: LineageConfig) -> LineageWriter:
+        """Build the writer of the lineage tables *lineage* places."""
+        ...
+
+    def client_executor(self) -> ClientCommandExecutor | None:
+        """Build the executor of the run's ``ClientStep`` steps.
+
+        Returns:
+            The executor, or ``None`` when the engine or the storage config
+            serves no client backend.
+        """
+        ...
+
+    def checkpoint_io(self) -> CheckpointIO:
+        """Build the physical I/O of the run's checkpoints."""
+        ...
+
+
+@runtime_checkable
+class EtlEngine(Protocol):
+    """An ETL engine plugin of the ``loom.etl.engines`` entry point group."""
+
+    def for_run(self, storage: StorageConfig, spark: Any = None) -> RunBackends:
+        """Bind the engine to one run.
+
+        Args:
+            storage: Resolved storage config of the run.
+            spark: Active SparkSession; only the Spark engine takes it.
+        """
+        ...
+
+
 __all__ = [
     "AgentBatchRunner",
     "AgentIssue",
@@ -333,4 +379,6 @@ __all__ = [
     "SQLExecutor",
     "TargetWriter",
     "ClientCommandExecutor",
+    "RunBackends",
+    "EtlEngine",
 ]
