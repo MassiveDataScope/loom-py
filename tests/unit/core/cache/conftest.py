@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+import logging
+import random
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 
 import pytest
@@ -10,9 +12,16 @@ from sqlalchemy import event
 
 from loom.core.cache import (
     CacheConfig,
+    CachedCalls,
     CachedRepository,
+    CacheGateway,
+    CacheStore,
     GenerationalDependencyResolver,
+    cached_calls,
 )
+from loom.core.cache._single_flight import SingleFlight
+from loom.core.cache.calls import _ConfiguredCalls
+from loom.core.cache.decorators import cache_call
 from loom.core.cache.wiring import cache_module
 from loom.core.di.container import LoomContainer
 from loom.core.model.redaction import RedactedMap
@@ -24,6 +33,7 @@ from loom.core.stores.repository import (
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
 from tests.helpers.composition import MEMORY_BACKEND, SERIALIZED_BACKEND
+from tests.helpers.loggers import CapturedLog
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 from tests.unit.core.conftest import SessionManagerFactory
 
@@ -31,6 +41,7 @@ from . import _doubles
 from ._doubles import (
     _KEYS,
     CACHE_CONFIG,
+    CALL_TTL,
     ROW_A,
     AcmeCachedEntry,
     AcmeCacheWidget,
@@ -38,9 +49,14 @@ from ._doubles import (
     AcmeCreateEntry,
     CachedEnv,
     CachedWidgetRepository,
+    CallConfigFactory,
     CodeWidget,
+    ConfiguredCallsFactory,
     CountingCacheStore,
+    GatewayFactory,
+    PairOutcomes,
     PlainCodeWidgetRepository,
+    RunsAndEntries,
     ScopedRepository,
     SessionScopedWidgetRepository,
     SpyBuilder,
@@ -230,3 +246,117 @@ def write_env(cache_config: CacheConfig) -> CachedEnv[AcmeCacheWidget]:
         make(AcmeCacheWidget, id=_doubles.ROW_B, name="b"),
     ]
     return CachedEnv.wrap(_doubles.WritableRepository(rows, AcmeCacheWidget), cache_config)
+
+
+@pytest.fixture
+def named_aliases() -> CacheConfig:
+    """The documented example: a data alias and a counter alias, neither named ``default``."""
+    return make(
+        CacheConfig,
+        aiocache_alias="cache",
+        counter_alias="counters",
+        aiocache_config=RedactedMap(
+            {"cache": dict(MEMORY_BACKEND), "counters": dict(MEMORY_BACKEND)}
+        ),
+    )
+
+
+@pytest.fixture
+def open_gateway() -> GatewayFactory:
+    """Factory opening a gateway on an alias of its own, serialized as a deployment's is."""
+
+    def build(alias: str, backend: dict[str, Any] = SERIALIZED_BACKEND) -> CacheGateway:
+        CacheGateway.apply_config(
+            make(CacheConfig, aiocache_alias=alias, aiocache_config=RedactedMap({alias: backend}))
+        )
+        return CacheGateway(alias=alias)
+
+    return build
+
+
+@pytest.fixture
+def booted_calls(single_alias: CacheConfig) -> CachedCalls:
+    """The binder a booted container hands to a ``kind: python`` factory."""
+    container = LoomContainer()
+    cache_module(single_alias)(container)
+    return cached_calls(container)
+
+
+@pytest.fixture
+def call_config() -> CallConfigFactory:
+    """Factory of cache configurations with an explicit TTL and no jitter by default."""
+
+    def build(**overrides: Any) -> CacheConfig:
+        return make(CacheConfig, **{"default_ttl": CALL_TTL, "ttl_jitter": 0.0, **overrides})
+
+    return build
+
+
+@pytest.fixture
+def configured_calls(call_config: CallConfigFactory) -> ConfiguredCallsFactory:
+    """Factory of the configured ``@cache_call`` binder over a backend."""
+
+    def build(
+        backend: CacheStore,
+        *,
+        config: CacheConfig | None = None,
+        rng: random.Random | None = None,
+    ) -> CachedCalls:
+        return _ConfiguredCalls(
+            config or call_config(), backend, SingleFlight(), rng or random.Random()
+        )
+
+    return build
+
+
+@pytest.fixture
+def runs_and_entries(configured_calls: ConfiguredCallsFactory) -> RunsAndEntries:
+    """Factory calling one cached coroutine once per argument over a fresh backend."""
+
+    async def run(*arguments: Any) -> tuple[int, int]:
+        runs = 0
+
+        @cache_call()
+        async def fetch(argument: Any) -> str:
+            nonlocal runs
+            runs += 1
+            return "fetched"
+
+        backend = CountingCacheStore()
+        wrapped = configured_calls(backend).wrap(fetch)
+        for argument in arguments:
+            await wrapped(argument)
+        return runs, len(backend.data)
+
+    return run
+
+
+@pytest.fixture
+def pair_outcomes(runs_and_entries: RunsAndEntries) -> PairOutcomes:
+    async def measure(
+        first: object, second: object
+    ) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
+        return (
+            await runs_and_entries(first, second),
+            await runs_and_entries(first, first),
+            await runs_and_entries(second, second),
+        )
+
+    return measure
+
+
+@pytest.fixture
+def call_warnings(caplog: pytest.LogCaptureFixture) -> CapturedLog:
+    """The log of a test, capturing the warnings the calls module emits."""
+    caplog.set_level(logging.WARNING, logger="loom.core.cache.calls")
+    return CapturedLog(caplog)
+
+
+@pytest.fixture
+def restore_global_random() -> Iterator[None]:
+    """Give the process-wide generator back the state the test found it in."""
+    state = random.getstate()
+    try:
+        yield
+    finally:
+        random.setstate(state)

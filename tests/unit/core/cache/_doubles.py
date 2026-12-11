@@ -10,11 +10,12 @@ serializer: a cached index round-trips its ids through it, which turns a
 from __future__ import annotations
 
 import asyncio
+import random
 from collections import Counter
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import date
-from typing import Any, Generic, NamedTuple, TypeVar, cast
+from typing import Any, Generic, NamedTuple, Protocol, TypeVar, cast
 from uuid import UUID
 
 import msgspec
@@ -23,11 +24,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.cache import (
     CacheConfig,
+    CachedCalls,
     CachedRepository,
+    CacheGateway,
     CacheStore,
+    CacheWriteError,
     GenerationalDependencyResolver,
 )
 from loom.core.cache.decorators import cache_query, cached
+from loom.core.cache.result_codec import EncodedResult
 from loom.core.command import Command
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.model import BaseModel, Cardinality, ColumnField, ProjectionField, RelationField
@@ -1189,3 +1194,115 @@ class AcmeCompositeCacheEnv(NamedTuple):
     backend: CountingCacheStore
     resolver: GenerationalDependencyResolver
     statements: list[str]
+
+
+CALL_TTL = 100
+
+QUERY_Q_KEY = (
+    "call:{module}.{qualname}:v1:c6bff322703f305e86049da3de6e870b05f7e2986271a0544abaa16053656a18"
+)
+"""The key of a version-1 cached call whose bound arguments are ``query="q"``.
+
+Format it with the ``module`` and ``qualname`` of the function. The digest is the
+SHA-256 of ``["builtins.dict",[[["builtins.str","query"],["builtins.str","q"]]]]``:
+every visited value is the pair ``[qualified type name, rendering]``, and a mapping
+is a list of such pairs.
+"""
+
+
+class CallConfigFactory(Protocol):
+    """Build a cache configuration with ``CALL_TTL`` and no jitter, then *overrides*."""
+
+    def __call__(self, **overrides: Any) -> CacheConfig: ...
+
+
+class ConfiguredCallsFactory(Protocol):
+    """Build the configured ``@cache_call`` binder over *backend*."""
+
+    def __call__(
+        self,
+        backend: CacheStore,
+        *,
+        config: CacheConfig | None = None,
+        rng: random.Random | None = None,
+    ) -> CachedCalls: ...
+
+
+class GatewayFactory(Protocol):
+    """Apply a one-alias configuration over *backend* and open its gateway."""
+
+    def __call__(self, alias: str, backend: dict[str, Any] = ...) -> CacheGateway: ...
+
+
+class RunsAndEntries(Protocol):
+    """Call one cached coroutine once per argument, in order.
+
+    Returns how many times the body ran and how many entries the backend holds.
+    """
+
+    async def __call__(self, *arguments: Any) -> tuple[int, int]: ...
+
+
+class PairOutcomes(Protocol):
+    """Measure separate cache entries and repeat hits for a pair of arguments.
+
+    Returns the body runs and stored entries for three fresh caches: one
+    with both arguments, one with the first twice, and one with the second
+    twice. The repeat calls check that both arguments can be cached.
+    """
+
+    async def __call__(
+        self, first: object, second: object
+    ) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]: ...
+
+
+SEPARATE_AND_CACHED = ((2, 2), (1, 1), (1, 1))
+
+
+class RaisingBackend(CountingCacheStore):
+    """Backend whose writes fail the way a rejected serialization does.
+
+    Its message deliberately spells neither ``key`` nor the key itself, so an
+    assertion on the logged fields cannot be satisfied by the error's repr.
+    """
+
+    async def set_value(self, key: str, value: Any, ttl: int | None = None) -> None:
+        raise CacheWriteError("the serializer refused the value")
+
+
+class ReadOutageBackend(CountingCacheStore):
+    """Backend whose reads fail the way an unreachable Redis does."""
+
+    async def get_value(self, key: str, *, type: Any = None) -> Any:
+        raise ConnectionError("redis is down")
+
+
+class WriteOutageBackend(CountingCacheStore):
+    """Backend that reads a miss and whose writes fail at the transport."""
+
+    async def set_value(self, key: str, value: Any, ttl: int | None = None) -> None:
+        raise ConnectionError("redis is down")
+
+
+class ExplodingCodec:
+    """Codec whose read path fails for a reason that is not a mismatch."""
+
+    def encode(self, result: Any) -> EncodedResult:
+        return EncodedResult(msgspec.to_builtins(result), result)
+
+    def decode(self, payload: Any) -> Any:
+        raise RuntimeError("the codec is broken")
+
+
+class RecordingBackend:
+    """Stand-in for the aiocache ``set`` method that records its call."""
+
+    def __init__(self, failure: Exception | None = None) -> None:
+        self.failure = failure
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    async def __call__(self, *args: Any, **kwargs: Any) -> bool:
+        self.calls.append((args, kwargs))
+        if self.failure is not None:
+            raise self.failure
+        return True
