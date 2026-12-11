@@ -21,14 +21,9 @@ from loom.etl.checkpoint._options import encryption_options
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import LineageStore, LineageWriter, TableLineageStore
-from loom.etl.ports.contracts import (
-    AgentBatchRunner,
-    ClientCommandExecutor,
-    SourceReader,
-    TargetWriter,
-)
+from loom.etl.ports.contracts import AgentBatchRunner
 from loom.etl.runner._agents import UnservedAgents
-from loom.etl.runner._engines import load_etl_engine
+from loom.etl.runner._engines import EtlEngine
 from loom.etl.storage._config import StorageConfig, StorageEngine
 
 _log = logging.getLogger(__name__)
@@ -62,21 +57,6 @@ def resolve_engine(config: StorageConfig, spark: Any) -> StorageEngine:
     return StorageEngine(config.engine)
 
 
-def make_backends(
-    config: StorageConfig,
-    engine: StorageEngine,
-    spark: Any = None,
-) -> tuple[SourceReader, TargetWriter]:
-    """The reader and writer *engine* builds from *config*.
-
-    Args:
-        config: Resolved storage config.
-        engine: The engine of the run (see :func:`resolve_engine`).
-        spark: Active SparkSession, which the Spark engine requires.
-    """
-    return load_etl_engine(engine).create_backends(config, spark)
-
-
 def make_checkpoint_store(
     config: _CheckpointConfig,
     spark: Any = None,
@@ -104,46 +84,27 @@ def make_checkpoint_store(
 def make_lineage_writer(
     storage: StorageConfig,
     lineage: LineageConfig,
-    engine: StorageEngine,
+    etl_engine: EtlEngine,
     spark: Any = None,
 ) -> LineageWriter | None:
-    """The lineage writer *engine* builds, or ``None`` when lineage is disabled."""
+    """The lineage writer *etl_engine* builds, or ``None`` when lineage is disabled."""
     if not lineage.enabled:
         return None
     lineage.validate()
-    return load_etl_engine(engine).create_lineage_writer(storage, lineage, spark)
+    return etl_engine.create_lineage_writer(storage, lineage, spark)
 
 
 def make_lineage_store(
     storage: StorageConfig,
     lineage: LineageConfig,
-    engine: StorageEngine,
+    etl_engine: EtlEngine,
     spark: Any = None,
 ) -> LineageStore | None:
-    """The lineage store *engine* writes through, or ``None`` when lineage is disabled."""
-    writer = make_lineage_writer(storage, lineage, engine, spark)
+    """The lineage store *etl_engine* writes through, or ``None`` when lineage is disabled."""
+    writer = make_lineage_writer(storage, lineage, etl_engine, spark)
     if writer is None:
         return None
     return TableLineageStore(writer, database=lineage.database.strip())
-
-
-def make_client_executor(
-    config: StorageConfig,
-    engine: StorageEngine,
-    spark: Any = None,
-) -> ClientCommandExecutor | None:
-    """Build a client command executor from config or return ``None``.
-
-    Args:
-        config: Resolved storage config.
-        engine: The engine of the run (see :func:`resolve_engine`).
-        spark: Active SparkSession. Required for the Spark engine.
-
-    Returns:
-        An executor when the engine and config support client steps,
-        or ``None`` when no client backend is configured.
-    """
-    return load_etl_engine(engine).create_client_executor(config, spark)
 
 
 class _AgentsIsland(Protocol):
@@ -216,11 +177,9 @@ def _make_checkpoint_backend(spark: Any, storage_options: dict[str, str]) -> Any
 
 __all__ = [
     "resolve_engine",
-    "make_backends",
     "make_checkpoint_store",
     "make_agent_runner",
     "agents_for_engine",
-    "make_client_executor",
     "make_lineage_writer",
     "make_lineage_store",
 ]

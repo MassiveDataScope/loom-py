@@ -18,9 +18,10 @@ from loom.etl.lineage._records import (
     RunStatus,
     StepRunRecord,
 )
+from loom.etl.runner._engines import EtlEngines
 from loom.etl.runner._wiring import make_lineage_store
 from loom.etl.schema import SchemaNotFoundError
-from loom.etl.storage import MissingTablePolicy, StorageConfig, StorageEngine
+from loom.etl.storage import MissingTablePolicy, StorageConfig
 from tests.unit.etl.doubles import lake
 
 
@@ -77,11 +78,11 @@ class TestSparkLineageFrame:
 
 class TestSparkLineageStore:
     def test_the_error_policy_refuses_to_create_a_missing_lineage_table(
-        self, spark: SparkSession, tmp_path: Path
+        self, spark: SparkSession, tmp_path: Path, etl_engines: EtlEngines
     ) -> None:
         storage = StorageConfig(missing_table_policy=MissingTablePolicy.ERROR)
         lineage = LineageConfig(enabled=True, root=Dsn(str(tmp_path / "runs")))
-        store = make_lineage_store(storage, lineage, StorageEngine.SPARK, spark)
+        store = make_lineage_store(storage, lineage, etl_engines.load("spark"), spark)
         assert store is not None
 
         with pytest.raises(SchemaNotFoundError):

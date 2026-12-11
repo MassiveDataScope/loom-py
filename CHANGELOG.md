@@ -39,6 +39,8 @@
     write LibraryBase[Model]`.
   **Migration:** drop the type variable (`class AuditRoutes(RestInterface)`)
   or name the model (`AuditRoutes[Order]`, `LibraryBase[Order]`).
+- **etl (internal):** the ETL engine loader takes the root's installed entry
+  points. Compose runners through `ETLRunner.from_*(installed=...)`.
 - **http:** `mount_sql_endpoints(app, service=, config=, authenticator=, observability=)`
   is replaced by `SqlExposure(config, auth).mount_on(app, service, observability)`
   (`loom.http.fastapi.sql.exposure`), where `auth` is the application's
@@ -1052,6 +1054,10 @@
   `/run` and `/stream` body, and `RUN_ERROR_STATUS`, the total table of the HTTP
   status each run-error code answers with. The statuses are unchanged; the
   deliberate `500`s are now listed in it.
+- **etl:** `ETLRunner` loads the ETL engine once per runner from the root's
+  `installed` entry points and uses it for backends, lineage, and client commands.
+  A duplicate-engine warning is logged once per runner.
+
 - **lambda:** each route of an http function in the deploy manifest carries
   `public`, the value of its declaration (`{"method": "GET", "path": "/orders/", "public": true}`),
   so an API Gateway authorizer can skip it. `manifest_version` stays 3: a field was added.
