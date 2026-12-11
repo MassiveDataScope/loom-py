@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final, Self
 
 import anyio
+import anyio.lowlevel
 import msgspec
 from anyio.streams.memory import MemoryObjectReceiveStream
 
@@ -337,13 +338,15 @@ class RunStream:
     events: MemoryObjectReceiveStream[AgentEvent]
     wind_down_s: float
     log_fields: Mapping[str, str]
-    finished: bool = False
-    outcome_seen: bool = False
+    finished: bool = field(default=False, init=False)
+    outcome_seen: bool = field(default=False, init=False)
 
     def __aiter__(self) -> Self:
         return self
 
     async def __anext__(self) -> AgentEvent:
+        if self.finished:
+            raise StopAsyncIteration
         try:
             try:
                 event = self.events.receive_nowait()
@@ -364,7 +367,8 @@ class RunStream:
         the bound when it had finished producing but its close still runs.
 
         Returns:
-            The first consumer cancellation held while waiting, or ``None``.
+            The first consumer cancellation that arrived while waiting, held
+            natively or pending in an ``anyio`` scope, or ``None``.
         """
         if not self.finished:
             self.task.cancel()
@@ -372,18 +376,25 @@ class RunStream:
         held = await wait_holding_cancellations(self.task, bound)
         self.events.close()
         self._account()
+        if held is None:
+            try:
+                await anyio.lowlevel.checkpoint_if_cancelled()
+            except asyncio.CancelledError as pending:  # NOSONAR S7497
+                held = pending
         return held
 
     def _account(self) -> None:
         if not self.task.done():
             if self.finished:
                 self.task.cancel()
-            self.task.add_done_callback(discard_outcome)
+            self.task.add_done_callback(self._log_failure)
             _logger.warning(AiEvent.RUN_ABANDONED_AT_BOUND, extra=self.log_fields)
             return
-        if self.outcome_seen or self.task.cancelled():
-            return
-        if (failure := self.task.exception()) is not None:
+        if not self.outcome_seen:
+            self._log_failure(self.task)
+
+    def _log_failure(self, task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and (failure := task.exception()) is not None:
             _logger.error(
                 AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT, extra=self.log_fields, exc_info=failure
             )

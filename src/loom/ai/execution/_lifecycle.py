@@ -163,6 +163,39 @@ class _AgentSlot:
             )
         return None
 
+    async def drive(
+        self,
+        callbacks: TurnCallbacks,
+        prompt: Prompt,
+        output_type: type[Any] | None,
+        state: Mapping[str, Any] | None,
+        outbox: MemoryObjectSendStream[AgentEvent],
+    ) -> None:
+        """Run the engine for one admitted run and forward each event to *outbox*.
+
+        Runs in the run's own task, acting as the run's caller. A full buffer
+        pauses the run before it pulls another event from the engine; the
+        task's completion callback closes the outbox.
+        """
+        with ExecutionScope(callbacks.identity):
+            conversation = await callbacks.conversation()
+            async with (
+                self.open_stream(
+                    prompt,
+                    identity=callbacks.identity,
+                    conversation=conversation,
+                    output_type=output_type,
+                    state=state,
+                ) as engine_events,
+                aclosing(supervised_events(engine_events, self.plan.policies)) as supervised,
+                aclosing(callbacks.events(supervised)) as hooked,
+            ):
+                async for event in hooked:
+                    try:
+                        outbox.send_nowait(event)
+                    except anyio.WouldBlock:
+                        await outbox.send(event)
+
     def open_stream(
         self,
         prompt: Prompt,
@@ -986,9 +1019,7 @@ class AgentHost:
             )
             outbox, events = anyio.create_memory_object_stream[AgentEvent](_RUN_EVENT_BUFFER_SIZE)
             run = RunStream(
-                task=held_task(
-                    self._drive(slot, callbacks, prompt, output_type, resolved_state, outbox)
-                ),
+                task=held_task(slot.drive(callbacks, prompt, output_type, resolved_state, outbox)),
                 events=events,
                 wind_down_s=callbacks.wind_down_s,
                 log_fields=callbacks.log_fields,
@@ -1005,39 +1036,6 @@ class AgentHost:
                 held = await run.settle()
                 if held is not None and not isinstance(failure, asyncio.CancelledError):
                     raise held from failure
-
-    async def _drive(
-        self,
-        slot: _AgentSlot,
-        callbacks: TurnCallbacks,
-        prompt: Prompt,
-        output_type: type[Any] | None,
-        state: Mapping[str, Any] | None,
-        outbox: MemoryObjectSendStream[AgentEvent],
-    ) -> None:
-        """Run the engine and forward each event in this task.
-
-        A full buffer pauses the run before it pulls another event from the
-        engine. The task's completion callback closes the outbox.
-        """
-        with ExecutionScope(callbacks.identity):
-            conversation = await callbacks.conversation()
-            async with (
-                slot.open_stream(
-                    prompt,
-                    identity=callbacks.identity,
-                    conversation=conversation,
-                    output_type=output_type,
-                    state=state,
-                ) as engine_events,
-                aclosing(supervised_events(engine_events, slot.plan.policies)) as supervised,
-                aclosing(callbacks.events(supervised)) as hooked,
-            ):
-                async for event in hooked:
-                    try:
-                        outbox.send_nowait(event)
-                    except anyio.WouldBlock:
-                        await outbox.send(event)
 
     @asynccontextmanager
     async def _chain_bound(self, name: str) -> AsyncGenerator[None]:

@@ -1173,6 +1173,21 @@ class TestRunIsolation:
             RuntimeError
         ]
 
+    async def test_logs_the_close_failure_when_the_consumer_leaves_after_the_final_event(
+        self, identity: Identity, hook_host: HookHostFactory, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        engine = ScriptedEngine(
+            script=default_script()[1:], close_failure=RuntimeError("close failed")
+        )
+        host = hook_host(engine, RecordAnswer)
+
+        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
+            await anext(events)
+
+        assert CapturedLog(caplog).exception_types(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT) == [
+            RuntimeError
+        ]
+
     async def test_logs_a_buffered_failure_the_consumer_did_not_retrieve(
         self, identity: Identity, hook_host: HookHostFactory, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -1283,6 +1298,68 @@ class TestRunIsolation:
                 await task
 
         assert (caught.value.__cause__, engine.cancel_count) == (body_failure, 1)
+
+    async def test_returns_the_result_when_the_close_outlives_the_bound(
+        self, identity: Identity, hook_host: HookHostFactory, close_gate: asyncio.Event
+    ) -> None:
+        engine = ScriptedEngine(script=default_script()[1:], close_gate=close_gate)
+        host = hook_host(
+            engine,
+            RecordAnswer,
+            policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=10),
+        )
+
+        async with host, asyncio.timeout(5):
+            result = await host.run(_AGENT, "prompt", identity=identity)
+
+        assert result.output == {"answer": "42"}
+
+    async def test_logs_the_failure_of_an_abandoned_run_once_it_ends(
+        self,
+        identity: Identity,
+        hook_host: HookHostFactory,
+        close_gate: asyncio.Event,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        engine = ScriptedEngine(
+            script=default_script()[1:],
+            close_gate=close_gate,
+            close_failure=RuntimeError("close failed"),
+        )
+        host = hook_host(
+            engine,
+            RecordAnswer,
+            policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=10),
+        )
+
+        async with host, asyncio.timeout(5):
+            await host.run(_AGENT, "prompt", identity=identity)
+            close_gate.set()
+            await anyio.wait_all_tasks_blocked()
+
+        assert CapturedLog(caplog).exception_types(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT) == [
+            RuntimeError
+        ]
+
+    async def test_a_scope_cancelled_while_the_run_closes_wins_over_the_body_failure(
+        self, identity: Identity, hook_host: HookHostFactory, close_gate: asyncio.Event
+    ) -> None:
+        engine = ScriptedEngine(delays_ms=(0, 60_000), close_gate=close_gate)
+        host = hook_host(engine, RecordAnswer)
+        stream = StreamConsumer(host.run_stream(_AGENT, "prompt", identity=identity))
+        consumer = ScopedConsumer()
+
+        async with host, asyncio.timeout(5):
+            task = asyncio.create_task(
+                consumer.consume(stream.read_first_event(RuntimeError("body failed")))
+            )
+            await engine.started.wait()
+            await anyio.wait_all_tasks_blocked()
+            consumer.scope.cancel()
+            close_gate.set()
+            await task
+
+        assert consumer.scope.cancelled_caught
 
 
 class TestOrderInStream:
