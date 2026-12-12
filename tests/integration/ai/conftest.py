@@ -66,30 +66,22 @@ from tests.helpers.ai import ScriptedEngine, make_ai_config
 class _CloseGate(asyncio.Event):
     """Gate one engine close and remember the run it holds."""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self._run: asyncio.Task[Any] | None = None
+    run: asyncio.Task[Any] | None = None
 
     async def wait(self) -> bool:
-        self._run = asyncio.current_task()
+        self.run = asyncio.current_task()
         return await super().wait()
-
-    async def release(self) -> None:
-        """Release and join the run regardless of its outcome."""
-        self.set()
-        if self._run is not None:
-            async with asyncio.timeout(5):
-                await asyncio.wait((self._run,))
 
 
 @pytest.fixture
 async def close_gate() -> AsyncIterator[asyncio.Event]:
     """Release a blocked engine close during teardown."""
     gate = _CloseGate()
-    try:
-        yield gate
-    finally:
-        await gate.release()
+    yield gate
+    gate.set()
+    if gate.run is not None:
+        async with asyncio.timeout(5):
+            await asyncio.wait((gate.run,))
 
 
 @pytest.fixture
