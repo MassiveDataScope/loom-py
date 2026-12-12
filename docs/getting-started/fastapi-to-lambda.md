@@ -11,6 +11,9 @@ of code.
 pip install "loom-kernel[lambda]"
 ```
 
+Lambda HTTP runs the FastAPI REST stack. The extra includes FastAPI and
+Mangum, which translates API Gateway events into ASGI requests.
+
 ## 2. Switch the runtime
 
 Write one entry module and let the configuration pick the runtime:
