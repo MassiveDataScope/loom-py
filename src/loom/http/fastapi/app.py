@@ -21,6 +21,7 @@ from loom.core.introspection import (
     AppIntrospection,
     IntrospectionError,
 )
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.runtime import FastAPIRuntime
 
@@ -33,6 +34,7 @@ def create_app(
     metrics_registry: CollectorRegistry | None = None,
     authenticator: Authenticator | None = None,
     resolvers: Sequence[ConfigResolver] = (),
+    installed: InstalledEntryPoints | None = None,
 ) -> FastAPI:
     """Create a FastAPI application from a config directory or explicit YAML files.
 
@@ -102,6 +104,11 @@ def create_app(
         resolvers: Resolvers for ``${name:key}`` placeholders, registered
             before the built-in ``secrets`` and ``ssm`` defaults.  A resolver
             named like a default replaces it.
+        installed: The entry points plugins resolve from; read from the
+            environment when omitted. Add entries with
+            ``InstalledEntryPoints.read().with_entries(...)``. An
+            ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's
+            own store plugins and check sets are entry points too and are not added.
 
     Returns:
         Configured :class:`fastapi.FastAPI` application, ready to serve.
@@ -156,6 +163,7 @@ def create_app(
         environment=environment,
         code_path=code_path,
         resolvers=resolvers,
+        installed=installed,
     )
 
 

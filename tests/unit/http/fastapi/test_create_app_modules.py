@@ -11,38 +11,37 @@ import pytest
 from fastapi.testclient import TestClient
 
 from loom.core.bootstrap import BootstrapError
+from loom.core.config.errors import ConfigError
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.di.installer import Installer
 from loom.core.di.scope import Scope
 from loom.core.discovery.scanner import PackageScanner
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.http.fastapi.app import create_app
+from tests.helpers.composition import ProjectFactory
 from tests.unit.http.fastapi.doubles import Clock, FixedClock
 
 
-def _bind_clock_instance(container: LoomContainer) -> None:
-    container.register(Clock, lambda: FixedClock(), scope=Scope.APPLICATION)
+class ClockInstanceInstaller(Installer):
+    def install(self, container: LoomContainer) -> None:
+        container.register(Clock, lambda: FixedClock(), scope=Scope.APPLICATION)
 
 
-def _bind_clock_class(container: LoomContainer) -> None:
-    container.register(Clock, FixedClock)
+class ClockClassInstaller(Installer):
+    def install(self, container: LoomContainer) -> None:
+        container.register(Clock, FixedClock)
 
 
 class TestCreateAppInstallers:
-    @pytest.mark.parametrize("binding", [_bind_clock_instance, _bind_clock_class])
+    @pytest.mark.parametrize("installer", [ClockInstanceInstaller, ClockClassInstaller])
     def test_an_installer_binding_reaches_the_use_case(
-        self, clock_app_config: str, binding, monkeypatch: pytest.MonkeyPatch
+        self, clock_app_config: str, installer: type[Installer], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        class ClockInstaller(Installer):
-            def install(self, container: LoomContainer) -> None:
-                binding(container)
-
         original = PackageScanner.discover
         monkeypatch.setattr(
             PackageScanner,
             "discover",
-            lambda self, **kwargs: original(self, **kwargs).with_changes(
-                installers=(ClockInstaller,)
-            ),
+            lambda self, **kwargs: original(self, **kwargs).with_changes(installers=(installer,)),
         )
         app = create_app(clock_app_config)
 
@@ -57,10 +56,10 @@ class TestCreateAppInstallers:
     ) -> None:
         calls: list[str] = []
 
-        class First(Installer):
+        class First(ClockInstanceInstaller):
             def install(self, container: LoomContainer) -> None:
                 calls.append("first")
-                _bind_clock_instance(container)
+                super().install(container)
 
         class Second(Installer):
             def install(self, container: LoomContainer) -> None:
@@ -83,3 +82,11 @@ class TestCreateAppInstallers:
             create_app(clock_app_config)
 
         assert isinstance(caught.value.__cause__, ResolutionError)
+
+
+class TestCreateAppInstalled:
+    def test_resolves_the_store_plugins_from_the_installed_it_is_given(
+        self, fixture_project: ProjectFactory
+    ) -> None:
+        with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
+            create_app(fixture_project(), environment="test", installed=InstalledEntryPoints(()))
