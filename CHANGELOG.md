@@ -1266,6 +1266,8 @@
 
 ## Changed
 
+- **lambda:** Lambda HTTP uses the shared FastAPI REST mount and request stack through Mangum, with OpenAPI and documentation endpoints disabled.
+
 - **ai:** The provider can start as soon as the stream context is entered. The
   output hook runs when the run reaches its final event, even if the consumer
   leaves before reading it.
