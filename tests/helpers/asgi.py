@@ -155,6 +155,29 @@ class StreamingClient(AsgiRecorder):
         return next(status for status in self.statuses if status is not None)
 
 
+class StalledClient(StreamingClient):
+    """Stay connected while an ASGI send waits on a socket that stopped draining."""
+
+    def __init__(self, body: bytes = b"", *, stall_on_frame: int = 2) -> None:
+        self.leave = asyncio.Event()
+        super().__init__(body, leave=self.leave)
+        self.stalled = asyncio.Event()
+        self.on_cancel: Callable[[], None] = lambda: None
+        self._stall_on_frame = stall_on_frame
+
+    async def send(self, message: dict[str, Any]) -> None:
+        """Stall forever on the chosen body chunk, before that chunk reaches the client."""
+        if message["type"] == "http.response.body" and message.get("body"):
+            self._stall_on_frame -= 1
+            if self._stall_on_frame == 0:
+                self.stalled.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    self.on_cancel()
+        await super().send(message)
+
+
 class FixedIdentityMiddleware:
     """Publishes *identity* for every HTTP request, standing in for any mechanism.
 

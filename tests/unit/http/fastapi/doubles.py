@@ -21,7 +21,7 @@ from loom.core.stores.profile import StorePluginContext
 from loom.core.use_case.use_case import UseCase
 from loom.http.auth.abc import Authenticator
 from loom.testing import LambdaTestClient
-from tests.helpers.asgi import AsgiRecorder, StreamingClient
+from tests.helpers.asgi import StreamingClient
 
 HEALTH_PATH = "/health"
 """Where every composed app answers its health probe."""
@@ -143,31 +143,6 @@ class HeldFrames:
         finally:
             await checkpoint()
             self.closed_by = asyncio.current_task()
-
-
-class StalledClient(AsgiRecorder):
-    """A client whose connection stalls on the second body chunk.
-
-    The response is cancelled while it waits on that send: its frames are left
-    suspended at the frame being sent, as on a real socket that stopped draining.
-    """
-
-    def __init__(self) -> None:
-        super().__init__(b"")
-        self.stalled = asyncio.Event()
-        self.leave = asyncio.Event()
-
-    async def receive(self) -> dict[str, Any]:
-        """Report the client gone when asked to leave."""
-        await self.leave.wait()
-        return {"type": "http.disconnect"}
-
-    async def send(self, message: dict[str, Any]) -> None:
-        """Keep *message*; stall forever on the second body chunk."""
-        await super().send(message)
-        if sum(sent["type"] == "http.response.body" for sent in self.sent) == 2:
-            self.stalled.set()
-            await asyncio.Event().wait()
 
 
 class BrokenPipeClient(StreamingClient):

@@ -7,11 +7,14 @@ import asyncio
 import pytest
 from sse_starlette.sse import AppStatus
 from starlette.requests import ClientDisconnect
+from uvicorn import Config
+from uvicorn.protocols.http.h11_impl import H11Protocol
+from uvicorn.server import ServerState
 
 from loom.http.fastapi.sse import EventStreamResponse
 from loom.testing import make
-from tests.helpers.asgi import StreamingClient, http_scope
-from tests.unit.http.fastapi.doubles import BrokenPipeClient, HeldFrames, StalledClient
+from tests.helpers.asgi import StalledClient, StreamingClient, http_scope
+from tests.unit.http.fastapi.doubles import BrokenPipeClient, HeldFrames
 
 _PING = b": ping\n\n"
 _FIRST = b'event: text_delta\ndata: {"text":"first"}\n\n'
@@ -19,6 +22,32 @@ _SECOND = b'event: text_delta\ndata: {"text":"second"}\n\n'
 
 
 class TestEventStreamResponse:
+    def test_sets_a_five_second_frame_deadline(self) -> None:
+        assert EventStreamResponse(make(HeldFrames).frames()).send_timeout == 5.0
+
+    async def test_uvicorn_aborts_a_timed_out_stream_as_a_disconnect(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        response = EventStreamResponse(make(HeldFrames, before=(_FIRST,)).frames())
+        response.send_timeout = 0.01
+        protocol = H11Protocol(Config(response, log_config=None), ServerState(), {})
+        closed = asyncio.Event()
+
+        class PausedTransport(asyncio.Transport):
+            def write(self, data: bytes) -> None:
+                protocol.pause_writing()
+
+            def close(self) -> None:
+                closed.set()
+
+        protocol.connection_made(PausedTransport())
+        protocol.data_received(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        async with asyncio.timeout(2):
+            await closed.wait()
+
+        (error,) = [record for record in caplog.records if record.name == "uvicorn.error"]
+        assert error.exc_info and error.exc_info[0] is ClientDisconnect, error.getMessage()
+
     async def test_pings_through_a_silence_then_relays_what_follows_in_order(self) -> None:
         """Each frame is one body message, the ping ``: ping`` every 15 s, the end an empty body."""
         held = make(HeldFrames, before=(_FIRST,), after=(_SECOND,))
@@ -55,8 +84,7 @@ class TestEventStreamResponse:
             else:
                 client.leave.set()
 
-        assert held.yielded_by is not None
-        assert held.closed_by is held.yielded_by
+        assert held.closed_by is not None and held.closed_by is held.yielded_by
 
     @pytest.mark.parametrize(
         ("before", "spec_version", "raised"),

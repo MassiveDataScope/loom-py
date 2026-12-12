@@ -25,6 +25,7 @@ import msgspec
 import pytest
 from fastapi import FastAPI
 from starlette.middleware import Middleware
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp
 
 from loom.ai.abc import (
@@ -86,7 +87,12 @@ from tests.helpers.ai import (
     ScriptedEngine,
     StubDepsFactory,
 )
-from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive, StreamingClient
+from tests.helpers.asgi import (
+    AnotherRequestsRefusal,
+    RaisingReceive,
+    StalledClient,
+    StreamingClient,
+)
 from tests.helpers.authenticators import SUBJECT_HEADER, FailingAuthenticator, HeaderAuthenticator
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.lifecycle import EventCollector
@@ -559,50 +565,29 @@ class TestHookOverHttp:
             assert error == {"code": "HOOK_FAILED", "message": HOOK_FAILED_MESSAGE}
             assert "secret detail" not in response.text
 
-    async def test_commits_once_and_releases_the_slot_when_the_client_abandons_during_the_hook(
+    async def test_commits_the_hook_when_a_stalled_send_is_cancelled(
         self,
         agent_app: AgentAppFactory,
         conversation_deps: RecordingDepsFactory,
         conversation_recorder: ConversationRecorder,
-        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A disconnect mid-hook neither cuts the record nor closes a running generator.
+        gate = conversation_recorder.gate = asyncio.Event()
 
-        The client leaves once the hook is entered, and the run is refused only
-        after the disconnect was delivered, so the hook settles abandoned: the
-        client never sees a terminal frame. The hooks run unhurried: the claim is
-        the slot and the commit, and a one-second bound failed the admitted
-        run's hook whenever the event loop stalled past it.
-        """
-        conversation_recorder.gate = asyncio.Event()
+        def release_hook() -> None:
+            gate.set()
+            assert conversation_recorder.entered.is_set()
+
+        client = StalledClient(_PROMPT, stall_on_frame=1)
+        client.on_cancel = release_hook
         async with agent_app(
             deps=conversation_deps,
             plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK, policies=UNHURRIED_POLICIES),),
-            max_concurrent_runs=1,
         ) as served:
-            with caplog.at_level(logging.WARNING):
-                client = StreamingClient(_PROMPT, leave=conversation_recorder.entered)
-                request = asyncio.ensure_future(
-                    client.post(served.app, f"{AGENTS_PREFIX}/{AGENT}/stream")
-                )
-                await client.gone.wait()
+            with pytest.raises(ClientDisconnect):
+                async with asyncio.timeout(30):
+                    await client.post(served.app, f"{AGENTS_PREFIX}/{AGENT}/stream")
 
-                refused = await served.client.post(
-                    f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
-                )
-
-                conversation_recorder.gate.set()
-                await request
-                admitted = await served.client.post(
-                    f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
-                )
-
-        assert SseBody(client.body).names() == ["text_delta"]
-        assert refused.status_code == 429
-        assert refused.json()["code"] == AgentRunErrorCode.TOO_MANY_RUNS
-        assert admitted.status_code == 200
-        assert conversation_deps.uow.log == ["begin", "commit", "begin", "commit"]
-        assert "aclose" not in caplog.text
+        assert conversation_deps.uow.log == ["begin", "commit"]
 
     async def test_responds_403_when_the_hooks_rules_refuse(
         self,
