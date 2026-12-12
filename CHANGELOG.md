@@ -1115,6 +1115,8 @@
 
 ## ✨ Features
 
+- **http:** `loom.http.fastapi.create_app` takes `installed=`, the entry points
+  plugins and discovery resolve from, as `loom.composition.create_app` does.
 - **rest:** an interface can be a template. A class that leaves the model as a
   type variable (`class CrudTemplate(RestInterface[T])`) holds what its
   specialisations share (`auto`, `requires_roles`, written routes) and is never

@@ -7,7 +7,11 @@ module binds that port; without the module, startup fails.
 
 from __future__ import annotations
 
+from importlib.metadata import EntryPoint
+from pathlib import Path
+
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 from loom.core.bootstrap import BootstrapError
@@ -15,7 +19,11 @@ from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.di.installer import Installer
 from loom.core.di.scope import Scope
 from loom.core.discovery.scanner import PackageScanner
-from loom.http.fastapi.app import create_app
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.http.fastapi.app import create_app, describe_fastapi_app
+from tests.helpers.composition import SQLITE_STORE
+from tests.helpers.deploy_checks import APP_WITH_AN_UNKNOWN_GROUP
+from tests.helpers.package_writer import PackageWriter
 from tests.unit.http.fastapi.doubles import Clock, FixedClock
 
 
@@ -83,3 +91,38 @@ class TestCreateAppInstallers:
             create_app(clock_app_config)
 
         assert isinstance(caught.value.__cause__, ResolutionError)
+
+
+_PING_USE_CASE = """
+from loom.core.use_case.use_case import UseCase
+
+
+class Ping(UseCase[object, str]):
+    async def execute(self) -> str:
+        return "pong"
+"""
+
+
+class TestCreateAppInstalled:
+    def test_discovers_the_use_cases_of_the_groups_installed_it_is_given(
+        self, tmp_path: Path, write_package: PackageWriter, installed: InstalledEntryPoints
+    ) -> None:
+        write_package("acme_unknown_plugin", {"ping.py": _PING_USE_CASE})
+        config = tmp_path / "app.yaml"
+        config.write_text(
+            yaml.safe_dump(
+                {
+                    "app": APP_WITH_AN_UNKNOWN_GROUP,
+                    "stores": {
+                        "default": dict(SQLITE_STORE),
+                        "settings": {"cursors": {"signing": "ephemeral"}},
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        plugin = EntryPoint("acme_unknown_plugin", "acme_unknown_plugin", "acme.unknown")
+
+        app = create_app(str(config), environment="test", installed=installed.with_entries(plugin))
+
+        assert describe_fastapi_app(app)["app"]["name"] == "acme"
