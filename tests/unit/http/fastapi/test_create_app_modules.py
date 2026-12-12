@@ -7,50 +7,41 @@ module binds that port; without the module, startup fails.
 
 from __future__ import annotations
 
-from importlib.metadata import EntryPoint
-from pathlib import Path
-
 import pytest
-import yaml
 from fastapi.testclient import TestClient
 
 from loom.core.bootstrap import BootstrapError
+from loom.core.config.errors import ConfigError
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.di.installer import Installer
 from loom.core.di.scope import Scope
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.http.fastapi.app import create_app, describe_fastapi_app
-from tests.helpers.composition import SQLITE_STORE
-from tests.helpers.deploy_checks import APP_WITH_AN_UNKNOWN_GROUP
-from tests.helpers.package_writer import PackageWriter
+from loom.http.fastapi.app import create_app
+from tests.helpers.composition import ProjectFactory
 from tests.unit.http.fastapi.doubles import Clock, FixedClock
 
 
-def _bind_clock_instance(container: LoomContainer) -> None:
-    container.register(Clock, lambda: FixedClock(), scope=Scope.APPLICATION)
+class ClockInstanceInstaller(Installer):
+    def install(self, container: LoomContainer) -> None:
+        container.register(Clock, lambda: FixedClock(), scope=Scope.APPLICATION)
 
 
-def _bind_clock_class(container: LoomContainer) -> None:
-    container.register(Clock, FixedClock)
+class ClockClassInstaller(Installer):
+    def install(self, container: LoomContainer) -> None:
+        container.register(Clock, FixedClock)
 
 
 class TestCreateAppInstallers:
-    @pytest.mark.parametrize("binding", [_bind_clock_instance, _bind_clock_class])
+    @pytest.mark.parametrize("installer", [ClockInstanceInstaller, ClockClassInstaller])
     def test_an_installer_binding_reaches_the_use_case(
-        self, clock_app_config: str, binding, monkeypatch: pytest.MonkeyPatch
+        self, clock_app_config: str, installer: type[Installer], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        class ClockInstaller(Installer):
-            def install(self, container: LoomContainer) -> None:
-                binding(container)
-
         original = PackageScanner.discover
         monkeypatch.setattr(
             PackageScanner,
             "discover",
-            lambda self, **kwargs: original(self, **kwargs).with_changes(
-                installers=(ClockInstaller,)
-            ),
+            lambda self, **kwargs: original(self, **kwargs).with_changes(installers=(installer,)),
         )
         app = create_app(clock_app_config)
 
@@ -65,10 +56,10 @@ class TestCreateAppInstallers:
     ) -> None:
         calls: list[str] = []
 
-        class First(Installer):
+        class First(ClockInstanceInstaller):
             def install(self, container: LoomContainer) -> None:
                 calls.append("first")
-                _bind_clock_instance(container)
+                super().install(container)
 
         class Second(Installer):
             def install(self, container: LoomContainer) -> None:
@@ -93,36 +84,9 @@ class TestCreateAppInstallers:
         assert isinstance(caught.value.__cause__, ResolutionError)
 
 
-_PING_USE_CASE = """
-from loom.core.use_case.use_case import UseCase
-
-
-class Ping(UseCase[object, str]):
-    async def execute(self) -> str:
-        return "pong"
-"""
-
-
 class TestCreateAppInstalled:
-    def test_discovers_the_use_cases_of_the_groups_installed_it_is_given(
-        self, tmp_path: Path, write_package: PackageWriter, installed: InstalledEntryPoints
+    def test_resolves_the_store_plugins_from_the_installed_it_is_given(
+        self, fixture_project: ProjectFactory
     ) -> None:
-        write_package("acme_unknown_plugin", {"ping.py": _PING_USE_CASE})
-        config = tmp_path / "app.yaml"
-        config.write_text(
-            yaml.safe_dump(
-                {
-                    "app": APP_WITH_AN_UNKNOWN_GROUP,
-                    "stores": {
-                        "default": dict(SQLITE_STORE),
-                        "settings": {"cursors": {"signing": "ephemeral"}},
-                    },
-                }
-            ),
-            encoding="utf-8",
-        )
-        plugin = EntryPoint("acme_unknown_plugin", "acme_unknown_plugin", "acme.unknown")
-
-        app = create_app(str(config), environment="test", installed=installed.with_entries(plugin))
-
-        assert describe_fastapi_app(app)["app"]["name"] == "acme"
+        with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
+            create_app(fixture_project(), environment="test", installed=InstalledEntryPoints(()))

@@ -106,7 +106,9 @@ def create_app(
             named like a default replaces it.
         installed: The entry points plugins resolve from; read from the
             environment when omitted. Add entries with
-            ``InstalledEntryPoints.read().with_entries(...)``.
+            ``InstalledEntryPoints.read().with_entries(...)``. An
+            ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's
+            own store plugins and check sets are entry points too and are not added.
 
     Returns:
         Configured :class:`fastapi.FastAPI` application, ready to serve.

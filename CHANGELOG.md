@@ -1115,7 +1115,7 @@
 
 ## ✨ Features
 
-- **http:** `loom.http.fastapi.create_app` takes `installed=`, the entry points
+- **http:** `loom.http.fastapi.app.create_app` takes `installed=`, the entry points
   plugins and discovery resolve from, as `loom.composition.create_app` does.
 - **rest:** an interface can be a template. A class that leaves the model as a
   type variable (`class CrudTemplate(RestInterface[T])`) holds what its
@@ -1194,8 +1194,7 @@
   checks read their check sets from it, so
   `create_app(path, runtime=..., installed=InstalledEntryPoints.read().with_entries(entry))`
   adds a check set without installing a distribution. Engines
-  still read the environment. `loom.http.fastapi.create_app` does not
-  take it yet. A Prefect flow run reads the environment once and shares it between
+  still read the environment. A Prefect flow run reads the environment once and shares it between
   its slices.
 
 - **stores:** `load_database_config(ctx, store)`, `StoreSchema.from_config(*paths)`
