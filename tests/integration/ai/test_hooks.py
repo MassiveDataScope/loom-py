@@ -764,12 +764,11 @@ class TestIncompleteRuns:
         host = hook_host(engine, RecordAnswer)
         consumer = ScopedConsumer()
 
-        async with host:
+        async with host, asyncio.timeout(5):
             task = asyncio.create_task(
                 consumer.consume(host.run(_AGENT, "prompt", identity=identity))
             )
             await engine.started.wait()
-            await anyio.wait_all_tasks_blocked()
             consumer.scope.cancel()
             await task
 
@@ -1200,7 +1199,7 @@ class TestRunIsolation:
                 await anext(events)
                 started = loop.time()
             elapsed = loop.time() - started
-            await anyio.wait_all_tasks_blocked()
+            await engine.closing.wait()
 
         entries = [
             (level, fields[AiKey.AGENT], bool(fields[AiKey.INTERACTION]))
@@ -1230,7 +1229,8 @@ class TestRunIsolation:
         async with host, asyncio.timeout(5):
             async with host.run_stream(_AGENT, "prompt", identity=identity) as events:
                 await anext(events)
-            await anyio.wait_all_tasks_blocked()
+            while engine.cancel_count == 0:
+                await asyncio.sleep(0)
 
         abandoned = CapturedLog(caplog).named(AiEvent.RUN_ABANDONED_AT_BOUND)
         assert (engine.cancel_count, len(abandoned)) == (1, 1)
@@ -1265,12 +1265,11 @@ class TestRunIsolation:
         host = hook_host(engine, RecordAnswer)
         consumer = ScopedConsumer()
 
-        async with host:
+        async with host, asyncio.timeout(5):
             task = asyncio.create_task(
                 consumer.consume(host.run(_AGENT, "prompt", identity=identity))
             )
             await engine.started.wait()
-            await anyio.wait_all_tasks_blocked()
             consumer.scope.cancel()
             await task
 
@@ -1351,8 +1350,12 @@ class TestRunIsolation:
         engine = ScriptedEngine(script=default_script()[:1], failure=RuntimeError("script failed"))
         host = hook_host(engine, RecordAnswer)
 
-        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
-            await anyio.wait_all_tasks_blocked()
+        async with (
+            host,
+            asyncio.timeout(5),
+            host.run_stream(_AGENT, "prompt", identity=identity) as events,
+        ):
+            await engine.closing.wait()
             await anext(events)
 
         assert CapturedLog(caplog).exception_types(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT) == [
@@ -1414,12 +1417,20 @@ class TestRunIsolation:
         engine = ScriptedEngine(script=(delta,) * 32)
         host = hook_host(engine, RecordAnswer)
 
-        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as events:
+        async with (
+            host,
+            asyncio.timeout(5),
+            host.run_stream(_AGENT, "prompt", identity=identity) as events,
+        ):
             await anext(events)
-            await anyio.wait_all_tasks_blocked()
+            expected = 1 + 16 + 1
+            while len(engine.emitted) < expected:
+                await asyncio.sleep(0)
+            for _ in range(_LOOP_TURNS):
+                await asyncio.sleep(0)
             emitted = len(engine.emitted)
 
-        assert emitted == 1 + 16 + 1
+        assert emitted == expected
 
     async def test_the_stream_body_acts_as_the_caller_and_restores_the_prior_identity(
         self, identity: Identity, hook_host: HookHostFactory
@@ -1492,13 +1503,14 @@ class TestRunIsolation:
             RecordAnswer,
             policies=msgspec.structs.replace(TEST_POLICIES, tool_timeout_ms=10),
         )
+        log = CapturedLog(caplog)
 
         async with host, asyncio.timeout(5):
             result = await host.run(_AGENT, "prompt", identity=identity)
             close_gate.set()
-            await anyio.wait_all_tasks_blocked()
+            while not log.named(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT):
+                await asyncio.sleep(0)
 
-        log = CapturedLog(caplog)
         assert (
             log.exception_types(AiEvent.RUN_FAILED_AFTER_CONSUMER_LEFT),
             [
@@ -1538,9 +1550,13 @@ class TestOrderInStream:
         recorder.gate = asyncio.Event()
         host = hook_host(ScriptedEngine(), RecordAnswer)
 
-        async with host, host.run_stream(_AGENT, "prompt", identity=identity) as stream:
+        async with (
+            host,
+            asyncio.timeout(5),
+            host.run_stream(_AGENT, "prompt", identity=identity) as stream,
+        ):
             await anext(stream)
-            await anyio.wait_all_tasks_blocked()
+            await recorder.entered.wait()
             recorder.gate.set()
 
         assert hook_deps.uow.log == ["begin", "commit"]

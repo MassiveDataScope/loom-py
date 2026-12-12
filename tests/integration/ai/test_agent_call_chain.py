@@ -230,7 +230,6 @@ class TestNestedCancellation:
                 consumer.consume(host.run(_OUTER, "hello", identity=identity))
             )
             await inner.started.wait()
-            await anyio.wait_all_tasks_blocked()
             consumer.scope.cancel()
             await task
 
