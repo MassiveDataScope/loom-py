@@ -10,8 +10,8 @@ from starlette.requests import ClientDisconnect
 
 from loom.http.fastapi.sse import EventStreamResponse
 from loom.testing import make
-from tests.helpers.asgi import StreamingClient, http_scope
-from tests.unit.http.fastapi.doubles import BrokenPipeClient, HeldFrames, StalledClient
+from tests.helpers.asgi import StalledClient, StreamingClient, http_scope
+from tests.unit.http.fastapi.doubles import BrokenPipeClient, HeldFrames
 
 _PING = b": ping\n\n"
 _FIRST = b'event: text_delta\ndata: {"text":"first"}\n\n'
