@@ -182,8 +182,8 @@ cli = [
     "pyyaml>=6",
     "typer>=0.12,<1",
 ]
-# AWS Lambda behind API Gateway: the REST stack without a server, and the
-# translator from API Gateway events to ASGI. The SQS adapter needs no extra.
+# AWS Lambda HTTP runs the FastAPI REST stack through Mangum, which translates
+# API Gateway events to ASGI. The SQS adapter needs no extra.
 lambda = [
     "fastapi>=0.115,<1.0",
     "pydantic>=2.0,<3.0",

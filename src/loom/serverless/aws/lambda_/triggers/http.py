@@ -4,90 +4,30 @@ Install the ``lambda`` extra. The entry point changes one line::
 
     handler = create_app("config.yaml", runtime=LambdaRuntime())
 
-The recipe is the FastAPI runtime's, so the configuration, the authentication,
-discovery and the CRUD gating have one source of truth. The transport is a bare
-Starlette application with one route per compiled route, reusing FastAPI's error
-handlers and the router runtime: a response matches the FastAPI one by
-construction, without FastAPI's routing or its OpenAPI.
+Lambda HTTP runs the FastAPI REST stack through Mangum. It shares the FastAPI
+runtime's recipe, route mount and request middleware, with OpenAPI and the
+documentation endpoints disabled.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import functools
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
-from fastapi.exceptions import RequestValidationError
 from mangum import Mangum
-from pydantic import TypeAdapter, ValidationError
 from starlette.applications import Starlette
-from starlette.requests import Request
-from starlette.responses import Response
-from starlette.routing import Route
 
 from loom.composition import Application, LoopHost, Project, Recipe
 from loom.core.config import ConfigSection
 from loom.core.logger import LogRuntime
-from loom.core.observability.observability import Observability
 from loom.core.stores import LAMBDA_PROFILE
 from loom.core.stores.sql import SqlConfig
 from loom.http.auth.abc import Authenticator
-from loom.http.fastapi.error_handlers import register_error_handlers
-from loom.http.fastapi.rest.router import RouteBinding, RouteHandler
-from loom.http.fastapi.runtime import CompiledApi, RestDeclaration
-from loom.rest.compiler import CompiledRoute
+from loom.http.fastapi.runtime import RestDeclaration
 from loom.serverless.aws.lambda_._refusals import COMPONENT, LambdaUnservedConfigError
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
-
-_PATH_LOCATION = "path"
-
-
-class _RouteEndpoint:
-    """Validates the path parameters of one route as FastAPI does, then runs it."""
-
-    def __init__(
-        self, compiled: CompiledRoute, api: CompiledApi, observability: Observability
-    ) -> None:
-        self._compiled = compiled
-        self._binding = RouteBinding.from_compiled_route(compiled, authenticates=api.authenticates)
-        self._handler = RouteHandler(self._binding, api.factory, api.executor, observability)
-        self._coercers: dict[str, TypeAdapter[Any]] = {
-            name: TypeAdapter(compiled.signature.path_param_annotation(name))
-            for name in compiled.path_params
-        }
-
-    def as_route(self) -> Route:
-        """Build the Starlette route, keeping bare placeholders for FastAPI-style errors."""
-        method = self._compiled.route.method.upper()
-        route = Route(self._compiled.full_path, self.handle, methods=[method])
-        route.methods = {method}
-        self._binding.lock(route)
-        return route
-
-    async def handle(self, request: Request) -> Response:
-        """Answer *request*.
-
-        Raises:
-            RequestValidationError: Listing every path parameter that fails,
-                each at ``("path", name)``.
-        """
-        return await self._handler(request, **self._path_kwargs(request.path_params))
-
-    def _path_kwargs(self, raw: Mapping[str, Any]) -> dict[str, Any]:
-        values: dict[str, Any] = {}
-        errors: list[dict[str, Any]] = []
-        for name, coercer in self._coercers.items():
-            try:
-                values[name] = coercer.validate_python(raw[name])
-            except ValidationError as exc:
-                errors.extend(
-                    {**error, "loc": (_PATH_LOCATION, name, *error["loc"])}
-                    for error in exc.errors(include_url=False)
-                )
-        if errors:
-            raise RequestValidationError(errors)
-        return values
 
 
 class LambdaHTTPHandler:
@@ -120,7 +60,7 @@ class LambdaHTTPHandler:
     ) -> tuple[Recipe, Callable[[Application], LambdaHTTPHandler]]:
         """The FastAPI recipe with the Lambda pool profile, and how to bind its application.
 
-        Health, metrics, SQL endpoints, agent endpoints and OpenAPI are not
+        Health, metrics, SQL endpoints, agent endpoints, A2A and OpenAPI are not
         served; a configuration declaring metrics or an SQL endpoint is refused.
         Agents are hosted for the use cases, reached through their markers.
         Routes declared ``public`` answer without credentials and every other
@@ -170,14 +110,12 @@ class LambdaHTTPHandler:
         cls, declared: RestDeclaration, application: Application
     ) -> LambdaHTTPHandler:
         """Mount the configured HTTP application and open it for requests."""
-        api = declared.compile(application.kernel)
-        app = Starlette(
-            routes=[
-                _RouteEndpoint(compiled, api, application.observability).as_route()
-                for compiled in api.routes
-            ]
+        app = declared.compile(application.kernel).mount_fastapi(
+            observability=application.observability,
+            openapi_url=None,
+            docs_url=None,
+            redoc_url=None,
         )
-        register_error_handlers(app)
         declared.mount_request_stack(app)
         return cls(app, application)
 
