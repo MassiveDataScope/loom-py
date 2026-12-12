@@ -9,6 +9,7 @@ table of the process-wide metadata is created or inspected.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import time
 from pathlib import Path
 from typing import Any
@@ -67,18 +68,18 @@ def _registered(wiring: StoreWiring) -> LoomContainer:
     return container
 
 
-def _tables(path: Path) -> set[str]:
-    with sqlite3.connect(path) as connection:
-        rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-        return {name for (name,) in rows}
-
-
 def _idle(wiring: StoreWiring) -> tuple[int, int]:
     pool = _registered(wiring).resolve(SessionManager).engine.sync_engine.pool
     return pool.checkedout(), pool.checkedin()
 
 
 class TestConnectionOnlyBackend:
+    @staticmethod
+    def _tables(path: Path) -> set[str]:
+        with closing(sqlite3.connect(path)) as connection:
+            rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            return {name for (name,) in rows}
+
     def test_no_cursor_codec_is_built_or_registered(self) -> None:
         container = _registered(_wiring({"url": "sqlite+aiosqlite:///"}))
 
@@ -118,7 +119,7 @@ class TestConnectionOnlyBackend:
         await wiring.startup_checks()
 
         assert path.exists()
-        assert _tables(path) == set()
+        assert self._tables(path) == set()
         assert _idle(wiring) == (0, 0)
 
     async def test_an_unreachable_database_fails_the_startup(self, tmp_path: Path) -> None:

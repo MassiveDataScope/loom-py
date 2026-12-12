@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -149,12 +150,6 @@ def _compose(
     return _project(databases).compose(adapter)
 
 
-def _rows(database: Path) -> dict[str, int]:
-    with sqlite3.connect(database) as connection:
-        tables = [n for (n,) in connection.execute("SELECT name FROM sqlite_master")]
-        return {t: connection.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables}
-
-
 class _RecordingBuilder:
     def __init__(self, store: StoreKey) -> None:
         self.store = store
@@ -278,6 +273,14 @@ def _compose_audit(tmp_path: Path, component: type[object]) -> Application:
 
 
 class TestPerStoreWiring:
+    @staticmethod
+    def _rows(database: Path) -> dict[str, int]:
+        with closing(sqlite3.connect(database)) as connection:
+            tables = [n for (n,) in connection.execute("SELECT name FROM sqlite_master")]
+            return {
+                t: connection.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables
+            }
+
     @pytest.fixture
     def databases(self, tmp_path: Path) -> tuple[Path, Path]:
         return tmp_path / "default.db", tmp_path / "ledger.db"
@@ -295,7 +298,7 @@ class TestPerStoreWiring:
             )
             await application.kernel.container.resolve_repo(_Account).create(_Named(name="a"))
 
-        assert [_rows(database) for database in databases] == [
+        assert [self._rows(database) for database in databases] == [
             {"per_store_accounts": 1},
             {"per_store_entries": 1},
         ]
@@ -315,7 +318,7 @@ class TestPerStoreWiring:
         async with application.running():
             await application.kernel.invoker.invoke(_RecordEntry, payload={"name": "e"})
 
-        assert [_rows(database) for database in databases] == [
+        assert [self._rows(database) for database in databases] == [
             {"per_store_accounts": 0},
             {"per_store_entries": 1},
         ]
@@ -431,7 +434,7 @@ class TestPerStoreWiring:
         async with application.running():
             await kernel.executor.execute(kernel.factory.build(_RecordAudit))
 
-        assert _rows(tmp_path / "audit.db") == {"per_store_audit_rows": 1}
+        assert self._rows(tmp_path / "audit.db") == {"per_store_audit_rows": 1}
 
     async def test_a_job_declaring_another_store_may_still_not_write_to_audit(
         self, tmp_path: Path
@@ -444,7 +447,7 @@ class TestPerStoreWiring:
             with pytest.raises(UndeclaredStoreWrite, match="audit"):
                 await kernel.executor.execute(job)
 
-        assert _rows(tmp_path / "audit.db") == {"per_store_audit_rows": 0}
+        assert self._rows(tmp_path / "audit.db") == {"per_store_audit_rows": 0}
 
     @pytest.mark.parametrize(
         ("component", "error", "match"),

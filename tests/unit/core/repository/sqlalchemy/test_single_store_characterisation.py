@@ -18,6 +18,7 @@ import contextvars
 import dataclasses
 import sqlite3
 from collections.abc import AsyncIterator, Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -106,15 +107,6 @@ def _config_record(discovered: AppComponents) -> type[BaseModel]:
 
 def _sqlite_url(path: Path) -> str:
     return f"sqlite+aiosqlite:///{path}"
-
-
-def _count_rows(path: Path, table: str) -> int:
-    """Row count through a connection that is not the repository's."""
-    with sqlite3.connect(path) as connection:
-        row = connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()
-    if row is None:
-        raise RuntimeError(f"{table} returned no count")
-    return int(row[0])
 
 
 def _compose(
@@ -282,6 +274,15 @@ _BOUNDARY = Scope.from_segments("b1")
 
 
 class TestSingleStoreCharacterisation:
+    @staticmethod
+    def _count_rows(path: Path, table: str) -> int:
+        """Row count through a connection that is not the repository's."""
+        with closing(sqlite3.connect(path)) as connection:
+            row = connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()
+        if row is None:
+            raise RuntimeError(f"{table} returned no count")
+        return int(row[0])
+
     async def test_a_use_case_that_creates_a_row_commits_it_on_success(
         self, fixture_project: ProjectFactory, tmp_path: Path
     ) -> None:
@@ -293,7 +294,7 @@ class TestSingleStoreCharacterisation:
         async with application.running():
             await application.kernel.invoker.invoke(use_case, payload={"name": "kept"})
 
-        assert _count_rows(db_path, _RECORD) == 1
+        assert self._count_rows(db_path, _RECORD) == 1
 
     async def test_an_exception_in_execute_after_create_rolls_the_row_back(
         self, fixture_project: ProjectFactory, tmp_path: Path
@@ -310,7 +311,7 @@ class TestSingleStoreCharacterisation:
         with pytest.raises(RuntimeError, match=_EXECUTE_FAILED):
             await invoke_failing()
 
-        assert _count_rows(db_path, _RECORD) == 0
+        assert self._count_rows(db_path, _RECORD) == 0
 
     async def test_a_nested_use_case_joins_the_outer_unit_of_work_and_commits_once(
         self, fixture_project: ProjectFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -327,7 +328,7 @@ class TestSingleStoreCharacterisation:
 
         assert len(opened) == 1
         assert len(commits) == 1
-        assert _count_rows(db_path, _RECORD) == 2
+        assert self._count_rows(db_path, _RECORD) == 2
 
     async def test_a_nested_write_rolls_back_when_the_outer_use_case_fails(
         self, fixture_project: ProjectFactory, tmp_path: Path
@@ -344,7 +345,7 @@ class TestSingleStoreCharacterisation:
         with pytest.raises(RuntimeError, match=_OUTER_FAILED):
             await invoke_failing()
 
-        assert _count_rows(db_path, _RECORD) == 0
+        assert self._count_rows(db_path, _RECORD) == 0
 
     async def test_a_read_outside_any_unit_of_work_sees_committed_rows(
         self, fixture_project: ProjectFactory, tmp_path: Path
@@ -364,7 +365,7 @@ class TestSingleStoreCharacterisation:
         assert found is not None
         assert found.name == "kept"
         assert [item.name for item in page.items] == ["kept"]
-        assert _count_rows(db_path, _RECORD) == 1
+        assert self._count_rows(db_path, _RECORD) == 1
 
     async def test_a_post_commit_action_runs_after_commit_and_sees_the_row(
         self, fixture_project: ProjectFactory, tmp_path: Path
@@ -373,7 +374,7 @@ class TestSingleStoreCharacterisation:
         seen: list[int] = []
 
         def record() -> None:
-            seen.append(_count_rows(db_path, _RECORD))
+            seen.append(self._count_rows(db_path, _RECORD))
 
         application, (use_case,), _model = _compose(
             _project(fixture_project, db_path, "post_commit"), _enqueueing(record, fail=False)
@@ -391,7 +392,7 @@ class TestSingleStoreCharacterisation:
         seen: list[int] = []
         application, (use_case,), _model = _compose(
             _project(fixture_project, db_path, "post_commit_fail"),
-            _enqueueing(lambda: seen.append(_count_rows(db_path, _RECORD)), fail=True),
+            _enqueueing(lambda: seen.append(self._count_rows(db_path, _RECORD)), fail=True),
         )
 
         async def invoke_failing() -> None:
@@ -402,7 +403,7 @@ class TestSingleStoreCharacterisation:
             await invoke_failing()
 
         assert seen == []
-        assert _count_rows(db_path, _RECORD) == 0
+        assert self._count_rows(db_path, _RECORD) == 0
 
     async def test_a_repository_of_another_engine_refuses_the_active_session(
         self,
@@ -419,7 +420,7 @@ class TestSingleStoreCharacterisation:
                 await other.create(note)
 
         assert raised.value.code == "foreign_session"
-        assert (_count_rows(first_path, _NOTE), _count_rows(second_path, _NOTE)) == (0, 0)
+        assert (self._count_rows(first_path, _NOTE), self._count_rows(second_path, _NOTE)) == (0, 0)
 
     async def test_a_transactional_service_of_another_store_refuses_the_active_session(
         self,
@@ -432,7 +433,7 @@ class TestSingleStoreCharacterisation:
             with pytest.raises(ForeignSessionError, match="cannot join the active session"):
                 await service.record("audit")
 
-        assert (_count_rows(first_path, _NOTE), _count_rows(second_path, _NOTE)) == (0, 0)
+        assert (self._count_rows(first_path, _NOTE), self._count_rows(second_path, _NOTE)) == (0, 0)
 
     async def test_an_elevation_sink_of_another_store_refuses_to_set_a_flag(
         self,
@@ -505,8 +506,8 @@ class TestSingleStoreCharacterisation:
         with pytest.raises(RuntimeError, match=_OUTER_FAILED):
             await write_then_fail()
 
-        in_first = _count_rows(first_path, _NOTE)
-        in_second = _count_rows(second_path, _NOTE)
+        in_first = self._count_rows(first_path, _NOTE)
+        in_second = self._count_rows(second_path, _NOTE)
         if in_first != 0:
             raise RuntimeError(f"db1 kept {in_first} row(s) after rollback")
         assert in_second == 0
