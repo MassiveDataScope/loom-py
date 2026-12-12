@@ -61,15 +61,17 @@ class EventStreamResponse(EventSourceResponse):
 
         From ASGI 2.4 on, a send that fails with ``OSError``, a frame's or a
         ping's, raises ``ClientDisconnect``, as ``StreamingResponse`` does.
-        A frame send that times out ends the response after relay cleanup.
+        A frame send timeout raises ``ClientDisconnect`` after relay cleanup.
+        The server can then close the connection without another write to the
+        stalled transport.
         """
         spec = scope.get("asgi", {}).get("spec_version", "2.0")
         if tuple(map(int, spec.split("."))) >= (2, 4):
             send = partial(self._send_or_disconnect, send)
         try:
             await super().__call__(scope, receive, send)
-        except SendTimeoutError:
-            return
+        except SendTimeoutError as exc:
+            raise ClientDisconnect from exc
 
     async def _stream_response(self, send: Send) -> None:
         """Relay frames and close them in the relay task before it exits."""

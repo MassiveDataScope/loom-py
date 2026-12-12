@@ -162,6 +162,7 @@ class StalledClient(StreamingClient):
         self.leave = asyncio.Event()
         super().__init__(body, leave=self.leave)
         self.stalled = asyncio.Event()
+        self.on_cancel: Callable[[], None] = lambda: None
         self._stall_on_frame = stall_on_frame
 
     async def send(self, message: dict[str, Any]) -> None:
@@ -170,7 +171,10 @@ class StalledClient(StreamingClient):
             self._stall_on_frame -= 1
             if self._stall_on_frame == 0:
                 self.stalled.set()
-                await asyncio.Future()
+                try:
+                    await asyncio.Future()
+                finally:
+                    self.on_cancel()
         await super().send(message)
 
 

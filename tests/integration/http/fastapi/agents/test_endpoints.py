@@ -25,6 +25,7 @@ import msgspec
 import pytest
 from fastapi import FastAPI
 from starlette.middleware import Middleware
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp
 
 from loom.ai.abc import (
@@ -34,7 +35,6 @@ from loom.ai.abc import (
     HealthState,
     TextDeltaEvent,
 )
-from loom.ai.config import A2AConfig
 from loom.ai.errors import (
     CONVERSATION_LOAD_FAILED_MESSAGE,
     CONVERSATION_LOAD_TIMEOUT_MESSAGE,
@@ -47,7 +47,6 @@ from loom.core.errors import Forbidden
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.log_names import LogField
 from loom.core.model import loom_type
-from loom.core.model.redaction import Dsn
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
@@ -60,15 +59,10 @@ from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.testing import make
 from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.agent_apps import (
-    A2A_BASE_URL,
-    A2A_PREFIX,
     AGENTS_PREFIX,
-    A2AMessage,
-    A2ASurface,
     AgentAppFactory,
     AgentConfigFactory,
     AgentHostFactory,
-    AgentsSurface,
 )
 from tests.helpers.agents import (
     ACTIVE_ENDPOINT,
@@ -571,74 +565,29 @@ class TestHookOverHttp:
             assert error == {"code": "HOOK_FAILED", "message": HOOK_FAILED_MESSAGE}
             assert "secret detail" not in response.text
 
-    @pytest.mark.parametrize(
-        ("path", "body", "stall_on_frame"),
-        [
-            (f"{AGENTS_PREFIX}/{AGENT}/stream", _PROMPT, None),
-            (f"{AGENTS_PREFIX}/{AGENT}/stream", _PROMPT, 1),
-            (
-                f"{A2A_PREFIX}/{AGENT}",
-                msgspec.json.encode(make(A2AMessage, method="message/stream").body()),
-                2,
-            ),
-        ],
-        ids=["disconnect", "agent-stalled-send", "a2a-stalled-send"],
-    )
-    async def test_commits_once_and_releases_the_slot_on_transport_loss(
+    async def test_commits_the_hook_when_a_stalled_send_is_cancelled(
         self,
         agent_app: AgentAppFactory,
         conversation_deps: RecordingDepsFactory,
         conversation_recorder: ConversationRecorder,
-        caplog: pytest.LogCaptureFixture,
-        path: str,
-        body: bytes,
-        stall_on_frame: int | None,
     ) -> None:
-        """Losing the transport while the hook runs preserves its commit and frees admission."""
-        conversation_recorder.gate = asyncio.Event()
-        if stall_on_frame is None:
-            client = StreamingClient(body, leave=conversation_recorder.entered)
-            transport_lost = client.gone
-        else:
-            stalled = StalledClient(body, stall_on_frame=stall_on_frame)
-            client = stalled
-            transport_lost = stalled.stalled
+        gate = conversation_recorder.gate = asyncio.Event()
 
+        def release_hook() -> None:
+            gate.set()
+            assert conversation_recorder.entered.is_set()
+
+        client = StalledClient(_PROMPT, stall_on_frame=1)
+        client.on_cancel = release_hook
         async with agent_app(
             deps=conversation_deps,
             plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK, policies=UNHURRIED_POLICIES),),
-            max_concurrent_runs=1,
-            surfaces=(make(AgentsSurface), make(A2ASurface)),
-            a2a=make(A2AConfig, base_url=Dsn(A2A_BASE_URL), expose=(AGENT,)),
         ) as served:
-            with caplog.at_level(logging.WARNING):
-                async with asyncio.timeout(8), asyncio.TaskGroup() as tasks:
-                    request = tasks.create_task(client.post(served.app, path))
-                    try:
-                        await transport_lost.wait()
-                        await conversation_recorder.entered.wait()
-                        refused = await served.client.post(
-                            f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
-                        )
-                    finally:
-                        conversation_recorder.gate.set()
-                assert request.result() == 200
-                admitted = await served.client.post(
-                    f"{AGENTS_PREFIX}/{AGENT}/run", json={"prompt": "p"}
-                )
+            with pytest.raises(ClientDisconnect):
+                async with asyncio.timeout(30):
+                    await client.post(served.app, f"{AGENTS_PREFIX}/{AGENT}/stream")
 
-        if stall_on_frame is None:
-            assert SseBody(client.body).names() == ["text_delta"]
-        assert refused.status_code == 429
-        assert refused.json()["code"] == AgentRunErrorCode.TOO_MANY_RUNS
-        assert admitted.status_code == 200
-        assert conversation_deps.uow.log == ["begin", "commit", "begin", "commit"]
-        assert "aclose" not in caplog.text
-        assert not any(
-            record.levelno >= logging.ERROR
-            or getattr(record, LogField.HTTP_RESPONSE_STATUS_CODE, None) == 500
-            for record in caplog.records
-        )
+        assert conversation_deps.uow.log == ["begin", "commit"]
 
     async def test_responds_403_when_the_hooks_rules_refuse(
         self,

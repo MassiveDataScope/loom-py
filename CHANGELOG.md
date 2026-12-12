@@ -1299,7 +1299,9 @@
 
 ## 🐛 Fixes
 
-- **http:** Agent and A2A streams release their run slot after a five-second stalled SSE frame send, preserving the hook outcome.
+- **http:** After a five-second stalled SSE frame send, the server closes the
+  connection as a client disconnect. Agent and A2A streams release their run
+  slot and preserve the hook outcome.
 - **ai:** A run deadline never cancels the run twice. A stalled unwind after
   a deadline is bounded and logged as `loom.ai.run_abandoned_at_bound`.
 - **ai:** Each streamed agent run executes in its own task. Leaving before the
