@@ -1,3 +1,5 @@
+# Changelog
+
 # Unreleased
 
 ## 💥 Breaking
@@ -3953,5180 +3955,1759 @@
 
 - **model:** a model that derives its id from a business key stores the NFC form of its `str` business-key fields, the form the id hashes. `José` written in NFC and NFD gave one id but two column values, so `create_many(IGNORE)` on SQLAlchemy missed its `ON CONFLICT` target and raised `Conflict` on the primary key, and UNIQUE no longer meant one row per identity. The model normalises at construction (a value already in NFC is not written), and a repository create from a mapping does the same through `DerivedKey.complete`. `InMemoryRepository` now implements `BulkCreatable`: `create_many` raises `Conflict` and stores nothing on an existing or repeated id (`ERROR`), and with `IGNORE` skips by business key, else by primary key, as the SQLAlchemy adapter does.
 
-# 🚀 Release 11.0.1
-
-## ✨ Features
-
-### prefect
-
-- **prefect:** several deployments may group under one flow, e.g.
-  `orders-ledger/daily` and `orders-ledger/replay-model-by-day`. `etl_flow`,
-  `build_etl_flow`, `backfill_flow` and `maintenance_flow` take `deployment=`;
-  a YAML declaration sets `flow:` and `deployment:`. `etl:` with either is a
-  `ConfigError`, and so are `deployment:` without `flow:` and `flow:` alone
-  differing from the file name or the `etls:` key. The deployer registers the
-  deployment under its own name, tagged with the flow and
-  `deployment:<flow>/<deployment>`. Its entrypoint attribute is
-  `<flow>__<deployment>` with `-` replaced, and its correlation ids, manifests
-  and backfill chunk ids start with `<flow>__<deployment>`, so two deployments
-  of one flow never resume each other's steps. Grouped names are words of
-  letters and digits joined by single hyphens, so no two grouped keys collide;
-  anything else raises `ValueError` when the flow is built (a `ConfigError` in
-  YAML). An `etls:` entry next to `flow:` and `deployment:` is keyed by the
-  deployment or `<flow>/<deployment>`. `trigger.after` is checked when read,
-  by Prefect's rules only, so it may still name a deployment loom did not
-  build. A classic name containing `__` still shares its key with the matching
-  grouped pair; keep `_` out of classic names. `FlowIdentity`, exported from
-  `loom.prefect`, holds both names and the names derived from them;
-  `ETLFlowMeta` gains `deployment` and `identity`, and `NotifyEvent` gains
-  `deployment` and `label`, which the hooks fill and which heads Slack posts
-  and SNS subjects. `NotifyFilter`, exported from
-  `loom.prefect.notify`, holds a notifier's state flags; Slack and SNS take one
-  as `notify_filter`. A flow without `deployment`, or with one
-  named after the flow, keeps every name, tag, notification text and
-  correlation id it had.
-- **prefect:** a `notifications` entry takes `on_crashed` (`SlackNotifier`
-  and `SnsNotifier` too); unset, it follows `on_failure`, and `false` leaves
-  crashes to a Prefect server automation. `on_failure`, `on_completion` and
-  `on_crashed` accept a boolean written as text (`"false"`), as an
-  `${oc.env:...}` value arrives; any other value is a `ValueError`.
-
-## ⚠ Behaviour changes
-
-### prefect
-
-- **prefect:** a crashed run now notifies. Before: Prefect 3 runs
-  `on_crashed`, not `on_failure`, for a crash, so an entry with
-  `on_failure: true` never reported one. Now: each flow registers its
-  notifiers on `on_crashed` too, and every entry with `on_failure: true` and
-  no `on_crashed` reports crashes. A crash does not pause the deployment's
-  schedules. The hooks run in the flow process: a crash that kills it (OOM,
-  an ECS `SIGKILL`) or happens before the flow loads still notifies nothing
-  and needs a Prefect server automation. **Migration:** set
-  `on_crashed: false` on an entry whose crashes another channel reports.
-- **prefect:** a flow or deployment name that is empty or contains `/`
-  raises `ValueError` when the flow is built; Prefect already refused a flow
-  name with `/`. A notifications flag that is neither a boolean nor its text
-  (for example `""`) is a `ValueError` instead of reading as `false`. In a
-  YAML declaration, an `etl:` that is not a non-empty string (a number, `""`)
-  is a `ConfigError` instead of being converted or replaced by the file name.
-
-# 🚀 Releases 2.1.3 to 9.0.0
-
-Entries from 2.1.3 to 9.0.0 were kept under one heading and are not split
-by version; each release's own list is in its GitHub Release notes.
-
-## ✨ Features
-
-### core
-
-- **core:** range-partitioned row-scoped tables.
-  `__partition_by__ = ("RANGE", "<column>")` on a `RowScoped` model compiles to
-  `postgresql_partition_by`; the column must be a `DateTime` column of the
-  primary key and every unique key must contain it, LIST and HASH are refused,
-  all at compile time. Partitions are created ahead of time by the migrator
-  through guard revision 2 (`0002.sql`, new functions `create_range_partition`
-  and `detach_partition`, `EXECUTE` for the owner only), which creates,
-  registers and protects each partition with its parent's scopes in the
-  caller's transaction: `op.ensure_range_partitions(table, start, end,
-  interval=...)` in a revision, or
-  `loom.core.repository.sqlalchemy.rls.ensure_range_partitions(url_or_connection,
-  application, model, start, end, interval=...)` at runtime. Partitions are
-  named `<table>_p<YYYYMM>` (`_p<YYYY>`, `_p<YYYYMMDD>` for year and day) with
-  midnight-UTC bounds. Retention uses `op.detach_range_partitions(...,
-  drop=...)` or `detach_range_partitions(...)`, which unprotects, detaches and
-  optionally drops. Dropping a partitioned table in an autogenerated revision
-  drops its partitions first (`op.drop_partitions`). `check` and `verify` count
-  registered partitions with their parent; `verify` reports
-  `partition.registration` for a partition registered unlike its parent.
-  Re-apply the bootstrap to install revision 2; partition calls on an older
-  guard raise `guard revision pending`. `ScopedTable` gains `partition_by`, and
-  `require_guard_revision(_sync)` take an optional `minimum`.
-- **core:** a model declares named checks and partial unique indexes.
-  `__checks__ = {rule: sql_expression}` compiles one `CHECK` constraint per
-  rule, named by the rule; `__partial_unique__ = {rule: (columns, where)}`
-  compiles a unique index `uq_<table>_<rule>` restricted to the rows matching
-  `where`, and on a row-scoped table its columns must contain the boundary
-  (C5, refused at compile time as the guard refuses it with `LG002`). The
-  expression and the predicate are product code with the trust of a
-  hand-written Alembic revision and must be static literals with no runtime
-  input; loom checks only that each is a non-empty string. The static-SQL lint
-  exempts exactly the two calls that compile them and now also watches
-  `CheckConstraint`. Alembic's autogenerate does not compare checks or index
-  predicates, so adding, changing or removing a check on an existing table,
-  or changing a predicate, is a hand-written revision.
-- **core:** `database.schema.naming_convention` hands a SQLAlchemy
-  `naming_convention` (`pk`, `fk`, `uq`, `ck`, `ix`) to the application
-  metadata of the migration path and to the metadata the REST runtime and the
-  Celery worker compile, so all of them name constraints alike; absent,
-  nothing changes. Use
-  `fk_%(table_name)s_%(column_0_N_name)s`: every composite FK of a scoped
-  table starts with the boundary column. Compilation now refuses two
-  constraints or indexes of one table resolving to the same name, and a
-  check, `__indexes__` or `__partial_unique__` name over Postgres's 63 bytes,
-  instead of failing or truncating at DDL time. `reset_registry` takes the
-  convention as `naming_convention=`; called without it, it leaves the
-  convention as it is, and `None` restores SQLAlchemy's default.
-
-- **core:** two column types. `Bytes` (`loom.core.model.Bytes`, also inferred
-  from a `bytes` annotation, which used to fall back to `JSON`) compiles to
-  `LargeBinary`, `bytea` on Postgres; `Postgres.INET` compiles to Postgres
-  `inet`. The SQLAlchemy repository binds `bytes` as they are instead of
-  base64 text, and a network address the driver returns for `inet` reaches a
-  `str` field as its text form (`10.0.0.1`, `2001:db8::1/64`).
-
-- **core:** a memory cache alias can be bounded. `cache: max_size` (entries) and
-  the new `cache: max_bytes` (stored payload bytes) serve every
-  `aiocache.SimpleMemoryCache` alias through `loom.core.cache.memory.BoundedMemoryCache`,
-  which evicts least-recently-used entries past either bound. Before, `max_size`
-  failed at boot (aiocache's class does not accept it) and a memory alias grew
-  without limit. Redis and the other server backends are unaffected.
-
-- **core:** `loom.core.model` (module `_loom_type`) is the one module that decides whether
-  a boundary type is a `msgspec.Struct` or a strict `pydantic.BaseModel`.
-  `loom_type(symbol)` resolves an authored symbol by `issubclass`,
-  `msgspec_type(annotation)` wraps a compiler-generated annotation, and both
-  return a `LoomType` (`type`, `schema()`, `decode_json()`, `to_builtins()`).
-  Strictness (`forbid_unknown_fields=True` or `model_config["extra"] ==
-  "forbid"`) is required and checked once, in the factory, for either
-  library, raising `UnsupportedBoundaryType`; a decode or validation failure
-  raises `BoundaryValidationError`. `pydantic` stays optional: the module
-  gates on `sys.modules` and imports it locally, so a process that never
-  declares a pydantic type never loads it.
-- **core:** `LoomType` gains `from_builtins(payload)`, the entry point for a
-  value that already arrived as Python builtins — a cache hit, an MCP tool
-  result — rather than as raw JSON. `CachedRepository`,
-  `CacheGateway.get_value`/`multi_get_values`, `@cache_call`/`@cache_query`
-  and `McpHandle.call(expect=...)` accept a strict `pydantic.BaseModel` next
-  to a `msgspec.Struct`; an annotation mixing both libraries is rejected.
-
-- **core:** `section(cfg, key, T)` and `ConfigContext.section` accept a key
-  naming a scalar leaf (`"api.token"`) and convert that value; before, they
-  failed on anything but a mapping.
-
-- **core:** compile-issue catalogues as data (ADR 0003, part B).
-  `loom.core.errors.codes` gains `IssueCode`, `Template` and `CompileIssue`.
-  An `IssueCode` member is declared as `NAME = "NAME", Template(text,
-  field=..., component=...)`, and `Code.NAME.issue(**params)` builds its
-  `CompileIssue` (`code`, `message`, `component`, `field`). Each part of the
-  template is a `str.format` template. A sequence parameter is joined with
-  `", "` and renders `none` when empty, a set is ordered by the text of its
-  items, and a type renders as its `__qualname__`. A missing or unknown
-  parameter raises a `TypeError` naming the code. `AgentErrorCode`,
-  `StreamingErrorCode` and `ETLErrorCode` are such catalogues, and
-  `ETLCompilationError.from_issue(issue)` raises the ETL error for an issue.
-- **core:** `loom.core.logger.log_context(**values)` adds fields to every log
-  record emitted inside the block through `get_logger` with its default
-  factory, and to plain stdlib records once `configure_logging` has installed
-  loom's formatter, so an application can bind, say, an audit `request_id`
-  without importing structlog. The values follow the current thread or
-  asyncio task, and each key regains its previous value on exit, even by
-  exception. The block must be entered and exited in the same context.
-
-### ai
-
-- **ai:** `AiConfig` logs a warning for every key of `ai.prices` that no
-  binding of `ai.models` names, a price no run is priced with (a misspelt
-  model id, for instance).
-- **ai:** `provider: typesafe` binds TypeSafe's Jev, a decision model that
-  fills a typed output from the state it is given and never writes text, so a
-  role whose answer is a choice or a verdict can run on it. Extra
-  `ai-typesafe` (pydantic-ai 2.45 or later); `credentials_ref` names the
-  variable holding the API key, `endpoint` overrides the base URL. pydantic-ai
-  fills a TypeSafe output by tool alone, so a binding pinning `output_mode:
-  native` fails start-up with the new `OUTPUT_MODE_UNSUPPORTED`, instead of
-  being refused by the model on every request.
-- **core:** `loom.core.plugins.optional.import_optional` is the one way loom
-  loads a module that needs an optional extra: the island imports its SDK
-  at the top, the selector loads the island by name, and the island's
-  `ImportError` becomes a `MissingExtraError` naming the extra. The rule is
-  written in `docs/architecture/clean-architecture.md`.
-- **ai:** each pydantic-ai provider is an island under
-  `loom.ai.engines.pydantic_ai.providers` (`bedrock`, `openai`, `anthropic`,
-  `gateway`, `typesafe`), and each optional extra of the engine one under
-  `loom.ai.engines.pydantic_ai.extras` (`mcp`, `a2a`, `skills`,
-  `handlebars`): the one module importing its SDK. `_models.py` keeps the
-  binding table and loads the island through `require_provider_sdk`, now a
-  reading of `import_optional`; the MCP toolset, the A2A client, the skills
-  capability and the templating check load theirs the same way. No
-  behaviour change: `PROVIDER_UNKNOWN`, `PROVIDER_NOT_INSTALLED`,
-  `PROVIDER_SETTING_MISSING` and `TEMPLATE_EXTRA_MISSING` fire exactly as
-  before.
-- **core:** boto3 is an island too, `loom.core.config._boto3`: the SSM and
-  Secrets Manager resolvers load it on first use and fail with `ConfigError`
-  naming `config-ssm` when it is absent, instead of a module-level `None`
-  sentinel checked later. `aiocache` and `prometheus-client` are required
-  dependencies, so `CacheGateway` and `ObservabilityRuntime` import them at
-  the top like any other, dropping an `importlib.import_module("aiocache")`
-  and a `None` sentinel that guarded nothing. Tests that stood in for an
-  absent or stubbed SDK now go through `tests/helpers/extras.py`.
-- **ai:** `AgentAnswer`, `AgentResult` and the `final` event carry `provider_details`: what
-  the provider reported about the final answer beyond the answer itself,
-  verbatim — Jev's confidence and probabilities per field, another
-  provider's finish reason — or `None`. In process only: the `/run` body and
-  the `final` frame keep their four keys, as `messages` taught them to.
-- **ai:** `output.type_ref` and `deps_type` accept a strict
-  `pydantic.BaseModel` (`model_config["extra"] == "forbid"`) wherever they
-  accept a `msgspec.Struct`. A pydantic output is handed to pydantic-ai as
-  its own `output_type`, so pydantic-ai builds its schema, validates the
-  answer with its own coercion, feeds a rejection back to the model and
-  retries within `policies.retries`, unlike a Struct output, which loom
-  keeps decoding strictly and failing fast on the first rejection. Whichever
-  library produced the answer, the hook payload, `/agents/{name}/run`, the
-  SSE `final` frame and the A2A output artifact all carry it as plain JSON
-  builtins, built from the plan's `LoomType`.
-- **ai:** `ai.prices` declares model prices in USD per million tokens
-  (`input`, `output`, optional `cache_read`/`cache_write`, `source`,
-  `as_of`), keyed by the vendor model id (`loom.ai.ModelPrice`). The
-  compiler carries the bound model's price on the plan (`AgentPlan.price`)
-  and the pydantic-ai engine prices every response with it before
-  genai-prices, so `AgentUsage.cost`, `policies.max_usd` and
-  `on_unpriced_spend: refuse` work for a model the catalogue does not know
-  (a Bedrock inference profile such as `eu.anthropic.claude-haiku-5-5`):
-  `refuse` no longer fails after paying, and `serve` enforces the cap. The
-  start-up notice is skipped for a priced model. Engines may expose a
-  `prices_model(target)` oracle, read with
-  `loom.ai.registry.engine_prices_model`.
-- **ai:** `loom.ai.build_agent_runtime(config, *, root, names=None, ...)`
-  assembles an unentered `AgentRuntime` from an `ai:` section: engine,
-  artifacts under `root`, compilation. `create_app` now builds its runtime
-  through it. `AgentRuntime.plans` exposes the compiled plans.
-- **ai:** `AgentPlan.fingerprint`, a stable sha256 of the declared facts
-  that decide an agent's answers: `spec_version`, compiled instructions,
-  output schema, output check (by import path), the kind and declared facts
-  of every capability (including the `include`/`exclude` filters of `mcp`
-  and `a2a`) and the bound provider, model, `output_mode` and `options`; not
-  the policies, the content of the skills, tools or use cases a capability
-  names, the name, metadata, price, where a capability is served from,
-  region, endpoint, credentials or `streaming`.
-- **ai:** `loom.ai.etl.PolarsAgentRunner` runs an agent over a Polars frame
-  for ETL steps (see `etl`): a runtime of its own per call that also sees the
-  caller's context variables, concurrency that waits instead of refusing, one
-  output row per input row with errors as rows (an unexpected exception is an
-  `UNEXPECTED_ERROR` row, never an aborted batch, and an answer value its
-  column cannot hold an `OUTPUT_UNREPRESENTABLE` row that keeps its cost),
-  answer columns typed by the declared output (`date` as `Date`, `datetime`
-  as UTC `Datetime`, `Decimal` as `Decimal(38, 9)`, string choices as
-  `String`, ...) even for a batch
-  without rows or with errors only, tokens, cost and version per row, and a
-  budget per call that reserves `policies.max_usd` per run and is exceeded
-  only by the elastic excess of the last response of each run in flight (at
-  most `max_concurrent_runs` responses); a budget without `policies.max_usd`
-  raises `ValueError`. A frame without rows compiles nothing; `validate` and
-  `version` compile each agent once per runner, and each `map` recompiles it
-  and leaves that compilation for `version`, so `version` always equals the
-  `agent_version` the last `map` wrote.
-
-### rest
-
-- **rest:** a use case says it created. `loom.core.use_case.Created[T]` wraps
-  the result of a use case declared `T | Created[T]`. The REST route answers
-  `Created(v)` with `201` and body `v`, and any other result with the route's
-  `status_code` as before; OpenAPI documents both statuses with the same
-  schema. `Created(v, location="/items/1")` also sends `Location` (RFC 9110
-  §15.3.2), which OpenAPI declares on the `201`; a location that is empty or
-  holds a character not allowed in an RFC 3986 URI reference raises
-  `ValueError`.
-  `LoomRestAdapter.handle` answers a `Created` the same way. Compilation
-  refuses a `Created` that wraps a type other than another member of the
-  result, appears twice or is not parameterised, and a `Created` on a route
-  whose `status_code` is already `201`. The invoker, jobs and Celery receive
-  the wrapper and read `.value`; the use case imports nothing from HTTP.
-- **rest:** `429` with `Retry-After`. `ErrorCode.RATE_LIMITED`
-  (`"rate_limited"`) and `loom.core.errors.RateLimited(retry_after)`, a
-  `DomainError` holding the delay in whole seconds, rounded up and at least
-  1; a non-finite `retry_after` raises `ValueError`. `HttpErrorMapper`
-  answers it with `429`, the standard body and `Retry-After: <seconds>`.
-  loom ships no limiter: the consumer decides who is limited and raises
-  `RateLimited`.
-- **rest:** declared query parameters. `loom.core.use_case.Query()` marks an
-  `execute` parameter typed with a strict `msgspec.Struct` or pydantic model
-  whose fields are each a string, integer, number, boolean, enum or
-  `Literal`, optionally `None`. The REST route accepts exactly its wire
-  names, plus `profile` where the route exposes it and `execute` declares an
-  annotated `profile` parameter, the condition OpenAPI publishes it under.
-  - An unknown or repeated parameter, `profile` included, answers
-    `400 unsupported_query`.
-  - A bad value answers `400 query_validation` (`ErrorCode.QUERY_VALIDATION`),
-    with the body and `violations` of `boundary_validation`; `422` stays for
-    bodies. A `profile` the route does not allow answers the same 400, on
-    field `profile` and without the value.
-  - Values are spelled strictly: a number follows the JSON number grammar
-    and is finite, an integer its integer subset within `[-2**63, 2**64)`
-    (an `IntEnum` or an int `Literal` is coerced the same way), a boolean is
-    `true` or `false`, `null` is never `None`, and a date or time field
-    refuses a number. A refused query never builds the use case.
-  - OpenAPI publishes one parameter per field, with `required`, its
-    constraints and description and no `title`; named enums go to
-    `components.schemas`.
-  - List, object and multi-type fields, a field named like a path parameter
-    or `profile`, a `QuerySpec` next to it and a second `Query()` are refused
-    at startup.
-  - A caller other than REST must pass an instance of the query type; any
-    other value raises `ParameterBindingError` naming the parameter and the
-    type received, never the value.
-  - A `Job` that declares `Query()` fails to compile with a
-    `CompilationError`: a job is dispatched with primitive parameters, so the
-    query struct could never reach it.
-  - An agent granted a use case that takes `Query()` fails to compile with
-    `USECASE_DECLARES_QUERY`.
-  - New: `ExecutionPlan.query_binding` (`QueryBinding`),
-    `CompiledRoute.query_fields` (`QueryField`), `CompiledRoute.result_type`
-    and `created_type`, `build_success_responses`, `LoomType.from_query`,
-    `names_query_spec`, `created_response`, `RETRY_AFTER_HEADER`,
-    `LOCATION_HEADER`, and a keyword-only `code` on `BoundaryValidationError`
-    (default `boundary_validation`). `build_query_parameters_schema` takes an
-    optional `component_registry`. `QuerySpec` routes are unchanged.
-- **rest:** step-up authentication (RFC 9470).
-  `loom.core.errors.InsufficientAuthentication(message, *, max_age=None,
-  acr_values=())`, an `Unauthenticated` with its own code
-  `ErrorCode.INSUFFICIENT_AUTHENTICATION` (`"insufficient_authentication"`),
-  answers `401` with `WWW-Authenticate: Bearer
-  error="insufficient_user_authentication", error_description="…"`, plus
-  `max_age="N"` and `acr_values="…"` when given. In the description each
-  character RFC 6750 §3 does not allow becomes a space, runs of spaces
-  collapse, an empty result falls back to the default message, and the text
-  is cut at 256 characters. A non-`str` message, a negative or non-int
-  `max_age`, `acr_values` that is a single `str` or `bytes`, or
-  an ACR value that is not a `str`, is empty, or holds anything but visible
-  ASCII other than a double quote or a backslash raise `ValueError`. Every
-  other 401 keeps the plain `Bearer` challenge.
-- **rest:** a `403` can say why and what is missing. `Forbidden` takes two
-  optional keyword arguments, `reason` (a machine-readable cause such as
-  `"mfa_required"`) and `missing` (the permissions the caller lacks, kept as a
-  tuple); `HttpErrorMapper` adds `reason` and `missing` to the body only when the
-  refusal carries them, so existing 403 bodies do not change. Both are public:
-  never put token claims or tenant data in them. An empty `reason`, a single
-  string as `missing` or an empty permission raise `ValueError`.
-- **rest:** a single `RuleViolation(field, message)` now answers its `field`.
-  `HttpErrorMapper` dropped it, so two `rule_violation` 422s could only be
-  told apart by their message text. The body adds `field` (`ErrorField.FIELD`,
-  the key each `violations` item of `RuleViolations` already carries) next to
-  the unchanged `code`, `message` and `trace_id`; the status stays `422`. This
-  includes the SQL endpoint's 422s, whose `field` is `sql` or `body`. Every
-  other error body is unchanged.
-- **rest:** a strict `pydantic.BaseModel` result, a `list` of them or an
-  envelope holding one now renders directly on a REST route, through
-  `MsgspecJSONResponse`'s `enc_hook`, and documents in OpenAPI
-  (`_safe_pydantic_schema`) through the same `LoomType` the cache and MCP
-  boundaries already use; `LoomRestAdapter`'s Struct projection goes
-  through it too.
-- **rest:** `create_app` accepts `modules: Sequence[Callable[[LoomContainer], None]]`,
-  mirroring the Celery `create_app`. Each module is called with the container,
-  in order, before repositories are registered and before use cases are
-  verified, so a use case can inject a port no repository provides (a clock,
-  an identity verifier, a bridge to another bounded context). Without the
-  module, startup still fails with the same `ResolutionError`.
-
-### prefect
-
-- **prefect:** a deployment may run each time another one completes, inheriting
-  some of its parameters. The per-flow YAML takes an optional `trigger` block:
-  `after`, the upstream deployment as `<flow>/<deployment>` or, for a loom ETL
-  whose flow and deployment share its name, that name; and `inherit_params`, a
-  list of parameter names. The deployer registers it as a Prefect
-  `DeploymentEventTrigger` on `prefect.flow-run.Completed` whose related
-  resources must include both that flow and that deployment, since a deployment
-  name is only unique within its flow. Each inherited parameter is rendered, as
-  text, from the completed run's stored parameters, which loom records resolved,
-  so `${today-1d}` upstream reaches the downstream run as the concrete date.
-  Only fields declared exactly `str`, `date` or `datetime` can be inherited (a
-  null would render as `"None"`), and each must be stored on the upstream run,
-  that is declared under its YAML `params` or submitted: a value it only took
-  from a signature default renders as empty text, which a `str` field takes as
-  `""` and a `date` field fails to decode. Every other parameter takes the
-  deployment's default, and a placeholder among them resolves against the
-  downstream run's creation time. The block is decoded strictly (an unknown key,
-  a wrong type or an `after` with spaces around either part is refused) when the
-  flow is built and, for YAML declarations, as a `ConfigError` before any
-  deployment is registered. A trigger coexists with `schedule`, in which case
-  the ETL runs on both. If the upstream run failed to record its parameters, the
-  downstream run inherits the placeholder text and resolves it against its own
-  creation time. Without `trigger` the deployment is registered exactly as
-  before.
-- **prefect:** `FlowTrigger`, the decoded `trigger` block, is exported from
-  `loom.prefect` and `loom.prefect.flow`, and `check_inherited_params(trigger,
-  params_type, *, name)` from `loom.prefect.flow`, so CI can check that every
-  inherited parameter is a field declared `str`, `date` or `datetime` without
-  building the flow.
-- **prefect:** `deploy_flow(flow, *, env, work_pool=None)`, exported from
-  `loom.prefect` and `loom.prefect.deploy`, registers the deployment of one
-  flow built by `etl_flow`, `backfill_flow` or `maintenance_flow`, with the
-  same name, tags, parameters, schedule, trigger and work-pool settings
-  `discover_and_deploy_etls(flows_package=...)` gives it, and returns its id.
-  Flows built on demand, such as by a module `__getattr__`, or a single ETL
-  deployed by name no longer need the private `_deploy_single` and metadata
-  attribute. `env` is required; `work_pool` is used when the YAML names no
-  pool for `env`, and with neither it raises `ValueError`. Before registering
-  it checks that the flow's `source_file` exposes the flow under its
-  attribute name (the flow name with `-` replaced by `_`), as the worker
-  imports it, and raises `ValueError` otherwise; a module not yet imported is
-  imported from that file. Any other object raises `TypeError`.
-- **prefect:** a flow can notify an AWS SNS topic. The `notifications` list
-  takes `kind: sns` with `topic_arn` and the same `on_failure` (default
-  `true`) and `on_completion` (default `false`) filters as `kind: slack`; an
-  empty `topic_arn` skips the entry. Matching terminal states are published
-  through boto3 (`prefect` extra) in the topic's region with subject
-  `[<state>] <flow>` and a plain-text message with the run details, the end of
-  the error message and the Prefect link. A failed publish is logged and does
-  not fail the run. `SnsNotifier` is exported from `loom.prefect.notify`.
-
-### etl
-
-- **etl:** `vacuum(full=True)` (`MaintainTable`, `MaintainSchema`,
-  `maintenance.vacuum.full`) also deletes files the Delta log does not
-  reference, such as the output of an aborted write, older than the retention
-  and honouring `dry_run`. It lists the whole table directory on each run.
-  Defaults to `False`.
-- **etl:** a step may receive values from the runner's config without reading
-  the environment or taking them as params. `FromConfig("respondio.api_token")`
-  (a `str`) or `FromConfig("respondio", RespondioSettings)` (a type
-  `msgspec.convert` accepts; a null or absent key is reported as not set)
-  declared as a class attribute is passed to
-  `execute()` as the keyword argument of the same name, next to the frames, on
-  `ETLStep` and `ClientStep`. The key is a path into the YAML
-  `ETLRunner.from_yaml` loads, so `${oc.env:...}` and resolvers such as
-  `${secrets:...}` apply. The value is resolved when the step runs:
-  `${oc.env:...}` on every resolution, a resolver's result once per runner,
-  since the config caches it. `ETLCompiler()` checks the shape, with new error
-  codes: `MISSING_CONFIG_PARAMS` (no keyword-only parameter for an attribute),
-  `CONFIG_ALIAS_CONFLICT` (a name shared with a source or with `client`) and
-  `UNSUPPORTED_CONFIG_VALUE` (declared on a `StepSQL`).
-  `ETLCompiler(config_context=...)`, which `ETLRunner.run` uses, checks every
-  key before any step runs (`UNRESOLVED_CONFIG_VALUE`). A plan carries the key
-  and the type only, and loom writes the value to no log, event or checkpoint.
-  A resolution failure names the key and the type, and `ConfigValueError` and
-  `ETLCompilationError` carry no chained exception, since a `msgspec` message
-  may quote the value. `ETLRunner`, `ETLRunner.from_config` and `ETLExecutor` take
-  `config_context=`; `PolarsStepRunner` and `SparkStepRunner` take
-  `with_config(mapping)` for fake values in tests.
-- **etl:** a step may map rows through an agent of the runner's `ai:`
-  section. `WithAgent("seller_reply", output=SellerReply, max_usd=None)`
-  declared as a class attribute is passed to `execute()` as an `AgentMapper`
-  whose `map(frame, keys=..., prompt=...)` returns, per input row, the keys,
-  the fields of `output` and `agent_version`, `agent_status`, `agent_error`,
-  `agent_input_tokens`, `agent_output_tokens`, `agent_cache_read_tokens`,
-  `agent_cache_write_tokens` and `agent_cost_usd`; `version` is the agent's
-  fingerprint, for the anti-join. A failed run is an error row; with
-  `max_usd`, the rows past the budget come back as `BUDGET_EXHAUSTED`
-  unsent; a step budget needs `policies.max_usd` on the artifact and room for
-  one run's `policies.max_usd`, and is overshot only by the elastic excess of
-  the last response of each run in flight (at most `max_concurrent_runs`
-  responses). `ETLRunner.from_yaml`
-  resolves `ai.specs` against `ai.root`, a path relative to the YAML's
-  directory (the directory itself when absent), so a config kept in a
-  subfolder reaches artifacts elsewhere in the repository while no glob may
-  leave that root, and loads `loom.ai.etl` by module path only when `ai:` is
-  present and the engine is Polars: `loom.etl` never imports `loom.ai`.
-  `ETLRunner.run` validates every declaration through the new
-  `AgentBatchRunner` port before any step runs, with new codes
-  `AGENT_NOT_FOUND`, `AGENT_COMPILATION_FAILED`, `AGENT_OUTPUT_MISMATCH`,
-  `AGENT_UNPRICED_BUDGET`, `AGENT_BUDGET_UNENFORCEABLE` (a step budget with
-  no `policies.max_usd`, or below it),
-  `AGENT_COLUMN_COLLISION` (an output field named like an `agent_*` column)
-  and `AGENT_UNSUPPORTED_ENGINE` (a Spark runner); the shape reuses
-  `MISSING_CONFIG_PARAMS`, `CONFIG_ALIAS_CONFLICT` and
-  `UNSUPPORTED_CONFIG_VALUE`. `ETLRunner`, `ETLRunner.from_config`,
-  `ETLCompiler` and `ETLExecutor` take `agents=`. Polars only.
-- **etl:** `loom.etl.compiler.filter_plan(plan, include)` returns the plan
-  `ETLRunner.run(..., include=...)` executes: a process name keeps the whole
-  process, a step name keeps that step, and a name that is neither raises
-  `InvalidStageError`, listing the unknown names sorted, so a deployment's
-  selection can be checked without running it. A bare string as `include`
-  raises `TypeError`. The runner now filters through it. `InvalidStageError`
-  is exported from `loom.etl.compiler` as well; it is the same class as
-  `loom.etl.InvalidStageError`.
-- **etl:** `iter_processes`, `iter_steps_in_process` and `iter_all_steps` are
-  exported from `loom.etl.compiler`. They flatten a compiled plan in
-  execution order, parallel groups in declaration order, so code that walks
-  a plan no longer reimplements them over the private `_plan` module.
-- **etl:** `loom.etl.backends.polars.decode_json_columns(frame, json_columns)`
-  decodes JSON text columns exactly as the Polars reader does for a source
-  declared with `parse_json`, normalising fields whose JSON type changes
-  between rows, and returns a frame of the same kind, eager or lazy. The
-  reader decodes through it. `FromTable.json_columns` and
-  `FromFile.json_columns` expose the declarations it takes, so a test can
-  decode a seed as the step would receive it. Spark keeps its `from_json`
-  decoding, which has no normalisation to share.
-- **etl:** `IntoTable(...).replace(allow_empty=False)` refuses to wipe a table
-  with an empty frame: the writer raises `EmptyReplaceError` (a `ValueError`,
-  exported from `loom.etl`, carrying `table_ref`) before it creates or writes
-  anything, so a dimension rebuilt from a read that came back empty keeps its
-  rows and the step fails. Polars checks the row count of the frame the
-  replace already collects, at no extra cost. Spark computes the frame once
-  with `localCheckpoint(eager=True)`, checks that result with `isEmpty()`,
-  writes it and then frees its blocks, as described under Fixes; a Spark
-  Connect DataFrame, which has no `localCheckpoint()` in pyspark 3.5, is
-  persisted, counted, written and unpersisted instead. On Polars a
-  `Null`-typed column still fails first, with `SchemaError`. On Spark a
-  streaming DataFrame, whose rows cannot be counted before the write, raises
-  `ValueError` and the table is left as it was.
-  The default, `allow_empty=True`, keeps today's behaviour, and `ReplaceSpec`
-  gains the `allow_empty` field.
-- **etl:** `MaintenanceSpec`, `VacuumSpec`, `CompactSpec` and `ZOrderSpec` are
-  exported from `loom.etl.maintenance`, next to `OpSpec` and
-  `OperationDeclaration`, so a custom maintenance op (an `OpSpec` appended to
-  each `MaintenanceSpec` by a wrapping `OperationDeclaration`) and a custom
-  `DeltaTableMaintainer` are written without the private `_ops` module. The
-  ETL guide and the package docstring show how to write one.
-- **etl:** `loom.etl.schema.annotation_to_loom_type(ann)` converts one Python
-  type annotation to the `LoomType` it declares, as `resolve_schema` does for
-  each field of a contract (`X | None` maps as `X`; an unsupported annotation
-  raises `TypeError`), and `loom.etl.backends.polars` exports
-  `loom_type_to_polars` and `polars_to_loom_type`, so the Polars dtype of a
-  contract field is `loom_type_to_polars(annotation_to_loom_type(ann))`. The
-  private names `loom.etl.schema._contract._annotation_to_loom_type` and
-  `loom.etl.backends.polars._dtype.*` keep working.
-
-## ⚠ Behaviour changes
-
-### core
-
-- **core:** `RuleViolation` and `RuleViolations` are no longer exported by
-  `loom.core.use_case` or `loom.core.use_case.rule`. Import them from
-  `loom.core.errors`, their only public home.
-- **core:** wrapping a repository in `CachedRepository` raises `RuntimeError`
-  when one of its `@cache_query` reads has a missing return annotation, one
-  the defining module cannot resolve, or one outside the supported grammar,
-  naming the repository and the method; a `@cached` repository therefore fails
-  when it is built. Before, wrapping emitted a `DeprecationWarning` and logged
-  `CacheQueryReturnTypeUnusable`, and the cached call returned the decoded
-  payload instead of the declared type. Annotate the read's return type with a
-  struct, a scalar, or a `list`, `tuple` or optional of those. A
-  `@cache_query` coroutine that is not defined on the repository class, such
-  as one set on the instance, raises `RuntimeError` when it is looked up on
-  the wrapper, since no codec was built for it; define it as a method of the
-  class.
-- **core:** a field annotated `X | UnsetType` infers `X`'s column type.
-  `UNSET` means "not provided", not another type, so `str | UnsetType` now
-  compiles to `String` and `int | UnsetType` to `Integer` instead of `JSON`,
-  and `Annotated[str, String(20)] | UnsetType` reads its declared type. Such
-  a column is scalar: a REST route may declare it filterable, `like` and
-  `ilike` included for text, and sortable by offset; a cursor sort on it is
-  still refused, since a cursor key must be a bare type. Nullability is
-  unchanged: `str | None | UnsetType` admits `None` and is nullable,
-  `UnsetType` alone keeps the column `NOT NULL`. An undeclared
-  `Decimal | UnsetType`, plain `Enum | UnsetType` or `Literal[...] | UnsetType`
-  now needs a declared column type, as it does without `UnsetType`. On Mongo,
-  a `str | UnsetType` or `UUID | UnsetType` primary key is now accepted, and
-  a range filter or sort on a `Decimal | UnsetType` field is refused, as on a
-  `Decimal` field. Alembic autogenerate will show the type change from `JSON`
-  for existing tables with such columns.
-- **core:** a column's nullability follows its field's annotation. A field
-  whose annotation admits `None` (`x: int | None = None`, also inside
-  `Annotated`) compiles to a nullable column; any other field compiles to
-  `NOT NULL`, and a primary key column is `NOT NULL` whatever its annotation.
-  Before, every column was `NOT NULL` unless declared otherwise, so the model
-  accepted `None` and the database refused it on insert. `nullable=` on
-  `ColumnField`, `ScopedField` or `Field` now defaults to `None` (follow the
-  annotation) and a declared `True` or `False` still wins. Alembic
-  autogenerate will propose `nullable` changes for existing tables whose
-  Optional fields were created `NOT NULL`; to keep such a column `NOT NULL`,
-  declare `nullable=False`. ETL schema contracts keep their own rule (a
-  column is nullable unless declared otherwise), which this change does not
-  touch.
-- **core:** a `uuid.UUID` field without a declared column type is now a
-  `Uuid` column (`loom.core.model.Uuid`, SQLAlchemy `Uuid`) instead of
-  `JSON`: `UUID` on Postgres, `CHAR(32)` holding the hex form on dialects
-  without a native UUID type, such as SQLite. Such a field is now a scalar
-  column, so REST `filterable`, `sortable` and `ALL` accept it on every
-  backend, `mongo` included; on SQLite a cursor walk sorted by it pages in
-  UUID order and an equality filter on it matches. Streaming `IntoTable` with the
-  SQLAlchemy backend binds a `UUID` field the same way instead of failing to
-  serialise it as JSON. Migration: an existing table with such a column needs
-  a revision changing its type; Alembic autogenerate reports it as a type
-  change from `JSON` to `Uuid`. Postgres does not cast `json` to `uuid`, so
-  the revision needs `postgresql_using="(<column> #>> '{}')::uuid"`. On a
-  dialect without a native UUID type the old rows hold JSON text (the quoted
-  UUID with dashes), which the `Uuid` column cannot read, so after the type
-  change the revision rewrites each value to its 32-character hex. On
-  SQLite: `op.batch_alter_table` for the type change, then
-  `UPDATE <table> SET <column> = replace(json_extract(<column>, '$'), '-', '')`.
-  Rewriting before the type change loses values on SQLite: a hex form made
-  only of digits is stored as a number in the `JSON` column.
-- **core:** a `Decimal` field, plain or optional, declares its column type: a
-  SQLAlchemy model with an undeclared one is refused when it is compiled,
-  naming the field. loom inferred `NUMERIC(10, 2)`, and Postgres silently
-  rounds a value to that scale (`1.2345` is stored as `1.23`) and refuses one
-  past that precision. Migration: declare it, e.g.
-  `Annotated[Decimal, Numeric(precision=20, scale=6)]` or
-  `ColumnField(Numeric(precision=20, scale=6))`; `Numeric()` with no
-  precision is now an unbounded `NUMERIC` instead of `NUMERIC(10, 2)`, and
-  `Numeric(scale=...)` without a precision raises `ValueError`, as SQLAlchemy
-  would drop the scale.
-- **core:** `sql_endpoint.auth` admits only `identity` and `external`;
-  `auth: jwt` is refused when the config is loaded, and the alias and its
-  `DeprecationWarning` are gone. Migration: replace `auth: jwt` with
-  `auth: identity`.
-- **core:** with no `LOOM_ENV` and no `environment=`, a process starts as
-  `production` and runs the deploy checks; an API without authentication now
-  fails at startup with `loom.rest.E001` until it configures
-  `app.rest.auth.jwt`, sets `app.rest.auth.custom: true` and passes an
-  `authenticator`, sets `LOOM_ENV=development`, or lists the id under
-  `checks.silenced`. An unknown or empty `LOOM_ENV` is a startup error.
-- **core:** the logger's default changed from development to production: with
-  no explicit `renderer`/`colors`, logs render as JSON without colours unless
-  the process resolved `development` or `test`. `create_kernel`,
-  `bootstrap_app`, `ObservabilityRuntime.from_config`, `configure_logging`
-  and `configure_logging_from_values` take `environment=None` and resolve it
-  (`LOOM_ENV`, else production) when none is passed.
-- **core:** the logger's own environment is removed:
-  `loom.core.logger.Environment`, `LoggerConfig.environment` and
-  `LogConfig.environment` are gone, and the logging functions take
-  `loom.core.environment.Environment`.
-- **core:** configuration sections refuse keys they do not declare: the
-  logger and its handlers, `checks`, `app.rest` (with `auth`, `jwt`, `cors`
-  and `discovery`), the `observability` log, otel and prometheus structs and
-  `OtelConfig`, `sql`, `celery` and `jobs`, every ETL `storage` struct and
-  lineage, `kafka`, the bytewax runtime, streaming `mongo`, `dynamodb` and the
-  flow config. A leftover `observability.log.config.environment`, or any
-  typo there, is a `ConfigError`. `app`, `database`, `persistence` and the
-  top of `observability`, which several readers decode in part, still accept
-  keys another reader owns. `create_app` and `bootstrap_worker` no longer fall
-  back to the default `observability` section when it fails validation, and
-  `create_app` registers the in-process job service when the `celery`
-  section is absent (with a warning) or the Celery extra is not installed; a
-  `celery` section that fails validation now stops startup instead.
-- **core:** a `LOOM__*` override sets one leaf value. A variable naming no
-  known section, with a malformed level, whose value is or holds a mapping,
-  whose target the files declare as a mapping or a list of mappings, naming
-  `config`, holding `${` however it is written, reaching inside an
-  interpolated key, failing to parse, or colliding with another variable
-  stops startup naming the variable, never the value. In production and
-  staging an override may set only an allowlisted key: loom's operational
-  keys (`loom.core.config.overrides.OVERRIDABLE`: log levels, Celery and
-  streaming worker counts and timeouts, SQL pool sizes and driver timeouts)
-  and the keys the reviewed files list under `config.overridable`. A
-  `config.overridable` entry starting with `*`, or inside `checks` or
-  `config`, stops every load. A placeholder in the `checks` section is a
-  `ConfigError`. A per-flow Prefect YAML is read without overrides.
-  `ConfigKey.LOGGER` and `ConfigKey.METRICS`, read by nothing, are removed.
-- **core:** the SQL `max_execution_time`, `connect_timeout`,
-  `send_receive_timeout`, `pool_size` and `executor_threads`, the Celery
-  `runtime.shutdown_timeout_ms` and the streaming runtime's
-  `epoch_interval_ms` and `force_shutdown_timeout_ms` must be above zero; a
-  `0` fails when the section decodes.
-- **core:** the `loom.core.checks` logger sets its own WARNING level, so a
-  parent level (`CRITICAL`, top-level or `named_levels.loom`) cannot hide a
-  deploy check's warning or the silenced ids; name `loom.core.checks` under
-  `named_levels` to quiet it. The handlers `configure_logging` attaches no
-  longer filter by level, so a named level below the top-level level takes
-  effect for stdlib loggers; structlog loggers, loom's own included, still
-  drop events below the top-level level.
-- **core:** a consumer's test suite must set `LOOM_ENV=test` (loom's own
-  sets it in `tests/conftest.py`), or every application it builds starts as
-  production and runs the deploy checks.
-- **core:** the migration locator now resolves `LOOM_ENV` (picking the
-  overlay of a config directory), applies the `LOOM__*` variables and puts
-  `app.code_path` on `sys.path` when the directory exists, as the
-  application does. `loom check --deploy` refuses an `app.code_path` that is
-  not a literal path.
-- **core:** `ETLRunner` and `StreamingRunner` resolve the environment
-  (`LOOM_ENV`, else production): without one they log JSON and, built from a
-  whole configuration (a file, a directory, or a mapping for
-  `StreamingRunner.from_dict`), run the deploy checks; `ETLRunner.from_dict`
-  and `from_spark` receive no whole configuration and run none.
-- **core:** `loom.core.locator.CONFIG_ENV_VAR` is replaced by
-  `loom.core.environment.CONFIG_VARIABLE`; `LOOM_CONFIG` may name a config
-  directory. `loom.prefect`'s `LOOM_ETL_CONFIG` alias is removed; use
-  `loom.core.environment.ETL_CONFIG_VARIABLE`. `app.code_path` is added to
-  `sys.path` only when the directory exists.
-- **core:** a non-deployed environment logs one WARNING that the deploy
-  checks were skipped.
-- **rest:** `create_app(authenticator=...)` requires
-  `app.rest.auth.custom: true`, `custom: true` requires an `authenticator`,
-  and `custom: true` beside `app.rest.auth.jwt` is refused; `loom.rest.E001`
-  passes on `custom: true`.
-- **core:** `Rule.check(..., via=fn)` takes the violation from `fn`: a `str`
-  (the message) or a `RuleViolation` fails the rule, `None` passes it. A `bool`
-  or any other result raises `TypeError` naming the field, instead of `True`
-  failing the rule and `False` passing it. The `message=` parameter of
-  `Rule.check` is removed. `Rule.forbid` keeps its boolean condition; a `str`
-  or `RuleViolation` it returns no longer fails the rule. Migrate
-  `Rule.check(F(Order).total, via=lambda v: v <= 0, message="total must be > 0")`
-  to `Rule.check(F(Order).total, via=lambda v: "total must be > 0" if v <= 0 else None)`.
-- **core:** cursor signing keys are required (ADR 0004). An application whose
-  persistence backend serves repositories (`sqlalchemy`, `mongo`), and a
-  Celery worker that registers repositories, read `persistence.cursors` at
-  startup and fail with a `ConfigError` without a key:
-
-  ```yaml
-  persistence:
-    cursors:
-      current_key_id: "2026-10"
-      keys:
-        "2026-10": {env: CURSOR_KEY_2026_10}   # or {path: /run/secrets/...}
-  ```
-
-  Keys are read from a file or an environment variable, never written in the
-  configuration, as standard base64 decoding to at least 32 random bytes
-  (`openssl rand -base64 32`); a passphrase is refused. Older key ids stay in
-  `keys` to verify the tokens they signed during a rotation.
-  The default is `signed` in every environment; `signing: ephemeral` (a
-  random per-process key, for `development.yaml`) and `signing: unsigned`
-  (for `test.yaml`) are explicit opt-outs, and both log a WARNING at
-  startup. In production and staging the deploy check `loom.cursors.E001`
-  fails startup, and `loom check --deploy` fails, when a `database` or
-  `persistence.mongo` section is set and `signing` is not `signed` or
-  `current_key_id` names no entry of `keys`. No `config.overridable` entry
-  may open a key under `persistence.cursors`. A key's `env` source must not
-  name a `LOOM_*` variable. Tokens issued before this release are refused:
-  clients restart from the first page.
-- **core:** a cursor page orders only by non-null columns of a type a token
-  carries; a dotted path, a JSON, `bytes` or optional column answers
-  `400 unsupported_query` before the query runs (`require_cursor_sort`), and
-  a page whose last row holds a non-finite number or a value the token
-  cannot carry answers 400 instead of 500. An empty cursor is an invalid
-  token on SQLAlchemy as on Mongo. Tokens bind the model as
-  `module.qualname`; `UnsupportedQuery` and the client's 400 name it by its
-  qualified name alone. `CursorCodec.encode`/`decode`, `require_cursor_sort`
-  and `QuerySpecCompiler(model=...)` take the model class (or a name). Mongo
-  issues the next token in the model's types, so a page sorted by a date or
-  UUID column, or keyed by a UUID, reaches the next page.
-- **core:** one `CursorCodec` per process: the registration modules register
-  it with `register_cursor_codec`, which raises `ConfigError` when a
-  different codec is already registered, and, in a deployed environment,
-  for an `ephemeral` or `unsigned` codec unless `CursorCodec.from_context`
-  built it from a configuration silencing `loom.cursors.E001`. Without a
-  registered `Environment` the process environment decides (`LOOM_ENV`, else
-  production).
-- **core:** `loom.core.checks.silenced_checks(config)` returns the ids
-  `checks.silenced` lists, as the deploy-check runner reads them.
-- **core:** the unsigned module functions `encode_cursor` and
-  `decode_cursor` are gone. `CursorCodec` (with `CursorConfig` and
-  `CursorKeySource`, exported from `loom.core.repository.abc`) issues and
-  verifies tokens: `encode(cursor, *, model, query, scope)` and
-  `decode(token, *, backend, model, query, scope, columns, primary_key)`,
-  where `scope` is required and `""` binds a token to no tenant, `columns`
-  maps each column name to its annotation and `primary_key` names the key
-  columns in order. A sort key or primary-key value whose type is not its
-  column's is refused (`400 unsupported_query`), as is a sort field missing
-  from `columns`. The backends
-  register the codec they build in DI, so a service paginating by hand
-  resolves it with `container.resolve(CursorCodec)`. A decoded datetime key
-  is always aware. A `time` sort key is carried too, with the offset it was
-  issued with; before, a page sorted by a column holding `time` values
-  raised `TypeError` when it issued the next cursor.
-- **core:** `RepositorySQLAlchemy`, `RepositoryMongo`, `QuerySpecCompiler`
-  (with a required `scope` and `columns` too), `SQLAlchemyDefaultRepositoryBuilder`,
-  `MongoDefaultRepositoryBuilder`, `build_sqlalchemy_repository_registration_module`,
-  `build_mongo_repository_registration_module` and
-  `loom.testing.build_repository_harness` take a required keyword-only
-  `cursor_codec`. A custom repository `builder` passes
-  `context.container.resolve(CursorCodec)`. `extract_next_cursor` returns the
-  next `Cursor` position instead of a token, and `SessionManager` gains
-  `current_settings()`. SQLAlchemy repositories bind cursors to the caller's
-  `loom.scope.*` session values. `loom.core.environment` gains
-  `configured_variable(name)`, which reads a variable a configuration names
-  and refuses a `LOOM_*` name.
-
-- **core:** the `LoomType` protocol gains `from_query(params)`, which
-  validates query-string values strictly. A number takes the JSON number
-  grammar and must be finite, an integer its integer subset within
-  `[-2**63, 2**64)`, a boolean `true` or `false`; `null` is never `None` and
-  a date or time field refuses a number instead of reading a timestamp. Both
-  implementations are private to `loom.core.model`; a class of your own
-  declared as a `LoomType` must add the method.
-- **core:** on a model with a composite primary key, the SQLAlchemy
-  repository's `get_by_id`, `exists`, `update` and `delete` take the key as a
-  tuple of every key value in declaration order (`repo.get_by_id((account_id,
-  entry_id))`) and raise `ValueError` for anything else, a scalar included,
-  instead of matching the first key column. A `Load` step and a cached
-  repository's `get_by_id`, `update` and `delete` pass the id unchanged, so a
-  scalar id raises there too; a cached `@cache_query(scope="entity")` read
-  takes the tuple as its first argument and raises `TypeError` for anything
-  else. A cursor token issued for such a model before this release is refused with
-  `UnsupportedQuery`, `400 unsupported_query`; clients restart from the first
-  page. `get_id_attributes` returns every key column name.
-
-- **core:** `compile_all` raises `ValueError` for a model with a composite
-  primary key that declares a relation or a projection whose loader runs
-  `load_many`, naming the model, its key and those fields. The backend loads
-  them by the first key column only, so a many-to-one relation attached
-  another owner's row and a one-to-many relation grouped children by that
-  column; load them by hand until they are matched by the full key.
-
-- **core:** the `RepositoryMongo`, `RepositoryDynamoDB` and
-  `loom.testing.InMemoryRepository` constructors raise `ConfigError` for a
-  model with a composite primary key, naming the model and its key. Each
-  keys an item by one field (Mongo's `_id` and the DynamoDB partition key by
-  the first key column, the in-memory store by its `id_field`), so a second
-  row sharing that field's value raised `Conflict` on Mongo and DynamoDB and
-  replaced the first row in memory.
-
-- **core:** the miss path of a cached `@cache_query`/`@cache_call` read,
-  `McpHandle.call` and `CacheGateway.get_value`/`multi_get_values` now raise
-  `BoundaryValidationError` — a `ValueError` — on a stale or malformed cached
-  payload or MCP result, instead of `msgspec.ValidationError` or
-  `pydantic.ValidationError` directly; an `except ValueError` keeps catching
-  it. A `@cache_query` argument that is a pydantic instance now contributes
-  its builtins rendering to the cache key rather than the instance's own
-  `repr`, a one-time key change.
-- **core:** a model field annotated with an enum and no declared column type
-  takes the column type of the scalar the enum is mixed with, the first class
-  of its MRO with a column rule, as that class itself would: a `StrEnum` (any
-  `str` enum) becomes `String`, honouring `length=`, an `IntEnum` or `IntFlag`
-  becomes `Integer`, a `float` enum `Float`, a `Decimal` enum `Numeric`,
-  instead of `JSON`. The value is stored as a plain string or integer, not
-  JSON-encoded, so the column can be filtered by equality; `Optional` of such
-  an enum behaves the same. An existing table with such a column needs a
-  migration that converts the data with a `USING` clause, which Alembic's
-  autogenerate does not write: on Postgres,
-  `ALTER TABLE t ALTER COLUMN c TYPE varchar USING c #>> '{}'` and
-  `ALTER TABLE t ALTER COLUMN c TYPE integer USING (c #>> '{}')::integer`. On
-  SQLAlchemy models, a plain `Enum` (mixed with no scalar) or a `Literal[...]`
-  field with no declared column type now fails model compilation with a
-  `ValueError` naming the model and the field, instead of becoming a `JSON`
-  column; loom does not infer a type from the values. Declare the column, for
-  example `colour: Colour = ColumnField(String(20))`. Mongo and DynamoDB
-  models keep such fields as they are. Declared column types are unchanged,
-  and an `Annotated[...]` column type or `Field` is now read also when the
-  `Annotated` sits inside `Optional` (`Annotated[T, String(1)] | None`), and
-  is used when a `ColumnField(...)` on the field declares no column type.
-  `ColumnFieldInfo` gains `needs_declared_type`.
-- **core:** an `Optional` inside `Annotated` whose metadata carries no column
-  type, such as `Annotated[int | None, msgspec.Meta(ge=0)]`, now takes the
-  column of its scalar type (`Integer` here) instead of `JSON`; an existing
-  table needs the same `USING` migration as above. A `Field(...)` inside
-  `Annotated` with no column type is now read instead of being dropped, so its
-  settings take effect: `primary_key=True` adds the column to the primary key,
-  which can turn a model's key composite, and `nullable=True` makes the column
-  nullable. Review such fields before upgrading.
-- **core:** a `date` field is inferred as a `Date` column and a `time` field
-  as a `Time` column (`loom.core.model.Date`, `loom.core.model.Time`, new),
-  where both used to be inferred as an unbounded `String`; an enum mixed with
-  `date` or `time` follows to `Date` or `Time`. The SQLAlchemy repository
-  binds `date` and `time` values natively, so on Postgres with asyncpg writing
-  either field failed (`expected str, got date`, and the same for `time`). The
-  SQLAlchemy repository now refuses a `time` that carries a UTC offset when it
-  is written to, or compared with, a column that would drop the offset, with a
-  `BoundaryValidationError` (a `ValueError`) naming the column and not the
-  value: `boundary_validation` for a write (REST answers `422`),
-  `query_validation` for a filter, `get_by`, `exists_by` or `list_paginated`
-  value (`400`). Without the check, Postgres and SQLite would store
-  `08:30+02:00` in a `Time` column as `08:30`, and an aware filter value would
-  match the row holding `08:30`. A JSON column and a `Time` column declared
-  with `ColumnType("Time", kwargs={"timezone": True})` accept it; the JSON
-  column keeps the written offset, and so does the `Time` column on Postgres
-  (`timetz`), which takes only a `time` with an offset: one without (naive, or
-  with a zone but no fixed offset) is refused the same way, under
-  `time must carry a UTC offset`, since asyncpg cannot encode it for `timetz`;
-  every refused column of a write is reported, in name order. On any other
-  dialect startup refuses a `Time(timezone=True)` column with a `ConfigError`
-  naming `table.column`, since the dialect would not keep the offset. A
-  `datetime` field (`DateTime(tz=True)`) keeps the instant on Postgres
-  (`timestamptz`) and MongoDB, read back in UTC, not the written offset.
-  `get_by`, `exists_by` and the `filters` of `list_paginated` now convert
-  their value as a write converts it, as `QuerySpec` filters already did, so a
-  plain `Enum` member matches the value the write stored instead of failing to
-  bind. A `list_paginated` filter, `get_by` or `exists_by` on a name that is
-  not a mapped column of the model (a missing field, a relation, an attribute
-  such as `metadata`) raises `ValueError` naming it. An existing Postgres
-  table holding these columns as `varchar` needs a migration: Alembic
-  autogenerate detects the type change, but Postgres refuses it without a
-  cast, so the revision passes `postgresql_using="c::date"` (`"c::time"` for a
-  `time` field) to `op.alter_column`, which is
-  `ALTER TABLE t ALTER COLUMN c TYPE date USING c::date`. `c::time` drops any
-  offset the stored text holds (`'08:30+02'::time` is `08:30`): check first
-  with `SELECT c FROM t WHERE c ~ '[+-]\d{2}(:?\d{2})?$'`, and if offsets are
-  present convert those rows deliberately (for example to UTC with
-  `(c::timetz AT TIME ZONE 'UTC')::time`) before changing the type. MongoDB is
-  unaffected: it stores `date` and `time` values as ISO 8601 strings.
-- **core:** `to_column_value` is imported from `loom.core.model.convert`; it is
-  no longer exported by `loom.core.repository.sqlalchemy.values`.
-
-### ai
-
-- **ai:** compile issues come from the code catalogue, and the 89 issue
-  factory functions of `loom.ai.errors` are removed, without aliases: for
-  example `spec_malformed`, `engine_not_found` and `mcp_server_unreachable`.
-  Build an issue with `AgentErrorCode.X.issue(...)` and keyword arguments,
-  such as `AgentErrorCode.ENGINE_NOT_FOUND.issue(component="openai-agents",
-  available=["pydantic-ai"])`. `loom.ai.errors.from_message` is removed too.
-  Messages keep their text; a list that is empty renders `none`.
-- **ai:** `AgentCompilationError` takes `AgentCompilationIssue` values only;
-  bare strings and the `AgentErrorCode.UNSPECIFIED` code they became are
-  removed. Build an issue from an `AgentErrorCode` member with `.issue()`.
-  The five pydantic-ai engine failures that raised bare strings now carry
-  their own codes, with the same messages: `TOOL_NAME_COLLISION`,
-  `TOOL_NAME_TOO_LONG`, `USECASE_NOT_COMPILED`, `CAPABILITY_KIND_NO_BUILDER`
-  and `MCP_CONNECTION_NOT_OPENED`.
-- **ai:** `AgentCompilationIssue` is a type alias of
-  `CompileIssue[AgentErrorCode]` from `loom.core.errors.codes`, not a class.
-  It has the same fields, but `isinstance` against it raises `TypeError`
-  (check `CompileIssue` instead), and it no longer derives from
-  `LoomFrozenStruct`, so `loom_message_type()` is gone.
-- **ai:** an `Mcp()` include filter on a use case that matches no tool aborts
-  start-up with the new code `USECASE_TOOL_FILTER_MATCHES_NOTHING` instead of
-  `TOOL_FILTER_MATCHES_NOTHING`, which is now raised only by an agent
-  artifact's filter. The message and the `parameters.<name>` field are
-  unchanged.
-- **ai:** `AgentPlan.fingerprint`, and so the ETL `agent_version` column,
-  changes once for every existing agent. It no longer covers any policy, so
-  changing `retries`, a timeout, `max_iterations`, `max_tool_calls`,
-  `max_requests`, a token cap, `max_usd`, `on_unpriced_spend` or
-  `max_history_bytes` keeps it; and it now covers the `include`/`exclude`
-  filters of `mcp` and `a2a` capabilities, so changing a filter changes it.
-  A step that keeps `agent_version` in its upsert keys and its anti-join
-  re-runs, and pays for, every row of the anti-join window on its next
-  execution after the upgrade.
-- **ai:** in `PolarsAgentRunner.map`, a field of a pydantic output whose type
-  is another pydantic model is now a `Struct` column of that model's fields,
-  named by alias, instead of a `String` holding its JSON. Writing it into a
-  Delta table created before fails with `SchemaError` naming the column (see
-  the `etl` entry on casts between text and nested types). To keep writing to
-  that table, rewrite it once with the column decoded through the model,
-  `pl.Series(name, [None if c is None else Model.model_validate_json(c).model_dump(by_alias=True) for c in frame[name]], dtype=<the Struct type>)`,
-  and `schema=SchemaMode.OVERWRITE` (delta-rs `schema_mode="overwrite"`).
-  `pl.col(name).str.json_decode(<the Struct type>)` fails with
-  `ComputeError` when the model has a `date` field (Polars 1.39.3).
-- **ai:** in `PolarsAgentRunner.map`, a `String` column holding a value's JSON
-  now holds the JSON of a string too: `"5"` is written `"\"5\""` and `5` is
-  written `5`, where both were `5`. This covers a field typed as a union of
-  several types, `Any` or a `Literal` mixing value types whose answer is a
-  string. A `UUID`, `time`, `timedelta` or `bytes` field keeps its plain text
-  (`P1D` is written `P1D`). Rows written before hold the raw string and rows
-  written after hold its JSON encoding. A cell alone does not always tell
-  them apart (an old `5` may have been the string `"5"`), but `agent_version`
-  does: every agent's fingerprint changes with this release, so the old rows
-  carry the old version. Re-run the old rows of such a field, or rewrite each
-  old cell whose answer was a string as the JSON encoding of its text.
-- **ai:** the `agent_cost_usd` column `PolarsAgentRunner.map` writes is
-  `Decimal(38, 12)` instead of `Float64`, carrying `AgentUsage.cost` without a
-  float conversion, rounded half to even to 12 decimal places. Writing into a
-  Delta table created before does not fail: an append, upsert or replace with
-  `SchemaMode.STRICT` or `EVOLVE` casts the column back to the table's
-  `Float64`. To keep the decimal, rewrite the table once with the column cast
-  to `pl.Decimal(38, 12)` and `schema=SchemaMode.OVERWRITE` (delta-rs
-  `schema_mode="overwrite"`); the costs already stored keep the precision of
-  the float they were written as.
-- **ai:** an `ai:` section with `max_concurrent_runs` below 1 fails to load
-  with `MAX_CONCURRENT_RUNS_INVALID`, naming the key and the minimum. Before,
-  it loaded; with `0` the runtime refused every run with `TOO_MANY_RUNS` and
-  `PolarsAgentRunner.map` on a frame with a prompt waited on a semaphore of
-  zero slots and did not return, and a negative value failed when the runtime
-  was built.
-- **ai:** `load_specs`, and so `ai.specs`, refuses a glob that leaves the
-  root it resolves against — a `..` segment, an absolute pattern or a match
-  that resolves outside the root through a symlink — with
-  `AGENT_SPECS_ESCAPE_ROOT`, before reading any artifact. A deployment whose
-  `ai.specs` climbs out of the application root with `..` must move its
-  artifacts under it. Absolute patterns already failed.
-- **ai:** `CompiledOutput.decoder` and `StateShape.decoder` are gone,
-  replaced by `loom_type: LoomType` (`LoomType | None` on `StateShape`); a
-  reader of either field must move to `loom_type.type` / `.decode_json()` /
-  `.to_builtins()`. `AgentRuntime.output_type(name) -> LoomType` is added
-  next to `state_shape(name)`. A pydantic `output.type_ref` is now validated
-  by pydantic-ai itself, not by loom, and a rejected answer retries within
-  `policies.retries` instead of failing the run on the first attempt; a
-  `msgspec.Struct` output is unchanged (strict decode, fail fast). The root
-  `title` is dropped from a pydantic output's `CompiledOutput.schema`, to
-  match the untitled document a Struct output always produced. Three
-  residuals, documented rather than closed: `bytes` needs
-  `ser_json_bytes`/`val_json_bytes = "base64"` set on the pydantic model to
-  reach parity with msgspec's default base64 rendering, strictness is still
-  checked on the root type only, for either library, and an artefact that
-  declares both a pydantic `type_ref` output and `output_check` serialises
-  an accepted answer twice per attempt — once for the check's own builtins
-  projection, once for the wire — accepted rather than optimised away.
-- **ai:** a provider's `credentials_ref` is read through
-  `loom.core.environment.configured_variable` and may not name a `LOOM_*`
-  variable.
-
-### rest
-
-- **rest:** a `QuerySpec` route filters and sorts only on the columns it
-  declares. Before, a client could filter or sort on any field the repository
-  could resolve. Now a filter on an undeclared column answers
-  `400 unsupported_query` naming the field, and so does a sort on one, with the
-  same answer whether or not the column exists. The primary key, which the
-  route orders by when the client names no sort, needs no declaration.
-  Declare `filterable` and `sortable` on the interface (its auto-CRUD `list`
-  route included) or on a route, which overrides it, as field references or
-  column names:
-
-  ```python
-  class OrderRestInterface(RestInterface[Order]):
-      prefix = "/orders"
-      auto = True
-      filterable = (F(Order).status, F(Order).total)
-      sortable = (F(Order).created_at,)
-  ```
-
-  In `app.rest.interfaces` both take column names (`[status, total]`).
-  `ALL` (`all` in YAML) keeps every scalar column and logs a warning naming
-  the route at startup. Only scalar columns of the use case's own model
-  (`UseCase[Model, ...]`) qualify. A related model's column (`warehouse.code`)
-  is refused, and so are JSON, array and text-search columns; lists, dicts
-  and structs are JSON. A `StrEnum` or `IntEnum` column is scalar; a plain
-  `Enum` or a `Literal` needs a declared column type. `InterfaceCompilationError` names the route and the field. It is also
-  raised for a declaration on a use case with no model, and for a route-level
-  declaration on a route without a `QuerySpec`; an inherited one is ignored.
-  `exists` and `not_exists` answer `400 unsupported_query`, and so do `like`
-  and `ilike` on a column that is not `str`. The repository's
-  `allowed_filter_fields` is unchanged: programmatic callers are not
-  restricted.
-- **rest:** every route now resolves its request parameters and decodes its
-  body before the use case is built, so a request refused at that point
-  never runs the use case's constructor.
-- **rest:** `build_success_response_schema` reads `CompiledRoute.result_type`
-  instead of the use case's annotations; a `CompiledRoute` built by hand
-  without it documents no success body.
-- **rest:** an error whose `code` is `"query_validation"` now answers `400`,
-  and one coded `"insufficient_authentication"` answers `401` with the plain
-  `Bearer` challenge unless it is an `InsufficientAuthentication`.
-- **rest:** an error whose `code` is `"rate_limited"` now answers `429`
-  instead of `500`; only a `RateLimited` carries `Retry-After`.
-- **rest:** a `RestInterface` whose `prefix` contains `{` now raises
-  `InterfaceCompilationError` at compile time, naming the interface and the
-  prefix; declare the placeholder in the route `path` instead (a catch-all
-  `prefix="/{tenant}"` becomes `prefix="/"` with `path="/{tenant}"`).
-- **rest:** auto-CRUD mounts no `/{id}` route (get, update, delete) for a
-  model with a composite primary key, since one path segment cannot carry the
-  key; naming one of them in `include` raises `ValueError` when the routes are
-  built. Those routes matched the first key column only.
-- **rest:** a JSON object body that fails `Command` validation now answers
-  `422 boundary_validation` with a `violations` list (`{field, message}`
-  pairs, `field` being the wire name the client sent, the same shape
-  `rule_violations` already uses) instead of a generic `500`.
-  `Command.from_payload` now raises `BoundaryValidationError` — a
-  `ValueError` — instead of `msgspec.ValidationError`. The root `title` is
-  dropped on pydantic OpenAPI schemas for request bodies and responses alike,
-  matching the untitled document a Struct always produced.
-- **rest:** a `sortable` column must be a field of the items the route
-  answers with (`PageResult[T]`, `CursorResult[T]` or `list[T]`); a column
-  the response does not show, or a result type that does not say, fails
-  compilation naming the route and the field, since ordering by it reveals
-  its values. `sortable=ALL` opens every scalar column, hidden ones included,
-  and its startup warning says so. `filterable` follows the same rule, with
-  `filterable=ALL` as its escape hatch. "Shown" is decided by field name; a
-  pydantic field declared `exclude=True` is not shown.
-- **rest:** breaking: a `QuerySpec` route that can serve cursor pages (cursor
-  mode, or the default `allow_pagination_override=True`) must answer with
-  items that show its primary key, which every cursor token carries. A route
-  whose response hides the key, or whose result type is untyped (`str`,
-  `dict[str, Any]`, ...), now fails compilation naming the route and the key.
-  `sortable=ALL` opens it with a warning; a route that must hide its keys
-  serves offset pages only (`pagination_mode` offset and
-  `allow_pagination_override=False`). On such a route the key must also be of
-  a type a token carries, in a scalar column: a key declared in a JSON or
-  array column, which a SQL keyset cannot order, fails compilation instead
-  of on the first cursor request. A bare `UUID` key, a scalar `Uuid` column,
-  compiles and pages on SQLAlchemy and Mongo alike.
-- **rest:** `create_fastapi_app(interfaces=...)` is removed and `routes` is
-  required; use `create_fastapi_app(result, RouteSources(python=[...]))`.
-- **rest:** the `QUERY_PARAM_PAGE`, `QUERY_PARAM_LIMIT`,
-  `QUERY_PARAM_PAGINATION`, `QUERY_PARAM_AFTER`, `QUERY_PARAM_CURSOR`,
-  `QUERY_PARAM_SORT`, `QUERY_PARAM_DIRECTION` and `QUERY_PARAM_PROFILE`
-  re-exports of `loom.rest.fastapi.openapi` are removed; use the matching
-  `loom.rest.constants.QueryParam` member (`QueryParam.PAGE`, ...).
-- **rest:** a request body that is not well-formed JSON — a syntax error,
-  bytes that are not UTF-8, nesting too deep to decode, or an empty body on a
-  route that takes input — now answers `400` with the standard error body
-  (`code: bad_request`, the fixed message `Request body is not valid JSON`,
-  `trace_id`) instead of a generic `500 internal_error` without the `detail`
-  envelope. Well-formed JSON that is not an object (an array, a string, a
-  number, `null`) answers `422 boundary_validation` with the fixed message
-  `Request body must be a JSON object` and one `body` violation, instead of
-  that same `500`. Neither echoes the body. A JSON object that fails
-  validation still answers `422` as before, and the `Content-Type` header is
-  still not checked.
-- **rest:** the SQL endpoint answers a body that is not well-formed JSON the
-  same way: `400` with `code: bad_request` and the fixed message
-  `Request body is not valid JSON`, instead of a `422 rule_violation` that
-  carried the decoder's message. Bytes that are not UTF-8 inside a JSON
-  string and nesting too deep to decode, which answered a generic
-  `500 internal_error`, are now that `400` too. A well-formed body
-  that does not fit the schema still answers `422 rule_violation`.
-
-### prefect
-
-- **prefect:** `FlowCtx.environment` is removed; nothing read it.
-- **prefect:** the flow parameter `env` and the keys of a flow YAML's
-  `environments` block are loom environments (`production`, `staging`,
-  `development`, `test`); `prod`, `dev`, `local` or any other key or value is
-  a `ConfigError`. A run resolves the worker's environment (`LOOM_ENV`, else
-  production); `env` defaults to `None` and only confirms it, so a run whose
-  `env` differs fails before anything runs. The run hands the environment to
-  the runner, which takes its logger defaults from it and runs the deploy
-  checks when deployed; notifications report it. `deploy_flow` and
-  `discover_and_deploy_etls` take an optional `env` resolved the same way and
-  record it as the deployment's `env` parameter, so a deployment run on a
-  worker in another environment fails.
-- **prefect:** the storage configuration of a flow run may be a config
-  directory.
-- **prefect:** a placeholder counts from the run's scheduled start instead of
-  the wall clock. `${today-1d}`, `${yesterday}` and `${now±N}` counted from
-  `datetime.now()` inside the flow, so a queued run that started after
-  midnight, or a retry the next day, processed another day than its slot's.
-  `etl_flow`, `maintenance_flow` and `backfill_flow` (`start_from` included)
-  and the run name now resolve against the run's scheduled start
-  (`prefect.runtime.flow_run.scheduled_start_time`, read in UTC): the slot of
-  a scheduled run, the same slot on every retry, the creation time of a manual
-  run. A late run's `${now}` therefore covers up to its scheduled time, not up
-  to the moment it started. Outside a flow run the wall clock still applies.
-  The backfill finalize pass still pins `window_end` to the current chunk.
-- **prefect:** resuming from the manifest now works for placeholder
-  parameters. The correlation id was computed from the resolved value, so
-  with `${now}` it carried the seconds of the clock and a retry never found
-  the manifest of the attempt before it; anchored, every attempt of a run
-  computes the same id. The id is now also computed from the decoded
-  parameters rather than the submitted ones, so a value and its recorded ISO
-  string key the same manifest. Two ids change: a `date` field submitted as
-  an ISO string (`"2026-09-21"` now keys `20260921T000000`, as the `date`
-  itself always did), and a `correlation_field` typed as a plain `Enum`,
-  which now keys the member's sanitised name (`Color_RED`) instead of its
-  submitted value (`red`); a `StrEnum` renders as its value and keeps its id.
-  Do not upgrade across a run you intend to resume from its manifest.
-- **prefect:** the run records the parameters it resolved. Prefect stored and
-  showed the placeholder text, so nothing told which days a run processed.
-  After decoding, the flow updates its own run: the parameters the API stored
-  for it, with each placeholder replaced by its value (dates and datetimes in
-  ISO 8601, a backfill's `start_from` included); nothing is added. The UI
-  shows the concrete window, a run resubmitted from the UI ("Retry") or
-  copied reproduces it, and an automation reading `flow_run.parameters` gets
-  dates. A run that stores no placeholder makes no call, so a resubmitted run
-  makes none. A retry inside the same process (`retries`) still holds the
-  placeholders it started with and repeats the call with the same values,
-  which is harmless. The update is one attempt with a 10-second timeout; if
-  it fails, the flow logs it at `ERROR` in the run's logs and goes on.
-- **prefect:** the private `_deploy_single(flow, meta, work_pool, env)` of
-  `loom.prefect.deploy._discovery` now takes `(flow, meta, plan)`; callers
-  migrate to the public `deploy_flow(flow, env=..., work_pool=...)`.
-- **prefect:** `discover_and_deploy_etls(flows_package=...)` checks every
-  flow of the package, its work pool and that its module exposes it under its
-  attribute name as `deploy_flow` does, before it registers the first
-  deployment. A flow without a work pool for the environment, one its module
-  exposes under another attribute name, or one whose source file cannot be
-  imported raises `ValueError` and no deployment of the package is
-  registered. Flows used to be registered one by one: a flow without a work
-  pool raised after the flows before it were registered, and a flow exposed
-  under another name or not importable from its source file was registered
-  with an entrypoint the worker cannot import.
-
-### etl
-
-- **etl:** compile errors come from the code catalogue, and the 34
-  class-method factories of `ETLCompilationError` are removed, without
-  aliases: for example `upsert_no_keys`, `missing_target` and
-  `unknown_source_table`. Raise
-  `ETLCompilationError.from_issue(ETLErrorCode.X.issue(...))`; the
-  `ETLCompilationError(code, component, message, field)` constructor is
-  unchanged. Messages keep their text.
-- **etl:** each `IntoHistory` compile check has its own code instead of
-  `INVALID_TARGET_TYPE`: `HISTORIFY_KEYS_EMPTY`, `HISTORIFY_KEYS_TRACK_OVERLAP`,
-  `HISTORIFY_EFFECTIVE_DATE_IN_TRACK`, `HISTORIFY_BOUNDARY_IN_KEYS`,
-  `HISTORIFY_BOUNDARY_IN_TRACK`, `HISTORIFY_LOG_EFFECTIVE_DATE_NOT_COLUMN`,
-  `HISTORIFY_DELETE_MARKER_REQUIRES_LOG` and
-  `HISTORIFY_DELETE_MARKER_DECLARED_COLUMN`. Messages and fields are unchanged;
-  code that matched `INVALID_TARGET_TYPE` for these checks must match the new
-  codes. `INVALID_TARGET_TYPE` now means only a `target` that is not an
-  `IntoTable`, `IntoFile` or `IntoTemp`.
-- **etl:** `ETLErrorCode.INVALID_SOURCES_TYPE` is removed. No step could raise
-  it: a step's sources are grouped only when `sources` is a `Sources` or a
-  `SourceSet`, and both are valid.
-- **etl:** a `WithAgent` compiled by a runner whose config has no `ai:`
-  section fails with the new code `AGENT_RUNNER_NOT_CONFIGURED` instead of
-  `AGENT_NOT_FOUND`, which now means only that no artifact declares the name.
-- **etl:** `loom.etl.runner.filtering` is removed; use
-  `loom.etl.compiler.filter_plan`.
-- **etl:** the Polars writer refuses, under `SchemaMode.STRICT` and
-  `EVOLVE`, a frame column that is a `Struct` or `List` where the Delta table
-  has `String`, or `String` where the table has a `Struct` or `List`, at any
-  depth of a `Struct` or `List`, with `SchemaError` naming the column and
-  both types; nothing is written. The check is by dtype, so an all-null
-  `String` column written into a `List` column is refused too. Before, a
-  `Struct` was cast to its Polars display text (`{1.0}` for a `Float64`
-  field) and a `String` to a `List` wrapped or nulled each value, both
-  written without an error; a `List` to `String` and a `String` to `Struct`
-  failed inside Polars. The Spark writer does not refuse these casts: it
-  writes a `Struct` or `List` into a `String` column as text (`{1.0}`,
-  `[1]`). To change the column's type,
-  rewrite the table once with the column converted and
-  `schema=SchemaMode.OVERWRITE` (delta-rs `schema_mode="overwrite"`).
-- **etl:** `InvalidStageError` names what it reports: its message reads
-  `Unknown step or process names: [...]` instead of `No steps or processes
-  match include=[...]`, the constructor's parameter is `unknown`, and the
-  names are kept on the new `unknown` attribute. Positional construction is
-  unchanged. The error survives pickle
-  with its `unknown` names, so it crosses process boundaries intact.
-- **etl:** `ThreadDispatcher` runs each task in a copy of the caller's
-  context, as `asyncio.to_thread` does, so a step of a parallel group sees
-  the `ContextVar` values of the run that dispatched it (the Prefect flow run
-  among them) and its OpenTelemetry context. A parallel group's step spans
-  therefore nest under their process span instead of starting a trace of
-  their own. `ParallelDispatcher` lists running each task in a copy of the
-  caller's context among the requirements on an implementation.
-- **etl:** `WithAgent(max_usd=...)` keeps the budget as a `Decimal`. An
-  `int`, or another `numbers.Integral` such as `numpy.int64`, is converted
-  exactly. A `bool`, accepted before, and any other type, such as `str`,
-  raise `TypeError`. `NaN`, `sNaN` and `Infinity` raise `ValueError`, like
-  zero and a negative amount; a `Decimal` `NaN` or `sNaN` used to raise
-  `decimal.InvalidOperation`, and a `Decimal` `Infinity` was accepted.
-- **etl:** `InvalidStageError(include=...)` is removed; use
-  `InvalidStageError(unknown=...)` or pass the names positionally.
-- **etl:** `WithAgent(max_usd=<float>)` is removed and raises `TypeError`;
-  pass a `Decimal`, such as `Decimal("2.50")`, or an `int`.
-- **etl:** `loom.etl.CheckpointCleaner` and
-  `loom.etl.checkpoint.CheckpointCleaner` are removed; use
-  `FsspecTempCleaner`, now exported from `loom.etl` as well.
-- **etl:** the module `loom.etl.declarative.target._schema_mode` is removed;
-  import `SchemaMode` from `loom.core.schema` (or `loom.etl`).
-- **etl:** `FromClickHouse.select(columns)` is removed; use
-  `FromClickHouse.columns(*columns)`.
-- **etl:** `ClickHouseSourceSpec.table` is removed; use
-  `ClickHouseSourceSpec.table_ref.ref`.
-- **etl:** `loom.etl.backends.polars._reader._apply_source_schema` is
-  removed. It was a test helper and has no public replacement.
-- **etl:** the module `loom.etl.runner.errors` is removed, and neither
-  `loom.etl.runner` nor `loom.etl.runner.core` exports `InvalidStageError`;
-  import it from `loom.etl.compiler` (or `loom.etl`).
-- **etl:** `loom.etl.io.sources._clickhouse` no longer re-exports
-  `FromClickHouse` and `ClickHouseSourceSpec`; import them from
-  `loom.etl.declarative.source` (`FromClickHouse` also from `loom.etl`).
-
-### streaming
-
-- **streaming:** `ConsumerSettings.delivery` is required. A Kafka consumer
-  config without `delivery` fails to decode, so compiling a flow that reads
-  from Kafka raises `CompilationError` with `KAFKA_CONFIG_INVALID` naming the
-  missing field. Before, a missing `delivery` resolved to `at_most_once`.
-  Declare `delivery: at_most_once` to keep that behaviour, or
-  `delivery: at_least_once`. `ConsumerSettings.effective_delivery()` is
-  removed; read `ConsumerSettings.delivery`.
-- **streaming:** `ConsumerSettings.enable_auto_commit` is removed, together
-  with the `DELIVERY_CONFLICT` compile code. The consumer settings forbid
-  unknown fields, so a config that sets `enable_auto_commit` fails to decode
-  (`KAFKA_CONFIG_INVALID`). Declare `delivery` instead: `enable_auto_commit:
-  false` was `delivery: at_least_once`, and `true` was `delivery:
-  at_most_once`.
-- **streaming:** `ConsumerSettings.poll_timeout_ms` is removed. The
-  partitioned source ignored it and logged a deprecation warning; a config
-  that sets it now fails to decode (`KAFKA_CONFIG_INVALID`). Remove the key;
-  the partitioned source is tuned with `batch_size` and `poll_backoff_ms`.
-- **streaming:** `CompilationError` takes `CompilationIssue` values only;
-  bare strings and the `StreamingErrorCode.UNSPECIFIED` code they became are
-  removed. Build an issue from a `StreamingErrorCode` member with `.issue()`.
-- **streaming:** `CompilationError.errors` is removed. Read the messages from
-  `CompilationError.issues` (`[issue.message for issue in error.issues]`).
-- **streaming:** an `IntoTable` sink section (`streaming.sinks.<name>`) with a
-  key its backend does not read fails at compile with `SINK_CONFIG_INVALID`,
-  naming every unknown key; on Delta this covers the keys under `staging`
-  too, and a `staging` or `writer_properties` that is not a mapping is
-  refused. Before, such a key was ignored. A SQLAlchemy sink that references a
-  shared `database` reads no pool keys (`pool_size`, `echo`, ...) from its own
-  section, so they are refused there; set them under `database.<name>`.
-  A SQLAlchemy or ClickHouse sink section that sets both `url` and `database`
-  is refused too, instead of one silently winning: a SQLAlchemy sink sets one
-  or the other, and a ClickHouse sink takes its url from `database.<name>`, so
-  it sets `database` only.
-  Delta's `part_max_records` is removed and therefore refused: it was an alias
-  of `writer_properties.max_row_group_size`, which is the key to set. Without
-  `writer_properties` the row groups still hold at most 10 000 rows.
-  `DeltaSinkConfig` has no `part_max_records` attribute.
-- **streaming:** `CompiledSingleSource` and `CompiledMultiSource` take a
-  required `settings_key`, the config key their consumer settings were
-  resolved from (`kafka.consumer` or `kafka.consumers.<ref>`);
-  `KafkaSettings.consumer_key_for(ref)` names it.
-- **streaming:** `FromTopic`, `FromMultiTypeTopic`, `FromMongoCDC` and
-  `IntoTopic` take no `shape`, `CompiledSingleSource`, `CompiledMultiSource`
-  and `CompiledMongoCDCSource` have no `shape` field, and `StreamShape.MANY`
-  is removed. The runtime never read a declared shape: every source emits one
-  record per message, so a source declared `BATCH` was shape-checked as
-  batches while its nodes received records, and an `IntoTopic` writes one
-  record per message whatever it declared. Every flow now starts as a record
-  stream, and an `IntoTopic` ends its path (shape `none`). Migration: drop
-  `shape=`; to work on batches, use `CollectBatch` and, back to records,
-  `ForEach`.
-- **streaming:** a batch reaching a `Drain` or a `Broadcast` fails compilation
-  with `SHAPE_MISMATCH`, whatever the delivery. Under at-most-once delivery
-  `CollectBatch → Drain` compiled and dropped the batch; under at-least-once
-  the batch's offsets never completed. Under at-least-once a `Broadcast` with
-  more than one route raised `TypeError` (`Expected Message, got list`) on a
-  batch. Put a `ForEach` before the node.
-- **streaming:** `BatchExpandStep.execute` returns one list of payloads per
-  message of its batch, in batch order, instead of one flat list. List `i`
-  holds what `messages[i]` expands into; each output takes that message's
-  metadata, and an empty list filters the message out. A result whose length
-  differs from the batch, a flat list of payloads, a `Message` among the
-  outputs, or a `str`, `bytes`, `bytearray` or mapping in place of the result
-  or of one of its lists raises `TypeError`, and the batch becomes error
-  envelopes.
-
-  ```python
-  # before
-  def execute(self, messages: list[Message[Event]], **kwargs: object) -> list[Score]:
-      return [Score(value=m.payload.amount) for m in messages]
-
-
-  # after
-  def execute(self, messages: list[Message[Event]], **kwargs: object) -> list[list[Score]]:
-      return [[Score(value=m.payload.amount)] for m in messages]
-  ```
-- **streaming:** compile issues come from the code catalogue
-  (`StreamingErrorCode.X.issue(...)`), and the compiler's private issue
-  factories are removed. `loom.streaming.compiler.CompilationIssue` is a type
-  alias of `CompileIssue[StreamingErrorCode]`, not a class: it has the same
-  fields, but `isinstance` against it raises `TypeError` (check
-  `CompileIssue` instead), `loom_message_type()` is gone, and
-  `CompilationIssue.prefixed()` is removed. Messages keep their text.
-- **streaming:** a `Broadcast` followed by another node reports
-  `BROADCAST_NOT_LAST` with component `broadcast`, at the top level and in a
-  branch. It used to report `TERMINAL_NOT_LAST` with component `Broadcast`. In
-  a Router branch a `Broadcast` reports `ROUTER_BRANCH_UNSAFE_NODE`, and one
-  followed by another node also `TERMINAL_NOT_LAST` with component
-  `router branch <label> > Broadcast`.
-- **streaming:** a Router branch that ends in `IntoTopic`, `IntoTable` (any
-  `IntoSink`) or `Drain` hands the message to that terminal. The branch's
-  terminal was skipped: with a flow `output` the message went to the output
-  instead, without one it was not written.
-- **streaming:** `With`, `WithAsync`, `Router`, `CollectBatch`, `ForEach` and
-  `Explode` inside a Router branch fail compilation with
-  `ROUTER_BRANCH_UNSAFE_NODE`. Such flows compiled and raised `TypeError` when
-  the branch ran.
-- **streaming:** a `Router` requires a record stream. A batch reaching a
-  `Router`, such as after a `CollectBatch`, fails compilation with
-  `SHAPE_MISMATCH` before `Router`. Such flows compiled and raised
-  `TypeError` at the Router when a batch arrived.
-- **streaming:** `ROUTER_BRANCH_SHAPE_DIVERGENCE` reads "messages continuing
-  after the router have different shapes: ...", since the unmatched input of
-  a `Router` without a default takes part in the check. It read "router
-  branches produce different shapes: ...".
-- **streaming:** `SinkPartition.write_batch` and `close` return an `int`: how
-  many of the oldest events not yet reported durable they made durable, `0`
-  when they only buffered. A custom `IntoSink` partition must report it: a
-  `write_batch` that returns anything else, a `bool` included, fails with
-  `TypeError`, and a bad count from `close()` is logged as
-  `storage_sink_close_count_invalid` and completes nothing. After a call
-  raised or returned a refused count, later counts complete nothing. A storage sink's
-  `terminal:sink_write` spans are emitted for the events a call made durable,
-  not for every event handed to it. A buffering partition migrates like this:
-
-  ```python
-  # before
-  def write_batch(self, items):
-      self._buffer.extend(items)
-
-
-  def close(self):
-      flush(self._path, self._buffer)
-
-
-  # after
-  def write_batch(self, items) -> int:
-      self._buffer.extend(items)
-      return 0  # buffered, nothing durable yet
-
-
-  def close(self) -> int:
-      flush(self._path, self._buffer)
-      flushed, self._buffer = len(self._buffer), []
-      return flushed  # durable now
-  ```
-- **streaming:** under at-least-once delivery, a caller-supplied terminal sink
-  written inline by `With(process=...)` or `WithAsync(process=...)` must expose
-  `build_inline_partition()`, which returns a partition that completes no
-  offset and records no death; without it the flow fails at assembly with
-  `RuntimeConfigurationError` (`INLINE_SINK_CANNOT_SKIP_COMMITS`). Its
-  partitions completed offsets at the inline write.
-- **streaming:** a Delta `IntoTable` whose payload type has no fields fails
-  with `ValueError` when its partition is built. Its items wrote no row.
-- **streaming:** an output declared after a node that ends every path fails
-  compilation. A flow `output` after a process that ends in `IntoTopic`,
-  `IntoSink`, `Drain`, `ExpandRoutes`, or a `Router` with a `default` whose
-  branches all end in one of `IntoTopic`, `IntoSink`, `Drain`, fails with
-  `OUTPUT_AFTER_PATH_END`. A Broadcast route `output` after a process that ends
-  in any of those, in a `Broadcast`, or in a `Fork` with a `default` fails
-  with `BROADCAST_OUTPUT_AFTER_PATH_END`. Such flows compiled and wrote the
-  message twice, handed the expanded payload of an `ExpandRoutes` to the
-  output, or never wrote the output. A step or an `IntoTopic` after such a
-  `Router` fails with `TERMINAL_NOT_LAST`, the code an `IntoTopic`, `IntoSink`
-  or `Drain` followed by a node reports. A
-  branch that ends without a sink no longer logs `unrouted_branch_drop_sink`.
-- **streaming:** a `terminal_sinks` override passed to `build_dataflow` must
-  cover every compiled `IntoTopic` path; a missing one fails with
-  `RuntimeConfigurationError` (`TERMINAL_SINK_MISSING`). The path fell back to
-  a drop sink, so its messages completed without being written.
-- **streaming:** a failed send or flush to a Kafka sink's DLQ topic fails the
-  run (inside `With` or `WithAsync`, the message becomes an error envelope). It
-  used to be logged as `dlq_send_failed` and the batch's offsets were
-  committed. The fix is under Fixes.
-- **streaming:** a DLQ record is built from the same send request as the sink
-  record: it keeps the message key (and with it the partition and order), the
-  message type and the headers of the sink record, error envelopes now carry
-  `x-error-reason` and follow the sink's partition policy, and `x-dlq-error`
-  is added. A diverted message keeps its own trace id and parent trace id; an
-  error envelope without an original message gets a new trace id, as on the
-  sink, instead of none.
-- **streaming:** a sync `With(process=...)` hands on one message at a time, as
-  `WithAsync` does. After a `CollectBatch` it handed on whole batches, so as
-  the last node of a flow without `output` its messages never completed.
-- **streaming:** `IntoTable` with `Backend.SQLALCHEMY` binds each column with
-  the type core compiles for the field instead of its own map:
-  - a `StrEnum` or `IntEnum` field is written as its scalar (`String`,
-    `Integer`) instead of as JSON;
-  - a column type declared with `ColumnField` (on a `BaseModel`) or
-    `Annotated[T, <ColumnType>]` is used;
-  - a `Decimal`, plain `Enum` or `Literal` field without a declared column
-    type is refused when the partition is built, with core's message, instead
-    of being written as `Numeric()` (a `Decimal`) or as JSON. Declare it, e.g.
-    `Annotated[Decimal, Numeric(precision=12, scale=2)]`, or
-    `Annotated[Decimal, Numeric()]` for an unbounded `NUMERIC`.
-- **streaming:** `IntoTable` with `Backend.CLICKHOUSE` hands a `date` field to
-  clickhouse-connect as a `date`, as core keeps it for a column, instead of as
-  its ISO-8601 text. clickhouse-connect writes a `Date` column only from a
-  `date` and refused the text ("unsupported operand type(s) for -: 'str' and
-  'datetime.date'"); a `String` column now refuses the `date` ("object of type
-  'datetime.date' has no len()"). A `dict` value is written as compact JSON
-  text from `msgspec.json`, keys still sorted (`{"a":1}`, was `{"a": 1}`).
-
-## 🐛 Fixes
-
-### core
-
-- **core:** `RepositoryDynamoDB` reads, updates and deletes by a `UUID`
-  primary key. `get_by_id`, `get_by`, `exists_by`, `update` and `delete`
-  handed the raw key to boto3's `TypeSerializer`, which raised
-  `TypeError: Unsupported type "<class 'uuid.UUID'>"`; `create` already stored
-  the key as a string through `msgspec.to_builtins`. The key is now encoded
-  with that same conversion, so it matches its stored form and round-trips.
-  `update` keeps the key as stored instead of rewriting it from the argument.
-  Attribute values are encoded as before.
-- **cache:** security: the repository cache keeps each caller's entries apart.
-  The entity key (`get_by_id`, and the rows behind a cached page), the
-  `list_paginated` index key, the `list_with_query` key and the key of a
-  `@cache_query` read (`scope="entity"` and `scope="list"`) now carry the
-  caller's cache scope, so a row, a page of ids, a first page with its next
-  cursor or a custom read's result cached for one caller is no longer served
-  to another that row-level security hides it from. The scope comes from the
-  new, provisional `SupportsCacheScope.cache_scope()` (`""` for a repository
-  without it): `RepositorySQLAlchemy` builds it from every setting the
-  session-settings provider returns, so a policy reading a product setting
-  such as `app.tenant_id` is kept apart too, while cursor tokens stay bound to
-  the `loom.scope.*` settings only. Inside a caller-owned transaction (the
-  unit of work a use case runs in, or a `@transactional` scope) every cached
-  read goes straight to the repository, with no lookup and no store, and so
-  does a call to a `@cache_query` method whose `session` parameter, passed by
-  position or by name, is not `None`. This holds where the backend reports
-  such a transaction, SQLAlchemy and Mongo with transactions; DynamoDB and
-  Mongo with `transactions: false` keep caching, and a read-only use case run
-  outside another unit of work opens none and keeps using the cache. Writes
-  still evict every scope's entries: the scope is not part of the dependency
-  tags, and a write bumps the same generation counters whatever its scope. The
-  scope is read once per cache operation and read again before its writes,
-  which are skipped if it changed. `CachedRepository` implements
-  `cache_scope()` and `has_caller_scoped_session()` by forwarding the wrapped
-  repository's, so a wrapper around it keys by the same scope and stays out of
-  the same transactions, and refuses at construction, with a `RuntimeError`, a
-  repository whose `session_manager` has session settings but which does not
-  implement `cache_scope()`. The list filter, query and `@cache_query`
-  arguments fingerprints in cache keys are now the full SHA-256 instead of its
-  first 64 bits. `entity_key` and `list_index_key` take a required
-  keyword-only `scope`, and the new `query_index_key` and `custom_query_key`
-  build the `list_with_query` and `@cache_query` keys. Existing entity, list,
-  query and `@cache_query` entries are no longer read after the upgrade and
-  expire by their TTL.
-- **core:** one environment selector and deploy checks (ADR 0005). loom had
-  two unconnected notions of environment (the logger's `dev`/`prod`, where an
-  unknown value meant `dev`, and `FlowCtx.environment`) and nothing checked a
-  deployed configuration. `loom.core.environment` now holds
-  `Environment` (`production`, `staging`, `development`, `test`) and
-  `resolve_environment`: the explicit argument, else `LOOM_ENV`, else
-  `production`; an unknown or empty value raises `ConfigError`. REST
-  `create_app`, Celery `create_app` and `bootstrap_worker` take
-  `environment=` and `config_dir=`, which loads `base.yaml` then
-  `<environment>.yaml` when present; explicit file lists keep working, one
-  form or the other. `create_kernel(environment=...)` registers the
-  environment in the container, so a use case can inject `Environment`.
-  `loom.core.checks` adds deploy checks with stable ids
-  (`@deploy_check("<area>.<E|W><nnn>")`), run at startup in production and
-  staging: `E` fails startup with `DeployCheckError`, `W` logs a warning, and
-  `checks.silenced: [ids]` silences by id with a startup warning naming them.
-  Initial checks: `loom.rest.E001` (neither a literal `app.rest.auth.jwt`
-  mapping nor the literal `app.rest.auth.custom: true`), `loom.rest.W001` (docs, redoc or OpenAPI
-  URL not `null`), `loom.logger.W001` (`console` renderer); they read keys as
-  written (`ConfigContext.raw`) and resolve no placeholder. Processes serving
-  no HTTP skip the `loom.rest` checks. `loom check --deploy [--env X]
-  [--skip AREA] <config>` runs them in CI without starting the application
-  and prints the areas it skipped.
-- **core:** one place tells every loom process its environment and
-  configuration (ADR 0005). `LOOM__SECTION__KEY` variables override any
-  configuration key as the last layer (code defaults < `base.yaml` <
-  `<LOOM_ENV>.yaml` < `LOOM__*`, allowlisted keys only in production and
-  staging), merged as an OmegaConf dotlist; levels
-  match declared keys case-insensitively, a first level naming no known
-  section is a `ConfigError` naming the variable, values are parsed literals
-  (no `${` anywhere in them), an override sets one leaf, and one WARNING
-  line names the overridden keys without their values.
-  `loom.core.config.overrides.load_application_config` is the one loader
-  behind REST and Celery `create_app`, `bootstrap_worker`,
-  `loom check --deploy`, `ETLRunner.from_yaml`, `StreamingRunner.from_yaml`,
-  the migration locator and `load_kafka_settings`; a per-flow Prefect YAML is
-  a flow definition and is read without them. Deploy checks see the final configuration. `ETLRunner`,
-  `StreamingRunner` and the migration locator accept a config directory as
-  the factories do. They take `environment=`, take their logger defaults from
-  it and run the deploy checks when deployed, like the Prefect flows through
-  them; a Prefect run's `env` only confirms the worker's environment.
-  Only `loom.core.environment` names, reads or sets `LOOM_*` variables.
-  `checks.modules` lists the modules registering an
-  application's own checks, imported before every run, at startup and in
-  `loom check --deploy` (which puts `app.code_path` on the import path as
-  `create_app` does). `app.rest.auth.custom: true` declares an authenticator
-  passed in code, so `loom.rest.E001` reads the same answer in CI and at
-  startup. `parse_environment` validates a value naming an environment.
-- **core:** the SQLAlchemy query compiler converts a filter value, and each
-  `in` item, as the repository converts a value it writes
-  (`loom.core.model.convert.to_column_value`, now shared by
-  both): an `Enum` member is bound as its value, a JSON column's value is
-  reduced to builtins. A plain `Enum` member as the value of a filter on a
-  string column failed to bind.
-- **core:** pagination cursors are signed and decoded strictly (ADR 0004).
-  A cursor token was base64url JSON with no integrity, and a datetime key
-  decoded without a time zone, so a client could forge a position and a
-  consumer comparing it with aware datetimes raised `TypeError` (a 500). A
-  token is now `base64url(payload).base64url(tag)`, the tag an HMAC-SHA256
-  over a domain-separated input bound to the model, the normalised filters,
-  the sort and the caller's scope, verified with `hmac.compare_digest` before
-  the payload is parsed. A malformed, unsigned, forged or rebound token, a
-  key signed by an unknown key id, a datetime key without a time zone, a key
-  of an unknown type, the wrong number of keys or the wrong backend is
-  `UnsupportedQuery` (`400 unsupported_query`), and the message never echoes
-  the token. A naive datetime key, such as a `DateTime(tz=False)` column, is
-  issued as UTC with an explicit offset and compared as naive UTC against
-  that column, on SQLite and Postgres alike.
-
-- **core:** a `BoundaryValidationError` no longer echoes the rejected value
-  (#347). msgspec's `Invalid enum value 'x'` (an `Enum`, `IntEnum` or `Literal`
-  field or dict key) and `Invalid value 'x'` (a tagged-union tag) become
-  `Invalid enum value` and `Invalid value`, in the message and the violation,
-  with the field path kept: ``Invalid enum value - at `$.colour` ``. pydantic's
-  `union_tag_invalid`, `uuid_parsing` and `bytes_invalid_encoding` reasons
-  become `Input tag does not match any of the expected tags`, `Input should be
-  a valid UUID` and `Data should be valid in its declared encoding`. A message
-  raised by the type's own validator keeps its text.
-
-- **core:** the relation steps and the `load_many` projection steps of a read
-  profile run one after another on the request's session. They ran with
-  `asyncio.gather` on that one session: when one step failed while another was
-  still waiting, on Postgres with asyncpg the caller got `InterfaceError:
-  cannot perform operation: another operation is in progress` instead of the
-  step's error, and the pooled connection was left in a manually started
-  transaction, so the next request on it failed until `engine.dispose()`. The
-  number of statements is unchanged, at most one per step.
-
-- **core:** cursor pagination and the by-id operations of the SQLAlchemy
-  repository use the full primary key of a model whose key is composite, such
-  as a `RowScoped` model keyed by its boundary column and its own id. They
-  used only the first key column: a cursor walk ordered and compared on it
-  alone and skipped the rows sharing that column's value with the last row of
-  each page, and `get_by_id`, `exists`, `update` and `delete` matched that
-  column only. The cursor now orders and compares on
-  every key column after the sort keys and carries every key value in the
-  token; offset pages and `list_paginated` order by every key column too.
-  That fix leaves tokens of single-column keys as they were. A cached
-  repository over such a model keyed its entries by the first key column
-  too, so a warm
-  `list_paginated` or first cursor page served the rows sharing a first key
-  value as copies of one of them; it now caches and reloads every row by its
-  full key, one `get_by_id` per missing row.
-
-- **core:** a `MANY_TO_MANY` relation joins the target table on the column
-  the secondary table's foreign key references. It joined on the target
-  model's first key column, so a target with a composite key, or whose link
-  references a unique non-key column, loaded the rows whose first key column
-  held the linked value instead of the linked rows.
-
-- **core:** the RLS guard refuses, in the same statement, a drop outside the
-  hatch that breaks its invariants. `DROP POLICY` or `DROP TRIGGER
-  loom_deny_owner_dml` on a scoped table used to commit, because drops are not
-  reported to `ddl_command_end`; the schema then failed the assertion (`LG002`)
-  only at the next DDL. The `sql_drop` trigger now runs the assertion when the
-  drop removes an object of the application schema and the hatch is closed;
-  dropping a plain index still succeeds. Shipped in guard revision 2
-  (`0002.sql`, `CREATE OR REPLACE FUNCTION on_sql_drop`); re-apply the
-  bootstrap to install it.
-- **core:** a model with a relation or projection field imports again on
-  Python 3.12.4 and later when its module uses
-  `from __future__ import annotations`. It failed with
-  `TypeError: ForwardRef._evaluate() missing 1 required keyword-only argument: 'recursive_guard'`,
-  because the string annotation went through a private `typing` API whose
-  signature changed; it is now evaluated with `typing.get_type_hints`.
-- **core:** a model keeps its fields on Python 3.14. Class annotations are lazy
-  there, so the model metaclass found no `__annotations__` in the class body and
-  replaced them with an empty mapping: the struct had no fields and
-  `compile_model` failed with `could not assemble any primary key columns`. The
-  metaclass now evaluates them with `annotationlib` when the class is created,
-  so an undefined name still fails at import; the model class carries the
-  evaluated `__annotations__` and no `__annotate__` function.
-
-### etl
-
-- **etl:** the error for a missing destination table names only advice that
-  works under the policy in force. Under `missing_table_policy='error'` it
-  used to suggest `SchemaMode.OVERWRITE`, which that policy ignores; it now
-  suggests `missing_table_policy='create'`, `'schema_mode'` with
-  `SchemaMode.OVERWRITE`, or creating the table first.
-
-- **etl:** `replace(allow_empty=False)` on Spark writes the rows it checked.
-  The writer ran `DataFrame.isEmpty()` and then let the write compute the
-  frame again, so a source that changed in between, or a nondeterministic
-  plan, could still replace the table with no rows. The frame is now
-  computed once with `localCheckpoint(eager=True)`, and the check and the
-  write both read that result. Those rows are kept in executor storage, not
-  in reliable storage: losing an executor before the write ends fails the
-  write instead of recomputing the frame. Once the write ends, whether it
-  succeeded or failed, and when the check refuses the frame, the writer
-  unpersists the checkpointed RDD, so its blocks do not stay on the executors
-  for the rest of the session. A Spark Connect DataFrame has no
-  `localCheckpoint()` in pyspark 3.5: it is persisted with `MEMORY_AND_DISK`,
-  counted, written and unpersisted. That is weaker: Spark recomputes a cached
-  block it loses, so the write may read rows other than the ones counted.
-  Persisting and unpersisting go through Spark's shared cache manager, which
-  matches cached data by plan, so a frame with a plan equivalent to the
-  written frame's, cached before the write, is unpersisted too. Freeing the
-  rows is best effort: a failure is logged as a warning and never replaces
-  the outcome of the write, its error or `EmptyReplaceError`. The write
-  policy's `_is_empty` hook becomes `_pin_rows`, which returns the frame to
-  write along with whether it is empty, and gains `_release_pinned`, which
-  frees what `_pin_rows` kept and must not raise.
-- **etl:** the Polars checkpoint store memory-maps only a local checkpoint.
-  It recognised cloud URIs by a lower-case prefix list without `r2://`, so a
-  checkpoint under `r2://` or an upper-case scheme such as `S3://` was read
-  with `memory_map=True`; it now uses the scheme set of
-  `loom.etl._uri`, compared case-insensitively.
-- **etl:** documentation states what the writers do. `replace(streaming=...)`
-  and `ReplaceSpec.streaming` claimed a streaming Arrow write on Polars; no
-  backend reads the flag for a full replace, and the collect engine follows
-  the step's `streaming` attribute. `vacuum(full=True)` warns, in the guide
-  and in `VacuumSpec`, `MaintainTable.vacuum` and `MaintenanceVacuumConfig`,
-  that it deletes every unreferenced file under the table directory older
-  than the retention, whoever wrote it. The pipelines page states that
-  `replace_where` with an empty frame deletes the rows matching its
-  predicate.
-- **etl:** `upsert` and `update` on the Polars backend write with the route's
-  `writer` and `commit` settings. The delta-rs MERGE received neither, so the
-  Parquet files it rewrote came out with delta-rs defaults (SNAPPY, row groups
-  of 1,048,576 rows) whatever the route declared, and its commit carried no
-  `custom_metadata`. The MERGE now takes the same `WriterProperties` and
-  `CommitProperties` as `append`, `replace`, `replace_partitions` and
-  `replace_where`. delta-rs MERGE takes no target file size: its files follow
-  the table property `delta.targetFileSize`, not the route's
-  `target_file_size`. Existing files keep their old settings until rewritten.
-- **etl:** historify collapses lazy runs without a `PerformanceWarning`.
-- **etl:** `IntoHistory(..., mode="snapshot")` no longer reopens a row on
-  every run when a tracked column is null. Classification joined existing
-  and incoming rows on `keys + track`, and a plain equi-join never matches
-  two nulls (SQL semantics): an entity whose tracked value was null looked
-  "changed" forever, closed its open version and opened an identical one on
-  every write, stamping `valid_to` each time even though nothing changed.
-  The same null-mismatch broke `overwrite` — the refreshed value silently
-  never landed on the open row. The Polars and Spark join now treat two
-  nulls as equal (`nulls_equal` on Polars, `eqNullSafe` on
-  Spark) for both the SNAPSHOT classification joins and the overwrite join;
-  LOG mode was already null-safe and is unaffected.
-  The `etl-polars` extra now requires `polars>=1.24`, the release that
-  named that join option `nulls_equal`.
-
-- **etl:** `storage.temp.storage_options` reaches the checkpoint write. A
-  pipeline declaring `aws_server_side_encryption` / `aws_sse_kms_key_id` /
-  `aws_sse_bucket_key_enabled` for its temporaries wrote them with the bucket
-  default encryption and said nothing: the filter guarding the fsspec cleanup
-  returned an empty mapping unless an `endpoint_url` was set, and forwarded
-  only endpoint and credentials when it was. The encryption options now
-  survive that filter with or without an endpoint, in either spelling
-  (lowercase or uppercase), and reach both halves of the atomic write — the
-  `sink_ipc` through object_store under their own names, and the rename, a
-  server-side copy, as `s3_additional_kwargs` botocore parameters. The read
-  path is untouched, decryption being server-side. Any other key of the
-  delta-rs mapping is still dropped, now logged at debug; the Spark checkpoint
-  backend cannot take them at all (it reads SSE from Hadoop's S3A conf) and
-  logs a warning when encryption is declared. The declared mapping is parsed
-  once, so the two halves never disagree: `aws_sse_bucket_key_enabled: "false"`
-  (or `"yes"`, `"on"`, `"1"`) yields the same flag on either side.
-
-### ai
-
-- **ai:** `PolarsAgentRunner.map` runs at most `ai.max_concurrent_runs`
-  worker tasks, which take the rows in order, instead of creating one task
-  per row up front; the order of the output rows is unchanged. A run
-  cancelled while the batch was not raises a `RuntimeError` naming how many
-  rows were left without an outcome and the first of them, where the run's
-  `asyncio.CancelledError` reached the caller.
-- **ai:** `PolarsAgentRunner.validate` reports an output with a field no
-  column can hold (a union of two models, for instance) as
-  `OUTPUT_MISMATCH` instead of raising its `TypeError`, and checks the output
-  columns before asking whether the model is priced.
-- **ai:** an agent output type that contains itself, directly
-  (`children: list[Node]`) or through another type, no longer makes
-  `PolarsAgentRunner.validate` and `map` fail with `RecursionError`: the
-  repeated struct or pydantic model is a `String` column holding its JSON.
-- **ai:** a configured `ai.prices` rate prices runs again with pydantic-ai
-  2.54. That release records a response's usage before the
-  `after_model_request` hook loom priced it in, so every run reported
-  `AgentUsage.cost=None`: `policies.max_usd` stopped binding, a reported cost
-  was summed instead of replaced, and the ETL budget ledger kept each run's
-  whole reservation. The price is now applied by a model wrapper as the model
-  returns each response, in both run modes, before any engine release records
-  it. The lock moves to pydantic-ai-slim 2.54.0, which sends `tool_choice:
-  auto` for a `tool` output with adaptive thinking, so Anthropic models reason
-  again (2.47 forced the tool). `UsageExtractionFailedWarning`, new in 2.52, is
-  classified `COST_NOT_MEASURABLE` like its siblings. Every `ai-*` extra now
-  declares `pydantic-ai-slim>=2.45`, the oldest release loom imports and passes
-  its agent suites with, and CI runs those suites against that floor.
-- **ai:** an MCP session that dies after it opened no longer fails every later
-  call until the worker restarts. The worker holds one session per server for
-  its whole life, and that holder kept the dead client from ever being
-  re-entered: after a transport error under an in-flight call, a redeploy of
-  the server or a stdio child that exited, each call through `Mcp()` failed in
-  a millisecond while the health probe answered `ok`. `_ToolsetSession` now
-  treats an exception out of a call's round trip as the transport failing: that
-  call is raised as it is and never repeated, and the next call opens a new
-  session first, once even under concurrency. A renewal that cannot connect
-  raises and is tried again by the following call. An agent's own `mcp`
-  capability does not recover yet; see "A session that died after it opened is
-  replaced by the next call" in `docs/ai/mcp.md`.
-
-### rest
-
-- **rest:** `?sort=` accepted any column. A cursor page put the sort
-  column's raw value of its last row in `nextCursor` (base64 JSON), so any
-  column, a secret one included, could be read through it, and a forged
-  cursor could range-probe it. Offset pages leaked its order, and an unknown
-  column answered `400 unsupported_query` (`Unknown filter field path`) while
-  a known one answered `200`, so the model's columns could be enumerated. A
-  route now sorts only by its declared `sortable` columns and its primary
-  key, so a cursor carries only those values.
-- **rest:** a `page` whose offset, `(page - 1) * limit`, exceeds the largest
-  signed 64-bit integer answers `400 query_validation` on `page` before any
-  query runs.
-- **rest:** a `QuerySpec` filter value was typed by its spelling: `true` and
-  `false` became booleans, text with a `.` a float and digits an integer,
-  whatever the filtered field declared. `?code=0123` on a `str` field compared
-  against `123`, and on Postgres a number bound to a text column answered
-  `500`. Values of `eq`, `ne`, `gt`, `gte`, `lt`, `lte` and each item of `in`
-  are now converted by the type of the declared filterable field, with the
-  strict grammar of `Query()`: a `str` field keeps the text as sent, a
-  boolean accepts only `true` or `false`, an `Enum` or `Literal` only its
-  values, and a value its field's type refuses answers `400 query_validation`
-  with `violations` naming the field. The field's constraints
-  (`msgspec.Meta`) do not apply to a filter value, so `rank__gt=0` is valid
-  on a column declared `ge=1`. `like` and `ilike` keep their pattern as text.
-- **rest:** the OpenAPI `limit` parameter of a `QuerySpec` route published
-  `maximum: 1000` and `default: 50` whatever `RestApiDefaults.max_limit` said,
-  while the router clamped `?limit=` to `max_limit`. The schema now publishes
-  `max_limit` as its `maximum` and `min(50, max_limit)` as its `default`, the
-  values the router applies. A larger `?limit=` is still clamped, not refused.
-- **rest:** a `QuerySpec` filter or sort on a field the SQLAlchemy compiler
-  cannot resolve, or a filter the repository's allow-list refuses, answered
-  `500 internal_error`. `FilterPathError` and `UnsafeFilterError` are now
-  `DomainError`s with code `unsupported_query`, so the route answers `400` with
-  the standard error body, whose message names the field and never its value.
-  Both remain `ValueError` subclasses with unchanged constructors and messages.
-- **rest:** a path placeholder in `RestInterface.prefix` was dropped. The route
-  was registered on prefix + path, but path parameters were read from the
-  route `path` only, so the use case never received the prefix parameter (a
-  required one answered `500`) and OpenAPI did not list it. Such a prefix is
-  now refused at compile time.
-- **rest:** an authenticator can report an outage instead of answering `500`.
-  An exception raised inside `AuthenticationMiddleware` never reached
-  Starlette's exception handlers, so a custom authenticator whose identity
-  provider was unreachable answered a bare `500`. An authenticator now raises
-  `loom.rest.auth.AuthenticationUnavailable` and the request answers `503`
-  with the standard error body (`code: service_unavailable`, a fixed message,
-  `trace_id`) and no `WWW-Authenticate` challenge; the exception's message
-  and cause are logged at `WARNING`, never sent. `ErrorCode` gains
-  `SERVICE_UNAVAILABLE`, which `HttpErrorMapper` maps to `503`. Any other
-  exception from the authenticator, and the `401` refusal, are unchanged.
-- **rest:** the OpenAPI document of a route whose request or response holds a
-  tagged union published `discriminator.mapping` values as `#/$defs/<Name>`,
-  which the document does not contain, while each `$ref` already pointed at
-  `#/components/schemas/<Name>`, so code generators and OpenAPI validators
-  could not resolve them. Mapping values now follow the same rewrite as
-  `$ref` wherever they occur, for msgspec tagged structs and pydantic
-  discriminated unions alike, an optional (`X | Y | None`) union included.
-
-### streaming
-
-- **streaming:** `SINK_CANNOT_TRACK_COMMITS` and
-  `INLINE_SINK_CANNOT_SKIP_COMMITS` point their `field` at the `delivery` of
-  the consumer the source was bound through, `kafka.consumer.delivery` or
-  `kafka.consumers.<ref>.delivery`, instead of `streaming.delivery`, which no
-  config reads.
-- **streaming:** `ForEach` accepts the batch a `BatchStep` produces, so
-  `CollectBatch → BatchStep → ForEach → IntoTopic` compiles; it failed with
-  `shape mismatch: expected many but got batch before ForEach`. Under
-  at-least-once delivery each offset completes once, after its write is
-  flushed.
-- **streaming:** a batch reaching a node that takes records fails compilation
-  with `SHAPE_MISMATCH`: `IntoTopic`, `IntoTable` (any `IntoSink`), `Fork`,
-  `ExpandRoutes`, `CollectBatch` (it groups records), the flow `output`
-  (component `flow.output`, field `output`)
-  and a Broadcast route `output` (component `broadcast branch <n> > output`,
-  field `output`). Such flows used to compile. `CollectBatch → BatchStep →
-  IntoTopic` raised `'list' object has no attribute 'meta'` at runtime. Put a
-  `ForEach` before the node. `Drain` and `Broadcast` are under Behaviour
-  changes.
-- **streaming:** a `BatchExpandStep` subclass outputs records to the shape
-  check. The compiler matched step output shapes by exact type, so every step
-  subclass kept the incoming shape and a record step after a
-  `BatchExpandStep` failed with `expected record but got batch`. The shape
-  check reads a step's `input_shape` and `output_shape` from its class,
-  except in a Router branch: there a `BatchStep` runs one record at a time,
-  on a one-message batch, so it is record to record.
-- **streaming:** a `Broadcast` is validated as a `Broadcast`. The compiler
-  treated it as a plain terminal, so the nodes of its branches were never
-  shape-checked. A branch with a shape mismatch, such as a record step after
-  `CollectBatch`, now fails compilation with `SHAPE_MISMATCH` scoped under
-  `broadcast branch <n>`; such flows used to compile. The code a misplaced
-  `Broadcast` reports is under Behaviour changes.
-- **streaming:** a bare `ErrorEnvelope` among the `payloads` of
-  `FromMultiTypeTopic` is refused with `ERROR_ENVELOPE_UNPARAMETERIZED`. The
-  check only matched `ErrorEnvelope[X]`, which always has a parameter, so the
-  bare class compiled as a plain payload and its messages never reached the
-  error dispatch. Declare `ErrorEnvelope[OrderEvent]` instead; such flows used
-  to compile.
-- **streaming:** an `ExpandRoutes` is validated. Its routes were never
-  shape-checked and nothing stopped a node from following it, although the
-  node is terminal and hands the expanded payloads, not rows, to whatever
-  follows. Each route is now checked on the record stream it receives, with
-  issues scoped under `expand_routes branch <type>`, and a node after an
-  `ExpandRoutes` fails with `TERMINAL_NOT_LAST`; such flows used to compile.
-- **streaming:** under at-least-once delivery each source offset completes
-  once per fork share, and not before the writes on its path are flushed.
-  These shapes broke it:
-  - an inline `IntoTopic` in `With(process=...)` or `WithAsync(process=...)`
-    followed by a flow `output` completed the offset at the inline write,
-    before the output write, and again at the output;
-  - an `ExpandRoutes` route ending in a scope completed at a drop sink wired
-    beside the route's process, which does not wait for the inline write, and
-    again at the inline write;
-  - an `IntoTopic` ending an `ExpandRoutes` route, or a Broadcast route
-    without `output`, completed at its sink and again at a drop sink;
-  - a Router branch terminal, and a Router's unmatched messages with nothing
-    after them, never completed;
-  - a storage sink (`IntoTable`, any `IntoSink`) never completed;
-  - an undecodable record with no `WIRE` error route never completed;
-  - a batch diverted to a DLQ topic completed before the DLQ records were
-    flushed.
-
-  A Router keeps the source order of the messages that continue after it, and
-  an inline write no longer completes an offset: the message completes where
-  its path ends. A storage sink completes the offsets of the events its flush
-  wrote, so events still buffered when a worker dies are consumed again.
-- **streaming:** a sync `With(process=...)` runs on a record stream. It
-  accepted only batches and raised `TypeError` for every message.
-- **streaming:** a Kafka sink batch diverted to its DLQ topic commits its
-  offsets only once the DLQ topic received every record. The diversion sent
-  each record without flushing, logged and swallowed per-record failures, and
-  committed anyway, so a batch the DLQ topic never received was lost. The
-  producer is now flushed after the diversion, and a failed DLQ send or flush
-  raises `KafkaDeliveryError` naming the DLQ topic, with the failure the DLQ
-  step observed as its cause. The batch is not committed and is handled like a failed batch on a
-  sink without a DLQ topic: the run fails and, on restart, the batch is
-  consumed again from the recovery snapshot or, without one, from the last
-  committed offset; inside `With` or `WithAsync` the message becomes an error
-  envelope.
-- **streaming:** a `Router` branch that ends its path in `IntoTopic`,
-  `IntoSink` or `Drain` no longer takes part in the branch shape check, and a
-  `Router` reports the shape of the messages that continue after it: the
-  output of the branches that do not end their path and, without a default
-  branch, the unmatched input. A `Router` with an `IntoTopic` branch and a
-  `Drain` default failed with `ROUTER_BRANCH_SHAPE_DIVERGENCE`, and a step
-  after a `Router` without a default whose branches all end their path failed
-  with `SHAPE_MISMATCH`; both compile now.
-- **streaming:** a `BatchExpandStep` expands. Every output had to pair with
-  one input message, so a step returning more or fewer outputs than its batch
-  raised and each message of the batch became an error envelope. Under
-  at-least-once delivery each source offset now completes once per output,
-  after that output's write, and a message with no output completes its
-  offset at the step, also when the batch holds several messages of one
-  offset that an earlier expanding node produced. The new return type is under
-  Behaviour changes.
-- **streaming:** `IntoTable` with `Backend.SQLALCHEMY` binds a `bytes` field as
-  `LargeBinary` (`bytea` on Postgres). It bound it as text, which Postgres
-  refused for a `bytea` column ("column is of type bytea but expression is of
-  type character varying"). IntoTable now takes each column's type from core's
-  model introspection (`loom.core.backend.sqlalchemy.sa_table_for`), the type
-  a compiled model declares, and builds each row with core's new
-  `loom.core.repository.sqlalchemy.values.to_column_row`, which converts and
-  checks values as the repository does when it writes them: a plain `Enum` as
-  its value, a struct in a JSON column as a dict, an `UNSET` value left out so
-  the column's database default applies, also when other rows of the batch
-  set it, and a `time` whose UTC offset its column cannot take refused with
-  `BoundaryValidationError` (`boundary_validation`) instead of being written
-  without the offset. Relation and projection fields are no longer columns
-  for any backend: the SQLAlchemy and Delta rows included them and failed on
-  their `UNSET` value, and the ClickHouse insert named them. A `date` or
-  `time` field is bound as `Date` or `Time`, as core infers it, so it is
-  written into a Postgres `date` or `time` column; it was bound as `String`
-  and Postgres refused it ("column is of type date but expression is of type
-  character varying").
-- **streaming:** `IntoTable` with `Backend.DELTA` or `Backend.CLICKHOUSE`
-  refuses an `UNSET` column value when the item is written, with
-  `BoundaryValidationError` (`boundary_validation`) naming the field and the
-  table. Delta failed later, at a mini-batch or flush, with pyarrow's
-  `ArrowInvalid`, and ClickHouse passed the `UNSET` object to
-  clickhouse-connect's `insert`. Neither can leave a column out for one row as
-  `Backend.SQLALCHEMY` does.
-- **streaming:** `IntoTable` with `Backend.DELTA` or `Backend.CLICKHOUSE`
-  converts each column value as `Backend.SQLALCHEMY` and core's repository
-  do, with `loom.core.model.convert.to_column_value`: a plain `Enum` becomes
-  its value and a nested `msgspec.Struct` or `LoomStruct` a dict, also inside a
-  list or a dict, while `bytes`, `datetime`, `date`, `time`, `Decimal` and
-  `UUID` are kept. Delta refused an `Enum` or a struct with pyarrow's
-  `ArrowInvalid` ("did not recognize Python value type when inferring an
-  Arrow data type"); a nested struct is now a Delta struct column, as a `dict`
-  field already was, and keeps its `datetime` and `Decimal` types.
-  clickhouse-connect refused an `Enum` or a struct ("object of type ... has no
-  len()") and `json.dumps` a `dict` holding a `Decimal` or `datetime` ("Object
-  of type Decimal is not JSON serializable"); an `Enum` is now inserted as its
-  value and a struct or `dict` as JSON text from `msgspec.json`, a `datetime`
-  inside it as ISO-8601 text and a `Decimal` as decimal text.
-  `to_column_value` moved to `loom.core.model.convert` (under Behaviour
-  changes), so the Delta and ClickHouse writers use it without SQLAlchemy
-  installed.
-
-### prefect
-
-- **prefect:** every log line the bridge sends carries the run's
-  `flow_run_id`, and a step's line its `task_run_id` as well. A step's lines
-  went out with `task_run_id` only, so a reader scoping a run's logs by flow
-  run, such as Prefect's flow run view, missed every step line; a step of a
-  parallel group now keeps the flow run too, through `ThreadDispatcher`'s
-  context copy. A line emitted inside a step with no flow run bound omits
-  `flow_run_id` instead of sending `null`.
-- **prefect:** `deploy_flow` refuses a flow built from a YAML declaration
-  with a `TypeError` naming `discover_and_deploy_etls(config=...)`, which
-  deploys it, instead of the entrypoint module's `ConfigError`. When the flow
-  module's `__getattr__` raises anything but `AttributeError` while the flow
-  is looked up, `deploy_flow` raises its documented `ValueError`, chained to
-  that exception.
-
-## ♻️ Refactor
-
-### etl
-
-- **etl:** the reader registry is gone. Nothing registered a per-kind
-  reader: the Mongo, ClickHouse and DynamoDB readers are built from
-  configuration and injected into the Polars reader, so the registry wrapped
-  one reader and forwarded to it. `PolarsProvider.create_backends` now
-  returns that reader directly, as the Spark provider already did. The
-  executor's own `StreamingSourceReader` check consequently inspects the
-  reader instead of the wrapper, which satisfied the protocol whatever it
-  wrapped, and a step that asks for a streaming read its reader cannot serve
-  is now refused by that check, naming the reader.
-- **etl:** the writer registry names the `TargetWriter` protocol instead of
-  `Any`. That surfaced `ClickHouseTargetWriter.write` declaring a narrower
-  spec type than the protocol it is dispatched through; it now accepts the
-  protocol's type and refuses a spec of another kind with a `TypeError`,
-  which the registry's dispatch by kind already made unreachable.
-- **etl:** `PolarsSourceReader` decodes JSON columns through
-  `decode_json_columns`; the private `_apply_json_decode` staticmethod and
-  module function of `loom.etl.backends.polars._reader` are removed.
-- **etl:** the private `_is_cloud_path` of `loom.etl.checkpoint._cleaners`
-  moves, with the same scheme set, to `loom.etl._uri.is_cloud_path`,
-  and the Polars backend defines its frame type variable once.
-
-# 🚀 Release 2.1.2 ([#238](https://github.com/the-reacher-data/loom-py/pull/238))
-
-## 🐛 Fixes
-
-### prefect
-
-- **prefect:** a correlation id renders its datetime's UTC instant instead of
-  its wall clock. `strftime` printed the local reading and dropped the
-  offset, so `2026-06-03T00:00+02:00` and `2026-06-03T00:00Z` — two instants
-  two hours apart — produced the same id, and therefore the same manifest
-  store key: the second run opened the first one's manifest and could treat
-  processes it never ran as done. A naive value still means UTC and is
-  unaffected by the machine's zone. The id of a run whose `correlation_field`
-  carries a non-UTC offset changes (`2026-06-03T00:00+02:00` now keys
-  `20260602T220000`), so do not upgrade across a run you intend to resume
-  from its manifest.
-
-# 🚀 Release 2.1.1 ([#236](https://github.com/the-reacher-data/loom-py/pull/236))
-
-## 🐛 Fixes
-
-### prefect
-
-- **prefect:** `backfill_flow` resumes from a `start_from` submitted as a
-  string. A flow's run parameters are not validated against its signature
-  (`validate_parameters=False`), so `start_from` reached the chunk algebra
-  exactly as the Prefect API delivered it and an ISO string failed the run
-  with `AttributeError: 'str' object has no attribute 'tzinfo'`. It now goes
-  through the same placeholder resolution and datetime coercion as every
-  other parameter: a `datetime`, a `date`, an ISO string (naive read as UTC,
-  offset-bearing keeping its instant) or a placeholder. A value that resolves to none of those
-  raises `ValueError` naming the parameter instead of `AttributeError`.
-- **prefect:** a `${today}` placeholder reaches a parameter declared
-  `datetime`, read as its midnight in UTC. It used to fail the run with
-  `ValidationError: Expected datetime, got date`, because the placeholder
-  resolves to a `date` and only `date`-declared parameters accepted one.
-  Applies to `etl_flow`, `maintenance_flow` and `backfill_flow` alike. A
-  parameter declared `date` still receives a `date`.
-- **prefect:** a `datetime` parameter submitted as an offset-bearing ISO
-  string is parsed into a `datetime` before the flow decodes its parameters,
-  where the string used to travel on unparsed. Two consequences, both in
-  `etl_flow` as well as `backfill_flow`. A string that Python's ISO parser
-  accepts but msgspec rejects — an offset carrying seconds, say — now decodes
-  instead of failing the run. And a flow whose `correlation_field` is such a
-  parameter gets a different correlation id: the compact `20260603T000000`
-  form the naive-string path already produced, instead of the raw string.
-  Since the correlation id keys the manifest store, do not upgrade across a
-  run you intend to resume from its manifest — start it again instead.
-
-# 🚀 Release 2.1.0 ([#235](https://github.com/the-reacher-data/loom-py/pull/235))
-
-## ✨ Features
-
-### ai
-
-- **ai:** an `on_output` hook receives the run's tool traffic. `messages` used
-  to be `None` unless the run carried a conversation, so a hook could compose
-  only from the answer; it now carries the run's serialised messages either
-  way, bounded by `policies.max_history_bytes` — over that bound the hook
-  receives `None` and the run logs the artifact, the measured size and the
-  bound.
-- **ai:** `policies.retries` states both axes it governs wherever an author
-  reads it — the field's docstring and the published JSON Schema description.
-  It retries a failed tool call and an answer `output_check` rejects inside
-  one run, always; it retries a failed provider call across runs only when the
-  plan holds no capability. The number itself is unchanged.
-
-# 🚀 Release 2.0.0 ([#234](https://github.com/the-reacher-data/loom-py/pull/234))
-
-## ⚠ Behaviour changes
-
-### ai
-
-- **ai:** `instructions` and `description` no longer travel through
-  `AgentSpec.instructions`/`AgentSpec.description`. Those fields compile any
-  string containing `{{` into a Handlebars template and render it against the
-  agent's whole dependency bundle — the caller's identity, the application
-  container and the bound invoker included. An artifact whose prose happened
-  to contain `{{` used to fail every request once the templating extra was
-  installed (`PydanticSchemaGenerationError` from the engine's own render
-  path), or, for `description`, could render a real leak — the caller's
-  subject on the `gen_ai.agent.description` span attribute. Both are closed
-  by the same change: `instructions` and `description` reach `Agent.from_spec`
-  as keywords instead, and a literal `{{` in either one now reaches the model
-  and the span **verbatim**, exactly as authored. This is the one place an
-  operator can observe a change in the text a model receives — see
-  `docs/ai/artifacts.md#instructions--a-literal-string-or-named-blocks`.
-- **ai:** `instructions` accepts a non-empty sequence of named blocks, each
-  literal or explicitly templated (`template: handlebars`), alongside the
-  string form it already accepted. A block's `{{` is never inferred as a
-  template: `template:` opts in explicitly, or the text reaches the model
-  unchanged. See `docs/ai/artifacts.md#instructions--a-literal-string-or-named-blocks`.
-- **ai:** an agent may declare a state shape a caller supplies per invocation
-  (`deps_type` or `deps_schema`), rendered into templated instruction blocks.
-  New request field `state` on `/run` and `/stream`; new configuration field
-  `ai.max_state_bytes`. `DepsFactory.build` (`loom.ai.abc`) gains a third,
-  optional parameter, `state: Mapping[str, Any] | None = None`, passed only
-  when an artifact declares a shape — any third-party implementation that
-  never declares one keeps working unchanged, so the break is theoretical
-  rather than effective; no implementors outside this tree's own production
-  implementer (`loom.rest.fastapi.auto._AgentDepsFactory`) and its test
-  doubles (`loom.testing.runner`) are known. Filed as a minor per OD-2. This
-  parameter addition is itself a signature change to a published Protocol, so
-  it is recorded here alongside the release-pipeline gap tracked in #222: the
-  pipeline computes the version bump from the branch prefix, not from a
-  commit's `!` marker, so a real contract break can ship as a minor without
-  the marker forcing a major — as it did for v1.17.0. See
-  `docs/ai/artifacts.md#the-artifacts-state--deps_type-and-deps_schema`.
-- **ai:** a stateful artifact (`deps_type` or `deps_schema` declared) cannot
-  be published over A2A; a deployment listing one in `ai.a2a.expose` fails
-  start-up naming both the artifact and the conflict. See
-  `docs/ai/artifacts.md#the-artifacts-state--deps_type-and-deps_schema`.
-- **ai:** an artefact may declare `output_check`, a `module:Symbol` reference
-  to an `OutputCheck` — aliased publicly as `loom.ai.OutputCheck`
-  (`Callable[[Mapping[str, Any]], str | None]`) — a pure, synchronous
-  predicate over the mapping the engine parsed from the model's answer.
-  `None` accepts the answer; a non-empty string is the text the model must
-  read to correct itself, driving a real retry inside the engine's own run,
-  bounded by `policies.retries`. It is a predicate, not a transformer: a
-  mapping the check builds and returns is discarded, never substituted for
-  the answer, which loom always decodes independently from the model's own
-  bytes. Declaring `output_check` changes how a run streams: loom withholds
-  the answer's deltas until they pass the check, then emits them, instead of
-  relaying them token by token as an artifact with no check does — the
-  trade-off is no partial text on the wire until the check accepts, in
-  exchange for never streaming an answer the check goes on to reject. See
-  `docs/ai/artifacts.md#output_check--demanding-the-shape-of-the-answer`.
-
-# 🚀 Release 1.19.0 ([#224](https://github.com/the-reacher-data/loom-py/pull/224))
-
-## ⚠ Behaviour changes
-
-### ai
-
-- **ai:** the MCP handshake deadline is now `ai.startup_timeout_ms` instead of
-  the engine's own undocumented five seconds. Two consequences ship silently
-  unless you read this: a server whose `initialize` takes between five
-  seconds and `ai.startup_timeout_ms` now **succeeds** where it used to fail
-  `MCP_SERVER_UNREACHABLE`; and the use-case path's MCP calls now obey the
-  server's documented `timeout_ms` instead of the engine's 300-second
-  default, which is a **tightening** for any such call that used to take
-  between `timeout_ms` and 300 seconds. An agent's own MCP tool calls were
-  never bound by that 300-second default: `policies.tool_timeout_ms` (default
-  `20000` ms) already bounded them before this change, and still does,
-  racing the server's `timeout_ms` on every call — see
-  `docs/ai/mcp.md#the-handshake-deadline-vs-the-call-deadline` for which
-  deadline wins and what each outcome does to the run. Neither
-  `ai.startup_timeout_ms` nor the server's `timeout_ms` was ever configurable
-  before this change. Under the SSE transport, a server declaring
-  `headers_ref` or `auth` also has its `timeout_ms` reach
-  `SSETransport.sse_read_timeout` — the deadline of its *idle event stream*,
-  not of one call — so a stream that today survives 300 seconds of silence
-  between events can be cut off at the shorter `timeout_ms` a deployment
-  names for "one call"; raise `timeout_ms` for an SSE server whose stream
-  legitimately idles longer than that.
-- **ai:** `policies.max_requests` is a new field with a default of `50`,
-  but this is not a new bound: the engine has always substituted
-  `request_limit=50` whenever loom passed no usage limits, so every run has
-  always carried this cap. The field only makes the number visible and
-  authorable — see `docs/ai/artifacts.md#policies--execution-limits`.
-- **ai:** a run that hits the engine's own `request_limit` (every deployment
-  has run with `request_limit=50` since this pillar shipped) now fails coded
-  `USAGE_LIMIT_EXCEEDED` instead of `MAX_ITERATIONS_EXCEEDED`. The HTTP
-  status is unchanged (`422`), so this does not show up as a status-code
-  regression — only as a changed `code` field for a consumer that branches on
-  it. `MAX_ITERATIONS_EXCEEDED` is now exclusively loom's own
-  reason/act-iteration supervisor; the engine's request-count and every
-  declared spend cap (`policies.max_usd` and friends) report
-  `USAGE_LIMIT_EXCEEDED`.
-- **ai:** `policies.max_usd` is a new, elastic cap: a run whose cost cannot be
-  fully computed does not fail by default. `policies.on_unpriced_spend`
-  (default `serve`) answers with the gap recorded in the run's own usage and
-  in the engine's health instead of discarding an answer the provider already
-  billed for. Declare `on_unpriced_spend: refuse` for fail-closed behaviour
-  instead, coded `COST_NOT_MEASURABLE` rather than `USAGE_LIMIT_EXCEEDED` —
-  the cap was never evaluated, not exceeded. A deployment with `max_usd`
-  declared against an unpriceable model boots regardless of either setting;
-  the start-up probe only logs a warning, because a per-run gap is what
-  `on_unpriced_spend` governs. The `/run` and `/stream` endpoints report
-  `COST_NOT_MEASURABLE` as HTTP `500` (not `503`: `503` is what meshes and
-  gateways retry by default, and the provider call it reports on has
-  already returned and already been billed, so loom never spends again on
-  its own to retry it). See `docs/ai/artifacts.md#spend-caps`.
-- **ai:** `CostCalculationFailedWarning` (raised by `genai-prices` pricing an
-  unexpected failure, distinct from its sibling `CostNotFoundWarning`) now
-  classifies `COST_NOT_MEASURABLE`, same as its sibling — previously it fell
-  through to the unclassified default, `PROVIDER_UNAVAILABLE`, which is
-  retriable and would bill an already-priced-or-not response up to
-  `policies.retries + 1` times. Both siblings subclass `Warning` directly, not
-  `UserWarning`, so a deployment run under `-W error` (or pytest's
-  `filterwarnings = error`) turns either one into an exception and, as a
-  consequence, turns `policies.on_unpriced_spend: serve` into `refuse` no
-  matter what the artifact declares — see "Spend caps" in
-  `docs/ai/artifacts.md` for the mechanism and the remedy.
-- **ai:** `AgentDescription.policies` is now typed
-  `Mapping[str, int | float | str | None]`, widened from `Mapping[str, int]`
-  to carry `max_usd` (as a JSON number, matching the published schema's
-  `policies.max_usd` (`type: number`); this `float` projection is a
-  wire-friendly approximation for display, not a lossless one — the engine
-  always enforces the exact `Decimal` carried on `PolicySpec.max_usd`, never
-  this projection) and
-  `on_unpriced_spend` (a string) alongside the existing integer caps. A
-  consumer typed against the old, narrower annotation will not type-check
-  against the new one.
-
-# 🚀 Release 1.10.0
-
-Changes since v1.9.3:
-
-- fix(release): stop a closed release PR from hiding the live one (#182)
-- ci: release on an explicit dispatch instead of on every merge (#180)
-- refactor(prefect): validate job variables at read time and export FlowSettings (#179)
-- refactor(etl): one skeleton for the table write modes (#173)
-- fix(streaming): derive every branch index from one place (#174)
-- refactor(core): one place that knows the projection descriptors (#172)
-- refactor(plugins): load every entry point through the shared helper (#171)
-- fix(prometheus): cache instruments once for every metric owner (#170)
-- feat(prefect): deploy ETLs to Prefect from YAML declarations (#178)
-- feat(config): resolvers on every factory with AWS defaults (#177)
-- feat(config): compose configuration across local and cloud files (#168)
-- ci: make the pipeline honest about Snyk, release PRs and branch prefixes (#176)
-- fix(tests): call build_capabilities with the container the engine now requires (#169)
-- fix(streaming): que un nodo de destino se pueda usar sin cast (#165)
-- feat(ai): capacidad native para las herramientas que ejecuta el proveedor del modelo (#164)
-- feat(ai): accept MCP servers over stdio in the deployment configuration (#163)
-- fix(extras): make each extra install what matters and let an empty project start (#162)
-# 🚀 Release 1.9.3 ([#159](https://github.com/the-reacher-data/loom-py/pull/159)) ([`eedd32c`](https://github.com/the-reacher-data/loom-py/commit/eedd32ca67be84302292aab968b5fe6dd7eb3621))
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 1.9.2 ([#157](https://github.com/the-reacher-data/loom-py/pull/157)) ([`3b32161`](https://github.com/the-reacher-data/loom-py/commit/3b32161dfcfe12fe25fe05ff7ccb4d6a71a6b64a))
-
-
-
-## 🐛 Fixes
-### ai
-- **ai:** make outbound auth work for MCP and let a grant boot offline
-
-
-
-
-
-
-
-
-# 🚀 Release 1.9.1 ([#155](https://github.com/the-reacher-data/loom-py/pull/155)) ([`587affc`](https://github.com/the-reacher-data/loom-py/commit/587affcfbf46301ccd3e02a5edeb34e63b460628))
-
-
-## ✨ Features
-### rest
-- **rest:** let an application whose only content is agents boot<br>
-  > Reported from downstream: an app whose manifest declares only AGENTS failed
-  > six times in a row on `create_app`, each message naming a symptom rather than
-  > the cause ("no module named 'sqlalchemy'", "No UseCase classes discovered.",
-  > "the greenlet library is required...").
-  > `persistence.backend: none`: no unit of work, no repositories, no model
-  > compilation, `database:` ignored. `sqlalchemy` stays the default and its
-  > no-models error now names the way out.
-  > `create_app` imports the SQLAlchemy backend lazily, inside the wiring that
-  > needs it, so the `sqlalchemy` extra is no longer required to import it.
-  > One discovery guard instead of three: an app fails only when it has no use
-  > case, no interface and no agent, and every discovery error now names
-  > `app.discovery.mode: manifest` and `AGENTS`.
-  > `ai.models.<role>.output_mode: tool | native` pins the structured-output
-  > mode a deployment needs; absent keeps the engine's own resolution.
-  > The AWS resolvers log and report the key as written, never the `%VAR%`
-  > expanded path, and split dot-notation before expanding so an environment
-  > value can never introduce a JSON separator or reach an error message.
-  > Fetch errors carry the AWS error code instead of the client's message.
-  > Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_016xY1skW5S2PU9Fc3M7tfAW
-
-
-
-
-
-
-
-
-## ✅ Tests
-### quality
-- **quality:** clear the SonarCloud findings of the agents-only slice<br>
-  > The quality gate failed on one reliability issue: the subprocess helper
-  > asserted inside a `try` whose `except Exception` also catches
-  > `AssertionError`, so a failed check reported itself as a caught error
-  > (S5779). It raises `RuntimeError` now, and the block check does too.
-
-
-
-
-# 🚀 Release 1.9.0 ([#154](https://github.com/the-reacher-data/loom-py/pull/154)) ([`22d9a89`](https://github.com/the-reacher-data/loom-py/commit/22d9a894c766d2414ee6607e990b6473dd5ebfe3))
-
-
-## ✨ Features
-### ai
-- **ai:** run a deployment use case on every completed agent run (on_output)<br>
-  > An agent artifact may declare `on_output: {usecase: <key>}`. The runtime
-  > then executes that use case exactly once per run that completes with a
-  > validated output, as the caller, through the normal use-case path
-  > (executor, rules, unit of work), with a command carrying the output under
-  > `output` plus runtime context (interaction_id, conversation_id, subject,
-  > mechanism, agent, provider, model). The use case's return value comes back
-  > as `hook_result`; a failing hook fails the run with HOOK_FAILED (500), an
-  > authorization denial with UNAUTHORIZED (403); the model never sees the hook.
-  > Every admitted run now carries an `interaction_id` on its result, its SSE
-  > `final`/`error` frame and its HTTP error body, and the request accepts an
-  > opaque `conversation_id` (1..128) propagated verbatim to the hook.
-  > Compile-time refusals: unknown use case, unsatisfiable Input, a use case
-  > that is both a `kind: usecase` grant and the hook, and a deps bundle whose
-  > invoker is missing or unbound (checked at start-up before any client opens).
-  > The hook is shielded from client disconnects and bounded by
-  > tool_timeout_ms; RuntimeExecutor now rolls back its unit of work on
-  > cancellation as well as on exceptions, and the SSE transport settles the
-  > frame task before closing the event generator.
-  > pyright now resolves imports against the project venv when invoked
-  > directly, so a globally installed dependency cannot shadow the pinned one.
-  > Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01Gr9ww7Ut7iiPZcukawEXzH
-
-
-
-
-
-
-## ♻️ Refactor
-### ai
-- **ai:** clear the SonarCloud findings of the on_output hook<br>
-  > The quality gate of #154 failed on a single reliability finding (S7497):
-  > the hook runner's `except asyncio.CancelledError` turned an internal
-  > cancellation into `RuntimeError` instead of re-raising. Wait on the hook
-  > task with `asyncio.wait` instead of `asyncio.shield`, which returns once
-  > the task ends, cancelled included; the consumer's cancellation is then
-  > the only `CancelledError` reaching the handler, always re-raised, and the
-  > internal cancel is detected after the wait. `_consumer_cancelled` and its
-  > `cancelling()` probe go away. `_settle` bounds its wait with
-  > `asyncio.timeout` (S7483).
-
-- **ai:** name _settle's bound so Sonar S7483 stops matching the parameter<br>
-  > Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_016xY1skW5S2PU9Fc3M7tfAW
-  > --------
-  > Co-authored-by: Claude Fable 5.1 <noreply@anthropic.com>
-
-
-
-
-
-
-# 🚀 Release 1.8.1 ([#152](https://github.com/the-reacher-data/loom-py/pull/152)) ([`e8d1d81`](https://github.com/the-reacher-data/loom-py/commit/e8d1d81cf2b3fe15e8351108b893d6076950f0cd))
-
-
-
-## 🐛 Fixes
-### release
-- **release:** merge the release PR when its check rollup is empty
-
-
-
-
-
-
-
-
-# 🚀 Release 1.8.0 ([#147](https://github.com/the-reacher-data/loom-py/pull/147)) ([`1d9667e`](https://github.com/the-reacher-data/loom-py/commit/1d9667e3))
-
-
-## ✨ Features
-### ai
-- **ai:** authenticate to remote A2A agents, and share one strategy registry ([#147](https://github.com/the-reacher-data/loom-py/pull/147))<br>
-  > `A2AAgentConfig.headers_ref` was declared, validated by the compiler and
-  > carried into the plan — then dropped, so an agent configured with
-  > credentials connected **unauthenticated, silently**. MCP at least refused.
-  >
-  > **BREAKING**: the entry-point group `loom.ai.mcp_auth` is renamed
-  > `loom.ai.remote_auth`, and `mcp_auth.py` becomes `remote_auth.py`. Anything
-  > registered under the old name stops being found. No deprecation cycle was
-  > run because the group shipped one release earlier with no consumers.
-  >
-  > One registry now serves both outbound transports: nothing about `bearer`,
-  > `oauth` or `static` is MCP-specific, since the contract is `httpx.Auth`.
-  > Sharing keys are scoped by transport, so an MCP server and an A2A agent of
-  > the same name remain two credentials. The credential is set on the client,
-  > so the card fetch — the *first* request of a session — carries it too.
-
-
-## 🐛 Fixes
-### ai
-- **ai:** give a plugin the setting types its signature declares ([#150](https://github.com/the-reacher-data/loom-py/pull/150))<br>
-  > Auth settings arrive as strings, because each passes the inline-credential
-  > refusal, which admits no spaces. A strategy declaring `timeout: int` got
-  > `"30"`, and one declaring `verify: bool` got `"false"` — which is truthy, so
-  > a deployment asking to turn verification off got it turned on.
-  >
-  > A setting whose parameter declares `str`, `int`, `float` or `bool` is now
-  > converted to it; a custom type or an unannotated parameter is passed exactly
-  > as before, so no existing strategy changes behaviour.
-
-
-## 🧹 Chores
-- **chore:** retire two expired Sonar suppressions and fix two lying test stubs ([#146](https://github.com/the-reacher-data/loom-py/pull/146))<br>
-  > Both suppressions carried a written expiry condition that the 1.7.0 split
-  > met; one pointed at a file that no longer exists. Two test stubs had
-  > silently stopped satisfying the protocols they stand in for.
-
-
-# 🚀 Release 1.7.1 ([#143](https://github.com/the-reacher-data/loom-py/pull/143)) ([`0322dbb`](https://github.com/the-reacher-data/loom-py/commit/0322dbb2))
-
-
-## 🐛 Fixes
-### streaming
-- **streaming:** emit a terminal span for outbound topic writes ([#143](https://github.com/the-reacher-data/loom-py/pull/143))<br>
-  > `TerminalReason.SINK_WRITE` has documented "written to a storage sink or an
-  > outbound topic" since 1.7.0, but the outbound half was never true: the Kafka
-  > sink partition had no observability runtime in reach, so a flow ending in
-  > `IntoTopic` produced a trace that stopped at its last node span.
-  >
-  > A message written to an outbound topic now emits one terminal span in its own
-  > trace, plus the same N+1 batch shape as the storage sink. Failed writes close
-  > failed and carry `terminal.failure_scope="batch"`, because the producer keeps
-  > one delivery error for a whole batch — without the marker a trace would claim
-  > that messages the broker acknowledged had failed. A batch diverted to a DLQ
-  > also closes failed: `send_batch_to_dlq` never flushes, so at span-close time
-  > the landing is unverified.
-  >
-  > The untraced path gained no branch: tracing is a wrapper returned only when
-  > bound, so a flow without observability runs exactly the code it ran before.
-  >
-  > Three of five death paths are now traced. Drop sinks and `Drain` still emit
-  > no terminal span.
-
-
-# 🚀 Release 1.7.0 ([#142](https://github.com/the-reacher-data/loom-py/pull/142)) ([`1a9240a`](https://github.com/the-reacher-data/loom-py/commit/1a9240a6))
-
-
-## ✨ Features
-### ai
-- **ai:** pluggable MCP server authentication ([#139](https://github.com/the-reacher-data/loom-py/pull/139))<br>
-  > Loom could only reach MCP servers with no authentication at all: the engine
-  > refused the `headers_ref` the rest of the stack already carried. A new
-  > entry-point group `loom.ai.mcp_auth` ships `bearer`, `oauth` and `static`,
-  > and anyone registers their own strategy from their own package. The contract
-  > is `httpx.Auth` itself, so any existing implementation works with no adapter.
-  > An unregistered strategy fails at compile time; every setting in the `auth`
-  > block is held to the same inline-credential refusal as `headers_ref`.
-
-### streaming
-- **streaming:** trace a message from ingestion to death ([#142](https://github.com/the-reacher-data/loom-py/pull/142))<br>
-  > A streaming message can now be followed under one trace id from the inbound
-  > Kafka header, through every node, to where it dies — written to a sink,
-  > converted to an error envelope, or dropped with no route. The trace id was
-  > already carried faithfully in the data and discarded at the span layer.
-  >
-  > Batch operations emit N+1 spans: a participation span in each message's own
-  > trace carrying `loom.batch_id`, plus one batch span linking back, with links
-  > added only for participations that actually recorded.
-  >
-  > Two limits are documented rather than hidden: batch spans are roots in their
-  > own trace, so a ratio sampler judges them independently and batch visibility
-  > is not guaranteed at low ratios; and `IntoTopic` sinks still end a message's
-  > trace at its last node span.
-
-
-# 🚀 Release 1.6.0 ([#138](https://github.com/the-reacher-data/loom-py/pull/138)) ([`2795d15`](https://github.com/the-reacher-data/loom-py/commit/2795d159))
-
-
-## ✨ Features
-### ai
-- **ai:** engine-agnostic agent layer with multi-provider models and A2A ([#133](https://github.com/the-reacher-data/loom-py/pull/133))
-
-### observability
-- **observability:** declare opentelemetry-api and pin current tracing behaviour ([#136](https://github.com/the-reacher-data/loom-py/pull/136))<br>
-  > `import loom.core.observability` failed on a core-only install: the SDK was
-  > imported at module scope but was in no core dependency. `opentelemetry-api`
-  > joins core dependencies and the SDK moves behind lazy guards.
-- **observability:** open real OTel spans and delete the hand-rolled parenting ([#138](https://github.com/the-reacher-data/loom-py/pull/138))<br>
-  > **Breaking change to trace shape.** Loom reconstructed spans after the fact
-  > from a two-call event stream, which structurally forbids
-  > `start_as_current_span`, so it hand-rolled parenting, span identity and
-  > trace-id derivation — and got all three wrong: nesting never happened, spans
-  > carried a fabricated parent that was never exported, and concurrent runs of
-  > the same scope collided. Spans now open through OTel and nest by context.
-  > `OtelLifecycleObserver`, `_SpanRegistry`, `PARENT_SCOPES`, `span_parent_key`
-  > and `_trace_parent_context` are removed with no shim.
-  >
-  > New public API: `ObservabilityRuntime.open_span` and `LoomSpan`, for spans
-  > whose lifetime is not lexically scoped (SSE streaming across `asend`).
-  >
-  > Migration: dashboards, alerts and sampling rules keyed on flat root spans
-  > will see nested trees. Under a host sampler, a non-sampled inbound request
-  > now drops loom spans, where the old code always forced them sampled.
-  > Parallel ETL groups remain flat for now.
-
-
-## ♻️ Refactor
-### ai
-- **ai:** split runtime.py and _capabilities.py by responsibility ([#137](https://github.com/the-reacher-data/loom-py/pull/137))
-
-
-# 🚀 Release 1.5.0 ([#131](https://github.com/the-reacher-data/loom-py/pull/131)) ([`f5ed4f7`](https://github.com/the-reacher-data/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
-
-
-## ✨ Features
-### streaming
-- **streaming:** structured compiler error codes and public compiler exports<br>
-  > Replace the compiler's bare list[str] failures with structured issues so a
-  > guided platform can map compilation errors to form fields, mirroring
-  > loom.etl's ETLErrorCode:
-  > New loom.streaming.compiler._errors with StreamingErrorCode (StrEnum
-  > covering the binding, validation, and plan-building phases, plus codes
-  > reserved for the delivery-semantics phase) and CompilationIssue
-  > (LoomFrozenStruct with code, message, component, field). All message
-  > formatting lives in per-code factory functions; validator call-sites stay
-  > intention-revealing.
-  > CompilationError now aggregates issues (.issues) while keeping the legacy
-  > .errors accessor and the exact aggregated message format. The constructor
-  > still accepts bare strings, normalized to code UNSPECIFIED.
-  > Branch validation scopes nested issues via CompilationIssue.prefixed(),
-  > preserving the historical "fork/router/broadcast branch X: ..." messages.
-  > Two previously uncoded build-phase failures now raise CompilationError
-  > with codes: STORAGE_SINK_UNSUPPORTED (was a bare ValueError) and
-  > PAYLOAD_TYPE_INVALID (was an unguarded AttributeError).
-  > validate.py no longer constructs UnsupportedNodeError/MissingSinkError just
-  > to str() them; the exception classes remain runtime errors of the adapter.
-  > Export symmetry: loom.streaming now exports CompilationError, CompiledPlan,
-  > CompilationIssue, and StreamingErrorCode; loom.streaming.compiler adds
-  > CompiledMongoCDCSource. Tests migrated from private to public import paths.
-
-- **streaming:** explicit delivery semantics config and assign-mode consumer client<br>
-  > Slice 1 of the partitioned-source plan (spec §4.1/§4.7, non-breaking dual mode):
-  > ConsumerSettings gains delivery ("at_least_once" | "at_most_once" | None),
-  > tri-state enable_auto_commit (deprecated alias, honored for 1.x), batch_size
-  > and poll_backoff_ms (fail-fast validated). effective_delivery() implements
-  > the legacy resolution so configs that set neither field behave exactly as
-  > before (regression-tested); to_confluent_config derives enable.auto.commit
-  > from it.
-  > New validate_delivery compiler pass emits DELIVERY_CONFLICT (with
-  > field=kafka.consumer.enable_auto_commit) when both fields are explicitly
-  > contradictory.
-  > build_commit_tracker resolves via effective_delivery() with explicit union
-  > narrowing, dropping the type: ignore.
-  > KafkaConsumerClient.for_partition() builds an assign-mode consumer pinned to
-  > one TopicPartition (no subscribe, no group membership) and consume_batch()
-  > reads buffered records non-blocking, validating per-message broker errors —
-  > the client surface the upcoming KafkaPartitionedSource builds on.
-
-- **streaming:** partitioned Kafka source with group-offset delivery<br>
-  > Replaces the singleton SimplePollingSource (~10 msg/s ceiling, one worker)
-  > with KafkaPartitionedSource: one Bytewax input partition per Kafka partition,
-  > lazy assign-mode consumers (no group membership — the group is purely an
-  > offset store), real batching, and empty-poll backoff. Partition keys
-  > "{topic}:{index}" are the durable recovery-state contract.
-  > Delivery (at-least-once via the commit tracker, opt-in per the dual-mode
-  > spec) is hardened end to end, with every fix adversarially reviewed before
-  > commit:
-  > Gap-tolerant watermark: offsets are not contiguous (transactional control
-  > records, compaction); the watermark waits only for registered offsets.
-  > Coalesced commits: complete() never talks to Kafka; the source partition
-  > flushes once per cycle with asynchronous commits (librdkafka coalesces) and
-  > a synchronous final flush on close. Commit failures re-mark partitions
-  > dirty so the next flush retries.
-  > Commit floor: build_part always reads the committed group offset, seeds
-  > the watermark and suppresses commits strictly below it — recovery replays
-  > can never rewind the group; re-committing the floor stays idempotent and
-  > doubles as the retention keep-alive for idle partitions
-  > (commit_keepalive_ms, default 30 min, KIP-211 expiry).
-  > Start-offset precedence resume_state > committed > auto_offset_reset, with
-  > snapshot() seeded from the resolved position so empty epochs never
-  > overwrite a prior resume_state; loud warning when resume lags committed.
-  > committed() per-partition errors are startup failures, never silent
-  > fallbacks; compacted-topic tombstones are skipped (they decode to nothing
-  > and unregistered offsets are gaps, so commits never freeze).
-  > Every terminal path completes: unrouted-error drop sinks are now
-  > tracker-aware, and a terminal Fork without default under at_least_once is
-  > a compile error (FORK_UNMATCHED_UNROUTED).
-  > Fail-fast guard DELIVERY_KEYED_MULTIPROCESS: at_least_once + keyed nodes
-  > (CollectBatch) on a multi-process cluster is rejected at startup — keyed
-  > operators reroute records across processes where completions cannot reach
-  > the source tracker; the guard also covers run(runtime=...) overrides and
-  > allows single-address clusters.
-  > Consumption observability finally wired: the runner passes the
-  > ObservabilityRuntime through to every partition consumer.
-  > walk_process_nodes promoted to the public compiler API;
-  > KafkaPartitionedSource exported from loom.streaming.bytewax.
-  > 465 streaming unit tests (decode-parity contract included) green; mypy
-  > strict and ruff clean.
-
-
-
-## 🐛 Fixes
-### docs
-- **docs:** keep compilation types canonical in loom.streaming.compiler<br>
-  > The strict docs build (warnings-as-errors) rejected re-exporting
-  > CompilationError/CompilationIssue/CompiledPlan/StreamingErrorCode at the
-  > loom.streaming package level: both the package and loom.streaming.compiler
-  > pages are in the autosummary, so each symbol was documented twice and
-  > cross-references became ambiguous.
-  > Follow the real loom.etl convention instead: compilation types have a single
-  > canonical import path (loom.streaming.compiler) and the package front-page
-  > docstring points there, exactly like loom.etl does with ETLCompilationError.
-  > compile_flow stays exported at the package level as before.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_0127JmGktjmRK8gJ6RWaWtQX
-
-
-### streaming
-- **streaming:** retry transient Kafka coordinator errors on offset ops<br>
-  > Consumer-group offset operations are answered by the group's coordinator,
-  > which is elected lazily, must load its __consumer_offsets partition, and moves
-  > on broker restart or partition reassignment. While that settles the broker
-  > answers NOT_COORDINATOR — a retriable protocol error.
-  > committed_offset() turned it into a hard KafkaCommitError with no retry, and
-  > build_part() calls it while constructing every partition, so a flow reading
-  > from a cluster whose coordinator was still settling died at startup with an
-  > opaque error. Reproduced against a virgin Apache Kafka cluster: attempt 1
-  > raises NOT_COORDINATOR, attempt 2 succeeds. Redpanda never reproduces it,
-  > which is why the integration suite runs against both brokers.
-  > Adds with_coordinator_retry: bounded exponential backoff around a single
-  > coordinator round-trip, applied to committed_offset, commit and commit_offset.
-  > Zero cost on the happy path, and non-coordinator errors still fail on the
-  > first attempt rather than after a backoff.
-  > Classification uses an explicit code set, never KafkaError.retriable() — that
-  > flag reports whether librdkafka retries internally, a different question, and
-  > it is False for NOT_COORDINATOR. A unit test pins that distinction so the bug
-  > cannot silently return.
-
-- **streaming:** release the Kafka consumer when the closing flush fails<br>
-  > _KafkaSourcePartition.close() flushed the final watermark and then closed the
-  > client. That flush is synchronous and re-raises by design — a broker rejecting
-  > the closing commit must not fail silently — so a broker that is down at
-  > shutdown skipped the close entirely, leaking the consumer along with its
-  > sockets and group state.
-  > A try/finally keeps both properties: the error still surfaces, the client is
-  > always released.
-
-- **streaming:** make the commit-port narrowing true on every path<br>
-  > Third-party review found the previous commit's claim was only half kept: the
-  > tracker still travelled as `Any` through build_dataflow_with_shutdown, the
-  > duck-typed binder, _BuildContext and the four scope helpers, and the two
-  > functions sink threads actually call (_drop_and_commit,
-  > _register_broadcast_fanout) took `tracker: Any`. A protocol declared at one end
-  > of an `Any` pipeline checks nothing, so the single-writer rule was still prose.
-  > Types are now CommitCompletionPort end to end. mypy --strict passes, which is
-  > the point: the claim is verified rather than asserted.
-  > Also from the same review:
-  > _message_to_send was dead — a two-line wrapper around
-  > _message_to_send_with_policy(message, None) with no references anywhere. The
-  > exact species of leftover this cleanup was about; it was simply missed.
-  > RuntimeConfigurationError was documented as raised by StreamingRunner but
-  > exported from nowhere, so callers could not catch it without importing a
-  > private module — as the branch's own test was doing. It is now in
-  > loom.streaming.bytewax.__all__ and the test imports it publicly.
-
-- **streaming:** account for real fan-out so at-least-once holds<br>
-  > Third-party review found the delivery guarantee did not survive contact with
-  > the DSL's own fan-out nodes. Every node that changes the record count shares
-  > one hazard: all outputs carry the same source offset and each completes it at
-  > its terminal, while the tracker expects exactly one completion per record.
-  > Five ways that broke, all silent:
-  > Expand / BatchExpand / Explode never forked. The first of N outputs released
-  > the offset while N-1 were still in flight, so a crash lost them for good, and
-  > a record that produced nothing was never completed at all — that partition
-  > stopped committing forever.
-  > ExpandRoutes forked by the number of declared routes and completed by the
-  > number of rows produced. The two are unrelated: fewer rows than routes froze
-  > the partition, more rows than routes released the offset early.
-  > A Broadcast branch with no terminal sink was discarded silently, leaving the
-  > fork that created it outstanding forever. Unrouted *error* branches already
-  > fell back to a drop sink for exactly this reason; branches now do too.
-  > WithAsync completed the record at its inline sink and then returned it into
-  > the stream, releasing an offset still in flight. Its synchronous sibling
-  > never completed — the asymmetry was the tell.
-  > A sink that could not receive the tracker was skipped without a word, which
-  > is the default outcome for any sink a user registers themselves. It is now a
-  > RuntimeConfigurationError naming the sink and the method it lacks.
-  > _reconcile_fanout derives the expectation from what a node actually produced,
-  > counting error envelopes too since they reach terminals that complete the
-  > offset. Nodes read it once, before any output can have been completed.
-  > Tests assert committed offsets from a real KafkaCommitTracker rather than spy
-  > calls, and each was confirmed to fail against the previous behaviour: the
-  > fan-out cases go red without _reconcile_fanout, the route cases go red with the
-  > route-count accounting restored.
-  > Three existing tests asserted the old behaviour and were rewritten — including
-  > one literally named test_execute_inner_process_completes_without_sink_partition.
-
-- **streaming:** surface asynchronous offset commit failures<br>
-  > commit_offset(asynchronous=True) returns before the broker answers, so a
-  > rejection can only arrive through librdkafka's on_commit callback. The
-  > docstring said failures surfaced there — but no callback was registered
-  > anywhere in the repository, so they were discarded in silence. The hot commit
-  > path had no failure signal at all.
-  > This does not weaken delivery, and the docstring now says so: a commit that
-  > never lands leaves the group offset where it was, so those records are
-  > reprocessed on the next run, which is what at-least-once permits. The
-  > retention keep-alive re-commits the watermark later, so the failure is
-  > transient — provided it is visible, which is what this restores.
-  > The callback logs the rejection with the affected topic-partition-offsets and
-  > states the consequence, because the previous symptom was consumer lag with no
-  > explanation anywhere in the logs.
-
-- **streaming:** clear the Sonar findings on this branch's new code<br>
-  > Five findings, plus every other instance of the same three patterns so this
-  > does not need a second visit.
-  > Blocker — _register_row_fanout returned `message` from every path (S3516). The
-  > row counting moves into _expanded_row_total and the function has one return.
-  > Same rule, same fix, in _drop_and_commit: it returned the empty tuple twice.
-  > Major — the `tracker` parameter of _execute_inner_process became unused when
-  > that function stopped completing records mid-pipeline. It was threaded through
-  > the whole WithAsync chain only to be discarded, and the synchronous sibling had
-  > been doing `del tracker` to hide the same thing. The parameter is gone from all
-  > five functions and from ctx.commit_tracker reads that existed only to feed it.
-  > The guarantee it used to carry is now structural: WithAsync has no tracker to
-  > complete through, so the three tests that asserted "does not complete" now
-  > assert what they actually verify and say so.
-  > Major — a composite assertion in the transport-contract test is two
-  > assertions, and five `pytest.raises` blocks invoked two things that could
-  > throw. The construction is hoisted out in each so the block tests one call.
-  > Sonar reported two of those five; a scan of the branch found the other three
-  > before they surfaced.
-  > Drive-by, pre-existing and outside the new-code gate: _has_kafka_topic_output
-  > branched on `isinstance(nodes, tuple)` and both branches were character-for-character
-  > identical. Not a smell but a no-op; removed rather than left in a file this
-  > branch already reworks. Flagged here in case you want it separate.
-
-
-
-## 📖 Documentation
-### streaming
-- **streaming:** delivery, scaling, and recovery guide<br>
-  > Documents the partitioned-source operating model (spec deliverable): explicit
-  > delivery semantics and the legacy resolution, the structural rules enforced
-  > under at_least_once (fork default, keyed multi-process restriction), the
-  > gap-tolerant coalesced commit model with retention keep-alive, the scaling
-  > rules (grow the Bytewax cluster, never free replicas; stable group_id),
-  > recovery precedence with the commit floor, and runtime tuning knobs.
-
-- **streaming:** state what at-least-once requires and where batching stops<br>
-  > The guide promised at-least-once without saying what the guarantee rests on or
-  > where it stops, which is how the fan-out accounting gaps stayed invisible.
-  > Adds the rule every node and sink has to honour — one completion per record,
-  > after the write — and the contract custom sinks must implement. Adds the
-  > keyed-node constraint: batch stages distribute by key hash, a different split
-  > from the source's partition assignment, so batching across processes is
-  > rejected under at-least-once and scales with threads instead. The measured
-  > 2-process/3-partition split is included, since it is the evidence for both the
-  > supported case and the rejected one.
-  > Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01NBBxo1t6Y1LbpDA4631NfN
-
-
-
-
-## ♻️ Refactor
-### streaming
-- **streaming:** remove scaffolding left behind by the partitioned source<br>
-  > Three pieces survived the move from the single-consumer source to the
-  > partitioned one without a caller:
-  > KafkaCommitTracker.bind()/_default_committer: production binds every
-  > partition through bind_partition, so the default committer could never be
-  > reached. Its docstring justified itself with "kept for single-consumer
-  > sources" — a reason the same change had already removed — and it carried a
-  > `type: ignore[assignment]` over `object` while the OffsetCommitter Protocol
-  > declared twelve lines above has exactly the right signature.
-  > KafkaConsumerClient.for_partition: public API with no consumer. build_part
-  > must interleave committed_offset() between constructing and assigning, so it
-  > uses unassigned() + assign_partition(); the factory documented a path the
-  > code demonstrates is not the recommended one.
-  > RuntimeConsumerStub: an orphan test double.
-  > The nine tests that exercised bind() are repointed at bind_partition and the
-  > per-partition flush rather than deleted: they cover the gap-tolerant
-  > watermark, the commit floor and commit-failure retry — real logic that was
-  > simply entering through a door production never opens. The two for_partition
-  > tests go, since the factory does.
-  > Removing the default committer also retires the global flush: production
-  > always names a topic and partition, so flush()'s topic-less branches were only
-  > ever reached from those tests.
-
-- **streaming:** own commit state per partition instead of parallel maps<br>
-  > KafkaCommitTracker held four dictionaries keyed by (topic, partition) —
-  > watermark, floor, committer, dirty — and every commit decision had to cross
-  > them in sequence while keeping all four in step. The same missing piece showed
-  > from the outside: build_part made four ordered calls (reset, floor, seed,
-  > bind) that all had to happen, in that order, or the invariant broke silently.
-  > _PartitionCommitState holds the four together and answers the commit question
-  > itself through committable_offset(), which returns the offset safe to send or
-  > None when the watermark is still below the floor. attach_partition replaces
-  > the four-call sequence with one, so the ordering cannot be got wrong.
-  > _PartitionWatermark was already extracted this way; this just applies the same
-  > shape to the state around it.
-  > build_part drops from 41 effective lines to 24, under the 40-line rule: the
-  > recovery-key parsing and the stale-resume warning become named functions,
-  > which is what the excess actually was.
-
-- **streaming:** name the three commit paths instead of flagging one<br>
-  > flush(topic, partition, *, force, synchronous) admitted four shapes, of which
-  > production used three, and `force` did not qualify the commit — it changed
-  > which partitions were selected. Boolean flags controlling several behaviours
-  > are explicitly disallowed by the repository rules.
-  > The three real paths are now named for what they are: flush_partition (hot
-  > path, commit if advanced, async), keepalive_partition (re-commit an unchanged
-  > watermark so a member-less group's offsets do not expire, async) and
-  > close_partition (final watermark, blocking). The two axes survive only as
-  > private parameters of the shared mechanics, so no caller spells them out.
-  > Removing the fourth, unused shape also retires _flush_targets: every entry
-  > point names exactly one partition, so there is nothing left to resolve.
-  > _flush_commits reads as the decision it makes — keep-alive due, or commit what
-  > advanced — rather than computing a flag and passing it down.
-
-- **streaming:** stop reporting a runtime rejection as a compilation error<br>
-  > _guard_keyed_multiprocess runs while the dataflow is assembled, where nothing
-  > is being compiled, yet it raised CompilationError — whose message literally
-  > reads "Compilation failed". The name sent the reader looking for a mistake in
-  > their flow definition when the flow is fine: what fails is pairing that plan
-  > with a multi-process runtime.
-  > RuntimeConfigurationError says that, and carries the same structured issues,
-  > so StreamingErrorCode.DELIVERY_KEYED_MULTIPROCESS and the
-  > streaming.runtime.addresses field pointer are unchanged.
-  > Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01NBBxo1t6Y1LbpDA4631NfN
-
-- **streaming:** narrow sinks to a commit-completion port<br>
-  > KafkaCommitTracker exposes seven operations that fall into two disjoint roles:
-  > five drive one partition's commit lifecycle and belong to the source, two
-  > report what happened to a record and belong to everything downstream. Sinks,
-  > DLQs, error routes and drop sinks were typed against the concrete tracker and
-  > therefore reached all seven while calling one.
-  > That is not only a wide surface. _commit_partition documents a single-writer
-  > rule — only the thread owning a partition may commit it — while sinks run on
-  > Bytewax worker threads that own nothing. With the concrete tracker in hand a
-  > sink could call close_partition and both mypy and pyright would approve, so
-  > the rule was enforced by a comment alone. Typing the downstream side as
-  > CommitCompletionPort makes the type system reject it.
-  > The protocol already existed as _CommitTrackerProtocol in handlers/_shared.py
-  > with exactly the right two methods, but a sibling package's private module is
-  > not somewhere _runtime_io can import from. It moves next to OffsetCommitter in
-  > _commit_tracker.py — the same idea applied to the tracker's other side — and
-  > handlers now import it instead of declaring their own.
-  > Types only: bind_commit_tracker is a duck-typed hook the runner calls by name,
-  > so runtime behaviour is unchanged.
-  > Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01NBBxo1t6Y1LbpDA4631NfN
-
-
-
-
-## ✅ Tests
-- configure logging once per session to stop cross-test pollution<br>
-  > Eight integration tests failed in a full run and passed in isolation, with
-  > `OSError: [Errno 9] Bad file descriptor` raised from a debug log inside an
-  > unrelated SQLAlchemy session scope.
-  > The cause is not in those tests. structlog/_output.py binds `from sys import
-  > stdout` at import time, so PrintLogger freezes whatever sys.stdout was when
-  > structlog was first imported rather than resolving it per call. The suite never
-  > called configure_logging(), so structlog stayed on its default
-  > PrintLoggerFactory — a pipeline no application ever runs. Under pytest's
-  > default fd-level capture, sys.stdout at that moment is the temporary capture
-  > file of whichever test imported structlog first (here the Prefect backfill
-  > tests); when that test ended pytest closed the descriptor, and every later log
-  > call wrote to a dead fd.
-  > Confirmed by capture mode: the combination fails under --capture=fd and passes
-  > under both -s and --capture=sys.
-  > Configuring logging once per session installs structlog.stdlib.LoggerFactory,
-  > which routes through stdlib logging and never touches that frozen stream. The
-  > suite now exercises the same logging path production does.
-  > test_empty_write_warning asserted on captured stdout, which only worked while
-  > structlog was left unconfigured and fell back to printing. It now asserts
-  > through caplog, where a configured application actually emits.
-  > Full suite: 4075 passed, 0 failed — verified under random ordering too.
-
-
-### streaming
-- **streaming:** decode-parity contract between poll and consume_batch<br>
-  > Locks the invariant the partitioned-source migration must preserve: the typed
-  > LoomStruct pipeline is untouched by how records are consumed. Same broker
-  > bytes through poll() and consume_batch() yield field-identical KafkaRecords,
-  > identical decoded Message[Payload] (real MsgspecCodec, no decode mocking),
-  > identical multi-type dispatch (plain + ErrorEnvelope + DecodeError wire
-  > types), identical trace headers, and an identical WIRE-path DecodeError for
-  > corrupt bytes.
-
-- **streaming:** kafka integration harness on redpanda and apache kafka<br>
-  > Validate KafkaPartitionedSource against a live broker before replacing the
-  > previous Kafka source. The properties that make the substitution safe are
-  > broker behaviours, so no fake can establish them.
-  > The suite runs against two brokers from docker-compose.local.yaml: redpanda
-  > (fast loop) and apache/kafka in KRaft mode (fidelity). The source pins
-  > partitions with assign and never subscribes, using the consumer group purely
-  > as an offset store — OffsetFetch/OffsetCommit without group membership is
-  > exactly where broker implementations may legitimately diverge, so a green
-  > redpanda run is not evidence that Apache Kafka agrees.
-
-- **streaming:** close the coverage and Sonar gaps on the new code<br>
-  > Pre-merge analysis against the quality gate found three things worth fixing
-  > before they became a second visit to this branch.
-  > Coverage on new code was 94% with the gaps in exactly the wrong places:
-  > _apply_expand_routes was entirely untested, so the row-fanout wiring added
-  > here was never executed by a test — only the helper it calls was. The
-  > ErrorEnvelope branch of _commit_key was uncovered too, which matters because
-  > envelopes reach terminals that complete offsets: counting only successful
-  > messages would release a failed record before its error route had written it
-  > anywhere. New code coverage is now 98.1%.
-  > _apply_expand_routes was 57 effective lines against the repository's 40-line
-  > rule, and this branch had made it longer. The row extractor and the fanout
-  > wiring become named functions — the extractor also stops rebuilding the
-  > declared-types set per message — leaving it at 39.
-  > test_delay_grows_exponentially compared computed floats with ==, which
-  > Sonar flags as S1244. It uses pytest.approx now.
-  > Checked and deliberately not acted on: the four complexity findings
-  > (_resolve_process_node, two validators) are pre-existing and untouched by this
-  > branch; the duplicate blocks a naive scan reports are docstring sections and
-  > parameter lists, which token-based detection ignores; vulture's unused
-  > `offsets` is a Protocol parameter.
-
-
-### sql
-- **sql:** mark the clickhouse suite as integration so it actually runs<br>
-  > The module was already collected by CI and skipped on every single run: the
-  > fast lane provisions no ClickHouse, so the reachability guard fired every
-  > time. It has therefore never executed in CI while still costing maintenance
-  > and reporting as passing-by-omission.
-  > Marking it `integration` moves it into the lane that provisions the service,
-  > and out of the fast lane that could only ever skip it.
-
-
-
-
-# 🚀 Release 1.4.0 ([#129](https://github.com/the-reacher-data/loom-py/pull/129)) ([`71520ce`](https://github.com/the-reacher-data/loom-py/commit/71520ce4840f8a3b9b914081704520f90d46b31e))
-
-
-## ✨ Features
-### streaming
-- **streaming:** structured compiler error codes and public compiler exports<br>
-  > Replace the compiler's bare list[str] failures with structured issues so a
-  > guided platform can map compilation errors to form fields, mirroring
-  > loom.etl's ETLErrorCode:
-  > New loom.streaming.compiler._errors with StreamingErrorCode (StrEnum
-  > covering the binding, validation, and plan-building phases, plus codes
-  > reserved for the delivery-semantics phase) and CompilationIssue
-  > (LoomFrozenStruct with code, message, component, field). All message
-  > formatting lives in per-code factory functions; validator call-sites stay
-  > intention-revealing.
-  > CompilationError now aggregates issues (.issues) while keeping the legacy
-  > .errors accessor and the exact aggregated message format. The constructor
-  > still accepts bare strings, normalized to code UNSPECIFIED.
-  > Branch validation scopes nested issues via CompilationIssue.prefixed(),
-  > preserving the historical "fork/router/broadcast branch X: ..." messages.
-  > Two previously uncoded build-phase failures now raise CompilationError
-  > with codes: STORAGE_SINK_UNSUPPORTED (was a bare ValueError) and
-  > PAYLOAD_TYPE_INVALID (was an unguarded AttributeError).
-  > validate.py no longer constructs UnsupportedNodeError/MissingSinkError just
-  > to str() them; the exception classes remain runtime errors of the adapter.
-  > Export symmetry: loom.streaming now exports CompilationError, CompiledPlan,
-  > CompilationIssue, and StreamingErrorCode; loom.streaming.compiler adds
-  > CompiledMongoCDCSource. Tests migrated from private to public import paths.
-
-
-
-## 🐛 Fixes
-### docs
-- **docs:** keep compilation types canonical in loom.streaming.compiler<br>
-  > The strict docs build (warnings-as-errors) rejected re-exporting
-  > CompilationError/CompilationIssue/CompiledPlan/StreamingErrorCode at the
-  > loom.streaming package level: both the package and loom.streaming.compiler
-  > pages are in the autosummary, so each symbol was documented twice and
-  > cross-references became ambiguous.
-  > Follow the real loom.etl convention instead: compilation types have a single
-  > canonical import path (loom.streaming.compiler) and the package front-page
-  > docstring points there, exactly like loom.etl does with ETLCompilationError.
-  > compile_flow stays exported at the package level as before.
-  > --------
-
-
-
-
-
-
-
-
-
-# 🚀 Release 1.3.0 ([#127](https://github.com/the-reacher-data/loom-py/pull/127)) ([`1fcaa1c`](https://github.com/the-reacher-data/loom-py/commit/1fcaa1ca1520db435d1ba4974284a96a35d2734f))
-
-
-## ✨ Features
-### etl
-- **etl:** update() — matched-only MERGE, the insert-less sibling of upsert<br>
-  > IntoTable(...).update(keys=..., include=/exclude=) issues the upsert
-  > MERGE WITHOUT when_not_matched_insert: source rows whose keys match are
-  > updated, rows without a match are IGNORED — nothing is ever inserted,
-  > by construction. This is the mode for repairing columns of an existing
-  > table (re-attribution), where an insert would be a bug that until now
-  > had to be guarded with row-count assertions outside the write.
-  > UpdateSpec keeps neutral public field names (keys/exclude/include) and
-  > exposes upsert_* read-only aliases that satisfy the shared _UpsertLike
-  > merge protocol, so the MERGE plan, the partition pre-filter and the
-  > compile-time key/exclude/include validators are reused untouched;
-  > compilation errors name update() instead of upsert(). A new compile
-  > guard rejects an include= fully absorbed by keys/partition_cols — in
-  > update() that write is a guaranteed no-op. At write time there is no
-  > creation path: a missing table is an error, never a create. Implemented
-  > in the Polars and Spark writers by factoring the shared merge up to
-  > when_matched_update.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01U65Md2FMcEaEgpZCKkYqGL
-
-- **etl:** IntoHistory joins the declared target union of ETLStep<br>
-  > It worked at runtime but mypy rejected the assignment on every step
-  > with a historified target. One line in the ClassVar (mirrored in
-  > ClientStep, which redeclares the same union — pyright requires the
-  > override to be identical) and a test pinning union membership via
-  > get_type_hints.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01U65Md2FMcEaEgpZCKkYqGL
-
-- **etl:** param exprs and path templates accept read-only params properties<br>
-  > A computed @property (e.g. partition_day) resolves at runtime through
-  > the same getattr chain as a struct field, but compile-time validation
-  > only looked at msgspec.structs.fields — forcing the filter down to
-  > runtime and losing the declarative pushdown. Now names resolving to a
-  > property on the CLASS (public properties only — no methods, no private
-  > names) count as known fields, symmetrically in validate_param_exprs and
-  > validate_file_path_templates; an unknown name still fails with the same
-  > error.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01U65Md2FMcEaEgpZCKkYqGL
-
-
-### prefect
-- **prefect:** "year" chunk in backfill_flow for overhead-dominated backfills<br>
-  > When backfill cost is dominated by per-chunk overhead rather than data
-  > volume (real case: 135 monthly chunks x ~2.5 min ≈ 6 h for a fact that
-  > resolves each chunk in seconds), a multi-year window drops to a handful
-  > of calendar-year chunks. Same algebra as month: floor to January 1,
-  > calendar-year advance, %Y label for correlation/run ids, and start_from
-  > resume intact. The docstrings call out that both documented window
-  > edges — the start floor and the finalize window_end pin — operate at
-  > year scale at this granularity.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01U65Md2FMcEaEgpZCKkYqGL
-  > --------
-  > Co-authored-by: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 1.2.2 ([#124](https://github.com/the-reacher-data/loom-py/pull/124)) ([`ced8b6a`](https://github.com/the-reacher-data/loom-py/commit/ced8b6ab8bba62b7d34e57ad334d26f29af1e0c2))
-
-
-## ✨ Features
-### etl
-- **etl:** replace_matching, el alias que dice lo que replace_partitions hace<br>
-  > replace_partitions nunca ha exigido particion fisica: colecta los VALORES de
-  > las columnas presentes en el frame y emite un replaceWhere de Delta sobre
-  > ellos. El nombre ha causado confusion real en tablas de model sin particionar
-  > (facts por dia, colas por fecha de snapshot). replace_matching(*cols) es el
-  > mismo spec con la semantica en el nombre; replace_partitions queda intacto
-  > (en uso) y su docstring apunta al alias.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-- **etl:** replace_physical_partitions — el replace de particiones DE VERDAD<br>
-  > La familia queda completa y cada nombre dice lo que hace:
-  > replace_matching(*cols): replaceWhere por los VALORES del frame; tablas sin
-  > particionar (facts por dia, colas por fecha).
-  > replace_physical_partitions(*cols): mismo predicado MAS un check en escritura
-  > contra el metadata Delta — si la tabla no esta fisicamente particionada por
-  > esas columnas, rechaza en alto en vez de degradar a rewrite por filas. Un
-  > backend sin metadata de particiones (spark hoy) tambien rechaza, no adivina.
-  > replace_partitions(*cols): intacto (en uso), su docstring dirige a los dos.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-  > --------
-  > Co-authored-by: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 1.2.1 ([#122](https://github.com/the-reacher-data/loom-py/pull/122)) ([`797f134`](https://github.com/the-reacher-data/loom-py/commit/797f134ebf64378a0af54f89d8fbac10e033553c))
-
-
-
-## 🐛 Fixes
-### prefect
-- **prefect:** let a flow declare its retry policy beside its schedule
-
-
-
-
-
-
-
-
-# 🚀 Release 1.2.0 ([#119](https://github.com/the-reacher-data/loom-py/pull/119)) ([`5afa8ff`](https://github.com/the-reacher-data/loom-py/commit/5afa8ff5f1d3c87e0cef82095a86bc9d400a0782))
-
-
-## ✨ Features
-### etl
-- **etl:** resolve {field} path templates in FromFile/IntoFile from params<br>
-  > FromFile and IntoFile docstrings promised {field_name} placeholders
-  > resolved from params at runtime, but no substitution existed: readers
-  > dropped params_instance on the file branch and writers passed the path
-  > through verbatim, so a templated path either crashed or silently
-  > overwrote the same file on every run.
-  > New loom.etl.backends._path_template: extract_template_fields +
-  > resolve_path_template, str.format semantics (attribute access and
-  > format specs work: {run_date:%Y%m%d}, {run_date.month}).
-  > Polars and Spark readers/writers resolve alias first (storage.files),
-  > then substitute placeholders — env URI templates can be parameterized.
-  > _WritePolicy._write_file now receives params_instance.
-  > Compile-time validation: literal source/target file paths whose
-  > placeholders reference fields missing from the params type fail with
-  > UNKNOWN_TEMPLATE_FIELD; alias paths stay runtime-checked.
-
-
-
-## 🐛 Fixes
-### ci
-- **ci:** dedupe file-uri resolution and accept Metadata-Version 2.5 uploads<br>
-  > Extract resolve_file_uri into backends._path_template: the four
-  > alias-then-template blocks in the polars/spark readers and writers
-  > were byte-identical (Sonar flagged 68.8% duplication on new code);
-  > each site is now a single call with a role label for error messages.
-  > Bump TestPyPI twine to 7.0.0: python -m build resolves hatchling
-  > fresh in its isolated env and current hatchling emits
-  > Metadata-Version 2.5, which twine 6.x rejects ("'2.5' is not a valid
-  > metadata version"). Reproduced locally: 6.2.0 fails, 7.0.0 passes.
-  > Advance the pinned gh-action-pypi-publish to the current release/v1
-  > head (2026-07-28) so the real PyPI publish accepts 2.5 as well.
-
-
-
-
-
-
-
-
-
-# 🚀 Release 1.1.1 ([#117](https://github.com/the-reacher-data/loom-py/pull/117)) ([`bd5550b`](https://github.com/the-reacher-data/loom-py/commit/bd5550b3a222a5642994466a84d42d96d768f8eb))
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 1.1.0 ([#115](https://github.com/the-reacher-data/loom-py/pull/115)) ([`a02872d`](https://github.com/the-reacher-data/loom-py/commit/a02872d756c7ca07fc031a106cea45f062e9f870))
-
-
-## ✨ Features
-### auth
-- **auth:** accept a managed-store reference as the signing key source<br>
-  > JwtIssuerConfig gains private_key_ref ("secrets:/..." or "ssm:/...") as a
-  > third mutually exclusive key source, resolved once when the issuer loads the
-
-- **auth:** derive the verifier from the signing key<br>
-  > JwtAuthConfig.from_signing_key builds the verifying side of the same key, from
-  > a file path or a managed-store ref: two configured values that must match are
-  > two values that can disagree, and a stale public key does not fail loudly — it
-  > accepts nothing, or accepts what a rotated key signed. additional_public_keys
-  > keeps the previous kid published for one rotation window.
-
-
-
-## 🐛 Fixes
-### cache
-- **cache:** refuse a declared alias missing from the config at startup<br>
-  > A declared alias absent from aiocache_config only surfaced on the first cache
-  > hit, as a KeyError far from the typo that caused it. apply_config now refuses
-  > it before touching aiocache. The default alias keeps the sanctioned fallback.
-
-
-### config
-- **config:** name the real distribution in the install hints<br>
-  > The hints said 'pip install loom[config-ssm]', but the distribution is
-  > loom-kernel — copying the command installs an unrelated PyPI package.
-
-
-
-
-
-
-
-
-
-# 🚀 Release 1.0.1 ([#112](https://github.com/the-reacher-data/loom-py/pull/112)) ([`8b6fe1a`](https://github.com/the-reacher-data/loom-py/commit/8b6fe1ac1e455d8e96aaa240baa3e4b556862254))
-
-
-## ✨ Features
-### rest
-- **rest:** log an authentication refusal, and fix two stale config examples<br>
-  > A refused request left no trace any production log level keeps: the mechanism's
-  > own line is DEBUG, and the middleware said nothing at all. So a replayed token, or
-  > someone walking the endpoints, was invisible after the fact -- measured against a
-  > consumer, where a rejected refresh was logged by the use-case executor but a
-  > rejected *token* was not logged anywhere.
-  > The 401 body stays generic on purpose, and that is not in tension with logging:
-  > the response and the log have different audiences, and only the response has an
-  > attacker in it. The log carries method, path and client address, and never the
-  > credential -- a log holding a bearer token turns log access into API access, which
-  > a test pins.
-  > Also updates two docstring examples that still built `JwtAuthConfig(secret=...)`,
-  > the field renamed to `secret_path` in 1.0.0. They would raise if copied.
-  > Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>
-
-
-### sql
-- **sql:** accept explicit username/password on a SQL connection<br>
-  > A DSN credential is URL-parsed, so a password holding '#' is truncated
-  > at the fragment delimiter and the driver does not unescape a quoted
-  > one; it also rides the connection string into any config dump or
-  > driver exception. Explicit fields bypass parsing entirely, take
-  > precedence over whatever the DSN carries, and never appear in repr.
-
-
-
-## 🐛 Fixes
-### cache
-- **cache:** make a named-alias config appliable and a YAML one survive section()<br>
-  > Two failures that only surfaced at runtime, found while wiring a consumer.
-  > `apply_config` forwarded the alias mapping verbatim to `aiocache.caches.set_config`,
-  > which rejects any mapping without a literal `default` entry. So a config that names
-  > its aliases could not be applied at all -- including the example in `CacheConfig`'s
-  > own docstring, which uses `cache`/`counters` and raised `ValueError: default config
-  > must be provided`. `default` is now filled in from the data alias rather than an
-  > invented backend, so a gateway built with no alias reaches the configured cache and
-  > not an unserialized one.
-  > The docstring also documented the backend block as `aiocache:`, while the field is
-  > `aiocache_config`. `section()` and `msgspec.convert` go by field name, so a config
-  > loaded that way lost every backend definition in silence, and the miss showed up as
-  > `ValidationError: Expected object, got str` on the first cached read -- never at
-  > startup, because an empty mapping is valid. The examples now use the field name and
-  > `from_mapping` accepts either key, so configs already written against the old docs
-  > keep working.
-
-
-
-
-## 🎨 Style
-- drop narrative comments from the cache wiring and auth logging<br>
-  > The one-line test docstrings stay: they name the case each test covers.
-
-
-
-
-
-
-
-# 🚀 Release 1.0.0 ([#106](https://github.com/the-reacher-data/loom-py/pull/106)) ([`f8fe343`](https://github.com/the-reacher-data/loom-py/commit/f8fe3433a841711f2393c0def0c1796c1f3b05d8))
-
-
-
-
-
-
-
-
-
-
-## 🔖 Other
-- and* signs. Public keys stay inline -- they only verify.<br>
-  > The signing key is probed once at construction, so a malformed PEM or a key that
-  > cannot serve the configured algorithm fails startup. Reading the key is not
-  > parsing it: `cryptography` raises a plain `ValueError`, which is neither a
-  > `PyJWTError` nor what the port documents `ValueError` to mean, so without the
-  > probe a broken deployment surfaced at the first login disguised as a bad login.
-  > Verification accepts a map of public keys selected by the token's `kid`, so a
-  > key can be rotated with an overlap window instead of a restart that invalidates
-  > every live token. The key is chosen by `kid` and never by trying each in turn:
-  > exhaustive trial would decouple every algorithm from its key family, which is
-  > what keeps algorithm confusion impossible.
-  > BREAKING CHANGE: `JwtAuthConfig.public_key: str` is now
-  > `public_keys: dict[str, str]`, keyed by `kid`; `JwtAuthConfig.secret: str` is
-  > now `secret_path: str`, the path of a file holding the secret; and
-  > `verification_key` is a method taking a `kid` instead of a property. Config
-
-
-# 🚀 Release 0.18.2 ([#105](https://github.com/the-reacher-data/loom-py/pull/105)) ([`833a45d`](https://github.com/the-reacher-data/loom-py/commit/833a45db6cb8f2870f131eb54a80b12fbf06dd30))
-
-
-
-## 🐛 Fixes
-### ci
-- **ci:** fail when the SonarQube scan cannot be configured<br>
-  > The scan step is guarded by three variables and one of them,
-  > SONAR_PROJECT_KEY, was never defined, so the step silently skipped on
-  > every run. With no CI analysis, the only thing left analysing the project
-  > was SonarCloud Automatic Analysis, which ignores sonar-project.properties
-
-- **ci:** declare the SonarCloud organization<br>
-  > SonarCloud rejects the analysis without sonar.organization, and the
-  > property was never needed while the scan step silently skipped.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-  > --------
-  > Co-authored-by: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.18.1 ([#103](https://github.com/the-reacher-data/loom-py/pull/103)) ([`c15f1b5`](https://github.com/the-reacher-data/loom-py/commit/c15f1b55439a272d09ecfbd17a78bfa353f29d1b))
-
-
-
-## 🐛 Fixes
-### tests
-- **tests:** assert what the tautological tests meant to assert<br>
-  > Six assertions compared an expression with itself, so they verified
-
-
-### lineage,tests
-- **lineage,tests:** drop the two defects the cleanup introduced<br>
-  > for_process built its copy with dataclasses.replace, which analysers
-  > still model as returning an untyped dataclass; constructing the context
-  > explicitly states the type the signature promises.
-  > The determinism test compared two textually identical expressions again,
-  > which is the very shape it was meant to leave behind.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-  > --------
-  > Co-authored-by: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-
-
-## ♻️ Refactor
-### rest,core,etl,release
-- **rest,core,etl,release:** cut cognitive complexity and fix real type/shape smells<br>
-  > Cognitive complexity (SonarCloud python:S3776, limit 15):
-  > rest/fastapi/router_runtime._make_handler 27 -> 0: the per-route facts resolved
-  > at startup move into a frozen _RouteRuntime, and profile resolution, parameter
-  > building, payload decoding, execution, failure mapping and signature building
-  > become named module-level functions instead of closures.
-  > core/model/introspection.get_column_fields 22 -> 4: the three ways a column can
-  > be described (declared, Annotated, inferred) move to _resolve_column_field.
-  > scripts/release/checkout_merged_release._wait_for_merge 22 -> 10: state and
-  > merge-state refusals become dispatch maps behind two named guards.
-  > core/backend/sqlalchemy._configure_relationships 16 -> 3: relationship building
-  > splits into _attach_relations and _relationship_kwargs.
-  > Other src smells:
-  > python:S8495: _parse_sort and _field_tuple now return one tuple shape.
-  > msgspec.NODEFAULT as the third element keeps defstruct fields required.
-  > python:S5890/S5655: RunContext.for_process replaces the bare dataclasses.replace,
-  > so the process context is typed as RunContext at every call site.
-  > pythonenterprise:S7181: the dedup_priority window states its frame explicitly.
-  > It is the frame Spark already used (verified identical on a live session); an
-  > orderBy added later would otherwise silently turn it into a running max.
-  > python:S7504: neither loop mutates the container it iterates, so the defensive
-  > list() copies go; the metaclass now collects defaults and applies them after.
-  > python:S7500: pass the iterable straight to tuple().
-
-
-
-
-## ✅ Tests
-- import pytest as a module, split composite asserts, drop empty decorator parens<br>
-  > Addresses SonarCloud python:S9084 (19), python:S9073 (19) and python:S9083 (15).
-  > Assertion splits keep the exact same conditions, one per statement.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-- keep a single throwing invocation inside every pytest.raises block<br>
-  > Hoists construction of subjects, arguments and context managers out of the
-  > `with pytest.raises(...)` body so the block contains only the call under test.
-  > Where the setup must run inside a patch context it is hoisted to a plain local
-  > before the combined `with`, since none of those constructors touch the patched
-  > module attribute. Addresses SonarCloud python:S5778 (217 of 218).
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-
-# 🚀 Release 0.18.0 ([#99](https://github.com/the-reacher-data/loom-py/pull/99)) ([`90d0bd9`](https://github.com/the-reacher-data/loom-py/commit/90d0bd95845e1b7c67b4e6d9476f9450faa401a6))
-
-
-## ✨ Features
-### etl,prefect
-- **etl,prefect:** warn on empty writes and group processes as tasks
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.17.1 ([#97](https://github.com/the-reacher-data/loom-py/pull/97)) ([`a69930f`](https://github.com/the-reacher-data/loom-py/commit/a69930f61d3960250b9a22af8c3d292def8459b2))
-
-
-
-## 🐛 Fixes
-### ci
-- **ci:** lock and verify every dependency installed by workflows<br>
-  > Close the SonarCloud supply-chain findings raised on the workflow files:
-  > Pin uv to 0.10.2 in ci-pr, ci-main and docs (release.yml already did) and
-  > install it with --only-binary :all: so no sdist setup script can run.
-  > Pin every ephemeral tool installed by uv: pytest-cov==7.1.0, build==1.3.0,
-  > twine==6.2.0 and the Sphinx documentation toolchain.
-  > Run the pytest and docs environments with --frozen so the committed uv.lock
-  > resolution is used verbatim.
-  > Export a hashed twin of every Snyk manifest and install it with
-  > pip --require-hashes, so downloaded artifacts are verified against uv.lock
-  > while Snyk keeps reading the plain manifest it can parse.
-  > -no-build cannot be enabled for uv: omegaconf, a runtime dependency, requires
-  > antlr4-python3-runtime 4.9.3, which publishes no wheel on PyPI. The reason is
-  > documented next to each affected command.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-### release
-- **release:** merge the version bump PR when its checks pass<br>
-  > The release PR never reached mergeStateStatus CLEAN, so the prepare job always
-  > timed out waiting for a merge that could not happen. GitHub reports CLEAN only
-  > when the head commit carries a successful legacy commit status, and a release
-  > PR has none: no workflow runs on a branch pushed with GITHUB_TOKEN, so no
-  > coverage is uploaded and Codecov (which now reports through the Checks API)
-  > never posts anything. Verified on PR #96: combined status "pending" with zero
-  > statuses, while the check rollup was fully successful.
-  > The helper now merges on CLEAN, or on UNSTABLE when every check reported on the
-  > head commit has passed. A pending, failing or missing check still blocks the
-  > merge, so the protection added in #90 is preserved rather than relaxed.
-  > The release job also passes an explicit merge timeout, overridable through the
-  > RELEASE_MERGE_TIMEOUT_SECONDS repository variable, as a safety net.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-  > --------
-  > Co-authored-by: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-
-
-
-
-## ✅ Tests
-### ci
-- **ci:** guard the workflow supply-chain contract<br>
-  > Add contract tests over every workflow so the locking rules cannot regress:
-  > pip installs must be hash-verified or pinned and wheels-only, uv --with specs
-  > must be exact, and every workflow must install the same pinned uv.
-  > Also run the TestPyPI build and upload with --frozen. uv treats uv.lock as the
-  > source of truth under --frozen, so the version rewritten in pyproject.toml
-  > before the build does not invalidate the locked resolution.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-
-# 🚀 Release 0.17.0 ([#95](https://github.com/the-reacher-data/loom-py/pull/95)) ([`308c2b6`](https://github.com/the-reacher-data/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
-
-
-## ✨ Features
-### identity
-- **identity:** add the Identity value object, its context guard and 401 mapping<br>
-  > The framework had no way to name the caller of an execution: authorization
-  > decisions were taken from raw JWT claims left in the ASGI scope, a
-  > transport-specific shape that only the HTTP layer could produce.
-  > `loom.core.identity` introduces the domain-level answer to "who is running
-  > this?": an immutable `Identity` (subject, roles, verified string attributes,
-  > mechanism), the explicit `ANONYMOUS` instead of `None`, and a contextvar
-  > guard mirroring `loom.core.tracing.context`. `require_subject()` and
-  > `require_attribute()` fail closed, and `__repr__` exposes attribute *names*
-  > but never their values, which are personal data.
-  > `Unauthenticated` completes the error taxonomy — the caller can fix it by
-  > authenticating, unlike `Forbidden` — and maps to 401 with the
-  > `WWW-Authenticate: Bearer` challenge RFC 9110 §11.6.1 requires.
-  > Additive only: no existing behaviour changes.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-### engine
-- **engine:** declare the caller identity with the Caller() marker<br>
-  > Reading the identity from a global inside `execute()` is hidden state, and
-  > taking it in `__init__` breaks the moment the use case runs behind a broker:
-  > use cases are built per request, but a contextvar does not cross Celery.
-  > `Caller()` joins `Input()`/`LoadById()` as a declarative marker: the compiler
-  > turns it into a `CallerBinding` and the executor injects the identity the
-  > transport handed it for that single execution. Being its own binding, it
-  > never falls through to `ParamBinding`, so the caller can neither supply nor
-  > forge it from the request.
-  > Binding is fail-closed: a plan declaring `Caller()` with no identity raises
-  > `Unauthenticated` naming the use case and the parameter, instead of quietly
-  > substituting ANONYMOUS. A transport that wants an anonymous execution must
-  > say so explicitly.
-  > `router_runtime` becomes the single ambient identity read of the REST layer.
-  > Two contained refactors keep the added binding from inflating signatures:
-  > `_SignatureBindings` in the compiler and `_ExecutionInputs` in the executor
-  > replace the growing positional accumulator lists.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-### rest
-- **rest:** declarative route authorization and per-connection role binding<br>
-  > Two things land together because the review found the second while the first
-  > was being wired.
-  > `requires_roles` on `RestRoute` and `RestInterface` states which roles reach a
-  > route, resolved at compile time with the route → interface precedence the
-  > other policy fields already use. The router enforces it before `factory.build`,
-  > so a denied caller never causes a use case — or the repositories its
-  > constructor resolves — to exist. Holding any declared role is enough; no
-  > identity is a 403 like any other denial, because whether authenticating would
-  > have helped is part of the route's policy and the response must not say.
-  > Per-connection role binding fixes a real deployment trap: the authentication
-  > mechanism is application-wide but `allowed_roles` is per connection, so a
-  > single-role connection (empty allowlist plus `default_role`) sitting next to a
-  > multi-role one was intersecting against an empty allowlist and returning 403
-  > forever. The binding is now decided per connection, and the audit span names
-  > the effective roles including the `default_role` actually applied.
-  > The ClickHouse multi-role workaround no longer mutates the driver namespace at
-  > import time — a process-wide side effect hitting consumers that never touch
-  > Loom. The registry enables it explicitly, only for a connection that can apply
-  > more than one role, and the capability probe now checks the encoder seam still
-  > exists instead of re-reading what it just assigned.
-  > The duplicated "allowlist without a binding" predicate becomes one shared
-  > `roles_need_identity_binding`; both guards stay, since they run at different
-  > moments and the binder one is load-bearing.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-### jobs
-- **jobs:** propagate the caller identity through the job envelope<br>
-  > A context variable does not cross a broker, so a job dispatched by an
-  > authenticated caller arrived at the worker with no idea who asked for it. The
-  > identity now travels inside the envelope, as an explicit part of the wire
-  > contract — designed now, because adding it later would be a second break.
-  > `encode_identity`/`decode_identity` speak plain JSON types so any broker
-  > serializer carries them. Decoding treats the envelope as untrusted: a blank or
-  > non-string subject, a tampered role list or a non-string attribute yields no
-  > identity rather than a partially decoded one.
-  > `CeleryJobService.dispatch` captures the caller at registration time, when it
-  > is still known, and the worker publishes it for the whole task — so a job that
-  > dispatches another job propagates the same caller onward — resetting it in a
-  > `finally` because worker processes reuse their threads.
-  > Old envelopes stay compatible: without the field the job simply runs with no
-  > caller, and a job declaring `Caller()` fails closed with a message naming what
-  > is missing.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-## 🐛 Fixes
-### sql
-- **sql:** enforce the identity binding in the binder, not only in create_app<br>
-  > Moving the rule to the startup gate left the unsafe shape representable
-  > through the public bind_sql_endpoints: a connection with several allowed
-  > roles and no claim binding them would mount an endpoint where the caller
-  > picks their own privilege. The binder is where the route becomes
-  > reachable, so the invariant is enforced there too — create_app still
-  > reports it earlier and with more context.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-### identity
-- **identity:** use default_factory for the empty attribute mapping<br>
-  > Python 3.11 dataclasses reject an unhashable default and a mappingproxy
-  > is unhashable, so importing loom.core.identity crashed on the minimum
-  > supported interpreter — caught by the strict docs build in CI, which runs
-  > 3.11 while the local venv is 3.12. The factory returns the same frozen
-  > empty mapping, so nothing is allocated per instance.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-## 📖 Documentation
-### identity
-- **identity:** document the caller contract and teach the harnesses about it<br>
-  > `UseCaseTest.with_caller` and `GoldenHarness.run(identity=...)` let an
-  > authorization test state whose request it is, and the plan snapshot records the
-  > caller binding so a golden pins that a use case reads its caller. Neither
-  > harness softens the fail-closed rule: omitting the caller on a use case that
-  > declares `Caller()` raises, because an authorization test that forgot to say
-  > who is calling would be vacuous.
-  > `docs/rest/identity.md` walks the whole contract — reading an attribute from a
-  > use case, narrowing a QuerySpec to the caller's own rows, declarative
-  > `requires_roles`, and a non-JWT authenticator — plus the `jwt_claims` migration
-  > table. `docs/rest/sql.md` follows the rename to `auth: identity` and stops
-  > promising raw claims.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-### reference
-- **reference:** publish the identity wire codec and the request-edge modules<br>
-  > The job envelope codec and the middlewares that now guard the request edge are
-  > part of the public contract: an application implementing its own transport
-  > needs `encode_identity`/`decode_identity`, and an operator configuring CORS or
-  > the trace-id header needs their reference pages.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-
-## ♻️ Refactor
-### sql
-- **sql:** move roles_claim to the auth section, out of sql_endpoint<br>
-  > The claim name is a property of the authentication mechanism, not of a SQL
-
-
-
-
-## ✅ Tests
-### sql
-- **sql:** hoist fixture setup out of the pytest.raises block<br>
-  > Sonar S5915 wants a single throwing invocation inside the block; the app
-  > and service construction are setup, not the behaviour under test.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-### identity
-- **identity:** clear the sonar smells on the new code<br>
-  > Split composite assertions so a failure names the condition that broke,
-  > hoist setup out of pytest.raises blocks (S5915), and compare the route
-  > match with != instead of the identity operator.
-  > The remaining four issues are deliberate: the three coroutines without
-  > await are required by their interfaces (Authenticator.authenticate is
-  > async by protocol; sync Starlette exception handlers would run in a
-  > threadpool), and Caller() keeps the PascalCase of the other markers.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-  > --------
-  > Co-authored-by: Claude Fable 5 <noreply@anthropic.com>
-
-
-
-
-## 🔖 Other
-- feat(sql)!: derive SQL roles from verified JWT claims and allow several per query<br>
-  > The SQL endpoint took the role from the request BODY and validated it only
-  > against the connection allowlist, so any bearer of a valid token could pick any
-  > allowlisted role: authentication proved an identity but never bound it to a
-  > privilege. Measured on ClickHouse 25.3 with one credential and only `role`
-
-- feat(rest)!: make authentication pluggable and drop the jwt_claims scope key<br>
-  > Authorization was reading raw JWT claims out of `scope["state"]["jwt_claims"]`,
-  > which nailed every downstream rule to one mechanism and kept a second,
-  > transport-shaped source of truth for a security decision next to the identity
-  > context. Two sources of truth for who the caller is was the actual defect.
-  > The REST layer now speaks one contract: an `Authenticator` turns
-  > `RequestCredentials` (headers, path, peer) into an `Identity` or refuses.
-  > `AuthenticationMiddleware` owns the request-scoped concerns — exclusions, the
-  > 401 with its challenge, and the set/reset of the identity context in a
-  > `finally` so a reused task cannot inherit the previous caller. `JwtAuthenticator`
-  > verifies the token and projects its claims; `JwtAuthMiddleware` stays as a thin
-  > composition with the same public signature.
-  > `_sql_roles` now consumes an `Identity`: it no longer knows what a claim is,
-  > while every invariant holds unchanged — intersection with the allowlist, body
-  > narrowing only, no `default_role` fallback, 403 fail-closed, and an audit
-  > WARNING now carrying the mechanism as well as the subject. A malformed roles
-  > claim still grants nothing rather than a filtered subset.
-  > `sql_endpoint.auth: jwt` becomes `identity` — the contract was never "a JWT",
-  > it was "the framework knows the caller"; `jwt` keeps working as a deprecated
-  > alias. `create_app(authenticator=...)` wires any other mechanism and is
-  > mutually exclusive with `app.rest.auth.jwt`.
-  > BREAKING CHANGE: `scope["state"]["jwt_claims"]` is gone. Read the caller with
-  > `loom.core.identity.current_identity()`:
-  > `jwt_claims["email"]` becomes `current_identity().attribute("email")`.
-  > The 401 error code is now `unauthenticated`, matching `ErrorCode`.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-- fix(rest)!: close the request-edge holes found in review<br>
-  > Five findings, all reproduced, all at the boundary where a request first
-  > reaches the application.
-
-- Authentication exclusions were matched by string while Starlette routes by<br>
-  > template.** A route declared `/{tenant}` answers `/metrics` and `/openapi.json`
-  > too, so any application with a first-segment path parameter was serving a
-  > business route with no credentials at all. `create_app` now asks the router
-  > itself which routes each exclusion reaches, and refuses to boot when one is
-  > captured. The exclusion list also follows the effective `docs_url`/`redoc_url`/
-  > `openapi_url`/metrics paths instead of a hardcoded tuple that goes stale as
-  > soon as an operator moves Swagger.
-
-- Request bodies were unbounded.** uvicorn has no body-size option, so an<br>
-  > endless chunked POST was an out-of-memory away. A middleware caps every route —
-  > including ones the application mounted by hand — refusing a declared
-  > Content-Length outright and cutting a lying or chunked one as it arrives. Since
-  > FastAPI rewrites body-parsing failures into its own 400, the middleware
-  > replaces whatever the application answers with the 413 once the cap is crossed.
-
-- Three narrower ones.** The router's catch-all returned a trace id with no<br>
-  > counterpart in the logs, so a 500 was untraceable and triggering one left no
-  > record; `?limit=` and `?page=` reached the query unbounded and unvalidated,
-  > turning `?limit=100000000` into a full scan and `?limit=abc` into a 500; and
-  > the trace id header was echoed back and written to every log line exactly as
-  > the caller wrote it.
-  > `openapi_url` becomes configurable — disabling the docs no longer leaves the
-  > full schema published — and an authenticated application serving it anonymously
-  > now says so at startup. CORS becomes config-driven for one reason: Starlette
-  > does not reject `allow_origins: ["*"]` with `allow_credentials: true`, it
-  > starts reflecting the caller's Origin, so the wildcard quietly becomes "any
-  > site, with cookies". That shape now fails at config parse.
-  > Error bodies are finally uniform: validation failures used to answer FastAPI's
-  > own shape, without a trace id, echoing the rejected input and linking to the
-  > Pydantic docs.
-  > BREAKING CHANGE: an application whose routes capture a default exclusion path
-  > (for example `GET /{tenant}` at the root) no longer starts; narrow the route or
-  > the exclusion list. `?limit=` above `RestApiDefaults.max_limit` is clamped, and
-  > non-positive or non-numeric pagination values answer 400 instead of 500.
-  > Co-Authored-By: Claude Fable 5 <noreply@anthropic.com>
-
-
-# 🚀 Release 0.16.1 ([#92](https://github.com/the-reacher-data/loom-py/pull/92)) ([`91e73c5`](https://github.com/the-reacher-data/loom-py/commit/91e73c5adfdc2646c6f6180286130ab0282f2a19))
-
-
-
-## 🐛 Fixes
-### ci
-- **ci:** allow CHANGELOG.md as a known release action side effect
-
-
-
-
-
-
-
-
-# 🚀 Release 0.16.0 ([#88](https://github.com/the-reacher-data/loom-py/pull/88)) ([`c04d61e`](https://github.com/the-reacher-data/loom-py/commit/c04d61ed88d9d46f954e9b851290e7cce22fbf46))
-
-
-## ✨ Features
-- add DynamoDB repository backend behind persistence.backend<br>
-  > Add a DynamoDB backend for the Repository contract, selectable via
-  > persistence.backend: dynamodb. Apps using it start with no database:
-  > section and without SQLAlchemy — credentials come from boto3's default
-  > chain (task role on ECS; endpoint_url + dummy creds locally), never
-  > from config.
-  > RepositoryDynamoDB implements key-scoped ops (get_by_id, create,
-  > update, delete, key-only get_by/exists_by); scan-only ops (count,
-  > list_paginated, list_with_query, non-key get_by/exists_by) raise an
-  > explicit DynamoCapabilityError instead of degrading silently.
-  > DynamoUnitOfWork/Factory: no-op UoW (writes autocommit via PutItem).
-  > build_dynamodb_repository_registration_module mirrors the SQLAlchemy
-  > registry; every model maps to the single configured table.
-  > auto.py: new _dynamodb_wiring + elif branch in _resolve_persistence;
-  > _PersistenceWiring structure unchanged.
-  > Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
-
-
-
-## 🐛 Fixes
-### dynamodb
-- **dynamodb:** thread-safe client, insert/update conditions, resource-leak guard<br>
-  > Address review feedback on the pluggable DynamoDB repository backend.
-  > Thread-safety: migrate from boto3 `resource`/`Table` (not thread-safe under
-  > `asyncio.to_thread`) to the low-level `client("dynamodb")`. Items now cross
-  > the wire as AttributeValue dicts; `TypeSerializer`/`TypeDeserializer` wrap the
-  > existing float<->Decimal / Decimal->int/float conversion. boto3/botocore and
-  > the serializers are imported lazily to preserve the `loom[dynamodb]` optional
-  > dependency. `RepositoryDynamoDB(client, table_name, model)`; registry and
-  > `_dynamodb_wiring` pass the shared client.
-  > Connection pool: add `_DynamoDBConfig.max_pool_connections` (default 32,
-  > mirroring `_DatabaseConfig.pool_size`), applied via `botocore.config.Config`.
-  > `create` is now an insert, not an upsert: `ConditionExpression`
-  > `attribute_not_exists(pk)`; a failed condition maps to `Conflict`.
-  > `update` carries `attribute_exists(pk)` to prevent resurrecting a
-  > concurrently-deleted item; a failed condition maps to `None`, matching the
-  > contract's "does not exist" return.
-  > Resource leak: enforce the "No BaseModel classes discovered" guard before
-  > `_resolve_persistence` allocates a SQLAlchemy engine, so the error path no
-  > longer leaks an engine.
-  > Docs: correct the obsolete `_resolve_persistence` docstring (the two-branch
-  > if/elif is deliberate; promote to a dispatch dict at a third backend) and
-  > document that DynamoDB `count`/`list_paginated`/`list_with_query` raise
-  > `DynamoCapabilityError`, so REST listing endpoints error on this backend.
-  > Tests: `FakeClient` replaces `FakeTable`/`FakeResource` with the client-shaped
-  > API and honours the conditions by raising a real botocore `ClientError`; adds
-  > coverage for create-on-existing-id (Conflict) and update losing the
-  > conditional race (None).
-  > Note (from commit 1): discovery now runs before the `database` `ConfigError`,
-  > changing error precedence when both discovery and database config are invalid.
-  > Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
-
-
-
-
-
-## ♻️ Refactor
-- extract persistence wiring selection in create_app; keep sqlalchemy default; sanitize DIP/docs<br>
-  > Extract the REST auto-bootstrap persistence choice into a single symmetric
-
-
-
-
-## ✅ Tests
-### dynamodb
-- **dynamodb:** keep a single raising call inside pytest.raises blocks<br>
-  > Move repo/argument construction out of the pytest.raises context so each
-  > exception test has exactly one invocation that may throw (SonarQube S5915).
-  > Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
-  > --------
-  > Co-authored-by: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
-
-
-
-
-
-
-# 🚀 Release 0.15.1 ([#86](https://github.com/the-reacher-data/loom-py/pull/86)) ([`72f562c`](https://github.com/the-reacher-data/loom-py/commit/72f562cb57b16c7857e89844853faa6baa0d9768))
-
-
-## ✨ Features
-### prefect
-- **prefect:** add chunked backfill_flow orchestration primitive<br>
-  > Add backfill_flow() alongside etl_flow()/maintenance_flow(): a generic
-  > @flow that runs an ETLPipeline chunk-by-chunk over a time window instead
-  > of in a single pass. It slices [window_start_field, window_end_field) into
-  > chunk-aligned partitions (hour/day/month, default day), runs
-  > per_chunk_processes once per chunk oldest->newest, then runs
-  > finalize_processes once with window_end pinned to the start of the current
-  > chunk (not now) so batch-sequenced refreshes get a stable boundary.
-  > Reuses the existing machinery for parity: ETLRunner.from_yaml, the _body
-  > observer/manifest helpers, deploy metadata and synthesised signature. Each
-  > chunk gets its own correlation id so manifests never leak across chunks;
-  > resume is chunk-level via the start_from flow parameter.
-  > Chunk granularity, window field names and process lists are all
-  > parameterised so the primitive stays generic.
-  > Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01HNJydUX2yBKkiDEeh4uxtQ
-
-
-
-## 🐛 Fixes
-### deps
-- **deps:** floor deltalake >=1.6.2 (MERGE correctness regression)<br>
-  > deltalake (delta-rs) 1.6.0/1.6.1 raise "matched a target row with multiple source
-  > rows that satisfy duplicate relevant WHEN MATCHED clauses" on clean, unique data
-  > once a target file is read in more than one DataFusion batch — breaking the only
-  > MERGE path in loom (IntoTable.upsert / _writer._upsert). Upstream
-  > delta-io/delta-rs #4471/#4475/#4572, fixed in 1.6.2.
-  > Raise the etl-polars / etl extras floor from >=1.5 to >=1.6.2 so no consumer
-  > resolves a MERGE-broken delta-rs, and re-lock (deltalake 1.5.0 -> 1.6.2).
-
-
-### historify
-- **historify:** clamp LOG boundaries to zero-width on same-instant events<br>
-  > Two events sharing an effective instant (e.g. a task created and flipped to
-  > true in the same snapshot millisecond, task_created_at == task_updated_at)
-  > land on the same effective_ts. build_log_boundaries then computes
-  > valid_to = next_eff - offset < valid_from, an inverted (negative) interval.
-  > Clamp valid_to to never fall below valid_from via
-  > greatest(valid_from, next_eff - offset) in both backends, collapsing such
-  > collisions to a zero-width [T, T] vector. The last event per entity has a
-  > null next_eff and must stay open: max_horizontal/greatest skip nulls, so an
-  > explicit null guard preserves the open row. Normal boundaries
-  > (next_eff - offset > valid_from) are unchanged.
-  > Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01HNJydUX2yBKkiDEeh4uxtQ
-
-
-
-
-
-## ♻️ Refactor
-### prefect
-- **prefect:** deduplicate factory boilerplate and split backfill body<br>
-  > Every flow factory (etl_flow, maintenance_flow, backfill_flow) duplicated
-  > the same deploy-time boilerplate: per-flow YAML settings, safe-name +
-  > __signature__ attachment, prefect.flow decoration and ETLFlowMeta wiring.
-  > Extract it into flow._assemble (load_flow_settings + assemble_flow) so a
-  > change to the decoration or metadata contract touches one place, and unify
-  > the three per-factory _synthesise_signature copies into
-  > _signature.synthesise_flow_signature(params_type, extra_parameters=...).
-  > Promote the manifest/observer helpers backfill imported privately from
-  > _body into flow._runtime with public names (load_or_init_manifest,
-  > build_observers, maybe_delete_manifest), and process-name validation into
-  > flow._stages with a parameterised field label. Type flow_run_id as
-  > uuid.UUID | None and observers as list[LifecycleObserver].
-  > Backfill hardening, in parity with etl_flow:
-  > split the runtime body out of the factory into _backfill_body, with the
-  > per-chunk floor/advance/label rules in one _ChunkAlgebra table so adding
-  > a granularity touches a single dict
-  > validate per_chunk_processes AND finalize_processes against the compiled
-  > pipeline at build time (a typo no longer explodes after hours of chunks)
-  > rename Chunk to BackfillChunk and re-export it from loom.prefect and
-  > loom.prefect.flow so consumers can type chunk=
-  > make window_start_field/window_end_field required (they were consumer
-  > conventions leaking into the library defaults)
-  > log the accepted env parameter and document that it does not route;
-  > document that manifests are observability-only (resume is chunk-granular
-  > via start_from), that finalize runs once after all chunks, and that the
-  > flow deliberately registers without Prefect retries
-  > drop the redundant _as_utc double-coercion in _chunk_windows
-
-
-
-
-## ✅ Tests
-### historify
-- **historify:** cover DATE-precision clamp and document zero-width vectors<br>
-  > Add same-day collision tests for build_log_boundaries with
-  > date_type=DATE on both backends (the clamp fix was only exercised at
-  > TIMESTAMP precision), and document the zero-width [T, T] semantics in
-  > the public IntoHistory/HistorifySpec docstrings: boundaries are
-  > inclusive, so a point-in-time query at the collision instant matches
-  > both the zero-width row and the row opening at it.
-  > Also hoist the datetime import in the Spark historify test module.
-  > Co-Authored-By: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
-  > Claude-Session: https://claude.ai/code/session_01HNJydUX2yBKkiDEeh4uxtQ
-  > --------
-  > Co-authored-by: Claude Opus 4.8 (1M context) <noreply@anthropic.com>
-
-
-
-
-
-
-# 🚀 Release 0.15.0 ([#84](https://github.com/the-reacher-data/loom-py/pull/84)) ([`c3581bd`](https://github.com/the-reacher-data/loom-py/commit/c3581bdc28255935c5658a15b9b64c035cf3cc96))
-
-
-## ✨ Features
-### dynamodb
-- **dynamodb:** add FromDynamoDb source connector for the polars backend
-
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.14.3 ([#82](https://github.com/the-reacher-data/loom-py/pull/82)) ([`02bdbc4`](https://github.com/the-reacher-data/loom-py/commit/02bdbc4345805748dc2bb57f8f7c54c0517fb160))
-
-
-
-## 🐛 Fixes
-### mongo
-- **mongo:** preserve sparse fields beyond schema sample
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.14.2 ([#80](https://github.com/the-reacher-data/loom-py/pull/80)) ([`74e626d`](https://github.com/the-reacher-data/loom-py/commit/74e626d9d58ed703d54449ad078d652dc2779ce2))
-
-
-## ✨ Features
-### mongo
-- **mongo:** opt-in flattening of literal Extended JSON wrappers<br>
-  > Legacy writers sometimes store serialized Extended JSON back as data:
-  > a field holds the dict {"$date": "..."} instead of a BSON date. The
-  > BSON normalizer is blind to plain dicts, so the wrapper reaches the
-  > lake verbatim and typed decoders downstream either null the value or
-  > abort. In production this first dropped business subdocuments silently
-  > and later crashed a nightly load on a single poisoned document.
-  > FromMongo(...).normalize_extended_json() flattens single-key wrapper
-  > dicts to plain values inside the existing normalization walk — an O(1)
-  > probe per dict node, no extra traversal. Off by default: reinterpreting
-  > stored data is a consumer decision. Mongo forbids $-prefixed field
-  > names in stored documents, so no legitimate data matches the probe;
-  > malformed wrappers degrade per-value.
-
-
-
-
-
-
-## ♻️ Refactor
-### mongo
-- **mongo:** flatten _normalize dispatch below the cognitive-complexity gate
-
-
-
-
-
-
-
-# 🚀 Release 0.14.1 ([#78](https://github.com/the-reacher-data/loom-py/pull/78)) ([`b616857`](https://github.com/the-reacher-data/loom-py/commit/b6168572dd2bcd2789992369bb715798bdd97dfa))
-
-
-
-## 🐛 Fixes
-### mongo
-- **mongo:** count and surface serialization failures, never abort a scan on a bad document
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.14.0 ([#76](https://github.com/the-reacher-data/loom-py/pull/76)) ([`18c274d`](https://github.com/the-reacher-data/loom-py/commit/18c274d20bb5da0f15b1f00b642aad950c22cf3e))
-
-
-## ✨ Features
-### historify
-- **historify:** idempotent reruns and rewind-based backfill<br>
-  > Replace rollback_same_day_run with rewind_to: discard rows with
-  > valid_from >= eff_date and reopen rows closed at prev(eff_date),
-  > clearing valid_to and deleted_at. Covers same-day reruns and makes
-  > SNAPSHOT backfills with allow_temporal_rerun=True safe (rewind +
-  > replay) instead of corrupting intervals.
-  > Materialize HistorifyRepairReport on backfill (affected keys, dates
-  > requiring downstream rerun) and log it from both writers.
-  > Make LOG-mode corrections converge: dedup by keys + effective_date
-  > with explicit origin priority (incoming wins), replacing the
-  > non-deterministic Spark dedup ordering.
-  > Document the idempotency contract in IntoHistory.
-
-
-
-
-
-
-## ♻️ Refactor
-### historify
-- **historify:** drop unused join_key parameter from _first_run
-
-
-
-
-
-
-
-# 🚀 Release 0.13.0 ([#73](https://github.com/the-reacher-data/loom-py/pull/73)) ([`bd19527`](https://github.com/the-reacher-data/loom-py/commit/bd195275a7395fcf512177bce6c80b1f6cd1c750))
-
-
-## ✨ Features
-### historify
-- **historify:** honor `overwrite` in LOG mode (same-track run collapse)
-
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.12.3 ([#70](https://github.com/the-reacher-data/loom-py/pull/70)) ([`1964d8b`](https://github.com/the-reacher-data/loom-py/commit/1964d8b36e1402a63d7e46ff70d41d460a8e9812))
-
-
-
-## 🐛 Fixes
-### prefect
-- **prefect:** configure maintenance observability
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.12.2 ([#68](https://github.com/the-reacher-data/loom-py/pull/68)) ([`4f067d0`](https://github.com/the-reacher-data/loom-py/commit/4f067d060347334128455503d6a4975c1bcc6285))
-
-
-
-## 🐛 Fixes
-### prefect
-- **prefect:** observe maintenance logs in flow runs
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.12.1 ([#66](https://github.com/the-reacher-data/loom-py/pull/66)) ([`f3c045e`](https://github.com/the-reacher-data/loom-py/commit/f3c045ec6b9e915e5d2c9f55d7134a7be37c1475))
-
-
-
-## 🐛 Fixes
-### runner
-- **runner:** wire ClickHouseClientExecutor in from_config for ClientStep
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.12.0 ([#64](https://github.com/the-reacher-data/loom-py/pull/64)) ([`a471a17`](https://github.com/the-reacher-data/loom-py/commit/a471a17337d2d63b66fad0f74c81b199b943e588))
-
-
-## ✨ Features
-### etl
-- **etl:** add ClientStep for side-effect engine commands<br>
-  > Introduces a new step type for executing ClickHouse DDL, OPTIMIZE,
-  > ALTER TABLE DROP PARTITION, and similar commands that need the native
-  > engine client but produce no DataFrame output.
-  > New public API:
-  > `ClientStep[ParamsT]` — base class; implement `execute(params, *, client)`
-  > `IntoClient` / `ClientSpec` — target sentinel that bypasses read-write path
-  > `ClientCommandExecutor` protocol — injected capability; method is `command(fn)`
-  > `ClickHouseClientExecutor` — standalone executor with lazy thread-safe client
-  > `ETLRunner(client_executor=...)` / `ETLExecutor(client_executor=...)` params
-  > Architecture decisions:
-  > `ETLExecutor.run_step` short-circuits to `client_executor.command(fn)` before
-  > any source reads when `target_binding.spec` is `ClientSpec`
-  > Compiler skips execute-signature validation for `ClientStep` subclasses
-  > `_write_policy` and `ClickHouseTargetWriter.write()` raise on `ClientSpec`
-  > as a defence-in-depth guard
-  > `ETLStep._log` class variable set by `__init_subclass__` gives every step
-  > a structured logger named after the concrete step class
-  > Module-level `try/except` imports replace lazy function-level imports;
-  > `threading.Lock` guards lazy client init under parallel step execution
-  > Also fixes a pre-existing return type annotation in `_historify.py`:
-  > `pl.Datetime("us", "UTC")` is an instance, not `type[pl.Datetime]`.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **etl:** ClickHouseSourceReader implements ClientCommandExecutor<br>
-  > Allows passing the existing ClickHouseSourceReader as client_executor
-  > to ETLRunner / ETLExecutor, reusing the same connection for both
-  > DataFrame reads and ClientStep side-effect commands — no second
-  > ClickHouse connection opened.
-  > Changes:
-  > `ClickHouseSourceReader` now inherits `ClientCommandExecutor` and
-  > exposes `command(fn)` which lazily resolves the client via the same
-  > `_get_client()` path used by `read()` and `read_streaming()`
-  > `threading.Lock` and double-check pattern protect the shared lazy
-  > client init against concurrent access under `ParallelStepGroup`
-  > Module-level `try/except` imports for `clickhouse_connect` and
-  > `pyarrow` replace lazy function-level imports
-  > Usage:
-  > ch_reader = ClickHouseSourceReader(url="clickhouse://...")
-  > runner = ETLRunner(
-  > reader=ch_reader,
-  > writer=ch_writer,
-  > client_executor=ch_reader,  # reuses the same connection
-  > )
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-### prefect
-- **prefect:** wrap ETLProcess instances as Prefect subflows<br>
-  > Each ETLProcess now runs inside a nested @prefect.flow, giving the Prefect
-  > UI a process-level hierarchy instead of a flat list of 300 tasks.
-  > PrefectTaskRunObserver resolves the active flow_run_id at task-creation
-  > time via prefect.runtime, so task runs attach to the correct subflow
-  > automatically. Fallback to the stored flow_run_id keeps unit tests intact.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-
-## 🐛 Fixes
-### tests
-- **tests:** resolve Sonar collection-access issues in test_client_step<br>
-  > Replace [0] index access with tuple unpacking to eliminate potential
-  > IndexError; replace == [] comparisons with `not collection` idiom.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-  > --------
-  > Co-authored-by: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.11.4 ([#62](https://github.com/the-reacher-data/loom-py/pull/62)) ([`92904c2`](https://github.com/the-reacher-data/loom-py/commit/92904c20b99b7a4659a6658f3c29af46ac3887f3))
-
-
-
-## 🐛 Fixes
-### historify
-- **historify:** tz-aware UTC SCD2 boundaries
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.11.3 ([#60](https://github.com/the-reacher-data/loom-py/pull/60)) ([`ae40236`](https://github.com/the-reacher-data/loom-py/commit/ae40236b2706ccd30924267ea87294de6a76ad1b))
-
-
-
-## 🐛 Fixes
-### historify
-- **historify:** align tz-aware Delta read-back in LOG-mode union
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.11.2 ([#58](https://github.com/the-reacher-data/loom-py/pull/58)) ([`54b6069`](https://github.com/the-reacher-data/loom-py/commit/54b6069e4b012e1ad64e8da3baaf18afe735afc9))
-
-
-
-## 🐛 Fixes
-### historify
-- **historify:** allow recurring tracked values in LOG mode
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.11.1 ([#56](https://github.com/the-reacher-data/loom-py/pull/56)) ([`817a6c4`](https://github.com/the-reacher-data/loom-py/commit/817a6c48c6d377ca21bf60cede1c16126a8fdcfb))
-
-
-
-## 🐛 Fixes
-### config
-- **config:** resolve interpolations in includes paths<br>
-  > `_load_local_file` was calling `omega_conf.to_container(raw_includes)` without
-  > `resolve=True`, so paths like `includes: [pool.${oc.env:VARIANT,local}.yaml]`
-  > were treated literally and raised ConfigError on the next load attempt.
-  > Aligns the call with `loader.py:325`, which already passes `resolve=True`
-  > when materialising the resolved config. The facade default stays
-  > `resolve=False` to preserve other callers that need unresolved data.
-  > Co-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>
-
-
-### polars
-- **polars:** skip create on empty frame missing partition cols<br>
-  > `replace_partitions` already skips writing when the frame is empty on the
-  > update path (existing table). The create path (target does not exist yet)
-  > did not, so a fallback that produced an empty frame without the partition
-  > columns surfaced a cryptic delta-rs `SchemaMismatchError: Unable to get
-  > field named "<col>"`.
-  > Two changes in `PolarsTargetWriter._create`:
-  > 1. If partition cols are missing AND the frame is empty: skip with a
-  > warning. Mirrors `_replace_partitions` / `_streaming_replace_partitions`
-  > so create and update behave consistently.
-  > 2. If partition cols are missing AND the frame has rows: raise a clear
-  > loom `ValueError` instead of letting delta-rs fail with an opaque
-  > schema error. The message lists the missing cols and the frame schema
-  > so the caller can diagnose without inspecting tracebacks.
-  > Co-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>
-  > --------
-  > Co-authored-by: Claude Opus 4.7 (1M context) <noreply@anthropic.com>
-
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.11.0 ([#54](https://github.com/the-reacher-data/loom-py/pull/54)) ([`23bff3d`](https://github.com/the-reacher-data/loom-py/commit/23bff3df20607bc12268de0d941ce46df61e16bf))
-
-
-## ✨ Features
-### maintenance
-- **maintenance:** add loom.etl.maintenance — agnostic Delta vacuum/optimize<br>
-  > New module providing a declarative, backend-agnostic API for running
-  > Delta table maintenance operations (vacuum, compact, z-order) via delta-rs.
-  > Core abstractions:
-  > MaintenanceStep[ParamsT] base class (mirrors ETLStep pattern)
-  > MaintainTable fluent builder for explicit per-table ops
-  > MaintainSchema for autodiscovery by schema prefix from StorageConfig
-  > MaintenanceRunner.from_config() wired to StorageConfig.to_path_locator()
-  > MaintenanceReport with per-table error isolation + raise_if_errors()
-  > operations_for(params) hook enabling Prefect-parameter-driven operations
-  > Storage config:
-  > MaintenanceConfig + MaintenanceVacuumConfig added to StorageConfig
-  > run_from_config() for config-only maintenance without any Python class
-  > Prefect integration:
-  > maintenance_flow() factory in loom.prefect.flow (mirrors etl_flow)
-  > _common.coerce_tags extracted from _factory — no more private cross-import
-  > Deployable via same YAML pattern as ETL pipelines (step_class key)
-  > Safety defaults:
-  > vacuum dry_run=True everywhere; production must opt-in with dry_run=False
-  > continue-on-error per table; MaintenanceReport.raise_if_errors() for gates
-  > missing_table_policy="skip" by default
-  > 42 unit tests covering builder, step, runner (StubMaintainer), and
-  > DeltaRsMaintainer backend against real local Delta tables.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-### notify
-- **notify:** enrich NotifyEvent with duration + env; fix loggers<br>
-  > NotifyEvent:
-  > duration_seconds: float | None — wall-clock time from Prefect's
-  > flow_run.total_run_time. Displayed as '2m 03s', '1h 05m 12s', etc.
-  > env: str | None — forwarded from the flow's 'env' parameter so ops
-  > teams know which environment triggered the alert.
-  > _hooks.py:
-  > _duration_from_run() extracts total_run_time.total_seconds()
-  > _env_from_params() reads the 'env' param (present in all loom flows)
-  > correlation_id stays empty for maintenance flows (no business key) —
-  > the run name already carries the timestamp identifier
-  > Replace stdlib logging with loom get_logger; convert %s → kwargs
-  > SlackNotifier._render:
-  > Header: icon + flow_name + state
-  > Meta line: run name  env (when set)  correlation (when set)  duration
-  > Omits empty fields — maintenance messages stay clean without correlation
-  > _fmt_duration() helper: 45s / 2m 03s / 1h 05m 12s
-  > dry_run indicator is in the run name for maintenance (Prefect shows
-  > params in the UI); a future iteration can surface it in the message
-  > field via MaintenanceReport summary.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **notify:** add run summary to Slack — ETL steps + maintenance table count
-
-
-## 🐛 Fixes
-### maintenance
-- **maintenance:** use loom StructLogger + fix logging.exception + Sonar smells<br>
-  > _runner.py, backends/_delta_rs.py: replace stdlib `import logging` with
-  > loom's `from loom.core.logger import get_logger`. StructLogger only accepts
-  > (event: str, **kwargs) — convert all %s positional format calls to keyword
-
-
-### test
-- **test:** use type() instead of class statement to avoid Sonar S1118<br>
-  > type() triggers __init_subclass__ identically to a class statement but
-  > returns a value — static analyzers see a function call, not an unused
-  > class declaration. Resolves Sonar 'Remove this unused class declaration'
-  > on test_step.py:28 and :34.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **test:** revert to class statement with NOSONAR — type() introduced Bug Major<br>
-  > Using type() to avoid Sonar S1118 introduced a new Bug Major ('return
-  > value of type() must be used'). The class statement IS the correct pattern
-  > for testing __init_subclass__ — the class definition is the act under test.
-  > Add # NOSONAR on the class line: SonarQube's official suppression mechanism
-  > for confirmed false positives. Tells Sonar the unused class is intentional.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-
-
-
-## ♻️ Refactor
-### maintenance
-- **maintenance:** move imports to module level + fix noqa:ARG002<br>
-  > _delta_rs.py: move deltalake + protocol types to module level; this module
-  > is only loaded when DeltaRsMaintainer is used so the [delta] extra is always
-  > present. Removes lazy imports from all three method bodies.
-  > _runner.py: move _ops types (CompactSpec, MaintenanceSpec, VacuumSpec,
-  > ZOrderSpec) and TableRef to module level. Keep DeltaRsMaintainer import
-  > lazy inside from_config() with noqa:PLC0415 — avoids forcing [delta] on
-  > users who import MaintenanceRunner for type annotations only.
-  > Remove incorrect noqa:ARG002 on run(params): params IS used via
-  > operations_for(params) in _resolve_specs.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **maintenance:** iter-1 SOLID — OperationDeclaration protocol (LSP/OCP)<br>
-  > Introduce OperationDeclaration as a @runtime_checkable Protocol that both
-  > MaintainTable and MaintainSchema implement, replacing the isinstance branch
-  > in _resolve_specs with a uniform op.resolve(config) call.
-  > _protocol.py: add OperationDeclaration Protocol
-  > _builder.py: add resolve() to MaintainTable (returns [_to_spec()]) and
-  > MaintainSchema (delegates to _expand)
-  > _step.py: operations ClassVar typed as list[OperationDeclaration];
-  > __init_subclass__ validates via isinstance(op, OperationDeclaration)
-  > _runner.py: _resolve_specs simplified to a single list comprehension
-  > __init__.py: export OperationDeclaration
-  > Fixes LSP (MaintainTable/MaintainSchema now substitutable) and OCP partial
-  > (new operation declaration types no longer require touching the runner).
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **maintenance:** iter-2 SOLID — centralize duplication + reduce CC (SRP/DRY)<br>
-  > _builder.py: extract _expand_for_schemas() pure function — single source of
-  > truth for schema-prefix filtering. MaintainSchema._expand delegates to it.
-  > _runner.py: run_from_config calls _expand_for_schemas instead of reimplementing
-  > the loop; extract _resolve_location(table_ref) -> TableLocation | None to
-  > encapsulate the try/except + missing_table_policy logic. _run_one CC drops
-  > from 7 to 3 (early-return on None + single try block).
-  > backends/_delta_rs.py: extract _open(uri, location) to consolidate DeltaTable
-  > + WriterProperties + CommitProperties construction repeated in all three methods.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **maintenance:** iter-3 SOLID — polymorphic OpSpec dispatch (OCP)<br>
-  > Eliminate the if-chain in _run_one and make the module extensible to new
-  > operation types (RESTORE, CHECKPOINT…) without touching runner or builders.
-  > Design:
-  > _ops.py: VacuumSpec/CompactSpec/ZOrderSpec each gain a ClassVar name and
-  > execute(maintainer, uri, location) method — self-dispatching Strategy pattern.
-  > MaintenanceSpec replaces three nullable fields with ops: tuple[OpSpec, ...].
-  > _protocol.py: add OpSpec @runtime_checkable Protocol (name + execute).
-  > TableMaintenanceResult switches to op_results: dict[str, result] with
-  > @property vacuum/compact/z_order accessors for backwards compatibility.
-  > _builder.py: internal _ops list replaces three separate fields; _to_spec /
-  > _expand build the tuple. _expand_for_schemas takes an ops tuple instead of
-  > three params — one call site, one contract.
-  > _runner.py: _run_one becomes a single loop:
-  > for op in spec.ops: op_results[op.name] = op.execute(maintainer, uri, loc)
-  > Zero if-chain; adding a new OpSpec type requires zero changes here.
-  > To add a new operation (e.g. RESTORE):
-  > 1. Create RestoreSpec(name="restore") with execute() → RestoreResult
-  > 2. Add .restore() fluent method to MaintainTable / MaintainSchema
-  > 3. Done — runner, protocol, and tests need no changes.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **maintenance:** post-iter cleanup — OpSpec ClassVar + deduplicate validation<br>
-  > _ops.py: MaintenanceSpec.ops typed as tuple[OpSpec, ...] for consistency
-  > with the runner loop; import OpSpec under TYPE_CHECKING.
-  > _protocol.py: OpSpec.name declared as ClassVar[str] so mypy correctly
-  > validates VacuumSpec/CompactSpec/ZOrderSpec as structural subtypes.
-  > _builder.py: extract _assert_no_conflicting_ops() pure function — single
-  > source of truth for the compact⊕z_order invariant, called from _to_spec
-  > and _expand (was duplicated in 3 places).
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-
-
-
-
-
-
-# 🚀 Release 0.10.4 ([#52](https://github.com/the-reacher-data/loom-py/pull/52)) ([`3bf88be`](https://github.com/the-reacher-data/loom-py/commit/3bf88bee9210893dbf9522c1cf5c0424c069e43e))
-
-
-## ✨ Features
-### storage
-- **storage:** add MissingTablePolicy.ERROR to block auto-creation<br>
-  > Tables must be pre-created via the catalog process. With schema_mode,
-  > steps using SchemaMode.OVERWRITE could silently create tables bypassing
-  > catalog governance. ERROR unconditionally blocks creation regardless of
-  > the step's schema_mode.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-
-## 🐛 Fixes
-### runner
-- **runner:** cleanup RUN-scope checkpoints in ETLRunner.run() finally block<br>
-  > CheckpointScope.RUN promises cleanup 'in the finally block of every
-  > pipeline run' but ETLRunner.run() never called cleanup_run(). RUN-scope
-  > checkpoint files accumulated in S3 indefinitely after every run.
-  > Wrap flush_runner in its own try/finally so cleanup always executes
-  > even if the observability flush raises. Cleanup errors are caught and
-  > logged as warnings to avoid masking the original pipeline exception.
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-  > --------
-  > Co-authored-by: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.10.3 ([#48](https://github.com/the-reacher-data/loom-py/pull/48)) ([`15c54d0`](https://github.com/the-reacher-data/loom-py/commit/15c54d09d74297bac63508a11b23ec5048b8128a))
-
-
-## ✨ Features
-### polars
-- **polars:** streaming Arrow writes for replace_partitions<br>
-  > Adds a target-level streaming flag on AppendSpec/ReplaceSpec/
-  > ReplacePartitionsSpec/ReplaceWhereSpec (UpsertSpec excluded — MERGE has
-  > no streaming source path in delta-rs). The Polars backend honours the
-  > flag today for replace_partitions against existing tables: the
-  > LazyFrame is sunk to a lz4-compressed IPC spool and re-opened as a
-  > pyarrow.RecordBatchReader passed straight to write_deltalake, bounding
-  > peak RAM to roughly one batch + delta-rs internals.
-  > Partition predicate is computed via a projection-pushdown scan over the
-  > same spool. Schema alignment and the Null-dtype guard run lazily on the
-  > LazyFrame before the sink. Other modes accept the flag for forward
-  > compatibility but still materialise the frame.
-  > Spool directory is configurable via LOOM_SPOOL_DIR so container
-  > workloads with a tmpfs /tmp (Fargate) can spill to a real disk.
-  > Co-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>
-
-
-
-## 🐛 Fixes
-### clickhouse
-- **clickhouse:** compress streaming IPC spool with lz4<br>
-  > The read_streaming path spooled Arrow IPC files without compression,
-  > producing ~10-15 GB temporary files for large ClickHouse result sets
-  > (e.g. 19M-row CDC tables). Combined with a second lz4-compressed spool
-  > from the downstream streaming Delta write, total ephemeral disk usage
-  > exceeded 20 GB on Fargate tasks.
-  > Adding lz4 compression to the CH spool reduces it ~3x (~4-5 GB),
-  > bringing the combined footprint to ~8-10 GB — within the Fargate
-  > default ephemeral limit without requiring task definition changes.
-  > Co-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>
-
-
-
-
-
-
-
-
-
-## 🔖 Other
-- chore(version) Update version<br>
-  > --------
-  > Co-authored-by: Claude Opus 4.7 (1M context) <noreply@anthropic.com>
-
-
-
-
-# 🚀 Release 0.10.2 ([#46](https://github.com/the-reacher-data/loom-py/pull/46)) ([`0fa17f5`](https://github.com/the-reacher-data/loom-py/commit/0fa17f5735be843e68ba446993bb41f2d107c33b))
-
-
-## ✨ Features
-### polars
-- **polars:** streaming Arrow writes for replace_partitions
-
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.10.1 ([#44](https://github.com/the-reacher-data/loom-py/pull/44)) ([`a55cd27`](https://github.com/the-reacher-data/loom-py/commit/a55cd27020dee60aea6849b510500e7e6f5a83b2))
-
-
-
-## 🐛 Fixes
-### testing
-- **testing:** implement read_streaming on _PolarsStubReader (#44)
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.10.0 ([#41](https://github.com/the-reacher-data/loom-py/pull/41)) ([`099de38`](https://github.com/the-reacher-data/loom-py/commit/099de38b47cd7002a9c36fc56c9c85f673431022))
-
-
-## ✨ Features
-### prefect
-- **prefect:** add loom.prefect observer module for ETL observability<br>
-  > Introduces loom.prefect as an optional integration layer that exposes each
-  > ETLStep as an observable Prefect @task, giving Prefect full step-level
-  > visibility into ETL pipelines rather than treating the whole run as a
-  > single opaque process.
-  > Key additions:
-  > FlowCtx: typed operational contract (correlation_id, run_id, processes, force, dry_run)
-  > RunManifest + ManifestStore: ephemeral S3-backed retry state — zero S3 writes on happy path
-  > S3JsonManifestStore: fsspec-backed implementation with correlation_id path validation
-  > PrefectObserver: LifecycleObserver forwarding loom events to Prefect UI logs/artifacts
-  > FlowConfig + _load_flow_config: per-flow retry policy from YAML
-  > build_etl_flow(): factory that compiles a PipelinePlan once at build time,
-  > creates the runner once per Fargate container, and submits each step as @task
-  > respecting ParallelStepGroup topology and skipping SUCCESS steps from the manifest
-  > ETLRunner.run() now accepts optional run_id so Prefect and loom lineage share
-  > the same traceability identifier
-
-- **prefect:** add Fargate/Docker launcher + deploy_etl() for ETL flow generation
-
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.9.2 ([#39](https://github.com/the-reacher-data/loom-py/pull/39)) ([`f1a482d`](https://github.com/the-reacher-data/loom-py/commit/f1a482d03f8b83f8e0c7725e7af6160466ac6126))
-
-
-## ✨ Features
-### config
-- **config:** add SecretsManagerResolver + shared resolver utilities
-
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.9.1 ([#36](https://github.com/the-reacher-data/loom-py/pull/36)) ([`5c420c9`](https://github.com/the-reacher-data/loom-py/commit/5c420c9dd4efe0f697affb8a921054bc6504358f))
-
-
-## ✨ Features
-### streaming
-- **streaming:** add register_sink to StreamingRunner<br>
-  > Allows applications to declare sinks once via register_sink(cls) and
-  > let the runner resolve them from YAML config at startup, eliminating
-  > manual sink wiring in entrypoints.
-  > New public API:
-  > runner = StreamingRunner()
-  > runner.register_sink(ClickHouseErrorTableSink)
-  > runner.run(flow=build_flow(), config_path=streaming_config_path())
-  > Sink classes satisfy the RegisteredSink protocol (sink_type, config_type,
-  > build_binding). The runner matches YAML entries by type field, deserializes
-  > each section with config_type, and calls build_binding(cfg, ctx).
-  > Adds DuplicateErrorSinkError for conflicting ErrorKind assignments.
-  > Adds STREAMING_SINKS to ConfigKey.
-  > StreamingRunner.__init__ is now no-arg; factory methods unchanged.
-  > prepare_run(error_sinks=...) remains supported for tests and overrides.
-
-
-### config
-- **config:** add SSM dot-notation key navigation and resolve logging<br>
-  > _split_ssm_key splits /path/param.key into SSM path + JSON key list
-  > _navigate_json parses SSM value as JSON and traverses key path
-  > resolve() emits INFO log with expanded SSM path (never the value)
-  > ConfigResolver.resolve() widened to -> object (str <= object, LSP-safe)
-  > Guard against empty key with explicit ConfigError
-
-
-
-## 🐛 Fixes
-### tests
-- **tests:** guard received[0] index access in test_sink_registry
-
-
-
-
-
-
-
-## 🛠 Chores
-### release
-- **release:** sync pyproject.toml version to 0.9.0<br>
-  > The v0.9.0 tag was created by a hotfix but the version bump PR did not
-  > merge cleanly, leaving pyproject.toml stuck at 0.8.0 on master. This
-  > aligns the declared version with the existing tag so the next release
-  > computes 0.10.0 instead of colliding with v0.9.0.
-
-
-
-
-
-# 🚀 Release 0.8.0 ([#30](https://github.com/the-reacher-data/loom-py/pull/30)) ([`702b99e`](https://github.com/the-reacher-data/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
-
-
-## ✨ Features
-### streaming
-- **streaming:** add IntoSink/SinkPartition protocols and Decompose node<br>
-  > Introduces the two-level contract that makes storage sinks extensible at
-  > the node level. Any frozen dataclass satisfying IntoSink is a first-class
-  > terminal node — no registration, no inheritance, no framework coupling.
-  > core/schema/: new shared module; SchemaMode promoted from ETL (ETL re-exports for backwards compat)
-  > nodes/_sink.py: SinkPartition (contravariant per-worker protocol) and IntoSink (runtime-checkable terminal protocol)
-  > nodes/_decompose.py: EntityDecomposer protocol and Decompose transformation node
-  > validate.py: _is_leaf_terminal() helper unifies all terminal checks; IntoSink recognised as terminal in shape and output validation; _node_output_shape refactored to dispatch map
-  > exports: IntoSink, SinkPartition, Decompose, EntityDecomposer in public API
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **streaming:** add IntoTable sink node and rename EntityDecomposer to PayloadExpander<br>
-  > IntoTable: frozen dataclass implementing IntoSink for SQLAlchemy and Delta backends
-  > Backend enum: SQLALCHEMY and DELTA variants
-  > _SQLAlchemyTablePartition: bulk-insert via engine.begin() per epoch batch
-  > _DeltaTablePartition: write via deltalake + polars with validated write mode
-  > Rename EntityDecomposer -> PayloadExpander, decompose() -> expand(), targets -> outputs
-  > Update both streaming.__init__ and streaming.nodes.__init__ public exports
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-### streaming/compiler
-- **streaming/compiler:** teach compiler to resolve IntoSink nodes<br>
-  > Add CompiledStorageSink to _plan: holds the IntoSink node and its
-  > pre-fetched streaming.sinks.<name> config section
-  > Add terminal_storage_sinks field to CompiledPlan (default empty dict
-  > keeps all existing tests green)
-  > Refactor _build_terminal_sinks and all branch builders to return
-  > (kafka_sinks, storage_sinks) tuple in a single walk — no duplicate
-  > traversal
-  > Add _build_storage_sink: resolves config by node.name or passes {}
-  > when name is empty (self-configured sinks)
-  > Add validate_storage_sinks phase: reports a clear error for every
-  > named IntoSink whose streaming.sinks.<name> section is absent
-  > Wire validate_storage_sinks into the compiler pipeline
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **streaming/compiler:** add Decompose shape and structural validation<br>
-  > Import Decompose in validate.py
-  > Add RECORD to _node_input_shape for Decompose — enforces that it
-  > receives individual events, not batches
-  > Add Decompose: StreamShape.RECORD to _FIXED_OUTPUT_SHAPES — its
-  > output feeds the Router as per-type records
-  > Add structural check in _validate_shape_sequence: Decompose must be
-  > immediately followed by a Router; clear error message when it is not
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-### streaming/bytewax
-- **streaming/bytewax:** wire IntoSink nodes to Bytewax output operators<br>
-  > Add handlers/storage.py: _StorageSinkPartition wraps loom SinkPartition,
-  > extracting payload from Message envelopes; _StorageDynamicSink calls
-  > node.build_partition(config, worker_index, worker_count) once per
-  > Bytewax worker at startup; _apply_into_sink registers the DynamicSink
-  > via bw_output for any IntoSink node found in the compiled plan
-  > Register IntoSink in _NODE_HANDLERS dispatch map (dispatcher.py) so
-  > _wire_process routes any IntoSink node to _apply_into_sink
-  > Add IntoSink pass-through in _execute_router_node (routing.py)
-  > consistent with the IntoTopic/Drain pattern for inline Router execution
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-
-
-
-
-## ♻️ Refactor
-### streaming
-- **streaming:** improve _SQLAlchemyTablePartition with typed columns and pool config<br>
-  > Extract _require_sa_url, _sa_engine_kwargs, _sa_type_for, _sa_table_from_struct,
-  > _structs_to_rows helpers for readability and single responsibility
-  > Map Python types to SA column types (_sa_type_for) with Optional unwrapping
-  > and collection → JSON fallback; mirrors _SCALAR_TYPE_MAP from introspection.py
-  > Mirror SessionManager pool defaults: pool_pre_ping, echo, pool_size,
-  > max_overflow, pool_timeout, pool_recycle, connect_args from config
-  > Replace msgspec.structs.asdict cast hack with direct call via _structs_to_rows
-  > Drop connection_string fallback — config contract is url only
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **streaming:** merge sink config from dsl and yaml
-- **streaming:** move table sink into package
-- **streaming:** resolve table sink config via context
-- **streaming:** enforce typed table sink config
-
-
-
-## ✅ Tests
-### streaming
-- **streaming:** add IntoTable SQLAlchemy integration tests against SQLite<br>
-  > Co-Authored-By: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-- **streaming:** cover resource manager session cache
-
-
-
-## 🔖 Other
-- Fix Bytewax step flat_map tests
-- Refactor streaming validation helpers<br>
-  > --------
-  > Co-authored-by: Claude Sonnet 4.6 <noreply@anthropic.com>
-
-
-
-
-# 🚀 Release 0.7.0 ([#25](https://github.com/the-reacher-data/loom-py/pull/25)) ([`0d8941a`](https://github.com/the-reacher-data/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
-
-
-## ✨ Features
-### config
-- **config:** add StructBinder and migrate streaming binding resolution<br>
-  > Introduces StructBinder in core/config/binder.py — a Strategy that
-  > injects constructor arguments from a config mapping via msgspec.convert,
-  > covering primitives, Literal constraints, and LoomFrozenStruct subclasses.
-  > Migrates streaming _instantiate_binding to use it, removing ~30 lines of
-  > private helpers and adding typed ConfigError on resolution failures.
-
-- **config:** add ConfigContext for typed section extraction and binding resolution<br>
-  > Single entry-point for runner and bootstrap code to read config:
-  > section() extracts typed sub-trees, bind() injects constructor args
-  > from a config path + overrides, resolve() materializes ConfigBinding
-  > declarations. Accepts an optional StructBinder for strict-mode control.
-
-
-
-## 🐛 Fixes
-### core
-- **core:** clean async bridge timeout and celery typing
-
-### etl
-- **etl:** align missing storage error with config contract
-
-
-
-
-## ♻️ Refactor
-### model
-- **model:** migrate public config structs to LoomFrozenStruct
-
-### streaming
-- **streaming:** clean up _instantiate_binding before extraction<br>
-  > Replace mutable dict() + .update() with a single dict unpacking
-  > Remove the dead param.annotation fallback (get_type_hints already
-  > resolves all forward refs; the fallback silently passed strings to
-  > _is_struct_annotation which always returned False)
-  > Extract _SKIP_KINDS constant to name the variadic-parameter guard
-  > Raise ConfigError instead of TypeError for missing required struct
-  > params (semantically a config error, not a type error; both are
-  > caught by the enclosing _resolve_binding handler so no behaviour
-  > change in streaming)
-  > All 7 binding tests pass.
-
-
-### core
-- **core:** homogenize config and runner boundaries
-- **core:** add runner and compiler protocols
-- **core:** apply runner lifecycle protocols
-- **core:** harden runner lifecycle abstraction<br>
-  > shutdown_runner/flush_runner now catch and log exceptions instead of
-  > propagating, preserving the original exception when called from finally
-  > blocks; contract updated in docstrings and covered by new tests
-  > CompilerProtocol drops @runtime_checkable — no production isinstance
-  > usage existed; Protocol remains valid for static typing
-  > StreamingRunner.prepare_run() calls shutdown_runner(self) before
-  > overwriting self._shutdown, preventing resource leaks on double calls
-  > _build_backend_options extracted from loom.celery.config into
-  > loom.core.async_bridge.build_backend_options, eliminating duplication
-  > between the Celery and streaming domains
-  > _CeleryAsyncRuntime._signals_connected ClassVar removed; the
-  > module-level _SIGNALS_CONNECTED flag is the single source of truth
-  > for the process-level signal guard
-  > ETLRunner.flush() delegates to ETLExecutor.flush(), which checks
-  > SupportsFlush via isinstance instead of getattr duck-typing
-  > TypeVars in compiler.py renamed to _RequestT/_PlanT to signal they
-  > are implementation details of the Protocol, not public API
-
-
-### etl
-- **etl:** make flush an optional runner capability
-
-### celery
-- **celery:** adopt runner shutdown helper
-- **celery:** replace _SIGNALS_CONNECTED sentinel with dispatch_uid<br>
-  > Eliminates the module-level mutable boolean that violated the no-global-
-  > mutable-state architecture rule. Idempotency is now handled by Celery's
-  > dispatch_uid mechanism: disconnect+connect on each call ensures the most-
-  > recently registered closure is always active, so a second bootstrap_worker
-  > call wires up fresh dependencies rather than leaving stale closures from
-  > the first call.
-  > This is strictly better than the sentinel: no global state, no race
-  > condition between threads calling bootstrap_worker concurrently, and
-  > correct closure replacement when called multiple times in tests.
-
-
-### rest
-- **rest:** use observability config directly
-
-
-
-
-
-
-
-# 🚀 Release 0.6.0 ([#22](https://github.com/the-reacher-data/loom-py/pull/22)) ([`5146569`](https://github.com/the-reacher-data/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
-
-
-## ✨ Features
-### core
-- **core:** add unified ObservabilityRuntime<br>
-  > Introduces the core observability package: LifecycleEvent, LifecycleObserver
-  > protocol, ObservabilityConfig, and ObservabilityRuntime as a single fan-out
-  > engine replacing the fragmented per-module observer wiring. Adds
-  > StructlogLifecycleObserver, OtelLifecycleObserver, NoopObserver, and
-  > PrometheusLifecycleAdapter (with Pushgateway support for ETL batch jobs).
-  > Backward-compat re-exports (safe_observe, notify_observers) kept for the
-  > streaming composite observer until the legacy cleanup commit.
-
-
-
-## 🐛 Fixes
-### observability
-- **observability:** restore default bootstraps
-
-### rest
-- **rest:** correct camel-to-snake conversion for acronyms in filter fields
-
-### streaming
-- **streaming:** propagate trace ids through bytewax paths
-- **streaming:** keep input trace ids through the micro
-- **streaming:** bridge otel trace ids from messages
-
-
-## 📖 Documentation
-- align yaml config and dummy repo links
-- restore dummy repo urls
-- fix markdown links for streaming dummies
-
-### prometheus
-- **prometheus:** update KafkaPrometheusMetrics docstring metric names
-
-
-
-## ♻️ Refactor
-### observability
-- **observability:** simplify otel log correlation
-- **observability:** simplify otel exporter imports
-- **observability:** expose ObservabilityRuntime in public API and clean architecture debt<br>
-  > Export ObservabilityRuntime and LifecycleStatus from loom.core.observability package
-  > Compute dict(meta) once in span() instead of three separate allocations
-  > Replace _SIGNALS_CONNECTED module-level global with ClassVar on _CeleryAsyncRuntime
-  > Add RuntimeError to bootstrap_worker Raises docstring
-  > Fix TraceIdMiddleware docstring example (removed spurious ObservabilityRuntime reference)
-  > Add missing observability_runtime param to _make_handler docstring
-
-- **observability:** unify runtime across services
-- **observability:** clean up dead code and docs
-
-### streaming
-- **streaming:** migrate to unified ObservabilityRuntime<br>
-  > Replace StreamingObservabilityConfig and the manual observer construction
-  > in _load_observability_runtime() with ObservabilityRuntime.from_config().
-  > Observability config now lives under streaming.runtime.observability in YAML,
-  > eliminating the separate streaming.observability section.
-  > Delete src/loom/streaming/_observability.py (StreamingObservabilityConfig)
-  > Delete src/loom/streaming/observability/ directory (old observer stack)
-  > Add observability: ObservabilityConfig field to BytewaxRuntimeConfig
-  > StreamingRunner.from_config() calls ObservabilityRuntime.from_config() directly
-  > StreamingTestRunner defaults to ObservabilityRuntime.noop(); callers pass
-  > observability_runtime= explicitly when needed
-  > Update tests to use new config shape and ObservabilityRuntime([observer])
-
-- **streaming:** replace KafkaStreamingObserver with LifecycleEvent/TRANSPORT<br>
-  > Eliminates the parallel KafkaStreamingObserver protocol hierarchy (NoopKafkaObserver,
-  > StructlogKafkaObserver) and models all Kafka transport events as LifecycleEvent with
-  > Scope.TRANSPORT. KafkaPrometheusMetrics now implements the LifecycleObserver protocol
-  > via a single on_event() dispatcher instead of four typed callback methods.
-
-- **streaming:** preserve trace lineage across boundaries
-
-### prometheus
-- **prometheus:** add KafkaMetricName enum and drop loom_ prefix<br>
-  > Extracts Prometheus metric names into a public KafkaMetricName StrEnum so
-  > callers can reference metric names without magic strings. Removes the loom_
-  > namespace prefix from all four Kafka instruments (produced_total,
-  > consumed_total, encode_duration_seconds, decode_duration_seconds).
-
-- **prometheus:** drop loom prefix from lifecycle metrics
-
-### rest
-- **rest:** use core observability runtime
-- **rest:** read prometheus from observability config
-
-### celery
-- **celery:** adopt async bridge and runtime config
-
-### etl
-- **etl:** make spark pytest plugin opt-in
-
-
-
-## ✅ Tests
-### kafka
-- **kafka:** update metric name assertions after loom_ prefix removal
-
-### observability
-- **observability:** cover lineage and runtime branches
-
-### integration
-- **integration:** add in-memory REST, observability, and bootstrap integration tests
-
-### etl
-- **etl:** cover prometheus flush on runner shutdown
-
-
-## 🛠 Chores
-### deps
-- **deps:** bump click to 8.3.3
-
-
-
-
-# 🚀 Release 0.5.0 ([#20](https://github.com/the-reacher-data/loom-py/pull/20)) ([`70f7cf8`](https://github.com/the-reacher-data/loom-py/commit/70f7cf85275fcc1f590e06f980dfac91cad50893))
-
-
-## ✨ Features
-### core
-- **core:** add shared expression routing primitives
-
-### streaming
-- **streaming:** add process DSL and routing
-- **streaming:** add kafka transport and observability
-- **streaming:** allow task resource kwargs
-- **streaming:** add scoped dependency nodes
-- **streaming:** make tasks configurable
-
-### config
-- **config:** add declarative config bindings
-
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.4.0 ([#18](https://github.com/the-reacher-data/loom-py/pull/18)) ([`09e5aa3`](https://github.com/the-reacher-data/loom-py/commit/09e5aa340f88e0488daca2bf10320aad7aebbe1d))
-
-
-## ✨ Features
-### etl
-- **etl:** add IntoHistory builder and SCD Type 2 domain contracts
-
-
-
-
-
-
-
-
-
-
-
-# 🚀 Release 0.3.0 ([#14](https://github.com/the-reacher-data/loom-py/pull/14)) ([`ef414c5`](https://github.com/the-reacher-data/loom-py/commit/ef414c5bfd303296af450840318dfbe9d301e5d1))
-
-
-## ✨ Features
-### config
-- **config:** add cloud URI support and pluggable resolver extension point<br>
-  > Add fsspec as a hard dependency of loom[config]
-  > load_config() now accepts s3://, gs://, abfss://, r2:// URIs via fsspec
-  > Add ConfigResolver protocol for pluggable ${prefix:key} resolution at
-  > parse time (enables SSM, Key Vault, etc. without baking secrets into images)
-  > Resolver registration is idempotent; resolvers are evaluated at job startup
-  > so secret rotation takes effect on the next run
-  > Migrate loom.etl.runner.config_loader to use core load_config, removing
-  > the parallel OmegaConf implementation
-  > ETL _load_yaml inherits cloud URI and resolver support transparently
-
-
-### etl
-- **etl:** add FileLocator with explicit alias API for file routes<br>
-  > Introduces `FileLocator` protocol and `MappingFileLocator` so that
-  > `FromFile.alias("name")` / `IntoFile.alias("name")` specs resolve at
-  > runtime through `storage.files` config rather than hard-coded URIs.
-  > `FileLocation` / `FileLocator` / `MappingFileLocator` in `storage/_file_locator.py`
-  > `StorageConfig.to_file_locator()` returns `MappingFileLocator | None`
-  > (None when `files` is empty — no conditional needed at call sites)
-  > `FromFile.alias()` / `IntoFile.alias()` classmethods set `is_alias=True`
-  > on the emitted spec
-  > `is_alias: bool` added to `FileSourceSpec` and `FileSpec`
-  > Polars and Spark backends resolve aliases via injected `file_locator`
-  > Both providers wired: `file_locator = config.to_file_locator()`
-  > Full test coverage across io, storage, and backend layers
-
-
-
-## 🐛 Fixes
-### observability
-- **observability:** honor missing table policy for record store writers
-
-
-## 📖 Documentation
-### etl
-- **etl:** keep only user guide and drop refactor docs
-- **etl:** expand ETL documentation and update directory table<br>
-  > Add dummy-loom-etl companion repo link in README and etl guide
-  > Expand README subpaths table with loom.etl and loom.core.config entries
-  > Add FileLocator/alias API, cloud config URI, and ConfigResolver sections to etl guide
-  > Add loom.etl.backends (polars + spark) to etl.rst API reference
-  > Add loom.core.config to core.rst API reference
-
-
-
-
-## ♻️ Refactor
-### stepsql
-- **stepsql:** delegate SQL execution to backend readers
-
-
-
-
-
-# 🚀 Release 0.2.1 ([#12](https://github.com/the-reacher-data/loom-py/pull/12)) ([`87f7d1f`](https://github.com/the-reacher-data/loom-py/commit/87f7d1f1eb1ccde71d0aca1c5584b83317e30707))
-
-## ✨ Features
-
-### logger
-- **logger:** support per-logger levels from config<br>
-  > `LoomConfig` now accepts a `loggers` mapping to override the log level per named logger. Resolves `structlog` / stdlib incompatibility when mixing loom-managed and third-party loggers.
-
-### repository
-- **repository:** generalize main repo registration for loom structs<br>
-  > `repository_for` is now importable from `loom.core.repository` (top-level). The SQLAlchemy-specific import path still works but is no longer the canonical one.
-
-## 🐛 Bug Fixes
-
-### rest
-- **rest:** serialize pagination envelopes in camel case<br>
-  > `PageResult` and list-envelope responses were serialized in snake_case. All envelope fields now follow the camelCase contract of the HTTP layer.
-- **rest:** support loom structs in autocrud tests<br>
-  > Auto-CRUD route generation was not exercising the `msgspec.Struct` code path in integration tests.
-
-### prometheus
-- **prometheus:** expose metrics at exact path<br>
-  > Metrics endpoint was registered with a trailing-slash variant that did not match the documented `/metrics` path.
-
-### docs
-- **docs:** fix RTD build failure, logo and docs examples (#10, #11)<br>
-  > Mock `starlette`, `celery`, `kombu`, `redis` in `autodoc_mock_imports`. Logo resized to natural proportions with dark-mode safe background. Status badges added to index. Rule/Compute examples updated to named predicates.
-
----
-
-# 🚀 Release 0.2.0 ([#9](https://github.com/the-reacher-data/loom-py/pull/9)) ([`2f669ab`](https://github.com/the-reacher-data/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
-
-## ✨ Features
-
-### cache
-- **cache:** aiocache gateway with auto-inferred invalidation specs<br>
-  > CachedRepository wraps any repository with read-through/write-through caching. ONE_TO_MANY depends_on specs are auto-generated from field annotations — no explicit declaration needed. Explicit depends_on always wins.
-
-### celery
-- **celery:** production-ready Celery integration layer<br>
-  > CeleryJobService, persistent worker event loop, trace propagation, eager fallback, and task_default_queue routing so callbacks land on the correct consumed queue. bootstrap_worker compiles use cases, repositories, and registers Celery tasks in a single call.
-
-- **celery:** worker job discovery from modules or manifest<br>
-  > bootstrap_worker discovers and registers Job classes automatically from module include paths (mode: modules) or from a typed WorkerManifest (mode: manifest). WorkerManifest replaces scattered JOBS/USE_CASES/INTERFACES module attributes with a single typed contract.
-
-- **celery:** interfaces= and use_cases= on bootstrap_worker<br>
-  > Callbacks that call ApplicationInvoker need matching use-case keys compiled in the worker. interfaces= extracts use-case types from RestInterface route declarations (including AutoCRUD-generated ones). use_cases= handles non-AutoCRUD scenarios. Both can be combined with discovery mode.
-
-### core
-- **core:** typed repository abstractions and SQLAlchemy backend<br>
-  > Async repository protocol (RepositoryRead, RepositoryWrite, RepoFor) backed by SQLAlchemy 2.0 async session. Struct-based model system using msgspec.Struct as the single source of truth — models compile to SA mapped classes at startup via compile_all(). count() and UPDATE RETURNING included as first-class operations.
-
-- **core:** use-case DSL with field refs, compute, rules and typed markers<br>
-  > Declarative use-case definition via Input, Load, LoadById, Exists, Compute and Rule markers. Signature inspection runs once at compile time; RuntimeExecutor drives execution from an immutable ExecutionPlan. No per-request reflection.
-
-- **core:** ApplicationInvoker and named use-case registry<br>
-  > Use cases and job callbacks invoke other use cases by type through ApplicationInvoker without direct coupling. A named registry maps use-case keys to compiled instances at bootstrap, providing a stable cross-invocation contract.
-
-- **core:** compiled model artifact and cache entity keys<br>
-  > compile_all() produces a typed CompiledCore artifact exposing stable entity keys used by the cache layer for deterministic repository-level invalidation across reads and writes.
-
-- **core:** executor skips UoW for read-only use cases and GET routes<br>
-  > UseCase.read_only=True and all GET routes bypass UoW.begin/commit, removing at minimum one BEGIN+COMMIT round-trip from every read request on PostgreSQL.
-
-### job
-- **job:** async job domain model and orchestration primitives<br>
-  > Job[ResultT] base class with Celery routing ClassVars. JobHandle / JobGroup with dual-mode waiting (Celery + inline). JobCallback lifecycle with on_success/on_failure. Dispatch is transactionally safe — jobs flush on UoW commit and are cleared on rollback.
-
-### observability
-- **observability:** trace_id propagation and Prometheus adapter<br>
-  > trace_id injected into every request context and propagated to job callbacks. MetricsAdapter protocol emits execution events; PrometheusAdapter records latency histograms and error counters with low cardinality labels.
-
-### projection
-- **projection:** compiler-driven memory/SQL routing<br>
-  > Projections are source-agnostic at declaration time. The backend compiler decides at compile_all() whether each projection runs in-memory (relation already loaded in the active profile) or via SQL. Users declare only CountLoader, ExistsLoader, or JoinFieldsLoader — no source= parameter. Internal _Memory* and _Sql* loaders are synthesized at compile time.
-
-### rest
-- **rest:** AutoCRUD and FastAPI adapter<br>
-  > RestInterface.auto=True generates full CRUD routes at class definition time via build_auto_routes(). OpenAPI contracts expose query params, pagination defaults, and decoupled CreateInput/UpdateInput write DTOs. Discovery engine mounts all declared interfaces at bootstrap.
-
-## 📖 Documentation
-
-- Sphinx documentation platform with full public guides<br>
-  > Quickstart, use-case DSL reference, AutoCRUD guide, Celery integration guide (job definition, dispatch, callbacks, YAML reference, bootstrap options, ApplicationInvoker, Docker-compose stack), and dummy-loom examples-repo walkthrough. Deployed to Read the Docs.
-
-## ⚡ Performance
-
-### engine
-- **engine:** UPDATE RETURNING replaces SELECT + flush + refresh<br>
-  > SQLAlchemyUpdateMixin.update() issues a single UPDATE ... RETURNING round-trip. Server-side onupdate expressions are pre-computed at init time and injected into the SET clause automatically.
-
-### repository
-- **repository:** single-query total count for offset pagination<br>
-  > list_with_query with PaginationMode.OFFSET issues a single SELECT COUNT(*) instead of a separate full-table scan, eliminating one round-trip per paginated list operation.
+## [11.1.0](https://github.com/MassiveDataScope/loom-py/compare/v11.0.1...v11.1.0) (2026-12-09)
+
+
+### Features
+
+* **cache:** `CacheGateway.take(key, type=...)` returns a stored value and deletes its key, so that of several concurrent calls one gets the value and the rest get `None`: the read for single-use entries such as a refresh token or an authorization code. On Redis it is one `GETDEL` (Redis 6.2 or later), atomic across processes; on any other backend it is a read followed by a delete, and only the caller whose delete removed the key keeps the value. `type=` converts as in `get_value`. ([#697](https://github.com/MassiveDataScope/loom-py/pull/697))
+
+## [11.0.1](https://github.com/MassiveDataScope/loom-py/compare/v11.0.0...v11.0.1) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* **prefect:** Run notification hooks on Prefect 3 `on_crashed` as well as `on_failure`. An entry with `on_failure: true` and no `on_crashed` reports crashes. Crashes leave schedules active. The hooks run in the flow process. Use a Prefect server automation for crashes before the flow loads or that kill its process, including OOM and ECS `SIGKILL`. Set `on_crashed: false` where another channel reports crashes. ([#639](https://github.com/MassiveDataScope/loom-py/pull/639))
+* **prefect:** Reject empty flow or deployment names and names containing `/` with `ValueError` at flow creation. Prefect already rejected `/` in flow names. Reject notification flags other than booleans or their text forms with `ValueError`; they formerly read as `false`. In YAML, reject a non-string or empty `etl:` with `ConfigError`; previously it was converted or replaced by the file name. ([#639](https://github.com/MassiveDataScope/loom-py/pull/639))
+
+
+### Features
+
+* **prefect:** several deployments may group under one flow, e.g. `orders-ledger/daily` and `orders-ledger/replay-model-by-day`. `etl_flow`, `build_etl_flow`, `backfill_flow` and `maintenance_flow` take `deployment=`; a YAML declaration sets `flow:` and `deployment:`. `etl:` with either is a `ConfigError`, and so are `deployment:` without `flow:` and `flow:` alone differing from the file name or the `etls:` key. The deployer registers the deployment under its own name, tagged with the flow and `deployment:<flow>/<deployment>`. Its entrypoint attribute is `<flow>__<deployment>` with `-` replaced, and its correlation ids, manifests and backfill chunk ids start with `<flow>__<deployment>`, so two deployments of one flow never resume each other's steps. Grouped names are words of letters and digits joined by single hyphens, so no two grouped keys collide; anything else raises `ValueError` when the flow is built (a `ConfigError` in YAML). An `etls:` entry next to `flow:` and `deployment:` is keyed by the deployment or `<flow>/<deployment>`. `trigger.after` is checked when read, by Prefect's rules only, so it may still name a deployment loom did not build. A classic name containing `__` still shares its key with the matching grouped pair; keep `_` out of classic names. `FlowIdentity`, exported from `loom.prefect`, holds both names and the names derived from them; `ETLFlowMeta` gains `deployment` and `identity`, and `NotifyEvent` gains `deployment` and `label`, which the hooks fill and which heads Slack posts and SNS subjects. `NotifyFilter`, exported from `loom.prefect.notify`, holds a notifier's state flags; Slack and SNS take one as `notify_filter`. A flow without `deployment`, or with one named after the flow, keeps every name, tag, notification text and correlation id it had. ([#639](https://github.com/MassiveDataScope/loom-py/pull/639))
+* **prefect:** a `notifications` entry takes `on_crashed` (`SlackNotifier` and `SnsNotifier` too); unset, it follows `on_failure`, and `false` leaves crashes to a Prefect server automation. `on_failure`, `on_completion` and `on_crashed` accept a boolean written as text (`"false"`), as an `${oc.env:...}` value arrives; any other value is a `ValueError`. ([#639](https://github.com/MassiveDataScope/loom-py/pull/639))
+
+## [11.0.0](https://github.com/MassiveDataScope/loom-py/compare/v10.7.1...v11.0.0) (2026-11-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** `create_kernel` now runs `kernel.factory.verify()` before returning. Before: a use case with a missing binding, a dependency cycle or a main model with no repository failed at its first invocation. Now: it fails at start-up with `BootstrapError`, caused by `DependencyGraphError` (naming the path) or `UnservedModelError`. **Migration:** register required ports in a module passed to `create_kernel`; handle start-up failure where the kernel is created rather than waiting for the first invocation. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **core:** `RuntimeExecutor.bind_agent_resolver`, `bind_mcp_resolver`, their constructor arguments, and `create_kernel(agent_resolver=, mcp_resolver=)` require an `ExecutionResolver` with `resolve(declaration, annotation)`. Before: positional `(name, identity)` or `(server, include, identity)` callables emitted `DeprecationWarning`. Now: they raise `TypeError`. **Migration:** wrap the resolver in an object implementing `resolve` and read the execution identity when the returned handle is called. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **rest:** `LoomRestAdapter.handle(use_case, request)` and the `loom.core.transport.LoomAdapter` protocol take the use case **class** and build it inside its execution, as every other entry point does: `LoomRestAdapter(executor, *, factory, error_mapper=None)` runs `executor.run(use_case, factory=factory, params=..., payload=..., identity=current_identity())`, so constructor ports, `Caller()` and per-execution adapters are injected by the container, as the request's caller. `AdapterRequest.dependencies` is removed: repositories for `LoadById` / `Load` / `Exists` come from the executor's repository resolver (the kernel's executor resolves them from the container). **Migration**, one line per route: `LoomRestAdapter(executor)` → `LoomRestAdapter(kernel.executor, factory=kernel.factory)`, and `await adapter.handle(CreateUser(repo=users), AdapterRequest(params=p, dependencies={User: users}))` → `await adapter.handle(CreateUser, AdapterRequest(params=p))`, with `users` bound in the container. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **di:** a sealed container refuses every change. A composed application's container is sealed once it has started; `register`, `register_default`, `register_instance` and `register_repo` on it (through `Application.kernel.container`, `WorkerBootstrapResult.container` or any container after `seal()`), and a `UseCaseFactory` over a sealed container that does not read constructors as loom builds a use case, raise `loom.core.di.ContainerSealed` (a `ResolutionError`) naming the key and change nothing. `register_default` raises even when the key is already bound, and its check and binding are now one locked step. **Migration:** move a `register*` made after start-up (`application.kernel.container.register(Port, Impl)`, `worker.container.register(...)`) into a module passed to the application (`create_app(..., modules=[...])`, `compose_application(..., modules=...)`); to reconfigure, build a new container (in tests, a new application). ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **di:** sealing a container freezes its execution kinds. Before: a resolver could be bound after start-up. Now: after `seal()`, declaring a kind on `container.kinds` (`declare_type`, `declare_origin`, `refuse`) or binding its resolver (`container.kinds.bind`, `RuntimeExecutor.bind_agent_resolver`, `bind_mcp_resolver`) raises `ContainerSealed` and changes nothing. A singleton a lenient composition left unbuilt for an unbound `Agent()` or `Mcp()` kind therefore fails at every resolve; no resolver can be bound for it later. **Migration:** bind a resolver made after start-up (`application.kernel.executor.bind_agent_resolver(resolver)`) before the container is sealed: pass it to `create_kernel(agent_resolver=..., mcp_resolver=...)`, or let the composed application's AI phase bind it. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **core:** `create_kernel` refuses a module that binds a key the kernel binds itself (`loom.core.bootstrap.kernel.KERNEL_KEYS`: `UseCaseFactory`, `RuntimeExecutor`, `UseCaseRegistry`, `ApplicationInvoker`): it raises `BootstrapError` naming the module and the key, where the kernel used to replace that binding without a word. A composed application also refuses a module binding `UseCaseFactory`, with `ReservedBindingError`, as it already did for the other three. The container `create_kernel` returns stays unsealed, so a key can still be registered after it returns. **Migration:** drop the binding from the module; the kernel's own instance is the one served. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **engine (execution plan bindings):** `ExecutionPlan.agent_bindings` and `ExecutionPlan.mcp_bindings` are read-only properties derived from `ExecutionPlan.execution_bindings`; they are no longer constructor fields. **Migration:** `ExecutionPlan(agent_bindings=..., mcp_bindings=...)` → `ExecutionPlan(execution_bindings=...)` with `loom.core.execution.ExecutionBinding` entries for the `agent` and `mcp` kinds; reading the two properties is unchanged. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **execution, identity (one acting identity):** the identity a request runs as governs everything that request causes, for its whole life: nested executions, the tasks it starts (even those that outlive it), the jobs and callbacks it dispatches, row-level security and audit. `loom.core.identity` holds the one carrier: the caller, the deadline of its delegation, and the work (the execution) that fixed it. `current_caller()` (new) returns the caller, `None` for no caller, and `current_identity()` still returns `ANONYMOUS` for none. The new `loom.core.execution` package holds the execution's resources: an execution opens with `ExecutionContext.entered(identity, what="execution")` (`what` names the work in a switch report) and ends with its `close()`; `ended` says whether it was closed, and `execution_ended()` whether the current one was. `set_identity` inside an execution, or in a task it started, raises `loom.core.identity.IdentityFixed`. A transport installing a caller (the HTTP middleware, the job worker) never fixes it, so transports may nest. The only way to act as someone else is an explicit switch, which opens work of its own: `executor.run(UseCase, identity=X)`, `invoker.for_identity(X)` or `ExecutionScope(X)`, inside work or under a transport's caller alike. Outside work, a transport replacing a different caller (`set_identity`, e.g. from a FastAPI dependency) is logged as one, with `use_case="transport"`. A switch to the same subject with other roles or attributes keeps the delegation's deadline; another subject starts a delegation of its own. Each is logged at `WARNING` as `identity_switched` (`from_subject`, `to_subject`, `from_roles`, `to_roles`, `attributes_changed`, `use_case`, `trace_id`; never attribute values or credentials), with `from_subject=None` for a switch inside work that had no caller, and recorded on the current span (`loom.identity.switched_from`, `loom.identity.switched_to`). A switched identity never joins its parent's unit of work (`NestedIdentityMismatch`). **Migration:** replace `set_identity(X)` followed by a call inside a use case with `executor.run(UseCase, identity=X)` or `invoker.for_identity(X).invoke(...)`. An execution given no `identity` acts as the identity acting: the enclosing execution's, the transport's, or the one a task inherited; with nothing acting it has no caller (`current_identity()` reads `ANONYMOUS`, a `Caller()` raises `Unauthenticated`). A bare `ApplicationInvoker`, and `InlineJobService.run` / `CeleryJobService.run`, called from a route act as the request's caller; called with nothing acting they have no caller (they used to pass `ANONYMOUS`). **Migration:** where a nested use case must not run as the caller, replace `invoker.invoke(UseCase, ...)` with `invoker.for_identity(system_identity).invoke(UseCase, ...)`. A task that outlives its execution keeps acting as its caller (`execution_identity()`, `Caller()`, `current_identity()`, row-level security), but the execution's resources are gone: a `REQUEST` binding or `ExecutionContext.get` / `store` raises `loom.core.execution.ExecutionClosed` (an `ExecutionRequired`) and logs an `execution_closed` warning with the guidance. `executor.run(UseCase)` from such a task acts as the same caller in an execution, unit of work, post-commit channel and `REQUEST` instances of its own, and `JobService.dispatch` from it goes out at once, detached, carrying the caller. Work awaited inside the execution (`gather`, `TaskGroup`, `asyncio.to_thread`) is unaffected. **Migration:** a background task that needs `REQUEST` bindings runs its work through `executor.run(UseCase)`, which opens an execution of its own. Delegation window: work a request causes acts as its caller for at most `identity.max_delegation_seconds` (default 3600) from the request's start. The composition reads it with `ConfigContext.positive_seconds` (new; `persistence.rollback_timeout` is read the same way, both checked against `loom.core.model.types.PositiveSeconds`): a value that is not a finite number above zero is a `ConfigError`. It sets it for the process with `loom.core.identity.configure_delegation(seconds)`, which refuses the same values (`inf`, `nan`, zero, negative) with a `ConfigError` naming `identity.max_delegation_seconds`. No constructor takes it, two kernels in one process share it, and a kernel built with `create_kernel` outside the composition uses the default. A caller always has a deadline: `set_identity(identity)` starts one (`now + window`, the HTTP request), `set_identity(identity, until=...)` resumes one (a job envelope, a queued dispatch), clamped to `now + window`, so a tampered or skewed deadline never extends past one window. Expiry is checked where work starts (an execution, a job, a callback, `ExecutionScope`, a queued dispatch's job: `loom.core.errors.DelegationExpired`, an `Unauthenticated`; `delegation_expired` warning), once at the start of every SQLAlchemy transaction (any store, row-level security or not), and by `execution_identity()` read from a task whose execution ended (an Agent or MCP handle); never by `current_identity()`, so work started before the deadline may finish. A queued inline dispatch run past its deadline fails as a job whose execution is refused, and its failure callback, acting as the same caller, is refused too. **Migration:** run long background work as a system identity, switching explicitly with `executor.run(UseCase, identity=...)`; a custom transport calls `set_identity(identity)`, which starts the delegation. Wire: the encoded identity in a job envelope gains `until`, the deadline of the caller's delegation (a Unix time), so a deadline never travels without a caller (the new `loom.core.identity.Delegation(caller, until)` value: `.encoded()` writes it, `Delegation.decoded(payload)` reads it; `encode_identity(identity)` keeps its shape and writes no `until`). Celery callback links carry `identity` too. A caller without `until` (a message queued by an earlier version, or built with `LambdaEvent.jobs`) gets `now + window` at the worker, so in-flight messages keep running after a deploy; an infinite, `nan`, `null`, non-numeric or out-of-range `until` has expired (`loom.core.identity.wire.EXPIRED`), and a non-finite deadline is encoded as `EXPIRED`, never as `null`. Links from earlier versions decode to no caller, so a callback declaring `Caller()` fails closed. **Migration:** nothing for loom's own job backends; a custom producer writes the identity with `Delegation.of(caller, until).encoded()`. Signatures: `encode_job_message(..., identity=)` also takes a `Delegation`, whose deadline it writes; `job_context(trace_id, identity)` reads it from the encoded identity. `loom.core.job.callback.notify(factory, callback_type, outcome, **arguments)` builds a callback and calls its hook for a `CallbackOutcome` (`SUCCESS`, `FAILURE`): the callback acts as the caller acting where it runs, which the inline dispatch and the Celery link install. `ExecutionScope(identity, what=...)` names what runs in the switch report. `loom.core.identity` adds `Acting` (the value behind the tokens of `set_identity` and `ExecutionContext.entered`; `Acting.resumed(delegation)` returns what queued work installs to resume a dispatcher's delegation, its deadline the sooner of the captured one and the caller's; `Acting.current().refuse_expired()` refuses a caller past its deadline), `Delegation` (`Delegation.of(caller, until)` keeps only an authenticated caller), `NO_DELEGATION`, `current_caller`, `configure_delegation`, `captured_delegation`, `IdentityFixed` (also in `loom.core.errors`) and `DEFAULT_MAX_DELEGATION_SECONDS`; `loom.core.identity.wire` adds `Delegation` and `EXPIRED`. A dispatched job captures the authenticated caller acting and its deadline (`loom.core.identity.captured_delegation()`) in every backend (inline, Celery, SQS); an anonymous caller is captured as no caller, as the wire always carried it. `RecordingJobService` records the same capture: `DispatchedJob.identity` is `Identity | None`, `None` for an anonymous caller. A dispatch with no caller runs the job with no caller inline as on Celery. A queued inline dispatch drained inside work acting as anyone but its dispatcher is refused (`IdentityFixed`). **Migration:** a test asserting `DispatchedJob.identity == ANONYMOUS` asserts `DispatchedJob.identity is None`. `NoExecution` (singleton construction) acts as no one, fixed: a singleton built lazily inside a request reads `ANONYMOUS`, never that request's caller, and cannot install one. **Migration:** a singleton that needs the caller becomes a `REQUEST` binding, or the use case declares `Caller()`. Known limits: a caller revoked after its request started keeps acting for the work it caused until the window ends (no revocation check); the identity and deadline in a job envelope are not signed; deadlines compare wall clocks across processes; the transaction check covers SQLAlchemy ORM sessions, not `manager.engine` or Core connections. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai (call-time handles):** an `Agent()` or `Mcp()` handle, and the `mcp()` and `sql()` grant views an agent handle returns, hold no identity. Every call acts as the execution identity of that moment (`execution_identity()`), so one handle serves each caller as itself. A handle kept by a task that outlives its request keeps acting as that request's caller until the delegation deadline. After it, every call raises `Unauthenticated` (`delegation_expired`) before reaching the model, the MCP server or the database. Called outside any execution, a handle raises `ExecutionRequired`. **Migration:** call a handle only inside an execution (a use case, job, callback or agent run); a script that drove one outside wraps the calls in `with ExecutionScope(identity):`. An adapter or factory may declare `Agent()` or `Mcp()` as a constructor default; a singleton one is built at start-up, and by a standalone `create_kernel(agent_resolver=..., mcp_resolver=...)` given `ExecutionResolver`s. Each declaration resolves to one handle, built on its first resolve; the `Mcp()` handle looks its server's grant up on every call. A server that no `Mcp()` declaration reached at start-up raises the new `AgentRunErrorCode.MCP_SERVER_NOT_GRANTED` (authorization class), and so does `AgentRuntime.use_case_mcp_grant(server)`, which returned `None` for it before. It still returns `None` for a server tolerated as unreachable, whose calls keep raising `TOOL_UNAVAILABLE`. A caller with no subject keeps `UNAUTHORIZED`, on the `Mcp()` handle too (its `tools()` included), before the grant is looked up, so it never learns whether a server is granted or reachable, and no call is made. **Migration:** code testing `use_case_mcp_grant(server) is None` for a server no declaration reached catches `AgentRunError` with `MCP_SERVER_NOT_GRANTED` instead. An agent run (`run`, `run_stream`) is an execution acting as the run's caller: tools, hooks and marker handles inside it read that caller from `execution_identity()`. The guard of a hand-driven `native()` run opens no execution: it acts as the identity acting where it is entered, no longer the caller of `native()`. Entered outside any execution it raises `ExecutionRequired`; entered past the caller's deadline it raises `DelegationExpired`, so a retained carrier never re-pins its builder. A run for another subject than the one acting is logged as an `identity_switched`, like `ExecutionScope`. The agent HTTP and A2A endpoints open no execution of their own. The A2A `message/stream` response sends heartbeats from when the run starts, as the HTTP stream does, so none is sent while the run loads its conversation (admission refuses at once and never waits). **Migration:** drive a `native()` carrier inside an execution, for example `with ExecutionScope(identity):` around the run. Every agent tool checks the identity acting where it runs (`execution_identity()`), not the caller its dependency bundle was built for. A `NativeAgent` kept past its caller's delegation raises `Unauthenticated` at the first tool call and runs no tool. Driven outside any execution it raises `ExecutionRequired`, and driven by an execution acting as no one it is refused with `UNAUTHORIZED`. The tools of a carrier driven inside another caller's execution act as that caller: the tool span's subject, the `sql` roles and the use case a `usecase` tool invokes. The check is `loom.ai.errors.require_authenticated(who)`: the identity of the execution in progress, refused outside one (`ExecutionRequired`), past its deadline (`DelegationExpired`) or unauthenticated (`UNAUTHORIZED`). `loom.core.execution.live_execution_identity()` returns that identity with the deadline checked in the same read. The AI dependency bundle needs only `container`. `usecase` tools, the output hook and the conversation loader resolve the container's `ApplicationInvoker` and act as the identity acting in the run's execution. `AgentDeps` drops `identity`; an `identity` or `invoker` on a custom bundle is not read. Start-up refuses an agent declaring a hook (`ON_OUTPUT_INVOKER_MISSING`) or a loader (`CONVERSATION_INVOKER_MISSING`) when the container holds no `ApplicationInvoker`. **Migration:** drop `identity=` from `AgentDeps(...)`; a custom bundle or tool reads the caller with `execution_identity()`. **Migration (signatures):** `RuntimeExecutor.bind_agent_resolver`, `bind_mcp_resolver` and the `agent_resolver=` and `mcp_resolver=` arguments of `RuntimeExecutor` and `create_kernel` now require a `loom.core.execution.ExecutionResolver`, as described in the breaking change above. In the private `loom.ai.runtime._handle` module, the `agent_marker_resolver(runtime, ...)` and `mcp_marker_resolver(runtime, ...)` functions are replaced by the `AgentMarkerResolver` and `McpMarkerResolver` classes, which take the same arguments and accept both resolver shapes. Inside an execution, an identity passed to the legacy shape must be the execution identity, or `IdentityFixed` is raised. `_UnavailableMcpHandle` is removed. `loom.ai.runtime._grants.McpGrantView` and `SqlGrantView` lose their `identity=` argument. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** `HealthState` is a `StrEnum` (`OK`, `DEGRADED`, `UNAVAILABLE`) instead of a `Literal` alias. Its members compare and encode as the same strings, so `status == "ok"` and the `/health` JSON do not change; code that annotates a bare string as `HealthState` uses the members for a type checker. `HealthState.worst(states)` returns the worst of several states; a state that is no member (an engine reporting its own string) ranks as `UNAVAILABLE`, as the `/health` aggregate did before, instead of failing the probe. **Migration:** for a type checker, replace a string literal typed as `HealthState` (`"ok"`) with its member (`HealthState.OK`). ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai (private modules):** `loom.ai.runtime._hooks`, `_conversation` and `_bounded` merge into `loom.ai.runtime._turn`: `TurnCallbacks(plan, identity, interaction_id, conversation_id, invoker)` runs the conversation loader (`conversation()`) and the output hook (`events()`, `terminal()`), and builds both commands (`command()`, `hook_command()`). `CompiledOutputHook.step` and `CompiledConversation.step` name the step in logs and errors. The fixed client texts and the denial table live in `loom.ai.errors` (`HOOK_FAILED_MESSAGE`, `NO_TERMINAL_MESSAGE`, `DENIED_MESSAGE`, `DENIALS`). `loom.ai.runtime._health` merges into `_lifecycle` (`AgentHealth` is still exported by `loom.ai.runtime`). `loom.ai._roles.bound_query_roles` becomes `CompiledSqlCapability.roles_of(identity)`. In the pydantic-ai engine, `build_capabilities(plan)` drops `container`, `native_capability(capability)` drops `context`, `capability_deps` becomes `bundle_container` (read by the `sql` tool only) and `CapabilityDeps` is removed, `_failures.classify` becomes `Outcome.of`, and `loom.ai.runtime._grants.INTERRUPTED_CALL_CODE` is removed (`AgentRunErrorCode.MCP_CALL_INTERRUPTED` is the code). **Migration:** code importing these private names (tests patching them included) imports the new owner listed above. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **composition:** a composed application validates its container when it is sealed, after the job service, SQL and AI wiring, instead of right after its modules ran. When an `APPLICATION` provider fails and the job backend, the `sql` section, the SQS routing or an agent or MCP marker is also wrong, the latter's error (`JobBackendError`, `ConfigError`, `SQSQueueConfigError`, `AgentCompilationError`) now reaches the caller first; the provider's failure is still a `BootstrapError` wrapping the `ResolutionError`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **composition:** a composed application analyses its dependency graph at the end of registration, from its use cases, jobs and job callbacks (`Recipe.callbacks`), and refuses it with the path from the root: a key with no binding, a cycle, an `APPLICATION` binding holding a `REQUEST` one or a `Caller()`, an input marker (`Input()`, `Query()`, `LoadById()`, `Load()`, `Exists()`) as a constructor default, or a required constructor parameter of a use case, job or callback that names nothing the container serves. Each is a `BootstrapError` wrapping `loom.core.di.graph.DependencyGraphError` (a `ResolutionError`). A use case injecting an unbound key was refused by the factory's verification, as a bare `ResolutionError` reading `X injects p: K, which is not registered`, after the AI phase; it is now that `BootstrapError`, reading `X -> p: K: no binding is registered for it`, ahead of an agent or MCP marker refusal. A job callback injecting an unbound key, or `RepoFor[M]` for a model with no repository mapping, now fails start-up instead of its first run. `HttpTestHarness` still accepts both. A cycle of constructor parameters is refused; a loop through a call to another use case is not. A singleton holding `Caller()`, or a class with an input marker as a constructor default, used to start with the raw marker stored and only misbehaved when used; it now fails at start-up. A required parameter of a reached binding's class that names nothing servable is refused the same way (it failed at the binding's first build, Python leaving the argument out); `HttpTestHarness` only warns with `loom.core.di.errors.DependencyUnresolvable`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **di (behaviour change):** `Scope.REQUEST` (and `Scope.TRANSACTION`) means one instance per execution: everything one execution resolves shares it, and so do the tasks it creates while it runs (see the breaking note on closed executions); a nested execution (the invoker, an inline job) gets its own. Outside any execution each `resolve` still builds a fresh one. The executor builds the use case inside its execution, so the use case, its adapters and the post-commit drain share them. **Migration:** a `REQUEST` binding that relied on a fresh instance per `resolve` inside one execution (mutable per-call state) becomes a factory the caller calls, or keeps that state in method locals. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **di:** a class bound with `register(Port, Impl)` gets its required constructor parameters from the container (autowiring): a key, a `RepoFor[Model]` through the repository mapping, or an execution kind (`Caller()`, and `Agent()` / `Mcp()` once their resolvers are bound) resolved through its resolver. A class `Impl()` builds today is built as today; a parameter with a default is left to Python. An execution kind with no resolver bound fails the build naming the parameter and the kind, instead of handing the raw marker to the adapter. Resolution follows a closure compiled once per binding; a missing binding, an unmapped repository, an input marker or a cycle reached while compiling raises `loom.core.di.graph.DependencyGraphError` with the path. A singleton is built outside any execution (`NoExecution`), so a constructor reading the execution identity raises `ExecutionRequired`; a singleton whose provider returns `None` is built once. A required parameter annotated with a primitive, `typing.Any` (a class since Python 3.11) or a class nothing is bound under now raises `DependencyGraphError` naming the path instead of `TypeError`, and `validate()` re-raises it unwrapped rather than as "Failed to instantiate"; an unannotated one still gets Python's `TypeError`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **di:** a factory function bound with `register` or `register_default` gets its required parameters from the container, as a class gets its constructor's: `def gateway(client: HttpClient) -> Gateway: ...` then `container.register(Gateway, gateway)`. Its parameters are edges of the dependency graph, so start-up analysis refuses a missing binding, a singleton factory taking a per-execution binding, a cycle, an execution kind or an unannotated parameter with the path (`Desk -> gateway: Gateway -> client: HttpClient: ...`), and seal leaves unbuilt such a singleton nothing reaches. The `provider` parameter is typed `Callable[..., Any]`. A zero-argument function (`lambda: ...`), a bound method or any other callable is still called with no arguments and is opaque to the graph. A factory function with a required parameter used to fail with `TypeError` at its first resolve. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **composition:** start-up walks, for each root, every execution-kind declaration it reaches through the dependency graph: those of its own and its dependencies' constructor and factory parameters, and of the `execute()` of the root and of the use cases it reaches through call edges, each named by the path to the parameter. Each root is walked once and each node visited once. It runs at start-up only. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **di:** a composed application's seal builds its singletons with no execution: those its use cases, jobs and callbacks reach first, then every other `APPLICATION` binding, as `validate()` does. A singleton the graph reaches that declares an `Agent()`, `Mcp()` or other kind no resolver is bound for is refused at start-up with the path, as a `BootstrapError` wrapping a `DependencyGraphError`. `HttpTestHarness` defers the agent and MCP kinds instead: such a singleton warns with `loom.core.di.errors.DependencyWarning`, is not built, and is built by its first resolve once a resolver is bound. A singleton nothing reaches whose construction would be refused, or that declares an execution kind, is not built: it warns with `loom.core.di.errors.DependencyWarning` and fails with the reason when first resolved. `DependencyUnresolvable` is now a `DependencyWarning`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **di (behaviour change):** before seal, registering a key again drops only that key's built instance, and every binding's compiled construction is rebuilt once at its next resolve, so a binding built per execution or per resolve gets the new binding from then on. Every other built instance is kept, so a singleton already built that holds the old binding keeps it. After seal, a `register*` raises `ContainerSealed`. **Migration:** register every replacement (an override, a fake) before anything resolves the singletons that depend on it, for example in `Recipe.overrides` or a module passed to the application, instead of re-registering after a first resolve. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **engine (behaviour change):** each execution opens one execution context, and `RuntimeExecutor.run` builds the use case or job inside it, before `EXEC_START`: a constructor's `Caller()`, a per-execution adapter declaring `Caller()`, and the `Agent()` / `Mcp()` resolvers of `execute()` all read the identity of that execution, and a constructor failure raises as is with no runtime event. `ApplicationInvoker.invoke`, REST routes, `InlineJobService.run` and its inline dispatches, `CeleryJobService.run` and the job worker (Celery, Lambda) build through `executor.run`. A build failure is logged as `[FAIL] <UseCase>` with `error_kind="build"` and raised, with no runtime event (the execution never started). An inline dispatch whose job fails to build is therefore reported like a job whose `execute()` fails: logged, its `on_failure` callback run if any, and dropped, as the Celery worker does; it used to raise into the drain as a `PostCommitError`. `run(type)` executes the plan compiled for `type`, so the builder must return an instance of exactly that class. An execution leaves its context when it ends, so a use case that enters an execution (`ExecutionContext.entered`) and never closes it now makes that end raise `RuntimeError` (misuse) and closes the context. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **engine (steps):** `ComputeStep` and `RuleStep` are one class, `loom.core.engine.plan.CommandStep`; both old names stay as aliases of it, so `ComputeStep is RuleStep` and a compute step compares equal to a rule step with the same function. **Migration:** tell the two apart by the plan field holding them (`compute_steps` or `rule_steps`), not by type. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **engine (events):** `RuntimeEvent.status` is typed `loom.core.engine.events.Status | None` and `RuntimeEvent.error_kind` `loom.core.engine.events.Phase | None`, both string enums with the same values as before (`"success"`, `"failure"`, `"rule_failure"`, `"begin"`, `"build"`, ...). A plain string still works at run time; a type checker flags code building `RuntimeEvent(status="success")`. **Migration:** pass `Status.SUCCESS` (and the matching `Phase` member). ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **engine (logs):** every attempted execution logs exactly one line, its terminal outcome. The `[EXEC] <use case>` line logged when it started is gone (the `EXEC_START` event stays); log pipelines keyed on `[EXEC]` must key on `[DONE]` / `[FAIL]`. A run refused before its unit of work opens now logs one `[FAIL]` with `error_kind="begin"` where it logged nothing: a plan that fails to compile on demand, a caller past its delegation, a writer under a read-only execution, and a metrics adapter raising on the start event. With `debug_execution=True`, the `[STEP] <step>` lines are replaced by a `steps` field on the `[DONE]` or `[FAIL]` line, listing the steps run in order. A broken rule no longer logs its own `[RULE] <rule> failed: <field>: <message>` warning: the `[FAIL]` warning of a rule failure carries `broken_rules`, a list of `{"rule", "field", "message"}` entries, `rule` null for violations raised by `execute()` itself. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **engine (logs):** compiling a use case logs one info line with the fixed event `[BOOT] Compiled UseCase` and the fields `usecase`, `detected` (each marker parameter found, such as `"Input: CreateUser"`, `"LoadById: User by user_id"` or `"Agent('triage') -> triage"`), `computes`, `rules` and `steps`. It replaces the `[BOOT] Compiling UseCase: <name>`, `[BOOT]  - Detected ...`, `[BOOT]  - Validated <n> compute steps`, `[BOOT]  - Validated <n> rules` and `[BOOT]  - ExecutionPlan built (<n> steps)` lines. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **engine (errors):** an execution that declares `Caller()`, `Agent()` or `Mcp()` and carries no identity raises `loom.core.errors.MissingCaller`, an `Unauthenticated` naming the use case, the parameter and its marker (`"Report.execute declares 'caller = Caller()' but ..."`), kept as its `use_case`, `parameter` and `marker` attributes. A lookup error names the marker as written (`Load() User`, no longer `LoadById() User`). ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **execution:** `ExecutionKinds.resolve` raises `loom.core.execution.UnboundKind` (a `LookupError` carrying `.kind`) for a kind with no resolver bound; the no-resolver errors name the kind as `'agent'` or `'mcp'`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **engine:** a writing use case or job run under a read-only execution is refused with `UndeclaredStoreWrite` before it is built, so its constructor no longer runs first. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **use cases (behaviour change):** an `Agent()`, `Mcp()` or `Caller()` marker that reaches code unresolved (its class was built by a provider loom does not read, such as a lambda) raises `MarkerNotResolved` on its first attribute use, naming the marker and the remedy (let loom build the class), instead of failing later with a bare `AttributeError` on an anonymous object. `MarkerNotResolved` is an `AttributeError`, so `hasattr`, `getattr` with a default, copy, pickle and `inspect.signature` keep working, and the markers' own fields (`.name`, `.server`, `.include`) read as before. The three markers now have a readable `repr` (`Mcp('acme-crm', include=['find_*'])`). ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **composition:** `loom.composition.build` no longer re-exports `configure_job_service`, `reject_manifest_agents_without_ai_section`, `load_application_config` or `add_code_path`. A test that patched them there patches the module that calls them instead: `loom.composition.phases.configure_job_service`, `loom.composition.source.load_application_config` and `loom.composition.source.add_code_path`. The manifest-agents check has no patch target any more: it runs inside the AI wiring and raises `ConfigError`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** every entry point checks `Mcp()` declarations before `Agent()` ones, each in an error of its own: where both a server and an agent are unknown, start-up reports the servers (`MCP_MARKER_UNKNOWN`) first and the agents (`AGENT_MARKER_UNKNOWN`) once those are fixed. An entry point without agents (a Celery worker) used to report the agents first. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** `StateShape` computes its `defaults` (the decode of an empty object, read-only) when it is built, and `StateShape.resolve(agent, state)` returns the caller's state or those defaults. A run of a shape with a field lacking a default still raises `STATE_REQUIRED`; its message no longer quotes the validation error. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** the agent runtime refuses to start with `INVOKER_BOUND` when the container's `ApplicationInvoker` is bound to an identity (`AppInvoker.for_identity`), and with `USECASE_INVOKER_MISSING`, naming the agents, when a plan grants use cases and the container holds no invoker. Building a pydantic-ai engine for such a plan raises the same `USECASE_INVOKER_MISSING`; before, each tool call answered a refusal. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** `McpGrantView.tools()` (an agent handle's `mcp(server).tools()`) requires an authenticated caller inside an execution, as `call()` does. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** `AgentHealth.checks` is typed `Mapping[str, HealthState]`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** an interrupted MCP call through an `Mcp()` handle or an agent handle's `mcp()` view raises the session's own `McpCallInterrupted` (`MCP_CALL_INTERRUPTED`, unchanged), no longer a copy whose message is prefixed with `mcp server '<name>':`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** in a use case that declares both `Agent()` and `Mcp()`, the resolvers now run in declaration order, and a missing identity or an unbound resolver names the first-declared marker; before, agents always came first. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** start-up reads every `Agent()` and `Mcp()` the dependency graph reaches, not only those in a use case's `execute()`: one declared by an adapter, a factory or a constructor counts, from each use case, job and callback that reaches it. Its server is opened and its tool filter checked when the agent runtime starts, sharing the one session per server with every other declaration, and its agent is compiled on a Lambda jobs or event function (which compiles only the agents a declaration names) and reported by that agent's health. An unknown server or agent, an `include` matching no tool, and either marker on an entry point without agents (a Celery worker) fail at start-up as before, and the message names the path: `orders.market: parameter 'Market -> quotes: Quotes: gateway' names unknown mcp server 'pricng'`. A port bound with `register_instance(Port, Fake())` hides its adapter's declarations, so nothing is opened or compiled for them. The graph is walked once per start-up (about 2 ms for 200 use cases) and never during an execution. A server reached only through use cases, in `execute()` or through an adapter, is still not an agent health check. The unexported modules `loom.core.use_case.agent_markers` and `loom.core.use_case.mcp_markers` (`declaring_agent_bindings`, `declaring_mcp_bindings`) are removed; the start-up walk of the composition replaces them. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **jobs:** an inline `JobHandle.wait()` on a failed job raises `JobFailedError` carrying the job's exception as `cause`, as on Celery; it used to raise `IndexError`. Waiting before the dispatch has run raises `JobTimeoutError`. A success callback that raises leaves the job's result in place. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **jobs (logs):** a failed job logs one line, the executor's `[FAIL]`, which now carries `committed` and `failures` when post-commit actions failed. The Celery worker's extra `JobPostCommitFailed` error line is gone. **Migration:** alert on `[FAIL]` with a `committed` field instead of `JobPostCommitFailed`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **jobs:** a dispatch that attaches `on_success` or `on_failure` refuses, with `ValueError` naming the key, a payload holding `job_id`, `result`, `exc_type` or `exc_msg`, in `InlineJobService`, `CeleryJobService` and `RecordingJobService`. Before, the payload overwrote the arguments of a Celery callback, and an inline success callback raised `TypeError` and then ran `on_failure` for a job that succeeded. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **jobs:** a Celery callback whose plain `def` hook returns an awaitable raises `TypeError` and closes it, instead of dropping it unawaited. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **stores:** the unit-of-work log events are the members of `loom.core.uow.abc.UowEvent` (`UoWBegin`, `UoWCommit`, `UoWRollback`, ..., `InvocationOutcome`); the logged strings do not change. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **use_case:** `Rule` is a frozen value. `Rule.check`, `Rule.forbid` and `Rule.require_present` keep their call shapes and return a `Rule`, and `from_command`, `from_params` and `when_present` return a new one instead of changing the rule they are called on. `require_present(...)` now also accepts `from_params(...)`. Rules are evaluated as before. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+
+
+### Features
+
+* **testing:** `GoldenHarness.register` and `register_instance` bind adapters and fake ports, and `with_agent` and `with_mcp` bind `Agent()` and `Mcp()` doubles, so a use case whose adapter declares a marker runs under the harness; an adapter marker with no double fails closed. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **etl:** `ExtraFieldsMode` (`IGNORE`, `WARN`, `CAPTURE`, `ERROR`) is exported from `loom.etl.declarative.source`. `FromMongo.on_extra_fields` and `FromDynamoDb.on_extra_fields` accept a member or its string value, as before, and the specs they build carry the member; an unknown value raises the same `ValueError`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **docs:** a ports and adapters guide (`docs/guides/ports-and-adapters.md`): ports in use-case constructors, adapters declaring agents and MCP servers, autowiring and start-up refusals, the composition pipeline, call-time identity and the delegation window, testing with doubles, and a migration table for this release. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **composition:** a composed application logs one structured info event, `loom.composition.composed`, through `loom.core.logger` (logger `loom.composition.phases`), with `adapter`, `use_cases`, `jobs`, `backends` (each store and the backend that built it), `keys`, `modules`, `overrides`, `agents`, `mcp_servers`, `phase_ms` (the milliseconds of `plan`, `build_stores`, `register`, `analysed`, `wire_ai` and `seal`) and `duration_ms` (the total). It keeps the `[BOOT]` container and use-case compilation lines of `bootstrap_app`, and its `[BOOT] Registering module` line for every module it runs: the caller's, the overrides, each store's repository module and the cache module. It no longer logs the validation and completion lines. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **composition (new API):** `CompositionSource.load(*config_paths, ...)` loads a source as `load_source` does; `load_source` stays. `AiWiring.ABSENT` is the wiring of an application without agents, `AiWiring.hosted(config, runtime)` the wiring of a built runtime, `AiWiring.build(...)` builds the runtime the `ai:` section configures, `AiWiring.bind_resolvers(kernel)` binds the executor's `Agent()` and `Mcp()` resolvers over its runtime, and `AiWiring.mcp_servers` / `AiWiring.resources` and `SqlWiring.resources` expose the configured servers and the resources each owns. `LoomContainer.resolve_or_none(key)` resolves a key or answers `None` when nothing is bound. `CacheGateways.named()` yields each gateway once with its name. `ExecutionPlan.model_reads()` and `ExecutionPlan.refuse_autocommit_joined(transactional)` expose the plan's lookup reads and its joined-store rule. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **di:** each singleton is built once under a lock of its own, and no container lock is held while a provider runs, so a provider may wait on another thread that resolves from the container. A cycle of providers split across two threads waits forever instead of recursing (a bug either way). A `REQUEST` binding is built once per execution, even by threads sharing it (`asyncio.to_thread`): the others wait for that key's build, while builds of other keys proceed, so a provider may wait on a thread that builds another per-execution value. Two threads each waiting for the other's build of the same key wait forever, as a cycle of providers does. `loop.run_in_executor` copies no context, so its thread resolves outside the execution. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **di (new API):** `loom.core.execution.per_execution(key, make)` returns a callable building one value per execution (fresh outside one). `LoomContainer.graph` is the container's `DependencyGraph`; `LoomContainer(*, classify_key=, implicit=)` sets how it reads constructors; `LoomContainer.seal(analysis=None, *, deferred=(), strict=True)` takes the start-up analysis, the execution kinds to defer, and whether a reached binding that does not compile fails the seal or its first resolve. `UseCaseFactory.graph` is that same graph. `create_kernel` and the composition build their container reading through `loom.core.repository.registration.classify_key` and `loom.core.use_case.factory.main_repository`, which gives a use case built through `UseCase.__init__` its main repository, with the execution kinds declared by `loom.core.use_case.kinds.declare_kinds` before any module runs. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **testing:** `GoldenHarness.run` builds the use case inside its execution, so a constructor `Caller()` receives the `identity` given (and raises `Unauthenticated` without one). ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **testing:** `UseCaseTest` binds its `Agent()` and `Mcp()` doubles through execution resolvers and serves doubles to adapters declaring the markers too. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **engine (new API):** `RuntimeExecutor(builder=...)` builds the class `run(type)` executes; `create_kernel` passes its factory's `build`. `run(type, factory=...)` still works and overrides it; `factory` is now optional, and `run` raises `TypeError` when neither is given. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **core:** `create_kernel` takes `agent_resolver=` and `mcp_resolver=`, bound on its `RuntimeExecutor` as `bind_agent_resolver` / `bind_mcp_resolver` bind them, so a standalone kernel serves an adapter declaring `Agent()` or `Mcp()` (a singleton one only with `ExecutionResolver`s). ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **deprecation:** `loom.core.bootstrap.bootstrap_app` warns with a `DeprecationWarning`; compose the application with `loom.composition.create_app`, or build a kernel with `create_kernel`, which is not deprecated. Its result is unchanged. Like any `DeprecationWarning` it is hidden under Python's default filters outside `__main__` and shown by test runners. **Migration:** `bootstrap_app(config, use_cases=..., modules=...)` → `create_kernel(config=config, use_cases=..., modules=...)` for a bare kernel, or `create_app(...)` for an application. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **deprecation:** `UseCaseFactory(container)` over a container still on the default reading (`LoomContainer()`) warns with a `DeprecationWarning` and adopts the use-case reading and the execution kinds once (`loom.core.use_case.kinds.declare_kinds`), so `RepoFor[Model]`, a use case's main repository and a constructor `Caller()` are injected as on `create_kernel`'s container; before, a constructor `Caller()` received the marker object itself. The deprecated `bootstrap_app` builds the same container. Over a container that reads another way it raises `ValueError`; over a sealed bare container, `ContainerSealed`. **Migration:** `UseCaseFactory(LoomContainer())` → `create_kernel(config=..., use_cases=[...], modules=[...]).factory`, or the application's factory from `loom.composition.create_app`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **testing:** `HttpTestHarness.build_app` composes its application through the same pipeline as `create_app`, with the new `Recipe.lenient` flag: as before, it runs no deploy check, does not verify use-case dependencies, refuse a store a component cannot write to, or refuse an agent or MCP marker; a failing `APPLICATION` binding is still refused. Its container binds the `AppConfig` of a `test-harness` application in place of a private placeholder config, and also an inline `JobService`, `SqlQueryService`, `CallerBoundSql`, `ObservabilityRuntime`, `StoreCatalog`, `UseCaseRegistry`, `ApplicationInvoker` and the unconfigured cache keys, so a use case injecting one of them is served. It logs the `loom.composition.composed` event. It no longer calls the deprecated `bootstrap_app`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **testing:** `HttpTestHarness.inject_repo` also binds the fake under each capability its class declares, as a store binds its repository: the standard ones (`Readable[Model]`, …) and its own repository `Protocol` bases. A use case injecting a custom repository protocol is served by a fake that subclasses it. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** the application's `ApplicationInvoker` is resolved once: by the agent runtime when it starts, for the output hook and the conversation loader, and when each engine is built, for `usecase` tools. An invoker registered or replaced in the container afterwards is not used. Each call still acts as the identity acting where it runs. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** `CompiledOutputHook` and `CompiledConversation` share the base `CompiledUseCaseCall`; `StateShape.decode(body)` decodes state bytes for both the HTTP surface and the runtime's defaults; `AgentEndpointConfig.active` and `AiConfig.active_endpoint(name)` state the one "enabled and named `auth`" rule the HTTP mount, the A2A anonymity opt-out and the JWT audience check share. The A2A task states are `loom.ai.a2a.events.TaskState`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+
+
+### Bug Fixes
+
+* **composition:** a composed application (`create_app`, `build_application`, `compose_application`, the Celery worker and every Lambda entry) builds one `RuntimeExecutor`, not a throwaway one first. An `APPLICATION` provider that resolves `RuntimeExecutor`, `ApplicationInvoker`, `UseCaseRegistry`, `ObservabilityRuntime` or `StoreCatalog` while start-up validates the container gets the application's own instances. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **jobs (behaviour change):** job callbacks (`on_success`, `on_failure`; inline, Celery sync and async) are built and called inside an execution acting as the identity captured when the job was dispatched, which the inline dispatch and the Celery link install (`loom.core.job.callback.notify`), in the task thread for a sync hook or inside the coroutine the worker's async bridge runs for an async one, the link's caller installed there too (no context variable needs to cross the bridge): a constructor `Caller()`, a handle, row-level security and a job the callback dispatches see the dispatcher, where a callback used to run with no caller. A dispatch with no caller gives its callbacks none (`Caller()` raises `Unauthenticated`). `REQUEST` bindings of a callback are built once per callback run. **Migration:** a callback that must not act as the dispatcher runs its work with `executor.run(UseCase, identity=...)`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **engine (internal):** `RuntimeExecutor` is split by its reasons to change. `loom.core.engine.boundaries` runs each execution in one unit of work (`OpensScope`, `JoinsScope`, `WithoutUnitOfWork` or `ReadsOnItsOwn`) and settles its post-commit actions; `loom.core.engine.preparation` compiles each plan once, on its first execution, into the steps it declares and builds the arguments of `execute()`; `loom.core.engine.observation` reports one terminal outcome per attempted run, a build failure included (`[FAIL]` with `error_kind="build"`, no runtime event, as before). `ParameterBindingError` is defined in `loom.core.engine.preparation` and still importable from `loom.core.engine.executor`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **composition:** a use case built through `UseCase.__init__` reaches its main repository in the start-up graph: the repository mapped to its model and, when it declares a standard capability (`Listable[Order]`), that capability's key. A missing capability binding was refused by the factory's verification at seal, as a bare `ResolutionError`; it is now refused at the end of registration, as a `BootstrapError` wrapping `DependencyGraphError`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **use cases (behaviour change):** `UseCaseFactory` builds a use case or a job through its compiled plan, compiled once from the container's graph (and again after any `register*`), as a binding is: `LoomContainer.compiled(type)` returns it. Inside an execution a build shares that execution's `REQUEST` instances; outside one each is built fresh, as before. A constructor's `Agent()`, `Mcp()` or `Caller()` default is resolved at build instead of passed through as the raw marker, so a `Caller()` one raises `ExecutionRequired` when built outside an execution (the executor builds inside its execution). An `Agent()` or `Mcp()` one with no resolver bound fails every build with `ResolutionError`. An input marker (`Input()`, `Query()`, `LoadById()`, `Load()`, `Exists()`) as a constructor default now fails `verify()` with the start-up refusal message (the composed pipeline already refused it at start-up), and every build on a standalone `create_kernel`. `register(type)` raises `DependencyGraphError` for a required parameter that names nothing the container serves (`X: p: tuple[str, ...] names nothing the container can serve`), which failed the first build with a `TypeError`; `create_kernel` and `bootstrap_app` thus fail at start-up with a `BootstrapError` wrapping it. `verify()` checks the registered classes only (a class merely built before it is no longer verified): the graph refuses a missing binding, a main repository's capability included, or a cycle, then every registered class is compiled, so no build compiles afterwards; a mapped main repository whose capability is not bound still builds unverified, as before; a missing key now reads `X -> p: K: no binding is registered for it` (was `X injects p: K, which is not registered in the container.`), a missing main-repository capability `X -> main_repo: Listable[M]: no binding is registered for it` (was `... (main repository capability), which is not registered ...`), both `DependencyGraphError`. A build reaching an unbound key or an unmapped model raises the same path form (was `No binding registered for: K` / `No repository mapping registered for model: M`). Removed `loom.core.use_case.factory.DepToken`; new `DependencyGraph.unresolvable(node)` and `loom.core.di.graph.BINDING_REFUSALS` (the missing-binding and cycle refusals). **Migration:** match the new error text, and replace `DepToken` with the key itself. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **core:** `create_kernel` builds one `RuntimeExecutor`, not a throwaway one first, and validates its container once, with the kernel's keys bound: an `APPLICATION` provider resolving `RuntimeExecutor` while it validates gets the one the kernel serves, and resolving `ApplicationInvoker` or `UseCaseRegistry` gets the kernel's own instead of failing as unbound. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **cache:** a deployment that binds its own `RepositoryDecorator` without a `cache:` section now logs `CacheDecoratorAlreadyRegistered` naming it, as it already did with the section; the binding is kept either way. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** a tool call refused for the caller (past the delegation deadline, `Unauthenticated`, `Forbidden`, a SQL role refusal) that escapes a tool now fails the run with `UNAUTHORIZED` (class `AUTHORIZATION`, never retried); before it was classified `PROVIDER_UNAVAILABLE` and the run was retried. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **ai:** a `usecase` tool no longer reads the dependency bundle, so a bundle without `container` only fails the `sql` tool, the one that reads it. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **jobs:** an inline dispatch drained outside any work while its dispatcher acts again resumes the captured delegation, ending at the earlier of the captured deadline and the deadline of the caller acting, so a later delegation of the same caller never extends it. Drained inside work already acting as its dispatcher, it is refused (`DelegationExpired`) once the captured deadline has passed, even when that work started the dispatcher afresh. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **jobs:** an inline callback whose sync `on_success` or `on_failure` returns an awaitable has it awaited inside the callback's execution. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **jobs:** a Celery failure callback reads the failed job's exception from the result backend inside its span, once its link's caller has passed the deadline check: a link past its deadline reads nothing. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **jobs:** a Celery callback task decides whether an async hook may fall back to `asyncio.run` per request, like the job task: `request.is_eager` first, then `task_always_eager`. `task.apply()` now falls back without `task_always_eager` set. On the worker, the link's `job_id`, `result`, `exc_type` and `exc_msg` always reach the hook, whatever the link's `context` holds. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+* **rest:** an agent or MCP handle refusing its caller inside a use case (`AgentRunError` with `UNAUTHORIZED`) answers `401` for an anonymous caller and `403` for an authenticated one, with generic text. It used to answer `500` and log an unhandled error. FastAPI and Lambda answer the same; every other `AgentRunError` code is still a `500`. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+
+
+### Performance Improvements
+
+* **plugins:** `loom.core.plugins.entrypoints.list_entry_points` reads the installed distributions once per entry-point group for the life of the process, instead of on every lookup; each read takes milliseconds. Composing an application whose two stores both host models read them 4 times; the first composition in a process now reads them once and every later one not at all (4 → 1 → 0; with one store, 2 → 1 → 0). A group with no entry point is cached too. A distribution installed after the first lookup of its group (persistence backends, AI engines, ...) is no longer seen until the process restarts; a long-lived process that installs a plugin later calls `list_entry_points.cache_clear()` first. ([#494](https://github.com/MassiveDataScope/loom-py/pull/494))
+
+## [10.7.1](https://github.com/MassiveDataScope/loom-py/compare/v10.7.0...v10.7.1) (2026-11-13)
+
+
+### Features
+
+* **ai:** `ai.mcp_servers.<name>.allow_private_plaintext` (default `false`) admits an `http://` URL whose host only a private network reaches: a private, loopback or link-local address, or a name under `.internal`, `.local`, `.localdomain`, `.lan` or `.home.arpa`. For an MCP server behind an internal load balancer without TLS. A public host is still refused, the flag is refused under `transport: stdio`, and start-up warns for every URL it admits. ([#493](https://github.com/MassiveDataScope/loom-py/pull/493))
+
+## [10.7.0](https://github.com/MassiveDataScope/loom-py/compare/v10.6.0...v10.7.0) (2026-11-12)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** an MCP call that may have run on the server and failed (a cut connection, the client's own timeout, any client-made JSON-RPC code even when a server sent it) raises the new `MCP_CALL_INTERRUPTED`, on every path: `Mcp()`, `handle.mcp()`, `remote()` and the model's own call. It is not retriable (`is_retriable` is `False`): an agent endpoint answers `500` with the code, a REST use case that lets it through answers `500` `internal_error` with the code in the log. The call is never repeated; the next call renews the session. A call refused before it was sent carries the same code and says "was not sent". Before, a marker call raised the transport's own exception. ([#491](https://github.com/MassiveDataScope/loom-py/pull/491))
+* **ai:** an agent run whose MCP call is interrupted now fails with `MCP_CALL_INTERRUPTED` instead of handing the model a refusal it could act on by calling again; the run is not replayed. A client-made code sent by a server (for example `-32603`) now fails the run the same way instead of reaching the model; a server-sent `-32600` "Session not found" or "Session terminated" is renewed and retried once. ([#491](https://github.com/MassiveDataScope/loom-py/pull/491))
+
+
+### Features
+
+* **lambda:** a Lambda function hosts the `ai` section and manifest `AGENTS` on every trigger (`http`, `jobs`, `eventbridge`, `s3`, `sns`, `schedule`). The agent runtime and every reachable MCP server's session open once at Init and stay open across warm invocations. Only the agents an `Agent()` marker names are compiled, and only their servers and the `Mcp()` servers are opened. `transport: stdio` is refused with `LambdaUnservedConfigError` naming the key, before discovery and again on the resolved configuration. `ai.endpoints.<name>.enabled` and `ai.a2a.expose` are logged as ignored. `Recipe.agent_endpoints` (default `True`) tells the composition root whether the entry point serves agents over HTTP. See "MCP on AWS Lambda" in the MCP guide and ADR 0011. ([#491](https://github.com/MassiveDataScope/loom-py/pull/491))
+* **ai:** one MCP session per server is shared by `Mcp()` markers, `handle.mcp()`, a python factory's `remote()` and the model's own calls, so a renewal any of them makes serves them all, and agent runs now recover from a dead session too. A call the server answered "Session not found" is renewed and sent once more. A streamable-HTTP pool replaces its idle connections after a wall-clock gap of more than 5 seconds, keeping the session, so the first call after a Lambda thaw does not hit a dead connection. Behind a configured proxy the stock transport is kept, with no eviction. ([#491](https://github.com/MassiveDataScope/loom-py/pull/491))
+
+
+### Bug Fixes
+
+* **ai:** an agent granted a server that did not connect at start-up (`ai.remote_clients: optional`) connects on each listing or tool call, instead of once per run. While it is down, a run fails at the listing with `PROVIDER_UNAVAILABLE`, and a tool call through the session with `MCP_CALL_INTERRUPTED`. ([#491](https://github.com/MassiveDataScope/loom-py/pull/491))
+
+## [10.6.0](https://github.com/MassiveDataScope/loom-py/compare/v10.5.0...v10.6.0) (2026-11-12)
+
+
+### Features
+
+* **model:** `StrictStruct` (`loom.core.model`): base for contracts the application owns. Frozen, keyword-only, refuses unknown fields, no `rename`, same secret redaction. A subclass may pass `forbid_unknown_fields=False` or `kw_only=False`. ([#490](https://github.com/MassiveDataScope/loom-py/pull/490))
+* **model:** type checkers (ty, pyright, mypy) now see that a `LoomFrozenStruct` subclass inherits `frozen`; no need to repeat `frozen=True`. No run-time change. ([#490](https://github.com/MassiveDataScope/loom-py/pull/490))
+
+## [10.5.0](https://github.com/MassiveDataScope/loom-py/compare/v10.4.1...v10.5.0) (2026-11-11)
+
+
+### Features
+
+* **rest:** a `LoomError` subclass declares its own HTTP answer, so domain code no longer raises `HTTPException`: `http_status` is a registered 4xx or 5xx `HTTPStatus`, or its int. Without it, the lookup by `code` applies as before. `public_detail()` returns extra fields that are merged into `detail`. A field may not override the fields loom writes. A 5xx keeps the fixed message unless the class or the instance sets `public_message = True`. A misdeclaration answers the fixed JSON 500 (`code`, message, `trace_id`, no extra fields) and is logged at `ERROR` without the declared values. It covers an unregistered status, a colliding field, and a `public_detail()` that raises or does not return a mapping. FastAPI and the Lambda HTTP adapter give the same answer. Existing errors are unchanged. ([#489](https://github.com/MassiveDataScope/loom-py/pull/489))
+
+## [10.4.1](https://github.com/MassiveDataScope/loom-py/compare/v10.4.0...v10.4.1) (2026-11-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** the `ai-harness` extra requires `pydantic-ai-harness>=0.66`, which fixes a tool-call limit bypass in nested CodeMode calls (GHSA-3589-pxp7-3gj8). The harness pins its own `pydantic-ai-slim` release, so installing the extra brings `pydantic-ai-slim` 2.66 or newer. ([#481](https://github.com/MassiveDataScope/loom-py/pull/481))
+* **ai:** a `skills` grant reads its library through a read-only workspace of its own, rooted at the library directory and never attached to the run: no run tool reaches it, and nothing in it can be written or executed. Harness 0.66 refuses to run `Skills` without a workspace. ([#481](https://github.com/MassiveDataScope/loom-py/pull/481))
+* **ai:** a tool call whose engine outcome is `retried`, `failed`, `denied` or `interrupted` streams as `tool_result` with `ok: false` and a fixed summary; with `pydantic-ai-slim` 2.66 such calls streamed as `ok: true`. ([#481](https://github.com/MassiveDataScope/loom-py/pull/481))
+* **ai:** from `pydantic-ai-slim` 2.66, a Bedrock request to a Claude model with no `max_tokens` is streamed behind the scenes (`ConverseStream`), even for a role with `streaming: false`. Set `max_tokens` in the role's `options` to keep one-piece requests; an IAM policy for a streamed request needs `bedrock:InvokeModelWithResponseStream`. ([#481](https://github.com/MassiveDataScope/loom-py/pull/481))
+* **ai:** a `UsageLimitUnavailableWarning` (a token or cost limit is set but a response carries no usage) is classified `COST_NOT_MEASURABLE`, like the other unmeasured-spend warnings, instead of a retriable `PROVIDER_UNAVAILABLE`. ([#481](https://github.com/MassiveDataScope/loom-py/pull/481))
+
+
+### Bug Fixes
+
+* **ai:** with `pydantic-ai-slim` 2.66, MCP servers declaring `auth: bearer`, `auth: static` or a deployment's own callable strategy received no credentials, because `MCPToolset` reads a callable `auth` as a function of the run context. The MCP boundary now hands the strategy over as an `httpx2.Auth`, and building a toolset fails with `MCP_AUTH_STRATEGY_INVALID` when a declared strategy does not reach the transport. ([#481](https://github.com/MassiveDataScope/loom-py/pull/481))
+
+## [10.4.0](https://github.com/MassiveDataScope/loom-py/compare/v10.3.0...v10.4.0) (2026-11-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **security:** JWT hardening aligned with ISO/IEC 27001:2022 A.8.5 and A.8.24. `loom.rest.E002` and `loom.rest.E003` refuse a deployed JWT authenticator without `audience` or `issuer`; `leeway_seconds` above 300 is a `ConfigError`; an HS secret shorter than the hash (32, 48 or 64 bytes) is refused by the verifier and the issuer, and a secret signs with exactly one algorithm. A blank `audience` or `issuer` is refused, and a deployed start refuses one that resolves to nothing. `JwtAuthConfig.accepted_types` opts in to `typ` checking (for example `at+jwt`), `JwtIssuerConfig.typ` stamps it, and `loom.testing.jwt_test_auth` builds a compliant test configuration. `JwtAuthConfig.for_issuer(issuer, previous_keys=...)` replaces `from_signing_key`: the verifier of a service that also issues reads its key, algorithm, audience, issuer, roles claim and `typ` from the issuer settings instead of thirteen loose arguments that could disagree with them. `JwtIssuerConfig.signing_key` is the key itself as a `Secret` (a PEM private key, or an HS secret), resolved by any placeholder, replacing `private_key_path`, `private_key_ref`, `key_ref_region`, `secret_path` and `allow_symmetric_signing`: choosing an HS `algorithm` is now the whole opt-in to symmetric issuing, with no separate flag. `load_signing_key()` and `KEY_REF_RESOLVERS` are gone. `JwtAuthConfig.verification_key()` is replaced by `keyring()`. A private key in `public_keys` is refused. ([#479](https://github.com/MassiveDataScope/loom-py/pull/479))
+* **security:** An RSA key below 2048 bits, a whitespace-only HS secret and an asymmetric key (a PEM block, an OpenSSH key line, a JWK or a base64 DER key) used as an HS secret are refused, on both the verifier and the issuer. A public key that does not parse as PEM or OpenSSH, or whose type or EC curve fits none of its algorithms, is refused when the configuration is built instead of failing every request; with a shared `algorithms` list each key keeps only the algorithms of its own type. The issuer's private key must fit its algorithm the same way (an ES256 key is P-256, an RS256 key is RSA), so it cannot mint tokens a verifier refuses. `JwtIssuerConfig` requires `algorithm`, `audience`, `issuer` and `roles_claim` instead of defaulting them to `""`. `jwt_test_auth()` takes no directory: its secret stays in memory. ([#479](https://github.com/MassiveDataScope/loom-py/pull/479))
+
+
+### Features
+
+* **security:** each JWT public key verifies only its own algorithm (RFC 8725 §3.1): `public_keys: {kid: {alg: RS256, pem: ...}}` with `JwtPublicKey`, and no `algorithms` list, so a token cannot choose the algorithm and a rotation can change the key type under a new `kid`. PEM-text entries with a shared `algorithms` list still load; one configuration uses one form. `JwtAuthConfig.secret` takes the HS secret as a `Secret`. `algorithms` and `alg` are typed with `JwtAlgorithm`, so an unknown value fails when the configuration is decoded. ([#479](https://github.com/MassiveDataScope/loom-py/pull/479))
+* **config:** a built-in `file` resolver: `${file:/run/secrets/jwt.pem}` or `${file:s3://bucket/key.pem}` reads a local file or a cloud object with the reader `load_config` uses. Its errors name the error type only, never the path (it says where secret material lives) nor the file's bytes. The JWT verifier's `secret_path` reads through the same resolver, so it also takes a cloud URI. ([#479](https://github.com/MassiveDataScope/loom-py/pull/479))
+
+## [10.3.0](https://github.com/MassiveDataScope/loom-py/compare/v10.2.0...v10.3.0) (2026-11-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **lambda:** `identity` is required on `eventbridge`, `s3`, `sns` and `schedule` triggers: a trigger without one fails to load, so no automatic change runs without an actor. An `identity.attributes` key under the reserved `loom:` prefix fails to load too. **Migration:** add an `identity` block to each such trigger, and rename any `identity.attributes` key that starts with `loom:`. ([#477](https://github.com/MassiveDataScope/loom-py/pull/477))
+
+
+### Features
+
+* **audit:** a model marked `Audited` records every insert, delete and value-changing update in its store's `audit_log`: the person (`subject`, `mechanism`, `on_behalf_of`), the request (`trace_id`), the changed columns, the row's scopes and the connection. Written by a trigger of guard revision 3 in the same transaction, append-only for everyone, readable only by the `<schema>_auditor` role, partitioned by month. Excluded and secret columns are recorded as redacted. Configured under `stores.<name>.schema.audit` (`enabled`, `retention_months`, `reader`). Run `loom schema bootstrap` from this release before marking a table: revision 3 is one-way, and an application with audited tables refuses to start on an older guard. See "Audit" in the Postgres RLS guide and ADR 0009. ([#477](https://github.com/MassiveDataScope/loom-py/pull/477))
+* **audit:** every transaction on an external Postgres store sets `loom.actor.subject`, `loom.actor.mechanism`, `loom.actor.on_behalf_of` and `loom.trace_id`, scoped store or not. A product `SessionSettings` may not set any `loom.` key. ([#477](https://github.com/MassiveDataScope/loom-py/pull/477))
+* **audit:** the identity of an event trigger acts on behalf of the caller AWS recorded: an S3 record's `userIdentity.principalId`, or the `detail.userIdentity.arn` of an EventBridge event from an `aws.` source. `loom:on_behalf_of` is reserved: JWT claims under `loom:` are dropped. ([#477](https://github.com/MassiveDataScope/loom-py/pull/477))
+* **cli:** `loom schema bootstrap` (as the superuser, sets the migrator's and each login's password from `LOOM_DB_PASSWORD_<USER>`), `loom schema verify` (exit 1 on drift, lists expired audit partitions) and `loom schema audit drop-expired` (one partition past the retention per run). ([#477](https://github.com/MassiveDataScope/loom-py/pull/477))
+* **audit:** the log's partitions are UTC months kept twelve months ahead by every deploy and by `loom schema audit ensure-partitions`, meant for a scheduler; `verify` fails and startup warns with fewer than three months left. ([#477](https://github.com/MassiveDataScope/loom-py/pull/477))
+* **check:** `loom check --deploy` warns (`loom.audit.W001`) about a store whose audit is disabled. ([#477](https://github.com/MassiveDataScope/loom-py/pull/477))
+
+## [10.2.0](https://github.com/MassiveDataScope/loom-py/compare/v10.1.0...v10.2.0) (2026-11-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **lambda:** the deploy manifest reuses the loader: `served_routes(source, select_interfaces=None)` reads and validates `app.rest.interfaces` and `app.rest.disable_routes` itself, the placeholders are read by OmegaConf's grammar (`loom.core.config.resolver.referenced`; an escaped `\${secrets:...}` is no longer listed, `${secrets:a,b}` names `a`), the resolvers' `.reference()` methods are gone and `FunctionManifest.event` is a `dict` with the same keys the removed `Route`, `HttpEvent`, `QueueEvent`, `OnFailure` and `DirectEvent` structs encoded. The JSON does not change. `omegaconf` is bound to `<2.4`: the manifest reads its generated grammar (`loom.core.config._interpolations`). **Migration:** call `served_routes(source)` without building the interface list first, and read `FunctionManifest.event` as a `dict` with the keys of the removed structs. ([#473](https://github.com/MassiveDataScope/loom-py/pull/473))
+* **lambda:** one adapter, `LambdaAdapter`, serves every Lambda function: it binds the handler of the trigger the deployed function declares. ([#473](https://github.com/MassiveDataScope/loom-py/pull/473))
+* **lambda:** Replace `LambdaHTTPAdapter()` with `LambdaAdapter()` and `LambdaSQSAdapter(jobs=...)` with `LambdaAdapter(jobs=...)` on a function with `trigger: {source: jobs}`. Change `app.entry: lambda_http` to `app.entry: lambda`, and `app.entry: lambda_sqs` to `app.entry: <function>` with `trigger: {source: jobs}`. ([#473](https://github.com/MassiveDataScope/loom-py/pull/473))
+* **lambda:** Replace `lambda.functions.<f>.http: [...]` with `lambda.functions.<f>.trigger: {source: http, interfaces: [...]}` and move `lambda.functions.<f>.auth` to `lambda.functions.<f>.trigger.auth`. Replace `lambda.functions.<f>.sqs: true` with `lambda.functions.<f>.trigger: {source: jobs, queue: {name: ...}}`. Move `queue` (now `name`), `batch_size`, `batching_window_s`, `max_concurrency` and `report_batch_item_failures` under `trigger.queue`. ([#473](https://github.com/MassiveDataScope/loom-py/pull/473))
+* **lambda:** Use `loom.serverless.aws.lambda_.triggers.http` in place of `loom.serverless.aws.lambda_.http`. Import `SQSBatchFailedError` from `loom.serverless.aws.lambda_` instead of its old `sqs` module. `sqs.SQSHandler` and `LambdaHTTPHandler` are replaced as public types by `loom.serverless.aws.lambda_.LambdaHandler`. The concrete HTTP handler remains internal. Import `DuplicateJobName` from `loom.core.discovery.worker` instead of the old `sqs` module. `MALFORMED_JOB` and `TIMEOUT_SAFETY_MARGIN_MS` are internal. The Lambda package exports only `LambdaAdapter`, `LambdaHandler`, `LambdaUnservedConfigError`, `S3Object` and `SQSBatchFailedError`. ([#473](https://github.com/MassiveDataScope/loom-py/pull/473))
+* **config:** a `config.overridable` entry reaching `lambda.handler`, `app.discovery` or `lambda.functions.*.trigger` stops every load, as one reaching `aws` or `sqs.queues` does; `app.*` is such an entry. **Migration:** remove such an entry from `config.overridable` and set the key in the deployed configuration. ([#473](https://github.com/MassiveDataScope/loom-py/pull/473))
+* **errors:** Split `loom.core.errors` into `base`, `domain`, `auth`, `model`, `jobs`, `stores` and `codes`. Imports from `loom.core.errors` still work. Import the old `loom.core.errors.errors` classes and these names from `loom.core.errors` only: `ScopeOwnershipError`, `UnitOfWorkInsideScope`, `UndeclaredStoreWrite`, `NestedIdentityMismatch`, `NestedElevation` and `StoresNotCommitted` (formerly `loom.core.uow.scope` and `loom.core.uow`), `UncomposedStore` (formerly `loom.core.uow.coordinator`), `JobTimeoutError` and `JobFailedError` (formerly `loom.core.job.handle` and `loom.core.job`), `MixedJobBackendsError` (formerly `loom.core.job.router` and `loom.core.job`), `PostCommitError` (formerly `loom.core.engine.post_commit` and `loom.core.engine`), `BoundaryValidationError` and `UnsupportedBoundaryType` (formerly `loom.core.model._loom_type` and `loom.core.model`), and `UnsupportedQuery` (formerly the removed `loom.core.repository.abc.errors` module and `loom.core.repository.abc`). Import `SQSDispatchError` from `loom.jobs.aws.errors` (formerly `loom.jobs.aws.sqs`), `SQSBatchFailedError` from `loom.serverless.aws.lambda_.errors` or `loom.serverless.aws.lambda_` (formerly `loom.serverless.aws.lambda_.triggers.sqs`), `AuthenticationUnavailable` from `loom.rest.auth.errors` or `loom.rest.auth` (formerly `loom.rest.auth.abc`), and `UnsupportedFormatError` from `loom.etl.runner.errors` or `loom.etl` (formerly `loom.etl.backends._format_registry`). ([#476](https://github.com/MassiveDataScope/loom-py/pull/476))
+* **errors:** a `LoomError` code is a catalogue member, never a literal string: `LoomError(message, code=)` is typed `StrEnum`, `ErrorCode` gains `JOB_TIMEOUT`, `JOB_FAILED`, `JOB_BACKENDS_MIXED` and `BOUNDARY_TYPE_UNSUPPORTED` (same string values, mapped to 500 explicitly), and the SQS adapters' `sqs_*` codes are the members of `loom.jobs.aws.errors.SQSErrorCode`, which `SQSDispatchError(message, code=)` now requires. An application catalogue is its own `StrEnum`. `AuthenticationUnavailable` is a `SystemError`, so the generic retry and circuit-breaker handlers see the outage it reports. **Migration:** `LoomError(message, code="my_code")` → `LoomError(message, code=MyCodes.MY_CODE)` with `class MyCodes(StrEnum)`; `SQSDispatchError(message)` takes `code=SQSErrorCode.<member>`. ([#476](https://github.com/MassiveDataScope/loom-py/pull/476))
+* **errors:** every error belongs to a family. `BoundaryValidationError` and `UnsupportedFormatError` are `DomainError`s (still `ValueError`s); `JobTimeoutError`, `JobFailedError`, `MixedJobBackendsError`, `PostCommitError`, `UnsupportedBoundaryType`, `SQSDispatchError` and `SQSBatchFailedError` are `SystemError`s. HTTP statuses do not change. A `DomainError` is never retryable: Celery and the SQS consumers consume a job that raises one instead of requeuing it, and the streaming boundary files a `BoundaryValidationError` as a business error. `UnsupportedQuery` takes `(reason, *, backend=None, model=None)` and its message names the model and the reason, never the backend. ([#476](https://github.com/MassiveDataScope/loom-py/pull/476))
+* **lambda:** The deployment manifest advances to `manifest_version: 2`. Each function now reports `source` and `via` in place of event `type` (`http` or `sqs`), plus the HTTP routes and auth, queue and event source mapping, or direct trigger job, identity and `on_failure` needed for deployment. `lambda.handler` and a trigger’s queue (a key in `sqs.queues`) are required by the manifest only. ([#473](https://github.com/MassiveDataScope/loom-py/pull/473))
+* **rest:** `loom.rest.E001` checks `lambda.functions.<name>.trigger.auth` for a configured mechanism after the per-function auth block moves under `trigger`. ([#473](https://github.com/MassiveDataScope/loom-py/pull/473))
+* **testing:** Replace `loom.testing.sqs_record(Job, payload, ...)` with `loom.testing.LambdaEvent.jobs(Job, payload, ...)` and `loom.testing.sqs_raw_record(body, ...)` with `loom.testing.LambdaEvent.sqs_record(body, ...)["Records"][0]`. `LambdaEvent` builds AWS events with typed constructors such as `.s3([...])`, `.sns({...})` and `.jobs(Job, ...)`, and `.via_sqs()` wraps an event for queue delivery. ([#473](https://github.com/MassiveDataScope/loom-py/pull/473))
+
+
+### Features
+
+* **lambda:** event triggers: `trigger: {source: eventbridge | s3 | sns | schedule, job, identity}` runs the job for each event, directly or through a `queue:` block, as the configured identity only. A failed job fails the event, which Lambda retries, then sends to its on-failure destination; through a queue it is reported, then dead-lettered. See "Event triggers" in the composition guide. ([#473](https://github.com/MassiveDataScope/loom-py/pull/473))
+
+
+### Bug Fixes
+
+* **deps:** bump oauthlib to 4.0.1 for CVE-2026-49272 ([#475](https://github.com/MassiveDataScope/loom-py/pull/475))
+
+## [10.1.0](https://github.com/MassiveDataScope/loom-py/compare/v10.0.0...v10.1.0) (2026-11-05)
+
+
+### Features
+
+* **stores:** `async with session_manager.operation_session(write=...)` gives raw SQL the session its operation runs in, as a repository's: the invocation's when the store is enlisted, else a transaction of its own. Repositories now run through it. ([#472](https://github.com/MassiveDataScope/loom-py/pull/472))
+* **stores:** a repository read, a `@with_session_scope(write=False)` method or `operation_session(write=False)` on a store the invocation did not enlist (a read-only execution such as a REST `GET`, or no invocation) runs in a transaction of its own that is never committed: a write in it persists nothing. On an enlisted store a `write=False` block still runs, unrecorded, in the invocation's transaction and commits with it; declare writes as `write=True`. ([#472](https://github.com/MassiveDataScope/loom-py/pull/472))
+* **stores:** a failed transaction of its own logs `OperationSessionRollback` with `store=` and the exception type only, where it logged `RepositorySessionRollback` with `repository=` and the exception text. ([#472](https://github.com/MassiveDataScope/loom-py/pull/472))
+
+
+### Bug Fixes
+
+* **deps:** patch 34 Dependabot alerts and gate PRs on a dependency audit (T128) ([#468](https://github.com/MassiveDataScope/loom-py/pull/468))
+
+## [10.0.0](https://github.com/MassiveDataScope/loom-py/compare/v9.2.0...v10.0.0) (2026-11-05)
+
+
+### ⚠ BREAKING CHANGES
+
+* **rest:** `loom.rest.E001` also fails a `lambda.functions.<name>.auth` that names no mechanism (`{}`, `jwt: null`, `custom: false`): it replaces `app.rest.auth` for that function. ([#462](https://github.com/MassiveDataScope/loom-py/pull/462))
+* **stores:** `Application.path` (`loom.core.locator`) is derived from the new `Application.store` and is no longer a constructor argument. ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **ai:** a `5xx` `/run` body carries the fixed message `An unexpected error occurred` instead of the run error's, `HOOK_FAILED` and `CONVERSATION_LOAD_FAILED` included; `code` and `interaction_id` stay, and the error is logged at `ERROR`. ([#465](https://github.com/MassiveDataScope/loom-py/pull/465))
+* **jobs:** job settings belong to the application: `MyJob.__queue__`, `__retries__`, `__countdown__`, `__timeout__` and `__priority__` no longer reflect `jobs.<Job>`; read `application.job_settings.of(MyJob)`. `apply_job_config`, `apply_job_overrides`, `read_job_config`, `resolve_binding` and `validate_bindings` are removed, and an invalid or unknown `jobs.<Job>` key fails composition. ([#456](https://github.com/MassiveDataScope/loom-py/pull/456)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** a write to a store the running use case did not declare raises `UndeclaredStoreWrite` (`undeclared_store_write`, HTTP 500) before the driver is called, where it raised `ForeignSessionError`. So does a `@transactional` call inside an invocation that did not enlist its store. ([#453](https://github.com/MassiveDataScope/loom-py/pull/453)) ([#460](https://github.com/MassiveDataScope/loom-py/pull/460))
+* **stores:** `with_session_scope` takes the method's write intent: `@with_session_scope(write=True)` or `@with_session_scope(write=False)`; a bare `@with_session_scope` fails at import. A repository subclass calling `self._session_scope()` passes `write=` too. A custom write is now refused or joins the invocation like a built-in one, instead of committing on its own when its store was not enlisted. ([#438](https://github.com/MassiveDataScope/loom-py/pull/438)) ([#453](https://github.com/MassiveDataScope/loom-py/pull/453))
+* **stores:** `loom.core.transaction` is removed (`in_atomic_transaction`, `open_atomic_transaction`, `close_atomic_transaction`). A cache invalidation asks the invocation scope instead (`InvocationScope.owners_of`): it waits for the commit only while the model's store is enlisted and its unit of work declares both `transactional = True` and `phased = True`, which is all a third-party unit of work now needs. A write already durable (a store not enlisted, a unit of work driven in a single phase, DynamoDB, Mongo without transactions) bumps at once, so a later failure of the invocation no longer discards it. `set_active_mutations`, `reset_active_mutations` and `get_pending_mutations` are removed: `record_mutation` records on `InvocationScope.mutations` while an outermost `@transactional` collects them. ([#464](https://github.com/MassiveDataScope/loom-py/pull/464))
+* **stores:** `clear_pending_dispatches()` drops the job dispatches and publishes of every store of the running invocation, and never a cache invalidation. ([#455](https://github.com/MassiveDataScope/loom-py/pull/455))
+* **stores:** a read-only execution (`read_only = True`, every REST GET) runs in an invocation that writes to no store: a write raises `UndeclaredStoreWrite` instead of committing on its own, and so does a `@transactional` method it calls; `async with uow:` in it raises `UnitOfWorkInsideScope`, with or without a configured unit of work. A use case or job that writes, run from it (a `gather` child or the invoker included), raises `UndeclaredStoreWrite` instead of opening and committing an invocation of its own, and so does one run from a read-only execution nested in a writer. Move the write to a use case that is not read-only. A job it dispatches, with any job service, raises `UndeclaredStoreWrite` too. An invocation that enlists no store closes without an outcome and logs no `InvocationOutcome`. ([#432](https://github.com/MassiveDataScope/loom-py/pull/432)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** `async with uow:` and an outermost `@transactional` run through the coordinator; `async with uow:` inside a running invocation raises `UnitOfWorkInsideScope`. Even with one store, a write from a `gather` child or from a task that outlived its use case raises `ScopeOwnershipError`. A write in an open invocation with no execution running raises `UndeclaredStoreWrite`. SQLAlchemy flushes before it commits, a rollback interrupted by a second cancellation is still awaited (bounded by `persistence.rollback_timeout`), and Mongo never aborts after an attempted commit. The post-commit actions queued inside, a nested use case's job dispatches and cache invalidations included, run once the store has ended and by its outcome, as in an execution; before, a nested use case sent them before the outer commit, and a cache invalidation ran inline. A failed action raises `PostCommitError` from `async with uow:` too. A job dispatched in the block is sent after the commit instead of waiting for `flush_pending_dispatches()`, which raises `RuntimeError` inside the block, as inside `@transactional`. ([#432](https://github.com/MassiveDataScope/loom-py/pull/432)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** an unknown commit result is `Uncertain`, not a rollback: SQLAlchemy `OperationalError`, `InterfaceError`, an invalidated connection or a transport timeout during `COMMIT`, and Mongo `UnknownTransactionCommitResult`. The connection is invalidated and only the cache invalidations run. The caller gets `StoresNotCommitted`, even with one store, caused by the driver error; job runners never retry it, and REST still answers 500, now with the code `stores_not_committed`. ([#457](https://github.com/MassiveDataScope/loom-py/pull/457)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** `SessionManager.active_session` and `MongoSessions.active_session` (properties) are the only public way to read a store's session; `get_active_session()`, `session_to_join()`, `has_caller_scoped_session()` and Mongo `active_session()` are gone. A Mongo `session_provider` is called with the write intent (`Callable[[bool], AsyncClientSession | None]`); one without arguments no longer works. ([#438](https://github.com/MassiveDataScope/loom-py/pull/438)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** a SQLAlchemy repository refuses a `session=` that is not the invocation's session for its store (`ForeignSessionError`), and `CachedRepository` requires a repository with `model`. ([#438](https://github.com/MassiveDataScope/loom-py/pull/438)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** DynamoDB writes go through the same checks (`UndeclaredStoreWrite`, `ScopeOwnershipError`) before any call to AWS and report `NonTransactional(wrote=True)`; `delete` is conditional. Its thread pool starts when the store is built, shuts down when the application closes and starts again when it reopens. ([#457](https://github.com/MassiveDataScope/loom-py/pull/457)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** wiring API. `RuntimeExecutor(uow_factory=)` and `create_kernel(uow_factory=)` become `coordinator=` (`OrderedCommits`); `Recipe.backend` becomes `Recipe.default_backend`, and `CompositionSource.backend(key, *, default=)` takes the store; `Application.persistence` and `require_single_store` are removed. `store` is required by `StoreCatalog.served_by`, `BackendRuntime`, `SessionManager`, `build_session_manager`, `MongoSessions`, `MongoUnitOfWork` and `MongoUnitOfWorkFactory.transactional`; `build_repository_registration_module` takes `default_builder=` and `store=`. `StoreCatalog.models_by_store` always includes `default`. Binding `MongoSessions` unkeyed, or a session manager keyed by store, is refused. An invalid `stores` section fails in `compose_application`. `_ROLLBACK_TIMEOUT_S` is now `ROLLBACK_TIMEOUT_S`. ([#411](https://github.com/MassiveDataScope/loom-py/pull/411)) ([#431](https://github.com/MassiveDataScope/loom-py/pull/431)) ([#432](https://github.com/MassiveDataScope/loom-py/pull/432)) ([#438](https://github.com/MassiveDataScope/loom-py/pull/438)) ([#459](https://github.com/MassiveDataScope/loom-py/pull/459)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **rls:** a Postgres role that is a superuser or has `BYPASSRLS` is refused at startup in every mode, `create_all` included; local setups running as `postgres` need a plain role. ([#460](https://github.com/MassiveDataScope/loom-py/pull/460)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **rls:** elevation is routed per store. `SQLAlchemyElevationSink` becomes `SQLAlchemyStoreElevation`; a hand-built kernel registers `ScopedElevationSink({store: SQLAlchemyStoreElevation(session_manager)})`. `validate_elevations(product, Mapping[StoreKey, ScopedTables])` runs in the composition, and a backend plugin may expose `PersistenceWiring.elevation`. A scope that is elevable or listed in `AuthzProduct.elevations` and declared by two stores fails at startup (`ELEVABLE_SCOPE_IN_SEVERAL_STORES`). ([#450](https://github.com/MassiveDataScope/loom-py/pull/450)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **rls:** `elevate()` in a read-only execution, REST GET routes included, raises `ReadOnlyElevation`. A failed elevation step rolls back every store of the invocation, even when a parent use case catches the error. ([#450](https://github.com/MassiveDataScope/loom-py/pull/450)) ([#460](https://github.com/MassiveDataScope/loom-py/pull/460)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **rls:** scope sources are bound when the application is composed: every `schema.scopes` binding is validated at startup, and a source registered after composition does not reach that application. ([#456](https://github.com/MassiveDataScope/loom-py/pull/456)) ([#460](https://github.com/MassiveDataScope/loom-py/pull/460)) ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **rest:** a `5xx` body no longer carries the error's message, which could name hosts, databases, stores or classes: it keeps `code`, `trace_id` and `committed`, with the fixed message `An unexpected error occurred` (`503`: `The service is temporarily unavailable`), also for an `HTTPException` whose detail is a string. The message is logged at `ERROR` under the same `trace_id`. FastAPI and Lambda answer the same; `4xx` bodies are unchanged. ([#465](https://github.com/MassiveDataScope/loom-py/pull/465))
+* **identity:** the executor binds the identity it is given for the whole execution, so `Caller()` and row-level security always agree. A nested execution joining the caller's unit of work as another identity raises `NestedIdentityMismatch`; any nested execution under an active elevation raises `NestedElevation`. ([#442](https://github.com/MassiveDataScope/loom-py/pull/442))
+* **serverless:** pick the adapter from app.entry and serve several Lambdas from one YAML (US8 T061, T062) ([#440](https://github.com/MassiveDataScope/loom-py/pull/440))
+
+
+### Features
+
+* **jobs:** `app.job_service` (`inline`, `celery` or `module:Class` built with a `JobBackendContext`) names the job backend; queues listed in `celery.queues`, but Celery's default queue, go to Celery through the new `JobRouter`. Use cases keep injecting `JobService`. ([#411](https://github.com/MassiveDataScope/loom-py/pull/411)) ([#444](https://github.com/MassiveDataScope/loom-py/pull/444))
+* **jobs:** `app.job_service: sqs` (extra `loom[sqs]`) sends each job to the SQS queue `sqs.queues` maps its queue to, after the commit, as the `JobEnvelope` the Lambda SQS adapter runs. `sqs:` inherits `aws:`. FIFO queues take the SHA-256 of the new `Job.__group_by__` payload field as `MessageGroupId`. Callbacks, priorities, delays SQS cannot honour and bodies over 256 KiB raise `SQSDispatchError`; unmapped queues stop startup. ([#446](https://github.com/MassiveDataScope/loom-py/pull/446))
+* **jobs:** an execution's SQS jobs leave after the commit in `SendMessageBatch` calls per queue, in dispatch order (`sqs.batch`, `sqs.batch_size`, `sqs.max_concurrent_sends`); a standard queue resends the entries SQS refuses once, a FIFO queue stops at its first failure. `lambda.functions.<name>` with `sqs: true` declares `batch_size`, `batching_window_s`, `max_concurrency` and `report_batch_item_failures`; `report_batch_item_failures: false` makes the SQS handler fail the whole batch. The dispatcher defaults to batching enabled, 10 entries per batch and one concurrent send. ([#451](https://github.com/MassiveDataScope/loom-py/pull/451))
+* **lambda:** `loom deploy manifest <config> [--function x]` prints a versioned JSON manifest (`manifest_version: 1`) of each function of `lambda.functions` for a deployment tool: the handler, code path and queues once, then per function its http routes and `auth` or its sqs queue and event source mapping, and the secret and SSM parameter names it resolves (never values; no resolver runs). It runs the deploy checks of `loom check --deploy` first, prints their findings to stderr and no manifest when one fails. New keys: `lambda.handler` and `lambda.functions.<name>.queue` (a key of `sqs.queues`), both required by the manifest only. ([#462](https://github.com/MassiveDataScope/loom-py/pull/462))
+* **testing:** Lambda functions are tested in process, without AWS: `LambdaTestClient`, an `httpx.Client` like FastAPI's `TestClient`, sends API Gateway HTTP API or REST events to the real handler; `sqs_record` and `sqs_raw_record` drive the SQS handler with the `JobEnvelope` `SQSJobService` sends; `RecordingJobService` (`app.job_service: loom.testing:RecordingJobService`) records each dispatch after the commit. The `testing` extra now includes `httpx`. ([#452](https://github.com/MassiveDataScope/loom-py/pull/452))
+* **stores:** an application composes `stores.default` and every store that holds a model (`__store__`). Each store gets its own backend, engine, repositories, unit of work and readiness probe; its `SessionManager` or `MongoSessions` is injected by type for `default` and as `(SessionManager, "<store>")` for the others. One invocation enlists the stores it uses and commits them one after another (ADR 0008); nothing is atomic across stores. When they do not all end the same way the execution raises `StoresNotCommitted` (`stores_not_committed`, HTTP 500) with each store's outcome. ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** `Joined[...]` (`loom.core.use_case`) wraps a repository a use case or job injects, such as `Joined[RepoFor[AuditEntry]]`, to declare that it writes to that repository's store as well as to its primary store, the `__store__` of its main model. Composition refuses `Joined` on a store that cannot roll back (`UseCaseErrorCode.JOINED_AUTOCOMMIT_STORE`). ([#453](https://github.com/MassiveDataScope/loom-py/pull/453))
+* **stores:** a use case or job without a main model declares its primary store with `__store__ = "<store>"`, as a model does; without it the primary store stays `default`. A store it names that is not declared fails composition, and so does `__store__` beside a main model. ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** `load_application(path, store="audit")` loads one store’s models and schema section so `create_schema` and `verify` can prepare and check a second Postgres store. Migrations cover `default` only and log `StoresNotLoaded` naming the stores they leave out. ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** `persistence.rollback_timeout` (seconds, default 30) bounds the rollbacks of one invocation together. ([#461](https://github.com/MassiveDataScope/loom-py/pull/461))
+* **stores:** the errors a caller catches have public import paths: `StoresNotCommitted`, `ScopeOwnershipError`, `UnitOfWorkInsideScope`, `UndeclaredStoreWrite` and `NestedElevation` from `loom.core.uow`, `ForeignSessionError` from `loom.core.errors`, and `ReadOnlyElevation` from `loom.core.repository.sqlalchemy.rls`, next to `elevate`. ([#465](https://github.com/MassiveDataScope/loom-py/pull/465))
+* **config:** a top-level `aws:` section (`region`, `url`, `profile`, `pool`, timeouts and retries; no credentials) sets the AWS client defaults every AWS product inherits: `dynamodb` stores, `storage.dynamodb`, the `secrets` and `ssm` resolvers (which read it as written and refuse a placeholder in it) and the SNS notifier (from the flow's YAML; the topic's region wins). A product's own keys override it key by key; without `aws:` nothing changes. No `config.overridable` entry may open `aws` or `sqs.queues`. ([#446](https://github.com/MassiveDataScope/loom-py/pull/446))
+* **jobs:** the composition applies `jobs.<Job>.*` once for every entry point, so the API process now honours them too; before, only the Celery and Lambda SQS workers did. ([#444](https://github.com/MassiveDataScope/loom-py/pull/444))
+* **jobs:** without `app.job_service` the job service is still chosen from the `celery` section, now with a `DeprecationWarning` when Celery is installed or configured. Set `app.job_service` to keep the choice explicit. ([#444](https://github.com/MassiveDataScope/loom-py/pull/444))
+* **jobs:** the Lambda SQS adapter logs the type of its job service instead of assuming Celery for anything that is not inline. ([#444](https://github.com/MassiveDataScope/loom-py/pull/444))
+* **stores:** post-commit actions run by the outcome of the stores they depend on: a job dispatch or publish on every store of the execution that queued it, a cache invalidation on its repository's store. With one store two outcomes change. A commit whose result is unknown (a lost acknowledgement, a cancellation during the commit) now runs the cache invalidations it queued, and still sends no job. A store without transactions whose use case raised, or whose invocation was poisoned, now runs its cache invalidations too, and sends no job; a poisoned invocation over such stores alone now fails with the poison's cause instead of succeeding. ([#455](https://github.com/MassiveDataScope/loom-py/pull/455))
+* **aws-lambda:** SQS adapter on the composed application (US8 T053, T054) ([#436](https://github.com/MassiveDataScope/loom-py/pull/436))
+* **aws-lambda:** Lambda HTTP adapter over the RestInterfaces, with Mangum (US8 T050, T051, T061) ([#437](https://github.com/MassiveDataScope/loom-py/pull/437))
+
+
+### Bug Fixes
+
+* **mongo:** apply the entry point's pool profile to the repository client (T069) ([#434](https://github.com/MassiveDataScope/loom-py/pull/434))
+* **jobs:** a cancelled execution no longer loses the broker sends of its commit (T081) ([#441](https://github.com/MassiveDataScope/loom-py/pull/441))
+* **serverless:** a Lambda resolves only its own function's secrets (T087) ([#443](https://github.com/MassiveDataScope/loom-py/pull/443))
+* **post-commit:** log each failed action after a commit, by job and task (T127) ([#466](https://github.com/MassiveDataScope/loom-py/pull/466))
+
+## [9.2.0](https://github.com/MassiveDataScope/loom-py/compare/v9.1.0...v9.2.0) (2026-10-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **etl:** `ETLScenario` is immutable: `with_table` returns a new scenario and no longer changes the one it is called on. Chained calls work as before; code that called `scenario.with_table(...)` without using the result must use it. ([#422](https://github.com/MassiveDataScope/loom-py/pull/422))
+* **etl:** `StepRunnerProto` requires `seed(..., *, schema=None)`, `seed_temp` and `run`. `ETLScenario.apply` still calls `seed(ref, data, columns)` positionally when no schema is declared. ([#422](https://github.com/MassiveDataScope/loom-py/pull/422))
+
+
+### Features
+
+* **etl:** `PolarsStepRunner` tests steps that use temps and real Delta targets. `FromTemp`/`IntoTemp` work through an in-memory `CheckpointStore` that keeps the production checks (an `IntoTemp` step returning a `pl.DataFrame` raises `TypeError`, fan-in aligns to the first schema, RUN then CORRELATION lookup); temps persist across `run()` calls of one runner, which keeps a fixed run context. `seed_temp(name, data, columns, *, schema=)` seeds a temp by `temp_name` from row tuples or a Polars frame; `seed_temp(result)` seeds the `StepResult` of an `IntoTemp` step under the name it wrote. A seeded temp lives in RUN scope, which `FromTemp` reads before CORRELATION scope. A step whose target is `IntoTemp` returns, as its `StepResult`, the temp read from the scope the step wrote (the accumulated temp for fan-in) instead of raising "Step produced no output". `seed` and `ETLScenario.with_table` accept `schema=` (loom types) so empty and all-null columns keep their dtype. `PolarsStepRunner(*scenarios, delta_root=)` applies scenarios at construction; with `delta_root` the real `PolarsSourceReader`/`PolarsTargetWriter` run on that directory, seeds are written as Delta tables (a column left without dtype raises `SchemaError` asking for `schema=`), missing targets are created, and `table(ref)` returns the final state. `StepResult` keeps the step's `target` spec and derives `temp_name` and `delete_flag` from it. `StepResult.deletes` counts the rows the step emitted with its upsert `delete_flag` set, and raises `UpsertDeleteFlagError` when the output lacks the flag column or it is not boolean; `StepResult.merged` returns the `MergeMetrics(inserted, updated, deleted)` the Delta MERGE applied, only with `delta_root` and an upsert or update that merged into an existing table. `ETLScenario` gains `with_temp`, `after(step, params)` and `+`. `after()` runs the `IntoTemp` step once, on a fresh in-memory runner seeded only with the scenario entries before it (not the runner's config or other seeds), and seeds the memoized output on every application. The scenario `repr` lists `tables`, `temps` and `after` separately. `SparkStepRunner.seed_temp` and `SparkStepRunner.seed(..., schema=...)` raise `NotImplementedError`. Cache scenarios and frames, not runners: tests that mutate state need a function-scoped runner on their own `tmp_path`. ([#422](https://github.com/MassiveDataScope/loom-py/pull/422))
+* **etl:** the `PolarsStepRunner` reader applies what a `FromTable` or `FromFile` declares, as `PolarsSourceReader` does: `.where()` filters, `.columns()` projects (an unknown column raises `polars.exceptions.ColumnNotFoundError`), `with_schema` casts and `parse_json` decodes. Before, the seeded frame reached the step unchanged; a seed that was already decoded for a `parse_json` column must now hold the JSON text. ([#422](https://github.com/MassiveDataScope/loom-py/pull/422))
+
+## [9.1.0](https://github.com/MassiveDataScope/loom-py/compare/v9.0.0...v9.1.0) (2026-10-29)
+
+
+### Features
+
+* **etl:** `IntoTable(...).upsert(..., delete_flag=...)` deletes matched rows whose boolean source column is true and does not insert unmatched rows with that flag. A false or null flag keeps the normal update or insert; null is read as false (`coalesce(s.<flag>, false)`). The column is removed before schema alignment, including `SchemaMode.STRICT`, so it is never written and never appears in the update or insert maps. It must exist on the source frame, be boolean, must not be a key, a partition column, or listed in `exclude` or `include`, and must not name a column of the target table; otherwise `UpsertDeleteFlagError` is raised before anything is written. The Polars writer applies it. Any other writer, including Spark, raises `UnsupportedUpsertDeleteFlagError` and does not write. On first write the table is created from the unflagged rows, so a batch where every row is flagged creates an empty table. A key repeated in the source batch (for example a tombstone and a live row) fails the MERGE. With `SchemaMode.EVOLVE` the MERGE does not add new source columns, as before. Omitting `delete_flag` leaves the MERGE byte-for-byte as it was: matched update and unmatched insert, with no delete clause. `UpsertSpec` gains `delete_flag`; `UpsertDeleteFlagError` and `UnsupportedUpsertDeleteFlagError` are exported from `loom.etl`. ([#418](https://github.com/MassiveDataScope/loom-py/pull/418))
+* **core:** `loom.core.logger.log_context(**values)` adds fields to every log record emitted inside the block through `get_logger` with its default factory, and to plain stdlib records once `configure_logging` has installed loom's formatter, so an application can bind, say, an audit `request_id` without importing structlog. The values follow the current thread or asyncio task, and each key regains its previous value on exit, even by exception. The block must be entered and exited in the same context. ([#410](https://github.com/MassiveDataScope/loom-py/pull/410))
+
+
+### Bug Fixes
+
+* **rest:** a request body that is not well-formed JSON — a syntax error, bytes that are not UTF-8, nesting too deep to decode, or an empty body on a route that takes input — now answers `400` with the standard error body (`code: bad_request`, the fixed message `Request body is not valid JSON`, `trace_id`) instead of a generic `500 internal_error` without the `detail` envelope. Well-formed JSON that is not an object (an array, a string, a number, `null`) answers `422 boundary_validation` with the fixed message `Request body must be a JSON object` and one `body` violation, instead of that same `500`. Neither echoes the body. A JSON object that fails validation still answers `422` as before, and the `Content-Type` header is still not checked. ([#410](https://github.com/MassiveDataScope/loom-py/pull/410))
+* **rest:** the SQL endpoint answers a body that is not well-formed JSON the same way: `400` with `code: bad_request` and the fixed message `Request body is not valid JSON`, instead of a `422 rule_violation` that carried the decoder's message. Bytes that are not UTF-8 inside a JSON string and nesting too deep to decode, which answered a generic `500 internal_error`, are now that `400` too. A well-formed body that does not fit the schema still answers `422 rule_violation`. ([#410](https://github.com/MassiveDataScope/loom-py/pull/410))
+* **etl:** unify step validation and reject unsafe parallel plans ([#404](https://github.com/MassiveDataScope/loom-py/pull/404))
+* **persistence:** unify connection config and pool defaults per entry point ([#405](https://github.com/MassiveDataScope/loom-py/pull/405))
+* **config:** keep secrets out of repr, logs and dumps ([#407](https://github.com/MassiveDataScope/loom-py/pull/407))
+
+## [9.0.0](https://github.com/MassiveDataScope/loom-py/compare/v8.0.1...v9.0.0) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** `RuleViolation` and `RuleViolations` are no longer exported by `loom.core.use_case` or `loom.core.use_case.rule`. Import them from `loom.core.errors`, their only public home. ([#394](https://github.com/MassiveDataScope/loom-py/pull/394))
+* **core:** wrapping a repository in `CachedRepository` raises `RuntimeError` when one of its `@cache_query` reads has a missing return annotation, one the defining module cannot resolve, or one outside the supported grammar, naming the repository and the method; a `@cached` repository therefore fails when it is built. Before, wrapping emitted a `DeprecationWarning` and logged `CacheQueryReturnTypeUnusable`, and the cached call returned the decoded payload instead of the declared type. Annotate the read's return type with a struct, a scalar, or a `list`, `tuple` or optional of those. A `@cache_query` coroutine that is not defined on the repository class, such as one set on the instance, raises `RuntimeError` when it is looked up on the wrapper, since no codec was built for it; define it as a method of the class. ([#394](https://github.com/MassiveDataScope/loom-py/pull/394))
+* **core:** a field annotated `X | UnsetType` infers `X`'s column type. `UNSET` means "not provided", not another type, so `str | UnsetType` now compiles to `String` and `int | UnsetType` to `Integer` instead of `JSON`, and `Annotated[str, String(20)] | UnsetType` reads its declared type. Such a column is scalar: a REST route may declare it filterable, `like` and `ilike` included for text, and sortable by offset; a cursor sort on it is still refused, since a cursor key must be a bare type. Nullability is unchanged: `str | None | UnsetType` admits `None` and is nullable, `UnsetType` alone keeps the column `NOT NULL`. An undeclared `Decimal | UnsetType`, plain `Enum | UnsetType` or `Literal[...] | UnsetType` now needs a declared column type, as it does without `UnsetType`. On Mongo, a `str | UnsetType` or `UUID | UnsetType` primary key is now accepted, and a range filter or sort on a `Decimal | UnsetType` field is refused, as on a `Decimal` field. Alembic autogenerate will show the type change from `JSON` for existing tables with such columns. ([#393](https://github.com/MassiveDataScope/loom-py/pull/393))
+* **core:** a column's nullability follows its field's annotation. A field whose annotation admits `None` (`x: int | None = None`, also inside `Annotated`) compiles to a nullable column; any other field compiles to `NOT NULL`, and a primary key column is `NOT NULL` whatever its annotation. Before, every column was `NOT NULL` unless declared otherwise, so the model accepted `None` and the database refused it on insert. `nullable=` on `ColumnField`, `ScopedField` or `Field` now defaults to `None` (follow the annotation) and a declared `True` or `False` still wins. Alembic autogenerate will propose `nullable` changes for existing tables whose Optional fields were created `NOT NULL`; to keep such a column `NOT NULL`, declare `nullable=False`. ETL schema contracts keep their own rule (a column is nullable unless declared otherwise), which this change does not touch. ([#387](https://github.com/MassiveDataScope/loom-py/pull/387))
+* **core:** a `uuid.UUID` field without a declared column type is now a `Uuid` column (`loom.core.model.Uuid`, SQLAlchemy `Uuid`) instead of `JSON`: `UUID` on Postgres, `CHAR(32)` holding the hex form on dialects without a native UUID type, such as SQLite. Such a field is now a scalar column, so REST `filterable`, `sortable` and `ALL` accept it on every backend, `mongo` included; on SQLite a cursor walk sorted by it pages in UUID order and an equality filter on it matches. Streaming `IntoTable` with the SQLAlchemy backend binds a `UUID` field the same way instead of failing to serialise it as JSON. Migration: an existing table with such a column needs a revision changing its type; Alembic autogenerate reports it as a type change from `JSON` to `Uuid`. Postgres does not cast `json` to `uuid`, so the revision needs `postgresql_using="(<column> #>> '{}')::uuid"`. On a dialect without a native UUID type the old rows hold JSON text (the quoted UUID with dashes), which the `Uuid` column cannot read, so after the type change the revision rewrites each value to its 32-character hex. On SQLite: `op.batch_alter_table` for the type change, then `UPDATE <table> SET <column> = replace(json_extract(<column>, '$'), '-', '')`. Rewriting before the type change loses values on SQLite: a hex form made only of digits is stored as a number in the `JSON` column. ([#385](https://github.com/MassiveDataScope/loom-py/pull/385))
+* **core:** cursor signing keys are required (ADR 0004). An application whose persistence backend serves repositories (`sqlalchemy`, `mongo`), and a Celery worker that registers repositories, read `persistence.cursors` at startup and fail with a `ConfigError` without a key: For example, set `persistence.cursors.current_key_id: "2026-10"` and map that key ID under `persistence.cursors.keys` to `{env: CURSOR_KEY_2026_10}` or `{path: /run/secrets/...}`. Keys are read from a file or an environment variable, never written in the configuration, as standard base64 decoding to at least 32 random bytes (`openssl rand -base64 32`); a passphrase is refused. Older key ids stay in `keys` to verify the tokens they signed during a rotation. The default is `signed` in every environment; `signing: ephemeral` (a random per-process key, for `development.yaml`) and `signing: unsigned` (for `test.yaml`) are explicit opt-outs, and both log a WARNING at startup. In production and staging the deploy check `loom.cursors.E001` fails startup, and `loom check --deploy` fails, when a `database` or `persistence.mongo` section is set and `signing` is not `signed` or `current_key_id` names no entry of `keys`. No `config.overridable` entry may open a key under `persistence.cursors`. A key's `env` source must not name a `LOOM_*` variable. Tokens issued before this release are refused: clients restart from the first page. ([#371](https://github.com/MassiveDataScope/loom-py/pull/371))
+* **core:** a cursor page orders only by non-null columns of a type a token carries; a dotted path, a JSON, `bytes` or optional column answers `400 unsupported_query` before the query runs (`require_cursor_sort`), and a page whose last row holds a non-finite number or a value the token cannot carry answers 400 instead of 500. An empty cursor is an invalid token on SQLAlchemy as on Mongo. Tokens bind the model as `module.qualname`; `UnsupportedQuery` and the client's 400 name it by its qualified name alone. `CursorCodec.encode`/`decode`, `require_cursor_sort` and `QuerySpecCompiler(model=...)` take the model class (or a name). Mongo issues the next token in the model's types, so a page sorted by a date or UUID column, or keyed by a UUID, reaches the next page. ([#371](https://github.com/MassiveDataScope/loom-py/pull/371))
+* **core:** one `CursorCodec` per process: the registration modules register it with `register_cursor_codec`, which raises `ConfigError` when a different codec is already registered, and, in a deployed environment, for an `ephemeral` or `unsigned` codec unless `CursorCodec.from_context` built it from a configuration silencing `loom.cursors.E001`. Without a registered `Environment` the process environment decides (`LOOM_ENV`, else production). ([#371](https://github.com/MassiveDataScope/loom-py/pull/371))
+* **core:** the unsigned module functions `encode_cursor` and `decode_cursor` are gone. `CursorCodec` (with `CursorConfig` and `CursorKeySource`, exported from `loom.core.repository.abc`) issues and verifies tokens: `encode(cursor, *, model, query, scope)` and `decode(token, *, backend, model, query, scope, columns, primary_key)`, where `scope` is required and `""` binds a token to no tenant, `columns` maps each column name to its annotation and `primary_key` names the key columns in order. A sort key or primary-key value whose type is not its column's is refused (`400 unsupported_query`), as is a sort field missing from `columns`. The backends register the codec they build in DI, so a service paginating by hand resolves it with `container.resolve(CursorCodec)`. A decoded datetime key is always aware. A `time` sort key is carried too, with the offset it was issued with; before, a page sorted by a column holding `time` values raised `TypeError` when it issued the next cursor. ([#371](https://github.com/MassiveDataScope/loom-py/pull/371))
+* **core:** `RepositorySQLAlchemy`, `RepositoryMongo`, `QuerySpecCompiler` (with a required `scope` and `columns` too), `SQLAlchemyDefaultRepositoryBuilder`, `MongoDefaultRepositoryBuilder`, `build_sqlalchemy_repository_registration_module`, `build_mongo_repository_registration_module` and `loom.testing.build_repository_harness` take a required keyword-only `cursor_codec`. A custom repository `builder` passes `context.container.resolve(CursorCodec)`. `extract_next_cursor` returns the next `Cursor` position instead of a token, and `SessionManager` gains `current_settings()`. SQLAlchemy repositories bind cursors to the caller's `loom.scope.*` session values. `loom.core.environment` gains `configured_variable(name)`, which reads a variable a configuration names and refuses a `LOOM_*` name. ([#371](https://github.com/MassiveDataScope/loom-py/pull/371))
+* **core:** `to_column_value` is imported from `loom.core.model.convert`; it is no longer exported by `loom.core.repository.sqlalchemy.values`. ([#400](https://github.com/MassiveDataScope/loom-py/pull/400))
+* **ai:** `AgentCompilationError` takes `AgentCompilationIssue` values only; bare strings and the `AgentErrorCode.UNSPECIFIED` code they became are removed. Build an issue from an `AgentErrorCode` member with `.issue()`. The five pydantic-ai engine failures that raised bare strings now carry their own codes, with the same messages: `TOOL_NAME_COLLISION`, `TOOL_NAME_TOO_LONG`, `USECASE_NOT_COMPILED`, `CAPABILITY_KIND_NO_BUILDER` and `MCP_CONNECTION_NOT_OPENED`. ([#394](https://github.com/MassiveDataScope/loom-py/pull/394))
+* **ai:** a provider's `credentials_ref` is read through `loom.core.environment.configured_variable` and may not name a `LOOM_*` variable. ([#371](https://github.com/MassiveDataScope/loom-py/pull/371))
+* **rest:** a `sortable` column must be a field of the items the route answers with (`PageResult[T]`, `CursorResult[T]` or `list[T]`); a column the response does not show, or a result type that does not say, fails compilation naming the route and the field, since ordering by it reveals its values. `sortable=ALL` opens every scalar column, hidden ones included, and its startup warning says so. `filterable` follows the same rule, with `filterable=ALL` as its escape hatch. "Shown" is decided by field name; a pydantic field declared `exclude=True` is not shown. ([#371](https://github.com/MassiveDataScope/loom-py/pull/371))
+* **rest:** breaking: a `QuerySpec` route that can serve cursor pages (cursor mode, or the default `allow_pagination_override=True`) must answer with items that show its primary key, which every cursor token carries. A route whose response hides the key, or whose result type is untyped (`str`, `dict[str, Any]`, ...), now fails compilation naming the route and the key. `sortable=ALL` opens it with a warning; a route that must hide its keys serves offset pages only (`pagination_mode` offset and `allow_pagination_override=False`). On such a route the key must also be of a type a token carries, in a scalar column: a key declared in a JSON or array column, which a SQL keyset cannot order, fails compilation instead of on the first cursor request. A bare `UUID` key, a scalar `Uuid` column, compiles and pages on SQLAlchemy and Mongo alike. ([#371](https://github.com/MassiveDataScope/loom-py/pull/371))
+* **rest:** `create_fastapi_app(interfaces=...)` is removed and `routes` is required; use `create_fastapi_app(result, RouteSources(python=[...]))`. ([#396](https://github.com/MassiveDataScope/loom-py/pull/396))
+* **rest:** the `QUERY_PARAM_PAGE`, `QUERY_PARAM_LIMIT`, `QUERY_PARAM_PAGINATION`, `QUERY_PARAM_AFTER`, `QUERY_PARAM_CURSOR`, `QUERY_PARAM_SORT`, `QUERY_PARAM_DIRECTION` and `QUERY_PARAM_PROFILE` re-exports of `loom.rest.fastapi.openapi` are removed; use the matching `loom.rest.constants.QueryParam` member (`QueryParam.PAGE`, ...). ([#396](https://github.com/MassiveDataScope/loom-py/pull/396))
+* **etl:** `loom.etl.runner.filtering` is removed; use `loom.etl.compiler.filter_plan`. ([#390](https://github.com/MassiveDataScope/loom-py/pull/390))
+* **etl:** `InvalidStageError(include=...)` is removed; use `InvalidStageError(unknown=...)` or pass the names positionally. ([#395](https://github.com/MassiveDataScope/loom-py/pull/395))
+* **etl:** `WithAgent(max_usd=<float>)` is removed and raises `TypeError`; pass a `Decimal`, such as `Decimal("2.50")`, or an `int`. ([#395](https://github.com/MassiveDataScope/loom-py/pull/395))
+* **etl:** `loom.etl.CheckpointCleaner` and `loom.etl.checkpoint.CheckpointCleaner` are removed; use `FsspecTempCleaner`, now exported from `loom.etl` as well. ([#395](https://github.com/MassiveDataScope/loom-py/pull/395))
+* **etl:** the module `loom.etl.declarative.target._schema_mode` is removed; import `SchemaMode` from `loom.core.schema` (or `loom.etl`). ([#395](https://github.com/MassiveDataScope/loom-py/pull/395))
+* **etl:** `FromClickHouse.select(columns)` is removed; use `FromClickHouse.columns(*columns)`. ([#395](https://github.com/MassiveDataScope/loom-py/pull/395))
+* **etl:** `ClickHouseSourceSpec.table` is removed; use `ClickHouseSourceSpec.table_ref.ref`. ([#395](https://github.com/MassiveDataScope/loom-py/pull/395))
+* **etl:** Remove the exported compatibility helper `loom.etl.backends.polars._reader._apply_source_schema`. There is no public replacement. ([#395](https://github.com/MassiveDataScope/loom-py/pull/395))
+* **etl:** the module `loom.etl.runner.errors` is removed, and neither `loom.etl.runner` nor `loom.etl.runner.core` exports `InvalidStageError`; import it from `loom.etl.compiler` (or `loom.etl`). ([#395](https://github.com/MassiveDataScope/loom-py/pull/395))
+* **etl:** `loom.etl.io.sources._clickhouse` no longer re-exports `FromClickHouse` and `ClickHouseSourceSpec`; import them from `loom.etl.declarative.source` (`FromClickHouse` also from `loom.etl`). ([#395](https://github.com/MassiveDataScope/loom-py/pull/395))
+* **streaming:** `ConsumerSettings.delivery` is required. A Kafka consumer config without `delivery` fails to decode, so compiling a flow that reads from Kafka raises `CompilationError` with `KAFKA_CONFIG_INVALID` naming the missing field. Before, a missing `delivery` resolved to `at_most_once`. Declare `delivery: at_most_once` to keep that behaviour, or `delivery: at_least_once`. `ConsumerSettings.effective_delivery()` is removed; read `ConsumerSettings.delivery`. ([#397](https://github.com/MassiveDataScope/loom-py/pull/397))
+* **streaming:** `ConsumerSettings.enable_auto_commit` is removed, together with the `DELIVERY_CONFLICT` compile code. The consumer settings forbid unknown fields, so a config that sets `enable_auto_commit` fails to decode (`KAFKA_CONFIG_INVALID`). Declare `delivery` instead: `enable_auto_commit: false` was `delivery: at_least_once`, and `true` was `delivery: at_most_once`. ([#397](https://github.com/MassiveDataScope/loom-py/pull/397))
+* **streaming:** `ConsumerSettings.poll_timeout_ms` is removed. The partitioned source ignored it and logged a deprecation warning; a config that sets it now fails to decode (`KAFKA_CONFIG_INVALID`). Remove the key; the partitioned source is tuned with `batch_size` and `poll_backoff_ms`. ([#397](https://github.com/MassiveDataScope/loom-py/pull/397))
+* **streaming:** `CompilationError` takes `CompilationIssue` values only; bare strings and the `StreamingErrorCode.UNSPECIFIED` code they became are removed. Build an issue from a `StreamingErrorCode` member with `.issue()`. ([#397](https://github.com/MassiveDataScope/loom-py/pull/397))
+* **streaming:** `CompilationError.errors` is removed. Read the messages from `CompilationError.issues` (`[issue.message for issue in error.issues]`). ([#397](https://github.com/MassiveDataScope/loom-py/pull/397))
+* **streaming:** an `IntoTable` sink section (`streaming.sinks.<name>`) with a key its backend does not read fails at compile with `SINK_CONFIG_INVALID`, naming every unknown key; on Delta this covers the keys under `staging` too, and a `staging` or `writer_properties` that is not a mapping is refused. Before, such a key was ignored. A SQLAlchemy sink that references a shared `database` reads no pool keys (`pool_size`, `echo`, ...) from its own section, so they are refused there; set them under `database.<name>`. A SQLAlchemy or ClickHouse sink section that sets both `url` and `database` is refused too, instead of one silently winning: a SQLAlchemy sink sets one or the other, and a ClickHouse sink takes its url from `database.<name>`, so it sets `database` only. Delta's `part_max_records` is removed and therefore refused: it was an alias of `writer_properties.max_row_group_size`, which is the key to set. Without `writer_properties` the row groups still hold at most 10 000 rows. `DeltaSinkConfig` has no `part_max_records` attribute. ([#397](https://github.com/MassiveDataScope/loom-py/pull/397))
+* **streaming:** `CompiledSingleSource` and `CompiledMultiSource` take a required `settings_key`, the config key their consumer settings were resolved from (`kafka.consumer` or `kafka.consumers.<ref>`); `KafkaSettings.consumer_key_for(ref)` names it. ([#397](https://github.com/MassiveDataScope/loom-py/pull/397))
+* **streaming:** `IntoTable` with `Backend.SQLALCHEMY` binds each column with the type core compiles for the field instead of its own map: A `StrEnum` or `IntEnum` field is written as its scalar (`String`, `Integer`) instead of as JSON; A column type declared with `ColumnField` (on a `BaseModel`) or `Annotated[T, <ColumnType>]` is used; A `Decimal`, plain `Enum` or `Literal` field without a declared column type is refused when the partition is built, with core's message, instead of being written as `Numeric()` (a `Decimal`) or as JSON. Declare it, e.g. `Annotated[Decimal, Numeric(precision=12, scale=2)]`, or `Annotated[Decimal, Numeric()]` for an unbounded `NUMERIC`. ([#383](https://github.com/MassiveDataScope/loom-py/pull/383))
+* **streaming:** `IntoTable` with `Backend.CLICKHOUSE` hands a `date` field to clickhouse-connect as a `date`, as core keeps it for a column, instead of as its ISO-8601 text. clickhouse-connect writes a `Date` column only from a `date` and refused the text ("unsupported operand type(s) for -: 'str' and 'datetime.date'"); a `String` column now refuses the `date` ("object of type 'datetime.date' has no len()"). A `dict` value is written as compact JSON text from `msgspec.json`, keys still sorted (`{"a":1}`, was `{"a": 1}`). ([#400](https://github.com/MassiveDataScope/loom-py/pull/400))
+* **cache:** security: the repository cache keeps each caller's entries apart. The entity key (`get_by_id`, and the rows behind a cached page), the `list_paginated` index key, the `list_with_query` key and the key of a `@cache_query` read (`scope="entity"` and `scope="list"`) now carry the caller's cache scope, so a row, a page of ids, a first page with its next cursor or a custom read's result cached for one caller is no longer served to another that row-level security hides it from. The scope comes from the new, provisional `SupportsCacheScope.cache_scope()` (`""` for a repository without it): `RepositorySQLAlchemy` builds it from every setting the session-settings provider returns, so a policy reading a product setting such as `app.tenant_id` is kept apart too, while cursor tokens stay bound to the `loom.scope.*` settings only. Inside a caller-owned transaction (the unit of work a use case runs in, or a `@transactional` scope) every cached read goes straight to the repository, with no lookup and no store, and so does a call to a `@cache_query` method whose `session` parameter, passed by position or by name, is not `None`. This holds where the backend reports such a transaction, SQLAlchemy and Mongo with transactions; DynamoDB and Mongo with `transactions: false` keep caching, and a read-only use case run outside another unit of work opens none and keeps using the cache. Writes still evict every scope's entries: the scope is not part of the dependency tags, and a write bumps the same generation counters whatever its scope. The scope is read once per cache operation and read again before its writes, which are skipped if it changed. `CachedRepository` implements `cache_scope()` and `has_caller_scoped_session()` by forwarding the wrapped repository's, so a wrapper around it keys by the same scope and stays out of the same transactions, and refuses at construction, with a `RuntimeError`, a repository whose `session_manager` has session settings but which does not implement `cache_scope()`. The list filter, query and `@cache_query` arguments fingerprints in cache keys are now the full SHA-256 instead of its first 64 bits. `entity_key` and `list_index_key` take a required keyword-only `scope`, and the new `query_index_key` and `custom_query_key` build the `list_with_query` and `@cache_query` keys. Existing entity, list, query and `@cache_query` entries are no longer read after the upgrade and expire by their TTL. ([#386](https://github.com/MassiveDataScope/loom-py/pull/386))
+* **core:** pagination cursors are signed and decoded strictly (ADR 0004). A cursor token was base64url JSON with no integrity, and a datetime key decoded without a time zone, so a client could forge a position and a consumer comparing it with aware datetimes raised `TypeError` (a 500). A token is now `base64url(payload).base64url(tag)`, the tag an HMAC-SHA256 over a domain-separated input bound to the model, the normalised filters, the sort and the caller's scope, verified with `hmac.compare_digest` before the payload is parsed. A malformed, unsigned, forged or rebound token, a key signed by an unknown key id, a datetime key without a time zone, a key of an unknown type, the wrong number of keys or the wrong backend is `UnsupportedQuery` (`400 unsupported_query`), and the message never echoes the token. A naive datetime key, such as a `DateTime(tz=False)` column, is issued as UTC with an explicit offset and compared as naive UTC against that column, on SQLite and Postgres alike. ([#371](https://github.com/MassiveDataScope/loom-py/pull/371))
+
+
+### Features
+
+* **core:** `loom.core.checks.silenced_checks(config)` returns the ids `checks.silenced` lists, as the deploy-check runner reads them. ([#371](https://github.com/MassiveDataScope/loom-py/pull/371))
+
+
+### Bug Fixes
+
+* **core:** `RepositoryDynamoDB` reads, updates and deletes by a `UUID` primary key. `get_by_id`, `get_by`, `exists_by`, `update` and `delete` handed the raw key to boto3's `TypeSerializer`, which raised `TypeError: Unsupported type "<class 'uuid.UUID'>"`; `create` already stored the key as a string through `msgspec.to_builtins`. The key is now encoded with that same conversion, so it matches its stored form and round-trips. `update` keeps the key as stored instead of rewriting it from the argument. Attribute values are encoded as before. ([#389](https://github.com/MassiveDataScope/loom-py/pull/389))
+* **etl:** the error for a missing destination table names only advice that works under the policy in force. Under `missing_table_policy='error'` it used to suggest `SchemaMode.OVERWRITE`, which that policy ignores; it now suggests `missing_table_policy='create'`, `'schema_mode'` with `SchemaMode.OVERWRITE`, or creating the table first. ([#399](https://github.com/MassiveDataScope/loom-py/pull/399))
+* **streaming:** `SINK_CANNOT_TRACK_COMMITS` and `INLINE_SINK_CANNOT_SKIP_COMMITS` point their `field` at the `delivery` of the consumer the source was bound through, `kafka.consumer.delivery` or `kafka.consumers.<ref>.delivery`, instead of `streaming.delivery`, which no config reads. ([#397](https://github.com/MassiveDataScope/loom-py/pull/397))
+* **streaming:** `IntoTable` with `Backend.SQLALCHEMY` binds a `bytes` field as `LargeBinary` (`bytea` on Postgres). It bound it as text, which Postgres refused for a `bytea` column ("column is of type bytea but expression is of type character varying"). IntoTable now takes each column's type from core's model introspection (`loom.core.backend.sqlalchemy.sa_table_for`), the type a compiled model declares, and builds each row with core's new `loom.core.repository.sqlalchemy.values.to_column_row`, which converts and checks values as the repository does when it writes them: a plain `Enum` as its value, a struct in a JSON column as a dict, an `UNSET` value left out so the column's database default applies, also when other rows of the batch set it, and a `time` whose UTC offset its column cannot take refused with `BoundaryValidationError` (`boundary_validation`) instead of being written without the offset. Relation and projection fields are no longer columns for any backend: the SQLAlchemy and Delta rows included them and failed on their `UNSET` value, and the ClickHouse insert named them. A `date` or `time` field is bound as `Date` or `Time`, as core infers it, so it is written into a Postgres `date` or `time` column; it was bound as `String` and Postgres refused it ("column is of type date but expression is of type character varying"). ([#383](https://github.com/MassiveDataScope/loom-py/pull/383))
+* **streaming:** `IntoTable` with `Backend.DELTA` or `Backend.CLICKHOUSE` refuses an `UNSET` column value when the item is written, with `BoundaryValidationError` (`boundary_validation`) naming the field and the table. Delta failed later, at a mini-batch or flush, with pyarrow's `ArrowInvalid`, and ClickHouse passed the `UNSET` object to clickhouse-connect's `insert`. Neither can leave a column out for one row as `Backend.SQLALCHEMY` does. ([#383](https://github.com/MassiveDataScope/loom-py/pull/383)) ([#400](https://github.com/MassiveDataScope/loom-py/pull/400))
+* **streaming:** `IntoTable` with `Backend.DELTA` or `Backend.CLICKHOUSE` converts each column value as `Backend.SQLALCHEMY` and core's repository do, with `loom.core.model.convert.to_column_value`: a plain `Enum` becomes its value and a nested `msgspec.Struct` or `LoomStruct` a dict, also inside a list or a dict, while `bytes`, `datetime`, `date`, `time`, `Decimal` and `UUID` are kept. Delta refused an `Enum` or a struct with pyarrow's `ArrowInvalid` ("did not recognize Python value type when inferring an Arrow data type"); a nested struct is now a Delta struct column, as a `dict` field already was, and keeps its `datetime` and `Decimal` types. clickhouse-connect refused an `Enum` or a struct ("object of type ... has no len()") and `json.dumps` a `dict` holding a `Decimal` or `datetime` ("Object of type Decimal is not JSON serializable"); an `Enum` is now inserted as its value and a struct or `dict` as JSON text from `msgspec.json`, a `datetime` inside it as ISO-8601 text and a `Decimal` as decimal text. `to_column_value` moved to `loom.core.model.convert` (under Behaviour changes), so the Delta and ClickHouse writers use it without SQLAlchemy installed. ([#383](https://github.com/MassiveDataScope/loom-py/pull/383)) ([#400](https://github.com/MassiveDataScope/loom-py/pull/400))
+
+## [8.0.1](https://github.com/MassiveDataScope/loom-py/compare/v8.0.0...v8.0.1) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** a `Decimal` field, plain or optional, declares its column type: a SQLAlchemy model with an undeclared one is refused when it is compiled, naming the field. loom inferred `NUMERIC(10, 2)`, and Postgres silently rounds a value to that scale (`1.2345` is stored as `1.23`) and refuses one past that precision. Migration: declare it, e.g. `Annotated[Decimal, Numeric(precision=20, scale=6)]` or `ColumnField(Numeric(precision=20, scale=6))`; `Numeric()` with no precision is now an unbounded `NUMERIC` instead of `NUMERIC(10, 2)`, and `Numeric(scale=...)` without a precision raises `ValueError`, as SQLAlchemy would drop the scale. ([#384](https://github.com/MassiveDataScope/loom-py/pull/384))
+* **streaming:** `FromTopic`, `FromMultiTypeTopic`, `FromMongoCDC` and `IntoTopic` take no `shape`, `CompiledSingleSource`, `CompiledMultiSource` and `CompiledMongoCDCSource` have no `shape` field, and `StreamShape.MANY` is removed. The runtime never read a declared shape: every source emits one record per message, so a source declared `BATCH` was shape-checked as batches while its nodes received records, and an `IntoTopic` writes one record per message whatever it declared. Every flow now starts as a record stream, and an `IntoTopic` ends its path (shape `none`). Migration: drop `shape=`; to work on batches, use `CollectBatch` and, back to records, `ForEach`. ([#382](https://github.com/MassiveDataScope/loom-py/pull/382))
+* **streaming:** a batch reaching a `Drain` or a `Broadcast` fails compilation with `SHAPE_MISMATCH`, whatever the delivery. Under at-most-once delivery `CollectBatch → Drain` compiled and dropped the batch; under at-least-once the batch's offsets never completed. Under at-least-once a `Broadcast` with more than one route raised `TypeError` (`Expected Message, got list`) on a batch. Put a `ForEach` before the node. ([#382](https://github.com/MassiveDataScope/loom-py/pull/382))
+* **streaming:** In a Router branch, a `Broadcast` reports `ROUTER_BRANCH_UNSAFE_NODE`. If another node follows it, compilation also reports `TERMINAL_NOT_LAST` with component `router branch <label> > Broadcast`. ([#382](https://github.com/MassiveDataScope/loom-py/pull/382))
+
+
+### Bug Fixes
+
+* **streaming:** `ForEach` accepts the batch a `BatchStep` produces, so `CollectBatch → BatchStep → ForEach → IntoTopic` compiles; it failed with `shape mismatch: expected many but got batch before ForEach`. Under at-least-once delivery each offset completes once, after its write is flushed. ([#382](https://github.com/MassiveDataScope/loom-py/pull/382))
+* **streaming:** a batch reaching a node that takes records fails compilation with `SHAPE_MISMATCH`: `IntoTopic`, `IntoTable` (any `IntoSink`), `Fork`, `ExpandRoutes`, `CollectBatch` (it groups records), the flow `output` (component `flow.output`, field `output`) and a Broadcast route `output` (component `broadcast branch <n> > output`, field `output`). Such flows used to compile. `CollectBatch → BatchStep → IntoTopic` raised `'list' object has no attribute 'meta'` at runtime. Put a `ForEach` before the node. `Drain` and `Broadcast` are under Behaviour changes. ([#382](https://github.com/MassiveDataScope/loom-py/pull/382))
+* **streaming:** a `BatchExpandStep` subclass outputs records to the shape check. The compiler matched step output shapes by exact type, so every step subclass kept the incoming shape and a record step after a `BatchExpandStep` failed with `expected record but got batch`. The shape check reads a step's `input_shape` and `output_shape` from its class, except in a Router branch: there a `BatchStep` runs one record at a time, on a one-message batch, so it is record to record. ([#382](https://github.com/MassiveDataScope/loom-py/pull/382))
+
+## [8.0.0](https://github.com/MassiveDataScope/loom-py/compare/v7.0.0...v8.0.0) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **streaming:** `BatchExpandStep.execute` returns one list of payloads per message of its batch, in batch order, instead of one flat list. List `i` holds what `messages[i]` expands into; each output takes that message's metadata, and an empty list filters the message out. A result whose length differs from the batch, a flat list of payloads, a `Message` among the outputs, or a `str`, `bytes`, `bytearray` or mapping in place of the result or of one of its lists raises `TypeError`, and the batch becomes error envelopes. For example, change `execute(..., messages: list[Message[Event]], **kwargs: object) -> list[Score]` returning `[Score(value=m.payload.amount) for m in messages]` to `-> list[list[Score]]` returning `[[Score(value=m.payload.amount)] for m in messages]`. ([#380](https://github.com/MassiveDataScope/loom-py/pull/380))
+
+
+### Bug Fixes
+
+* **streaming:** a `BatchExpandStep` expands. Every output had to pair with one input message, so a step returning more or fewer outputs than its batch raised and each message of the batch became an error envelope. Under at-least-once delivery each source offset now completes once per output, after that output's write, and a message with no output completes its offset at the step, also when the batch holds several messages of one offset that an earlier expanding node produced. The new return type is under Behaviour changes. ([#380](https://github.com/MassiveDataScope/loom-py/pull/380))
+
+## [7.0.0](https://github.com/MassiveDataScope/loom-py/compare/v6.0.2...v7.0.0) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** a `date` field is inferred as a `Date` column and a `time` field as a `Time` column (`loom.core.model.Date`, `loom.core.model.Time`, new), where both used to be inferred as an unbounded `String`; an enum mixed with `date` or `time` follows to `Date` or `Time`. The SQLAlchemy repository binds `date` and `time` values natively, so on Postgres with asyncpg writing either field failed (`expected str, got date`, and the same for `time`). The SQLAlchemy repository now refuses a `time` that carries a UTC offset when it is written to, or compared with, a column that would drop the offset, with a `BoundaryValidationError` (a `ValueError`) naming the column and not the value: `boundary_validation` for a write (REST answers `422`), `query_validation` for a filter, `get_by`, `exists_by` or `list_paginated` value (`400`). Without the check, Postgres and SQLite would store `08:30+02:00` in a `Time` column as `08:30`, and an aware filter value would match the row holding `08:30`. A JSON column and a `Time` column declared with `ColumnType("Time", kwargs={"timezone": True})` accept it; the JSON column keeps the written offset, and so does the `Time` column on Postgres (`timetz`), which takes only a `time` with an offset: one without (naive, or with a zone but no fixed offset) is refused the same way, under `time must carry a UTC offset`, since asyncpg cannot encode it for `timetz`; every refused column of a write is reported, in name order. On any other dialect startup refuses a `Time(timezone=True)` column with a `ConfigError` naming `table.column`, since the dialect would not keep the offset. A `datetime` field (`DateTime(tz=True)`) keeps the instant on Postgres (`timestamptz`) and MongoDB, read back in UTC, not the written offset. `get_by`, `exists_by` and the `filters` of `list_paginated` now convert their value as a write converts it, as `QuerySpec` filters already did, so a plain `Enum` member matches the value the write stored instead of failing to bind. A `list_paginated` filter, `get_by` or `exists_by` on a name that is not a mapped column of the model (a missing field, a relation, an attribute such as `metadata`) raises `ValueError` naming it. An existing Postgres table holding these columns as `varchar` needs a migration: Alembic autogenerate detects the type change, but Postgres refuses it without a cast, so the revision passes `postgresql_using="c::date"` (`"c::time"` for a `time` field) to `op.alter_column`, which is `ALTER TABLE t ALTER COLUMN c TYPE date USING c::date`. `c::time` drops any offset the stored text holds (`'08:30+02'::time` is `08:30`): check first with `SELECT c FROM t WHERE c ~ '[+-]\d{2}(:?\d{2})?$'`, and if offsets are present convert those rows deliberately (for example to UTC with `(c::timetz AT TIME ZONE 'UTC')::time`) before changing the type. MongoDB is unaffected: it stores `date` and `time` values as ISO 8601 strings. ([#379](https://github.com/MassiveDataScope/loom-py/pull/379))
+
+## [6.0.2](https://github.com/MassiveDataScope/loom-py/compare/v6.0.1...v6.0.2) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **streaming:** a `Router` requires a record stream. A batch reaching a `Router`, such as after a `CollectBatch`, fails compilation with `SHAPE_MISMATCH` before `Router`. Such flows compiled and raised `TypeError` at the Router when a batch arrived. ([#381](https://github.com/MassiveDataScope/loom-py/pull/381))
+* **streaming:** `ROUTER_BRANCH_SHAPE_DIVERGENCE` reads "messages continuing after the router have different shapes: ...", since the unmatched input of a `Router` without a default takes part in the check. It read "router branches produce different shapes: ...". ([#381](https://github.com/MassiveDataScope/loom-py/pull/381))
+
+
+### Bug Fixes
+
+* **streaming:** a `Router` branch that ends its path in `IntoTopic`, `IntoSink` or `Drain` no longer takes part in the branch shape check, and a `Router` reports the shape of the messages that continue after it: the output of the branches that do not end their path and, without a default branch, the unmatched input. A `Router` with an `IntoTopic` branch and a `Drain` default failed with `ROUTER_BRANCH_SHAPE_DIVERGENCE`, and a step after a `Router` without a default whose branches all end their path failed with `SHAPE_MISMATCH`; both compile now. ([#381](https://github.com/MassiveDataScope/loom-py/pull/381))
+
+## [6.0.1](https://github.com/MassiveDataScope/loom-py/compare/v6.0.0...v6.0.1) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **streaming:** `SinkPartition.write_batch` and `close` return an `int`: how many of the oldest events not yet reported durable they made durable, `0` when they only buffered. A custom `IntoSink` partition must report it: a `write_batch` that returns anything else, a `bool` included, fails with `TypeError`, and a bad count from `close()` is logged as `storage_sink_close_count_invalid` and completes nothing. After a call raised or returned a refused count, later counts complete nothing. A storage sink's `terminal:sink_write` spans are emitted for the events a call made durable, not for every event handed to it. A buffering partition migrates like this: For example, have `write_batch(self, items) -> int` buffer the items and return `0`. Have `close(self) -> int` flush the buffer, clear it and return its previous length. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** under at-least-once delivery, a caller-supplied terminal sink written inline by `With(process=...)` or `WithAsync(process=...)` must expose `build_inline_partition()`, which returns a partition that completes no offset and records no death; without it the flow fails at assembly with `RuntimeConfigurationError` (`INLINE_SINK_CANNOT_SKIP_COMMITS`). Its partitions completed offsets at the inline write. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** a Delta `IntoTable` whose payload type has no fields fails with `ValueError` when its partition is built. Its items wrote no row. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** an output declared after a node that ends every path fails compilation. A flow `output` after a process that ends in `IntoTopic`, `IntoSink`, `Drain`, `ExpandRoutes`, or a `Router` with a `default` whose branches all end in one of `IntoTopic`, `IntoSink`, `Drain`, fails with `OUTPUT_AFTER_PATH_END`. A Broadcast route `output` after a process that ends in any of those, in a `Broadcast`, or in a `Fork` with a `default` fails with `BROADCAST_OUTPUT_AFTER_PATH_END`. Such flows compiled and wrote the message twice, handed the expanded payload of an `ExpandRoutes` to the output, or never wrote the output. A step or an `IntoTopic` after such a `Router` fails with `TERMINAL_NOT_LAST`, the code an `IntoTopic`, `IntoSink` or `Drain` followed by a node reports. A branch that ends without a sink no longer logs `unrouted_branch_drop_sink`. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** a `terminal_sinks` override passed to `build_dataflow` must cover every compiled `IntoTopic` path; a missing one fails with `RuntimeConfigurationError` (`TERMINAL_SINK_MISSING`). The path fell back to a drop sink, so its messages completed without being written. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** a failed send or flush to a Kafka sink's DLQ topic fails the run (inside `With` or `WithAsync`, the message becomes an error envelope). It used to be logged as `dlq_send_failed` and the batch's offsets were committed. The fix is under Fixes. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** a DLQ record is built from the same send request as the sink record: it keeps the message key (and with it the partition and order), the message type and the headers of the sink record, error envelopes now carry `x-error-reason` and follow the sink's partition policy, and `x-dlq-error` is added. A diverted message keeps its own trace id and parent trace id; an error envelope without an original message gets a new trace id, as on the sink, instead of none. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** a sync `With(process=...)` hands on one message at a time, as `WithAsync` does. After a `CollectBatch` it handed on whole batches, so as the last node of a flow without `output` its messages never completed. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+
+
+### Bug Fixes
+
+* **streaming:** a Router branch that ends in `IntoTopic`, `IntoTable` (any `IntoSink`) or `Drain` hands the message to that terminal. The branch's terminal was skipped: with a flow `output` the message went to the output instead, without one it was not written. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** `With`, `WithAsync`, `Router`, `CollectBatch`, `ForEach` and `Explode` inside a Router branch fail compilation with `ROUTER_BRANCH_UNSAFE_NODE`. Such flows compiled and raised `TypeError` when the branch ran. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** under at-least-once delivery each source offset completes once per fork share, and not before the writes on its path are flushed. These shapes broke it: An inline `IntoTopic` in `With(process=...)` or `WithAsync(process=...)` followed by a flow `output` completed the offset at the inline write, before the output write, and again at the output; An `ExpandRoutes` route ending in a scope completed at a drop sink wired beside the route's process, which does not wait for the inline write, and again at the inline write; An `IntoTopic` ending an `ExpandRoutes` route, or a Broadcast route without `output`, completed at its sink and again at a drop sink; A Router branch terminal, and a Router's unmatched messages with nothing after them, never completed; A storage sink (`IntoTable`, any `IntoSink`) never completed; An undecodable record with no `WIRE` error route never completed; A batch diverted to a DLQ topic completed before the DLQ records were flushed. A Router keeps the source order of the messages that continue after it, and an inline write no longer completes an offset: the message completes where its path ends. A storage sink completes the offsets of the events its flush wrote, so events still buffered when a worker dies are consumed again. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** a sync `With(process=...)` runs on a record stream. It accepted only batches and raised `TypeError` for every message. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+* **streaming:** a Kafka sink batch diverted to its DLQ topic commits its offsets only once the DLQ topic received every record. The diversion sent each record without flushing, logged and swallowed per-record failures, and committed anyway, so a batch the DLQ topic never received was lost. The producer is now flushed after the diversion, and a failed DLQ send or flush raises `KafkaDeliveryError` naming the DLQ topic, with the failure the DLQ step observed as its cause. The batch is not committed and is handled like a failed batch on a sink without a DLQ topic: the run fails and, on restart, the batch is consumed again from the recovery snapshot or, without one, from the last committed offset; inside `With` or `WithAsync` the message becomes an error envelope. ([#376](https://github.com/MassiveDataScope/loom-py/pull/376))
+
+## [6.0.0](https://github.com/MassiveDataScope/loom-py/compare/v5.0.0...v6.0.0) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** `sql_endpoint.auth` admits only `identity` and `external`; `auth: jwt` is refused when the config is loaded, and the alias and its `DeprecationWarning` are gone. Migration: replace `auth: jwt` with `auth: identity`. ([#378](https://github.com/MassiveDataScope/loom-py/pull/378))
+
+## [5.0.0](https://github.com/MassiveDataScope/loom-py/compare/v4.0.0...v5.0.0) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** a model field annotated with an enum and no declared column type takes the column type of the scalar the enum is mixed with, the first class of its MRO with a column rule, as that class itself would: a `StrEnum` (any `str` enum) becomes `String`, honouring `length=`, an `IntEnum` or `IntFlag` becomes `Integer`, a `float` enum `Float`, a `Decimal` enum `Numeric`, instead of `JSON`. The value is stored as a plain string or integer, not JSON-encoded, so the column can be filtered by equality; `Optional` of such an enum behaves the same. An existing table with such a column needs a migration that converts the data with a `USING` clause, which Alembic's autogenerate does not write: on Postgres, `ALTER TABLE t ALTER COLUMN c TYPE varchar USING c #>> '{}'` and `ALTER TABLE t ALTER COLUMN c TYPE integer USING (c #>> '{}')::integer`. On SQLAlchemy models, a plain `Enum` (mixed with no scalar) or a `Literal[...]` field with no declared column type now fails model compilation with a `ValueError` naming the model and the field, instead of becoming a `JSON` column; loom does not infer a type from the values. Declare the column, for example `colour: Colour = ColumnField(String(20))`. Mongo and DynamoDB models keep such fields as they are. Declared column types are unchanged, and an `Annotated[...]` column type or `Field` is now read also when the `Annotated` sits inside `Optional` (`Annotated[T, String(1)] | None`), and is used when a `ColumnField(...)` on the field declares no column type. `ColumnFieldInfo` gains `needs_declared_type`. ([#377](https://github.com/MassiveDataScope/loom-py/pull/377))
+* **core:** an `Optional` inside `Annotated` whose metadata carries no column type, such as `Annotated[int | None, msgspec.Meta(ge=0)]`, now takes the column of its scalar type (`Integer` here) instead of `JSON`; an existing table needs the same `USING` migration as above. A `Field(...)` inside `Annotated` with no column type is now read instead of being dropped, so its settings take effect: `primary_key=True` adds the column to the primary key, which can turn a model's key composite, and `nullable=True` makes the column nullable. Review such fields before upgrading. ([#377](https://github.com/MassiveDataScope/loom-py/pull/377))
+
+
+### Features
+
+* **rest:** In `QuerySpec` filter and sort declarations, inferred `StrEnum` and `IntEnum` columns now qualify as scalar columns. A plain `Enum` or `Literal` still needs an explicit scalar column type. ([#377](https://github.com/MassiveDataScope/loom-py/pull/377))
+
+## [4.0.0](https://github.com/MassiveDataScope/loom-py/compare/v3.0.0...v4.0.0) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** with no `LOOM_ENV` and no `environment=`, a process starts as `production` and runs the deploy checks; an API without authentication now fails at startup with `loom.rest.E001` until it configures `app.rest.auth.jwt`, sets `app.rest.auth.custom: true` and passes an `authenticator`, sets `LOOM_ENV=development`, or lists the id under `checks.silenced`. An unknown or empty `LOOM_ENV` is a startup error. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** the logger's default changed from development to production: with no explicit `renderer`/`colors`, logs render as JSON without colours unless the process resolved `development` or `test`. `create_kernel`, `bootstrap_app`, `ObservabilityRuntime.from_config`, `configure_logging` and `configure_logging_from_values` take `environment=None` and resolve it (`LOOM_ENV`, else production) when none is passed. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** the logger's own environment is removed: `loom.core.logger.Environment`, `LoggerConfig.environment` and `LogConfig.environment` are gone, and the logging functions take `loom.core.environment.Environment`. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** configuration sections refuse keys they do not declare: the logger and its handlers, `checks`, `app.rest` (with `auth`, `jwt`, `cors` and `discovery`), the `observability` log, otel and prometheus structs and `OtelConfig`, `sql`, `celery` and `jobs`, every ETL `storage` struct and lineage, `kafka`, the bytewax runtime, streaming `mongo`, `dynamodb` and the flow config. A leftover `observability.log.config.environment`, or any typo there, is a `ConfigError`. `app`, `database`, `persistence` and the top of `observability`, which several readers decode in part, still accept keys another reader owns. `create_app` and `bootstrap_worker` no longer fall back to the default `observability` section when it fails validation, and `create_app` registers the in-process job service when the `celery` section is absent (with a warning) or the Celery extra is not installed; a `celery` section that fails validation now stops startup instead. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** a `LOOM__*` override sets one leaf value. A variable naming no known section, with a malformed level, whose value is or holds a mapping, whose target the files declare as a mapping or a list of mappings, naming `config`, holding `${` however it is written, reaching inside an interpolated key, failing to parse, or colliding with another variable stops startup naming the variable, never the value. In production and staging an override may set only an allowlisted key: loom's operational keys (`loom.core.config.overrides.OVERRIDABLE`: log levels, Celery and streaming worker counts and timeouts, SQL pool sizes and driver timeouts) and the keys the reviewed files list under `config.overridable`. A `config.overridable` entry starting with `*`, or inside `checks` or `config`, stops every load. A placeholder in the `checks` section is a `ConfigError`. A per-flow Prefect YAML is read without overrides. `ConfigKey.LOGGER` and `ConfigKey.METRICS`, read by nothing, are removed. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** the SQL `max_execution_time`, `connect_timeout`, `send_receive_timeout`, `pool_size` and `executor_threads`, the Celery `runtime.shutdown_timeout_ms` and the streaming runtime's `epoch_interval_ms` and `force_shutdown_timeout_ms` must be above zero; a `0` fails when the section decodes. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** a consumer's test suite must set `LOOM_ENV=test` (loom's own sets it in `tests/conftest.py`), or every application it builds starts as production and runs the deploy checks. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** `loom.core.locator.CONFIG_ENV_VAR` is replaced by `loom.core.environment.CONFIG_VARIABLE`; `LOOM_CONFIG` may name a config directory. `loom.prefect`'s `LOOM_ETL_CONFIG` alias is removed; use `loom.core.environment.ETL_CONFIG_VARIABLE`. `app.code_path` is added to `sys.path` only when the directory exists. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **rest:** `create_app(authenticator=...)` requires `app.rest.auth.custom: true`, `custom: true` requires an `authenticator`, and `custom: true` beside `app.rest.auth.jwt` is refused; `loom.rest.E001` passes on `custom: true`. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **prefect:** `FlowCtx.environment` is removed; nothing read it. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **prefect:** the flow parameter `env` and the keys of a flow YAML's `environments` block are loom environments (`production`, `staging`, `development`, `test`); `prod`, `dev`, `local` or any other key or value is a `ConfigError`. A run resolves the worker's environment (`LOOM_ENV`, else production); `env` defaults to `None` and only confirms it, so a run whose `env` differs fails before anything runs. The run hands the environment to the runner, which takes its logger defaults from it and runs the deploy checks when deployed; notifications report it. `deploy_flow` and `discover_and_deploy_etls` take an optional `env` resolved the same way and record it as the deployment's `env` parameter, so a deployment run on a worker in another environment fails. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** one environment selector and deploy checks (ADR 0005). loom had two unconnected notions of environment (the logger's `dev`/`prod`, where an unknown value meant `dev`, and `FlowCtx.environment`) and nothing checked a deployed configuration. `loom.core.environment` now holds `Environment` (`production`, `staging`, `development`, `test`) and `resolve_environment`: the explicit argument, else `LOOM_ENV`, else `production`; an unknown or empty value raises `ConfigError`. REST `create_app`, Celery `create_app` and `bootstrap_worker` take `environment=` and `config_dir=`, which loads `base.yaml` then `<environment>.yaml` when present; explicit file lists keep working, one form or the other. `create_kernel(environment=...)` registers the environment in the container, so a use case can inject `Environment`. `loom.core.checks` adds deploy checks with stable ids (`@deploy_check("<area>.<E|W><nnn>")`), run at startup in production and staging: `E` fails startup with `DeployCheckError`, `W` logs a warning, and `checks.silenced: [ids]` silences by id with a startup warning naming them. Initial checks: `loom.rest.E001` (neither a literal `app.rest.auth.jwt` mapping nor the literal `app.rest.auth.custom: true`), `loom.rest.W001` (docs, redoc or OpenAPI URL not `null`), `loom.logger.W001` (`console` renderer); they read keys as written (`ConfigContext.raw`) and resolve no placeholder. Processes serving no HTTP skip the `loom.rest` checks. `loom check --deploy [--env X] [--skip AREA] <config>` runs them in CI without starting the application and prints the areas it skipped. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** one place tells every loom process its environment and configuration (ADR 0005). `LOOM__SECTION__KEY` variables override any configuration key as the last layer (code defaults < `base.yaml` < `<LOOM_ENV>.yaml` < `LOOM__*`, allowlisted keys only in production and staging), merged as an OmegaConf dotlist; levels match declared keys case-insensitively, a first level naming no known section is a `ConfigError` naming the variable, values are parsed literals (no `${` anywhere in them), an override sets one leaf, and one WARNING line names the overridden keys without their values. `loom.core.config.overrides.load_application_config` is the one loader behind REST and Celery `create_app`, `bootstrap_worker`, `loom check --deploy`, `ETLRunner.from_yaml`, `StreamingRunner.from_yaml`, the migration locator and `load_kafka_settings`; a per-flow Prefect YAML is a flow definition and is read without them. Deploy checks see the final configuration. `ETLRunner`, `StreamingRunner` and the migration locator accept a config directory as the factories do. They take `environment=`, take their logger defaults from it and run the deploy checks when deployed, like the Prefect flows through them; a Prefect run's `env` only confirms the worker's environment. Only `loom.core.environment` names, reads or sets `LOOM_*` variables. `checks.modules` lists the modules registering an application's own checks, imported before every run, at startup and in `loom check --deploy` (which puts `app.code_path` on the import path as `create_app` does). `app.rest.auth.custom: true` declares an authenticator passed in code, so `loom.rest.E001` reads the same answer in CI and at startup. `parse_environment` validates a value naming an environment. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+
+
+### Features
+
+* **core:** the `loom.core.checks` logger sets its own WARNING level, so a parent level (`CRITICAL`, top-level or `named_levels.loom`) cannot hide a deploy check's warning or the silenced ids; name `loom.core.checks` under `named_levels` to quiet it. The handlers `configure_logging` attaches no longer filter by level, so a named level below the top-level level takes effect for stdlib loggers; structlog loggers, loom's own included, still drop events below the top-level level. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** the migration locator now resolves `LOOM_ENV` (picking the overlay of a config directory), applies the `LOOM__*` variables and puts `app.code_path` on `sys.path` when the directory exists, as the application does. `loom check --deploy` refuses an `app.code_path` that is not a literal path. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** `ETLRunner` and `StreamingRunner` resolve the environment (`LOOM_ENV`, else production): without one they log JSON and, built from a whole configuration (a file, a directory, or a mapping for `StreamingRunner.from_dict`), run the deploy checks; `ETLRunner.from_dict` and `from_spark` receive no whole configuration and run none. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **core:** a non-deployed environment logs one WARNING that the deploy checks were skipped. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+* **prefect:** the storage configuration of a flow run may be a config directory. ([#373](https://github.com/MassiveDataScope/loom-py/pull/373))
+
+## [3.0.0](https://github.com/MassiveDataScope/loom-py/compare/v2.22.3...v3.0.0) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **rest:** a `QuerySpec` route filters and sorts only on the columns it declares. Before, a client could filter or sort on any field the repository could resolve. Now a filter on an undeclared column answers `400 unsupported_query` naming the field, and so does a sort on one, with the same answer whether or not the column exists. The primary key, which the route orders by when the client names no sort, needs no declaration. Declare `filterable` and `sortable` on the interface (its auto-CRUD `list` route included) or on a route, which overrides it, as field references or column names: For example, on `OrderRestInterface(RestInterface[Order])` with `prefix = "/orders"` and `auto = True`, set `filterable = (F(Order).status, F(Order).total)` and `sortable = (F(Order).created_at,)`. In `app.rest.interfaces` both take column names (`[status, total]`). `ALL` (`all` in YAML) keeps every scalar column and logs a warning naming the route at startup. Only scalar columns of the use case's own model (`UseCase[Model, ...]`) qualify. A related model's column (`warehouse.code`) is refused, and so are JSON, array and text-search columns; lists, dicts and structs, and an `Enum` or `Literal` declared without a column type, are JSON. `InterfaceCompilationError` names the route and the field. It is also raised for a declaration on a use case with no model, and for a route-level declaration on a route without a `QuerySpec`; an inherited one is ignored. `exists` and `not_exists` answer `400 unsupported_query`, and so do `like` and `ilike` on a column that is not `str`. The repository's `allowed_filter_fields` is unchanged: programmatic callers are not restricted. ([#375](https://github.com/MassiveDataScope/loom-py/pull/375))
+
+
+### Bug Fixes
+
+* **core:** the SQLAlchemy query compiler converts a filter value, and each `in` item, as the repository converts a value it writes (`loom.core.repository.sqlalchemy.values.to_column_value`, now shared by both): an `Enum` member is bound as its value, a JSON column's value is reduced to builtins. A plain `Enum` member as the value of a filter on a string column failed to bind. ([#375](https://github.com/MassiveDataScope/loom-py/pull/375))
+* **rest:** `?sort=` accepted any column. A cursor page put the sort column's raw value of its last row in `nextCursor` (base64 JSON), so any column, a secret one included, could be read through it, and a forged cursor could range-probe it. Offset pages leaked its order, and an unknown column answered `400 unsupported_query` (`Unknown filter field path`) while a known one answered `200`, so the model's columns could be enumerated. A route now sorts only by its declared `sortable` columns and its primary key, so a cursor carries only those values. ([#375](https://github.com/MassiveDataScope/loom-py/pull/375))
+* **rest:** a `page` whose offset, `(page - 1) * limit`, exceeds the largest signed 64-bit integer answers `400 query_validation` on `page` before any query runs. ([#375](https://github.com/MassiveDataScope/loom-py/pull/375))
+* **rest:** a `QuerySpec` filter value was typed by its spelling: `true` and `false` became booleans, text with a `.` a float and digits an integer, whatever the filtered field declared. `?code=0123` on a `str` field compared against `123`, and on Postgres a number bound to a text column answered `500`. Values of `eq`, `ne`, `gt`, `gte`, `lt`, `lte` and each item of `in` are now converted by the type of the declared filterable field, with the strict grammar of `Query()`: a `str` field keeps the text as sent, a boolean accepts only `true` or `false`, an `Enum` or `Literal` only its values, and a value its field's type refuses answers `400 query_validation` with `violations` naming the field. The field's constraints (`msgspec.Meta`) do not apply to a filter value, so `rank__gt=0` is valid on a column declared `ge=1`. `like` and `ilike` keep their pattern as text. ([#375](https://github.com/MassiveDataScope/loom-py/pull/375))
+
+## [2.22.3](https://github.com/MassiveDataScope/loom-py/compare/v2.22.2...v2.22.3) (2026-10-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** `Rule.check(..., via=fn)` takes the violation from `fn`: a `str` (the message) or a `RuleViolation` fails the rule, `None` passes it. A `bool` or any other result raises `TypeError` naming the field, instead of `True` failing the rule and `False` passing it. The `message=` parameter of `Rule.check` is removed. `Rule.forbid` keeps its boolean condition; a `str` or `RuleViolation` it returns no longer fails the rule. Migrate `Rule.check(F(Order).total, via=lambda v: v <= 0, message="total must be > 0")` to `Rule.check(F(Order).total, via=lambda v: "total must be > 0" if v <= 0 else None)`. ([#374](https://github.com/MassiveDataScope/loom-py/pull/374))
+
+## [2.22.2](https://github.com/MassiveDataScope/loom-py/compare/v2.22.1...v2.22.2) (2026-10-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** compile issues come from the code catalogue, and the 89 issue factory functions of `loom.ai.errors` are removed, without aliases: for example `spec_malformed`, `engine_not_found` and `mcp_server_unreachable`. Build an issue with `AgentErrorCode.X.issue(...)` and keyword arguments, such as `AgentErrorCode.ENGINE_NOT_FOUND.issue(component="openai-agents", available=["pydantic-ai"])`. `loom.ai.errors.from_message` is removed too: `AgentCompilationError` still turns a bare string into an `UNSPECIFIED` issue. Messages keep their text; a list that is empty renders `none`. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+* **ai:** `AgentCompilationIssue` is a type alias of `CompileIssue[AgentErrorCode]` from `loom.core.errors.codes`, not a class. It has the same fields, but `isinstance` against it raises `TypeError` (check `CompileIssue` instead), and it no longer derives from `LoomFrozenStruct`, so `loom_message_type()` is gone. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+* **ai:** an `Mcp()` include filter on a use case that matches no tool aborts start-up with the new code `USECASE_TOOL_FILTER_MATCHES_NOTHING` instead of `TOOL_FILTER_MATCHES_NOTHING`, which is now raised only by an agent artifact's filter. The message and the `parameters.<name>` field are unchanged. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+* **etl:** compile errors come from the code catalogue, and the 34 class-method factories of `ETLCompilationError` are removed, without aliases: for example `upsert_no_keys`, `missing_target` and `unknown_source_table`. Raise `ETLCompilationError.from_issue(ETLErrorCode.X.issue(...))`; the `ETLCompilationError(code, component, message, field)` constructor is unchanged. Messages keep their text. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+* **etl:** each `IntoHistory` compile check has its own code instead of `INVALID_TARGET_TYPE`: `HISTORIFY_KEYS_EMPTY`, `HISTORIFY_KEYS_TRACK_OVERLAP`, `HISTORIFY_EFFECTIVE_DATE_IN_TRACK`, `HISTORIFY_BOUNDARY_IN_KEYS`, `HISTORIFY_BOUNDARY_IN_TRACK`, `HISTORIFY_LOG_EFFECTIVE_DATE_NOT_COLUMN`, `HISTORIFY_DELETE_MARKER_REQUIRES_LOG` and `HISTORIFY_DELETE_MARKER_DECLARED_COLUMN`. Messages and fields are unchanged; code that matched `INVALID_TARGET_TYPE` for these checks must match the new codes. `INVALID_TARGET_TYPE` now means only a `target` that is not an `IntoTable`, `IntoFile` or `IntoTemp`. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+* **etl:** `ETLErrorCode.INVALID_SOURCES_TYPE` is removed. No step could raise it: a step's sources are grouped only when `sources` is a `Sources` or a `SourceSet`, and both are valid. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+* **streaming:** compile issues come from the code catalogue (`StreamingErrorCode.X.issue(...)`), and the compiler's private issue factories are removed. `loom.streaming.compiler.CompilationIssue` is a type alias of `CompileIssue[StreamingErrorCode]`, not a class: it has the same fields, but `isinstance` against it raises `TypeError` (check `CompileIssue` instead), `loom_message_type()` is gone, and `CompilationIssue.prefixed()` is removed. Messages keep their text. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+* **streaming:** a `Broadcast` followed by another node reports `BROADCAST_NOT_LAST` with component `broadcast`, at the top level, in a branch and in a Router branch. It used to report `TERMINAL_NOT_LAST` with component `Broadcast`. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+
+
+### Features
+
+* **core:** compile-issue catalogues as data (ADR 0003, part B). `loom.core.errors.codes` gains `IssueCode`, `Template` and `CompileIssue`. An `IssueCode` member is declared as `NAME = "NAME", Template(text, field=..., component=...)`, and `Code.NAME.issue(**params)` builds its `CompileIssue` (`code`, `message`, `component`, `field`). Each part of the template is a `str.format` template. A sequence parameter is joined with `", "` and renders `none` when empty, a set is ordered by the text of its items, and a type renders as its `__qualname__`. A missing or unknown parameter raises a `TypeError` naming the code. `AgentErrorCode`, `StreamingErrorCode` and `ETLErrorCode` are such catalogues, and `ETLCompilationError.from_issue(issue)` raises the ETL error for an issue. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+
+
+### Bug Fixes
+
+* **streaming:** a `Broadcast` is validated as a `Broadcast`. The compiler treated it as a plain terminal, so the nodes of its branches were never shape-checked. A branch with a shape mismatch, such as a record step after `CollectBatch`, now fails compilation with `SHAPE_MISMATCH` scoped under `broadcast branch <n>`; such flows used to compile. The code a misplaced `Broadcast` reports is under Behaviour changes. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+* **streaming:** a bare `ErrorEnvelope` among the `payloads` of `FromMultiTypeTopic` is refused with `ERROR_ENVELOPE_UNPARAMETERIZED`. The check only matched `ErrorEnvelope[X]`, which always has a parameter, so the bare class compiled as a plain payload and its messages never reached the error dispatch. Declare `ErrorEnvelope[OrderEvent]` instead; such flows used to compile. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+* **streaming:** an `ExpandRoutes` is validated. Its routes were never shape-checked and nothing stopped a node from following it, although the node is terminal and hands the expanded payloads, not rows, to whatever follows. Each route is now checked on the record stream it receives, with issues scoped under `expand_routes branch <type>`, and a node after an `ExpandRoutes` fails with `TERMINAL_NOT_LAST`; such flows used to compile. ([#370](https://github.com/MassiveDataScope/loom-py/pull/370))
+
+## [2.22.1](https://github.com/MassiveDataScope/loom-py/compare/v2.22.0...v2.22.1) (2026-10-19)
+
+
+### Bug Fixes
+
+* **rest:** the OpenAPI document of a route whose request or response holds a tagged union published `discriminator.mapping` values as `#/$defs/<Name>`, which the document does not contain, while each `$ref` already pointed at `#/components/schemas/<Name>`, so code generators and OpenAPI validators could not resolve them. Mapping values now follow the same rewrite as `$ref` wherever they occur, for msgspec tagged structs and pydantic discriminated unions alike, an optional (`X | Y | None`) union included. ([#372](https://github.com/MassiveDataScope/loom-py/pull/372))
+
+## [2.22.0](https://github.com/MassiveDataScope/loom-py/compare/v2.21.0...v2.22.0) (2026-10-19)
+
+
+### Features
+
+* **etl:** delete_marker tombstones close LOG-mode history vectors ([#368](https://github.com/MassiveDataScope/loom-py/pull/368))
+
+## [2.21.0](https://github.com/MassiveDataScope/loom-py/compare/v2.20.2...v2.21.0) (2026-10-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** the `LoomType` protocol gains `from_query(params)`, which validates query-string values strictly. A number takes the JSON number grammar and must be finite, an integer its integer subset within `[-2**63, 2**64)`, a boolean `true` or `false`; `null` is never `None` and a date or time field refuses a number instead of reading a timestamp. Both implementations are private to `loom.core.model`; a class of your own declared as a `LoomType` must add the method. ([#359](https://github.com/MassiveDataScope/loom-py/pull/359))
+* **rest:** every route now resolves its request parameters and decodes its body before the use case is built, so a request refused at that point never runs the use case's constructor. ([#359](https://github.com/MassiveDataScope/loom-py/pull/359))
+* **rest:** `build_success_response_schema` reads `CompiledRoute.result_type` instead of the use case's annotations; a `CompiledRoute` built by hand without it documents no success body. ([#359](https://github.com/MassiveDataScope/loom-py/pull/359))
+* **rest:** an error whose `code` is `"query_validation"` now answers `400`, and one coded `"insufficient_authentication"` answers `401` with the plain `Bearer` challenge unless it is an `InsufficientAuthentication`. ([#359](https://github.com/MassiveDataScope/loom-py/pull/359))
+* **rest:** an error whose `code` is `"rate_limited"` now answers `429` instead of `500`; only a `RateLimited` carries `Retry-After`. ([#359](https://github.com/MassiveDataScope/loom-py/pull/359))
+
+
+### Features
+
+* **rest:** a use case says it created. `loom.core.use_case.Created[T]` wraps the result of a use case declared `T | Created[T]`. The REST route answers `Created(v)` with `201` and body `v`, and any other result with the route's `status_code` as before; OpenAPI documents both statuses with the same schema. `Created(v, location="/items/1")` also sends `Location` (RFC 9110 §15.3.2), which OpenAPI declares on the `201`; a location that is empty or holds a character not allowed in an RFC 3986 URI reference raises `ValueError`. `LoomRestAdapter.handle` answers a `Created` the same way. Compilation refuses a `Created` that wraps a type other than another member of the result, appears twice or is not parameterised, and a `Created` on a route whose `status_code` is already `201`. The invoker, jobs and Celery receive the wrapper and read `.value`; the use case imports nothing from HTTP. ([#359](https://github.com/MassiveDataScope/loom-py/pull/359))
+* **rest:** `429` with `Retry-After`. `ErrorCode.RATE_LIMITED` (`"rate_limited"`) and `loom.core.errors.RateLimited(retry_after)`, a `DomainError` holding the delay in whole seconds, rounded up and at least 1; a non-finite `retry_after` raises `ValueError`. `HttpErrorMapper` answers it with `429`, the standard body and `Retry-After: <seconds>`. loom ships no limiter: the consumer decides who is limited and raises `RateLimited`. ([#359](https://github.com/MassiveDataScope/loom-py/pull/359))
+* **rest:** declared query parameters. `loom.core.use_case.Query()` marks an `execute` parameter typed with a strict `msgspec.Struct` or pydantic model whose fields are each a string, integer, number, boolean, enum or `Literal`, optionally `None`. The REST route accepts exactly its wire names, plus `profile` where the route exposes it and `execute` declares an annotated `profile` parameter, the condition OpenAPI publishes it under. An unknown or repeated parameter, `profile` included, answers `400 unsupported_query`. A bad value answers `400 query_validation` (`ErrorCode.QUERY_VALIDATION`), with the body and `violations` of `boundary_validation`; `422` stays for bodies. A `profile` the route does not allow answers the same 400, on field `profile` and without the value. Values are spelled strictly: a number follows the JSON number grammar and is finite, an integer its integer subset within `[-2**63, 2**64)` (an `IntEnum` or an int `Literal` is coerced the same way), a boolean is `true` or `false`, `null` is never `None`, and a date or time field refuses a number. A refused query never builds the use case. OpenAPI publishes one parameter per field, with `required`, its constraints and description and no `title`; named enums go to `components.schemas`. List, object and multi-type fields, a field named like a path parameter or `profile`, a `QuerySpec` next to it and a second `Query()` are refused at startup. A caller other than REST must pass an instance of the query type; any other value raises `ParameterBindingError` naming the parameter and the type received, never the value. A `Job` that declares `Query()` fails to compile with a `CompilationError`: a job is dispatched with primitive parameters, so the query struct could never reach it. An agent granted a use case that takes `Query()` fails to compile with `USECASE_DECLARES_QUERY`. New: `ExecutionPlan.query_binding` (`QueryBinding`), `CompiledRoute.query_fields` (`QueryField`), `CompiledRoute.result_type` and `created_type`, `build_success_responses`, `LoomType.from_query`, `names_query_spec`, `created_response`, `RETRY_AFTER_HEADER`, `LOCATION_HEADER`, and a keyword-only `code` on `BoundaryValidationError` (default `boundary_validation`). `build_query_parameters_schema` takes an optional `component_registry`. `QuerySpec` routes are unchanged. ([#359](https://github.com/MassiveDataScope/loom-py/pull/359))
+* **rest:** step-up authentication (RFC 9470). `loom.core.errors.InsufficientAuthentication(message, *, max_age=None, acr_values=())`, an `Unauthenticated` with its own code `ErrorCode.INSUFFICIENT_AUTHENTICATION` (`"insufficient_authentication"`), answers `401` with `WWW-Authenticate: Bearer error="insufficient_user_authentication", error_description="…"`, plus `max_age="N"` and `acr_values="…"` when given. In the description each character RFC 6750 §3 does not allow becomes a space, runs of spaces collapse, an empty result falls back to the default message, and the text is cut at 256 characters. A non-`str` message, a negative or non-int `max_age`, `acr_values` that is a single `str` or `bytes`, or an ACR value that is not a `str`, is empty, or holds anything but visible ASCII other than a double quote or a backslash raise `ValueError`. Every other 401 keeps the plain `Bearer` challenge. ([#359](https://github.com/MassiveDataScope/loom-py/pull/359))
+
+
+### Bug Fixes
+
+* **core:** a `BoundaryValidationError` no longer echoes the rejected value. msgspec's `Invalid enum value 'x'` (an `Enum`, `IntEnum` or `Literal` field or dict key) and `Invalid value 'x'` (a tagged-union tag) become `Invalid enum value` and `Invalid value`, in the message and the violation, with the field path kept: ``Invalid enum value - at `$.colour` ``. pydantic's `union_tag_invalid`, `uuid_parsing` and `bytes_invalid_encoding` reasons become `Input tag does not match any of the expected tags`, `Input should be a valid UUID` and `Data should be valid in its declared encoding`. A message raised by the type's own validator keeps its text. ([#350](https://github.com/MassiveDataScope/loom-py/pull/350))
+* **rest:** the OpenAPI `limit` parameter of a `QuerySpec` route published `maximum: 1000` and `default: 50` whatever `RestApiDefaults.max_limit` said, while the router clamped `?limit=` to `max_limit`. The schema now publishes `max_limit` as its `maximum` and `min(50, max_limit)` as its `default`, the values the router applies. A larger `?limit=` is still clamped, not refused. ([#348](https://github.com/MassiveDataScope/loom-py/pull/348))
+* **rest:** a `QuerySpec` filter or sort on a field the SQLAlchemy compiler cannot resolve, or a filter the repository's allow-list refuses, answered `500 internal_error`. `FilterPathError` and `UnsafeFilterError` are now `DomainError`s with code `unsupported_query`, so the route answers `400` with the standard error body, whose message names the field and never its value. Both remain `ValueError` subclasses with unchanged constructors and messages. ([#349](https://github.com/MassiveDataScope/loom-py/pull/349))
+
+## [2.20.2](https://github.com/MassiveDataScope/loom-py/compare/v2.20.1...v2.20.2) (2026-10-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **rest:** a `RestInterface` whose `prefix` contains `{` now raises `InterfaceCompilationError` at compile time, naming the interface and the prefix; declare the placeholder in the route `path` instead (a catch-all `prefix="/{tenant}"` becomes `prefix="/"` with `path="/{tenant}"`). ([#342](https://github.com/MassiveDataScope/loom-py/pull/342))
+
+
+### Bug Fixes
+
+* **rest:** a path placeholder in `RestInterface.prefix` was dropped. The route was registered on prefix + path, but path parameters were read from the route `path` only, so the use case never received the prefix parameter (a required one answered `500`) and OpenAPI did not list it. Such a prefix is now refused at compile time. ([#342](https://github.com/MassiveDataScope/loom-py/pull/342))
+
+## [2.20.1](https://github.com/MassiveDataScope/loom-py/compare/v2.20.0...v2.20.1) (2026-10-19)
+
+
+### Bug Fixes
+
+* **core:** the relation steps and the `load_many` projection steps of a read profile run one after another on the request's session. They ran with `asyncio.gather` on that one session: when one step failed while another was still waiting, on Postgres with asyncpg the caller got `InterfaceError: cannot perform operation: another operation is in progress` instead of the step's error, and the pooled connection was left in a manually started transaction, so the next request on it failed until `engine.dispose()`. The number of statements is unchanged, at most one per step. ([#341](https://github.com/MassiveDataScope/loom-py/pull/341))
+
+## [2.20.0](https://github.com/MassiveDataScope/loom-py/compare/v2.19.0...v2.20.0) (2026-10-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** on a model with a composite primary key, the SQLAlchemy repository's `get_by_id`, `exists`, `update` and `delete` take the key as a tuple of every key value in declaration order (`repo.get_by_id((account_id, entry_id))`) and raise `ValueError` for anything else, a scalar included, instead of matching the first key column. A `Load` step and a cached repository's `get_by_id`, `update` and `delete` pass the id unchanged, so a scalar id raises there too; a cached `@cache_query(scope="entity")` read takes the tuple as its first argument and raises `TypeError` for anything else. A cursor token issued for such a model before this release is refused with `UnsupportedQuery`, `400 unsupported_query`; clients restart from the first page. `decode_cursor` takes `id_count`, the number of key columns, and `get_id_attributes` returns every key column name. ([#337](https://github.com/MassiveDataScope/loom-py/pull/337))
+* **core:** `compile_all` raises `ValueError` for a model with a composite primary key that declares a relation or a projection whose loader runs `load_many`, naming the model, its key and those fields. The backend loads them by the first key column only, so a many-to-one relation attached another owner's row and a one-to-many relation grouped children by that column; load them by hand until they are matched by the full key. ([#337](https://github.com/MassiveDataScope/loom-py/pull/337))
+* **core:** the `RepositoryMongo`, `RepositoryDynamoDB` and `loom.testing.InMemoryRepository` constructors raise `ConfigError` for a model with a composite primary key, naming the model and its key. Each keys an item by one field (Mongo's `_id` and the DynamoDB partition key by the first key column, the in-memory store by its `id_field`), so a second row sharing that field's value raised `Conflict` on Mongo and DynamoDB and replaced the first row in memory. ([#337](https://github.com/MassiveDataScope/loom-py/pull/337))
+* **rest:** auto-CRUD mounts no `/{id}` route (get, update, delete) for a model with a composite primary key, since one path segment cannot carry the key; naming one of them in `include` raises `ValueError` when the routes are built. Those routes matched the first key column only. ([#337](https://github.com/MassiveDataScope/loom-py/pull/337))
+
+
+### Bug Fixes
+
+* **core:** cursor pagination and the by-id operations of the SQLAlchemy repository use the full primary key of a model whose key is composite, such as a `RowScoped` model keyed by its boundary column and its own id. They used only the first key column: a cursor walk ordered and compared on it alone and skipped the rows sharing that column's value with the last row of each page, and `get_by_id`, `exists`, `update` and `delete` matched that column only. The cursor now orders and compares on every key column after the sort keys and carries every key value in the token; offset pages and `list_paginated` order by every key column too. Tokens of single-column keys are unchanged. A cached repository over such a model keyed its entries by the first key column too, so a warm `list_paginated` or first cursor page served the rows sharing a first key value as copies of one of them; it now caches and reloads every row by its full key, one `get_by_id` per missing row. ([#337](https://github.com/MassiveDataScope/loom-py/pull/337))
+* **core:** a `MANY_TO_MANY` relation joins the target table on the column the secondary table's foreign key references. It joined on the target model's first key column, so a target with a composite key, or whose link references a unique non-key column, loaded the rows whose first key column held the linked value instead of the linked rows. ([#337](https://github.com/MassiveDataScope/loom-py/pull/337))
+
+## [2.19.0](https://github.com/MassiveDataScope/loom-py/compare/v2.18.0...v2.19.0) (2026-10-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** `AgentPlan.fingerprint`, and so the ETL `agent_version` column, changes once for every existing agent. It no longer covers any policy, so changing `retries`, a timeout, `max_iterations`, `max_tool_calls`, `max_requests`, a token cap, `max_usd`, `on_unpriced_spend` or `max_history_bytes` keeps it; and it now covers the `include`/`exclude` filters of `mcp` and `a2a` capabilities, so changing a filter changes it. A step that keeps `agent_version` in its upsert keys and its anti-join re-runs, and pays for, every row of the anti-join window on its next execution after the upgrade. ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **ai:** in `PolarsAgentRunner.map`, a field of a pydantic output whose type is another pydantic model is now a `Struct` column of that model's fields, named by alias, instead of a `String` holding its JSON. Writing it into a Delta table created before fails with `SchemaError` naming the column (see the `etl` entry on casts between text and nested types). To keep writing to that table, rewrite it once with the column decoded through the model, `pl.Series(name, [None if c is None else Model.model_validate_json(c).model_dump(by_alias=True) for c in frame[name]], dtype=<the Struct type>)`, and `schema=SchemaMode.OVERWRITE` (delta-rs `schema_mode="overwrite"`). `pl.col(name).str.json_decode(<the Struct type>)` fails with `ComputeError` when the model has a `date` field (Polars 1.39.3). ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **ai:** in `PolarsAgentRunner.map`, a `String` column holding a value's JSON now holds the JSON of a string too: `"5"` is written `"\"5\""` and `5` is written `5`, where both were `5`. This covers a field typed as a union of several types, `Any` or a `Literal` mixing value types whose answer is a string. A `UUID`, `time`, `timedelta` or `bytes` field keeps its plain text (`P1D` is written `P1D`). Rows written before hold the raw string and rows written after hold its JSON encoding. A cell alone does not always tell them apart (an old `5` may have been the string `"5"`), but `agent_version` does: every agent's fingerprint changes with this release, so the old rows carry the old version. Re-run the old rows of such a field, or rewrite each old cell whose answer was a string as the JSON encoding of its text. ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **ai:** the `agent_cost_usd` column `PolarsAgentRunner.map` writes is `Decimal(38, 12)` instead of `Float64`, carrying `AgentUsage.cost` without a float conversion, rounded half to even to 12 decimal places. Writing into a Delta table created before does not fail: an append, upsert or replace with `SchemaMode.STRICT` or `EVOLVE` casts the column back to the table's `Float64`. To keep the decimal, rewrite the table once with the column cast to `pl.Decimal(38, 12)` and `schema=SchemaMode.OVERWRITE` (delta-rs `schema_mode="overwrite"`); the costs already stored keep the precision of the float they were written as. ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **ai:** an `ai:` section with `max_concurrent_runs` below 1 fails to load with `MAX_CONCURRENT_RUNS_INVALID`, naming the key and the minimum. Before, it loaded; with `0` the runtime refused every run with `TOO_MANY_RUNS` and `PolarsAgentRunner.map` on a frame with a prompt waited on a semaphore of zero slots and did not return, and a negative value failed when the runtime was built. ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **etl:** a `WithAgent` compiled by a runner whose config has no `ai:` section fails with the new code `AGENT_RUNNER_NOT_CONFIGURED` instead of `AGENT_NOT_FOUND`, which now means only that no artifact declares the name. ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **etl:** the Polars writer refuses, under `SchemaMode.STRICT` and `EVOLVE`, a frame column that is a `Struct` or `List` where the Delta table has `String`, or `String` where the table has a `Struct` or `List`, at any depth of a `Struct` or `List`, with `SchemaError` naming the column and both types; nothing is written. The check is by dtype, so an all-null `String` column written into a `List` column is refused too. Before, a `Struct` was cast to its Polars display text (`{1.0}` for a `Float64` field) and a `String` to a `List` wrapped or nulled each value, both written without an error; a `List` to `String` and a `String` to `Struct` failed inside Polars. The Spark writer does not refuse these casts: it writes a `Struct` or `List` into a `String` column as text (`{1.0}`, `[1]`). To change the column's type, rewrite the table once with the column converted and `schema=SchemaMode.OVERWRITE` (delta-rs `schema_mode="overwrite"`). ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **etl:** `WithAgent(max_usd=...)` keeps the budget as a `Decimal`. An `int`, or another `numbers.Integral` such as `numpy.int64`, is converted exactly. A `float` emits a `DeprecationWarning`, is converted through its `str()` (`0.1` becomes `Decimal("0.1")`) with removal planned for 3.0 at the time. A `bool`, accepted before, and any other type, such as `str`, raise `TypeError`. `NaN`, `sNaN` and `Infinity`, as a `Decimal` or a `float`, raise `ValueError`, like zero and a negative amount; a `Decimal` `NaN` or `sNaN` used to raise `decimal.InvalidOperation`, and a `Decimal` `Infinity`, a `float` `inf` and a `float` `nan` were accepted. ([#333](https://github.com/MassiveDataScope/loom-py/pull/333))
+
+
+### Features
+
+* **ai:** `AiConfig` logs a warning for every key of `ai.prices` that no binding of `ai.models` names, a price no run is priced with (a misspelt model id, for instance). ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **prefect:** a flow can notify an AWS SNS topic. The `notifications` list takes `kind: sns` with `topic_arn` and the same `on_failure` (default `true`) and `on_completion` (default `false`) filters as `kind: slack`; an empty `topic_arn` skips the entry. Matching terminal states are published through boto3 (`prefect` extra) in the topic's region with subject `[<state>] <flow>` and a plain-text message with the run details, the end of the error message and the Prefect link. A failed publish is logged and does not fail the run. `SnsNotifier` is exported from `loom.prefect.notify`. ([#331](https://github.com/MassiveDataScope/loom-py/pull/331))
+* **prefect:** `discover_and_deploy_etls(flows_package=...)` checks every flow of the package, its work pool and that its module exposes it under its attribute name as `deploy_flow` does, before it registers the first deployment. A flow without a work pool for the environment, one its module exposes under another attribute name, or one whose source file cannot be imported raises `ValueError` and no deployment of the package is registered. Flows used to be registered one by one: a flow without a work pool raised after the flows before it were registered, and a flow exposed under another name or not importable from its source file was registered with an entrypoint the worker cannot import. ([#333](https://github.com/MassiveDataScope/loom-py/pull/333))
+* **etl:** `ThreadDispatcher` runs each task in a copy of the caller's context, as `asyncio.to_thread` does, so a step of a parallel group sees the `ContextVar` values of the run that dispatched it (the Prefect flow run among them) and its OpenTelemetry context. A parallel group's step spans therefore nest under their process span instead of starting a trace of their own. `ParallelDispatcher` lists running each task in a copy of the caller's context among the requirements on an implementation. ([#333](https://github.com/MassiveDataScope/loom-py/pull/333))
+
+
+### Bug Fixes
+
+* **etl:** `replace(allow_empty=False)` on Spark writes the rows it checked. The writer ran `DataFrame.isEmpty()` and then let the write compute the frame again, so a source that changed in between, or a nondeterministic plan, could still replace the table with no rows. The frame is now computed once with `localCheckpoint(eager=True)`, and the check and the write both read that result. Those rows are kept in executor storage, not in reliable storage: losing an executor before the write ends fails the write instead of recomputing the frame. Once the write ends, whether it succeeded or failed, and when the check refuses the frame, the writer unpersists the checkpointed RDD, so its blocks do not stay on the executors for the rest of the session. A Spark Connect DataFrame has no `localCheckpoint()` in pyspark 3.5: it is persisted with `MEMORY_AND_DISK`, counted, written and unpersisted. That is weaker: Spark recomputes a cached block it loses, so the write may read rows other than the ones counted. Persisting and unpersisting go through Spark's shared cache manager, which matches cached data by plan, so a frame with a plan equivalent to the written frame's, cached before the write, is unpersisted too. Freeing the rows is best effort: a failure is logged as a warning and never replaces the outcome of the write, its error or `EmptyReplaceError`. The write policy's `_is_empty` hook becomes `_pin_rows`, which returns the frame to write along with whether it is empty, and gains `_release_pinned`, which frees what `_pin_rows` kept and must not raise. ([#333](https://github.com/MassiveDataScope/loom-py/pull/333))
+* **etl:** the Polars checkpoint store memory-maps only a local checkpoint. It recognised cloud URIs by a lower-case prefix list without `r2://`, so a checkpoint under `r2://` or an upper-case scheme such as `S3://` was read with `memory_map=True`; it now uses the scheme set of `loom.etl._uri`, compared case-insensitively. ([#333](https://github.com/MassiveDataScope/loom-py/pull/333))
+* **etl:** documentation states what the writers do. `replace(streaming=...)` and `ReplaceSpec.streaming` claimed a streaming Arrow write on Polars; no backend reads the flag for a full replace, and the collect engine follows the step's `streaming` attribute. `vacuum(full=True)` warns, in the guide and in `VacuumSpec`, `MaintainTable.vacuum` and `MaintenanceVacuumConfig`, that it deletes every unreferenced file under the table directory older than the retention, whoever wrote it. The pipelines page states that `replace_where` with an empty frame deletes the rows matching its predicate. ([#333](https://github.com/MassiveDataScope/loom-py/pull/333))
+* **ai:** `PolarsAgentRunner.map` runs at most `ai.max_concurrent_runs` worker tasks, which take the rows in order, instead of creating one task per row up front; the order of the output rows is unchanged. A run cancelled while the batch was not raises a `RuntimeError` naming how many rows were left without an outcome and the first of them, where the run's `asyncio.CancelledError` reached the caller. ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **ai:** `PolarsAgentRunner.validate` reports an output with a field no column can hold (a union of two models, for instance) as `OUTPUT_MISMATCH` instead of raising its `TypeError`, and checks the output columns before asking whether the model is priced. ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **ai:** an agent output type that contains itself, directly (`children: list[Node]`) or through another type, no longer makes `PolarsAgentRunner.validate` and `map` fail with `RecursionError`: the repeated struct or pydantic model is a `String` column holding its JSON. ([#332](https://github.com/MassiveDataScope/loom-py/pull/332))
+* **prefect:** every log line the bridge sends carries the run's `flow_run_id`, and a step's line its `task_run_id` as well. A step's lines went out with `task_run_id` only, so a reader scoping a run's logs by flow run, such as Prefect's flow run view, missed every step line; a step of a parallel group now keeps the flow run too, through `ThreadDispatcher`'s context copy. A line emitted inside a step with no flow run bound omits `flow_run_id` instead of sending `null`. ([#333](https://github.com/MassiveDataScope/loom-py/pull/333))
+* **prefect:** `deploy_flow` refuses a flow built from a YAML declaration with a `TypeError` naming `discover_and_deploy_etls(config=...)`, which deploys it, instead of the entrypoint module's `ConfigError`. When the flow module's `__getattr__` raises anything but `AttributeError` while the flow is looked up, `deploy_flow` raises its documented `ValueError`, chained to that exception. ([#333](https://github.com/MassiveDataScope/loom-py/pull/333))
+* **errors:** Forbidden takes any iterable of missing; review follow-ups in rest ([#328](https://github.com/MassiveDataScope/loom-py/pull/328))
+
+## [2.18.0](https://github.com/MassiveDataScope/loom-py/compare/v2.17.3...v2.18.0) (2026-10-16)
+
+
+### Features
+
+* **rest:** a `403` can say why and what is missing. `Forbidden` takes two optional keyword arguments, `reason` (a machine-readable cause such as `"mfa_required"`) and `missing` (the permissions the caller lacks, kept as a tuple); `HttpErrorMapper` adds `reason` and `missing` to the body only when the refusal carries them, so existing 403 bodies do not change. Both are public: never put token claims or tenant data in them. An empty `reason`, a single string as `missing` or an empty permission raise `ValueError`. ([#327](https://github.com/MassiveDataScope/loom-py/pull/327))
+
+## [2.17.3](https://github.com/MassiveDataScope/loom-py/compare/v2.17.2...v2.17.3) (2026-10-16)
+
+
+### Features
+
+* **etl:** `vacuum(full=True)` (`MaintainTable`, `MaintainSchema`, `maintenance.vacuum.full`) also deletes files the Delta log does not reference, such as the output of an aborted write, older than the retention and honouring `dry_run`. It lists the whole table directory on each run. Defaults to `False`. ([#326](https://github.com/MassiveDataScope/loom-py/pull/326))
+
+
+### Bug Fixes
+
+* **etl:** `upsert` and `update` on the Polars backend write with the route's `writer` and `commit` settings. The delta-rs MERGE received neither, so the Parquet files it rewrote came out with delta-rs defaults (SNAPPY, row groups of 1,048,576 rows) whatever the route declared, and its commit carried no `custom_metadata`. The MERGE now takes the same `WriterProperties` and `CommitProperties` as `append`, `replace`, `replace_partitions` and `replace_where`. delta-rs MERGE takes no target file size: its files follow the table property `delta.targetFileSize`, not the route's `target_file_size`. Existing files keep their old settings until rewritten. ([#326](https://github.com/MassiveDataScope/loom-py/pull/326))
+
+## [2.17.2](https://github.com/MassiveDataScope/loom-py/compare/v2.17.1...v2.17.2) (2026-10-16)
+
+
+### Bug Fixes
+
+* **prefect:** a step's log lines also carry their flow run ([#325](https://github.com/MassiveDataScope/loom-py/pull/325))
+
+## [2.17.1](https://github.com/MassiveDataScope/loom-py/compare/v2.17.0...v2.17.1) (2026-10-15)
+
+
+### Bug Fixes
+
+* **etl:** historify collapses lazy runs without a `PerformanceWarning`. ([#322](https://github.com/MassiveDataScope/loom-py/pull/322))
+
+## [2.17.0](https://github.com/MassiveDataScope/loom-py/compare/v2.16.0...v2.17.0) (2026-10-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **prefect:** the private `_deploy_single(flow, meta, work_pool, env)` of `loom.prefect.deploy._discovery` now takes `(flow, meta, plan)`; callers migrate to the public `deploy_flow(flow, env=..., work_pool=...)`. ([#311](https://github.com/MassiveDataScope/loom-py/pull/311))
+* **etl:** `InvalidStageError` names what it reports: its message reads `Unknown step or process names: [...]` instead of `No steps or processes match include=[...]`, the constructor's parameter is `unknown`, and the names are kept on the new `unknown` attribute. Positional construction is unchanged; `InvalidStageError(include=...)` still works, emits a `DeprecationWarning` with removal planned for 3.0 at the time. The error survives pickle with its `unknown` names, so it crosses process boundaries intact. ([#311](https://github.com/MassiveDataScope/loom-py/pull/311))
+
+
+### Features
+
+* **prefect:** `deploy_flow(flow, *, env, work_pool=None)`, exported from `loom.prefect` and `loom.prefect.deploy`, registers the deployment of one flow built by `etl_flow`, `backfill_flow` or `maintenance_flow`, with the same name, tags, parameters, schedule, trigger and work-pool settings `discover_and_deploy_etls(flows_package=...)` gives it, and returns its id. Flows built on demand, such as by a module `__getattr__`, or a single ETL deployed by name no longer need the private `_deploy_single` and metadata attribute. `env` is required; `work_pool` is used when the YAML names no pool for `env`, and with neither it raises `ValueError`. Before registering it checks that the flow's `source_file` exposes the flow under its attribute name (the flow name with `-` replaced by `_`), as the worker imports it, and raises `ValueError` otherwise; a module not yet imported is imported from that file. Any other object raises `TypeError`. ([#311](https://github.com/MassiveDataScope/loom-py/pull/311))
+* **etl:** `MaintenanceSpec`, `VacuumSpec`, `CompactSpec` and `ZOrderSpec` are exported from `loom.etl.maintenance`, next to `OpSpec` and `OperationDeclaration`, so a custom maintenance op (an `OpSpec` appended to each `MaintenanceSpec` by a wrapping `OperationDeclaration`) and a custom `DeltaTableMaintainer` are written without the private `_ops` module. The ETL guide and the package docstring show how to write one. ([#311](https://github.com/MassiveDataScope/loom-py/pull/311))
+* **etl:** `loom.etl.schema.annotation_to_loom_type(ann)` converts one Python type annotation to the `LoomType` it declares, as `resolve_schema` does for each field of a contract (`X | None` maps as `X`; an unsupported annotation raises `TypeError`), and `loom.etl.backends.polars` exports `loom_type_to_polars` and `polars_to_loom_type`, so the Polars dtype of a contract field is `loom_type_to_polars(annotation_to_loom_type(ann))`. The private names `loom.etl.schema._contract._annotation_to_loom_type` and `loom.etl.backends.polars._dtype.*` keep working. ([#311](https://github.com/MassiveDataScope/loom-py/pull/311))
+
+
+### Bug Fixes
+
+* **etl:** On Spark, `replace(allow_empty=False)` raises `ValueError` on a streaming DataFrame before writing. Spark cannot count the rows of a streaming frame in advance, and the target table is left as it was. ([#311](https://github.com/MassiveDataScope/loom-py/pull/311))
+
+## [2.16.0](https://github.com/MassiveDataScope/loom-py/compare/v2.15.1...v2.16.0) (2026-10-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* **etl:** Deprecate `loom.etl.runner.filtering` helpers `_filter_plan`, `_filter_process`, `_collect_all_names`, `_map_pipeline_nodes` and `_map_process_nodes`, with removal planned for 3.0 at the time. Each emits `DeprecationWarning` naming its replacement, `loom.etl.compiler.filter_plan` or, for `_collect_all_names`, `iter_processes` and `iter_all_steps`. ([#310](https://github.com/MassiveDataScope/loom-py/pull/310))
+
+
+### Features
+
+* **prefect:** `FlowTrigger`, the decoded `trigger` block, is exported from `loom.prefect` and `loom.prefect.flow`, and `check_inherited_params(trigger, params_type, *, name)` from `loom.prefect.flow`, so CI can check that every inherited parameter is a field declared `str`, `date` or `datetime` without building the flow. ([#310](https://github.com/MassiveDataScope/loom-py/pull/310))
+* **etl:** `loom.etl.compiler.filter_plan(plan, include)` returns the plan `ETLRunner.run(..., include=...)` executes: a process name keeps the whole process, a step name keeps that step, and a name that is neither raises `InvalidStageError`, listing the unknown names sorted, so a deployment's selection can be checked without running it. A bare string as `include` raises `TypeError`. The runner now filters through it. `InvalidStageError` is exported from `loom.etl.compiler` as well; it is the same class as `loom.etl.runner.InvalidStageError` and `loom.etl.InvalidStageError`. ([#310](https://github.com/MassiveDataScope/loom-py/pull/310))
+* **etl:** `iter_processes`, `iter_steps_in_process` and `iter_all_steps` are exported from `loom.etl.compiler`. They flatten a compiled plan in execution order, parallel groups in declaration order, so code that walks a plan no longer reimplements them over the private `_plan` module. ([#310](https://github.com/MassiveDataScope/loom-py/pull/310))
+* **etl:** `loom.etl.backends.polars.decode_json_columns(frame, json_columns)` decodes JSON text columns exactly as the Polars reader does for a source declared with `parse_json`, normalising fields whose JSON type changes between rows, and returns a frame of the same kind, eager or lazy. The reader decodes through it. `FromTable.json_columns` and `FromFile.json_columns` expose the declarations it takes, so a test can decode a seed as the step would receive it. Spark keeps its `from_json` decoding, which has no normalisation to share. ([#310](https://github.com/MassiveDataScope/loom-py/pull/310))
+* **etl:** `IntoTable(...).replace(allow_empty=False)` refuses to wipe a table with an empty frame: the writer raises `EmptyReplaceError` (a `ValueError`, exported from `loom.etl`, carrying `table_ref`) before it creates or writes anything, so a dimension rebuilt from a read that came back empty keeps its rows and the step fails. Polars checks the row count of the frame the replace already collects, at no extra cost; Spark runs `isEmpty()`, one job that stops at the first row, before the write recomputes the frame. On Polars a `Null`-typed column still fails first, with `SchemaError`. The default, `allow_empty=True`, keeps today's behaviour, and `ReplaceSpec` gains the `allow_empty` field. ([#310](https://github.com/MassiveDataScope/loom-py/pull/310))
+
+## [2.15.1](https://github.com/MassiveDataScope/loom-py/compare/v2.15.0...v2.15.1) (2026-10-09)
+
+
+### Bug Fixes
+
+* **ai:** a configured `ai.prices` rate prices runs again with pydantic-ai 2.54. That release records a response's usage before the `after_model_request` hook loom priced it in, so every run reported `AgentUsage.cost=None`: `policies.max_usd` stopped binding, a reported cost was summed instead of replaced, and the ETL budget ledger kept each run's whole reservation. The price is now applied by a model wrapper as the model returns each response, in both run modes, before any engine release records it. The lock moves to pydantic-ai-slim 2.54.0, which sends `tool_choice: auto` for a `tool` output with adaptive thinking, so Anthropic models reason again (2.47 forced the tool). `UsageExtractionFailedWarning`, new in 2.52, is classified `COST_NOT_MEASURABLE` like its siblings. Every `ai-*` extra now declares `pydantic-ai-slim>=2.45`, the oldest release loom imports and passes its agent suites with, and CI runs those suites against that floor. ([#309](https://github.com/MassiveDataScope/loom-py/pull/309))
+
+## [2.15.0](https://github.com/MassiveDataScope/loom-py/compare/v2.14.0...v2.15.0) (2026-10-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** `load_specs`, and so `ai.specs`, refuses a glob that leaves the root it resolves against — a `..` segment, an absolute pattern or a match that resolves outside the root through a symlink — with `AGENT_SPECS_ESCAPE_ROOT`, before reading any artifact. A deployment whose `ai.specs` climbs out of the application root with `..` must move its artifacts under it. Absolute patterns already failed. ([#308](https://github.com/MassiveDataScope/loom-py/pull/308))
+
+
+### Features
+
+* **ai:** `ai.prices` declares model prices in USD per million tokens (`input`, `output`, optional `cache_read`/`cache_write`, `source`, `as_of`), keyed by the vendor model id (`loom.ai.ModelPrice`). The compiler carries the bound model's price on the plan (`AgentPlan.price`) and the pydantic-ai engine prices every response with it before genai-prices, so `AgentUsage.cost`, `policies.max_usd` and `on_unpriced_spend: refuse` work for a model the catalogue does not know (a Bedrock inference profile such as `eu.anthropic.claude-haiku-5-5`): `refuse` no longer fails after paying, and `serve` enforces the cap. The start-up notice is skipped for a priced model. Engines may expose a `prices_model(target)` oracle, read with `loom.ai.registry.engine_prices_model`. ([#308](https://github.com/MassiveDataScope/loom-py/pull/308))
+* **ai:** `loom.ai.build_agent_runtime(config, *, root, names=None, ...)` assembles an unentered `AgentRuntime` from an `ai:` section: engine, artifacts under `root`, compilation. `create_app` now builds its runtime through it. `AgentRuntime.plans` exposes the compiled plans. ([#308](https://github.com/MassiveDataScope/loom-py/pull/308))
+* **ai:** `AgentPlan.fingerprint`, a stable sha256 of what decides an agent's answers: compiled instructions, output schema, output check (by import path), policies, `spec_version`, the kind and name of every capability and the bound provider, model, `output_mode` and `options`; not the name, metadata, price, where a capability is served from, region, endpoint, credentials or `streaming`. ([#308](https://github.com/MassiveDataScope/loom-py/pull/308))
+* **ai:** `loom.ai.etl.PolarsAgentRunner` runs an agent over a Polars frame for ETL steps (see `etl`): a runtime of its own per call that also sees the caller's context variables, concurrency that waits instead of refusing, one output row per input row with errors as rows (an unexpected exception is an `UNEXPECTED_ERROR` row, never an aborted batch, and an answer value its column cannot hold an `OUTPUT_UNREPRESENTABLE` row that keeps its cost), answer columns typed by the declared output (`date` as `Date`, `datetime` as UTC `Datetime`, `Decimal` as `Decimal(38, 9)`, string choices as `String`, ...) even for a batch without rows or with errors only, tokens, cost and version per row, and a budget per call that reserves `policies.max_usd` per run and is exceeded only by the elastic excess of the last response of each run in flight (at most `max_concurrent_runs` responses); a budget without `policies.max_usd` raises `ValueError`. A frame without rows compiles nothing; `validate` and `version` compile each agent once per runner, and each `map` recompiles it and leaves that compilation for `version`, so `version` always equals the `agent_version` the last `map` wrote. ([#308](https://github.com/MassiveDataScope/loom-py/pull/308))
+* **etl:** a step may map rows through an agent of the runner's `ai:` section. `WithAgent("seller_reply", output=SellerReply, max_usd=None)` declared as a class attribute is passed to `execute()` as an `AgentMapper` whose `map(frame, keys=..., prompt=...)` returns, per input row, the keys, the fields of `output` and `agent_version`, `agent_status`, `agent_error`, `agent_input_tokens`, `agent_output_tokens`, `agent_cache_read_tokens`, `agent_cache_write_tokens` and `agent_cost_usd`; `version` is the agent's fingerprint, for the anti-join. A failed run is an error row; with `max_usd`, the rows past the budget come back as `BUDGET_EXHAUSTED` unsent; a step budget needs `policies.max_usd` on the artifact and room for one run's `policies.max_usd`, and is overshot only by the elastic excess of the last response of each run in flight (at most `max_concurrent_runs` responses). `ETLRunner.from_yaml` resolves `ai.specs` against `ai.root`, a path relative to the YAML's directory (the directory itself when absent), so a config kept in a subfolder reaches artifacts elsewhere in the repository while no glob may leave that root, and loads `loom.ai.etl` by module path only when `ai:` is present and the engine is Polars: `loom.etl` never imports `loom.ai`. `ETLRunner.run` validates every declaration through the new `AgentBatchRunner` port before any step runs, with new codes `AGENT_NOT_FOUND`, `AGENT_COMPILATION_FAILED`, `AGENT_OUTPUT_MISMATCH`, `AGENT_UNPRICED_BUDGET`, `AGENT_BUDGET_UNENFORCEABLE` (a step budget with no `policies.max_usd`, or below it), `AGENT_COLUMN_COLLISION` (an output field named like an `agent_*` column) and `AGENT_UNSUPPORTED_ENGINE` (a Spark runner); the shape reuses `MISSING_CONFIG_PARAMS`, `CONFIG_ALIAS_CONFLICT` and `UNSUPPORTED_CONFIG_VALUE`. `ETLRunner`, `ETLRunner.from_config`, `ETLCompiler` and `ETLExecutor` take `agents=`. Polars only. ([#308](https://github.com/MassiveDataScope/loom-py/pull/308))
+
+## [2.14.0](https://github.com/MassiveDataScope/loom-py/compare/v2.13.0...v2.14.0) (2026-10-05)
+
+
+### Features
+
+* **rest:** a single `RuleViolation(field, message)` now answers its `field`. `HttpErrorMapper` dropped it, so two `rule_violation` 422s could only be told apart by their message text. The body adds `field` (`ErrorField.FIELD`, the key each `violations` item of `RuleViolations` already carries) next to the unchanged `code`, `message` and `trace_id`; the status stays `422`. This includes the SQL endpoint's 422s, whose `field` is `sql` or `body`. Every other error body is unchanged. ([#296](https://github.com/MassiveDataScope/loom-py/pull/296))
+
+
+### Bug Fixes
+
+* **rest:** an authenticator can report an outage instead of answering `500`. An exception raised inside `AuthenticationMiddleware` never reached Starlette's exception handlers, so a custom authenticator whose identity provider was unreachable answered a bare `500`. An authenticator now raises `loom.rest.auth.AuthenticationUnavailable` and the request answers `503` with the standard error body (`code: service_unavailable`, a fixed message, `trace_id`) and no `WWW-Authenticate` challenge; the exception's message and cause are logged at `WARNING`, never sent. `ErrorCode` gains `SERVICE_UNAVAILABLE`, which `HttpErrorMapper` maps to `503`. Any other exception from the authenticator, and the `401` refusal, are unchanged. ([#294](https://github.com/MassiveDataScope/loom-py/pull/294))
+* **deps:** bump lock past open Dependabot advisories ([#295](https://github.com/MassiveDataScope/loom-py/pull/295))
+
+## [2.13.0](https://github.com/MassiveDataScope/loom-py/compare/v2.12.0...v2.13.0) (2026-10-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** two column types. `Bytes` (`loom.core.model.Bytes`, also inferred from a `bytes` annotation, which used to fall back to `JSON`) compiles to `LargeBinary`, `bytea` on Postgres; `Postgres.INET` compiles to Postgres `inet`. The SQLAlchemy repository binds `bytes` as they are instead of base64 text, and a network address the driver returns for `inet` reaches a `str` field as its text form (`10.0.0.1`, `2001:db8::1/64`). ([#286](https://github.com/MassiveDataScope/loom-py/pull/286))
+
+
+### Features
+
+* **core:** range-partitioned row-scoped tables. `__partition_by__ = ("RANGE", "<column>")` on a `RowScoped` model compiles to `postgresql_partition_by`; the column must be a `DateTime` column of the primary key and every unique key must contain it, LIST and HASH are refused, all at compile time. Partitions are created ahead of time by the migrator through guard revision 2 (`0002.sql`, new functions `create_range_partition` and `detach_partition`, `EXECUTE` for the owner only), which creates, registers and protects each partition with its parent's scopes in the caller's transaction: `op.ensure_range_partitions(table, start, end, interval=...)` in a revision, or `loom.core.repository.sqlalchemy.rls.ensure_range_partitions(url_or_connection, application, model, start, end, interval=...)` at runtime. Partitions are named `<table>_p<YYYYMM>` (`_p<YYYY>`, `_p<YYYYMMDD>` for year and day) with midnight-UTC bounds. Retention uses `op.detach_range_partitions(..., drop=...)` or `detach_range_partitions(...)`, which unprotects, detaches and optionally drops. Dropping a partitioned table in an autogenerated revision drops its partitions first (`op.drop_partitions`). `check` and `verify` count registered partitions with their parent; `verify` reports `partition.registration` for a partition registered unlike its parent. Re-apply the bootstrap to install revision 2; partition calls on an older guard raise `guard revision pending`. `ScopedTable` gains `partition_by`, and `require_guard_revision(_sync)` take an optional `minimum`. ([#287](https://github.com/MassiveDataScope/loom-py/pull/287))
+* **core:** a model declares named checks and partial unique indexes. `__checks__ = {rule: sql_expression}` compiles one `CHECK` constraint per rule, named by the rule; `__partial_unique__ = {rule: (columns, where)}` compiles a unique index `uq_<table>_<rule>` restricted to the rows matching `where`, and on a row-scoped table its columns must contain the boundary (C5, refused at compile time as the guard refuses it with `LG002`). The expression and the predicate are product code with the trust of a hand-written Alembic revision and must be static literals with no runtime input; loom checks only that each is a non-empty string. The static-SQL lint exempts exactly the two calls that compile them and now also watches `CheckConstraint`. Alembic's autogenerate does not compare checks or index predicates, so adding, changing or removing a check on an existing table, or changing a predicate, is a hand-written revision. ([#286](https://github.com/MassiveDataScope/loom-py/pull/286))
+* **core:** `database.schema.naming_convention` hands a SQLAlchemy `naming_convention` (`pk`, `fk`, `uq`, `ck`, `ix`) to the application metadata of the migration path and to the metadata the REST runtime and the Celery worker compile, so all of them name constraints alike; absent, nothing changes. Use `fk_%(table_name)s_%(column_0_N_name)s`: every composite FK of a scoped table starts with the boundary column. Compilation now refuses two constraints or indexes of one table resolving to the same name, and a check, `__indexes__` or `__partial_unique__` name over Postgres's 63 bytes, instead of failing or truncating at DDL time. `reset_registry` takes the convention as `naming_convention=`; called without it, it leaves the convention as it is, and `None` restores SQLAlchemy's default. ([#286](https://github.com/MassiveDataScope/loom-py/pull/286))
+* **rest:** `create_app` accepts `modules: Sequence[Callable[[LoomContainer], None]]`, mirroring the Celery `create_app`. Each module is called with the container, in order, before repositories are registered and before use cases are verified, so a use case can inject a port no repository provides (a clock, an identity verifier, a bridge to another bounded context). Without the module, startup still fails with the same `ResolutionError`. ([#288](https://github.com/MassiveDataScope/loom-py/pull/288))
+
+
+### Bug Fixes
+
+* **core:** the RLS guard refuses, in the same statement, a drop outside the hatch that breaks its invariants. `DROP POLICY` or `DROP TRIGGER loom_deny_owner_dml` on a scoped table used to commit, because drops are not reported to `ddl_command_end`; the schema then failed the assertion (`LG002`) only at the next DDL. The `sql_drop` trigger now runs the assertion when the drop removes an object of the application schema and the hatch is closed; dropping a plain index still succeeds. Shipped in guard revision 2 (`0002.sql`, `CREATE OR REPLACE FUNCTION on_sql_drop`); re-apply the bootstrap to install it. ([#287](https://github.com/MassiveDataScope/loom-py/pull/287))
+
+## [2.12.0](https://github.com/MassiveDataScope/loom-py/compare/v2.11.1...v2.12.0) (2026-10-01)
+
+
+### Features
+
+* **core:** declare row-scoped tables in the model and protect them ([#285](https://github.com/MassiveDataScope/loom-py/pull/285))
+
+## [2.11.1](https://github.com/MassiveDataScope/loom-py/compare/v2.11.0...v2.11.1) (2026-10-01)
+
+
+### Bug Fixes
+
+* **streaming:** Mongo CDC no longer drops multi-document transaction events ([#284](https://github.com/MassiveDataScope/loom-py/pull/284))
+
+## [2.11.0](https://github.com/MassiveDataScope/loom-py/compare/v2.10.0...v2.11.0) (2026-10-01)
+
+
+### Features
+
+* **core:** add session settings for Postgres row-level security ([#283](https://github.com/MassiveDataScope/loom-py/pull/283))
+
+## [2.10.0](https://github.com/MassiveDataScope/loom-py/compare/v2.9.0...v2.10.0) (2026-09-29)
+
+
+### Features
+
+* **core:** let grants expire ([#267](https://github.com/MassiveDataScope/loom-py/pull/267))
+
+## [2.9.0](https://github.com/MassiveDataScope/loom-py/compare/v2.8.0...v2.9.0) (2026-09-28)
+
+
+### Features
+
+* **packaging:** support Python 3.11 to 3.14 and test every version ([#261](https://github.com/MassiveDataScope/loom-py/pull/261))
+* **benchmarks:** add a streaming benchmark and ship only sources in the sdist ([#262](https://github.com/MassiveDataScope/loom-py/pull/262))
+* **core:** add authorization primitives ([#266](https://github.com/MassiveDataScope/loom-py/pull/266))
+
+
+### Bug Fixes
+
+* reference the repositories under MassiveDataScope ([#263](https://github.com/MassiveDataScope/loom-py/pull/263))
+
+## [2.8.0](https://github.com/MassiveDataScope/loom-py/compare/v2.7.0...v2.8.0) (2026-09-25)
+
+
+### Features
+
+* **core:** `section(cfg, key, T)` and `ConfigContext.section` accept a key naming a scalar leaf (`"api.token"`) and convert that value; before, they failed on anything but a mapping. ([#260](https://github.com/MassiveDataScope/loom-py/pull/260))
+* **etl:** a step may receive values from the runner's config without reading the environment or taking them as params. `FromConfig("respondio.api_token")` (a `str`) or `FromConfig("respondio", RespondioSettings)` (a type `msgspec.convert` accepts; a null or absent key is reported as not set) declared as a class attribute is passed to `execute()` as the keyword argument of the same name, next to the frames, on `ETLStep` and `ClientStep`. The key is a path into the YAML `ETLRunner.from_yaml` loads, so `${oc.env:...}` and resolvers such as `${secrets:...}` apply. The value is resolved when the step runs: `${oc.env:...}` on every resolution, a resolver's result once per runner, since the config caches it. `ETLCompiler()` checks the shape, with new error codes: `MISSING_CONFIG_PARAMS` (no keyword-only parameter for an attribute), `CONFIG_ALIAS_CONFLICT` (a name shared with a source or with `client`) and `UNSUPPORTED_CONFIG_VALUE` (declared on a `StepSQL`). `ETLCompiler(config_context=...)`, which `ETLRunner.run` uses, checks every key before any step runs (`UNRESOLVED_CONFIG_VALUE`). A plan carries the key and the type only, and loom writes the value to no log, event or checkpoint. A resolution failure names the key and the type, and `ConfigValueError` and `ETLCompilationError` carry no chained exception, since a `msgspec` message may quote the value. `ETLRunner`, `ETLRunner.from_config` and `ETLExecutor` take `config_context=`; `PolarsStepRunner` and `SparkStepRunner` take `with_config(mapping)` for fake values in tests. ([#260](https://github.com/MassiveDataScope/loom-py/pull/260))
+
+## [2.7.0](https://github.com/MassiveDataScope/loom-py/compare/v2.6.0...v2.7.0) (2026-09-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **prefect:** a placeholder counts from the run's scheduled start instead of the wall clock. `${today-1d}`, `${yesterday}` and `${now±N}` counted from `datetime.now()` inside the flow, so a queued run that started after midnight, or a retry the next day, processed another day than its slot's. `etl_flow`, `maintenance_flow` and `backfill_flow` (`start_from` included) and the run name now resolve against the run's scheduled start (`prefect.runtime.flow_run.scheduled_start_time`, read in UTC): the slot of a scheduled run, the same slot on every retry, the creation time of a manual run. A late run's `${now}` therefore covers up to its scheduled time, not up to the moment it started. Outside a flow run the wall clock still applies. The backfill finalize pass still pins `window_end` to the current chunk. ([#258](https://github.com/MassiveDataScope/loom-py/pull/258))
+
+
+### Features
+
+* **prefect:** a deployment may run each time another one completes, inheriting some of its parameters. The per-flow YAML takes an optional `trigger` block: `after`, the upstream deployment as `<flow>/<deployment>` or, for a loom ETL whose flow and deployment share its name, that name; and `inherit_params`, a list of parameter names. The deployer registers it as a Prefect `DeploymentEventTrigger` on `prefect.flow-run.Completed` whose related resources must include both that flow and that deployment, since a deployment name is only unique within its flow. Each inherited parameter is rendered, as text, from the completed run's stored parameters, which loom records resolved, so `${today-1d}` upstream reaches the downstream run as the concrete date. Only fields declared exactly `str`, `date` or `datetime` can be inherited (a null would render as `"None"`), and each must be stored on the upstream run, that is declared under its YAML `params` or submitted: a value it only took from a signature default renders as empty text, which a `str` field takes as `""` and a `date` field fails to decode. Every other parameter takes the deployment's default, and a placeholder among them resolves against the downstream run's creation time. The block is decoded strictly (an unknown key, a wrong type or an `after` with spaces around either part is refused) when the flow is built and, for YAML declarations, as a `ConfigError` before any deployment is registered. A trigger coexists with `schedule`, in which case the ETL runs on both. If the upstream run failed to record its parameters, the downstream run inherits the placeholder text and resolves it against its own creation time. Without `trigger` the deployment is registered exactly as before. ([#259](https://github.com/MassiveDataScope/loom-py/pull/259))
+* **prefect:** the run records the parameters it resolved. Prefect stored and showed the placeholder text, so nothing told which days a run processed. After decoding, the flow updates its own run: the parameters the API stored for it, with each placeholder replaced by its value (dates and datetimes in ISO 8601, a backfill's `start_from` included); nothing is added. The UI shows the concrete window, a run resubmitted from the UI ("Retry") or copied reproduces it, and an automation reading `flow_run.parameters` gets dates. A run that stores no placeholder makes no call, so a resubmitted run makes none. A retry inside the same process (`retries`) still holds the placeholders it started with and repeats the call with the same values, which is harmless. The update is one attempt with a 10-second timeout; if it fails, the flow logs it at `ERROR` in the run's logs and goes on. ([#258](https://github.com/MassiveDataScope/loom-py/pull/258))
+
+
+### Bug Fixes
+
+* **prefect:** resuming from the manifest now works for placeholder parameters. The correlation id was computed from the resolved value, so with `${now}` it carried the seconds of the clock and a retry never found the manifest of the attempt before it; anchored, every attempt of a run computes the same id. The id is now also computed from the decoded parameters rather than the submitted ones, so a value and its recorded ISO string key the same manifest. Two ids change: a `date` field submitted as an ISO string (`"2026-09-21"` now keys `20260921T000000`, as the `date` itself always did), and a `correlation_field` typed as a plain `Enum`, which now keys the member's sanitised name (`Color_RED`) instead of its submitted value (`red`); a `StrEnum` renders as its value and keeps its id. Do not upgrade across a run you intend to resume from its manifest. ([#258](https://github.com/MassiveDataScope/loom-py/pull/258))
+
+## [2.6.0](https://github.com/MassiveDataScope/loom-py/compare/v2.5.0...v2.6.0) (2026-09-23)
+
+
+### Features
+
+* **ai:** `provider: typesafe` binds TypeSafe's Jev, a decision model that fills a typed output from the state it is given and never writes text, so a role whose answer is a choice or a verdict can run on it. Extra `ai-typesafe` (pydantic-ai 2.45 or later); `credentials_ref` names the variable holding the API key, `endpoint` overrides the base URL. pydantic-ai fills a TypeSafe output by tool alone, so a binding pinning `output_mode: native` fails start-up with the new `OUTPUT_MODE_UNSUPPORTED`, instead of being refused by the model on every request. ([#255](https://github.com/MassiveDataScope/loom-py/pull/255))
+* **core:** `loom.core.plugins.optional.import_optional` is the one way loom loads a module that needs an optional extra: the island imports its SDK at the top, the selector loads the island by name, and the island's `ImportError` becomes a `MissingExtraError` naming the extra. The rule is written in `docs/architecture/clean-architecture.md`. ([#255](https://github.com/MassiveDataScope/loom-py/pull/255))
+* **ai:** each pydantic-ai provider is an island under `loom.ai.engines.pydantic_ai.providers` (`bedrock`, `openai`, `anthropic`, `gateway`, `typesafe`), and each optional extra of the engine one under `loom.ai.engines.pydantic_ai.extras` (`mcp`, `a2a`, `skills`, `handlebars`): the one module importing its SDK. `_models.py` keeps the binding table and loads the island through `require_provider_sdk`, now a reading of `import_optional`; the MCP toolset, the A2A client, the skills capability and the templating check load theirs the same way. No behaviour change: `PROVIDER_UNKNOWN`, `PROVIDER_NOT_INSTALLED`, `PROVIDER_SETTING_MISSING` and `TEMPLATE_EXTRA_MISSING` fire exactly as before. ([#255](https://github.com/MassiveDataScope/loom-py/pull/255))
+* **core:** boto3 is an island too, `loom.core.config._boto3`: the SSM and Secrets Manager resolvers load it on first use and fail with `ConfigError` naming `config-ssm` when it is absent, instead of a module-level `None` sentinel checked later. `aiocache` and `prometheus-client` are required dependencies, so `CacheGateway` and `ObservabilityRuntime` import them at the top like any other, dropping an `importlib.import_module("aiocache")` and a `None` sentinel that guarded nothing. Tests that stood in for an absent or stubbed SDK now go through `tests/helpers/extras.py`. ([#255](https://github.com/MassiveDataScope/loom-py/pull/255))
+* **ai:** `AgentAnswer`, `AgentResult` and the `final` event carry `provider_details`: what the provider reported about the final answer beyond the answer itself, verbatim — Jev's confidence and probabilities per field, another provider's finish reason — or `None`. In process only: the `/run` body and the `final` frame keep their four keys, as `messages` taught them to. ([#255](https://github.com/MassiveDataScope/loom-py/pull/255))
+
+
+### Bug Fixes
+
+* **etl:** `storage.temp.storage_options` reaches the checkpoint write. A pipeline declaring `aws_server_side_encryption` / `aws_sse_kms_key_id` / `aws_sse_bucket_key_enabled` for its temporaries wrote them with the bucket default encryption and said nothing: the filter guarding the fsspec cleanup returned an empty mapping unless an `endpoint_url` was set, and forwarded only endpoint and credentials when it was. The encryption options now survive that filter with or without an endpoint, in either spelling (lowercase or uppercase), and reach both halves of the atomic write — the `sink_ipc` through object_store under their own names, and the rename, a server-side copy, as `s3_additional_kwargs` botocore parameters. The read path is untouched, decryption being server-side. Any other key of the delta-rs mapping is still dropped, now logged at debug; the Spark checkpoint backend cannot take them at all (it reads SSE from Hadoop's S3A conf) and logs a warning when encryption is declared. The declared mapping is parsed once, so the two halves never disagree: `aws_sse_bucket_key_enabled: "false"` (or `"yes"`, `"on"`, `"1"`) yields the same flag on either side. ([#257](https://github.com/MassiveDataScope/loom-py/pull/257))
+
+## [2.5.0](https://github.com/MassiveDataScope/loom-py/compare/v2.4.0...v2.5.0) (2026-09-23)
+
+
+### Features
+
+* **core:** a memory cache alias can be bounded. `cache: max_size` (entries) and the new `cache: max_bytes` (stored payload bytes) serve every `aiocache.SimpleMemoryCache` alias through `loom.core.cache.memory.BoundedMemoryCache`, which evicts least-recently-used entries past either bound. Before, `max_size` failed at boot (aiocache's class does not accept it) and a memory alias grew without limit. Redis and the other server backends are unaffected. ([#256](https://github.com/MassiveDataScope/loom-py/pull/256))
+
+## [2.4.0](https://github.com/MassiveDataScope/loom-py/compare/v2.3.1...v2.4.0) (2026-09-21)
+
+
+### Features
+
+* **ai:** an application may drive pydantic-ai itself when loom's surface does not reach ([#253](https://github.com/MassiveDataScope/loom-py/pull/253))
+
+## [2.3.1](https://github.com/MassiveDataScope/loom-py/compare/v2.3.0...v2.3.1) (2026-09-19)
+
+
+### Bug Fixes
+
+* **ai:** a model binding may ask for whole answers instead of streamed ones ([#251](https://github.com/MassiveDataScope/loom-py/pull/251))
+
+## [2.3.0](https://github.com/MassiveDataScope/loom-py/compare/v2.2.1...v2.3.0) (2026-09-18)
+
+
+### Features
+
+* **ai:** a prompt may carry attachments, so an agent can read an image ([#250](https://github.com/MassiveDataScope/loom-py/pull/250))
+
+## [2.2.1](https://github.com/MassiveDataScope/loom-py/compare/v2.2.0...v2.2.1) (2026-09-17)
+
+
+### Bug Fixes
+
+* **ai:** an MCP session that dies after it opened no longer fails every later call until the worker restarts. The worker holds one session per server for its whole life, and that holder kept the dead client from ever being re-entered: after a transport error under an in-flight call, a redeploy of the server or a stdio child that exited, each call through `Mcp()` failed in a millisecond while the health probe answered `ok`. `_ToolsetSession` now treats an exception out of a call's round trip as the transport failing: that call is raised as it is and never repeated, and the next call opens a new session first, once even under concurrency. A renewal that cannot connect raises and is tried again by the following call. An agent's own `mcp` capability does not recover yet; see "A session that died after it opened is replaced by the next call" in `docs/ai/mcp.md`. ([#249](https://github.com/MassiveDataScope/loom-py/pull/249))
+
+## [2.2.0](https://github.com/MassiveDataScope/loom-py/compare/v2.1.4...v2.2.0) (2026-09-16)
+
+
+### ⚠ BREAKING CHANGES
+
+* **core:** the miss path of a cached `@cache_query`/`@cache_call` read, `McpHandle.call` and `CacheGateway.get_value`/`multi_get_values` now raise `BoundaryValidationError` — a `ValueError` — on a stale or malformed cached payload or MCP result, instead of `msgspec.ValidationError` or `pydantic.ValidationError` directly; an `except ValueError` keeps catching it. A `@cache_query` argument that is a pydantic instance now contributes its builtins rendering to the cache key rather than the instance's own `repr`, a one-time key change. ([#247](https://github.com/MassiveDataScope/loom-py/pull/247))
+* **ai:** `CompiledOutput.decoder` and `StateShape.decoder` are gone, replaced by `loom_type: LoomType` (`LoomType | None` on `StateShape`); a reader of either field must move to `loom_type.type` / `.decode_json()` / `.to_builtins()`. `AgentRuntime.output_type(name) -> LoomType` is added next to `state_shape(name)`. A pydantic `output.type_ref` is now validated by pydantic-ai itself, not by loom, and a rejected answer retries within `policies.retries` instead of failing the run on the first attempt; a `msgspec.Struct` output is unchanged (strict decode, fail fast). The root `title` is dropped from a pydantic output's `CompiledOutput.schema`, to match the untitled document a Struct output always produced. Three residuals, documented rather than closed: `bytes` needs `ser_json_bytes`/`val_json_bytes = "base64"` set on the pydantic model to reach parity with msgspec's default base64 rendering, strictness is still checked on the root type only, for either library, and an artefact that declares both a pydantic `type_ref` output and `output_check` serialises an accepted answer twice per attempt — once for the check's own builtins projection, once for the wire — accepted rather than optimised away. ([#246](https://github.com/MassiveDataScope/loom-py/pull/246))
+* **rest:** a JSON object body that fails `Command` validation now answers `422 boundary_validation` with a `violations` list (`{field, message}` pairs, `field` being the wire name the client sent, the same shape `rule_violations` already uses) instead of a generic `500`; malformed JSON and a non-object body are unchanged. `Command.from_payload` now raises `BoundaryValidationError` — a `ValueError` — instead of `msgspec.ValidationError`. The root `title` is dropped on pydantic OpenAPI schemas for request bodies and responses alike, matching the untitled document a Struct always produced. ([#248](https://github.com/MassiveDataScope/loom-py/pull/248))
+
+
+### Features
+
+* **core:** `loom.core.model` (module `_loom_type`) is the one module that decides whether a boundary type is a `msgspec.Struct` or a strict `pydantic.BaseModel`. `loom_type(symbol)` resolves an authored symbol by `issubclass`, `msgspec_type(annotation)` wraps a compiler-generated annotation, and both return a `LoomType` (`type`, `schema()`, `decode_json()`, `to_builtins()`). Strictness (`forbid_unknown_fields=True` or `model_config["extra"] == "forbid"`) is required and checked once, in the factory, for either library, raising `UnsupportedBoundaryType`; a decode or validation failure raises `BoundaryValidationError`. `pydantic` stays optional: the module gates on `sys.modules` and imports it locally, so a process that never declares a pydantic type never loads it. ([#246](https://github.com/MassiveDataScope/loom-py/pull/246))
+* **core:** `LoomType` gains `from_builtins(payload)`, the entry point for a value that already arrived as Python builtins — a cache hit, an MCP tool result — rather than as raw JSON. `CachedRepository`, `CacheGateway.get_value`/`multi_get_values`, `@cache_call`/`@cache_query` and `McpHandle.call(expect=...)` accept a strict `pydantic.BaseModel` next to a `msgspec.Struct`; an annotation mixing both libraries is rejected. ([#247](https://github.com/MassiveDataScope/loom-py/pull/247))
+* **ai:** `output.type_ref` and `deps_type` accept a strict `pydantic.BaseModel` (`model_config["extra"] == "forbid"`) wherever they accept a `msgspec.Struct`. A pydantic output is handed to pydantic-ai as its own `output_type`, so pydantic-ai builds its schema, validates the answer with its own coercion, feeds a rejection back to the model and retries within `policies.retries`, unlike a Struct output, which loom keeps decoding strictly and failing fast on the first rejection. Whichever library produced the answer, the hook payload, `/agents/{name}/run`, the SSE `final` frame and the A2A output artifact all carry it as plain JSON builtins, built from the plan's `LoomType`. ([#246](https://github.com/MassiveDataScope/loom-py/pull/246))
+* **rest:** a strict `pydantic.BaseModel` result, a `list` of them or an envelope holding one now renders directly on a REST route, through `MsgspecJSONResponse`'s `enc_hook`, and documents in OpenAPI (`_safe_pydantic_schema`) through the same `LoomType` the cache and MCP boundaries already use; `LoomRestAdapter`'s Struct projection goes through it too. ([#248](https://github.com/MassiveDataScope/loom-py/pull/248))
+
+## [2.1.4](https://github.com/MassiveDataScope/loom-py/compare/v2.1.3...v2.1.4) (2026-09-14)
+
+
+### Bug Fixes
+
+* **etl:** `IntoHistory(..., mode="snapshot")` no longer reopens a row on every run when a tracked column is null. Classification joined existing and incoming rows on `keys + track`, and a plain equi-join never matches two nulls (SQL semantics): an entity whose tracked value was null looked "changed" forever, closed its open version and opened an identical one on every write, stamping `valid_to` each time even though nothing changed. The same null-mismatch broke `overwrite` — the refreshed value silently never landed on the open row. The Polars and Spark join now treat two nulls as equal (`nulls_equal` on Polars, `eqNullSafe` on Spark) for both the SNAPSHOT classification joins and the overwrite join; LOG mode was already null-safe and is unaffected. The `etl-polars` extra now requires `polars>=1.24`, the release that named that join option `nulls_equal`. ([#245](https://github.com/MassiveDataScope/loom-py/pull/245))
+
+## [2.1.3](https://github.com/MassiveDataScope/loom-py/compare/v2.1.2...v2.1.3) (2026-09-14)
+
+
+### ⚠ BREAKING CHANGES
+
+* **etl:** the reader registry is gone. Nothing registered a per-kind reader: the Mongo, ClickHouse and DynamoDB readers are built from configuration and injected into the Polars reader, so the registry wrapped one reader and forwarded to it. `PolarsProvider.create_backends` now returns that reader directly, as the Spark provider already did. The executor's own `StreamingSourceReader` check consequently inspects the reader instead of the wrapper, which satisfied the protocol whatever it wrapped, and a step that asks for a streaming read its reader cannot serve is now refused by that check, naming the reader.
+
+
+### Bug Fixes
+
+* **core:** a model with a relation or projection field imports again on Python 3.12.4 and later when its module uses `from __future__ import annotations`. It failed with `TypeError: ForwardRef._evaluate() missing 1 required keyword-only argument: 'recursive_guard'`, because the string annotation went through a private `typing` API whose signature changed; it is now evaluated with `typing.get_type_hints`. ([#244](https://github.com/MassiveDataScope/loom-py/pull/244))
+* **core:** a model keeps its fields on Python 3.14. Class annotations are lazy there, so the model metaclass found no `__annotations__` in the class body and replaced them with an empty mapping: the struct had no fields and `compile_model` failed with `could not assemble any primary key columns`. The metaclass now evaluates them with `annotationlib` when the class is created, so an undefined name still fails at import; the model class carries the evaluated `__annotations__` and no `__annotate__` function. ([#244](https://github.com/MassiveDataScope/loom-py/pull/244))
+* **etl:** the writer registry names the `TargetWriter` protocol instead of `Any`. That surfaced `ClickHouseTargetWriter.write` declaring a narrower spec type than the protocol it is dispatched through; it now accepts the protocol's type and refuses a spec of another kind with a `TypeError`, which the registry's dispatch by kind already made unreachable.
+
+## [2.1.2](https://github.com/MassiveDataScope/loom-py/compare/v2.1.1...v2.1.2) (2026-09-11)
+
+
+### Bug Fixes
+
+* **prefect:** a correlation id renders its datetime's UTC instant instead of its wall clock. `strftime` printed the local reading and dropped the offset, so `2026-06-03T00:00+02:00` and `2026-06-03T00:00Z` — two instants two hours apart — produced the same id, and therefore the same manifest store key: the second run opened the first one's manifest and could treat processes it never ran as done. A naive value still means UTC and is unaffected by the machine's zone. The id of a run whose `correlation_field` carries a non-UTC offset changes (`2026-06-03T00:00+02:00` now keys `20260602T220000`), so do not upgrade across a run you intend to resume from its manifest. ([#238](https://github.com/MassiveDataScope/loom-py/pull/238))
+
+## [2.1.1](https://github.com/MassiveDataScope/loom-py/compare/v2.1.0...v2.1.1) (2026-09-11)
+
+
+### Bug Fixes
+
+* **prefect:** `backfill_flow` resumes from a `start_from` submitted as a string. A flow's run parameters are not validated against its signature (`validate_parameters=False`), so `start_from` reached the chunk algebra exactly as the Prefect API delivered it and an ISO string failed the run with `AttributeError: 'str' object has no attribute 'tzinfo'`. It now goes through the same placeholder resolution and datetime coercion as every other parameter: a `datetime`, a `date`, an ISO string (naive read as UTC, offset-bearing keeping its instant) or a placeholder. A value that resolves to none of those raises `ValueError` naming the parameter instead of `AttributeError`. ([#236](https://github.com/MassiveDataScope/loom-py/pull/236))
+* **prefect:** a `${today}` placeholder reaches a parameter declared `datetime`, read as its midnight in UTC. It used to fail the run with `ValidationError: Expected datetime, got date`, because the placeholder resolves to a `date` and only `date`-declared parameters accepted one. Applies to `etl_flow`, `maintenance_flow` and `backfill_flow` alike. A parameter declared `date` still receives a `date`. ([#236](https://github.com/MassiveDataScope/loom-py/pull/236))
+* **prefect:** a `datetime` parameter submitted as an offset-bearing ISO string is parsed into a `datetime` before the flow decodes its parameters, where the string used to travel on unparsed. Two consequences, both in `etl_flow` as well as `backfill_flow`. A string that Python's ISO parser accepts but msgspec rejects — an offset carrying seconds, say — now decodes instead of failing the run. And a flow whose `correlation_field` is such a parameter gets a different correlation id: the compact `20260603T000000` form the naive-string path already produced, instead of the raw string. Since the correlation id keys the manifest store, do not upgrade across a run you intend to resume from its manifest — start it again instead. ([#236](https://github.com/MassiveDataScope/loom-py/pull/236))
+
+## [2.1.0](https://github.com/MassiveDataScope/loom-py/compare/v2.0.0...v2.1.0) (2026-09-11)
+
+
+### Features
+
+* **ai:** an `on_output` hook receives the run's tool traffic. `messages` used to be `None` unless the run carried a conversation, so a hook could compose only from the answer; it now carries the run's serialised messages either way, bounded by `policies.max_history_bytes` — over that bound the hook receives `None` and the run logs the artifact, the measured size and the bound. ([#235](https://github.com/MassiveDataScope/loom-py/pull/235))
+* **ai:** `policies.retries` states both axes it governs wherever an author reads it — the field's docstring and the published JSON Schema description. It retries a failed tool call and an answer `output_check` rejects inside one run, always; it retries a failed provider call across runs only when the plan holds no capability. The number itself is unchanged. ([#235](https://github.com/MassiveDataScope/loom-py/pull/235))
+
+## [2.0.0](https://github.com/MassiveDataScope/loom-py/compare/v1.19.0...v2.0.0) (2026-09-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** `instructions` and `description` no longer travel through `AgentSpec.instructions`/`AgentSpec.description`. Those fields compile any string containing `{{` into a Handlebars template and render it against the agent's whole dependency bundle — the caller's identity, the application container and the bound invoker included. An artifact whose prose happened to contain `{{` used to fail every request once the templating extra was installed (`PydanticSchemaGenerationError` from the engine's own render path), or, for `description`, could render a real leak — the caller's subject on the `gen_ai.agent.description` span attribute. Both are closed by the same change: `instructions` and `description` reach `Agent.from_spec` as keywords instead, and a literal `{{` in either one now reaches the model and the span **verbatim**, exactly as authored. This is the one place an operator can observe a change in the text a model receives — see `docs/ai/artifacts.md#instructions--a-literal-string-or-named-blocks`. ([#234](https://github.com/MassiveDataScope/loom-py/pull/234))
+* **ai:** an agent may declare a state shape a caller supplies per invocation (`deps_type` or `deps_schema`), rendered into templated instruction blocks. New request field `state` on `/run` and `/stream`; new configuration field `ai.max_state_bytes`. `DepsFactory.build` (`loom.ai.abc`) gains a third, optional parameter, `state: Mapping[str, Any] | None = None`, passed only when an artifact declares a shape — any third-party implementation that never declares one keeps working unchanged, so the break is theoretical rather than effective; no implementors outside this tree's own production implementer (`loom.rest.fastapi.auto._AgentDepsFactory`) and its test doubles (`loom.testing.runner`) are known. Filed as a minor per OD-2. This parameter addition is itself a signature change to a published Protocol, so it is recorded here alongside the release-pipeline gap tracked in #222: the pipeline computes the version bump from the branch prefix, not from a commit's `!` marker, so a real contract break can ship as a minor without the marker forcing a major — as it did for v1.17.0. See `docs/ai/artifacts.md#the-artifacts-state--deps_type-and-deps_schema`. ([#234](https://github.com/MassiveDataScope/loom-py/pull/234))
+* **ai:** a stateful artifact (`deps_type` or `deps_schema` declared) cannot be published over A2A; a deployment listing one in `ai.a2a.expose` fails start-up naming both the artifact and the conflict. See `docs/ai/artifacts.md#the-artifacts-state--deps_type-and-deps_schema`. ([#234](https://github.com/MassiveDataScope/loom-py/pull/234))
+
+
+### Features
+
+* **ai:** `instructions` accepts a non-empty sequence of named blocks, each literal or explicitly templated (`template: handlebars`), alongside the string form it already accepted. A block's `{{` is never inferred as a template: `template:` opts in explicitly, or the text reaches the model unchanged. See `docs/ai/artifacts.md#instructions--a-literal-string-or-named-blocks`. ([#234](https://github.com/MassiveDataScope/loom-py/pull/234))
+* **ai:** an artefact may declare `output_check`, a `module:Symbol` reference to an `OutputCheck` — aliased publicly as `loom.ai.OutputCheck` (`Callable[[Mapping[str, Any]], str | None]`) — a pure, synchronous predicate over the mapping the engine parsed from the model's answer. `None` accepts the answer; a non-empty string is the text the model must read to correct itself, driving a real retry inside the engine's own run, bounded by `policies.retries`. It is a predicate, not a transformer: a mapping the check builds and returns is discarded, never substituted for the answer, which loom always decodes independently from the model's own bytes. Declaring `output_check` changes how a run streams: loom withholds the answer's deltas until they pass the check, then emits them, instead of relaying them token by token as an artifact with no check does — the trade-off is no partial text on the wire until the check accepts, in exchange for never streaming an answer the check goes on to reject. See `docs/ai/artifacts.md#output_check--demanding-the-shape-of-the-answer`. ([#234](https://github.com/MassiveDataScope/loom-py/pull/234))
+
+## [1.19.0](https://github.com/MassiveDataScope/loom-py/compare/v1.18.1...v1.19.0) (2026-09-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** the MCP handshake deadline is now `ai.startup_timeout_ms` instead of the engine's own undocumented five seconds. Two consequences ship silently unless you read this: a server whose `initialize` takes between five seconds and `ai.startup_timeout_ms` now **succeeds** where it used to fail `MCP_SERVER_UNREACHABLE`; and the use-case path's MCP calls now obey the server's documented `timeout_ms` instead of the engine's 300-second default, which is a **tightening** for any such call that used to take between `timeout_ms` and 300 seconds. An agent's own MCP tool calls were never bound by that 300-second default: `policies.tool_timeout_ms` (default `20000` ms) already bounded them before this change, and still does, racing the server's `timeout_ms` on every call — see `docs/ai/mcp.md#the-handshake-deadline-vs-the-call-deadline` for which deadline wins and what each outcome does to the run. Neither `ai.startup_timeout_ms` nor the server's `timeout_ms` was ever configurable before this change. Under the SSE transport, a server declaring `headers_ref` or `auth` also has its `timeout_ms` reach `SSETransport.sse_read_timeout` — the deadline of its *idle event stream*, not of one call — so a stream that today survives 300 seconds of silence between events can be cut off at the shorter `timeout_ms` a deployment names for "one call"; raise `timeout_ms` for an SSE server whose stream legitimately idles longer than that. ([#224](https://github.com/MassiveDataScope/loom-py/pull/224))
+* **ai:** a run that hits the engine's own `request_limit` (every deployment has run with `request_limit=50` since this pillar shipped) now fails coded `USAGE_LIMIT_EXCEEDED` instead of `MAX_ITERATIONS_EXCEEDED`. The HTTP status is unchanged (`422`), so this does not show up as a status-code regression — only as a changed `code` field for a consumer that branches on it. `MAX_ITERATIONS_EXCEEDED` is now exclusively loom's own reason/act-iteration supervisor; the engine's request-count and every declared spend cap (`policies.max_usd` and friends) report `USAGE_LIMIT_EXCEEDED`. ([#224](https://github.com/MassiveDataScope/loom-py/pull/224))
+* **ai:** `AgentDescription.policies` is now typed `Mapping[str, int | float | str | None]`, widened from `Mapping[str, int]` to carry `max_usd` (as a JSON number, matching the published schema's `policies.max_usd` (`type: number`); this `float` projection is a wire-friendly approximation for display, not a lossless one — the engine always enforces the exact `Decimal` carried on `PolicySpec.max_usd`, never this projection) and `on_unpriced_spend` (a string) alongside the existing integer caps. A consumer typed against the old, narrower annotation will not type-check against the new one. ([#224](https://github.com/MassiveDataScope/loom-py/pull/224))
+
+
+### Features
+
+* **ai:** `policies.max_requests` is a new field with a default of `50`, but this is not a new bound: the engine has always substituted `request_limit=50` whenever loom passed no usage limits, so every run has always carried this cap. The field only makes the number visible and authorable — see `docs/ai/artifacts.md#policies--execution-limits`. ([#224](https://github.com/MassiveDataScope/loom-py/pull/224))
+* **ai:** `policies.max_usd` is a new, elastic cap: a run whose cost cannot be fully computed does not fail by default. `policies.on_unpriced_spend` (default `serve`) answers with the gap recorded in the run's own usage and in the engine's health instead of discarding an answer the provider already billed for. Declare `on_unpriced_spend: refuse` for fail-closed behaviour instead, coded `COST_NOT_MEASURABLE` rather than `USAGE_LIMIT_EXCEEDED` — the cap was never evaluated, not exceeded. A deployment with `max_usd` declared against an unpriceable model boots regardless of either setting; the start-up probe only logs a warning, because a per-run gap is what `on_unpriced_spend` governs. The `/run` and `/stream` endpoints report `COST_NOT_MEASURABLE` as HTTP `500` (not `503`: `503` is what meshes and gateways retry by default, and the provider call it reports on has already returned and already been billed, so loom never spends again on its own to retry it). See `docs/ai/artifacts.md#spend-caps`. ([#224](https://github.com/MassiveDataScope/loom-py/pull/224))
+
+
+### Bug Fixes
+
+* **ai:** `CostCalculationFailedWarning` (raised by `genai-prices` pricing an unexpected failure, distinct from its sibling `CostNotFoundWarning`) now classifies `COST_NOT_MEASURABLE`, same as its sibling — previously it fell through to the unclassified default, `PROVIDER_UNAVAILABLE`, which is retriable and would bill an already-priced-or-not response up to `policies.retries + 1` times. Both siblings subclass `Warning` directly, not `UserWarning`, so a deployment run under `-W error` (or pytest's `filterwarnings = error`) turns either one into an exception and, as a consequence, turns `policies.on_unpriced_spend: serve` into `refuse` no matter what the artifact declares — see "Spend caps" in `docs/ai/artifacts.md` for the mechanism and the remedy. ([#224](https://github.com/MassiveDataScope/loom-py/pull/224))
+
+## [1.18.1](https://github.com/MassiveDataScope/loom-py/compare/v1.18.0...v1.18.1) (2026-09-10)
+
+
+### Bug Fixes
+
+* **ai:** let a grant's calls run in parallel over its shared session ([#223](https://github.com/MassiveDataScope/loom-py/pull/223))
+
+## [1.18.0](https://github.com/MassiveDataScope/loom-py/compare/v1.17.0...v1.18.0) (2026-09-10)
+
+
+### Features
+
+* **rest:** declare use-case endpoints in configuration ([#220](https://github.com/MassiveDataScope/loom-py/pull/220))
+* **ai:** let a use case reach an MCP server it declares ([#221](https://github.com/MassiveDataScope/loom-py/pull/221))
+
+## [1.17.0](https://github.com/MassiveDataScope/loom-py/compare/v1.16.1...v1.17.0) (2026-09-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** let a use case run a declared agent as one typed step. McpSession changed both its methods in v1.17. list_tools returns tool descriptors instead of names so a caller can see which tools publish an output schema, and call_tool returns a result carrying the server's own failure flag instead of folding a failure into a successful-looking return. A third-party session implementing this protocol updates both methods. ([#219](https://github.com/MassiveDataScope/loom-py/pull/219))
+
+## [1.16.1](https://github.com/MassiveDataScope/loom-py/compare/v1.16.0...v1.16.1) (2026-09-09)
+
+
+### Bug Fixes
+
+* **sql:** bind a use case's query roles to the verified caller ([#215](https://github.com/MassiveDataScope/loom-py/pull/215))
+
+## [1.16.0](https://github.com/MassiveDataScope/loom-py/compare/v1.15.0...v1.16.0) (2026-09-09)
+
+
+### Features
+
+* **ai:** continue a conversation over A2A through the message contextId ([#209](https://github.com/MassiveDataScope/loom-py/pull/209))
+* **cache:** read the cache section at boot and wrap the repositories that ask for it ([#210](https://github.com/MassiveDataScope/loom-py/pull/210))
+* **cache:** cache any coroutine, not only a repository read ([#211](https://github.com/MassiveDataScope/loom-py/pull/211))
+
+
+### Bug Fixes
+
+* **cache:** keep an argument's type in the cache_call key ([#213](https://github.com/MassiveDataScope/loom-py/pull/213))
+
+## [1.15.0](https://github.com/MassiveDataScope/loom-py/compare/v1.14.0...v1.15.0) (2026-09-07)
+
+
+### Features
+
+* **ai:** bound the loaded conversation and name a loader timeout ([#205](https://github.com/MassiveDataScope/loom-py/pull/205))
+* **cache:** invalidate per row, not per entity ([#206](https://github.com/MassiveDataScope/loom-py/pull/206))
+* **ai:** give kind: python toolsets a context and parameters ([#208](https://github.com/MassiveDataScope/loom-py/pull/208))
+
+
+### Performance Improvements
+
+* **cache:** bump generation counters concurrently, not one round trip at a time ([#207](https://github.com/MassiveDataScope/loom-py/pull/207))
+
+## [1.14.0](https://github.com/MassiveDataScope/loom-py/compare/v1.13.0...v1.14.0) (2026-09-07)
+
+
+### Features
+
+* **ai:** conversation memory through an artifact-declared loader use case ([#203](https://github.com/MassiveDataScope/loom-py/pull/203))
+* **cache:** publish invalidations after the commit, never before ([#204](https://github.com/MassiveDataScope/loom-py/pull/204))
+
+## [1.13.0](https://github.com/MassiveDataScope/loom-py/compare/v1.12.0...v1.13.0) (2026-09-07)
+
+
+### Features
+
+* **ai:** propagate every usage counter the engine reports, including on failure ([#202](https://github.com/MassiveDataScope/loom-py/pull/202))
+
+
+### Bug Fixes
+
+* **ai:** one MCP connection per server per worker, not one per agent ([#201](https://github.com/MassiveDataScope/loom-py/pull/201))
+
+## [1.12.0](https://github.com/MassiveDataScope/loom-py/compare/v1.11.0...v1.12.0) (2026-09-07)
+
+
+### Bug Fixes
+
+* **cache:** a cached read returns its declared type on every call ([#200](https://github.com/MassiveDataScope/loom-py/pull/200))
+
+## [1.11.0](https://github.com/MassiveDataScope/loom-py/compare/v1.10.0...v1.11.0) (2026-09-07)
+
+
+### Features
+
+* **persistence:** backend plugins, capability gate, bulk create, cursor contract and /health ([#186](https://github.com/MassiveDataScope/loom-py/pull/186))
+* **persistence:** MongoDB backend with query compiler, transactions and contract suite ([#190](https://github.com/MassiveDataScope/loom-py/pull/190))
+* **engine:** the executor owns the execution lifecycle ([#192](https://github.com/MassiveDataScope/loom-py/pull/192))
+* **cache:** jittered TTLs and in-process single-flight on cached reads ([#199](https://github.com/MassiveDataScope/loom-py/pull/199))
+
+
+### Bug Fixes
+
+* **streaming:** wait for a topic to appear in cluster metadata ([#185](https://github.com/MassiveDataScope/loom-py/pull/185))
+* **etl:** refuse an unpartitioned table on the streaming replace path too ([#189](https://github.com/MassiveDataScope/loom-py/pull/189))
+
+
+### Performance Improvements
+
+* **testing:** replay a Delta log snapshot in one task for test sessions. `SparkTestSession` changes the default from Delta’s 50 snapshot partitions to `snapshot_partitions=1`. Callers can override it. ([#184](https://github.com/MassiveDataScope/loom-py/pull/184))
+* **cache:** refill a warm list index with one query, not one per entity ([#196](https://github.com/MassiveDataScope/loom-py/pull/196))
+
+## [1.10.0](https://github.com/MassiveDataScope/loom-py/compare/v1.9.3...v1.10.0) (2026-09-06)
+
+
+### Features
+
+* **prefect:** validate job variables at read time and export FlowSettings ([#179](https://github.com/MassiveDataScope/loom-py/pull/179))
+* **prefect:** deploy ETLs to Prefect from YAML declarations ([#178](https://github.com/MassiveDataScope/loom-py/pull/178))
+* **config:** resolvers on every factory with AWS defaults ([#177](https://github.com/MassiveDataScope/loom-py/pull/177))
+* **config:** compose configuration across local and cloud files ([#168](https://github.com/MassiveDataScope/loom-py/pull/168))
+* **ai:** Add the `native` capability for tools run by the model provider ([#164](https://github.com/MassiveDataScope/loom-py/pull/164))
+* **ai:** Accept MCP servers over stdio in the deployment configuration ([#163](https://github.com/MassiveDataScope/loom-py/pull/163))
+
+
+### Bug Fixes
+
+* **streaming:** derive every branch index from one place ([#174](https://github.com/MassiveDataScope/loom-py/pull/174))
+* **streaming:** Allow a sink node to be used without a cast ([#165](https://github.com/MassiveDataScope/loom-py/pull/165))
+* **extras:** Install only each extra’s required dependencies and allow an empty project to start ([#162](https://github.com/MassiveDataScope/loom-py/pull/162))
+
+
+### Performance Improvements
+
+* **prometheus:** cache instruments once for every metric owner ([#170](https://github.com/MassiveDataScope/loom-py/pull/170))
+
+## [1.9.3](https://github.com/MassiveDataScope/loom-py/compare/v1.9.2...v1.9.3) (2026-09-04)
+
+## [1.9.2](https://github.com/MassiveDataScope/loom-py/compare/v1.9.1...v1.9.2) (2026-09-04)
+
+
+### Bug Fixes
+
+* **ai:** make outbound auth work for MCP and let a grant boot offline ([#157](https://github.com/MassiveDataScope/loom-py/pull/157)) ([3b32161](https://github.com/MassiveDataScope/loom-py/commit/3b32161dfcfe12fe25fe05ff7ccb4d6a71a6b64a))
+
+## [1.9.1](https://github.com/MassiveDataScope/loom-py/compare/v1.9.0...v1.9.1) (2026-09-04)
+
+
+### Features
+
+* **rest:** let an application whose only content is agents boot. Reported from downstream: an app whose manifest declares only AGENTS failed six times in a row on `create_app`, each message naming a symptom rather than the cause ("no module named 'sqlalchemy'", "No UseCase classes discovered.", "the greenlet library is required..."). `persistence.backend: none`: no unit of work, no repositories, no model compilation, `database:` ignored. `sqlalchemy` stays the default and its no-models error now names the way out. `create_app` imports the SQLAlchemy backend lazily, inside the wiring that needs it, so the `sqlalchemy` extra is no longer required to import it. One discovery guard instead of three: an app fails only when it has no use case, no interface and no agent, and every discovery error now names `app.discovery.mode: manifest` and `AGENTS`. `ai.models.<role>.output_mode: tool | native` pins the structured-output mode a deployment needs; absent keeps the engine's own resolution. The AWS resolvers log and report the key as written, never the `%VAR%` expanded path, and split dot-notation before expanding so an environment value can never introduce a JSON separator or reach an error message. Fetch errors carry the AWS error code instead of the client's message. ([#155](https://github.com/MassiveDataScope/loom-py/pull/155)) ([587affc](https://github.com/MassiveDataScope/loom-py/commit/587affcfbf46301ccd3e02a5edeb34e63b460628))
+
+## [1.9.0](https://github.com/MassiveDataScope/loom-py/compare/v1.8.1...v1.9.0) (2026-09-04)
+
+
+### Features
+
+* **ai:** run a deployment use case on every completed agent run (on_output). An agent artifact may declare `on_output: {usecase: <key>}`. The runtime then executes that use case exactly once per run that completes with a validated output, as the caller, through the normal use-case path (executor, rules, unit of work), with a command carrying the output under `output` plus runtime context (interaction_id, conversation_id, subject, mechanism, agent, provider, model). The use case's return value comes back as `hook_result`; a failing hook fails the run with HOOK_FAILED (500), an authorization denial with UNAUTHORIZED (403); the model never sees the hook. Every admitted run now carries an `interaction_id` on its result, its SSE `final`/`error` frame and its HTTP error body, and the request accepts an opaque `conversation_id` (1..128) propagated verbatim to the hook. Compile-time refusals: unknown use case, unsatisfiable Input, a use case that is both a `kind: usecase` grant and the hook, and a deps bundle whose invoker is missing or unbound (checked at start-up before any client opens). The hook is shielded from client disconnects and bounded by tool_timeout_ms; RuntimeExecutor now rolls back its unit of work on cancellation as well as on exceptions, and the SSE transport settles the frame task before closing the event generator. pyright now resolves imports against the project venv when invoked directly, so a globally installed dependency cannot shadow the pinned one. ([#154](https://github.com/MassiveDataScope/loom-py/pull/154)) ([22d9a89](https://github.com/MassiveDataScope/loom-py/commit/22d9a894c766d2414ee6607e990b6473dd5ebfe3))
+
+
+### Bug Fixes
+
+* **ai:** clear the SonarCloud findings of the on_output hook. The quality gate of #154 failed on a single reliability finding (S7497): the hook runner's `except asyncio.CancelledError` turned an internal cancellation into `RuntimeError` instead of re-raising. Wait on the hook task with `asyncio.wait` instead of `asyncio.shield`, which returns once the task ends, cancelled included; the consumer's cancellation is then the only `CancelledError` reaching the handler, always re-raised, and the internal cancel is detected after the wait. `_consumer_cancelled` and its `cancelling()` probe go away. `_settle` bounds its wait with `asyncio.timeout` (S7483). ([#154](https://github.com/MassiveDataScope/loom-py/pull/154)) ([22d9a89](https://github.com/MassiveDataScope/loom-py/commit/22d9a894c766d2414ee6607e990b6473dd5ebfe3))
+
+## [1.8.1](https://github.com/MassiveDataScope/loom-py/compare/v1.8.0...v1.8.1) (2026-09-03)
+
+## [1.8.0](https://github.com/MassiveDataScope/loom-py/compare/v1.7.1...v1.8.0) (2026-09-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ai:** Rename the plugin entry-point group `loom.ai.mcp_auth` to `loom.ai.remote_auth` and the module `mcp_auth.py` to `remote_auth.py`. Plugins registered under the old group stop being discovered. Update entry-point declarations and imports. ([#147](https://github.com/MassiveDataScope/loom-py/pull/147))
+
+
+### Features
+
+* **ai:** Authenticate to remote A2A agents using `A2AAgentConfig.headers_ref`, which previously had no effect. The shared outbound registry serves A2A and MCP using `httpx.Auth` strategies (`bearer`, `oauth` and `static`). Credentials are scoped by transport, and the A2A card fetch carries the credentials on the first request. ([#147](https://github.com/MassiveDataScope/loom-py/pull/147))
+
+
+### Bug Fixes
+
+* **ai:** give a plugin the setting types its signature declares. Auth settings arrive as strings, because each passes the inline-credential refusal, which admits no spaces. A strategy declaring `timeout: int` got `"30"`, and one declaring `verify: bool` got `"false"` — which is truthy, so a deployment asking to turn verification off got it turned on. A setting whose parameter declares `str`, `int`, `float` or `bool` is now converted to it; a custom type or an unannotated parameter is passed exactly as before, so no existing strategy changes behaviour. ([#150](https://github.com/MassiveDataScope/loom-py/pull/150))
+
+## [1.7.1](https://github.com/MassiveDataScope/loom-py/compare/v1.7.0...v1.7.1) (2026-09-02)
+
+
+### Bug Fixes
+
+* **streaming:** emit a terminal span for outbound topic writes. `TerminalReason.SINK_WRITE` has documented "written to a storage sink or an outbound topic" since 1.7.0, but the outbound half was never true: the Kafka sink partition had no observability runtime in reach, so a flow ending in `IntoTopic` produced a trace that stopped at its last node span. A message written to an outbound topic now emits one terminal span in its own trace, plus the same N+1 batch shape as the storage sink. Failed writes close failed and carry `terminal.failure_scope="batch"`, because the producer keeps one delivery error for a whole batch — without the marker a trace would claim that messages the broker acknowledged had failed. A batch diverted to a DLQ also closes failed: `send_batch_to_dlq` never flushes, so at span-close time the landing is unverified. The untraced path gained no branch: tracing is a wrapper returned only when bound, so a flow without observability runs exactly the code it ran before. Three of five death paths are now traced. Drop sinks and `Drain` still emit no terminal span. ([#143](https://github.com/MassiveDataScope/loom-py/pull/143))
+
+## [1.7.0](https://github.com/MassiveDataScope/loom-py/compare/v1.6.0...v1.7.0) (2026-09-02)
+
+
+### Features
+
+* **ai:** pluggable MCP server authentication. Loom could only reach MCP servers with no authentication at all: the engine refused the `headers_ref` the rest of the stack already carried. A new entry-point group `loom.ai.mcp_auth` ships `bearer`, `oauth` and `static`, and anyone registers their own strategy from their own package. The contract is `httpx.Auth` itself, so any existing implementation works with no adapter. An unregistered strategy fails at compile time; every setting in the `auth` block is held to the same inline-credential refusal as `headers_ref`. ([#139](https://github.com/MassiveDataScope/loom-py/pull/139))
+* **streaming:** trace a message from ingestion to death. A streaming message can now be followed under one trace id from the inbound Kafka header, through every node, to where it dies — written to a sink, converted to an error envelope, or dropped with no route. The trace id was already carried faithfully in the data and discarded at the span layer. Batch operations emit N+1 spans: a participation span in each message's own trace carrying `loom.batch_id`, plus one batch span linking back, with links added only for participations that actually recorded. Two limits are documented rather than hidden: batch spans are roots in their own trace, so a ratio sampler judges them independently and batch visibility is not guaranteed at low ratios; and `IntoTopic` sinks still end a message's trace at its last node span. ([#142](https://github.com/MassiveDataScope/loom-py/pull/142))
+
+## [1.6.0](https://github.com/MassiveDataScope/loom-py/compare/v1.4.0...v1.6.0) (2026-09-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **observability:** open real OTel spans and delete the hand-rolled parenting. **Breaking change to trace shape.** Loom reconstructed spans after the fact from a two-call event stream, which structurally forbids `start_as_current_span`, so it hand-rolled parenting, span identity and trace-id derivation — and got all three wrong: nesting never happened, spans carried a fabricated parent that was never exported, and concurrent runs of the same scope collided. Spans now open through OTel and nest by context. `OtelLifecycleObserver`, `_SpanRegistry`, `PARENT_SCOPES`, `span_parent_key` and `_trace_parent_context` are removed with no shim. New public API: `ObservabilityRuntime.open_span` and `LoomSpan`, for spans whose lifetime is not lexically scoped (SSE streaming across `asend`). Migration: dashboards, alerts and sampling rules keyed on flat root spans will see nested trees. Under a host sampler, a non-sampled inbound request now drops loom spans, where the old code always forced them sampled. Parallel ETL groups remain flat for now. ([#138](https://github.com/MassiveDataScope/loom-py/pull/138))
+
+
+### Features
+
+* **ai:** engine-agnostic agent layer with multi-provider models and A2A ([#133](https://github.com/MassiveDataScope/loom-py/pull/133))
+* **observability:** declare opentelemetry-api and pin current tracing behaviour. `import loom.core.observability` failed on a core-only install: the SDK was imported at module scope but was in no core dependency. `opentelemetry-api` joins core dependencies and the SDK moves behind lazy guards. ([#136](https://github.com/MassiveDataScope/loom-py/pull/136))
+* **core:** describe_app introspection with a data-driven contributor registry. `describe_app()` projects compiled application sections, and `describe_fastapi_app` reads the projection mounted by `create_app`. The agent projection includes its version, output schema, capabilities, policies and provenance while excluding instructions, credentials and resolved inference targets. ([#133](https://github.com/MassiveDataScope/loom-py/pull/133))
+* **ai:** allow plaintext on loopback, audibly. Accept HTTP on `localhost`, `127.0.0.0/8` and `::1` with a startup warning naming the component. Continue to refuse plaintext on other hosts, including private LAN addresses. ([#133](https://github.com/MassiveDataScope/loom-py/pull/133))
+
+
+### Bug Fixes
+
+* **ai:** refuse an A2A `base_url` that is unsafe to publish. Validate the URL before putting it on the public capability card and redact userinfo and query parameters in errors. ([#133](https://github.com/MassiveDataScope/loom-py/pull/133))
+
+## [1.5.0](https://github.com/MassiveDataScope/loom-py/compare/v1.4.0...4b5047d826eae710eba6d16964a991afe2aa40e6) (2026-08-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* **streaming:** partitioned Kafka source with group-offset delivery. Replaces the singleton SimplePollingSource (~10 msg/s ceiling, one worker) with KafkaPartitionedSource: one Bytewax input partition per Kafka partition, lazy assign-mode consumers (no group membership — the group is purely an offset store), real batching, and empty-poll backoff. Partition keys "{topic}:{index}" are the durable recovery-state contract. Delivery (at-least-once via the commit tracker, opt-in per the dual-mode spec) is hardened end to end, with every fix adversarially reviewed before commit: Gap-tolerant watermark: offsets are not contiguous (transactional control records, compaction); the watermark waits only for registered offsets. Coalesced commits: complete() never talks to Kafka; the source partition flushes once per cycle with asynchronous commits (librdkafka coalesces) and a synchronous final flush on close. Commit failures re-mark partitions dirty so the next flush retries. Commit floor: build_part always reads the committed group offset, seeds the watermark and suppresses commits strictly below it — recovery replays can never rewind the group; re-committing the floor stays idempotent and doubles as the retention keep-alive for idle partitions (commit_keepalive_ms, default 30 min, KIP-211 expiry). Start-offset precedence resume_state > committed > auto_offset_reset, with snapshot() seeded from the resolved position so empty epochs never overwrite a prior resume_state; loud warning when resume lags committed. committed() per-partition errors are startup failures, never silent fallbacks; compacted-topic tombstones are skipped (they decode to nothing and unregistered offsets are gaps, so commits never freeze). Every terminal path completes: unrouted-error drop sinks are now tracker-aware, and a terminal Fork without default under at_least_once is a compile error (FORK_UNMATCHED_UNROUTED). Fail-fast guard DELIVERY_KEYED_MULTIPROCESS: at_least_once + keyed nodes (CollectBatch) on a multi-process cluster is rejected at startup — keyed operators reroute records across processes where completions cannot reach the source tracker; the guard also covers run(runtime=...) overrides and allows single-address clusters. Consumption observability finally wired: the runner passes the ObservabilityRuntime through to every partition consumer. walk_process_nodes promoted to the public compiler API; KafkaPartitionedSource exported from loom.streaming.bytewax. 465 streaming unit tests (decode-parity contract included) green; mypy strict and ruff clean. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+* **streaming:** Remove `KafkaCommitTracker.bind()` and its default committer. Use `attach_partition(topic, partition, committer, committed_offset)` and `flush_partition(topic, partition)` for per-partition commits. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+* **streaming:** stop reporting a runtime rejection as a compilation error. _guard_keyed_multiprocess runs while the dataflow is assembled, where nothing is being compiled, yet it raised CompilationError — whose message literally reads "Compilation failed". The name sent the reader looking for a mistake in their flow definition when the flow is fine: what fails is pairing that plan with a multi-process runtime. RuntimeConfigurationError says that, and carries the same structured issues, so StreamingErrorCode.DELIVERY_KEYED_MULTIPROCESS and the streaming.runtime.addresses field pointer are unchanged. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+
+
+### Features
+
+* **streaming:** explicit delivery semantics config and assign-mode consumer client. Slice 1 of the partitioned-source plan (spec §4.1/§4.7, non-breaking dual mode): ConsumerSettings gains delivery ("at_least_once" | "at_most_once" | None), tri-state enable_auto_commit (deprecated alias, honored for 1.x), batch_size and poll_backoff_ms (fail-fast validated). effective_delivery() implements the legacy resolution so configs that set neither field behave exactly as before (regression-tested); to_confluent_config derives enable.auto.commit from it. New validate_delivery compiler pass emits DELIVERY_CONFLICT (with field=kafka.consumer.enable_auto_commit) when both fields are explicitly contradictory. Use `KafkaConsumerClient.unassigned()`, read `committed_offset()` and then call `assign_partition()` to pin the client to one `TopicPartition` without subscribing or joining a group. `consume_batch()` reads buffered records without blocking and validates per-message broker errors. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+* **streaming:** delivery, scaling, and recovery guide. Documents the partitioned-source operating model (spec deliverable): explicit delivery semantics and the legacy resolution, the structural rules enforced under at_least_once (fork default, keyed multi-process restriction), the gap-tolerant coalesced commit model with retention keep-alive, the scaling rules (grow the Bytewax cluster, never free replicas; stable group_id), recovery precedence with the commit floor, and runtime tuning knobs. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+* **streaming:** state what at-least-once requires and where batching stops. The guide promised at-least-once without saying what the guarantee rests on or where it stops, which is how the fan-out accounting gaps stayed invisible. Adds the rule every node and sink has to honour — one completion per record, after the write — and the contract custom sinks must implement. Adds the keyed-node constraint: batch stages distribute by key hash, a different split from the source's partition assignment, so batching across processes is rejected under at-least-once and scales with threads instead. The measured 2-process/3-partition split is included, since it is the evidence for both the supported case and the rejected one. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+
+
+### Bug Fixes
+
+* **streaming:** retry transient Kafka coordinator errors on offset ops. Consumer-group offset operations are answered by the group's coordinator, which is elected lazily, must load its __consumer_offsets partition, and moves on broker restart or partition reassignment. While that settles the broker answers NOT_COORDINATOR — a retriable protocol error. committed_offset() turned it into a hard KafkaCommitError with no retry, and build_part() calls it while constructing every partition, so a flow reading from a cluster whose coordinator was still settling died at startup with an opaque error. Reproduced against a virgin Apache Kafka cluster: attempt 1 raises NOT_COORDINATOR, attempt 2 succeeds. Redpanda never reproduces it, which is why the integration suite runs against both brokers. Adds with_coordinator_retry: bounded exponential backoff around a single coordinator round-trip, applied to committed_offset, commit and commit_offset. Zero cost on the happy path, and non-coordinator errors still fail on the first attempt rather than after a backoff. Classification uses an explicit code set, never KafkaError.retriable() — that flag reports whether librdkafka retries internally, a different question, and it is False for NOT_COORDINATOR. A unit test pins that distinction so the bug cannot silently return. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+* **streaming:** release the Kafka consumer when the closing flush fails. _KafkaSourcePartition.close() flushed the final watermark and then closed the client. That flush is synchronous and re-raises by design — a broker rejecting the closing commit must not fail silently — so a broker that is down at shutdown skipped the close entirely, leaking the consumer along with its sockets and group state. A try/finally keeps both properties: the error still surfaces, the client is always released. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+* **streaming:** make the commit-port narrowing true on every path. Third-party review found the previous commit's claim was only half kept: the tracker still travelled as `Any` through build_dataflow_with_shutdown, the duck-typed binder, _BuildContext and the four scope helpers, and the two functions sink threads actually call (_drop_and_commit, _register_broadcast_fanout) took `tracker: Any`. A protocol declared at one end of an `Any` pipeline checks nothing, so the single-writer rule was still prose. Types are now CommitCompletionPort end to end. mypy --strict passes, which is the point: the claim is verified rather than asserted. Also from the same review: _message_to_send was dead — a two-line wrapper around _message_to_send_with_policy(message, None) with no references anywhere. The exact species of leftover this cleanup was about; it was simply missed. RuntimeConfigurationError was documented as raised by StreamingRunner but exported from nowhere, so callers could not catch it without importing a private module — as the branch's own test was doing. It is now in loom.streaming.bytewax.__all__ and the test imports it publicly. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+* **streaming:** account for real fan-out so at-least-once holds. Third-party review found the delivery guarantee did not survive contact with the DSL's own fan-out nodes. Every node that changes the record count shares one hazard: all outputs carry the same source offset and each completes it at its terminal, while the tracker expects exactly one completion per record. Five ways that broke, all silent: Expand / BatchExpand / Explode never forked. The first of N outputs released the offset while N-1 were still in flight, so a crash lost them for good, and a record that produced nothing was never completed at all — that partition stopped committing forever. ExpandRoutes forked by the number of declared routes and completed by the number of rows produced. The two are unrelated: fewer rows than routes froze the partition, more rows than routes released the offset early. A Broadcast branch with no terminal sink was discarded silently, leaving the fork that created it outstanding forever. Unrouted *error* branches already fell back to a drop sink for exactly this reason; branches now do too. WithAsync completed the record at its inline sink and then returned it into the stream, releasing an offset still in flight. Its synchronous sibling never completed — the asymmetry was the tell. A sink that could not receive the tracker was skipped without a word, which is the default outcome for any sink a user registers themselves. It is now a RuntimeConfigurationError naming the sink and the method it lacks. _reconcile_fanout derives the expectation from what a node actually produced, counting error envelopes too since they reach terminals that complete the offset. Nodes read it once, before any output can have been completed. Tests assert committed offsets from a real KafkaCommitTracker rather than spy calls, and each was confirmed to fail against the previous behaviour: the fan-out cases go red without _reconcile_fanout, the route cases go red with the route-count accounting restored. Three existing tests asserted the old behaviour and were rewritten — including one literally named test_execute_inner_process_completes_without_sink_partition. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+* **streaming:** surface asynchronous offset commit failures. commit_offset(asynchronous=True) returns before the broker answers, so a rejection can only arrive through librdkafka's on_commit callback. The docstring said failures surfaced there — but no callback was registered anywhere in the repository, so they were discarded in silence. The hot commit path had no failure signal at all. This does not weaken delivery, and the docstring now says so: a commit that never lands leaves the group offset where it was, so those records are reprocessed on the next run, which is what at-least-once permits. The retention keep-alive re-commits the watermark later, so the failure is transient — provided it is visible, which is what this restores. The callback logs the rejection with the affected topic-partition-offsets and states the consequence, because the previous symptom was consumer lag with no explanation anywhere in the logs. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+* **streaming:** clear the Sonar findings on this branch's new code. Five findings, plus every other instance of the same three patterns so this does not need a second visit. Blocker — _register_row_fanout returned `message` from every path (S3516). The row counting moves into _expanded_row_total and the function has one return. Same rule, same fix, in _drop_and_commit: it returned the empty tuple twice. Major — the `tracker` parameter of _execute_inner_process became unused when that function stopped completing records mid-pipeline. It was threaded through the whole WithAsync chain only to be discarded, and the synchronous sibling had been doing `del tracker` to hide the same thing. The parameter is gone from all five functions and from ctx.commit_tracker reads that existed only to feed it. The guarantee it used to carry is now structural: WithAsync has no tracker to complete through, so the three tests that asserted "does not complete" now assert what they actually verify and say so. Major — a composite assertion in the transport-contract test is two assertions, and five `pytest.raises` blocks invoked two things that could throw. The construction is hoisted out in each so the block tests one call. Sonar reported two of those five; a scan of the branch found the other three before they surfaced. Drive-by, pre-existing and outside the new-code gate: _has_kafka_topic_output branched on `isinstance(nodes, tuple)` and both branches were character-for-character identical. Not a smell but a no-op; removed rather than left in a file this branch already reworks. Flagged here in case you want it separate. ([#131](https://github.com/MassiveDataScope/loom-py/pull/131)) ([f5ed4f7](https://github.com/MassiveDataScope/loom-py/commit/f5ed4f7229ebcd954ff9ae6d4acf952a8e33c8a1))
+
+## [1.4.0](https://github.com/MassiveDataScope/loom-py/compare/v1.3.0...v1.4.0) (2026-08-26)
+
+
+### Features
+
+* **streaming:** structured compiler error codes and public compiler exports. Replace the compiler's bare list[str] failures with structured issues so a guided platform can map compilation errors to form fields, mirroring loom.etl's ETLErrorCode: New loom.streaming.compiler._errors with StreamingErrorCode (StrEnum covering the binding, validation, and plan-building phases, plus codes reserved for the delivery-semantics phase) and CompilationIssue (LoomFrozenStruct with code, message, component, field). All message formatting lives in per-code factory functions; validator call-sites stay intention-revealing. CompilationError now aggregates issues (`.issues`) while keeping the legacy `.errors` accessor and the exact aggregated message format. The constructor still accepts bare strings, normalized to code UNSPECIFIED. Branch validation scopes nested issues via CompilationIssue.prefixed(), preserving the historical "fork/router/broadcast branch X: ..." messages. Two previously uncoded build-phase failures now raise CompilationError with codes: STORAGE_SINK_UNSUPPORTED (was a bare ValueError) and PAYLOAD_TYPE_INVALID (was an unguarded AttributeError). validate.py no longer constructs UnsupportedNodeError/MissingSinkError just to str() them; the exception classes remain runtime errors of the adapter. Import `CompilationError`, `CompiledPlan`, `CompilationIssue`, `StreamingErrorCode` and the newly exported `CompiledMongoCDCSource` from `loom.streaming.compiler`. `compile_flow` remains available from `loom.streaming`. ([#129](https://github.com/MassiveDataScope/loom-py/pull/129)) ([71520ce](https://github.com/MassiveDataScope/loom-py/commit/71520ce4840f8a3b9b914081704520f90d46b31e))
+
+## [1.3.0](https://github.com/MassiveDataScope/loom-py/compare/v1.2.2...v1.3.0) (2026-08-25)
+
+
+### Features
+
+* **etl:** update() — matched-only MERGE, the insert-less sibling of upsert. IntoTable(...).update(keys=..., include=/exclude=) issues the upsert MERGE WITHOUT when_not_matched_insert: source rows whose keys match are updated, rows without a match are IGNORED — nothing is ever inserted, by construction. This is the mode for repairing columns of an existing table (re-attribution), where an insert would be a bug that until now had to be guarded with row-count assertions outside the write. UpdateSpec keeps neutral public field names (keys/exclude/include) and exposes upsert_* read-only aliases that satisfy the shared _UpsertLike merge protocol, so the MERGE plan, the partition pre-filter and the compile-time key/exclude/include validators are reused untouched; compilation errors name update() instead of upsert(). A new compile guard rejects an include= fully absorbed by keys/partition_cols — in update() that write is a guaranteed no-op. At write time there is no creation path: a missing table is an error, never a create. Implemented in the Polars and Spark writers by factoring the shared merge up to when_matched_update. ([#127](https://github.com/MassiveDataScope/loom-py/pull/127)) ([1fcaa1c](https://github.com/MassiveDataScope/loom-py/commit/1fcaa1ca1520db435d1ba4974284a96a35d2734f))
+* **etl:** IntoHistory joins the declared target union of ETLStep. It worked at runtime but mypy rejected the assignment on every step with a historified target. One line in the ClassVar (mirrored in ClientStep, which redeclares the same union — pyright requires the override to be identical) and a test pinning union membership via get_type_hints. ([#127](https://github.com/MassiveDataScope/loom-py/pull/127)) ([1fcaa1c](https://github.com/MassiveDataScope/loom-py/commit/1fcaa1ca1520db435d1ba4974284a96a35d2734f))
+* **etl:** param exprs and path templates accept read-only params properties. A computed @property (e.g. partition_day) resolves at runtime through the same getattr chain as a struct field, but compile-time validation only looked at msgspec.structs.fields — forcing the filter down to runtime and losing the declarative pushdown. Now names resolving to a property on the CLASS (public properties only — no methods, no private names) count as known fields, symmetrically in validate_param_exprs and validate_file_path_templates; an unknown name still fails with the same error. ([#127](https://github.com/MassiveDataScope/loom-py/pull/127)) ([1fcaa1c](https://github.com/MassiveDataScope/loom-py/commit/1fcaa1ca1520db435d1ba4974284a96a35d2734f))
+* **prefect:** "year" chunk in backfill_flow for overhead-dominated backfills. When backfill cost is dominated by per-chunk overhead rather than data volume (real case: 135 monthly chunks x ~2.5 min ≈ 6 h for a fact that resolves each chunk in seconds), a multi-year window drops to a handful of calendar-year chunks. Same algebra as month: floor to January 1, calendar-year advance, %Y label for correlation/run ids, and start_from resume intact. The docstrings call out that both documented window edges — the start floor and the finalize window_end pin — operate at year scale at this granularity. ([#127](https://github.com/MassiveDataScope/loom-py/pull/127)) ([1fcaa1c](https://github.com/MassiveDataScope/loom-py/commit/1fcaa1ca1520db435d1ba4974284a96a35d2734f))
+
+## [1.2.2](https://github.com/MassiveDataScope/loom-py/compare/v1.2.1...v1.2.2) (2026-08-21)
+
+
+### Features
+
+* **etl:** Add `replace_matching(*cols)` for value-based replacement. It collects the selected column values from the frame and uses them in a Delta `replaceWhere` predicate, including on unpartitioned tables. The existing `replace_partitions(*cols)` has the same behavior and documents the alias. ([#124](https://github.com/MassiveDataScope/loom-py/pull/124)) ([ced8b6a](https://github.com/MassiveDataScope/loom-py/commit/ced8b6ab8bba62b7d34e57ad334d26f29af1e0c2))
+* **etl:** Add `replace_physical_partitions(*cols)`. It uses the same value predicate and checks Delta metadata at write time, rejecting tables that are not physically partitioned by those columns. Backends without partition metadata, including Spark at this release, also reject the operation. `replace_partitions(*cols)` retains its behavior and documents both alternatives. ([#124](https://github.com/MassiveDataScope/loom-py/pull/124)) ([ced8b6a](https://github.com/MassiveDataScope/loom-py/commit/ced8b6ab8bba62b7d34e57ad334d26f29af1e0c2))
+
+## [1.2.1](https://github.com/MassiveDataScope/loom-py/compare/v1.2.0...v1.2.1) (2026-08-17)
+
+
+### Bug Fixes
+
+* **prefect:** let a flow declare its retry policy beside its schedule ([#122](https://github.com/MassiveDataScope/loom-py/pull/122)) ([797f134](https://github.com/MassiveDataScope/loom-py/commit/797f134ebf64378a0af54f89d8fbac10e033553c))
+
+## [1.2.0](https://github.com/MassiveDataScope/loom-py/compare/v1.1.1...v1.2.0) (2026-08-12)
+
+
+### Features
+
+* **etl:** resolve {field} path templates in FromFile/IntoFile from params. FromFile and IntoFile docstrings promised {field_name} placeholders resolved from params at runtime, but no substitution existed: readers dropped params_instance on the file branch and writers passed the path through verbatim, so a templated path either crashed or silently overwrote the same file on every run. New loom.etl.backends._path_template: extract_template_fields + resolve_path_template, str.format semantics (attribute access and format specs work: {run_date:%Y%m%d}, {run_date.month}). Polars and Spark readers/writers resolve alias first (storage.files), then substitute placeholders — env URI templates can be parameterized. _WritePolicy._write_file now receives params_instance. Compile-time validation: literal source/target file paths whose placeholders reference fields missing from the params type fail with UNKNOWN_TEMPLATE_FIELD; alias paths stay runtime-checked. ([#119](https://github.com/MassiveDataScope/loom-py/pull/119)) ([5afa8ff](https://github.com/MassiveDataScope/loom-py/commit/5afa8ff5f1d3c87e0cef82095a86bc9d400a0782))
+
+## [1.1.1](https://github.com/MassiveDataScope/loom-py/compare/v1.1.0...v1.1.1) (2026-08-07)
+
+
+### Bug Fixes
+
+* **auth:** the derived kid cannot be silently overridden ([#117](https://github.com/MassiveDataScope/loom-py/pull/117))
+
+## [1.1.0](https://github.com/MassiveDataScope/loom-py/compare/v1.0.1...v1.1.0) (2026-08-06)
+
+
+### Features
+
+* **auth:** Accept `private_key_ref` (`secrets:/...` or `ssm:/...`) as a third mutually exclusive `JwtIssuerConfig` key source. The issuer resolves it once when loading the signing key. The key stays out of disk and configuration dumps. Set `key_ref_region` when the region is outside boto3’s provider chain. ([#115](https://github.com/MassiveDataScope/loom-py/pull/115)) ([a02872d](https://github.com/MassiveDataScope/loom-py/commit/a02872d756c7ca07fc031a106cea45f062e9f870))
+* **auth:** derive the verifier from the signing key. JwtAuthConfig.from_signing_key builds the verifying side of the same key, from a file path or a managed-store ref: two configured values that must match are two values that can disagree, and a stale public key does not fail loudly — it accepts nothing, or accepts what a rotated key signed. additional_public_keys keeps the previous kid published for one rotation window. ([#115](https://github.com/MassiveDataScope/loom-py/pull/115)) ([a02872d](https://github.com/MassiveDataScope/loom-py/commit/a02872d756c7ca07fc031a106cea45f062e9f870))
+
+
+### Bug Fixes
+
+* **cache:** refuse a declared alias missing from the config at startup. A declared alias absent from aiocache_config only surfaced on the first cache hit, as a KeyError far from the typo that caused it. apply_config now refuses it before touching aiocache. The default alias keeps the sanctioned fallback. ([#115](https://github.com/MassiveDataScope/loom-py/pull/115)) ([a02872d](https://github.com/MassiveDataScope/loom-py/commit/a02872d756c7ca07fc031a106cea45f062e9f870))
+* **config:** name the real distribution in the install hints. The hints said 'pip install loom[config-ssm]', but the distribution is loom-kernel — copying the command installs an unrelated PyPI package. ([#115](https://github.com/MassiveDataScope/loom-py/pull/115)) ([a02872d](https://github.com/MassiveDataScope/loom-py/commit/a02872d756c7ca07fc031a106cea45f062e9f870))
+
+## [1.0.1](https://github.com/MassiveDataScope/loom-py/compare/v1.0.0...v1.0.1) (2026-08-05)
+
+
+### Features
+
+* **rest:** log an authentication refusal, and fix two stale config examples. A refused request left no trace any production log level keeps: the mechanism's own line is DEBUG, and the middleware said nothing at all. So a replayed token, or someone walking the endpoints, was invisible after the fact -- measured against a consumer, where a rejected refresh was logged by the use-case executor but a rejected *token* was not logged anywhere. The 401 body stays generic on purpose, and that is not in tension with logging: the response and the log have different audiences, and only the response has an attacker in it. The log carries method, path and client address, and never the credential -- a log holding a bearer token turns log access into API access, which a test pins. Also updates two docstring examples that still built `JwtAuthConfig(secret=...)`, the field renamed to `secret_path` in 1.0.0. They would raise if copied. ([#112](https://github.com/MassiveDataScope/loom-py/pull/112)) ([8b6fe1a](https://github.com/MassiveDataScope/loom-py/commit/8b6fe1ac1e455d8e96aaa240baa3e4b556862254))
+* **sql:** accept explicit username/password on a SQL connection. A DSN credential is URL-parsed, so a password holding '#' is truncated at the fragment delimiter and the driver does not unescape a quoted one; it also rides the connection string into any config dump or driver exception. Explicit fields bypass parsing entirely, take precedence over whatever the DSN carries, and never appear in repr. ([#112](https://github.com/MassiveDataScope/loom-py/pull/112)) ([8b6fe1a](https://github.com/MassiveDataScope/loom-py/commit/8b6fe1ac1e455d8e96aaa240baa3e4b556862254))
+
+
+### Bug Fixes
+
+* **cache:** make a named-alias config appliable and a YAML one survive section(). Two failures that only surfaced at runtime, found while wiring a consumer. `apply_config` forwarded the alias mapping verbatim to `aiocache.caches.set_config`, which rejects any mapping without a literal `default` entry. So a config that names its aliases could not be applied at all -- including the example in `CacheConfig`'s own docstring, which uses `cache`/`counters` and raised `ValueError: default config must be provided`. `default` is now filled in from the data alias rather than an invented backend, so a gateway built with no alias reaches the configured cache and not an unserialized one. The docstring also documented the backend block as `aiocache:`, while the field is `aiocache_config`. `section()` and `msgspec.convert` go by field name, so a config loaded that way lost every backend definition in silence, and the miss showed up as `ValidationError: Expected object, got str` on the first cached read -- never at startup, because an empty mapping is valid. The examples now use the field name and `from_mapping` accepts either key, so configs already written against the old docs keep working. ([#112](https://github.com/MassiveDataScope/loom-py/pull/112)) ([8b6fe1a](https://github.com/MassiveDataScope/loom-py/commit/8b6fe1ac1e455d8e96aaa240baa3e4b556862254))
+
+## [1.0.0](https://github.com/MassiveDataScope/loom-py/compare/v0.18.2...v1.0.0) (2026-08-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* **rest:** Mint identity-bound JWTs through `TokenIssuer` in `loom.core.identity` and its PyJWT adapter `JwtIssuer`. Attributes use the `attr_` namespace and cannot become reserved or role claims. `roles_claim` is required on the issuer and defaults to `None` on the verifier. Signing keys and shared secrets are file paths. Public keys remain inline. A malformed PEM or a signing key that cannot serve the algorithm fails at startup. Replace `JwtAuthConfig.public_key: str` with `public_keys: dict[str, str]` keyed by `kid`, and `secret: str` with `secret_path: str`. `verification_key(kid)` replaces the property. Shared-secret verification uses the configured secret directly. With one public key, an absent `kid` selects that key. With multiple public keys, a matching `kid` is required. An explicit unknown `kid` is rejected even with a sole public key, and verification never tries other keys. Keep old verification keys during rotation. Mount the secret as a file and point `secret_path` to its location, for example via `${oc.env:LOOM_JWT_SECRET_PATH}`. ([#106](https://github.com/MassiveDataScope/loom-py/pull/106)) ([f8fe343](https://github.com/MassiveDataScope/loom-py/commit/f8fe3433a841711f2393c0def0c1796c1f3b05d8))
+
+## [0.18.2](https://github.com/MassiveDataScope/loom-py/compare/v0.18.1...v0.18.2) (2026-08-03)
+
+## [0.18.1](https://github.com/MassiveDataScope/loom-py/compare/v0.18.0...v0.18.1) (2026-08-03)
+
+
+### Bug Fixes
+
+* **lineage,tests:** drop the two defects the cleanup introduced. for_process built its copy with dataclasses.replace, which analysers still model as returning an untyped dataclass; constructing the context explicitly states the type the signature promises. The determinism test compared two textually identical expressions again, which is the very shape it was meant to leave behind. ([#103](https://github.com/MassiveDataScope/loom-py/pull/103)) ([c15f1b5](https://github.com/MassiveDataScope/loom-py/commit/c15f1b55439a272d09ecfbd17a78bfa353f29d1b))
+* **rest,core,etl,release:** cut cognitive complexity and fix real type/shape smells. Cognitive complexity (SonarCloud python:S3776, limit 15): rest/fastapi/router_runtime._make_handler 27 -> 0: the per-route facts resolved at startup move into a frozen _RouteRuntime, and profile resolution, parameter building, payload decoding, execution, failure mapping and signature building become named module-level functions instead of closures. core/model/introspection.get_column_fields 22 -> 4: the three ways a column can be described (declared, Annotated, inferred) move to _resolve_column_field. scripts/release/checkout_merged_release._wait_for_merge 22 -> 10: state and merge-state refusals become dispatch maps behind two named guards. core/backend/sqlalchemy._configure_relationships 16 -> 3: relationship building splits into _attach_relations and _relationship_kwargs. Other src smells: python:S8495: _parse_sort and _field_tuple now return one tuple shape. msgspec.NODEFAULT as the third element keeps defstruct fields required. python:S5890/S5655: RunContext.for_process replaces the bare dataclasses.replace, so the process context is typed as RunContext at every call site. pythonenterprise:S7181: the dedup_priority window states its frame explicitly. It is the frame Spark already used (verified identical on a live session); an orderBy added later would otherwise silently turn it into a running max. python:S7504: neither loop mutates the container it iterates, so the defensive list() copies go; the metaclass now collects defaults and applies them after. python:S7500: pass the iterable straight to tuple(). ([#103](https://github.com/MassiveDataScope/loom-py/pull/103)) ([c15f1b5](https://github.com/MassiveDataScope/loom-py/commit/c15f1b55439a272d09ecfbd17a78bfa353f29d1b))
+
+## [0.18.0](https://github.com/MassiveDataScope/loom-py/compare/v0.17.1...v0.18.0) (2026-08-03)
+
+
+### Features
+
+* **etl,prefect:** warn on empty writes and group processes as tasks ([#99](https://github.com/MassiveDataScope/loom-py/pull/99)) ([90d0bd9](https://github.com/MassiveDataScope/loom-py/commit/90d0bd95845e1b7c67b4e6d9476f9450faa401a6))
+
+## [0.17.1](https://github.com/MassiveDataScope/loom-py/compare/v0.17.0...v0.17.1) (2026-08-03)
+
+## [0.17.0](https://github.com/MassiveDataScope/loom-py/compare/v0.16.1...v0.17.0) (2026-08-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* **sql:** Move `sql_endpoint.roles_claim` to `app.rest.auth.jwt.roles_claim` for JWT authentication. Pass `authenticator=` to `bind_sql_endpoints` when binding manually. An enabled endpoint with non-empty `allowed_roles` requires identity authentication and an authenticator whose `provides_roles` is true, or raises `ConfigError` at startup. A custom authenticator that provides verified roles needs no JWT claim setting. Intersect verified roles with the allowlist. The request body can only narrow the result, and a denial returns 403 without falling back to `default_role`. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **sql:** Derive SQL roles from the verified claims and intersect them with `allowed_roles`. The REST body changes from `role` to `roles` and can only narrow that set. `SqlExecutionOptions.role: str | None` becomes `roles: tuple[str, ...]`, and `SqlQueryService.execute(role=...)` becomes `roles=...`. Requests run with the union of the selected roles. Refuse access with 403 when the claims are absent, empty or malformed, or the intersection is empty. A mounted JWT-authenticated endpoint requires an audience and cannot match an authentication exclusion. The JWT middleware requires `sub`. Spans record the effective roles and subject, and denials log at WARNING. A startup capability probe checks that the ClickHouse driver supports multiple roles. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **rest:** make authentication pluggable and drop the jwt_claims scope key. Authorization was reading raw JWT claims out of `scope["state"]["jwt_claims"]`, which nailed every downstream rule to one mechanism and kept a second, transport-shaped source of truth for a security decision next to the identity context. Two sources of truth for who the caller is was the actual defect. The REST layer now speaks one contract: an `Authenticator` turns `RequestCredentials` (headers, path, peer) into an `Identity` or refuses. `AuthenticationMiddleware` owns the request-scoped concerns — exclusions, the 401 with its challenge, and the set/reset of the identity context in a `finally` so a reused task cannot inherit the previous caller. `JwtAuthenticator` verifies the token and projects its claims; `JwtAuthMiddleware` stays as a thin composition with the same public signature. `_sql_roles` now consumes an `Identity`: it no longer knows what a claim is, while every invariant holds unchanged — intersection with the allowlist, body narrowing only, no `default_role` fallback, 403 fail-closed, and an audit WARNING now carrying the mechanism as well as the subject. A malformed roles claim still grants nothing rather than a filtered subset. `sql_endpoint.auth: jwt` becomes `identity` — the contract was never "a JWT", it was "the framework knows the caller"; `jwt` keeps working as a deprecated alias. `create_app(authenticator=...)` wires any other mechanism and is mutually exclusive with `app.rest.auth.jwt`. BREAKING CHANGE: `scope["state"]["jwt_claims"]` is gone. Read the caller with `loom.core.identity.current_identity()`: `jwt_claims["email"]` becomes `current_identity().attribute("email")`. The 401 error code is now `unauthenticated`, matching `ErrorCode`. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **rest:** Harden the request boundary by validating authentication exclusions, capping request bodies, bounding pagination, sanitizing trace IDs and standardizing error responses. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **rest:** Validate authentication exclusions against the router’s actual route matches and refuse to start if a business route captures one. Exemptions follow the configured `docs_url`, `redoc_url`, `openapi_url` and metrics paths. Narrow the route or exclusion list to migrate. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **rest:** Log the trace ID for uncaught 500 errors and sanitize incoming trace IDs before logging or returning them. Clamp `limit` above `RestApiDefaults.max_limit`. Non-positive or non-numeric pagination values return 400. Configure `openapi_url` independently and warn at startup when an authenticated app publishes its schema anonymously. Reject wildcard CORS origins with credentials during config parsing. Validation errors use the framework error format with a trace ID and omit the rejected input and Pydantic documentation links. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+
+
+### Features
+
+* **identity:** add the Identity value object, its context guard and 401 mapping. The framework had no way to name the caller of an execution: authorization decisions were taken from raw JWT claims left in the ASGI scope, a transport-specific shape that only the HTTP layer could produce. `loom.core.identity` introduces the domain-level answer to "who is running this?": an immutable `Identity` (subject, roles, verified string attributes, mechanism), the explicit `ANONYMOUS` instead of `None`, and a contextvar guard mirroring `loom.core.tracing.context`. `require_subject()` and `require_attribute()` fail closed, and `__repr__` exposes attribute *names* but never their values, which are personal data. `Unauthenticated` completes the error taxonomy — the caller can fix it by authenticating, unlike `Forbidden` — and maps to 401 with the `WWW-Authenticate: Bearer` challenge RFC 9110 §11.6.1 requires. Additive only: no existing behaviour changes. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **engine:** declare the caller identity with the Caller() marker. Reading the identity from a global inside `execute()` is hidden state, and taking it in `__init__` breaks the moment the use case runs behind a broker: use cases are built per request, but a contextvar does not cross Celery. `Caller()` joins `Input()`/`LoadById()` as a declarative marker: the compiler turns it into a `CallerBinding` and the executor injects the identity the transport handed it for that single execution. Being its own binding, it never falls through to `ParamBinding`, so the caller can neither supply nor forge it from the request. Binding is fail-closed: a plan declaring `Caller()` with no identity raises `Unauthenticated` naming the use case and the parameter, instead of quietly substituting ANONYMOUS. A transport that wants an anonymous execution must say so explicitly. `router_runtime` becomes the single ambient identity read of the REST layer. Two contained refactors keep the added binding from inflating signatures: `_SignatureBindings` in the compiler and `_ExecutionInputs` in the executor replace the growing positional accumulator lists. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **rest:** declarative route authorization and per-connection role binding. Two things land together because the review found the second while the first was being wired. `requires_roles` on `RestRoute` and `RestInterface` states which roles reach a route, resolved at compile time with the route → interface precedence the other policy fields already use. The router enforces it before `factory.build`, so a denied caller never causes a use case — or the repositories its constructor resolves — to exist. Holding any declared role is enough; no identity is a 403 like any other denial, because whether authenticating would have helped is part of the route's policy and the response must not say. Per-connection role binding fixes a real deployment trap: the authentication mechanism is application-wide but `allowed_roles` is per connection, so a single-role connection (empty allowlist plus `default_role`) sitting next to a multi-role one was intersecting against an empty allowlist and returning 403 forever. The binding is now decided per connection, and the audit span names the effective roles including the `default_role` actually applied. The ClickHouse multi-role workaround no longer mutates the driver namespace at import time — a process-wide side effect hitting consumers that never touch Loom. The registry enables it explicitly, only for a connection that can apply more than one role, and the capability probe now checks the encoder seam still exists instead of re-reading what it just assigned. The duplicated "allowlist without a binding" predicate becomes one shared `roles_need_identity_binding`; both guards stay, since they run at different moments and the binder one is load-bearing. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **jobs:** propagate the caller identity through the job envelope. A context variable does not cross a broker, so a job dispatched by an authenticated caller arrived at the worker with no idea who asked for it. The identity now travels inside the envelope, as an explicit part of the wire contract — designed now, because adding it later would be a second break. `encode_identity`/`decode_identity` speak plain JSON types so any broker serializer carries them. Decoding treats the envelope as untrusted: a blank or non-string subject, a tampered role list or a non-string attribute yields no identity rather than a partially decoded one. `CeleryJobService.dispatch` captures the caller at registration time, when it is still known, and the worker publishes it for the whole task — so a job that dispatches another job propagates the same caller onward — resetting it in a `finally` because worker processes reuse their threads. Old envelopes stay compatible: without the field the job simply runs with no caller, and a job declaring `Caller()` fails closed with a message naming what is missing. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **identity:** document the caller contract and teach the harnesses about it. `UseCaseTest.with_caller` and `GoldenHarness.run(identity=...)` let an authorization test state whose request it is, and the plan snapshot records the caller binding so a golden pins that a use case reads its caller. Neither harness softens the fail-closed rule: omitting the caller on a use case that declares `Caller()` raises, because an authorization test that forgot to say who is calling would be vacuous. `docs/rest/identity.md` walks the whole contract — reading an attribute from a use case, narrowing a QuerySpec to the caller's own rows, declarative `requires_roles`, and a non-JWT authenticator — plus the `jwt_claims` migration table. `docs/rest/sql.md` follows the rename to `auth: identity` and stops promising raw claims. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **reference:** publish the identity wire codec and the request-edge modules. The job envelope codec and the middlewares that now guard the request edge are part of the public contract: an application implementing its own transport needs `encode_identity`/`decode_identity`, and an operator configuring CORS or the trace-id header needs their reference pages. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+
+
+### Bug Fixes
+
+* **sql:** enforce the identity binding in the binder, not only in create_app. Moving the rule to the startup gate left the unsafe shape representable through the public bind_sql_endpoints: a connection with several allowed roles and no claim binding them would mount an endpoint where the caller picks their own privilege. The binder is where the route becomes reachable, so the invariant is enforced there too — create_app still reports it earlier and with more context. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **identity:** use default_factory for the empty attribute mapping. Python 3.11 dataclasses reject an unhashable default and a mappingproxy is unhashable, so importing loom.core.identity crashed on the minimum supported interpreter — caught by the strict docs build in CI, which runs 3.11 while the local venv is 3.12. The factory returns the same frozen empty mapping, so nothing is allocated per instance. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+* **rest:** Cap request bodies on every route, including app-mounted routes. Reject an oversized declared `Content-Length` and stop reading if the streamed body exceeds the cap. Return 413 even if FastAPI would turn the parsing error into a 400. ([#95](https://github.com/MassiveDataScope/loom-py/pull/95)) ([308c2b6](https://github.com/MassiveDataScope/loom-py/commit/308c2b6307bc681b16e5da12b1462a5bf1c7e783))
+
+## [0.16.1](https://github.com/MassiveDataScope/loom-py/compare/v0.16.0...v0.16.1) (2026-07-31)
+
+
+### Features
+
+* **sql+rest:** add clickhouse sql api, per-query roles and jwt auth ([#91](https://github.com/MassiveDataScope/loom-py/pull/91))
+
+## [0.16.0](https://github.com/MassiveDataScope/loom-py/compare/v0.15.1...v0.16.0) (2026-07-29)
+
+
+### Features
+
+* add DynamoDB repository backend behind persistence.backend. Add a DynamoDB backend for the Repository contract, selectable via persistence.backend: dynamodb. Apps using it start with no database: section and without SQLAlchemy — credentials come from boto3's default chain (task role on ECS; endpoint_url + dummy creds locally), never from config. RepositoryDynamoDB implements key-scoped ops (get_by_id, create, update, delete, key-only get_by/exists_by); scan-only ops (count, list_paginated, list_with_query, non-key get_by/exists_by) raise an explicit DynamoCapabilityError instead of degrading silently. DynamoUnitOfWork/Factory: no-op UoW (writes autocommit via PutItem). build_dynamodb_repository_registration_module mirrors the SQLAlchemy registry; every model maps to the single configured table. auto.py: new _dynamodb_wiring + elif branch in _resolve_persistence; _PersistenceWiring structure unchanged. ([#88](https://github.com/MassiveDataScope/loom-py/pull/88)) ([c04d61e](https://github.com/MassiveDataScope/loom-py/commit/c04d61ed88d9d46f954e9b851290e7cce22fbf46))
+
+
+### Bug Fixes
+
+* **dynamodb:** thread-safe client, insert/update conditions, resource-leak guard. Address review feedback on the pluggable DynamoDB repository backend. Thread-safety: migrate from boto3 `resource`/`Table` (not thread-safe under `asyncio.to_thread`) to the low-level `client("dynamodb")`. Items now cross the wire as AttributeValue dicts; `TypeSerializer`/`TypeDeserializer` wrap the existing float<->Decimal / Decimal->int/float conversion. boto3/botocore and the serializers are imported lazily to preserve the `loom[dynamodb]` optional dependency. `RepositoryDynamoDB(client, table_name, model)`; registry and `_dynamodb_wiring` pass the shared client. Connection pool: add `_DynamoDBConfig.max_pool_connections` (default 32, mirroring `_DatabaseConfig.pool_size`), applied via `botocore.config.Config`. `create` is now an insert, not an upsert: `ConditionExpression` `attribute_not_exists(pk)`; a failed condition maps to `Conflict`. `update` carries `attribute_exists(pk)` to prevent resurrecting a concurrently-deleted item; a failed condition maps to `None`, matching the contract's "does not exist" return. Resource leak: enforce the "No BaseModel classes discovered" guard before `_resolve_persistence` allocates a SQLAlchemy engine, so the error path no longer leaks an engine. Docs: correct the obsolete `_resolve_persistence` docstring (the two-branch if/elif is deliberate; promote to a dispatch dict at a third backend) and document that DynamoDB `count`/`list_paginated`/`list_with_query` raise `DynamoCapabilityError`, so REST listing endpoints error on this backend. Tests: `FakeClient` replaces `FakeTable`/`FakeResource` with the client-shaped API and honours the conditions by raising a real botocore `ClientError`; adds coverage for create-on-existing-id (Conflict) and update losing the conditional race (None). Note (from commit 1): discovery now runs before the `database` `ConfigError`, changing error precedence when both discovery and database config are invalid. ([#88](https://github.com/MassiveDataScope/loom-py/pull/88)) ([c04d61e](https://github.com/MassiveDataScope/loom-py/commit/c04d61ed88d9d46f954e9b851290e7cce22fbf46))
+* **rest:** SQLAlchemy remains the default persistence backend. Discovery validates against the repository protocol, and total counts for offset pagination are optional across backends. ([#88](https://github.com/MassiveDataScope/loom-py/pull/88)) ([c04d61e](https://github.com/MassiveDataScope/loom-py/commit/c04d61ed88d9d46f954e9b851290e7cce22fbf46))
+
+## [0.15.1](https://github.com/MassiveDataScope/loom-py/compare/v0.15.0...v0.15.1) (2026-07-27)
+
+
+### Features
+
+* **prefect:** Add `backfill_flow()` alongside `etl_flow()` and `maintenance_flow()`. It slices the half-open time window into hour, day or month chunks (default day) and runs `per_chunk_processes` in chronological order. Each chunk has its own correlation ID and manifest. For finalization, pin `window_end` to the start of the current chunk. ([#86](https://github.com/MassiveDataScope/loom-py/pull/86)) ([72f562c](https://github.com/MassiveDataScope/loom-py/commit/72f562cb57b16c7857e89844853faa6baa0d9768))
+* **prefect:** `backfill_flow` requires `window_start_field` and `window_end_field` and validates both `per_chunk_processes` and `finalize_processes` against the compiled pipeline when the flow is built. Type `chunk=` as `BackfillChunk`, exported from `loom.prefect` and `loom.prefect.flow`. The accepted `env` is logged and does not route the flow. Manifests are for observability, `start_from` resumes at chunk granularity, finalization runs once after all chunks, and the flow registers without Prefect retries. `loom.prefect.flow._runtime` exposes the shared helpers as `load_or_init_manifest`, `build_observers` and `maybe_delete_manifest`. ([#86](https://github.com/MassiveDataScope/loom-py/pull/86)) ([72f562c](https://github.com/MassiveDataScope/loom-py/commit/72f562cb57b16c7857e89844853faa6baa0d9768))
+* **historify:** Document inclusive zero-width `[T, T]` history intervals in `IntoHistory` and `HistorifySpec`. At the collision instant a point-in-time query matches both the zero-width row and the row that opens there. ([#86](https://github.com/MassiveDataScope/loom-py/pull/86)) ([72f562c](https://github.com/MassiveDataScope/loom-py/commit/72f562cb57b16c7857e89844853faa6baa0d9768))
+
+
+### Bug Fixes
+
+* **deps:** floor deltalake >=1.6.2 (MERGE correctness regression). deltalake (delta-rs) 1.6.0/1.6.1 raise "matched a target row with multiple source rows that satisfy duplicate relevant WHEN MATCHED clauses" on clean, unique data once a target file is read in more than one DataFusion batch — breaking the only MERGE path in loom (IntoTable.upsert / _writer._upsert). Upstream delta-io/delta-rs #4471/#4475/#4572, fixed in 1.6.2. Raise the etl-polars / etl extras floor from >=1.5 to >=1.6.2 so no consumer resolves a MERGE-broken delta-rs, and re-lock (deltalake 1.5.0 -> 1.6.2). ([#86](https://github.com/MassiveDataScope/loom-py/pull/86)) ([72f562c](https://github.com/MassiveDataScope/loom-py/commit/72f562cb57b16c7857e89844853faa6baa0d9768))
+* **historify:** clamp LOG boundaries to zero-width on same-instant events. Two events sharing an effective instant (e.g. a task created and flipped to true in the same snapshot millisecond, task_created_at == task_updated_at) land on the same effective_ts. build_log_boundaries then computes valid_to = next_eff - offset < valid_from, an inverted (negative) interval. Clamp valid_to to never fall below valid_from via greatest(valid_from, next_eff - offset) in both backends, collapsing such collisions to a zero-width [T, T] vector. The last event per entity has a null next_eff and must stay open: max_horizontal/greatest skip nulls, so an explicit null guard preserves the open row. Normal boundaries (next_eff - offset > valid_from) are unchanged. ([#86](https://github.com/MassiveDataScope/loom-py/pull/86)) ([72f562c](https://github.com/MassiveDataScope/loom-py/commit/72f562cb57b16c7857e89844853faa6baa0d9768))
+
+## [0.15.0](https://github.com/MassiveDataScope/loom-py/compare/v0.14.3...v0.15.0) (2026-07-17)
+
+
+### Features
+
+* **dynamodb:** add FromDynamoDb source connector for the polars backend ([#84](https://github.com/MassiveDataScope/loom-py/pull/84)) ([c3581bd](https://github.com/MassiveDataScope/loom-py/commit/c3581bdc28255935c5658a15b9b64c035cf3cc96))
+
+## [0.14.3](https://github.com/MassiveDataScope/loom-py/compare/v0.14.2...v0.14.3) (2026-07-16)
+
+
+### Bug Fixes
+
+* **mongo:** preserve sparse fields beyond schema sample ([#82](https://github.com/MassiveDataScope/loom-py/pull/82)) ([02bdbc4](https://github.com/MassiveDataScope/loom-py/commit/02bdbc4345805748dc2bb57f8f7c54c0517fb160))
+
+## [0.14.2](https://github.com/MassiveDataScope/loom-py/compare/v0.14.1...v0.14.2) (2026-07-14)
+
+
+### Features
+
+* **mongo:** opt-in flattening of literal Extended JSON wrappers. Legacy writers sometimes store serialized Extended JSON back as data: a field holds the dict {"$date": "..."} instead of a BSON date. The BSON normalizer is blind to plain dicts, so the wrapper reaches the lake verbatim and typed decoders downstream either null the value or abort. In production this first dropped business subdocuments silently and later crashed a nightly load on a single poisoned document. FromMongo(...).normalize_extended_json() flattens single-key wrapper dicts to plain values inside the existing normalization walk — an O(1) probe per dict node, no extra traversal. Off by default: reinterpreting stored data is a consumer decision. Mongo forbids $-prefixed field names in stored documents, so no legitimate data matches the probe; malformed wrappers degrade per-value. ([#80](https://github.com/MassiveDataScope/loom-py/pull/80)) ([74e626d](https://github.com/MassiveDataScope/loom-py/commit/74e626d9d58ed703d54449ad078d652dc2779ce2))
+
+## [0.14.1](https://github.com/MassiveDataScope/loom-py/compare/v0.14.0...v0.14.1) (2026-07-13)
+
+
+### Bug Fixes
+
+* **mongo:** count and surface serialization failures, never abort a scan on a bad document ([#78](https://github.com/MassiveDataScope/loom-py/pull/78)) ([b616857](https://github.com/MassiveDataScope/loom-py/commit/b6168572dd2bcd2789992369bb715798bdd97dfa))
+
+## [0.14.0](https://github.com/MassiveDataScope/loom-py/compare/v0.13.0...v0.14.0) (2026-07-03)
+
+
+### Features
+
+* **historify:** idempotent reruns and rewind-based backfill. Replace rollback_same_day_run with rewind_to: discard rows with valid_from >= eff_date and reopen rows closed at prev(eff_date), clearing valid_to and deleted_at. Covers same-day reruns and makes SNAPSHOT backfills with allow_temporal_rerun=True safe (rewind + replay) instead of corrupting intervals. Materialize HistorifyRepairReport on backfill (affected keys, dates requiring downstream rerun) and log it from both writers. Make LOG-mode corrections converge: dedup by keys + effective_date with explicit origin priority (incoming wins), replacing the non-deterministic Spark dedup ordering. Document the idempotency contract in IntoHistory. ([#76](https://github.com/MassiveDataScope/loom-py/pull/76)) ([18c274d](https://github.com/MassiveDataScope/loom-py/commit/18c274d20bb5da0f15b1f00b642aad950c22cf3e))
+
+## [0.13.0](https://github.com/MassiveDataScope/loom-py/compare/v0.12.3...v0.13.0) (2026-07-02)
+
+
+### Features
+
+* **historify:** honor `overwrite` in LOG mode (same-track run collapse) ([#73](https://github.com/MassiveDataScope/loom-py/pull/73)) ([bd19527](https://github.com/MassiveDataScope/loom-py/commit/bd195275a7395fcf512177bce6c80b1f6cd1c750))
+
+## [0.12.3](https://github.com/MassiveDataScope/loom-py/compare/v0.12.2...v0.12.3) (2026-07-02)
+
+
+### Bug Fixes
+
+* **prefect:** configure maintenance observability ([#70](https://github.com/MassiveDataScope/loom-py/pull/70)) ([1964d8b](https://github.com/MassiveDataScope/loom-py/commit/1964d8b36e1402a63d7e46ff70d41d460a8e9812))
+
+## [0.12.2](https://github.com/MassiveDataScope/loom-py/compare/v0.12.1...v0.12.2) (2026-07-01)
+
+
+### Bug Fixes
+
+* **prefect:** observe maintenance logs in flow runs ([#68](https://github.com/MassiveDataScope/loom-py/pull/68)) ([4f067d0](https://github.com/MassiveDataScope/loom-py/commit/4f067d060347334128455503d6a4975c1bcc6285))
+
+## [0.12.1](https://github.com/MassiveDataScope/loom-py/compare/v0.12.0...v0.12.1) (2026-06-20)
+
+
+### Bug Fixes
+
+* **runner:** wire ClickHouseClientExecutor in from_config for ClientStep ([#66](https://github.com/MassiveDataScope/loom-py/pull/66)) ([f3c045e](https://github.com/MassiveDataScope/loom-py/commit/f3c045ec6b9e915e5d2c9f55d7134a7be37c1475))
+
+## [0.12.0](https://github.com/MassiveDataScope/loom-py/compare/v0.11.4...v0.12.0) (2026-06-19)
+
+
+### Features
+
+* **etl:** add ClientStep for side-effect engine commands. Introduces a new step type for executing ClickHouse DDL, OPTIMIZE, ALTER TABLE DROP PARTITION, and similar commands that need the native engine client but produce no DataFrame output. New public API: `ClientStep[ParamsT]` — base class; implement `execute(params, *, client)` `IntoClient` / `ClientSpec` — target sentinel that bypasses read-write path `ClientCommandExecutor` protocol — injected capability; method is `command(fn)` `ClickHouseClientExecutor` — standalone executor with lazy thread-safe client `ETLRunner(client_executor=...)` / `ETLExecutor(client_executor=...)` params Architecture decisions: `ETLExecutor.run_step` short-circuits to `client_executor.command(fn)` before any source reads when `target_binding.spec` is `ClientSpec` Compiler skips execute-signature validation for `ClientStep` subclasses `_write_policy` and `ClickHouseTargetWriter.write()` raise on `ClientSpec` as a defence-in-depth guard `ETLStep._log` class variable set by `__init_subclass__` gives every step a structured logger named after the concrete step class Module-level `try/except` imports replace lazy function-level imports; `threading.Lock` guards lazy client init under parallel step execution Also fixes a pre-existing return type annotation in `_historify.py`: `pl.Datetime("us", "UTC")` is an instance, not `type[pl.Datetime]`. ([#64](https://github.com/MassiveDataScope/loom-py/pull/64)) ([a471a17](https://github.com/MassiveDataScope/loom-py/commit/a471a17337d2d63b66fad0f74c81b199b943e588))
+* **etl:** ClickHouseSourceReader implements ClientCommandExecutor. Allows passing the existing ClickHouseSourceReader as client_executor to ETLRunner / ETLExecutor, reusing the same connection for both DataFrame reads and ClientStep side-effect commands — no second ClickHouse connection opened. Changes: `ClickHouseSourceReader` now inherits `ClientCommandExecutor` and exposes `command(fn)` which lazily resolves the client via the same `_get_client()` path used by `read()` and `read_streaming()` `threading.Lock` and double-check pattern protect the shared lazy client init against concurrent access under `ParallelStepGroup` Module-level `try/except` imports for `clickhouse_connect` and `pyarrow` replace lazy function-level imports Usage: ch_reader = ClickHouseSourceReader(url="clickhouse://...") runner = ETLRunner( reader=ch_reader, writer=ch_writer, client_executor=ch_reader,  # reuses the same connection ) ([#64](https://github.com/MassiveDataScope/loom-py/pull/64)) ([a471a17](https://github.com/MassiveDataScope/loom-py/commit/a471a17337d2d63b66fad0f74c81b199b943e588))
+* **prefect:** wrap ETLProcess instances as Prefect subflows. Each ETLProcess now runs inside a nested @prefect.flow, giving the Prefect UI a process-level hierarchy instead of a flat list of 300 tasks. PrefectTaskRunObserver resolves the active flow_run_id at task-creation time via prefect.runtime, so task runs attach to the correct subflow automatically. Fallback to the stored flow_run_id keeps unit tests intact. ([#64](https://github.com/MassiveDataScope/loom-py/pull/64)) ([a471a17](https://github.com/MassiveDataScope/loom-py/commit/a471a17337d2d63b66fad0f74c81b199b943e588))
+
+## [0.11.4](https://github.com/MassiveDataScope/loom-py/compare/v0.11.3...v0.11.4) (2026-06-17)
+
+
+### Bug Fixes
+
+* **historify:** tz-aware UTC SCD2 boundaries ([#62](https://github.com/MassiveDataScope/loom-py/pull/62)) ([92904c2](https://github.com/MassiveDataScope/loom-py/commit/92904c20b99b7a4659a6658f3c29af46ac3887f3))
+
+## [0.11.3](https://github.com/MassiveDataScope/loom-py/compare/v0.11.2...v0.11.3) (2026-06-17)
+
+
+### Bug Fixes
+
+* **historify:** align tz-aware Delta read-back in LOG-mode union ([#60](https://github.com/MassiveDataScope/loom-py/pull/60)) ([ae40236](https://github.com/MassiveDataScope/loom-py/commit/ae40236b2706ccd30924267ea87294de6a76ad1b))
+
+## [0.11.2](https://github.com/MassiveDataScope/loom-py/compare/v0.11.1...v0.11.2) (2026-06-17)
+
+
+### Bug Fixes
+
+* **historify:** allow recurring tracked values in LOG mode ([#58](https://github.com/MassiveDataScope/loom-py/pull/58)) ([54b6069](https://github.com/MassiveDataScope/loom-py/commit/54b6069e4b012e1ad64e8da3baaf18afe735afc9))
+
+## [0.11.1](https://github.com/MassiveDataScope/loom-py/compare/v0.11.0...v0.11.1) (2026-06-12)
+
+
+### Bug Fixes
+
+* **config:** resolve interpolations in includes paths. `_load_local_file` was calling `omega_conf.to_container(raw_includes)` without `resolve=True`, so paths like `includes: [pool.${oc.env:VARIANT,local}.yaml]` were treated literally and raised ConfigError on the next load attempt. Aligns the call with `loader.py:325`, which already passes `resolve=True` when materialising the resolved config. The facade default stays `resolve=False` to preserve other callers that need unresolved data. ([#56](https://github.com/MassiveDataScope/loom-py/pull/56)) ([817a6c4](https://github.com/MassiveDataScope/loom-py/commit/817a6c48c6d377ca21bf60cede1c16126a8fdcfb))
+* **polars:** skip create on empty frame missing partition cols. `replace_partitions` already skips writing when the frame is empty on the update path (existing table). The create path (target does not exist yet) did not, so a fallback that produced an empty frame without the partition columns surfaced a cryptic delta-rs `SchemaMismatchError: Unable to get field named "<col>"`. Two changes in `PolarsTargetWriter._create`: 1. If partition cols are missing AND the frame is empty: skip with a warning. Mirrors `_replace_partitions` / `_streaming_replace_partitions` so create and update behave consistently. 2. If partition cols are missing AND the frame has rows: raise a clear loom `ValueError` instead of letting delta-rs fail with an opaque schema error. The message lists the missing cols and the frame schema so the caller can diagnose without inspecting tracebacks. ([#56](https://github.com/MassiveDataScope/loom-py/pull/56)) ([817a6c4](https://github.com/MassiveDataScope/loom-py/commit/817a6c48c6d377ca21bf60cede1c16126a8fdcfb))
+
+## [0.11.0](https://github.com/MassiveDataScope/loom-py/compare/v0.10.4...v0.11.0) (2026-06-11)
+
+
+### Features
+
+* **maintenance:** add loom.etl.maintenance — agnostic Delta vacuum/optimize. New module providing a declarative, backend-agnostic API for running Delta table maintenance operations (vacuum, compact, z-order) via delta-rs. Core abstractions: MaintenanceStep[ParamsT] base class (mirrors ETLStep pattern) MaintainTable fluent builder for explicit per-table ops MaintainSchema for autodiscovery by schema prefix from StorageConfig MaintenanceRunner.from_config() wired to StorageConfig.to_path_locator() MaintenanceReport with per-table error isolation + raise_if_errors() operations_for(params) hook enabling Prefect-parameter-driven operations Storage config: MaintenanceConfig + MaintenanceVacuumConfig added to StorageConfig run_from_config() for config-only maintenance without any Python class Prefect integration: maintenance_flow() factory in loom.prefect.flow (mirrors etl_flow) _common.coerce_tags extracted from _factory — no more private cross-import Deployable via same YAML pattern as ETL pipelines (step_class key) Safety defaults: vacuum dry_run=True everywhere; production must opt-in with dry_run=False continue-on-error per table; MaintenanceReport.raise_if_errors() for gates missing_table_policy="skip" by default 42 unit tests covering builder, step, runner (StubMaintainer), and DeltaRsMaintainer backend against real local Delta tables. ([#54](https://github.com/MassiveDataScope/loom-py/pull/54)) ([23bff3d](https://github.com/MassiveDataScope/loom-py/commit/23bff3df20607bc12268de0d941ce46df61e16bf))
+* **notify:** enrich NotifyEvent with duration + env; fix loggers. NotifyEvent: duration_seconds: float | None — wall-clock time from Prefect's flow_run.total_run_time. Displayed as '2m 03s', '1h 05m 12s', etc. env: str | None — forwarded from the flow's 'env' parameter so ops teams know which environment triggered the alert. _hooks.py: _duration_from_run() extracts total_run_time.total_seconds() _env_from_params() reads the 'env' param (present in all loom flows) correlation_id stays empty for maintenance flows (no business key) — the run name already carries the timestamp identifier Replace stdlib logging with loom get_logger; convert %s → kwargs SlackNotifier._render: Header: icon + flow_name + state Meta line: run name  env (when set)  correlation (when set)  duration Omits empty fields — maintenance messages stay clean without correlation _fmt_duration() helper: 45s / 2m 03s / 1h 05m 12s dry_run indicator is in the run name for maintenance (Prefect shows params in the UI); a future iteration can surface it in the message field via MaintenanceReport summary. ([#54](https://github.com/MassiveDataScope/loom-py/pull/54)) ([23bff3d](https://github.com/MassiveDataScope/loom-py/commit/23bff3df20607bc12268de0d941ce46df61e16bf))
+* **notify:** add run summary to Slack — ETL steps + maintenance table count ([#54](https://github.com/MassiveDataScope/loom-py/pull/54)) ([23bff3d](https://github.com/MassiveDataScope/loom-py/commit/23bff3df20607bc12268de0d941ce46df61e16bf))
+* **maintenance:** iter-1 SOLID — OperationDeclaration protocol (LSP/OCP). Introduce OperationDeclaration as a @runtime_checkable Protocol that both MaintainTable and MaintainSchema implement, replacing the isinstance branch in _resolve_specs with a uniform op.resolve(config) call. _protocol.py: add OperationDeclaration Protocol _builder.py: add resolve() to MaintainTable (returns [_to_spec()]) and MaintainSchema (delegates to _expand) _step.py: operations ClassVar typed as list[OperationDeclaration]; __init_subclass__ validates via isinstance(op, OperationDeclaration) _runner.py: _resolve_specs simplified to a single list comprehension __init__.py: export OperationDeclaration Fixes LSP (MaintainTable/MaintainSchema now substitutable) and OCP partial (new operation declaration types no longer require touching the runner). ([#54](https://github.com/MassiveDataScope/loom-py/pull/54)) ([23bff3d](https://github.com/MassiveDataScope/loom-py/commit/23bff3df20607bc12268de0d941ce46df61e16bf))
+
+
+### Bug Fixes
+
+* **maintenance:** Emit maintenance runner and Delta backend events through Loom’s `StructLogger` using keyword fields in place of positional format arguments. Log a full traceback on maintenance failure. ([#54](https://github.com/MassiveDataScope/loom-py/pull/54)) ([23bff3d](https://github.com/MassiveDataScope/loom-py/commit/23bff3df20607bc12268de0d941ce46df61e16bf))
+* **maintenance:** iter-3 SOLID — polymorphic OpSpec dispatch (OCP). Eliminate the if-chain in _run_one and make the module extensible to new operation types (RESTORE, CHECKPOINT…) without touching runner or builders. Design: _ops.py: VacuumSpec/CompactSpec/ZOrderSpec each gain a ClassVar name and execute(maintainer, uri, location) method — self-dispatching Strategy pattern. MaintenanceSpec replaces three nullable fields with ops: tuple[OpSpec, ...]. _protocol.py: add OpSpec @runtime_checkable protocol (`name: ClassVar[str]` and `execute()`). TableMaintenanceResult switches to op_results: dict[str, result] with @property vacuum/compact/z_order accessors for backwards compatibility. _builder.py: internal _ops list replaces three separate fields; _to_spec / _expand build the tuple. _expand_for_schemas takes an ops tuple instead of three params — one call site, one contract. _runner.py: _run_one becomes a single loop: for op in spec.ops: op_results[op.name] = op.execute(maintainer, uri, loc) Zero if-chain; adding a new OpSpec type requires zero changes here. To add a new operation (e.g. RESTORE): 1. Create RestoreSpec(name="restore") with execute() → RestoreResult 2. Add `.restore()` fluent method to MaintainTable / MaintainSchema 3. Done — runner, protocol, and tests need no changes. ([#54](https://github.com/MassiveDataScope/loom-py/pull/54)) ([23bff3d](https://github.com/MassiveDataScope/loom-py/commit/23bff3df20607bc12268de0d941ce46df61e16bf))
+
+## [0.10.4](https://github.com/MassiveDataScope/loom-py/compare/v0.10.3...v0.10.4) (2026-06-10)
+
+
+### Features
+
+* **storage:** add MissingTablePolicy.ERROR to block auto-creation. Tables must be pre-created via the catalog process. With schema_mode, steps using SchemaMode.OVERWRITE could silently create tables bypassing catalog governance. ERROR unconditionally blocks creation regardless of the step's schema_mode. ([#52](https://github.com/MassiveDataScope/loom-py/pull/52)) ([3bf88be](https://github.com/MassiveDataScope/loom-py/commit/3bf88bee9210893dbf9522c1cf5c0424c069e43e))
+
+
+### Bug Fixes
+
+* **runner:** cleanup RUN-scope checkpoints in ETLRunner.run() finally block. CheckpointScope.RUN promises cleanup 'in the finally block of every pipeline run' but ETLRunner.run() never called cleanup_run(). RUN-scope checkpoint files accumulated in S3 indefinitely after every run. Wrap flush_runner in its own try/finally so cleanup always executes even if the observability flush raises. Cleanup errors are caught and logged as warnings to avoid masking the original pipeline exception. ([#52](https://github.com/MassiveDataScope/loom-py/pull/52)) ([3bf88be](https://github.com/MassiveDataScope/loom-py/commit/3bf88bee9210893dbf9522c1cf5c0424c069e43e))
+
+## [0.10.3](https://github.com/MassiveDataScope/loom-py/compare/v0.10.2...v0.10.3) (2026-06-10)
+
+
+### Performance Improvements
+
+* **clickhouse:** compress streaming IPC spool with lz4. The read_streaming path spooled Arrow IPC files without compression, producing ~10-15 GB temporary files for large ClickHouse result sets (e.g. 19M-row CDC tables). Combined with a second lz4-compressed spool from the downstream streaming Delta write, total ephemeral disk usage exceeded 20 GB on Fargate tasks. Adding lz4 compression to the CH spool reduces it ~3x (~4-5 GB), bringing the combined footprint to ~8-10 GB — within the Fargate default ephemeral limit without requiring task definition changes. ([#48](https://github.com/MassiveDataScope/loom-py/pull/48)) ([15c54d0](https://github.com/MassiveDataScope/loom-py/commit/15c54d09d74297bac63508a11b23ec5048b8128a))
+
+## [0.10.2](https://github.com/MassiveDataScope/loom-py/compare/v0.10.1...v0.10.2) (2026-06-10)
+
+
+### Features
+
+* **polars:** Add the `streaming` target option to `AppendSpec`, `ReplaceSpec`, `ReplacePartitionsSpec` and `ReplaceWhereSpec`. `UpsertSpec` has no streaming source path for delta-rs MERGE. For `replace_partitions` on an existing Polars target, check schema alignment and Null dtypes lazily, spool the LazyFrame to lz4-compressed Arrow IPC, scan that spool with column projection to compute the partition predicate and pass a `pyarrow.RecordBatchReader` to `write_deltalake`. Peak memory is roughly one batch plus delta-rs internals. Other modes accept the option and still materialize the frame. Set `LOOM_SPOOL_DIR` to use disk when `/tmp` is a tmpfs. ([#46](https://github.com/MassiveDataScope/loom-py/pull/46)) ([0fa17f5](https://github.com/MassiveDataScope/loom-py/commit/0fa17f5735be843e68ba446993bb41f2d107c33b))
+
+## [0.10.1](https://github.com/MassiveDataScope/loom-py/compare/v0.10.0...v0.10.1) (2026-06-08)
+
+
+### Bug Fixes
+
+* **testing:** implement read_streaming on _PolarsStubReader ([#44](https://github.com/MassiveDataScope/loom-py/pull/44))
+
+## [0.10.0](https://github.com/MassiveDataScope/loom-py/compare/v0.9.2...v0.10.0) (2026-06-08)
+
+
+### Features
+
+* **prefect:** add loom.prefect observer module for ETL observability. Introduces loom.prefect as an optional integration layer that exposes each ETLStep as an observable Prefect @task, giving Prefect full step-level visibility into ETL pipelines rather than treating the whole run as a single opaque process. Key additions: FlowCtx: typed operational contract (correlation_id, run_id, processes, force, dry_run) RunManifest + ManifestStore: ephemeral S3-backed retry state — zero S3 writes on happy path S3JsonManifestStore: fsspec-backed implementation with correlation_id path validation PrefectObserver: LifecycleObserver forwarding loom events to Prefect UI logs/artifacts FlowConfig + _load_flow_config: per-flow retry policy from YAML build_etl_flow(): factory that compiles a PipelinePlan once at build time, creates the runner once per Fargate container, and submits each step as @task respecting ParallelStepGroup topology and skipping SUCCESS steps from the manifest ETLRunner.run() now accepts optional run_id so Prefect and loom lineage share the same traceability identifier ([#41](https://github.com/MassiveDataScope/loom-py/pull/41)) ([099de38](https://github.com/MassiveDataScope/loom-py/commit/099de38b47cd7002a9c36fc56c9c85f673431022))
+* **prefect:** add Fargate/Docker launcher + deploy_etl() for ETL flow generation ([#41](https://github.com/MassiveDataScope/loom-py/pull/41)) ([099de38](https://github.com/MassiveDataScope/loom-py/commit/099de38b47cd7002a9c36fc56c9c85f673431022))
+* **etl:** Reduce the default `FromMongo` batch size from 10,000 to 2,000. ([#41](https://github.com/MassiveDataScope/loom-py/pull/41))
+
+## [0.9.2](https://github.com/MassiveDataScope/loom-py/compare/v0.9.1...v0.9.2) (2026-06-03)
+
+
+### Features
+
+* **config:** add SecretsManagerResolver + shared resolver utilities ([#39](https://github.com/MassiveDataScope/loom-py/pull/39)) ([f1a482d](https://github.com/MassiveDataScope/loom-py/commit/f1a482d03f8b83f8e0c7725e7af6160466ac6126))
+
+## [0.9.1](https://github.com/MassiveDataScope/loom-py/compare/v0.9.0...v0.9.1) (2026-06-03)
+
+
+### Features
+
+* **streaming:** add register_sink to StreamingRunner. Allows applications to declare sinks once via register_sink(cls) and let the runner resolve them from YAML config at startup, eliminating manual sink wiring in entrypoints. New public API: runner = StreamingRunner() runner.register_sink(ClickHouseErrorTableSink) runner.run(flow=build_flow(), config_path=streaming_config_path()) Sink classes satisfy the RegisteredSink protocol (sink_type, config_type, build_binding). The runner matches YAML entries by type field, deserializes each section with config_type, and calls build_binding(cfg, ctx). Adds DuplicateErrorSinkError for conflicting ErrorKind assignments. Adds STREAMING_SINKS to ConfigKey. StreamingRunner.__init__ is now no-arg; factory methods unchanged. prepare_run(error_sinks=...) remains supported for tests and overrides. ([#36](https://github.com/MassiveDataScope/loom-py/pull/36)) ([5c420c9](https://github.com/MassiveDataScope/loom-py/commit/5c420c9dd4efe0f697affb8a921054bc6504358f))
+* **config:** add SSM dot-notation key navigation and resolve logging. _split_ssm_key splits /path/param.key into SSM path + JSON key list _navigate_json parses SSM value as JSON and traverses key path resolve() emits INFO log with expanded SSM path (never the value) ConfigResolver.resolve() widened to -> object (str <= object, LSP-safe) Guard against empty key with explicit ConfigError ([#36](https://github.com/MassiveDataScope/loom-py/pull/36)) ([5c420c9](https://github.com/MassiveDataScope/loom-py/commit/5c420c9dd4efe0f697affb8a921054bc6504358f))
+* **config:** add `SsmResolver` with env-var path expansion. It fetches AWS Systems Manager parameters when config resolves, expanding `{VAR_NAME}` from the environment before requesting the parameter. The resolver reuses a lazily created boto3 client, uses boto3’s default region lookup when no region is specified and is available through the `config-ssm` extra. ([#35](https://github.com/MassiveDataScope/loom-py/pull/35))
+
+## [0.9.0](https://github.com/MassiveDataScope/loom-py/compare/v0.8.0...v0.9.0) (2026-06-02)
+
+
+### Features
+
+* **streaming:** add Mongo CDC source ([#32](https://github.com/MassiveDataScope/loom-py/pull/32))
+
+## [0.8.0](https://github.com/MassiveDataScope/loom-py/compare/v0.7.0...v0.8.0) (2026-05-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **streaming:** improve _SQLAlchemyTablePartition with typed columns and pool config. Extract _require_sa_url, _sa_engine_kwargs, _sa_type_for, _sa_table_from_struct, _structs_to_rows helpers for readability and single responsibility Map Python types to SA column types (_sa_type_for) with Optional unwrapping and collection → JSON fallback; mirrors _SCALAR_TYPE_MAP from introspection.py Mirror SessionManager pool defaults: pool_pre_ping, echo, pool_size, max_overflow, pool_timeout, pool_recycle, connect_args from config Replace msgspec.structs.asdict cast hack with direct call via _structs_to_rows Drop connection_string fallback — config contract is url only ([#30](https://github.com/MassiveDataScope/loom-py/pull/30)) ([702b99e](https://github.com/MassiveDataScope/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
+* **streaming:** merge sink config from dsl and yaml ([#30](https://github.com/MassiveDataScope/loom-py/pull/30)) ([702b99e](https://github.com/MassiveDataScope/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
+* **streaming:** move table sink into package ([#30](https://github.com/MassiveDataScope/loom-py/pull/30)) ([702b99e](https://github.com/MassiveDataScope/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
+* **streaming:** enforce typed table sink config ([#30](https://github.com/MassiveDataScope/loom-py/pull/30)) ([702b99e](https://github.com/MassiveDataScope/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
+
+
+### Features
+
+* **streaming:** add IntoSink/SinkPartition protocols and Decompose node. Introduces the two-level contract that makes storage sinks extensible at the node level. Any frozen dataclass satisfying IntoSink is a first-class terminal node — no registration, no inheritance, no framework coupling. core/schema/: new shared module; SchemaMode promoted from ETL (ETL re-exports for backwards compat) nodes/_sink.py: SinkPartition (contravariant per-worker protocol) and IntoSink (runtime-checkable terminal protocol) nodes/_decompose.py: EntityDecomposer protocol and Decompose transformation node validate.py: _is_leaf_terminal() helper unifies all terminal checks; IntoSink recognised as terminal in shape and output validation; _node_output_shape refactored to dispatch map exports: IntoSink, SinkPartition, Decompose, EntityDecomposer in public API ([#30](https://github.com/MassiveDataScope/loom-py/pull/30)) ([702b99e](https://github.com/MassiveDataScope/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
+* **streaming:** add IntoTable sink node and rename EntityDecomposer to PayloadExpander. IntoTable: frozen dataclass implementing IntoSink for SQLAlchemy and Delta backends Backend enum: SQLALCHEMY and DELTA variants _SQLAlchemyTablePartition: bulk-insert via engine.begin() per epoch batch _DeltaTablePartition: write via deltalake + polars with validated write mode Rename EntityDecomposer -> PayloadExpander, decompose() -> expand(), targets -> outputs Update both streaming.__init__ and streaming.nodes.__init__ public exports ([#30](https://github.com/MassiveDataScope/loom-py/pull/30)) ([702b99e](https://github.com/MassiveDataScope/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
+* **streaming/compiler:** teach compiler to resolve IntoSink nodes. Add CompiledStorageSink to _plan: holds the IntoSink node and its pre-fetched streaming.sinks.<name> config section Add terminal_storage_sinks field to CompiledPlan (default empty dict keeps all existing tests green) Refactor _build_terminal_sinks and all branch builders to return (kafka_sinks, storage_sinks) tuple in a single walk — no duplicate traversal Add _build_storage_sink: resolves config by node.name or passes {} when name is empty (self-configured sinks) Add validate_storage_sinks phase: reports a clear error for every named IntoSink whose streaming.sinks.<name> section is absent Wire validate_storage_sinks into the compiler pipeline ([#30](https://github.com/MassiveDataScope/loom-py/pull/30)) ([702b99e](https://github.com/MassiveDataScope/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
+* **streaming/compiler:** add Decompose shape and structural validation. Import Decompose in validate.py Add RECORD to _node_input_shape for Decompose — enforces that it receives individual events, not batches Add Decompose: StreamShape.RECORD to _FIXED_OUTPUT_SHAPES — its output feeds the Router as per-type records Add structural check in _validate_shape_sequence: Decompose must be immediately followed by a Router; clear error message when it is not ([#30](https://github.com/MassiveDataScope/loom-py/pull/30)) ([702b99e](https://github.com/MassiveDataScope/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
+* **streaming/bytewax:** wire IntoSink nodes to Bytewax output operators. Add handlers/storage.py: _StorageSinkPartition wraps loom SinkPartition, extracting payload from Message envelopes; _StorageDynamicSink calls node.build_partition(config, worker_index, worker_count) once per Bytewax worker at startup; _apply_into_sink registers the DynamicSink via bw_output for any IntoSink node found in the compiled plan Register IntoSink in _NODE_HANDLERS dispatch map (dispatcher.py) so _wire_process routes any IntoSink node to _apply_into_sink Add IntoSink pass-through in _execute_router_node (routing.py) consistent with the IntoTopic/Drain pattern for inline Router execution ([#30](https://github.com/MassiveDataScope/loom-py/pull/30)) ([702b99e](https://github.com/MassiveDataScope/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
+* **streaming:** resolve table sink config via context ([#30](https://github.com/MassiveDataScope/loom-py/pull/30)) ([702b99e](https://github.com/MassiveDataScope/loom-py/commit/702b99ec75a4130f273322f8eb488637a2f98a14))
+
+## [0.7.0](https://github.com/MassiveDataScope/loom-py/compare/v0.6.0...v0.7.0) (2026-05-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* **model:** migrate public config structs to LoomFrozenStruct ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+* **core:** homogenize config and runner boundaries ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+* **etl:** make flush an optional runner capability ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+
+
+### Features
+
+* **config:** add StructBinder and migrate streaming binding resolution. Introduces StructBinder in core/config/binder.py — a Strategy that injects constructor arguments from a config mapping via msgspec.convert, covering primitives, Literal constraints, and LoomFrozenStruct subclasses. Migrates streaming _instantiate_binding to use it, removing ~30 lines of private helpers and adding typed ConfigError on resolution failures. ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+* **config:** add ConfigContext for typed section extraction and binding resolution. Single entry-point for runner and bootstrap code to read config: section() extracts typed sub-trees, bind() injects constructor args from a config path + overrides, resolve() materializes ConfigBinding declarations. Accepts an optional StructBinder for strict-mode control. ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+* **core:** add runner and compiler protocols ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+
+
+### Bug Fixes
+
+* **core:** clean async bridge timeout and celery typing ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+* **etl:** align missing storage error with config contract ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+* **core:** harden runner lifecycle abstraction. shutdown_runner/flush_runner now catch and log exceptions instead of propagating, preserving the original exception when called from finally blocks; contract updated in docstrings and covered by new tests CompilerProtocol drops @runtime_checkable — no production isinstance usage existed; Protocol remains valid for static typing StreamingRunner.prepare_run() calls shutdown_runner(self) before overwriting self._shutdown, preventing resource leaks on double calls _build_backend_options extracted from loom.celery.config into loom.core.async_bridge.build_backend_options, eliminating duplication between the Celery and streaming domains _CeleryAsyncRuntime._signals_connected ClassVar removed; the module-level _SIGNALS_CONNECTED flag is the single source of truth for the process-level signal guard ETLRunner.flush() delegates to ETLExecutor.flush(), which checks SupportsFlush via isinstance instead of getattr duck-typing TypeVars in compiler.py renamed to _RequestT/_PlanT to signal they are implementation details of the Protocol, not public API ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+* **celery:** replace _SIGNALS_CONNECTED sentinel with dispatch_uid. Eliminates the module-level mutable boolean that violated the no-global- mutable-state architecture rule. Idempotency is now handled by Celery's dispatch_uid mechanism: disconnect+connect on each call ensures the most- recently registered closure is always active, so a second bootstrap_worker call wires up fresh dependencies rather than leaving stale closures from the first call. This is strictly better than the sentinel: no global state, no race condition between threads calling bootstrap_worker concurrently, and correct closure replacement when called multiple times in tests. ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+* **rest:** use observability config directly ([#25](https://github.com/MassiveDataScope/loom-py/pull/25)) ([0d8941a](https://github.com/MassiveDataScope/loom-py/commit/0d8941a724ec768b162a07e756bac3d53157ec85))
+
+## [0.6.0](https://github.com/MassiveDataScope/loom-py/compare/v0.5.0...v0.6.0) (2026-05-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* **streaming:** migrate to unified ObservabilityRuntime. Replace StreamingObservabilityConfig and the manual observer construction in _load_observability_runtime() with ObservabilityRuntime.from_config(). Observability config now lives under streaming.runtime.observability in YAML, eliminating the separate streaming.observability section. Delete src/loom/streaming/_observability.py (StreamingObservabilityConfig) Delete src/loom/streaming/observability/ directory (old observer stack) Add observability: ObservabilityConfig field to BytewaxRuntimeConfig StreamingRunner.from_config() calls ObservabilityRuntime.from_config() directly StreamingTestRunner defaults to ObservabilityRuntime.noop(); callers pass observability_runtime= explicitly when needed Update tests to use new config shape and ObservabilityRuntime([observer]) ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **streaming:** replace KafkaStreamingObserver with LifecycleEvent/TRANSPORT. Eliminates the parallel KafkaStreamingObserver protocol hierarchy (NoopKafkaObserver, StructlogKafkaObserver) and models all Kafka transport events as LifecycleEvent with Scope.TRANSPORT. KafkaPrometheusMetrics now implements the LifecycleObserver protocol via a single on_event() dispatcher instead of four typed callback methods. ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **prometheus:** add KafkaMetricName enum and drop loom_ prefix. Extracts Prometheus metric names into a public KafkaMetricName StrEnum so callers can reference metric names without magic strings. Removes the loom_ namespace prefix from all four Kafka instruments (produced_total, consumed_total, encode_duration_seconds, decode_duration_seconds). ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **prometheus:** drop loom prefix from lifecycle metrics ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **rest:** read prometheus from observability config ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **celery:** adopt async bridge and runtime config ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **etl:** make spark pytest plugin opt-in ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+
+
+### Features
+
+* **core:** add unified ObservabilityRuntime. Introduces the core observability package: LifecycleEvent, LifecycleObserver protocol, ObservabilityConfig, and ObservabilityRuntime as a single fan-out engine replacing the fragmented per-module observer wiring. Adds StructlogLifecycleObserver, OtelLifecycleObserver, NoopObserver, and PrometheusLifecycleAdapter (with Pushgateway support for ETL batch jobs). Backward-compat re-exports (safe_observe, notify_observers) kept for the streaming composite observer until the legacy cleanup commit. ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **observability:** Export `ObservabilityRuntime` and `LifecycleStatus` from `loom.core.observability`. Document `RuntimeError` on `bootstrap_worker` and correct the `TraceIdMiddleware` example. ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **observability:** unify runtime across services ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+
+
+### Bug Fixes
+
+* **observability:** restore default bootstraps ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **rest:** correct camel-to-snake conversion for acronyms in filter fields ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **streaming:** propagate trace ids through bytewax paths ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **streaming:** keep input trace ids through the micro ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **streaming:** bridge otel trace ids from messages ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* align yaml config and dummy repo links ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* restore dummy repo urls ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* fix markdown links for streaming dummies ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **prometheus:** update KafkaPrometheusMetrics docstring metric names ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **streaming:** preserve trace lineage across boundaries ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **rest:** use core observability runtime ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+* **deps:** bump click to 8.3.3 ([#22](https://github.com/MassiveDataScope/loom-py/pull/22)) ([5146569](https://github.com/MassiveDataScope/loom-py/commit/51465697115036ed05f620a1099272e4fd216501))
+
+## [0.5.0](https://github.com/MassiveDataScope/loom-py/compare/v0.4.0...v0.5.0) (2026-05-05)
+
+
+### Features
+
+* **core:** add shared expression routing primitives ([#20](https://github.com/MassiveDataScope/loom-py/pull/20)) ([70f7cf8](https://github.com/MassiveDataScope/loom-py/commit/70f7cf85275fcc1f590e06f980dfac91cad50893))
+* **streaming:** add process DSL and routing ([#20](https://github.com/MassiveDataScope/loom-py/pull/20)) ([70f7cf8](https://github.com/MassiveDataScope/loom-py/commit/70f7cf85275fcc1f590e06f980dfac91cad50893))
+* **streaming:** add kafka transport and observability ([#20](https://github.com/MassiveDataScope/loom-py/pull/20)) ([70f7cf8](https://github.com/MassiveDataScope/loom-py/commit/70f7cf85275fcc1f590e06f980dfac91cad50893))
+* **streaming:** allow task resource kwargs ([#20](https://github.com/MassiveDataScope/loom-py/pull/20)) ([70f7cf8](https://github.com/MassiveDataScope/loom-py/commit/70f7cf85275fcc1f590e06f980dfac91cad50893))
+* **streaming:** add scoped dependency nodes ([#20](https://github.com/MassiveDataScope/loom-py/pull/20)) ([70f7cf8](https://github.com/MassiveDataScope/loom-py/commit/70f7cf85275fcc1f590e06f980dfac91cad50893))
+* **streaming:** make tasks configurable ([#20](https://github.com/MassiveDataScope/loom-py/pull/20)) ([70f7cf8](https://github.com/MassiveDataScope/loom-py/commit/70f7cf85275fcc1f590e06f980dfac91cad50893))
+* **config:** add declarative config bindings ([#20](https://github.com/MassiveDataScope/loom-py/pull/20)) ([70f7cf8](https://github.com/MassiveDataScope/loom-py/commit/70f7cf85275fcc1f590e06f980dfac91cad50893))
+
+## [0.4.0](https://github.com/MassiveDataScope/loom-py/compare/v0.3.0...v0.4.0) (2026-04-21)
+
+
+### Features
+
+* **etl:** add IntoHistory builder and SCD Type 2 domain contracts ([#18](https://github.com/MassiveDataScope/loom-py/pull/18)) ([09e5aa3](https://github.com/MassiveDataScope/loom-py/commit/09e5aa340f88e0488daca2bf10320aad7aebbe1d))
+
+## [0.3.0](https://github.com/MassiveDataScope/loom-py/compare/v0.2.1...v0.3.0) (2026-04-14)
+
+
+### Features
+
+* **config:** add cloud URI support and pluggable resolver extension point. Add fsspec as a hard dependency of loom[config] load_config() now accepts s3://, gs://, abfss://, r2:// URIs via fsspec Add ConfigResolver protocol for pluggable ${prefix:key} resolution at parse time (enables SSM, Key Vault, etc. without baking secrets into images) Resolver registration is idempotent; resolvers are evaluated at job startup so secret rotation takes effect on the next run Migrate loom.etl.runner.config_loader to use core load_config, removing the parallel OmegaConf implementation ETL _load_yaml inherits cloud URI and resolver support transparently ([#14](https://github.com/MassiveDataScope/loom-py/pull/14)) ([ef414c5](https://github.com/MassiveDataScope/loom-py/commit/ef414c5bfd303296af450840318dfbe9d301e5d1))
+* **etl:** add FileLocator with explicit alias API for file routes. Introduces `FileLocator` protocol and `MappingFileLocator` so that `FromFile.alias("name")` / `IntoFile.alias("name")` specs resolve at runtime through `storage.files` config rather than hard-coded URIs. `FileLocation` / `FileLocator` / `MappingFileLocator` in `storage/_file_locator.py` `StorageConfig.to_file_locator()` returns `MappingFileLocator | None` (None when `files` is empty — no conditional needed at call sites) `FromFile.alias()` / `IntoFile.alias()` classmethods set `is_alias=True` on the emitted spec `is_alias: bool` added to `FileSourceSpec` and `FileSpec` Polars and Spark backends resolve aliases via injected `file_locator` Both providers wired: `file_locator = config.to_file_locator()` Full test coverage across io, storage, and backend layers ([#14](https://github.com/MassiveDataScope/loom-py/pull/14)) ([ef414c5](https://github.com/MassiveDataScope/loom-py/commit/ef414c5bfd303296af450840318dfbe9d301e5d1))
+* **etl:** keep only user guide and drop refactor docs ([#14](https://github.com/MassiveDataScope/loom-py/pull/14)) ([ef414c5](https://github.com/MassiveDataScope/loom-py/commit/ef414c5bfd303296af450840318dfbe9d301e5d1))
+* **etl:** expand ETL documentation and update directory table. Add dummy-loom-etl companion repo link in README and etl guide Expand README subpaths table with loom.etl and loom.core.config entries Add FileLocator/alias API, cloud config URI, and ConfigResolver sections to etl guide Add loom.etl.backends (polars + spark) to etl.rst API reference Add loom.core.config to core.rst API reference ([#14](https://github.com/MassiveDataScope/loom-py/pull/14)) ([ef414c5](https://github.com/MassiveDataScope/loom-py/commit/ef414c5bfd303296af450840318dfbe9d301e5d1))
+* **etl:** core contracts — step/process/pipeline authoring model + compiler ([#14](https://github.com/MassiveDataScope/loom-py/pull/14))
+
+
+### Bug Fixes
+
+* **observability:** honor missing table policy for record store writers ([#14](https://github.com/MassiveDataScope/loom-py/pull/14)) ([ef414c5](https://github.com/MassiveDataScope/loom-py/commit/ef414c5bfd303296af450840318dfbe9d301e5d1))
+* **stepsql:** delegate SQL execution to backend readers ([#14](https://github.com/MassiveDataScope/loom-py/pull/14)) ([ef414c5](https://github.com/MassiveDataScope/loom-py/commit/ef414c5bfd303296af450840318dfbe9d301e5d1))
+
+## [0.2.1](https://github.com/MassiveDataScope/loom-py/compare/v0.2.0...v0.2.1) (2026-03-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **rest:** serialize pagination envelopes in camel case. `PageResult` and list-envelope responses were serialized in snake_case. All envelope fields now follow the camelCase contract of the HTTP layer. ([#12](https://github.com/MassiveDataScope/loom-py/pull/12)) ([87f7d1f](https://github.com/MassiveDataScope/loom-py/commit/87f7d1f1eb1ccde71d0aca1c5584b83317e30707))
+
+
+### Features
+
+* **logger:** support per-logger levels from config. `LoomConfig` now accepts a `loggers` mapping to override the log level per named logger. Resolves `structlog` / stdlib incompatibility when mixing loom-managed and third-party loggers. ([#12](https://github.com/MassiveDataScope/loom-py/pull/12)) ([87f7d1f](https://github.com/MassiveDataScope/loom-py/commit/87f7d1f1eb1ccde71d0aca1c5584b83317e30707))
+* **repository:** generalize main repo registration for loom structs. `repository_for` is now importable from `loom.core.repository` (top-level). The SQLAlchemy-specific import path still works but is no longer the canonical one. ([#12](https://github.com/MassiveDataScope/loom-py/pull/12)) ([87f7d1f](https://github.com/MassiveDataScope/loom-py/commit/87f7d1f1eb1ccde71d0aca1c5584b83317e30707))
+
+
+### Bug Fixes
+
+* **prometheus:** expose metrics at exact path. Metrics endpoint was registered with a trailing-slash variant that did not match the documented `/metrics` path. ([#12](https://github.com/MassiveDataScope/loom-py/pull/12)) ([87f7d1f](https://github.com/MassiveDataScope/loom-py/commit/87f7d1f1eb1ccde71d0aca1c5584b83317e30707))
+* **docs:** Restore the Read the Docs build by mocking `starlette`, `celery`, `kombu` and `redis` in `autodoc_mock_imports`. Restore the logo’s natural proportions with a dark-mode-safe background, add status badges to the index and use named predicates in the `Rule` and `Compute` examples. ([#10](https://github.com/MassiveDataScope/loom-py/pull/10)) ([#11](https://github.com/MassiveDataScope/loom-py/pull/11))
+
+## [0.2.0](https://github.com/MassiveDataScope/loom-py/compare/v0.1.0...v0.2.0) (2026-03-11)
+
+
+### Features
+
+* **cache:** aiocache gateway with auto-inferred invalidation specs. CachedRepository wraps any repository with read-through/write-through caching. ONE_TO_MANY depends_on specs are auto-generated from field annotations — no explicit declaration needed. Explicit depends_on always wins. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **celery:** production-ready Celery integration layer. CeleryJobService, persistent worker event loop, trace propagation, eager fallback, and task_default_queue routing so callbacks land on the correct consumed queue. bootstrap_worker compiles use cases, repositories, and registers Celery tasks in a single call. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **celery:** worker job discovery from modules or manifest. bootstrap_worker discovers and registers Job classes automatically from module include paths (mode: modules) or from a typed WorkerManifest (mode: manifest). WorkerManifest replaces scattered JOBS/USE_CASES/INTERFACES module attributes with a single typed contract. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **celery:** interfaces= and use_cases= on bootstrap_worker. Callbacks that call ApplicationInvoker need matching use-case keys compiled in the worker. interfaces= extracts use-case types from RestInterface route declarations (including AutoCRUD-generated ones). use_cases= handles non-AutoCRUD scenarios. Both can be combined with discovery mode. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **core:** typed repository abstractions and SQLAlchemy backend. Async repository protocol (RepositoryRead, RepositoryWrite, RepoFor) backed by SQLAlchemy 2.0 async session. Struct-based model system using msgspec.Struct as the single source of truth — models compile to SA mapped classes at startup via compile_all(). count() and UPDATE RETURNING included as first-class operations. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **core:** use-case DSL with field refs, compute, rules and typed markers. Declarative use-case definition via Input, Load, LoadById, Exists, Compute and Rule markers. Signature inspection runs once at compile time; RuntimeExecutor drives execution from an immutable ExecutionPlan. No per-request reflection. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **core:** ApplicationInvoker and named use-case registry. Use cases and job callbacks invoke other use cases by type through ApplicationInvoker without direct coupling. A named registry maps use-case keys to compiled instances at bootstrap, providing a stable cross-invocation contract. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **core:** compiled model artifact and cache entity keys. compile_all() produces a typed CompiledCore artifact exposing stable entity keys used by the cache layer for deterministic repository-level invalidation across reads and writes. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **core:** executor skips UoW for read-only use cases and GET routes. UseCase.read_only=True and all GET routes bypass UoW.begin/commit, removing at minimum one BEGIN+COMMIT round-trip from every read request on PostgreSQL. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **job:** async job domain model and orchestration primitives. Job[ResultT] base class with Celery routing ClassVars. JobHandle / JobGroup with dual-mode waiting (Celery + inline). JobCallback lifecycle with on_success/on_failure. Dispatch is transactionally safe — jobs flush on UoW commit and are cleared on rollback. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **observability:** trace_id propagation and Prometheus adapter. trace_id injected into every request context and propagated to job callbacks. MetricsAdapter protocol emits execution events; PrometheusAdapter records latency histograms and error counters with low cardinality labels. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **projection:** compiler-driven memory/SQL routing. Projections are source-agnostic at declaration time. The backend compiler decides at compile_all() whether each projection runs in-memory (relation already loaded in the active profile) or via SQL. Users declare only CountLoader, ExistsLoader, or JoinFieldsLoader — no source= parameter. Internal _Memory* and _Sql* loaders are synthesized at compile time. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **rest:** AutoCRUD and FastAPI adapter. RestInterface.auto=True generates full CRUD routes at class definition time via build_auto_routes(). OpenAPI contracts expose query params, pagination defaults, and decoupled CreateInput/UpdateInput write DTOs. Discovery engine mounts all declared interfaces at bootstrap. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* Sphinx documentation platform with full public guides. Quickstart, use-case DSL reference, AutoCRUD guide, Celery integration guide (job definition, dispatch, callbacks, YAML reference, bootstrap options, ApplicationInvoker, Docker-compose stack), and dummy-loom examples-repo walkthrough. Deployed to Read the Docs. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+
+
+### Performance Improvements
+
+* **engine:** UPDATE RETURNING replaces SELECT + flush + refresh. SQLAlchemyUpdateMixin.update() issues a single UPDATE ... RETURNING round-trip. Server-side onupdate expressions are pre-computed at init time and injected into the SET clause automatically. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
+* **repository:** single-query total count for offset pagination. list_with_query with PaginationMode.OFFSET issues a single SELECT COUNT(*) instead of a separate full-table scan, eliminating one round-trip per paginated list operation. ([#9](https://github.com/MassiveDataScope/loom-py/pull/9)) ([2f669ab](https://github.com/MassiveDataScope/loom-py/commit/2f669ab205c7255eb6494e4cdb8ab8092817af62))
