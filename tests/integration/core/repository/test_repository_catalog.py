@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,7 @@ class AcmeWriteRows(Job[int]):
 class TestRepositoryCatalogJob:
     @staticmethod
     def row_ids(database: Path, table: str) -> list[int]:
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection:
             rows = connection.execute(f'SELECT id FROM "{table}" ORDER BY id')
             return [row_id for (row_id,) in rows]
 

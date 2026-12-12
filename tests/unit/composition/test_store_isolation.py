@@ -8,6 +8,7 @@ the first one compiled nor make the first one create the second one's tables.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -81,13 +82,13 @@ def _compose(database: Path, *models: type[BaseModel]) -> Application:
     return project.compose(_Models(*models))
 
 
-def _tables(database: Path) -> set[str]:
-    with sqlite3.connect(database) as connection:
-        rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-        return {name for (name,) in rows}
-
-
 class TestStoreIsolation:
+    @staticmethod
+    def _tables(database: Path) -> set[str]:
+        with closing(sqlite3.connect(database)) as connection:
+            rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            return {name for (name,) in rows}
+
     async def test_a_second_application_neither_drops_nor_adds_to_the_first_ones_models(
         self,
         tmp_path: Path,
@@ -103,8 +104,8 @@ class TestStoreIsolation:
 
         assert found is not None
         assert found.number == "F-1"
-        assert _tables(invoices) == {"isolation_invoices"}
-        assert _tables(shipments) == {"isolation_shipments"}
+        assert self._tables(invoices) == {"isolation_invoices"}
+        assert self._tables(shipments) == {"isolation_shipments"}
 
     async def test_one_model_composed_twice_serves_each_application_from_its_own_store(
         self,
@@ -123,7 +124,7 @@ class TestStoreIsolation:
             )
 
         assert page.items == ()
-        assert _tables(left) == _tables(right) == {"isolation_invoices"}
+        assert self._tables(left) == self._tables(right) == {"isolation_invoices"}
 
     async def test_a_repository_never_writes_through_another_applications_unit_of_work(
         self,
@@ -145,7 +146,7 @@ class TestStoreIsolation:
                 ):
                     await foreign.create(invoice)
 
-        with sqlite3.connect(invoices) as a, sqlite3.connect(shipments) as b:
+        with closing(sqlite3.connect(invoices)) as a, closing(sqlite3.connect(shipments)) as b:
             counts = [
                 db.execute("SELECT COUNT(*) FROM isolation_invoices").fetchone() for db in (a, b)
             ]
