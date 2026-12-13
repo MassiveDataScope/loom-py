@@ -33,16 +33,16 @@ class TestDeployedClaims:
     @pytest.mark.parametrize(
         ("checks", "sections", "message"),
         [
-            ({"unknown": True}, {"sql": []}, "the checks section is invalid"),
+            ({"unknown": True}, {"sql": []}, "Config section 'sql' failed validation"),
             (
                 {"silenced": ["E001"], "modules": ["missing_checks_module"]},
                 {},
-                "checks.silenced entry 'E001'",
+                "checks.modules entry 'missing_checks_module' cannot be imported",
             ),
         ],
-        ids=["checks-before-sql", "silenced-before-module"],
+        ids=["sql-before-checks", "module-before-silenced"],
     )
-    def test_written_checks_are_validated_during_a_deployed_jwt_recipe(
+    def test_deployed_startup_reports_planning_and_deploy_errors_in_order(
         self,
         fixture_project: ProjectFactory,
         jwt_section: JwtSection,

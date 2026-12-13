@@ -20,7 +20,6 @@ from mangum import Mangum
 from starlette.applications import Starlette
 
 from loom.composition import Application, LoopHost, Project, Recipe
-from loom.core.config import ConfigSection
 from loom.core.logger import LogRuntime
 from loom.core.stores import LAMBDA_PROFILE
 from loom.core.stores.sql import SqlConfig
@@ -80,7 +79,7 @@ class LambdaHTTPHandler:
             ConfigError: For any reason :meth:`~loom.http.fastapi.runtime.RestDeclaration.compose`
                 raises it.
         """
-        sql = project.config.section_optional(ConfigSection.SQL, SqlConfig)
+        sql = SqlConfig.declared_in(project.config)
         mounted = sql.mounted_endpoints() if sql is not None else ()
         if mounted:
             raise LambdaUnservedConfigError(

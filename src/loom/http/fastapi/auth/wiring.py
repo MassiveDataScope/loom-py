@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
 from starlette.applications import Starlette
@@ -33,6 +33,22 @@ class ResolvedAuth:
 
     authenticator: Authenticator | None
     jwt_config: JwtAuthConfig | None
+    www_authenticate: str | None = field(init=False, default=None)
+
+    def __post_init__(self) -> None:
+        """Validate and capture the mechanism's challenge when resolving it."""
+        authenticator = self.authenticator
+        if authenticator is None:
+            return
+        try:
+            challenge = AuthenticationMiddleware.checked_challenge(authenticator.www_authenticate)
+        except AttributeError as exc:
+            raise ConfigError(
+                f"Authenticator {authenticator.name!r}: www_authenticate is absent"
+            ) from exc
+        except InvalidValue as exc:
+            raise ConfigError(str(exc)) from exc
+        object.__setattr__(self, "www_authenticate", challenge)
 
     @classmethod
     def unauthenticated(cls) -> ResolvedAuth:
@@ -56,8 +72,8 @@ class ResolvedAuth:
             authenticator: Mechanism supplied by the composition root, if any.
 
         Raises:
-            ConfigError: When ``custom: true`` and ``jwt`` are both declared, or
-                when *authenticator* and ``custom: true`` do not come together.
+            ConfigError: When *authenticator* and ``custom: true`` do not come together,
+                or the mechanism's challenge is missing or invalid.
         """
         jwt_cfg = auth_cfg.jwt
         auth_cfg.require_declared_mechanism(authenticator)
@@ -79,23 +95,13 @@ class ResolvedAuth:
         and 401 bodies carry a trace id. A missing ``pyjwt`` extra surfaces at app
         startup as an ``ImportError`` with an install hint (fail-closed).
 
-        Raises:
-            ConfigError: When the mechanism's challenge is missing or invalid.
         """
-        authenticator = self.authenticator
-        if authenticator is None:
-            return
-        try:
-            captured = AuthenticationMiddleware.checked_challenge(authenticator.www_authenticate)
-        except AttributeError as exc:
-            raise ConfigError(
-                f"Authenticator {authenticator.name!r}: www_authenticate is absent"
-            ) from exc
-        except InvalidValue as exc:
-            raise ConfigError(str(exc)) from exc
-        app.add_middleware(
-            AuthenticationMiddleware, authenticator=authenticator, www_authenticate=captured
-        )
+        if self.authenticator is not None:
+            app.add_middleware(
+                AuthenticationMiddleware,
+                authenticator=self.authenticator,
+                www_authenticate=self.www_authenticate,
+            )
 
     def lock_paths(self, app: Starlette, paths: Collection[str], *, is_public: bool) -> None:
         """Lock the routes of *app* at *paths*, so each verifies its caller before it answers.

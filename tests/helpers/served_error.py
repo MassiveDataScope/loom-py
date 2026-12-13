@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from loom.core.config import ConfigContext
+from loom.core.di.container import LoomContainer
 from loom.core.errors import CodedError
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
@@ -52,6 +53,9 @@ class ServedError:
     def __init__(self) -> None:
         config = ConfigContext.from_dict({"app": {"name": "served-error", "packages": [__name__]}})
         _, self._declaration = RestDeclaration.compose(composition_project(config))
+        container = LoomContainer()
+        container.seal()
+        self._declaration.resolve_auth(container)
 
     def app_raising(self, error: CodedError) -> TestClient:
         """Return the application, built for *error*."""

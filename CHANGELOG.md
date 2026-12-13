@@ -4,6 +4,22 @@
 
 ## 💥 Breaking
 
+- **rest:** Resolve authentication, validate its `WWW-Authenticate` challenge and deployed JWT
+  claims, and enforce SQL endpoint authentication after sealing the container. Route selection,
+  deploy checks, stores, installers and kernel verification now take precedence over those
+  failures. A FastAPI or Lambda runtime is consumed if post-seal resolution fails.
+  SQL shape errors precede deploy-check configuration errors. During deploy checks, an
+  unimportable check module is reported before malformed silenced IDs.
+- **rest:** Reject simultaneous JWT and custom selectors during configuration decode, before
+  stores build. `loom check --deploy` reports `loom.rest.E004` for conflicting REST or Lambda
+  trigger selectors without resolving their secrets.
+- **rest:** `RestDeclaration` holds the planned auth and SQL configuration and exposes resolved
+  `auth` and `sql` only after composition. It is mutable and no longer hashable.
+  `SqlExposure.from_config` is removed. Use `SqlConfig.declared_in` to read the SQL section.
+  Lambda HTTP uses the shared reader and reports the replacement for retired SQL keys.
+- **composition:** A recipe can set `after_seal`. Composition calls it once with the sealed
+  container, before gathering resources, and propagates its exceptions.
+
 - **a2a:** Rename the exported `loom.ai.a2a.A2AEventProjector` to `A2ARunProjection`.
 - **checks:** `CheckRun.run()`, `CheckRun.enforce()` and `ChecksConfig.written(config).silenced_ids()` replace `run_deploy_checks`, `enforce_deploy_checks` and `silenced_checks`. Register checks that need the run with `CheckSet.register_run_check` in place of `CompositionCheck`. `CheckSet.items()` and `add_to()` now expose callables that take a `CheckRun`.
 - **checks:** `CheckSet.register` and `register_run_check` reject a duplicate ID when the decorator stores its callable, even if both decorators were created before either was applied.
@@ -28,7 +44,7 @@
   `CompiledRoute.path_parameters` constructor field.
 
 - **http:** A custom authenticator supplies the `WWW-Authenticate` challenge on its 401 responses, with a refusal-specific override through `InvalidCredentials(www_authenticate=...)`.
-- **http:** Mounting a mechanism with a missing or invalid `www_authenticate` fails at startup. Supply one ASCII RFC 9110 challenge with case-insensitively unique parameter names, such as `ApiKey header="X-API-Key"`. A missing attribute is reported by mechanism name at mount and raises `InvalidValue` in directly constructed middleware.
+- **http:** Resolving a mechanism with a missing or invalid `www_authenticate` fails at startup. Supply one ASCII RFC 9110 challenge with case-insensitively unique parameter names, such as `ApiKey header="X-API-Key"`. A missing attribute is reported by mechanism name during resolution and raises `InvalidValue` in directly constructed middleware.
 - **http:** An explicit `InvalidCredentials.www_authenticate` is read-only and rejects duplicate parameter names, regardless of case.
 - **http:** A raised `HTTPException(401)` with no explicit challenge receives the mounted mechanism's challenge, or `Bearer` without a mechanism.
 - **http:** A bare `InvalidCredentials()` from a use case uses the mechanism's default challenge, including plain `Bearer` behind JWT.

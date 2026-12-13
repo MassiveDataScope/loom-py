@@ -6,7 +6,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, cast
 
-from loom.core.config import ConfigContext, ConfigSection
+from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.errors import UnknownKey
@@ -20,7 +20,6 @@ from loom.core.stores.sql import (
     SqlExecutor,
     SqlQueryService,
 )
-from loom.core.stores.sql.config import reject_retired_sql_keys
 
 if TYPE_CHECKING:
     from loom.stores.clickhouse import ClickHouseConnectionRegistry
@@ -92,24 +91,16 @@ def resolve_sql(ctx: ConfigContext) -> SqlWiring:
     application opens. Who serves the SQL endpoints checks their
     authentication; this function knows no transport.
     """
-    reject_retired_sql_keys(ctx.raw(ConfigSection.SQL))
-    sql_cfg = ctx.section_optional(ConfigSection.SQL, SqlConfig)
+    sql_cfg = SqlConfig.declared_in(ctx)
     if sql_cfg is None:
         return SqlWiring(config=None, registry=None, service=NullSqlQueryService())
-    registry = build_sql_registry(sql_cfg)
+    island = import_optional("loom.stores.clickhouse", extra="clickhouse")
+    registry = cast(
+        "ClickHouseConnectionRegistry", island.ClickHouseConnectionRegistry(config=sql_cfg)
+    )
     executors = RegistryExecutors(registry, tuple(sql_cfg.connections))
     service = SqlQueryService(executors=executors, config=sql_cfg)
     return SqlWiring(config=sql_cfg, registry=registry, service=service)
-
-
-def build_sql_registry(sql_cfg: SqlConfig) -> ClickHouseConnectionRegistry:
-    """Construct the ClickHouse registry — no connection is opened here.
-
-    Raises:
-        MissingExtraError: When clickhouse-connect is not installed.
-    """
-    island = import_optional("loom.stores.clickhouse", extra="clickhouse")
-    return cast("ClickHouseConnectionRegistry", island.ClickHouseConnectionRegistry(config=sql_cfg))
 
 
 def register_sql_collaborators(

@@ -1,6 +1,6 @@
 """Typed configuration for the backend-agnostic ``sql:`` section, and the rules it owns.
 
-Parsed via ``ctx.section(ConfigSection.SQL, SqlConfig)``. Validation is fail-fast:
+Parsed via :meth:`SqlConfig.declared_in`. Validation is fail-fast:
 invalid values abort the parse and surface as
 :class:`~loom.core.config.errors.ConfigError` through the config loader.
 
@@ -22,7 +22,7 @@ from typing import Literal, NoReturn
 
 import msgspec
 
-from loom.core.config import reject_retired_keys
+from loom.core.config import ConfigContext, ConfigSection, reject_retired_keys
 from loom.core.config.errors import ConfigError
 from loom.core.connections.clickhouse import ClickHouseConnection
 from loom.core.errors import InvalidValue
@@ -381,6 +381,12 @@ class SqlConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fiel
     """
 
     connections: dict[str, SqlConnectionConfig]
+
+    @classmethod
+    def declared_in(cls, ctx: ConfigContext) -> SqlConfig | None:
+        """Read and validate the optional ``sql:`` section."""
+        reject_retired_sql_keys(ctx.raw(ConfigSection.SQL))
+        return ctx.section_optional(ConfigSection.SQL, cls)
 
     def mounted_endpoints(self) -> tuple[str, ...]:
         """Name the connections whose endpoint is mounted: enabled, with an explicit ``auth``."""

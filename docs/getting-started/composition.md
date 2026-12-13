@@ -246,8 +246,11 @@ The order is fixed; no runtime reorders it:
    jobs does not load the worker.
 9. When the recipe hosts agents and an `ai` section exists, build the agent
    runtime and verify the `Agent()` and `Mcp()` markers.
-10. Verify every use case's dependencies (`UseCaseFactory.verify()`).
-11. Hand the application to the runtime: `runtime.mount(application)`.
+10. Verify every use case's dependencies (`UseCaseFactory.verify()`) and seal the container.
+11. Run the recipe's optional `after_seal` callback with the sealed container.
+    HTTP runtimes resolve authentication and validate any SQL endpoint exposure here.
+12. Gather application resources, including the resources declared by installers.
+13. Hand the application to the runtime: `runtime.mount(application)`.
 
 No step talks to a database. Building a backend creates its engine or client,
 not a connection; only `Application.check()` and `Application.running()`

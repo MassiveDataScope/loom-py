@@ -62,6 +62,10 @@ class CompositionErrorCode(IssueCode):
         "RUNTIME_ALREADY_COMPOSED",
         Template("one runtime instance composes one application; create another runtime"),
     )
+    REST_AUTH_UNRESOLVED = (
+        "REST_AUTH_UNRESOLVED",
+        Template("REST authentication and SQL exposure require a composed application"),
+    )
     RUNTIME_ALREADY_MOUNTED = (
         "RUNTIME_ALREADY_MOUNTED",
         Template("{component}.mount serves one application per recipe; create another runtime"),

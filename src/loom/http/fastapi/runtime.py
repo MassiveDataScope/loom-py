@@ -26,12 +26,13 @@ from loom.composition import (
     Recipe,
 )
 from loom.core.bootstrap.kernel import Kernel
-from loom.core.checks import CheckScope
+from loom.core.checks import CheckRun, CheckScope
 from loom.core.config import (
     ConfigContext,
     ConfigError,
     ConfigSection,
 )
+from loom.core.di.container import LoomContainer
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.introspection import (
@@ -51,6 +52,7 @@ from loom.core.stores.catalog import SQLALCHEMY_BACKEND
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.cursor import CURSORS_SECTION
 from loom.core.stores.repository.query import PaginationMode
+from loom.core.stores.sql import SqlConfig
 from loom.core.symbols import import_symbol
 from loom.core.use_case.factory import UseCaseFactory
 from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, TraceIdMiddleware
@@ -354,17 +356,47 @@ class CompiledApi:
         app.openapi = _openapi  # type: ignore[method-assign]
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass
 class RestDeclaration:
-    """The routes, authentication and request stack resolved for one HTTP application."""
+    """The routes and request stack of one HTTP application, resolved after seal."""
 
     name: str
     rest: RestConfig
-    auth: ResolvedAuth
+    auth_config: RestAuthConfig
+    checks: CheckRun
     metrics: PrometheusMetrics
     routes: RouteSelection
-    sql: SqlExposure | None
+    sql_config: SqlConfig | None
     middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
+    authenticator: Authenticator | None = None
+    _resolved: tuple[ResolvedAuth, SqlExposure | None] | None = dataclasses.field(
+        default=None, init=False, repr=False
+    )
+
+    def resolve_auth(self, _container: LoomContainer) -> None:
+        """Resolve authentication and validate any SQL exposure after seal."""
+        auth = ResolvedAuth.from_config(self.auth_config, self.authenticator)
+        auth.require_deployed_claims(self.checks)
+        sql = None if self.sql_config is None else SqlExposure(self.sql_config, auth)
+        self._resolved = (auth, sql)
+
+    @property
+    def _resolved_surfaces(self) -> tuple[ResolvedAuth, SqlExposure | None]:
+        if self._resolved is None:
+            raise CompositionStateError(
+                CompositionErrorCode.REST_AUTH_UNRESOLVED.issue(component="RestDeclaration")
+            )
+        return self._resolved
+
+    @property
+    def auth(self) -> ResolvedAuth:
+        """The authentication mechanism resolved during composition."""
+        return self._resolved_surfaces[0]
+
+    @property
+    def sql(self) -> SqlExposure | None:
+        """The SQL exposure validated during composition, if declared."""
+        return self._resolved_surfaces[1]
 
     def compile(self, kernel: Kernel) -> CompiledApi:
         """Compile the served routes with this application's defaults and authentication."""
@@ -494,8 +526,7 @@ class RestDeclaration:
             select_interfaces: Narrows the served interfaces; every one when ``None``.
 
         Raises:
-            ConfigError: When ``app.rest``, the authentication or an SQL
-                endpoint is misdeclared; before any discovery.
+            ConfigError: When the REST, authentication or SQL configuration cannot be decoded.
             RestInterfaceConfigError: When a YAML interface or disabled route
                 is malformed.
             InvalidUse: When discovery finds nothing to serve or a generated
@@ -508,18 +539,18 @@ class RestDeclaration:
         auth_cfg = (
             rest_cfg.auth if auth_section is None else ctx.section(auth_section, RestAuthConfig)
         )
-        auth = ResolvedAuth.from_config(auth_cfg, authenticator)
-        auth.require_deployed_claims(project.checks)
-        sql = SqlExposure.from_config(ctx, auth)
+        sql_config = SqlConfig.declared_in(ctx)
         routes = discovery.RestRoutes(project)
         declared = cls(
             name=project.app.name,
             rest=rest_cfg,
-            auth=auth,
+            auth_config=auth_cfg,
+            checks=project.checks,
             metrics=metrics,
             routes=routes.select_routes(select_interfaces),
-            sql=sql,
+            sql_config=sql_config,
             middleware=middleware,
+            authenticator=authenticator,
         )
         recipe = Recipe(
             profile=SERVER_PROFILE,
@@ -530,6 +561,7 @@ class RestDeclaration:
             log_runtime=LogRuntime.FASTAPI,
             execution_observer=metrics.execution_observer(),
             pool_metrics=metrics.pool_metrics(project.app.name),
+            after_seal=declared.resolve_auth,
         )
         return recipe, declared
 
@@ -538,7 +570,7 @@ class FastAPIRuntime:
     """Serve a composed application over HTTP with FastAPI.
 
     One instance composes one application: :meth:`recipe` keeps the
-    authentication and routes it resolves for :meth:`mount`.
+    routes it selects and resolves authentication after seal for :meth:`mount`.
 
     Args:
         metrics_registry: Prometheus registry for the middleware and the
@@ -562,8 +594,7 @@ class FastAPIRuntime:
         """Validate ``app.rest`` and discover the served routes and their use cases.
 
         Raises:
-            ConfigError: When ``app.rest``, the authentication or an SQL
-                endpoint is misdeclared; before any discovery.
+            ConfigError: When the REST, authentication or SQL configuration cannot be decoded.
             RestInterfaceConfigError: When a YAML interface or disabled route
                 is malformed.
             InvalidUse: When discovery finds nothing to serve or a generated

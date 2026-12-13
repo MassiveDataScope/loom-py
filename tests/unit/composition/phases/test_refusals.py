@@ -218,8 +218,6 @@ REFUSALS: dict[str, _Refusal] = {  # test_precedence pins families of these too
             config={"sql": {"connections": {"main": {"url": _CLICKHOUSE, "pool_size": 2}}}}
         ),
         ConfigError,
-        # Lambda HTTP validates the section first and reports the unknown field, not the rename.
-        variants={"lambda_http": ("lambda_http",)},
     ),
     "sql-invalid-section": _Refusal(
         paths.Composition(

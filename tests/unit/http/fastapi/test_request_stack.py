@@ -13,11 +13,13 @@ from fastapi.testclient import TestClient
 from prometheus_client import CollectorRegistry
 from starlette.middleware.cors import CORSMiddleware
 
+from loom.core.config import ConfigContext
+from loom.core.di.container import LoomContainer
 from loom.core.observability.config import PrometheusObservabilityConfig
 from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
+from loom.http.auth.config import RestAuthConfig
 from loom.http.cors import CorsConfig
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.runtime import (
     PrometheusMetrics,
     RestConfig,
@@ -26,7 +28,7 @@ from loom.http.fastapi.runtime import (
 from loom.prometheus.middleware import PrometheusMiddleware
 from loom.rest.selection import RouteSelection
 from loom.testing import make
-from tests.helpers.composition import NO_DOCS, ProjectFactory
+from tests.helpers.composition import NO_DOCS, ProjectFactory, composition_project
 from tests.unit.http.doubles import JwtSection
 
 _PUBLIC_METRICS_WARNING = (
@@ -39,16 +41,21 @@ _PUBLIC_METRICS_WARNING = (
 class TestRequestObservabilityStack:
     @staticmethod
     def _declaration(cors: CorsConfig | None = None) -> RestDeclaration:
-        return make(
+        declaration = make(
             RestDeclaration,
             rest=make(RestConfig, cors=cors),
-            auth=ResolvedAuth.unauthenticated(),
+            auth_config=make(RestAuthConfig),
+            checks=composition_project(ConfigContext.from_dict({"app": {"name": "stack"}})).checks,
             metrics=PrometheusMetrics(
                 make(PrometheusObservabilityConfig, enabled=True), CollectorRegistry()
             ),
             routes=make(RouteSelection),
-            sql=None,
+            sql_config=None,
         )
+        container = LoomContainer()
+        container.seal()
+        declaration.resolve_auth(container)
+        return declaration
 
     def test_the_request_stack_always_mounts_the_trace_middleware(self) -> None:
         app = FastAPI()

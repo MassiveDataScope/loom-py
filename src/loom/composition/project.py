@@ -257,6 +257,8 @@ class Project:
         analysis = clock.lap("analysed", recipe.analysed(kernel.factory.graph))
         ai = clock.lap("wire_ai", phases.wire_ai(self, recipe, kernel, analysis, sql))
         phases.seal(kernel, analysis, recipe, catalog=self.catalog, factories=stores.factories)
+        if recipe.after_seal is not None:
+            recipe.after_seal(kernel.container)
         clock.lap("seal", None)
         gateways = kernel.container.resolve_or_none(CacheGateways)
         cache = () if gateways is None else gateways.named()

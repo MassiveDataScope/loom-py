@@ -64,13 +64,13 @@ class TestChallengeValidation:
         with pytest.raises(error, match="www_authenticate"):
             challenge_checks[entry_point](value)
 
-    def test_mount_names_the_mechanism_when_the_challenge_is_absent(self) -> None:
-        auth = make(
-            ResolvedAuth, authenticator=cast(Authenticator, LegacyAuthenticator()), jwt_config=None
-        )
-
+    def test_resolution_names_the_mechanism_when_the_challenge_is_absent(self) -> None:
         with pytest.raises(ConfigError, match="legacy.*www_authenticate.*absent"):
-            auth.mount(FastAPI())
+            make(
+                ResolvedAuth,
+                authenticator=cast(Authenticator, LegacyAuthenticator()),
+                jwt_config=None,
+            )
 
     @pytest.mark.parametrize("entry_point", ("mount", "middleware"), ids=("mount", "middleware"))
     @pytest.mark.parametrize("value", _VALID)

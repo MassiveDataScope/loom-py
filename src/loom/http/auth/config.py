@@ -11,10 +11,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, ClassVar, Final
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.file import read_file
+from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
 from loom.http.auth.abc import Authenticator
@@ -419,11 +420,21 @@ class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
         custom: Whether the authenticator is supplied in code, to ``create_app``.
     """
 
+    SELECTOR_CONFLICT: ClassVar[str] = "'custom: true' and 'jwt' are both configured."
+    SELECTOR_HINT: ClassVar[str] = (
+        "Exactly one authentication mechanism may be active: drop one of them."
+    )
+
     jwt: JwtAuthConfig | None = None
     custom: bool = False
 
+    def __post_init__(self) -> None:
+        """Refuse a section that selects both authentication mechanisms."""
+        if self.custom and self.jwt is not None:
+            raise InvalidValue(f"{self.SELECTOR_CONFLICT} {self.SELECTOR_HINT}")
+
     def require_declared_mechanism(self, authenticator: Authenticator | None) -> None:
-        """Refuse a mechanism this section does not name, or names twice.
+        """Refuse a supplied mechanism that disagrees with the section.
 
         The section names the mechanism, so ``loom check --deploy`` sees what
         ``create_app`` builds: ``jwt`` for the built-in one, ``custom: true``
@@ -433,14 +444,8 @@ class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
             authenticator: Mechanism supplied by the composition root, if any.
 
         Raises:
-            ConfigError: When ``custom: true`` and ``jwt`` are both declared, or
-                when *authenticator* and ``custom: true`` do not come together.
+            ConfigError: When *authenticator* and ``custom: true`` do not come together.
         """
-        if self.custom and self.jwt is not None:
-            raise ConfigError(
-                "'app.rest.auth.custom: true' and 'app.rest.auth.jwt' are both configured. "
-                "Exactly one authentication mechanism may be active: drop one of them."
-            )
         if authenticator is not None and not self.custom:
             raise ConfigError(
                 "create_app received an 'authenticator' but 'app.rest.auth.custom' is not "
