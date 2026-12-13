@@ -241,7 +241,7 @@ class TestStartScrapeServer:
         runtime = Observability([], _scrape_port=port)
         actual: list[tuple[int, str]] = []
         monkeypatch.setattr(
-            "prometheus_client.start_http_server",
+            "loom.prometheus.start_http_server",
             lambda p, addr=None: actual.append((p, addr)),
         )
         runtime.start_scrape_server()

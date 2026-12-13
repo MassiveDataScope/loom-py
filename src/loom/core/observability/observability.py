@@ -37,6 +37,7 @@ from loom.core.observability.diagnostic import ObservabilityEvent
 from loom.core.observability.event import LifecycleEvent, Scope
 from loom.core.observability.observer.log import LogLifecycleObserver
 from loom.core.observability.observer.noop import NoopObserver
+from loom.core.observability.prometheus_loader import prometheus_island
 from loom.core.observability.protocol import LifecycleObserver, SpanFlusher
 from loom.core.observability.span import (
     LoomSpan,
@@ -44,7 +45,6 @@ from loom.core.observability.span import (
     elapsed_ms,
 )
 from loom.core.observability.topology import ROOT_SCOPES
-from loom.core.plugins.optional import import_optional
 from loom.core.tracing.context import active_trace_id
 
 
@@ -126,13 +126,12 @@ class Observability:
         HTTP server to mount ``/metrics`` on. Safe to call multiple times.
 
         Raises:
+            MissingExtraError: If the Prometheus extra is unavailable.
             OSError: If the port is already in use by another process.
         """
         if self._scrape_port is None or self._scrape_server_started:
             return
-        from prometheus_client import start_http_server
-
-        start_http_server(self._scrape_port, addr=self._scrape_addr)
+        prometheus_island().start_http_server(self._scrape_port, addr=self._scrape_addr)
         self._scrape_server_started = True
 
     def emit(self, event: LifecycleEvent) -> None:
@@ -352,6 +351,7 @@ class Observability:
         Raises:
             ConfigError: If OTEL config is invalid (wrong protocol, missing exporter).
             ConfigError: If OTEL log export is enabled while the log backend is not.
+            MissingExtraError: If Prometheus is enabled and its extra is unavailable.
         """
         if config.otel.exports_logs and not config.log.enabled:
             raise ConfigError(
@@ -388,9 +388,8 @@ class Observability:
         if config.log.enabled:
             observers.append(LogLifecycleObserver())
         if config.prometheus.enabled:
-            prometheus = import_optional("loom.prometheus", extra="prometheus")
             observers.append(
-                prometheus.PrometheusLifecycleObserver(
+                prometheus_island().PrometheusLifecycleObserver(
                     pushgateway_url=config.prometheus.pushgateway_url
                 )
             )

@@ -23,10 +23,27 @@ scrape path, when ``observability.prometheus.enabled`` is set::
     app = create_app("config/app.yaml")
 """
 
+from __future__ import annotations
+
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    REGISTRY,
+    CollectorRegistry,
+    generate_latest,
+    start_http_server,
+)
+
+from loom.prometheus.db_pool import PrometheusPoolMetrics
 from loom.prometheus.execution_observer import PrometheusExecutionObserver
 from loom.prometheus.kafka import KafkaMetricName, KafkaPrometheusMetrics
 from loom.prometheus.lifecycle import PrometheusLifecycleObserver
 from loom.prometheus.middleware import PrometheusMiddleware
+
+
+def scrape_response(registry: CollectorRegistry | None) -> tuple[bytes, str]:
+    """Return the scrape body and content type, using the default registry when omitted."""
+    return generate_latest(registry or REGISTRY), CONTENT_TYPE_LATEST
+
 
 __all__ = [
     "KafkaMetricName",
@@ -34,4 +51,7 @@ __all__ = [
     "PrometheusLifecycleObserver",
     "PrometheusExecutionObserver",
     "PrometheusMiddleware",
+    "PrometheusPoolMetrics",
+    "scrape_response",
+    "start_http_server",
 ]
