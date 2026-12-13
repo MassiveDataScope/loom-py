@@ -10,6 +10,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 
 from loom.core.config.errors import ConfigError
+from loom.core.errors import InvalidValue
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
@@ -75,13 +76,22 @@ class ResolvedAuth:
         """Mount :class:`AuthenticationMiddleware` when a mechanism is configured.
 
         Mounted before the optional middlewares so ``TraceIdMiddleware`` wraps it
-        and 401 bodies carry a trace id. A missing ``pyjwt`` extra surfaces at app
-        startup as an ``ImportError`` with an install hint (fail-closed).
+        and 401 bodies carry a trace id.
+
+        Raises:
+            ConfigError: When the mechanism's challenge is missing or invalid.
         """
-        if not self.authenticates:
+        authenticator = self.authenticator
+        if authenticator is None:
             return
+        try:
+            captured = AuthenticationMiddleware.checked_challenge(
+                getattr(authenticator, "www_authenticate", None)
+            )
+        except InvalidValue as exc:
+            raise ConfigError(str(exc)) from exc
         app.add_middleware(
-            AuthenticationMiddleware, authenticator=cast(Authenticator, self.authenticator)
+            AuthenticationMiddleware, authenticator=authenticator, www_authenticate=captured
         )
 
     def lock_paths(self, app: Starlette, paths: Collection[str], *, is_public: bool) -> None:

@@ -32,6 +32,7 @@ MECHANISM_NAME = "jwt"
 """Label recorded on every identity this mechanism issues."""
 
 _SUBJECT_CLAIM = "sub"
+_INVALID_TOKEN = 'Bearer error="invalid_token"'
 
 
 class JwtAuthenticator:
@@ -62,6 +63,8 @@ class JwtAuthenticator:
             )
         )
     """
+
+    www_authenticate = "Bearer"
 
     def __init__(self, config: JwtAuthConfig, *, codec: ModuleType | None = None) -> None:
         self._config = config
@@ -107,7 +110,7 @@ class JwtAuthenticator:
         claims = self._decode(token)
         identity = None if claims is None else self._to_identity(claims)
         if identity is None:
-            raise InvalidCredentials()
+            raise InvalidCredentials(www_authenticate=_INVALID_TOKEN)
         return identity
 
     def _decode(self, token: str) -> Mapping[str, Any] | None:

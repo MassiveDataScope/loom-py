@@ -97,6 +97,7 @@ class Authenticator(AuthenticationMechanism, Protocol):
         class ApiKeyAuthenticator:
             name = "api-key"
             provides_roles = True
+            www_authenticate = 'ApiKey header="X-API-Key"'
 
             async def authenticate(self, credentials):
                 key = credentials.header("x-api-key")
@@ -107,6 +108,19 @@ class Authenticator(AuthenticationMechanism, Protocol):
                     raise InvalidCredentials()
                 return Identity(subject=owner.id, roles=owner.roles, mechanism=self.name)
     """
+
+    @property
+    def www_authenticate(self) -> str:
+        """Return the default challenge for a request this mechanism could not verify.
+
+        Supply one ASCII RFC 9110 §11.3 challenge, for example ``Bearer`` or
+        ``ApiKey header="X-API-Key"``. Loom validates and captures the value
+        when mounting the mechanism. A refusal can supply a different value
+        through :class:`InvalidCredentials`.
+
+        RFC 9470 step-up responses use the Bearer scheme.
+        """
+        ...
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         """Verify *credentials* and return the caller they identify.

@@ -26,6 +26,11 @@
   `CompiledRoute.path_params` property has been replaced by the required
   `CompiledRoute.path_parameters` constructor field.
 
+- **http:** A custom authenticator supplies the `WWW-Authenticate` challenge on its 401 responses, with a refusal-specific override through `InvalidCredentials(www_authenticate=...)`.
+- **http:** Mounting a mechanism with a missing or invalid `www_authenticate` fails at startup. Supply one ASCII RFC 9110 challenge, such as `ApiKey header="X-API-Key"`.
+- **http:** A raised `HTTPException(401)` with no explicit challenge receives the mounted mechanism's challenge, or `Bearer` without a mechanism.
+- **http:** A bare `InvalidCredentials()` from a use case uses the mechanism's default challenge, including plain `Bearer` behind JWT.
+- **http:** `HttpErrorMapper.response_for` leaves a missing 401 challenge for the HTTP exception handlers and maps explicit challenges as supplied.
 - **ai:** On a run or tool deadline, an engine that lets the cancellation
   propagate receives `CancelledError` at its stream exit. The timeout event arrives at the deadline while the engine
   unwinds. A `TimeoutError` raised by the engine surfaces as an engine error.

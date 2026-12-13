@@ -16,13 +16,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any
+from http import HTTPStatus
+from typing import Any, Protocol
 
-from loom.core.errors import Unauthenticated
+from loom.core.errors import InvalidValue, Unauthenticated
 from loom.core.identity import ANONYMOUS, Identity, current_identity
 from loom.core.log_names import LogField
+from loom.http.asgi import DEFAULT_WWW_AUTHENTICATE, WWW_AUTHENTICATE_HEADER
 from loom.http.auth.abc import Authenticator, RequestCredentials
-from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
+from loom.http.auth.errors import CHALLENGE, AuthenticationUnavailable, InvalidCredentials
 from loom.http.event import HttpEvent
 
 _Scope = MutableMapping[str, Any]
@@ -36,6 +38,14 @@ _CALLER_SCOPE_KEY = "loom.caller"
 _REFUSAL_MESSAGE = "Authentication required: missing or invalid credentials."
 
 _logger = logging.getLogger(__name__)
+
+
+class _ResponseHeaders(Protocol):
+    """Case-insensitive response headers supporting membership and assignment."""
+
+    def __contains__(self, name: str, /) -> bool: ...
+
+    def __setitem__(self, name: str, value: str, /) -> None: ...
 
 
 class RequestCaller:
@@ -53,13 +63,20 @@ class RequestCaller:
         authenticator: Mechanism that verifies the request's credentials;
             ``None`` reads the identity acting instead.
         scope: The ASGI scope of the request.
+        www_authenticate: The mounted mechanism's validated challenge.
     """
 
-    __slots__ = ("_authenticator", "_credentials", "_outcome", "_scope")
+    __slots__ = ("_authenticator", "_credentials", "_outcome", "_scope", "_www_authenticate")
 
-    def __init__(self, authenticator: Authenticator | None, scope: _Scope) -> None:
+    def __init__(
+        self,
+        authenticator: Authenticator | None,
+        scope: _Scope,
+        www_authenticate: str = DEFAULT_WWW_AUTHENTICATE,
+    ) -> None:
         self._authenticator = authenticator
         self._scope = scope
+        self._www_authenticate = www_authenticate
         self._credentials: RequestCredentials | None = None
         self._outcome: Identity | InvalidCredentials | AuthenticationUnavailable | None = None
 
@@ -68,6 +85,11 @@ class RequestCaller:
         """Return the caller the middleware left on *scope*, or one reading the identity acting."""
         caller: RequestCaller | None = scope.get(_CALLER_SCOPE_KEY)
         return caller if caller is not None else cls(None, scope)
+
+    def add_challenge(self, status: int, headers: _ResponseHeaders) -> None:
+        """Fill a missing challenge on a 401 response in case-insensitive *headers*."""
+        if status == HTTPStatus.UNAUTHORIZED and WWW_AUTHENTICATE_HEADER not in headers:
+            headers[WWW_AUTHENTICATE_HEADER] = self._www_authenticate
 
     @classmethod
     def locked_app(cls, app: _ASGIApp, route: str) -> _ASGIApp:
@@ -113,10 +135,9 @@ class RequestCaller:
 
         Raises:
             Unauthenticated: On a private route, for a request that presented
-                nothing the mechanism reads (``401`` with a plain ``Bearer``
-                challenge).
+                nothing the mechanism reads (``401`` with the mechanism's challenge).
             InvalidCredentials: On a private route, for a credential the
-                mechanism refused (``401`` with ``error="invalid_token"``).
+                mechanism refused (``401`` with its refusal challenge, when supplied).
             AuthenticationUnavailable: On a private route, when the mechanism
                 cannot decide right now (``503``).
         """
@@ -140,8 +161,7 @@ class RequestCaller:
             route: The template of the route, never the raw path.
 
         Raises:
-            InvalidCredentials: For a credential the mechanism refused
-                (``401`` with ``error="invalid_token"``).
+            InvalidCredentials: For a credential the mechanism refused (``401``).
             AuthenticationUnavailable: When the mechanism cannot decide right
                 now (``503``).
         """
@@ -150,7 +170,9 @@ class RequestCaller:
             raise outcome
         if isinstance(outcome, InvalidCredentials):
             self._log_refusal(route)
-            raise InvalidCredentials(_REFUSAL_MESSAGE) from outcome
+            raise InvalidCredentials(
+                _REFUSAL_MESSAGE, www_authenticate=outcome.www_authenticate
+            ) from outcome
         return outcome
 
     async def _answer(self) -> Identity | InvalidCredentials | AuthenticationUnavailable:
@@ -219,18 +241,42 @@ class AuthenticationMiddleware:
     Args:
         app: The ASGI application to wrap.
         authenticator: Mechanism that verifies callers.
+        www_authenticate: The captured challenge. When omitted, read it once
+            from *authenticator* during construction.
 
     Example::
 
         app.add_middleware(AuthenticationMiddleware, authenticator=MyApiKeyAuthenticator(store))
     """
 
-    def __init__(self, app: _ASGIApp, *, authenticator: Authenticator) -> None:
+    def __init__(
+        self,
+        app: _ASGIApp,
+        *,
+        authenticator: Authenticator,
+        www_authenticate: str | None = None,
+    ) -> None:
         self._app = app
         self._authenticator = authenticator
+        self._www_authenticate = self.checked_challenge(
+            authenticator.www_authenticate if www_authenticate is None else www_authenticate
+        )
+
+    @staticmethod
+    def checked_challenge(value: object) -> str:
+        """Return *value* when it is one RFC 9110 challenge.
+
+        Raises:
+            InvalidValue: When *value* is outside the challenge grammar.
+        """
+        if not isinstance(value, str) or CHALLENGE.fullmatch(value) is None:
+            raise InvalidValue("Authenticator.www_authenticate must be one RFC 9110 challenge")
+        return value
 
     async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
         """Leave the request's caller on *scope*, then delegate to the wrapped application."""
         if scope["type"] == _HTTP_SCOPE:
-            scope[_CALLER_SCOPE_KEY] = RequestCaller(self._authenticator, scope)
+            scope[_CALLER_SCOPE_KEY] = RequestCaller(
+                self._authenticator, scope, self._www_authenticate
+            )
         await self._app(scope, receive, send)

@@ -281,6 +281,7 @@ class AcmeAuthenticator:
 
     name = "acme"
     provides_roles = False
+    www_authenticate = "Bearer"
 
     def __init__(self, identity: Identity) -> None:
         self._identity = identity

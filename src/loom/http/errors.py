@@ -21,8 +21,7 @@ from loom.core.errors import (
 from loom.core.errors.codes import ErrorCode
 from loom.http import asgi
 from loom.http.asgi import (
-    BEARER_CHALLENGE,
-    INVALID_TOKEN_CHALLENGE,
+    DEFAULT_WWW_AUTHENTICATE,
     RETRY_AFTER_HEADER,
     WWW_AUTHENTICATE_HEADER,
     HttpErrorResponse,
@@ -59,7 +58,7 @@ class HttpErrorMapper:
     - :class:`~loom.core.errors.RateLimited` → ``429`` with a ``Retry-After``
       header carrying its whole seconds
     - :class:`~loom.http.auth.errors.InvalidCredentials` → ``401`` with the
-      ``Bearer error="invalid_token"`` challenge of RFC 6750 §3.1
+      error's explicit challenge, when supplied
     - :class:`~loom.core.errors.InsufficientAuthentication` → ``401`` with the
       RFC 9470 step-up challenge (``error="insufficient_user_authentication"``,
       ``error_description``, and ``max_age`` / ``acr_values`` when given)
@@ -175,9 +174,10 @@ class HttpErrorMapper:
         Returns:
             :class:`~loom.http.asgi.HttpErrorResponse` with the appropriate
             status and a detail keyed by :class:`~loom.http.asgi.ErrorField`.
-            A ``401`` also carries the ``WWW-Authenticate`` challenge required by
-            RFC 9110 §11.6.1, and a :class:`~loom.core.errors.RateLimited`
-            the ``Retry-After`` delay of RFC 9110 §10.2.3. A misdeclared
+            Explicit challenges are mapped into ``WWW-Authenticate``; the
+            HTTP exception handlers fill missing challenges. A
+            :class:`~loom.core.errors.RateLimited` carries the ``Retry-After``
+            delay of RFC 9110 §10.2.3. A misdeclared
             status or public detail is the fixed internal error instead,
             and this method does not raise for one.
         """
@@ -216,7 +216,7 @@ class HttpErrorMapper:
         typed = self._typed_fields(error)
         public = self._public_detail(error, typed_keys=typed.keys())
         fields = tuple({**typed, **public}.items())
-        return HttpErrorResponse(status, code, message, self._headers(error, status), fields)
+        return HttpErrorResponse(status, code, message, self._headers(error), fields)
 
     def _status_for(self, error: CodedError) -> HTTPStatus:
         """Return the error's declared status, or the one its code maps to.
@@ -270,13 +270,11 @@ class HttpErrorMapper:
             raise _Misdeclared(f"public_detail overrides a field the mapper owns: {names}")
         return {key: extra[key] for key in keys}
 
-    def _headers(self, error: CodedError, status: HTTPStatus) -> tuple[tuple[str, str], ...]:
+    def _headers(self, error: CodedError) -> tuple[tuple[str, str], ...]:
         if isinstance(error, InsufficientAuthentication):
             return ((WWW_AUTHENTICATE_HEADER, self._step_up_challenge(error)),)
-        if isinstance(error, InvalidCredentials):
-            return tuple(INVALID_TOKEN_CHALLENGE.items())
-        if status is HTTPStatus.UNAUTHORIZED:
-            return tuple(BEARER_CHALLENGE.items())
+        if isinstance(error, InvalidCredentials) and error.www_authenticate is not None:
+            return ((WWW_AUTHENTICATE_HEADER, error.www_authenticate),)
         if isinstance(error, RateLimited):
             return ((RETRY_AFTER_HEADER, str(error.retry_after)),)
         return ()
@@ -304,7 +302,7 @@ class HttpErrorMapper:
             params.append(f'max_age="{error.max_age}"')
         if error.acr_values:
             params.append(f'acr_values="{" ".join(error.acr_values)}"')
-        return f"{BEARER_CHALLENGE[WWW_AUTHENTICATE_HEADER]} {', '.join(params)}"
+        return f"{DEFAULT_WWW_AUTHENTICATE} {', '.join(params)}"
 
 
 class _Misdeclared(Exception):

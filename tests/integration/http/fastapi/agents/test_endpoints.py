@@ -239,6 +239,7 @@ _REFUSED_HEADERS = {SUBJECT_HEADER: " "}
 _JWT = jwt_test_auth()
 _EXPIRED_TOKEN = {"authorization": f"Bearer {_JWT.token('ada', ttl_seconds=-3600)}"}
 _INVALID_TOKEN = 'Bearer error="invalid_token"'
+_HEADER_CHALLENGE = 'ApiKey header="X-Subject"'
 _KEYS_DOWN = FailingAuthenticator(AuthenticationUnavailable("keys down"))
 _ADA = make(
     Identity, subject="ada", attributes={"email": "ada@example.com"}, mechanism="test-header"
@@ -251,13 +252,13 @@ class TestAgentLock:
     @pytest.mark.parametrize(
         ("allow_anonymous", "headers", "answer"),
         [
-            pytest.param(False, _REFUSED_HEADERS, (401, _INVALID_TOKEN, 1, []), id="private"),
+            pytest.param(False, _REFUSED_HEADERS, (401, _HEADER_CHALLENGE, 1, []), id="private"),
             pytest.param(False, _ADA_HEADERS, (200, None, 1, [_ADA]), id="private-verified-caller"),
             pytest.param(True, {}, (200, None, 1, [ANONYMOUS]), id="anonymous-allowed"),
             pytest.param(
                 True,
                 _REFUSED_HEADERS,
-                (401, _INVALID_TOKEN, 1, []),
+                (401, _HEADER_CHALLENGE, 1, []),
                 id="anonymous-allowed-refused-credential",
             ),
             pytest.param(

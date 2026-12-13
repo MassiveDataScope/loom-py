@@ -1017,14 +1017,17 @@ class TestResponseProtocol:
         """Authentication precedes the protocol, so it answers outside it.
 
         ``require_caller`` asks the lock every private route asks: the answer
-        is an HTTP status with the bearer challenge, never a JSON-RPC envelope.
+        is an HTTP status with the mechanism's challenge, outside the JSON-RPC envelope.
         """
         async with agent_app() as served:
             response = await served.client.post(
                 f"{A2A_PREFIX}/{AGENT}", json=A2AMessage("message/send").body()
             )
 
-        assert (response.status_code, response.headers["www-authenticate"]) == (401, "Bearer")
+        assert (response.status_code, response.headers["www-authenticate"]) == (
+            401,
+            'ApiKey header="X-Subject"',
+        )
         assert "jsonrpc" not in response.text
 
     async def test_an_open_agent_refuses_an_expired_token(self, agent_app: AgentAppFactory) -> None:

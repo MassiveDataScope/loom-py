@@ -67,6 +67,7 @@ class AcmeKeys:
 
     name = "acme-key"
     provides_roles = True
+    www_authenticate = "Bearer"
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         key = credentials.header(KEY_HEADER)

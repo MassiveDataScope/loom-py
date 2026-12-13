@@ -18,6 +18,7 @@ class RefusingAuthenticator:
 
     name = "never"
     provides_roles = False
+    www_authenticate = "Bearer"
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         del credentials
@@ -35,7 +36,10 @@ class HeaderAuthenticator:
     name = "test-header"
     provides_roles = True
 
-    def __init__(self) -> None:
+    www_authenticate = 'ApiKey header="X-Subject"'
+
+    def __init__(self, *, refusal_challenge: str | None = None) -> None:
+        self._refusal_challenge = refusal_challenge
         self.seen: list[RequestCredentials] = []
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
@@ -44,7 +48,9 @@ class HeaderAuthenticator:
         if subject is None:
             return None
         if not subject.strip():
-            raise InvalidCredentials()
+            if self._refusal_challenge is None:
+                raise InvalidCredentials()
+            raise InvalidCredentials(www_authenticate=self._refusal_challenge)
         roles = tuple(role for role in (credentials.header(ROLES_HEADER) or "").split(",") if role)
         return make(
             Identity,
@@ -59,6 +65,7 @@ class AcceptingAuthenticator:
     """Accepts every caller as *identity*, whatever the request carries."""
 
     name = "accepting"
+    www_authenticate = "Bearer"
 
     def __init__(self, identity: Identity, *, provides_roles: bool = True) -> None:
         self._identity = identity
@@ -74,6 +81,7 @@ class FailingAuthenticator:
 
     name = "failing"
     provides_roles = True
+    www_authenticate = "Bearer"
 
     def __init__(self, error: Exception) -> None:
         self._error = error
@@ -90,6 +98,10 @@ class RecordingAuthenticator:
         self.name = mechanism.name
         self.provides_roles = mechanism.provides_roles
         self.seen: list[str] = []
+
+    @property
+    def www_authenticate(self) -> str:
+        return self._mechanism.www_authenticate
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         self.seen.append(credentials.path)

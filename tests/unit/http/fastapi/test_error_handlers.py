@@ -30,6 +30,7 @@ from tests.helpers.loggers import CapturedLog
 from tests.helpers.served_error import ServedError
 from tests.unit.http.error_doubles import (
     FIXED_500,
+    DeclaredError,
     InvalidStatus,
     NonMappingDetail,
     OverridesEntity,
@@ -158,6 +159,21 @@ class TestHttpExceptionFixedMessage:
 
 
 class TestRawAsgiReply:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            DeclaredError(401, message="sign in"),
+            CodedError("Step up.", code="insufficient_authentication"),
+        ],
+        ids=["declared-401", "custom-insufficient-authentication"],
+    )
+    def test_a_mapped_401_without_an_explicit_challenge_gets_the_default(
+        self, served_error: ServedError, error: CodedError
+    ) -> None:
+        reply = served_error.get(error)
+
+        assert (reply.status_code, reply.headers.get("www-authenticate")) == (401, "Bearer")
+
     @pytest.mark.parametrize(("error", "status", "challenge", "keys", "body"), _CASES)
     def test_status_headers_and_body_bytes_stay_the_same(
         self,
@@ -201,7 +217,9 @@ class TestHandlerObservation:
         assert seen.status_code == status
         assert [(type(key).__name__, str(key)) for key in seen.detail] == list(keys)
         assert {str(key): value for key, value in seen.detail.items()} == json.loads(body)["detail"]
-        assert seen.headers == (dict([challenge]) if challenge else None)
+        assert seen.headers == (
+            dict([challenge]) if challenge and type(error) is not Unauthenticated else None
+        )
         assert seen.__cause__ is error
 
     def test_a_public_detail_changing_the_trace_id_is_seen_in_the_detail(

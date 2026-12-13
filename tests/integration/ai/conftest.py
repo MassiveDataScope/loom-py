@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 import msgspec
 import pytest
-from fastapi import FastAPI
+import yaml
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from loom.ai.abc import AgentEngine
 from loom.ai.compiler import AgentCompiler, AgentPlan, CompiledMcpCapability
@@ -27,13 +29,22 @@ from loom.core.di import LoomContainer
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
+from loom.core.errors import Unauthenticated
 from loom.core.identity import Identity
 from loom.core.model.redaction import RedactedMap
+from loom.core.observability.observability import Observability
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.stores.sql.config import SqlEndpointConfig
 from loom.core.use_case.registry import UseCaseRegistry
+from loom.http.auth.abc import Authenticator
+from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.fastapi.app import create_app
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.runtime import FastAPIRuntime
-from loom.testing import make
+from loom.http.fastapi.sql.endpoints import SqlEndpoint
+from loom.serverless.aws.lambda_ import LambdaRuntime
+from loom.testing import LambdaTestClient, make
+from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.agent_apps import (
     AgentHostFactory,
     EngineHostFactory,
@@ -61,6 +72,106 @@ from tests.helpers.agents import (
     scripted_plan,
 )
 from tests.helpers.ai import ScriptedEngine, make_ai_config
+from tests.helpers.authenticators import SUBJECT_HEADER, HeaderAuthenticator
+from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
+
+_CHALLENGE_ROUTES = """
+
+from loom.core.errors import InsufficientAuthentication, Unauthenticated
+from loom.http.auth.errors import InvalidCredentials
+from loom.testing import make
+
+
+class ChallengeFailure(UseCase[ConfigRecord, str]):
+    async def execute(self, kind: str) -> str:
+        errors = {
+            "use-case": Unauthenticated(),
+            "credentials": InvalidCredentials(),
+            "step-up": InsufficientAuthentication("Step up.", max_age=300, acr_values=("urn:mfa",)),
+        }
+        raise errors[kind]
+
+
+class ChallengeRoutes(RestInterface[str]):
+    prefix = "/challenge"
+    routes = (make(RestRoute, use_case=ChallengeFailure, method="GET", path="/{kind}"),)
+"""
+
+
+@pytest.fixture
+def challenge_client(
+    ai_project: AiProjectWriter, mechanism: str, surface: str
+) -> Iterator[tuple[TestClient | LambdaTestClient, dict[str, str], dict[str, str]]]:
+    """Serve the named adapter with credentials for both verification outcomes."""
+    authenticator: Authenticator | None
+    valid: dict[str, str]
+    refused: dict[str, str]
+    if mechanism == "jwt":
+        jwt = jwt_test_auth()
+        authenticator = JwtAuthenticator(jwt.config)
+        valid = {"Authorization": f"Bearer {jwt.token('reader')}"}
+        refused = {"Authorization": "Bearer malformed"}
+    elif mechanism == "none":
+        authenticator, valid, refused = None, {}, {}
+    else:
+        challenge = 'ApiKey error="invalid_key"' if mechanism == "explicit-refusal" else None
+        authenticator = HeaderAuthenticator(refusal_challenge=challenge)
+        valid, refused = {SUBJECT_HEADER: "reader"}, {SUBJECT_HEADER: " "}
+
+    served_agents = (
+        {
+            "endpoints": {AGENT: {"enabled": True, "auth": "identity"}},
+            "a2a": {"base_url": "https://agents.example.com", "expose": [AGENT]},
+        }
+        if surface in {"agents", "a2a"}
+        else {}
+    )
+    path = ai_project(
+        {AGENT: {}},
+        rest={"auth": {"custom": True}, "health_public": False} if authenticator else {},
+        **served_agents,
+    )
+    config = Path(path)
+    [package] = yaml.safe_load(config.read_text())["app"]["packages"]
+    with (config.parent / package / "__init__.py").open("a", encoding="utf-8") as source:
+        source.write(_CHALLENGE_ROUTES)
+
+    if surface.startswith("lambda"):
+        handler = compose_app(
+            path, runtime=LambdaRuntime(authenticator=authenticator), environment="test"
+        )
+        try:
+            with LambdaTestClient(handler) as client:
+                yield client, valid, refused
+        finally:
+            handler.close()
+        return
+
+    app = compose_app(path, runtime=FastAPIRuntime(authenticator=authenticator), environment="test")
+    if surface.startswith("sql"):
+        endpoint = make(SqlEndpointConfig, enabled=True, auth="external")
+        connection = make_connection_config(sql_endpoint=endpoint, allowed_roles=())
+        executor = FakeSqlExecutor(error=Unauthenticated())
+        make(
+            SqlEndpoint,
+            name="analytics",
+            connection=connection,
+            service=executor.query_service(make_sql_config(analytics=connection)),
+            observability=Observability.noop(),
+            bound_mechanism=None,
+            auth=make(ResolvedAuth, authenticator=authenticator, jwt_config=None),
+        ).mount_on(app)
+
+    @app.get("/raw/fastapi/{status}")
+    async def raw_fastapi(status: int, header: str = "") -> None:
+        raise HTTPException(status, headers={header: "Basic"} if header else None)
+
+    @app.get("/raw/starlette/{status}")
+    async def raw_starlette(status: int, header: str = "") -> None:
+        raise StarletteHTTPException(status, headers={header: "Basic"} if header else None)
+
+    with TestClient(app) as client:
+        yield client, valid, refused
 
 
 class _CloseGate(asyncio.Event):
