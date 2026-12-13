@@ -56,8 +56,10 @@ from tests.unit.http.fastapi.rest.doubles import (
     MountedEndpoints,
     NamedPayload,
     PathInterface,
+    PathValues,
     QueryLog,
     RecordingFactory,
+    RefusedDeclaration,
     RefusedRunInterface,
     RestClient,
     Whoami,
@@ -140,10 +142,7 @@ def path_interface(interface_for: InterfaceFor) -> PathInterface:
     return declare
 
 
-@pytest.fixture
-def refused_path_config(fixture_project: ProjectFactory) -> str:
-    return fixture_project(
-        source="""from typing import Any
+_PATH_ITEM_SOURCE = """from typing import Any
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
@@ -155,18 +154,55 @@ class PathItem(UseCase[Any, str]):
 class PathItemInterface(RestInterface[str]):
     prefix = "/items"
     routes = (make(RestRoute, use_case=PathItem, method="GET", path="/{item_id}"),)
-""",
-        rest=NO_DOCS,
+"""
+
+_SHELF_ROUTE = {
+    "use_case": f"{PathValues.__module__}:PathValues",
+    "method": "GET",
+    "path": "/{shelf:int}",
+}
+
+_REFUSED_DECLARATIONS = {
+    "python-annotation": RefusedDeclaration(
+        source=_PATH_ITEM_SOURCE,
+        interfaces={},
+        served="PathItemInterface",
+        refusal=(
+            "PathItemInterface: route (GET, '/{item_id}'): path parameter 'item_id' "
+            "is annotated list[int]"
+        ),
+    ),
+    "yaml-grammar": RefusedDeclaration(
+        source=None,
+        interfaces={"shelves": {"prefix": "/shelves", "routes": [_SHELF_ROUTE]}},
+        served="shelvesRestInterface",
+        refusal=(
+            "shelvesRestInterface: route (GET, '/{shelf:int}'): placeholder '{shelf:int}' "
+            "of path '/{shelf:int}' is not a parameter name"
+        ),
+    ),
+}
+
+
+@pytest.fixture(params=list(_REFUSED_DECLARATIONS))
+def refused_declaration(
+    request: pytest.FixtureRequest, fixture_project: ProjectFactory
+) -> tuple[str, str]:
+    declaration = _REFUSED_DECLARATIONS[request.param]
+    config = fixture_project(
+        source=declaration.source,
+        rest={**NO_DOCS, "interfaces": declaration.interfaces},
         sections={
             "checks": {"silenced": ["loom.cursors.E001", "loom.rest.E001"]},
             "lambda": {
                 "handler": "entry.handler",
                 "functions": {
-                    "api": {"trigger": {"source": "http", "interfaces": ["PathItemInterface"]}}
+                    "api": {"trigger": {"source": "http", "interfaces": [declaration.served]}}
                 },
             },
         },
     )
+    return config, declaration.refusal
 
 
 @pytest.fixture

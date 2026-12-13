@@ -342,11 +342,23 @@ class RouteBinding:
             is_locked=authenticates and not compiled_route.route.public,
         )
 
+    def request_name(self) -> str:
+        """Return the keyword FastAPI passes the request under.
+
+        It is ``request``, underscored until no path parameter has the name,
+        so a placeholder named ``request`` still reaches ``execute``.
+        """
+        taken = {parameter.name for parameter in self.compiled_route.path_parameters}
+        name = "request"
+        while name in taken:
+            name = f"_{name}"
+        return name
+
     def signature(self) -> inspect.Signature:
-        """Expose ``request`` plus every path parameter so FastAPI validates them."""
+        """Expose the request plus every path parameter so FastAPI validates them."""
         sig_params = [
             inspect.Parameter(
-                "request", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=Request
+                self.request_name(), inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=Request
             )
         ]
         sig_params.extend(
@@ -381,10 +393,10 @@ class RouteBinding:
             self.compiled_route.full_path, is_locked=self.is_locked
         )
 
-    def params(self, request: Request, path_kwargs: Mapping[str, Any]) -> dict[str, Any]:
+    def params(self, request: Request, path_values: Mapping[str, Any]) -> dict[str, Any]:
         """Return the ``execute`` parameters the request binds."""
         params: dict[str, Any] = {
-            parameter.name: path_kwargs[parameter.name]
+            parameter.name: path_values[parameter.name]
             for parameter in self.compiled_route.path_parameters
         }
         if self.declared_query is not None:
@@ -579,16 +591,19 @@ class RouteHandler:
             ``handle_<UseCase>`` name.
         """
 
-        async def endpoint(request: Request, **path_kwargs: Any) -> Response:
-            return await self(request, **path_kwargs)
+        request_name = self._binding.request_name()
+
+        async def endpoint(**values: Any) -> Response:
+            request = values.pop(request_name)
+            return await self(request, values)
 
         served: Any = endpoint
         served.__signature__ = self._binding.signature()
         served.__name__ = f"handle_{self._binding.use_case_type.__name__}"
         return endpoint
 
-    async def __call__(self, request: Request, **path_kwargs: Any) -> Response:
-        """Serve one request.
+    async def __call__(self, request: Request, path_values: Mapping[str, Any]) -> Response:
+        """Serve one request whose path bound *path_values*, keyed by placeholder name.
 
         Raises:
             HTTPException: For refusals, mapped loom errors and caller
@@ -596,7 +611,7 @@ class RouteHandler:
             BodyTooLarge: When the body exceeds the configured limit.
         """
         try:
-            return await self._execute(request, path_kwargs)
+            return await self._execute(request, path_values)
         except HTTPException:
             raise
         except BodyTooLarge:
@@ -613,7 +628,7 @@ class RouteHandler:
             )
             return MsgspecJSONResponse.internal_error()
 
-    async def _execute(self, request: Request, path_kwargs: Mapping[str, Any]) -> Response:
+    async def _execute(self, request: Request, path_values: Mapping[str, Any]) -> Response:
         binding = self._binding
         compiled_route = binding.compiled_route
         status_code = compiled_route.route.status_code
@@ -628,7 +643,7 @@ class RouteHandler:
             read_only=compiled_route.read_only,
         ):
             self._authorize(identity)
-            params = binding.params(request, path_kwargs)
+            params = binding.params(request, path_values)
             payload = await binding.payload(request)
             try:
                 result = await self._executor.run(

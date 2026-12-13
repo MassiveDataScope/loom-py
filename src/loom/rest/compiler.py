@@ -410,13 +410,14 @@ class _RouteSettings:
 
     def __init__(
         self,
-        route: RestRoute,
+        keyed: KeyedRoute,
         interface: type[RestInterface[Any]],
         defaults: RestApiDefaults,
         plan: ExecutionPlan,
         where: str,
     ) -> None:
-        self._route = route
+        route = keyed.route
+        self._path_names = frozenset(parameter.name for parameter in keyed.path_parameters)
         self._plan = plan
         self._where = where
         self.takes_query_spec = any(
@@ -460,9 +461,7 @@ class _RouteSettings:
         except ValueError as exc:
             raise InterfaceCompilationError(f"{self._where}: {exc}") from exc
         clashes = [
-            f.name
-            for f in fields
-            if f.name == QueryParam.PROFILE or f"{{{f.name}}}" in self._route.path
+            f.name for f in fields if f.name == QueryParam.PROFILE or f.name in self._path_names
         ]
         if clashes:
             raise InterfaceCompilationError(
@@ -542,7 +541,7 @@ class RestInterfaceCompiler:
                 "did not compile: declare it in a package app.packages scans."
             )
         result_type, created_type = keyed.signature.result_types
-        settings = _RouteSettings(route, interface, self._defaults, plan, where)
+        settings = _RouteSettings(keyed, interface, self._defaults, plan, where)
         columns = _ColumnPolicy(
             where=where,
             path=mounted.full_path,

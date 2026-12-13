@@ -110,6 +110,23 @@ class PathInterface(Protocol):
     def __call__(self, annotation: object, *, name: str = ...) -> type[RestInterface[Any]]: ...
 
 
+class PathValues(UseCase[Any, dict[str, Any]]):
+    """Answer the path values its route bound, by placeholder name."""
+
+    async def execute(self, **values: Any) -> dict[str, Any]:
+        return values
+
+
+@dataclass(frozen=True, slots=True)
+class RefusedDeclaration:
+    """A project whose *served* interface declares a route loom refuses with *refusal*."""
+
+    source: str | None
+    interfaces: dict[str, Any]
+    served: str
+    refusal: str
+
+
 class EntryClient(Protocol):
     """A client of the entries route served by *use_case*, answering failures as responses."""
 
