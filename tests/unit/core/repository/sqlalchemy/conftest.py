@@ -2,16 +2,17 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Any, Protocol, cast
 
 import msgspec
 import pytest
-from sqlalchemy import event
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.orm import Session
 
 from loom.composition import Application
 from loom.core.model import BaseModel, Field, Integer
@@ -27,7 +28,9 @@ from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.session_settings import SessionSettings, install_session_settings
 from loom.stores.sqlalchemy.transactional import transactional
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 from loom.testing import make
 from tests.helpers.composition import SQLITE_STORE, Serving, composition_project, store_context
 from tests.helpers.persistence import SessionManagerAt, build_backend
@@ -61,6 +64,26 @@ from ._doubles import (
 class _DummyModel(BaseModel):
     __tablename__ = "dummies"
     id: Annotated[int, Integer, Field(primary_key=True, autoincrement=True)] = msgspec.UNSET
+
+
+@pytest.fixture
+def sqlite_engine() -> Iterator[Engine]:
+    """Keep the in-memory database available until the test finishes."""
+    engine = create_engine("sqlite://")
+    yield engine
+    engine.dispose()
+
+
+@pytest.fixture
+def settings_session(sqlite_engine: Engine) -> Callable[[SessionSettings], Session]:
+    """Open a session with its own settings listener."""
+
+    def build(provider: SessionSettings) -> Session:
+        session_class = type("SettingsSession", (Session,), {})
+        install_session_settings(session_class, provider)
+        return session_class(sqlite_engine)
+
+    return build
 
 
 class MockSessionManager:
@@ -330,12 +353,18 @@ class SQLAlchemyWiringAt(Protocol):
 
 
 @pytest.fixture
-def sqlalchemy_wiring_at() -> SQLAlchemyWiringAt:
-    def wire(url: str, *models: type[BaseModel], **schema: object) -> StoreWiring:
-        ctx = store_context({**SQLITE_STORE, "url": url, "schema": schema})
-        return build_backend(SQLAlchemyStorePlugin(), ctx, models)
+async def sqlalchemy_wiring_at() -> AsyncIterator[SQLAlchemyWiringAt]:
+    """Build SQLAlchemy wiring and close every manager at teardown."""
+    async with AsyncExitStack() as cleanup:
 
-    return wire
+        def wire(url: str, *models: type[BaseModel], **schema: object) -> StoreWiring:
+            ctx = store_context({**SQLITE_STORE, "url": url, "schema": schema})
+            wiring = build_backend(SQLAlchemyStorePlugin(), ctx, models)
+            factory = cast(SQLAlchemyUnitOfWorkFactory, wiring.uow_factory)
+            cleanup.push_async_callback(factory._session_manager.close)
+            return wiring
+
+        yield wire
 
 
 ObservedApplicationAt = Callable[

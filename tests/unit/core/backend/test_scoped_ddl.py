@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from sqlalchemy import MetaData, Table, create_engine
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
 from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
@@ -292,14 +293,10 @@ class AcmeDdlLedger(BaseModel, RowScoped):
 
 class TestScopedListeners:
     def test_listeners_emit_only_on_postgres(self) -> None:
-        metadata = _metadata()
-        compile_all(AcmeDdlLedger, metadata=metadata)
-        engine = create_engine("sqlite://")
-
-        metadata.create_all(engine)
-
-        with engine.connect() as connection:
-            assert "ledger" in engine.dialect.get_table_names(connection)
+        metadata = _metadata_of(AcmeDdlLedger)
+        with create_engine("sqlite://", poolclass=NullPool).begin() as connection:
+            metadata.create_all(connection)
+            assert "ledger" in connection.dialect.get_table_names(connection)
         assert _ddl(metadata.tables["ledger"], "after_create")[0][0] == PROTECT
 
     def test_scoped_models_on_another_dialect_raise_unless_explicitly_allowed(self) -> None:
