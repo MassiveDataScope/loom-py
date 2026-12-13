@@ -68,6 +68,43 @@ an HTTP API, a worker for loom jobs, or a function run by EventBridge, S3,
 SNS or a schedule. See [Composition and lifecycle](composition.md) for
 `lambda.functions` and `LOOM__APP__ENTRY=<function>`.
 
+### Database connections on Lambda
+
+At Init, Loom's `LoopHost` creates one event loop per execution environment
+and opens the application on it. The HTTP handler reuses that loop across
+warm invocations, runs Mangum with `lifespan="off"`, and waits for inline jobs
+before returning its response.
+See [`LoopHost`](https://github.com/MassiveDataScope/loom-py/blob/776bd2bf527b2cae3aa4310f042dc412c758329c/src/loom/composition/host.py#L151-L203)
+and [`LambdaHTTPHandler`](https://github.com/MassiveDataScope/loom-py/blob/776bd2bf527b2cae3aa4310f042dc412c758329c/src/loom/serverless/aws/lambda_/triggers/http.py#L111-L189).
+
+For each SQLAlchemy store with a queue pool, `LAMBDA_PROFILE` defaults to
+`size: 1`, `max_overflow: 0`, `timeout_s: 10`, `recycle_s: 300`, and
+`pre_ping: true`. The timeout is how long an operation can wait for a free
+connection. Settings in `stores.<name>.pool` override these defaults per key.
+See [`LAMBDA_PROFILE`](https://github.com/MassiveDataScope/loom-py/blob/776bd2bf527b2cae3aa4310f042dc412c758329c/src/loom/core/stores/profile.py#L146-L151)
+and [`SessionManager.build`](https://github.com/MassiveDataScope/loom-py/blob/776bd2bf527b2cae3aa4310f042dc412c758329c/src/loom/stores/sqlalchemy/session_manager.py#L320-L369).
+
+Each store operation uses one session. It joins the invocation's session
+when the store is already enlisted. Otherwise it opens a session and closes
+it on exit. The connection pool can be reused across invocations.
+See [`SessionManager.operation_session`](https://github.com/MassiveDataScope/loom-py/blob/776bd2bf527b2cae3aa4310f042dc412c758329c/src/loom/stores/sqlalchemy/session_manager.py#L196-L280).
+
+With the default pool and a direct database connection, `N` concurrent
+execution environments can open up to `N` connections per store. Use
+Amazon RDS Proxy to pool connections on the database side, or set reserved
+concurrency based on the connection budget for your function.
+See [Lambda scaling](https://docs.aws.amazon.com/lambda/latest/dg/lambda-concurrency.html),
+[RDS Proxy](https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/rds-proxy-best-practices.usage-scenarios.html),
+and [reserved concurrency](https://docs.aws.amazon.com/lambda/latest/dg/configuration-concurrency.html).
+
+Lambda freezes the environment between invocations and thaws it if it is
+reused. The handler has no guaranteed shutdown window, and Lambda can close
+idle connections. See the [Lambda execution environment lifecycle](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtime-environment.html)
+and [Lambda best practices](https://docs.aws.amazon.com/lambda/latest/dg/best-practices.html).
+On checkout, `pre_ping` detects and replaces stale connections, and
+`recycle_s` replaces connections older than the configured age. See
+[SQLAlchemy disconnect handling](https://docs.sqlalchemy.org/en/20/core/pooling.html#dealing-with-disconnects).
+
 ### Agents and MCP on Lambda
 
 An `ai` section works on every trigger: `http`, `jobs`, `eventbridge`,
