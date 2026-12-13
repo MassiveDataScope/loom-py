@@ -17,6 +17,10 @@
 - **rest:** Reject simultaneous JWT and custom selectors during configuration decode, before
   stores build. `loom check --deploy` reports `loom.rest.E004` for conflicting REST or Lambda
   trigger selectors without resolving their secrets.
+- **rest:** `loom.rest.E001`, `E002`, `E003` and `E004` read each Lambda function's
+  `trigger.auth` from its own mapping, so a function whose name holds a dot is judged correctly.
+  A JWT trigger on `api.v1` that names neither `audience` nor `issuer` now reports `E002` and
+  `E003` under `lambda.functions.api.v1.trigger.auth`, where it reported `E001` before.
 - **rest:** `RestDeclaration` holds the planned auth and SQL configuration and exposes resolved
   `auth` and `sql` only after composition. It is mutable and no longer hashable.
   `SqlExposure.from_config` is removed. Use `Project.sql_config` to read the SQL section, decoded

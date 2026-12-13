@@ -246,8 +246,9 @@ The order is fixed; no runtime reorders it:
    jobs does not load the worker.
 9. When the recipe hosts agents and an `ai` section exists, build the agent
    runtime and verify the `Agent()` and `Mcp()` markers.
-10. Verify every use case's dependencies (`UseCaseFactory.verify()`) and seal the container.
-11. Run the recipe's optional `after_seal` callback with the sealed container.
+10. Seal the container. A lenient recipe stops checking here; any other compiles
+    every use case and job and verifies their dependencies (`UseCaseFactory.verify()`).
+11. Run the recipe's optional `after_seal` callback with the sealed container, lenient or not.
     HTTP runtimes resolve authentication and validate any SQL endpoint exposure here.
 12. Gather application resources, including the resources declared by installers.
 13. Hand the application to the runtime: `runtime.mount(application)`.

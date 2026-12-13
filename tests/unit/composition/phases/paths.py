@@ -8,7 +8,6 @@ fake repository; the standalone ones take the use cases and modules directly.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -25,6 +24,7 @@ from loom.core.discovery.base import AppComponents
 from loom.core.environment import Environment
 from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.composition import composition_project
+from tests.helpers.extras import without_extra
 from tests.helpers.jobs import BROKER
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.unit.composition.phases.components import (
@@ -256,8 +256,7 @@ def refusal(
     directory = tmp_path / path
     directory.mkdir()
     with pytest.MonkeyPatch.context() as monkeypatch:
-        for module in hidden_modules:
-            monkeypatch.setitem(sys.modules, module, None)
+        without_extra(monkeypatch, hidden_modules, ())
         try:
             paths[path](composition, directory, monkeypatch)
         except Exception as error:  # noqa: BLE001 - the refusal is what the caller records

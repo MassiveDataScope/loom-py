@@ -539,6 +539,7 @@ class RestDeclaration:
         auth_cfg = (
             rest_cfg.auth if auth_section is None else ctx.section(auth_section, RestAuthConfig)
         )
+        sql_config = project.sql_config
         routes = discovery.RestRoutes(project)
         declared = cls(
             name=project.app.name,
@@ -547,7 +548,7 @@ class RestDeclaration:
             checks=project.checks,
             metrics=metrics,
             routes=routes.select_routes(select_interfaces),
-            sql_config=project.sql_config,
+            sql_config=sql_config,
             middleware=middleware,
             authenticator=authenticator,
         )

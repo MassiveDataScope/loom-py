@@ -62,10 +62,6 @@ class CompositionErrorCode(IssueCode):
         "RUNTIME_ALREADY_COMPOSED",
         Template("one runtime instance composes one application; create another runtime"),
     )
-    RESOLVED_AFTER_SEAL = (
-        "RESOLVED_AFTER_SEAL",
-        Template("{component} is resolved after the container is sealed; compose it first"),
-    )
     RUNTIME_ALREADY_MOUNTED = (
         "RUNTIME_ALREADY_MOUNTED",
         Template("{component}.mount serves one application per recipe; create another runtime"),
@@ -73,6 +69,10 @@ class CompositionErrorCode(IssueCode):
     RUNTIME_RECIPE_MISSING = (
         "RUNTIME_RECIPE_MISSING",
         Template("{component}.mount needs the recipe it declared; call recipe first"),
+    )
+    RESOLVED_AFTER_SEAL = (
+        "RESOLVED_AFTER_SEAL",
+        Template("{component} is resolved after the container is sealed; compose it first"),
     )
     HOST_ALREADY_STARTED = (
         "HOST_ALREADY_STARTED",

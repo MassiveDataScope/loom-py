@@ -14,6 +14,7 @@ from prometheus_client import CollectorRegistry
 from starlette.middleware.cors import CORSMiddleware
 
 from loom.core.config import ConfigContext
+from loom.core.di.container import LoomContainer
 from loom.core.observability.config import PrometheusObservabilityConfig
 from loom.http.asgi import BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http.auth.config import RestAuthConfig
@@ -27,12 +28,7 @@ from loom.http.fastapi.runtime import (
 from loom.prometheus.middleware import PrometheusMiddleware
 from loom.rest.selection import RouteSelection
 from loom.testing import make
-from tests.helpers.composition import (
-    NO_DOCS,
-    ProjectFactory,
-    composition_project,
-    resolve_after_seal,
-)
+from tests.helpers.composition import NO_DOCS, ProjectFactory, composition_project
 from tests.unit.http.doubles import JwtSection
 
 _PUBLIC_METRICS_WARNING = (
@@ -44,7 +40,7 @@ _PUBLIC_METRICS_WARNING = (
 
 class TestRequestObservabilityStack:
     @staticmethod
-    def _declaration(cors: CorsConfig | None = None) -> RestDeclaration:
+    def _declaration(container: LoomContainer, cors: CorsConfig | None = None) -> RestDeclaration:
         declaration = make(
             RestDeclaration,
             rest=make(RestConfig, cors=cors),
@@ -56,19 +52,25 @@ class TestRequestObservabilityStack:
             routes=make(RouteSelection),
             sql_config=None,
         )
-        resolve_after_seal(declaration)
+        declaration.resolve_auth(container)
         return declaration
 
-    def test_the_request_stack_always_mounts_the_trace_middleware(self) -> None:
+    def test_the_request_stack_always_mounts_the_trace_middleware(
+        self, sealed_container: LoomContainer
+    ) -> None:
         app = FastAPI()
 
-        self._declaration().mount_request_stack(app)
+        self._declaration(sealed_container).mount_request_stack(app)
 
         assert TraceIdMiddleware in [m.cls for m in app.user_middleware]
 
-    def test_the_request_stack_mounts_metrics_between_cors_and_tracing(self) -> None:
+    def test_the_request_stack_mounts_metrics_between_cors_and_tracing(
+        self, sealed_container: LoomContainer
+    ) -> None:
         app = FastAPI()
-        declared = self._declaration(make(CorsConfig, allow_origins=("https://app.example",)))
+        declared = self._declaration(
+            sealed_container, make(CorsConfig, allow_origins=("https://app.example",))
+        )
 
         declared.mount_request_stack(app, scrape_app=app)
 

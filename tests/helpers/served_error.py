@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from loom.core.config import ConfigContext
+from loom.core.di.container import LoomContainer
 from loom.core.errors import CodedError
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
@@ -18,7 +19,7 @@ from loom.rest.model import RestInterface, RestRoute
 from loom.testing import HttpTestHarness
 from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.asgi import TRACE_ID, AsgiRecorder, HttpExceptionRecorder, http_scope
-from tests.helpers.composition import composition_project, resolve_after_seal
+from tests.helpers.composition import composition_project
 
 _PATH = "/orders/1"
 
@@ -49,10 +50,10 @@ class ServedError:
 
     trace_id = TRACE_ID
 
-    def __init__(self) -> None:
+    def __init__(self, container: LoomContainer) -> None:
         config = ConfigContext.from_dict({"app": {"name": "served-error", "packages": [__name__]}})
         _, self._declaration = RestDeclaration.compose(composition_project(config))
-        resolve_after_seal(self._declaration)
+        self._declaration.resolve_auth(container)
 
     def app_raising(self, error: CodedError) -> TestClient:
         """Return the application, built for *error*."""
@@ -89,6 +90,6 @@ class ServedError:
 
 
 @pytest.fixture
-def served_error() -> ServedError:
+def served_error(sealed_container: LoomContainer) -> ServedError:
     """An application raising a given error, with its wire and handler observations."""
-    return ServedError()
+    return ServedError(sealed_container)

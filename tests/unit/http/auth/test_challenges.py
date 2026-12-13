@@ -21,7 +21,7 @@ from tests.helpers.authenticators import (
     LegacyAuthenticator,
 )
 
-_ENTRY_POINTS = {"mount": ConfigError, "middleware": InvalidValue, "refusal": InvalidValue}
+_ENTRY_POINTS = {"resolution": ConfigError, "middleware": InvalidValue, "refusal": InvalidValue}
 _INVALID = {
     "not-a-scheme": "=",
     "empty": "",
@@ -50,7 +50,7 @@ class TestChallengeValidation:
             for name, value in _INVALID.items()
         ]
         + [
-            pytest.param("mount", ConfigError, None, id="mount-none"),
+            pytest.param("resolution", ConfigError, None, id="resolution-none"),
             pytest.param("middleware", InvalidValue, None, id="middleware-none"),
         ],
     )
@@ -72,7 +72,9 @@ class TestChallengeValidation:
                 jwt_config=None,
             )
 
-    @pytest.mark.parametrize("entry_point", ("mount", "middleware"), ids=("mount", "middleware"))
+    @pytest.mark.parametrize(
+        "entry_point", ("resolution", "middleware"), ids=("resolution", "middleware")
+    )
     @pytest.mark.parametrize("value", _VALID)
     def test_entry_points_accept_valid_challenges(
         self,
