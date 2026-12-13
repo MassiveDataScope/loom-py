@@ -17,7 +17,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from loom.core.checks import CheckRun, ChecksEvent, DeployCheckError
+from loom.core.checks import ChecksEvent, DeployCheckError
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.config.overrides import load_application_config
@@ -25,11 +25,9 @@ from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.http.fastapi.app import create_app
 from loom.rest.checks import AUDIENCE_CHECK, AUTHENTICATION_CHECK, ISSUER_CHECK, SCHEMA_CHECK
-from loom.testing import make
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import NO_DOCS, rest_check_ids, signed_cursors, write_project
-from tests.helpers.deploy_checks import write_failing_check_module
-from tests.helpers.installed import environment_entry_points
+from tests.helpers.deploy_checks import DeployReportFactory, write_failing_check_module
 from tests.helpers.loggers import CapturedLog
 
 _CUSTOM_AUTH: dict[str, Any] = {**NO_DOCS, "auth": {"custom": True}}
@@ -41,18 +39,22 @@ _SILENCED_CURSOR_SIGNING = {"checks": {"silenced": [CURSOR_SIGNING_CHECK]}}
 
 
 class TestRestChecks:
-    def test_an_api_without_authentication_fails_e001(self) -> None:
-        assert rest_check_ids({"name": "demo", "rest": NO_DOCS}) == [AUTHENTICATION_CHECK]
+    def test_an_api_without_authentication_fails_e001(
+        self, deploy_report: DeployReportFactory
+    ) -> None:
+        assert rest_check_ids(deploy_report, {"name": "demo", "rest": NO_DOCS}) == [
+            AUTHENTICATION_CHECK
+        ]
 
-    def test_a_configured_jwt_section_passes_e001(self) -> None:
+    def test_a_configured_jwt_section_passes_e001(self, deploy_report: DeployReportFactory) -> None:
         jwt = {"secret_path": "${oc.env:UNSET_SECRET}", **_TOKEN_SCOPE}
         rest = {**NO_DOCS, "auth": {"jwt": jwt}}
 
-        assert rest_check_ids({"name": "demo", "rest": rest}) == []
+        assert rest_check_ids(deploy_report, {"name": "demo", "rest": rest}) == []
 
     @pytest.mark.parametrize("shared_jwt", [{"secret_path": "/k"}, None])
     def test_a_jwt_given_by_a_placeholder_fails_e001_whatever_it_resolves_to(
-        self, tmp_path: Path, shared_jwt: dict[str, str] | None
+        self, deploy_report: DeployReportFactory, tmp_path: Path, shared_jwt: dict[str, str] | None
     ) -> None:
         document = {
             "shared": {"jwt": shared_jwt},
@@ -61,11 +63,7 @@ class TestRestChecks:
         path = tmp_path / "app.yaml"
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
-        report = make(
-            CheckRun,
-            config=load_application_config(str(path)),
-            installed=environment_entry_points(),
-        ).run()
+        report = deploy_report(load_application_config(str(path)))
 
         assert AUTHENTICATION_CHECK in [r.id for r in report.results]
 
@@ -83,19 +81,23 @@ class TestRestChecks:
         with pytest.raises(ConfigError, match="LOOM__SHARED__JWT"):
             load_application_config(str(path))
 
-    def test_authentication_declared_as_custom_passes_e001(self) -> None:
-        assert rest_check_ids({"name": "demo", "rest": _CUSTOM_AUTH}) == []
+    def test_authentication_declared_as_custom_passes_e001(
+        self, deploy_report: DeployReportFactory
+    ) -> None:
+        assert rest_check_ids(deploy_report, {"name": "demo", "rest": _CUSTOM_AUTH}) == []
 
-    def test_custom_set_to_false_still_fails_e001(self) -> None:
+    def test_custom_set_to_false_still_fails_e001(self, deploy_report: DeployReportFactory) -> None:
         rest = {**NO_DOCS, "auth": {"custom": False}}
 
-        assert rest_check_ids({"name": "demo", "rest": rest}) == [AUTHENTICATION_CHECK]
+        assert rest_check_ids(deploy_report, {"name": "demo", "rest": rest}) == [
+            AUTHENTICATION_CHECK
+        ]
 
     @pytest.mark.parametrize(
         "auth", [{}, {"jwt": None}, {"custom": False}], ids=["empty", "null-jwt", "custom-false"]
     )
     def test_a_function_auth_replacing_the_api_one_with_none_fails_e001(
-        self, auth: dict[str, Any]
+        self, deploy_report: DeployReportFactory, auth: dict[str, Any]
     ) -> None:
         functions = {
             "public": {"trigger": {"source": "http", "interfaces": ["Orders"]}},
@@ -103,14 +105,14 @@ class TestRestChecks:
         }
         document = {"app": {"rest": _CUSTOM_AUTH}, "lambda": {"functions": functions}}
 
-        report = make(
-            CheckRun, config=ConfigContext.from_dict(document), installed=environment_entry_points()
-        ).run()
+        report = deploy_report(ConfigContext.from_dict(document))
 
         (result,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
         assert result.message.endswith("is set in lambda.functions.admin.trigger.auth.")
 
-    def test_a_function_auth_naming_a_mechanism_passes_e001(self) -> None:
+    def test_a_function_auth_naming_a_mechanism_passes_e001(
+        self, deploy_report: DeployReportFactory
+    ) -> None:
         trigger = {
             "source": "http",
             "interfaces": ["Admin"],
@@ -119,26 +121,24 @@ class TestRestChecks:
         functions = {"admin": {"trigger": trigger}}
         document = {"app": {"rest": _CUSTOM_AUTH}, "lambda": {"functions": functions}}
 
-        report = make(
-            CheckRun, config=ConfigContext.from_dict(document), installed=environment_entry_points()
-        ).run()
+        report = deploy_report(ConfigContext.from_dict(document))
 
         assert AUTHENTICATION_CHECK not in [r.id for r in report.results]
 
-    def test_the_default_documentation_urls_publish_the_schema(self) -> None:
+    def test_the_default_documentation_urls_publish_the_schema(
+        self, deploy_report: DeployReportFactory
+    ) -> None:
         rest = {"auth": {"jwt": {"secret_path": "/k", **_TOKEN_SCOPE}}}
 
-        assert rest_check_ids({"name": "demo", "rest": rest}) == [SCHEMA_CHECK]
+        assert rest_check_ids(deploy_report, {"name": "demo", "rest": rest}) == [SCHEMA_CHECK]
 
     @pytest.mark.parametrize("still_published", ["docs_url", "redoc_url", "openapi_url"])
-    def test_any_documentation_url_left_on_warns_naming_it(self, still_published: str) -> None:
+    def test_any_documentation_url_left_on_warns_naming_it(
+        self, deploy_report: DeployReportFactory, still_published: str
+    ) -> None:
         rest = {**NO_DOCS, still_published: "/somewhere", "auth": {"jwt": {"secret_path": "/k"}}}
 
-        report = make(
-            CheckRun,
-            config=ConfigContext.from_dict({"app": {"rest": rest}}),
-            installed=environment_entry_points(),
-        ).run()
+        report = deploy_report(ConfigContext.from_dict({"app": {"rest": rest}}))
 
         (result,) = [r for r in report.results if r.id == SCHEMA_CHECK]
         assert f"app.rest.{still_published}" in result.message
@@ -433,20 +433,33 @@ class TestUseCaseReceivesTheResolvedEnvironment:
 
 
 class TestAudienceAndIssuerChecks:
-    def test_a_jwt_without_audience_or_issuer_fails_both_checks(self) -> None:
+    def test_a_jwt_without_audience_or_issuer_fails_both_checks(
+        self, deploy_report: DeployReportFactory
+    ) -> None:
         rest = {**NO_DOCS, "auth": {"jwt": {"secret_path": "/k"}}}
 
-        assert rest_check_ids({"name": "d", "rest": rest}) == [AUDIENCE_CHECK, ISSUER_CHECK]
+        assert rest_check_ids(deploy_report, {"name": "d", "rest": rest}) == [
+            AUDIENCE_CHECK,
+            ISSUER_CHECK,
+        ]
 
-    def test_a_jwt_naming_both_passes(self) -> None:
+    def test_a_jwt_naming_both_passes(self, deploy_report: DeployReportFactory) -> None:
         jwt = {"secret_path": "/k", "audience": "api", "issuer": "${oc.env:ISSUER}"}
 
-        assert rest_check_ids({"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}}) == []
+        assert (
+            rest_check_ids(deploy_report, {"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}})
+            == []
+        )
 
-    def test_a_custom_authenticator_is_not_judged(self) -> None:
-        assert rest_check_ids({"name": "d", "rest": {**NO_DOCS, "auth": {"custom": True}}}) == []
+    def test_a_custom_authenticator_is_not_judged(self, deploy_report: DeployReportFactory) -> None:
+        assert (
+            rest_check_ids(
+                deploy_report, {"name": "d", "rest": {**NO_DOCS, "auth": {"custom": True}}}
+            )
+            == []
+        )
 
-    def test_a_lambda_function_jwt_is_judged_too(self) -> None:
+    def test_a_lambda_function_jwt_is_judged_too(self, deploy_report: DeployReportFactory) -> None:
         jwt = {"secret_path": "/k", "audience": "api", "issuer": "gw"}
         function = {
             "trigger": {
@@ -457,6 +470,7 @@ class TestAudienceAndIssuerChecks:
         }
 
         ids = rest_check_ids(
+            deploy_report,
             {"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
             **{"lambda": {"functions": {"f": function}}},
         )

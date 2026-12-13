@@ -20,7 +20,7 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.testing import make
 from tests.helpers.composition import composition_project
-from tests.helpers.installed import environment_entry_points
+from tests.helpers.deploy_checks import DeployReportFactory
 from tests.helpers.lambda_jobs import jobs_trigger
 
 _JWT = {"secret_path": "${secrets:/acme/jwt}", "audience": "acme-api", "issuer": "acme-idp"}
@@ -73,16 +73,16 @@ def _lambda_with(function: dict[str, object]) -> dict[str, object]:
 
 class TestLambdaHttpParity:
     def test_check_requires_app_rest_for_a_lambda_http_function_as_start_up_does(
-        self, tmp_path: Path
+        self, deploy_report: DeployReportFactory, tmp_path: Path
     ) -> None:
         document = _lambda_with({"trigger": {"source": "http", "interfaces": ["x"]}})
         path = tmp_path / "app.yaml"
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
         checked = CheckedProject.load(str(path), environment="test")
-        started = make(
-            CheckRun, config=ConfigContext.from_dict(document), installed=environment_entry_points()
-        ).run(CheckScope(required=frozenset({"app.rest"})))
+        started = deploy_report(
+            ConfigContext.from_dict(document), scope=CheckScope(required=frozenset({"app.rest"}))
+        )
 
         assert _ids(checked.report) == _ids(started)
         assert "loom.rest.E001" in _ids(started)

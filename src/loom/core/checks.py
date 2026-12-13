@@ -247,23 +247,33 @@ class CheckSet:
         """Return a decorator registering a check that receives the run.
 
         Raises:
-            InvalidValue: When *check_id* is outside the id scheme or taken.
+            InvalidValue: When *check_id* is invalid or already registered. The
+                decorator also raises if the id is taken before it is applied.
         """
         if CHECK_ID.fullmatch(check_id) is None:
             raise InvalidValue(
                 "a check id must look like '<area>.<E|W><nnn>', e.g. 'loom.rest.E001'"
             )
-        if check_id in self._checks:
-            raise InvalidValue("a deploy check id is already registered")
+
+        def require_available() -> None:
+            if check_id in self._checks:
+                raise InvalidValue("a deploy check id is already registered")
+
+        require_available()
 
         def _register(check: RunCheck) -> RunCheck:
+            require_available()
             self._checks[check_id] = check
             return check
 
         return _register
 
     def register(self, check_id: str) -> Callable[[DeployCheck], DeployCheck]:
-        """Return a decorator registering a check of the configuration under *check_id*."""
+        """Return a decorator registering a check of the configuration under *check_id*.
+
+        Raises:
+            InvalidValue: As in :meth:`register_run_check`.
+        """
         store = self.register_run_check(check_id)
 
         def _register(check: DeployCheck) -> DeployCheck:
@@ -426,7 +436,11 @@ class ChecksConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
 
     @classmethod
     def written(cls, config: ConfigContext) -> ChecksConfig:
-        """Decode the section, raising ConfigError for placeholders or invalid values."""
+        """Decode the written checks section.
+
+        Raises:
+            ConfigError: When the section contains placeholders or invalid values.
+        """
         raw = config.raw("checks", {})
         if INTERPOLATION in repr(raw):
             raise ConfigError(
@@ -439,7 +453,11 @@ class ChecksConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
             raise ConfigError(f"the checks section is invalid: {exc}") from exc
 
     def import_modules(self) -> None:
-        """Import each listed module, raising ConfigError if it fails to import."""
+        """Import each listed module.
+
+        Raises:
+            ConfigError: When a listed module fails to import.
+        """
         for module in self.modules:
             try:
                 importlib.import_module(module)
@@ -449,7 +467,11 @@ class ChecksConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
                 ) from exc
 
     def silenced_ids(self) -> tuple[str, ...]:
-        """Return the written ids, raising ConfigError for ids outside the scheme."""
+        """Return the written silenced ids.
+
+        Raises:
+            ConfigError: When an id is outside the check id scheme.
+        """
         for entry in self.silenced:
             if CHECK_ID.fullmatch(entry) is None:
                 raise ConfigError(

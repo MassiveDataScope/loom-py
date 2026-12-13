@@ -18,6 +18,7 @@ from loom.core.config.entry_points import EntryPointGroup
 from loom.core.environment import Environment
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP
+from loom.testing import make
 from tests.helpers.composition import Serving, composition_project
 from tests.helpers.deploy_checks import (
     APP_WITH_AN_UNKNOWN_GROUP,
@@ -347,11 +348,10 @@ class TestEmptyGroupInLoomCheck:
 
         assert (found, CapturedLog(caplog, "loom.core.discovery.scanner").events) == (["Found"], [])
 
-    def test_the_warning_is_a_registered_check_set(self, installed: InstalledEntryPoints) -> None:
-        assert "app.entry_points" in installed.names(DEPLOY_CHECKS_GROUP)
-
     def test_a_hand_built_installed_set_does_not_add_w001(self, unknown_group_config: str) -> None:
-        checked = CheckedProject.load(unknown_group_config, installed=InstalledEntryPoints([]))
+        checked = CheckedProject.load(
+            unknown_group_config, installed=make(InstalledEntryPoints, entries=[])
+        )
 
         assert checked.report.results == ()
 
@@ -378,7 +378,7 @@ class TestEmptyGroupInLoomCheck:
     ) -> None:
         extension = EntryPoint("app.entry_points", BILLING.value, DEPLOY_CHECKS_GROUP)
         entries = (extension, DISCOVERY)
-        installed = InstalledEntryPoints(entries[index] for index in order)
+        installed = make(InstalledEntryPoints, entries=(entries[index] for index in order))
 
         checked = CheckedProject.load(unknown_group_config, installed=installed)
 

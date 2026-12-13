@@ -12,11 +12,9 @@ from typing import Any
 
 import pytest
 
-from loom.core.checks import CheckRun
 from loom.core.config import ConfigContext
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
-from loom.testing import make
-from tests.helpers.installed import environment_entry_points
+from tests.helpers.deploy_checks import DeployReportFactory
 
 _DATABASE = {"stores": {"default": {"backend": "sqlalchemy", "url": "${oc.env:DATABASE_URL}"}}}
 _MONGO = {
@@ -25,10 +23,8 @@ _MONGO = {
 _SIGNED = {"current_key_id": "2026-10", "keys": {"2026-10": {"env": "CURSOR_KEY_2026_10"}}}
 
 
-def _found(raw: dict[str, Any]) -> bool:
-    report = make(
-        CheckRun, config=ConfigContext.from_dict(raw), installed=environment_entry_points()
-    ).run()
+def _found(deploy_report: DeployReportFactory, raw: dict[str, Any]) -> bool:
+    report = deploy_report(ConfigContext.from_dict(raw))
     return any(result.id == CURSOR_SIGNING_CHECK for result in report.errors)
 
 
@@ -39,9 +35,11 @@ def _with_cursors(backend: dict[str, Any], cursors: dict[str, Any]) -> dict[str,
 
 class TestCursorSigningChecks:
     @pytest.mark.parametrize("backend", [_DATABASE, _MONGO], ids=["sqlalchemy", "mongo"])
-    def test_keys_signing_the_cursors_pass(self, backend: dict[str, Any]) -> None:
-        assert not _found(_with_cursors(backend, _SIGNED))
-        assert not _found(_with_cursors(backend, {"signing": "signed", **_SIGNED}))
+    def test_keys_signing_the_cursors_pass(
+        self, deploy_report: DeployReportFactory, backend: dict[str, Any]
+    ) -> None:
+        assert not _found(deploy_report, _with_cursors(backend, _SIGNED))
+        assert not _found(deploy_report, _with_cursors(backend, {"signing": "signed", **_SIGNED}))
 
     @pytest.mark.parametrize("backend", [_DATABASE, _MONGO], ids=["sqlalchemy", "mongo"])
     @pytest.mark.parametrize(
@@ -64,10 +62,12 @@ class TestCursorSigningChecks:
         ],
     )
     def test_cursors_not_signed_with_a_configured_key_fail(
-        self, backend: dict[str, Any], cursors: dict[str, Any]
+        self, deploy_report: DeployReportFactory, backend: dict[str, Any], cursors: dict[str, Any]
     ) -> None:
-        assert _found(_with_cursors(backend, cursors))
+        assert _found(deploy_report, _with_cursors(backend, cursors))
 
     @pytest.mark.parametrize("backend", [_DATABASE, _MONGO], ids=["sqlalchemy", "mongo"])
-    def test_a_store_without_cursor_settings_is_not_judged(self, backend: dict[str, Any]) -> None:
-        assert not _found(backend)
+    def test_a_store_without_cursor_settings_is_not_judged(
+        self, deploy_report: DeployReportFactory, backend: dict[str, Any]
+    ) -> None:
+        assert not _found(deploy_report, backend)

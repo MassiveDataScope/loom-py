@@ -5,6 +5,10 @@
 ## 💥 Breaking
 
 - **checks:** `CheckRun.run()`, `CheckRun.enforce()` and `ChecksConfig.written(config).silenced_ids()` replace `run_deploy_checks`, `enforce_deploy_checks` and `silenced_checks`. Register checks that need the run with `CheckSet.register_run_check` in place of `CompositionCheck`. `CheckSet.items()` and `add_to()` now expose callables that take a `CheckRun`.
+- **checks:** `CheckSet.register` and `register_run_check` reject a duplicate ID when the decorator stores its callable, even if both decorators were created before either was applied.
+- **checks:** The `code.function.name` field on `loom.checks.deploy_skipped`, `loom.checks.deploy_silenced` and `loom.checks.deploy_warned` changes from `enforce_deploy_checks` to `enforce`.
+- **auth:** `ResolvedAuth.require_deployed_claims(checks: CheckRun)` replaces `require_deployed_claims(ctx: ConfigContext, environment: Environment)`.
+- **discovery:** `loom.core.discovery.checks.EmptyEntryPointGroups` is removed. The `app.entry_points` deploy-check set owns `loom.discovery.W001`.
 - **discovery:** A hand-built `InstalledEntryPoints` emits `loom.discovery.W001` only if it includes loom's `app.entry_points` deploy-check entry.
 - **discovery:** `installed.with_entries(...)` replaces the W001 check set when given a `loom.deploy_checks` entry named `app.entry_points`.
 - **ai:** On a run or tool deadline, an engine that lets the cancellation
