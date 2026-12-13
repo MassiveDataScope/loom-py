@@ -28,7 +28,7 @@ class EagerApp:
     callback_sink: AcmeCallbackSink
 
 
-class _Record(BaseModel):
+class Record(BaseModel):
     __tablename__ = "records_celery_integration"
 
     id: int = ColumnField(primary_key=True, autoincrement=True)
@@ -52,39 +52,39 @@ class _DispatchRecordCommand(Command, frozen=True):
     should_fail: bool = False
 
 
-class _CreateRecordUseCase(UseCase[_Record, _Record]):
-    async def execute(self, cmd: _CreateRecordCommand = Input()) -> _Record:
-        return cast(_Record, await self.main_repo.create(cmd))
+class _CreateRecordUseCase(UseCase[Record, Record]):
+    async def execute(self, cmd: _CreateRecordCommand = Input()) -> Record:
+        return cast(Record, await self.main_repo.create(cmd))
 
 
-class _GetRecordByIdUseCase(UseCase[_Record, _Record]):
+class _GetRecordByIdUseCase(UseCase[Record, Record]):
     async def execute(
         self,
         record_id: int,
-        record: _Record = LoadById(_Record, by="record_id"),
-    ) -> _Record:
+        record: Record = LoadById(Record, by="record_id"),
+    ) -> Record:
         return record
 
 
-class _RenameRecordUseCase(UseCase[_Record, _Record]):
+class _RenameRecordUseCase(UseCase[Record, Record]):
     async def execute(
         self,
         record_id: int,
         cmd: _RenameRecordCommand = Input(),
-        record: _Record = LoadById(_Record, by="record_id"),
-    ) -> _Record:
+        record: Record = LoadById(Record, by="record_id"),
+    ) -> Record:
         updated = await self.main_repo.update(record.id, cmd)
         if updated is None:
             raise RuntimeError("record must exist before update")
-        return cast(_Record, updated)
+        return cast(Record, updated)
 
 
-class _LoadRecordByNameUseCase(UseCase[_Record, int]):
+class _LoadRecordByNameUseCase(UseCase[Record, int]):
     async def execute(
         self,
         cmd: _RecordLookupCommand = Input(),
-        record: _Record | None = Load(
-            _Record,
+        record: Record | None = Load(
+            Record,
             from_command="name",
             against="name",
             on_missing=OnMissing.RETURN_NONE,
@@ -94,11 +94,11 @@ class _LoadRecordByNameUseCase(UseCase[_Record, int]):
         return int(record.id) if record is not None else -1
 
 
-class _ExistsRecordByNameUseCase(UseCase[_Record, bool]):
+class _ExistsRecordByNameUseCase(UseCase[Record, bool]):
     async def execute(
         self,
         cmd: _RecordLookupCommand = Input(),
-        exists_record: bool = Exists(_Record, from_command="name", against="name"),
+        exists_record: bool = Exists(Record, from_command="name", against="name"),
     ) -> bool:
         del cmd
         return exists_record
@@ -202,7 +202,7 @@ class _AlwaysFailJob(Job[None]):
         raise RuntimeError("forced job failure")
 
 
-class _DispatchChildJobUseCase(UseCase[_Record, bool]):
+class _DispatchChildJobUseCase(UseCase[Record, bool]):
     def __init__(self, jobs: JobService) -> None:
         super().__init__()
         self._jobs = jobs
@@ -246,11 +246,11 @@ class _DispatchChildJobOrchestratorJob(Job[bool]):
         )
 
 
-class _RecordRepository(SQLAlchemyRepository[_Record, int]):
+class RecordRepository(SQLAlchemyRepository[Record, int]):
     pass
 
 
-_JOBS = (
+JOBS = (
     _CreateRecordViaUseCaseJob,
     _GetRecordViaLoadByIdJob,
     _RenameRecordViaLoadByIdJob,

@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable, Mapping
 
 import pytest
-from sqlalchemy import Engine, text
+from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -93,18 +93,14 @@ class TestSessionSettings:
         assert not manager.has_session_settings
 
     def test_a_provider_returning_none_lets_the_transaction_run_untouched(
-        self,
-        sqlite_engine: Engine,
-        settings_session_class: Callable[[SessionSettings], type[Session]],
+        self, settings_session: Callable[[SessionSettings], Session]
     ) -> None:
-        with settings_session_class(lambda: None)(sqlite_engine) as session:
+        with settings_session(lambda: None) as session:
             assert session.execute(text("SELECT 1")).scalar_one() == 1
             assert not session.connection().invalidated
 
     def test_a_savepoint_does_not_call_the_provider_again(
-        self,
-        sqlite_engine: Engine,
-        settings_session_class: Callable[[SessionSettings], type[Session]],
+        self, settings_session: Callable[[SessionSettings], Session]
     ) -> None:
         calls: list[int] = []
 
@@ -112,16 +108,14 @@ class TestSessionSettings:
             calls.append(1)
             return None
 
-        with settings_session_class(counting)(sqlite_engine) as session:
+        with settings_session(counting) as session:
             session.execute(text("SELECT 1"))
             with session.begin_nested():
                 session.execute(text("SELECT 1"))
         assert len(calls) == 1
 
     def test_a_raising_provider_invalidates_the_connection(
-        self,
-        sqlite_engine: Engine,
-        settings_session_class: Callable[[SessionSettings], type[Session]],
+        self, settings_session: Callable[[SessionSettings], Session]
     ) -> None:
         class ProviderError(RuntimeError):
             pass
@@ -130,19 +124,16 @@ class TestSessionSettings:
             raise ProviderError("no context")
 
         statement = text("SELECT 1")
-        with settings_session_class(raising)(sqlite_engine) as session:
+        with settings_session(raising) as session:
             with pytest.raises(ProviderError):
                 session.execute(statement)
             assert session.connection().invalidated
 
     def test_a_failing_settings_statement_invalidates_the_connection(
-        self,
-        sqlite_engine: Engine,
-        settings_session_class: Callable[[SessionSettings], type[Session]],
+        self, settings_session: Callable[[SessionSettings], Session]
     ) -> None:
-        session_class = settings_session_class(lambda: {"app.tenant_id": "acme"})
         statement = text("SELECT 1")
-        with session_class(sqlite_engine) as session:
+        with settings_session(lambda: {"app.tenant_id": "acme"}) as session:
             with pytest.raises(OperationalError):
                 session.execute(statement)
             assert session.connection().invalidated

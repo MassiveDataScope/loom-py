@@ -24,7 +24,7 @@ from tests.helpers.jobs import InlineServiceFixture
 from tests.helpers.package_writer import ScanPackage
 from tests.helpers.persistence import open_session_manager_at
 
-from ._record_jobs import _JOBS, EagerApp, _Record, _RecordRepository
+from ._record_jobs import JOBS, EagerApp, Record, RecordRepository
 
 
 @pytest.fixture
@@ -50,15 +50,15 @@ def eager_app(
 
     def _module(container: LoomContainer) -> None:
         container.register(
-            _RecordRepository,
-            lambda: _RecordRepository(
+            RecordRepository,
+            lambda: RecordRepository(
                 session_manager=container.resolve(SessionManager),
-                model=_Record,
+                model=Record,
                 cursor_codec=CursorCodec(signing="ephemeral"),
             ),
             scope=Scope.REQUEST,
         )
-        container.register_repo(_Record, _RecordRepository)
+        container.register_repo(Record, RecordRepository)
         container.register(AcmeCallbackSink, lambda: callback_sink, scope=Scope.APPLICATION)
         container.register(
             JobService,
@@ -71,12 +71,12 @@ def eager_app(
 
     reset_registry()
     try:
-        compile_all(_Record)
+        compile_all(Record)
         asyncio.run(create_schema())
-        adapter = CeleryRuntime(jobs=_JOBS)
+        adapter = CeleryRuntime(jobs=JOBS)
         project = scanning(
             Project.load(str(config_path), code_path=None, caller="test"),
-            scanned_package(*_JOBS),
+            scanned_package(*JOBS),
             acme_recording_callbacks.MODULE,
         )
         application = project.compose(WithOverrides(adapter, _module))

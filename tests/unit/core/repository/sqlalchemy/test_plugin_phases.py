@@ -29,10 +29,11 @@ class Scoped(BaseModel, RowScoped):
 
 class TestBackendPhases:
     async def test_startup_checks_keep_the_memory_database(
-        self, prepared_sqlalchemy_wiring_at: SQLAlchemyWiringAt
+        self, sqlalchemy_wiring_at: SQLAlchemyWiringAt
     ) -> None:
         """SQLite's one connection is the database: checking must not dispose it."""
-        wiring = prepared_sqlalchemy_wiring_at("sqlite+aiosqlite://", Plain)
+        wiring = sqlalchemy_wiring_at("sqlite+aiosqlite://", Plain)
+        wiring.prepare_models((Plain,))
 
         await wiring.startup_checks()
         manager = wiring.uow_factory._session_manager  # type: ignore[union-attr]
@@ -42,9 +43,10 @@ class TestBackendPhases:
         assert "phase_items" in set(names)
 
     async def test_opening_does_not_verify_an_external_schema(
-        self, prepared_sqlalchemy_wiring_at: SQLAlchemyWiringAt
+        self, sqlalchemy_wiring_at: SQLAlchemyWiringAt
     ) -> None:
-        wiring = prepared_sqlalchemy_wiring_at("sqlite+aiosqlite://", Plain, mode="external")
+        wiring = sqlalchemy_wiring_at("sqlite+aiosqlite://", Plain, mode="external")
+        wiring.prepare_models((Plain,))
 
         async with wiring.lifespan_init():
             pass
@@ -52,9 +54,10 @@ class TestBackendPhases:
             await wiring.startup_checks()
 
     async def test_closing_leaves_the_compiled_model(
-        self, prepared_sqlalchemy_wiring_at: SQLAlchemyWiringAt
+        self, sqlalchemy_wiring_at: SQLAlchemyWiringAt
     ) -> None:
-        wiring = prepared_sqlalchemy_wiring_at("sqlite+aiosqlite://", Plain)
+        wiring = sqlalchemy_wiring_at("sqlite+aiosqlite://", Plain)
+        wiring.prepare_models((Plain,))
         metadata = wiring.uow_factory._session_manager.metadata  # type: ignore[union-attr]
 
         async with wiring.lifespan_init():
@@ -92,11 +95,12 @@ class TestBackendPhases:
 
     @pytest.mark.parametrize("mode", ["create_all", "external"], ids=["passes", "refuses"])
     async def test_startup_checks_empty_a_queued_pool(
-        self, tmp_path: Path, prepared_sqlalchemy_wiring_at: SQLAlchemyWiringAt, mode: str
+        self, tmp_path: Path, sqlalchemy_wiring_at: SQLAlchemyWiringAt, mode: str
     ) -> None:
-        wiring = prepared_sqlalchemy_wiring_at(
+        wiring = sqlalchemy_wiring_at(
             f"sqlite+aiosqlite:///{tmp_path / 'phase.db'}", Plain, mode=mode
         )
+        wiring.prepare_models((Plain,))
         manager = wiring.uow_factory._session_manager  # type: ignore[union-attr]
 
         async with manager.lifespan():

@@ -70,20 +70,18 @@ class _DummyModel(BaseModel):
 def sqlite_engine() -> Iterator[Engine]:
     """Keep the in-memory database available until the test finishes."""
     engine = create_engine("sqlite://")
-    try:
-        yield engine
-    finally:
-        engine.dispose()
+    yield engine
+    engine.dispose()
 
 
 @pytest.fixture
-def settings_session_class() -> Callable[[SessionSettings], type[Session]]:
-    """Build a session class with its own settings listener."""
+def settings_session(sqlite_engine: Engine) -> Callable[[SessionSettings], Session]:
+    """Open a session with its own settings listener."""
 
-    def build(provider: SessionSettings) -> type[Session]:
+    def build(provider: SessionSettings) -> Session:
         session_class = type("SettingsSession", (Session,), {})
         install_session_settings(session_class, provider)
-        return session_class
+        return session_class(sqlite_engine)
 
     return build
 
@@ -367,18 +365,6 @@ async def sqlalchemy_wiring_at() -> AsyncIterator[SQLAlchemyWiringAt]:
             return wiring
 
         yield wire
-
-
-@pytest.fixture
-def prepared_sqlalchemy_wiring_at(sqlalchemy_wiring_at: SQLAlchemyWiringAt) -> SQLAlchemyWiringAt:
-    """Prepare models on wiring owned by the SQLAlchemy fixture."""
-
-    def wire(url: str, *models: type[BaseModel], **schema: object) -> StoreWiring:
-        wiring = sqlalchemy_wiring_at(url, *models, **schema)
-        wiring.prepare_models(models)
-        return wiring
-
-    return wire
 
 
 ObservedApplicationAt = Callable[
