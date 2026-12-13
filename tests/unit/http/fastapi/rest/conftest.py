@@ -142,7 +142,9 @@ def path_interface(interface_for: InterfaceFor) -> PathInterface:
     return declare
 
 
-_PATH_ITEM_SOURCE = """from typing import Any
+_CONVERTER_PATH = "/{item_id:int}"
+
+_PATH_ITEM_SOURCE = f"""from typing import Any
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
@@ -153,13 +155,13 @@ class PathItem(UseCase[Any, str]):
 
 class PathItemInterface(RestInterface[str]):
     prefix = "/items"
-    routes = (make(RestRoute, use_case=PathItem, method="GET", path="/{item_id:int}"),)
+    routes = (make(RestRoute, use_case=PathItem, method="GET", path="{_CONVERTER_PATH}"),)
 """
 
 _SHELF_ROUTE = {
     "use_case": f"{AnyPath.__module__}:AnyPath",
     "method": "GET",
-    "path": "/{item_id:int}",
+    "path": _CONVERTER_PATH,
 }
 
 
@@ -191,8 +193,8 @@ def refused_converter(
             },
         },
     )
-    refusal = f"{served}: route (GET, '/{{item_id:int}}'): " + NOT_A_NAME.format(
-        "{item_id:int}", "'/{item_id:int}'"
+    refusal = f"{served}: route (GET, {_CONVERTER_PATH!r}): " + NOT_A_NAME.format(
+        _CONVERTER_PATH.removeprefix("/"), repr(_CONVERTER_PATH)
     )
     return config, refusal
 

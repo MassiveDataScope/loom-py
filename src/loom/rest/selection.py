@@ -12,6 +12,7 @@ from __future__ import annotations
 import inspect
 import keyword
 import re
+from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum, StrEnum
@@ -122,7 +123,7 @@ class PathParameter:
                     f"placeholder '{{{name}}}' of path {path!r} has the name loom passes the "
                     "selected profile under; rename the placeholder."
                 )
-        repeated = sorted({name for name in names if names.count(name) > 1})
+        repeated = sorted(name for name, seen in Counter(names).items() if seen > 1)
         if repeated:
             raise InvalidValue(f"path {path!r} writes {', '.join(repeated)} more than once.")
         return names

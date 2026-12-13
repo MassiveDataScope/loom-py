@@ -8,7 +8,7 @@ from dataclasses import dataclass, make_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
-from inspect import Parameter, iscoroutinefunction
+from inspect import Parameter, iscoroutinefunction, signature
 from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Annotated, Any, Literal, NewType, TypeVar
@@ -560,9 +560,17 @@ class TestPathParameters:
     ) -> None:
         interface = interface_for(RequestNamedUseCase, path="/{request}/{_request}")
 
-        response = rest_client(interface).get("/items/a/b")
+        client = rest_client(interface)
+        response = client.get("/items/a/b")
+        route = next(r for r in client.app.routes if r.path == "/items/{request}/{_request}")
+        published = [(p.name, p.kind) for p in signature(route.endpoint).parameters.values()]
 
         assert (response.status_code, response.json()) == (200, {"request": "a", "_request": "b"})
+        assert published == [
+            ("__request", Parameter.KEYWORD_ONLY),
+            ("request", Parameter.KEYWORD_ONLY),
+            ("_request", Parameter.KEYWORD_ONLY),
+        ]
 
 
 class TestMountInterfacesRequestBody:
