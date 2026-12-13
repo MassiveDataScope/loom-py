@@ -6,15 +6,19 @@ from typing import Any
 
 import pytest
 
-from loom.core.checks import run_deploy_checks
+from loom.core.checks import CheckRun
 from loom.core.config import ConfigContext
 from loom.core.config.checks import EMBEDDED_PASSWORD_CHECK
+from loom.testing import make
+from tests.helpers.installed import environment_entry_points
 
 _PASSWORD = "s3cr3t-value"
 
 
 def _report(raw: dict[str, Any]) -> tuple[list[str], tuple[str, ...]]:
-    report = run_deploy_checks(ConfigContext.from_dict(raw))
+    report = make(
+        CheckRun, config=ConfigContext.from_dict(raw), installed=environment_entry_points()
+    ).run()
     found = [result for result in report.results if result.id == EMBEDDED_PASSWORD_CHECK]
     messages = [result.message for result in found]
     return messages, report.silenced

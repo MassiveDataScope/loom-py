@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, cast
 from starlette.applications import Starlette
 from starlette.routing import Route
 
-from loom.core.checks import silenced_checks
 from loom.core.config.errors import ConfigError
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
@@ -18,8 +17,7 @@ from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
 
 if TYPE_CHECKING:
-    from loom.core.config.context import ConfigContext
-    from loom.core.environment import Environment
+    from loom.core.checks import CheckRun
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,7 +111,7 @@ class ResolvedAuth:
         if unmatched:
             raise ConfigError(f"No route to lock at {', '.join(unmatched)}.")
 
-    def require_deployed_claims(self, ctx: ConfigContext, environment: Environment) -> None:
+    def require_deployed_claims(self, checks: CheckRun) -> None:
         """Refuse a deployed JWT verifier whose resolved ``aud`` or ``iss`` is unset.
 
         ``loom.rest.E002`` and ``loom.rest.E003`` judge the configuration as
@@ -130,14 +128,13 @@ class ResolvedAuth:
                 resolved to nothing.
         """
         jwt_cfg = self.jwt_config
-        if jwt_cfg is None or not environment.is_deployed:
+        if jwt_cfg is None:
             return
-        silenced = silenced_checks(ctx)
         for check, name, value in (
             (AUDIENCE_CHECK, "audience", jwt_cfg.audience),
             (ISSUER_CHECK, "issuer", jwt_cfg.issuer),
         ):
-            if value is None and check not in silenced:
+            if checks.enforces(check) and value is None:
                 raise ConfigError(
                     f"{check}: 'jwt.{name}' resolved to nothing in a deployed environment; "
                     f"set it, or list {check} under checks.silenced."

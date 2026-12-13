@@ -15,6 +15,7 @@ from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.cache.wiring import CacheGateways
+from loom.core.checks import CheckRun
 from loom.core.config import ConfigContext, ConfigResolver
 from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.discovery.scanner import PackageScanner
@@ -187,6 +188,11 @@ class Project:
         return _Declaration.decode(loaded, code_path=code_path).project(
             installed=installed, log_stream=log_stream
         )
+
+    @functools.cached_property
+    def checks(self) -> CheckRun:
+        """The deploy-check run of this composition."""
+        return CheckRun(self.config, self.installed, self.environment)
 
     @functools.cached_property
     def discovered(self) -> AppComponents:

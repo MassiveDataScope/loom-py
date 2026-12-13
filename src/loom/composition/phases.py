@@ -25,12 +25,10 @@ from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap import BootstrapError, Kernel
 from loom.core.bootstrap.kernel import KernelRecipe, seeded_container
 from loom.core.cache.wiring import cache_module_for
-from loom.core.checks import enforce_deploy_checks
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.di.container import ResolutionError
 from loom.core.di.graph import GraphAnalysis
 from loom.core.di.installer import Installer
-from loom.core.discovery.checks import EmptyEntryPointGroups
 from loom.core.engine.declared_observers import build_execution_observers
 from loom.core.engine.execution_observer import FanOutExecutionObserver
 from loom.core.environment import Environment
@@ -143,13 +141,7 @@ def plan(project: Project, runtime: Runtime[object]) -> Recipe:
     """
     recipe = runtime.recipe(project)
     if not recipe.lenient:
-        enforce_deploy_checks(
-            project.config,
-            project.environment,
-            installed=project.installed,
-            scope=recipe.check_scope,
-            composition=(EmptyEntryPointGroups(project.config, project.installed).as_check(),),
-        )
+        project.checks.enforce(recipe.check_scope)
     return recipe
 
 

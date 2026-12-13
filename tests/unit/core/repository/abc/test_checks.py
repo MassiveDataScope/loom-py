@@ -12,9 +12,11 @@ from typing import Any
 
 import pytest
 
-from loom.core.checks import run_deploy_checks
+from loom.core.checks import CheckRun
 from loom.core.config import ConfigContext
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
+from loom.testing import make
+from tests.helpers.installed import environment_entry_points
 
 _DATABASE = {"stores": {"default": {"backend": "sqlalchemy", "url": "${oc.env:DATABASE_URL}"}}}
 _MONGO = {
@@ -24,7 +26,9 @@ _SIGNED = {"current_key_id": "2026-10", "keys": {"2026-10": {"env": "CURSOR_KEY_
 
 
 def _found(raw: dict[str, Any]) -> bool:
-    report = run_deploy_checks(ConfigContext.from_dict(raw))
+    report = make(
+        CheckRun, config=ConfigContext.from_dict(raw), installed=environment_entry_points()
+    ).run()
     return any(result.id == CURSOR_SIGNING_CHECK for result in report.errors)
 
 

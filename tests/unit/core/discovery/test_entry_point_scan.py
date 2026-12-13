@@ -21,6 +21,8 @@ from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP
 from tests.helpers.composition import Serving, composition_project
 from tests.helpers.deploy_checks import (
     APP_WITH_AN_UNKNOWN_GROUP,
+    BILLING,
+    DISCOVERY,
     UNKNOWN_GROUP_MESSAGE,
     UNKNOWN_GROUP_WARNING,
 )
@@ -345,10 +347,42 @@ class TestEmptyGroupInLoomCheck:
 
         assert (found, CapturedLog(caplog, "loom.core.discovery.scanner").events) == (["Found"], [])
 
-    def test_the_warning_is_no_check_set_of_a_configuration_path(
-        self, installed: InstalledEntryPoints
+    def test_the_warning_is_a_registered_check_set(self, installed: InstalledEntryPoints) -> None:
+        assert "app.entry_points" in installed.names(DEPLOY_CHECKS_GROUP)
+
+    def test_a_hand_built_installed_set_does_not_add_w001(self, unknown_group_config: str) -> None:
+        checked = CheckedProject.load(unknown_group_config, installed=InstalledEntryPoints([]))
+
+        assert checked.report.results == ()
+
+    def test_replacing_the_app_entry_points_check_set_removes_w001(
+        self, unknown_group_config: str, installed: InstalledEntryPoints
     ) -> None:
-        assert "app.entry_points" not in installed.names(DEPLOY_CHECKS_GROUP)
+        replacement = EntryPoint("app.entry_points", BILLING.value, DEPLOY_CHECKS_GROUP)
+        checked = CheckedProject.load(
+            unknown_group_config, installed=installed.with_entries(replacement)
+        )
+
+        assert [result.id for result in checked.report.results] == ["billing.gateway.E001"]
+
+    @pytest.mark.parametrize(
+        ("order", "expected"),
+        [
+            ((0, 1), ["billing.gateway.E001", "loom.discovery.W001"]),
+            ((1, 0), ["loom.discovery.W001", "billing.gateway.E001"]),
+        ],
+        ids=["extension-first", "discovery-first"],
+    )
+    def test_sets_of_the_same_path_run_in_installed_order(
+        self, unknown_group_config: str, order: tuple[int, int], expected: list[str]
+    ) -> None:
+        extension = EntryPoint("app.entry_points", BILLING.value, DEPLOY_CHECKS_GROUP)
+        entries = (extension, DISCOVERY)
+        installed = InstalledEntryPoints(entries[index] for index in order)
+
+        checked = CheckedProject.load(unknown_group_config, installed=installed)
+
+        assert [result.id for result in checked.report.results] == expected
 
     def test_loom_check_prints_and_counts_the_warning(self, unknown_group_config: str) -> None:
         result = CliRunner().invoke(

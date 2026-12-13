@@ -17,7 +17,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from loom.core.checks import ChecksEvent, DeployCheckError, run_deploy_checks
+from loom.core.checks import CheckRun, ChecksEvent, DeployCheckError
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.config.overrides import load_application_config
@@ -25,9 +25,11 @@ from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.http.fastapi.app import create_app
 from loom.rest.checks import AUDIENCE_CHECK, AUTHENTICATION_CHECK, ISSUER_CHECK, SCHEMA_CHECK
+from loom.testing import make
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import NO_DOCS, rest_check_ids, signed_cursors, write_project
 from tests.helpers.deploy_checks import write_failing_check_module
+from tests.helpers.installed import environment_entry_points
 from tests.helpers.loggers import CapturedLog
 
 _CUSTOM_AUTH: dict[str, Any] = {**NO_DOCS, "auth": {"custom": True}}
@@ -59,7 +61,11 @@ class TestRestChecks:
         path = tmp_path / "app.yaml"
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
-        report = run_deploy_checks(load_application_config(str(path)))
+        report = make(
+            CheckRun,
+            config=load_application_config(str(path)),
+            installed=environment_entry_points(),
+        ).run()
 
         assert AUTHENTICATION_CHECK in [r.id for r in report.results]
 
@@ -97,7 +103,9 @@ class TestRestChecks:
         }
         document = {"app": {"rest": _CUSTOM_AUTH}, "lambda": {"functions": functions}}
 
-        report = run_deploy_checks(ConfigContext.from_dict(document))
+        report = make(
+            CheckRun, config=ConfigContext.from_dict(document), installed=environment_entry_points()
+        ).run()
 
         (result,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
         assert result.message.endswith("is set in lambda.functions.admin.trigger.auth.")
@@ -111,7 +119,9 @@ class TestRestChecks:
         functions = {"admin": {"trigger": trigger}}
         document = {"app": {"rest": _CUSTOM_AUTH}, "lambda": {"functions": functions}}
 
-        report = run_deploy_checks(ConfigContext.from_dict(document))
+        report = make(
+            CheckRun, config=ConfigContext.from_dict(document), installed=environment_entry_points()
+        ).run()
 
         assert AUTHENTICATION_CHECK not in [r.id for r in report.results]
 
@@ -124,7 +134,11 @@ class TestRestChecks:
     def test_any_documentation_url_left_on_warns_naming_it(self, still_published: str) -> None:
         rest = {**NO_DOCS, still_published: "/somewhere", "auth": {"jwt": {"secret_path": "/k"}}}
 
-        report = run_deploy_checks(ConfigContext.from_dict({"app": {"rest": rest}}))
+        report = make(
+            CheckRun,
+            config=ConfigContext.from_dict({"app": {"rest": rest}}),
+            installed=environment_entry_points(),
+        ).run()
 
         (result,) = [r for r in report.results if r.id == SCHEMA_CHECK]
         assert f"app.rest.{still_published}" in result.message

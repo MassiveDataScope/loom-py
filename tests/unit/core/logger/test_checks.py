@@ -6,16 +6,20 @@ from typing import Any
 
 import pytest
 
-from loom.core.checks import run_deploy_checks
+from loom.core.checks import CheckRun
 from loom.core.config import ConfigContext
 from loom.core.logger.checks import UNKNOWN_FORMAT_CHECK, UNKNOWN_LEVEL_CHECK
+from loom.testing import make
+from tests.helpers.installed import environment_entry_points
 
 _LOGGER_CHECKS = {UNKNOWN_FORMAT_CHECK, UNKNOWN_LEVEL_CHECK}
 
 
 def _findings(log: dict[str, Any] | None) -> dict[str, str]:
     raw: dict[str, Any] = {} if log is None else {"observability": {"log": log}}
-    report = run_deploy_checks(ConfigContext.from_dict(raw))
+    report = make(
+        CheckRun, config=ConfigContext.from_dict(raw), installed=environment_entry_points()
+    ).run()
     return {result.id: result.message for result in report.results if result.id in _LOGGER_CHECKS}
 
 

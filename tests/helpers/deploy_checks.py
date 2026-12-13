@@ -45,6 +45,7 @@ SHIPPING_CHECKS = CheckSet()
 SHIPPING_CHECKS.register(BILLING_CHECK)(lambda config: None)
 
 BILLING = EntryPoint("billing", f"{__name__}:BILLING_CHECKS", DEPLOY_CHECKS_GROUP)
+DISCOVERY = EntryPoint("app.entry_points", "loom.core.discovery.checks:CHECKS", DEPLOY_CHECKS_GROUP)
 SHIPPING = EntryPoint("shipping", f"{__name__}:SHIPPING_CHECKS", DEPLOY_CHECKS_GROUP)
 BILLING_WITHOUT_ITS_GATEWAY = EntryPoint(
     "billing", "acme_gateway.checks:CHECKS", DEPLOY_CHECKS_GROUP

@@ -4,6 +4,9 @@
 
 ## 💥 Breaking
 
+- **checks:** `CheckRun.run()`, `CheckRun.enforce()` and `ChecksConfig.written(config).silenced_ids()` replace `run_deploy_checks`, `enforce_deploy_checks` and `silenced_checks`. Register checks that need the run with `CheckSet.register_run_check` in place of `CompositionCheck`. `CheckSet.items()` and `add_to()` now expose callables that take a `CheckRun`.
+- **discovery:** A hand-built `InstalledEntryPoints` emits `loom.discovery.W001` only if it includes loom's `app.entry_points` deploy-check entry.
+- **discovery:** `installed.with_entries(...)` replaces the W001 check set when given a `loom.deploy_checks` entry named `app.entry_points`.
 - **ai:** On a run or tool deadline, an engine that lets the cancellation
   propagate receives `CancelledError` at its stream exit. The timeout event arrives at the deadline while the engine
   unwinds. A `TimeoutError` raised by the engine surfaces as an engine error.
@@ -1266,6 +1269,7 @@
 
 ## Changed
 
+- **discovery:** Findings and start-up warnings from multiple `app.entry_points` check sets follow installed order, so `loom.discovery.W001` can precede another finding for that path.
 - **ai:** The provider can start as soon as the stream context is entered. The
   output hook runs when the run reaches its final event, even if the consumer
   leaves before reading it.

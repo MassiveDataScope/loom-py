@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from loom.core.checks import CheckRun, Finding
 from loom.core.config import ConfigContext
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.audit_checks import AUDIT_DISABLED_CHECK, CHECKS
+from loom.testing import make
 
 
-def _run(stores: dict[str, object]) -> object:
+def _run(stores: dict[str, object]) -> Finding | None:
     check = dict(CHECKS.items())[AUDIT_DISABLED_CHECK]
-    return check(ConfigContext.from_dict({"stores": stores}))
+    config = ConfigContext.from_dict({"stores": stores})
+    return check(make(CheckRun, config=config, installed=InstalledEntryPoints([])))
 
 
 class TestAuditCheck:
@@ -16,7 +20,7 @@ class TestAuditCheck:
         finding = _run({"main": {"backend": "sqlalchemy", "schema": {"audit": {"enabled": False}}}})
 
         assert finding is not None
-        assert "stores.main.schema.audit.enabled" in finding.message  # type: ignore[attr-defined]
+        assert "stores.main.schema.audit.enabled" in finding.message
 
     def test_audit_left_on_or_unset_is_quiet(self) -> None:
         assert (

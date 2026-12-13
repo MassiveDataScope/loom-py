@@ -11,7 +11,8 @@ from loom.core.config.errors import ConfigError
 from loom.http.fastapi.app import create_app
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from tests.helpers.authenticators import RefusingAuthenticator
-from tests.unit.http.doubles import HmacConfig
+from tests.helpers.composition import NO_DOCS, ProjectFactory
+from tests.unit.http.doubles import HmacConfig, JwtSection
 from tests.unit.http.fastapi.auth.doubles import UnresolvedClaimsProject
 
 
@@ -28,6 +29,46 @@ class TestJwtClaimSettings:
 
 class TestDeployedClaims:
     """The composed environment, never ``LOOM_ENV``, decides whether the app is deployed."""
+
+    @pytest.mark.parametrize(
+        ("checks", "sections", "message"),
+        [
+            ({"unknown": True}, {"sql": []}, "the checks section is invalid"),
+            (
+                {"silenced": ["E001"], "modules": ["missing_checks_module"]},
+                {},
+                "checks.silenced entry 'E001'",
+            ),
+        ],
+        ids=["checks-before-sql", "silenced-before-module"],
+    )
+    def test_written_checks_are_validated_during_a_deployed_jwt_recipe(
+        self,
+        fixture_project: ProjectFactory,
+        jwt_section: JwtSection,
+        checks: dict[str, object],
+        sections: dict[str, object],
+        message: str,
+    ) -> None:
+        jwt = jwt_section(audience="orders-api", issuer="orders-idp")
+        path = fixture_project(
+            rest={**NO_DOCS, "auth": {"jwt": jwt}}, sections={**sections, "checks": checks}
+        )
+
+        with pytest.raises(ConfigError, match=re.escape(message)):
+            create_app(path, environment="production")
+
+    def test_development_does_not_read_written_checks(
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+    ) -> None:
+        jwt = jwt_section(audience="orders-api", issuer="orders-idp")
+        path = fixture_project(
+            rest={**NO_DOCS, "auth": {"jwt": jwt}},
+            settings={"cursors": None},
+            sections={"checks": {"unknown": True}},
+        )
+
+        assert isinstance(create_app(path, environment="development"), FastAPI)
 
     @pytest.mark.parametrize(
         ("environment", "claim", "check"),

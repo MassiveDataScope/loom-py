@@ -43,7 +43,7 @@ from uuid import UUID
 
 import msgspec
 
-from loom.core.checks import silenced_checks
+from loom.core.checks import ChecksConfig
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
 from loom.core.environment import Environment, configured_variable, resolve_environment
@@ -269,7 +269,7 @@ class CursorCodec:
         if config is None:
             return cls.disabled()
         codec = cls.from_config(config)
-        codec._opt_out_silenced = CURSOR_SIGNING_CHECK in silenced_checks(ctx)
+        codec._opt_out_silenced = CURSOR_SIGNING_CHECK in ChecksConfig.written(ctx).silenced_ids()
         return codec
 
     @staticmethod

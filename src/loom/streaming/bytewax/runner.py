@@ -15,14 +15,13 @@ from bytewax.run import cli_main
 
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.async_bridge import AsyncBridge, build_backend_options
-from loom.core.checks import CheckScope, enforce_deploy_checks
+from loom.core.checks import CheckRun, CheckScope
 from loom.core.config import (
     ConfigContext,
     ConfigResolver,
     ConfigSection,
 )
 from loom.core.config.application import LoadedConfig
-from loom.core.discovery.checks import EmptyEntryPointGroups
 from loom.core.environment import Environment, resolve_environment
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.model import LoomFrozenStruct
@@ -232,13 +231,7 @@ class StreamingRunner:
         obs = observability or Observability.from_config(
             observability_cfg, environment=resolved_environment
         )
-        enforce_deploy_checks(
-            config,
-            resolved_environment,
-            installed=installed,
-            scope=CheckScope.without_rest(),
-            composition=(EmptyEntryPointGroups(config, installed).as_check(),),
-        )
+        CheckRun(config, installed, resolved_environment).enforce(CheckScope.without_rest())
         plan = compile_flow(flow, config=config, installed=installed)
         runtime = config.section_or_default(
             ConfigSection.STREAMING_RUNTIME,

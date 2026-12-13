@@ -10,16 +10,17 @@ import yaml
 from loom.celery.runtime import CeleryRuntime
 from loom.composition.checked import CheckedProject
 from loom.core.checks import (
+    CheckRun,
     CheckScope,
     DeployCheckError,
-    enforce_deploy_checks,
-    run_deploy_checks,
 )
 from loom.core.config import ConfigContext
 from loom.core.environment import Environment
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.http.fastapi.runtime import FastAPIRuntime
+from loom.testing import make
 from tests.helpers.composition import composition_project
+from tests.helpers.installed import environment_entry_points
 from tests.helpers.lambda_jobs import jobs_trigger
 
 _JWT = {"secret_path": "${secrets:/acme/jwt}", "audience": "acme-api", "issuer": "acme-idp"}
@@ -48,12 +49,12 @@ class TestStartUpAndCheckParity:
         scope = CheckScope(required=frozenset({"app.rest"}))
 
         checked = CheckedProject.load(str(path), environment="test", installed=installed)
-        started = enforce_deploy_checks(
-            ConfigContext.from_dict(_DOCUMENT),
-            Environment.PRODUCTION,
+        started = make(
+            CheckRun,
+            config=ConfigContext.from_dict(_DOCUMENT),
             installed=installed,
-            scope=scope,
-        )
+            environment=Environment.PRODUCTION,
+        ).enforce(scope)
 
         assert started is not None
         assert _ids(checked.report) == _ids(started)
@@ -79,9 +80,9 @@ class TestLambdaHttpParity:
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
         checked = CheckedProject.load(str(path), environment="test")
-        started = run_deploy_checks(
-            ConfigContext.from_dict(document), scope=CheckScope(required=frozenset({"app.rest"}))
-        )
+        started = make(
+            CheckRun, config=ConfigContext.from_dict(document), installed=environment_entry_points()
+        ).run(CheckScope(required=frozenset({"app.rest"})))
 
         assert _ids(checked.report) == _ids(started)
         assert "loom.rest.E001" in _ids(started)
@@ -124,12 +125,12 @@ class TestRecipeScopes:
         )
         recipe = CeleryRuntime(jobs=[]).recipe(project)
 
-        report = enforce_deploy_checks(
-            project.config,
-            project.environment,
+        report = make(
+            CheckRun,
+            config=project.config,
             installed=project.installed,
-            scope=recipe.check_scope,
-        )
+            environment=project.environment,
+        ).enforce(recipe.check_scope)
 
         assert report is not None
         assert "app.rest (left out by the process)" in [s.describe() for s in report.skipped]

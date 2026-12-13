@@ -274,7 +274,7 @@ falling back to defaults.
 - Ids are stable. loom's areas start with `loom.` (`loom.rest.E001`); an
   application registers under its own (`billing.gateway.E001`). A duplicate or
   malformed id is refused at registration.
-- `enforce_deploy_checks(config, environment, scope=...)` runs only when the
+- `CheckRun.enforce(scope)` runs only when the
   environment is deployed, on the final merged configuration; otherwise it
   logs one WARNING that the checks were skipped, naming the environment and
   `LOOM_ENV`, and reads no entry point. `scope` is a `CheckScope(required,
@@ -303,7 +303,10 @@ falling back to defaults.
 - Checks live in a `CheckSet`. Each entry point of the `loom.deploy_checks`
   group targets a `CHECKS` set and is named by the dotted configuration path
   its checks validate: `"observability.log"`, `stores`,
-  `"stores.settings.cursors"` and `"app.rest"` for loom's own. A set is
+  `"stores.settings.cursors"`, `"app.rest"` and `"app.entry_points"` for loom's own.
+  Config checks register with `CheckSet.register`. A check that needs the
+  installed entry points, such as `loom.discovery.W001`, registers with
+  `CheckSet.register_run_check` and receives the same `CheckRun` that runs it. A set is
   imported only when the process uses its path: the configuration declares
   it or the scope requires it, and the scope does not exclude it. A
   third-party module a used set needs that is missing is a `ConfigError`
