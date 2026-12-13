@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from types import SimpleNamespace
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Protocol, cast
 
 import msgspec
 import pytest
@@ -12,20 +12,24 @@ from sqlalchemy import event
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from loom.composition import Application
 from loom.core.model import BaseModel, Field, Integer
 from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.plugin import StoreWiring
 from loom.core.stores.repository import (
     CursorCodec,
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.query import FilterParams, PageParams
 from loom.core.stores.uow.scope import current_scope
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.testing import make
-from tests.helpers.persistence import SessionManagerAt
+from tests.helpers.composition import SQLITE_STORE, Serving, composition_project, store_context
+from tests.helpers.persistence import SessionManagerAt, build_backend
 from tests.unit.core.conftest import SessionManagerFactory
 
 from ...conftest import RecordingSession, RecordingSessionManager
@@ -318,6 +322,43 @@ def watch_pool() -> Callable[[AsyncEngine], Counter[str]]:
         return counts
 
     return watch
+
+
+class SQLAlchemyWiringAt(Protocol):
+    def __call__(self, url: str, *models: type[BaseModel], **schema: object) -> StoreWiring: ...
+
+
+@pytest.fixture
+def sqlalchemy_wiring_at() -> SQLAlchemyWiringAt:
+    def wire(url: str, *models: type[BaseModel], **schema: object) -> StoreWiring:
+        ctx = store_context({**SQLITE_STORE, "url": url, "schema": schema})
+        return build_backend(SQLAlchemyStorePlugin(), ctx, models)
+
+    return wire
+
+
+ObservedApplicationAt = Callable[
+    [type[BaseModel], dict[str, object]], tuple[Application, SessionManager, Counter[str]]
+]
+
+
+@pytest.fixture
+async def observed_application_at(
+    watch_pool: Callable[[AsyncEngine], Counter[str]],
+) -> AsyncIterator[ObservedApplicationAt]:
+    managers: list[SessionManager] = []
+
+    def compose(
+        model: type[BaseModel], store: dict[str, object]
+    ) -> tuple[Application, SessionManager, Counter[str]]:
+        application = composition_project(store_context(store)).compose(Serving(model))
+        manager = application.kernel.container.resolve(SessionManager)
+        managers.append(manager)
+        return application, manager, watch_pool(manager.engine)
+
+    yield compose
+    for manager in managers:
+        await manager.close()
 
 
 @pytest.fixture

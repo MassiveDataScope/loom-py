@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
@@ -300,12 +301,22 @@ class SessionManager:
         """Lend the engine to a check before the store's lifespan.
 
         A passed check empties a queued pool and preserves an in-memory SQLite
-        database. A failed check disposes the engine and propagates the failure.
+        database. A failed check waits for disposal and propagates the original
+        failure with any disposal error attached as a note.
         """
         try:
             yield self._engine
-        except BaseException:
-            await self.close()
+        except BaseException as error:
+            disposal = asyncio.create_task(asyncio.wait_for(self.close(), ROLLBACK_TIMEOUT_S))
+            while not disposal.done():
+                try:
+                    await asyncio.wait((disposal,))
+                except asyncio.CancelledError:
+                    continue
+            try:
+                disposal.result()
+            except BaseException as failure:
+                error.add_note(f"also failed to close: {failure!r}")
             raise
         await self.release_queued()
 
