@@ -8,12 +8,10 @@ import warnings
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from inspect import signature
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import msgspec
-import prometheus_client
 from fastapi import FastAPI
-from prometheus_client import CollectorRegistry
 from starlette.applications import Starlette
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import Response
@@ -44,6 +42,7 @@ from loom.core.introspection import (
 from loom.core.logger import LogRuntime
 from loom.core.observability.config import PrometheusObservabilityConfig
 from loom.core.observability.observability import Observability
+from loom.core.observability.prometheus_loader import prometheus_island
 from loom.core.stores import (
     SERVER_PROFILE,
     PoolMetricsSink,
@@ -63,13 +62,15 @@ from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.health import HEALTH_PATH, HealthEndpoint
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.sql.exposure import SqlExposure
-from loom.prometheus import PrometheusExecutionObserver
-from loom.prometheus.db_pool import PrometheusPoolMetrics
-from loom.prometheus.middleware import PrometheusMiddleware
 from loom.rest import discovery
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import RestApiDefaults
 from loom.rest.selection import InterfaceCompilationError, RouteSelection
+
+if TYPE_CHECKING:
+    from prometheus_client import CollectorRegistry
+
+    from loom.prometheus import PrometheusExecutionObserver
 
 _logger = logging.getLogger(__name__)
 
@@ -189,13 +190,13 @@ class PrometheusMetrics:
         """Build the lifecycle observer when metrics are enabled."""
         if not self.is_enabled:
             return None
-        return PrometheusExecutionObserver(registry=self._registry)
+        return prometheus_island().PrometheusExecutionObserver(registry=self._registry)
 
     def pool_metrics(self, application: str) -> PoolMetricsSink | None:
         """Build the pool metrics sink when metrics are enabled."""
         if not self.is_enabled:
             return None
-        return PrometheusPoolMetrics(
+        return prometheus_island().PrometheusPoolMetrics(
             self._registry, application=application, entrypoint=SERVER_PROFILE.name
         )
 
@@ -208,20 +209,19 @@ class PrometheusMetrics:
 
         Raises:
             InvalidValue: When the scrape path declares a path parameter.
+            MissingExtraError: When metrics are enabled and the Prometheus extra is unavailable.
         """
         if not self.is_enabled:
             return
         path = self.scrape_path
         if "{" in path:
             raise InvalidValue("metrics.path must not contain path parameters")
-        app.add_middleware(PrometheusMiddleware, registry=self._registry)
-        scrape_registry = self._registry or prometheus_client.REGISTRY
+        prometheus = prometheus_island()
+        app.add_middleware(prometheus.PrometheusMiddleware, registry=self._registry)
 
         def _scrape() -> Response:
-            return Response(
-                content=prometheus_client.generate_latest(scrape_registry),
-                media_type=prometheus_client.CONTENT_TYPE_LATEST,
-            )
+            content, media_type = prometheus.scrape_response(self._registry)
+            return Response(content=content, media_type=media_type)
 
         def _scrape_trailing_slash() -> Response:
             return Response(status_code=404)

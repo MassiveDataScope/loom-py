@@ -8,10 +8,9 @@ resources, the runtime mounts the routes.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI
-from prometheus_client import CollectorRegistry
 
 from loom.composition import create_app as compose
 from loom.core.config import ConfigResolver
@@ -24,6 +23,9 @@ from loom.core.introspection import (
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.runtime import FastAPIRuntime
+
+if TYPE_CHECKING:
+    from prometheus_client import CollectorRegistry
 
 
 def create_app(

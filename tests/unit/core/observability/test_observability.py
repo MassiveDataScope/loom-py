@@ -153,11 +153,6 @@ class TestNoop:
 _OTEL = OtelObservabilityConfig(enabled=True, export_logs=True, config=OtelConfig(endpoint=None))
 
 
-def _loom_handler() -> logging.Handler:
-    (handler,) = [h for h in logging.getLogger().handlers if h.get_name() == HANDLER_NAME]
-    return handler
-
-
 class TestFromConfig:
     def test_export_logs_requires_the_log_backend(self) -> None:
         config = ObservabilityConfig(log=LogObservabilityConfig(enabled=False), otel=_OTEL)
@@ -246,7 +241,7 @@ class TestStartScrapeServer:
         runtime = Observability([], _scrape_port=port)
         actual: list[tuple[int, str]] = []
         monkeypatch.setattr(
-            "loom.core.observability.observability.start_http_server",
+            "loom.prometheus.start_http_server",
             lambda p, addr=None: actual.append((p, addr)),
         )
         runtime.start_scrape_server()

@@ -79,9 +79,14 @@ class TestPackagingExtras:
             assert package not in _extra_requirements(extra, python="3.13")
             assert package not in _extra_requirements(extra, python="3.14")
 
-    @pytest.mark.parametrize("package", ["fastapi", "pydantic", "prometheus-client", "mangum"])
+    @pytest.mark.parametrize(
+        "package", ["fastapi", "pydantic", "mangum"], ids=["fastapi", "pydantic", "mangum"]
+    )
     def test_lambda_extra_installs_the_rest_stack_and_mangum(self, package: str) -> None:
         assert package in _extra_requirements("lambda")
+
+    def test_lambda_extra_omits_prometheus(self) -> None:
+        assert "prometheus-client" not in _extra_requirements("lambda")
 
     @pytest.mark.parametrize(("version", "accepted"), [("0.22", True), ("0.21", False)])
     def test_lambda_extra_needs_mangum_022_or_later(self, version: str, accepted: bool) -> None:
