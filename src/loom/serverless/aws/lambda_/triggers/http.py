@@ -53,8 +53,8 @@ class _RouteEndpoint:
         self._binding = RouteBinding.from_compiled_route(compiled, authenticates=api.authenticates)
         self._handler = RouteHandler(self._binding, api.factory, api.executor, observability)
         self._coercers: dict[str, TypeAdapter[Any]] = {
-            name: TypeAdapter(compiled.signature.path_param_annotation(name))
-            for name in compiled.path_params
+            parameter.name: TypeAdapter(parameter.validates_as)
+            for parameter in compiled.path_parameters
         }
 
     def as_route(self) -> Route:

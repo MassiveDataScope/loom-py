@@ -113,17 +113,6 @@ class ExecuteSignature:
             for parameter in self.parameters
         )
 
-    def path_param_annotation(self, name: str) -> Any:
-        """The class path parameter *name* validates as: its ``execute`` annotation, or ``str``.
-
-        ``str`` stands in when ``execute`` does not name the parameter, or names
-        it with an annotation that is not a class, ``Any`` included.
-        """
-        declared = {parameter.name: parameter.annotation for parameter in self.parameters}
-        base = Annotation(declared.get(name, str)).column_base.annotation
-        is_class = isinstance(base, type) and base not in (Any, inspect.Parameter.empty)
-        return base if is_class else str
-
     @functools.cached_property
     def _hints(self) -> dict[str, Any]:
         """The resolved annotations of ``execute``.

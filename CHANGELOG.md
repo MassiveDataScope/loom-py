@@ -11,6 +11,21 @@
 - **discovery:** `loom.core.discovery.checks.EmptyEntryPointGroups` is removed. The `app.entry_points` deploy-check set owns `loom.discovery.W001`.
 - **discovery:** A hand-built `InstalledEntryPoints` emits `loom.discovery.W001` only if it includes loom's `app.entry_points` deploy-check entry.
 - **discovery:** `installed.with_entries(...)` replaces the W001 check set when given a `loom.deploy_checks` entry named `app.entry_points`.
+- **rest:** Invalid path parameter annotations now raise `InterfaceCompilationError`
+  when the route declaration is read. A placeholder accepts a single non-binary text
+  scalar described by Loom. Containers (such as `list[int]` and `dict[str, int]`),
+  structs, dataclasses, Pydantic models (including `RootModel[str]`), plain classes,
+  type variables (including bound and constrained ones), and unsupported literals
+  such as `Literal[1.1]` are refused. Enums must use string values or be `IntEnum`
+  subclasses. An unresolved annotation encountered while describing a path
+  parameter is reported with the interface, route, and parameter.
+  This also refuses `bytes`, `bytearray`, `memoryview`, multi-type unions such as
+  `int | str`, and types without a Loom scalar schema such as `object`, `complex`,
+  `pathlib.Path`, `IPv4Address`, and `SecretStr`.
+  `ExecuteSignature.path_param_annotation` has been removed. The
+  `CompiledRoute.path_params` property has been replaced by the required
+  `CompiledRoute.path_parameters` constructor field.
+
 - **ai:** On a run or tool deadline, an engine that lets the cancellation
   propagate receives `CancelledError` at its stream exit. The timeout event arrives at the deadline while the engine
   unwinds. A `TimeoutError` raised by the engine surfaces as an engine error.

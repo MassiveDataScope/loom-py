@@ -15,12 +15,18 @@ REF = "$ref"
 DEFS_PREFIX = "#/$defs/"
 
 _NULL = {"type": "null"}
+_SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
 
 
 def definition(schema: Mapping[str, Any], definitions: Mapping[str, Any]) -> Mapping[str, Any]:
     """Return the definition *schema* references, or *schema* when it references none."""
     ref = schema.get(REF)
     return definitions[ref.removeprefix(DEFS_PREFIX)] if ref is not None else schema
+
+
+def is_scalar(target: Mapping[str, Any]) -> bool:
+    """Report whether a resolved schema describes a primitive value or an enum."""
+    return "enum" in target or target.get("type") in _SCALAR_TYPES
 
 
 def without_null(prop: Mapping[str, Any]) -> Mapping[str, Any]:

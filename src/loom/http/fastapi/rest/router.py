@@ -344,7 +344,6 @@ class RouteBinding:
 
     def signature(self) -> inspect.Signature:
         """Expose ``request`` plus every path parameter so FastAPI validates them."""
-        execute = self.compiled_route.signature
         sig_params = [
             inspect.Parameter(
                 "request", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=Request
@@ -352,11 +351,11 @@ class RouteBinding:
         ]
         sig_params.extend(
             inspect.Parameter(
-                name,
+                parameter.name,
                 inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                annotation=execute.path_param_annotation(name),
+                annotation=parameter.validates_as,
             )
-            for name in self.compiled_route.path_params
+            for parameter in self.compiled_route.path_parameters
         )
         return inspect.Signature(sig_params, return_annotation=Response)
 
@@ -385,7 +384,8 @@ class RouteBinding:
     def params(self, request: Request, path_kwargs: Mapping[str, Any]) -> dict[str, Any]:
         """Return the ``execute`` parameters the request binds."""
         params: dict[str, Any] = {
-            name: path_kwargs[name] for name in self.compiled_route.path_params
+            parameter.name: path_kwargs[parameter.name]
+            for parameter in self.compiled_route.path_parameters
         }
         if self.declared_query is not None:
             params[self.declared_query.param_name] = self.declared_query.decode(
