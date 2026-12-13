@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import pytest
 from sqlalchemy import Engine, text
@@ -17,19 +17,12 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import (
     SET_SETTINGS,
     SessionSettings,
-    install_session_settings,
     settings_statement,
 )
 from tests.helpers.persistence import SessionManagerAt, open_session_manager_at
 
 
 class TestSessionSettings:
-    @staticmethod
-    def _session_class(provider: SessionSettings) -> type[Session]:
-        session_class = type("SettingsSession", (Session,), {})
-        install_session_settings(session_class, provider)
-        return session_class
-
     def test_keys_and_values_are_bound_parameters_and_never_inlined_in_the_sql(self) -> None:
         result = settings_statement({"app.tenant_id": "acme", "app.subject": "u-1"})
 
@@ -100,26 +93,36 @@ class TestSessionSettings:
         assert not manager.has_session_settings
 
     def test_a_provider_returning_none_lets_the_transaction_run_untouched(
-        self, sqlite_engine: Engine
+        self,
+        sqlite_engine: Engine,
+        settings_session_class: Callable[[SessionSettings], type[Session]],
     ) -> None:
-        with self._session_class(lambda: None)(sqlite_engine) as session:
+        with settings_session_class(lambda: None)(sqlite_engine) as session:
             assert session.execute(text("SELECT 1")).scalar_one() == 1
             assert not session.connection().invalidated
 
-    def test_a_savepoint_does_not_call_the_provider_again(self, sqlite_engine: Engine) -> None:
+    def test_a_savepoint_does_not_call_the_provider_again(
+        self,
+        sqlite_engine: Engine,
+        settings_session_class: Callable[[SessionSettings], type[Session]],
+    ) -> None:
         calls: list[int] = []
 
         def counting() -> Mapping[str, str] | None:
             calls.append(1)
             return None
 
-        with self._session_class(counting)(sqlite_engine) as session:
+        with settings_session_class(counting)(sqlite_engine) as session:
             session.execute(text("SELECT 1"))
             with session.begin_nested():
                 session.execute(text("SELECT 1"))
         assert len(calls) == 1
 
-    def test_a_raising_provider_invalidates_the_connection(self, sqlite_engine: Engine) -> None:
+    def test_a_raising_provider_invalidates_the_connection(
+        self,
+        sqlite_engine: Engine,
+        settings_session_class: Callable[[SessionSettings], type[Session]],
+    ) -> None:
         class ProviderError(RuntimeError):
             pass
 
@@ -127,15 +130,17 @@ class TestSessionSettings:
             raise ProviderError("no context")
 
         statement = text("SELECT 1")
-        with self._session_class(raising)(sqlite_engine) as session:
+        with settings_session_class(raising)(sqlite_engine) as session:
             with pytest.raises(ProviderError):
                 session.execute(statement)
             assert session.connection().invalidated
 
     def test_a_failing_settings_statement_invalidates_the_connection(
-        self, sqlite_engine: Engine
+        self,
+        sqlite_engine: Engine,
+        settings_session_class: Callable[[SessionSettings], type[Session]],
     ) -> None:
-        session_class = self._session_class(lambda: {"app.tenant_id": "acme"})
+        session_class = settings_session_class(lambda: {"app.tenant_id": "acme"})
         statement = text("SELECT 1")
         with session_class(sqlite_engine) as session:
             with pytest.raises(OperationalError):

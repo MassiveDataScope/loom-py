@@ -1339,7 +1339,6 @@
 
 ## 🐛 Fixes
 
-- **tests:** Close SQLite connections and dispose of SQLAlchemy engines owned by database and eager Celery tests.
 - **http:** After a five-second stalled SSE frame send, the server closes the
   connection as a client disconnect. Agent and A2A streams release their run
   slot and preserve the hook outcome.
