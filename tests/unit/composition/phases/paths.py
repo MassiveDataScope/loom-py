@@ -8,6 +8,7 @@ fake repository; the standalone ones take the use cases and modules directly.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -246,14 +247,17 @@ def refusal(
     path: str,
     composition: Composition,
     tmp_path: Path,
-    prepare: Callable[[pytest.MonkeyPatch], None] | None = None,
+    hidden_modules: tuple[str, ...] = (),
 ) -> BaseException:
-    """What *path* raises composing *composition*, in ``tmp_path / path`` and its own patches."""
+    """What *path* raises composing *composition*, in ``tmp_path / path`` and its own patches.
+
+    Each of *hidden_modules* is unimportable while *path* composes, as without its extra.
+    """
     directory = tmp_path / path
     directory.mkdir()
     with pytest.MonkeyPatch.context() as monkeypatch:
-        if prepare is not None:
-            prepare(monkeypatch)
+        for module in hidden_modules:
+            monkeypatch.setitem(sys.modules, module, None)
         try:
             paths[path](composition, directory, monkeypatch)
         except Exception as error:  # noqa: BLE001 - the refusal is what the caller records

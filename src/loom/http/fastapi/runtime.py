@@ -381,22 +381,22 @@ class RestDeclaration:
         self._resolved = (auth, sql)
 
     @property
-    def _resolved_surfaces(self) -> tuple[ResolvedAuth, SqlExposure | None]:
+    def _resolved_auth_and_sql(self) -> tuple[ResolvedAuth, SqlExposure | None]:
         if self._resolved is None:
             raise CompositionStateError(
-                CompositionErrorCode.REST_AUTH_UNRESOLVED.issue(component="RestDeclaration")
+                CompositionErrorCode.RESOLVED_AFTER_SEAL.issue(component="RestDeclaration")
             )
         return self._resolved
 
     @property
     def auth(self) -> ResolvedAuth:
         """The authentication mechanism resolved during composition."""
-        return self._resolved_surfaces[0]
+        return self._resolved_auth_and_sql[0]
 
     @property
     def sql(self) -> SqlExposure | None:
         """The SQL exposure validated during composition, if declared."""
-        return self._resolved_surfaces[1]
+        return self._resolved_auth_and_sql[1]
 
     def compile(self, kernel: Kernel) -> CompiledApi:
         """Compile the served routes with this application's defaults and authentication."""
@@ -539,7 +539,6 @@ class RestDeclaration:
         auth_cfg = (
             rest_cfg.auth if auth_section is None else ctx.section(auth_section, RestAuthConfig)
         )
-        sql_config = SqlConfig.declared_in(ctx)
         routes = discovery.RestRoutes(project)
         declared = cls(
             name=project.app.name,
@@ -548,7 +547,7 @@ class RestDeclaration:
             checks=project.checks,
             metrics=metrics,
             routes=routes.select_routes(select_interfaces),
-            sql_config=sql_config,
+            sql_config=project.sql_config,
             middleware=middleware,
             authenticator=authenticator,
         )

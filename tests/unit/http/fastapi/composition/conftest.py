@@ -1,6 +1,5 @@
 """Projects and probes for the REST composition boundary."""
 
-from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -14,6 +13,7 @@ from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.installed import LoadedEntryPoint, environment_entry_points
 from tests.helpers.package_writer import ScanPackage
+from tests.unit.http.doubles import CountingResolver, ProjectLoader
 
 
 @pytest.fixture
@@ -22,9 +22,14 @@ def store_builds() -> list[str]:
 
 
 @pytest.fixture
+def sql_reads() -> CountingResolver:
+    return CountingResolver()
+
+
+@pytest.fixture
 def load_project(
-    fixture_project: ProjectFactory, store_builds: list[str]
-) -> Callable[..., Project]:
+    fixture_project: ProjectFactory, store_builds: list[str], sql_reads: CountingResolver
+) -> ProjectLoader:
     class CountingStore(SQLAlchemyStorePlugin):
         def build(self, *args: Any, **kwargs: Any) -> Any:
             store_builds.append("build")
@@ -35,7 +40,8 @@ def load_project(
     )
 
     def load(**options: Any) -> Project:
-        return Project.load(fixture_project(**options), environment="test", installed=installed)
+        config = fixture_project(**options)
+        return Project.load(config, environment="test", installed=installed, resolvers=[sql_reads])
 
     return load
 

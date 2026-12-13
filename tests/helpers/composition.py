@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import msgspec
 import pytest
@@ -35,6 +35,9 @@ from loom.core.stores.uow.abc import UnitOfWorkFactory
 from loom.testing.jobs import RecordingJobTransport
 from tests.helpers.deploy_checks import DeployReportFactory
 from tests.helpers.installed import environment_entry_points
+
+if TYPE_CHECKING:
+    from loom.http.fastapi.runtime import RestDeclaration
 
 NO_DOCS: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
 """An ``app.rest`` section publishing no schema and no docs, as a deployed API does."""
@@ -323,6 +326,13 @@ def composition_project(
         ),
         installed=installed if installed is not None else environment_entry_points(),
     )
+
+
+def resolve_after_seal(declaration: RestDeclaration) -> None:
+    """Resolve *declaration*'s authentication as composition does, on a sealed container."""
+    container = LoomContainer()
+    container.seal()
+    declaration.resolve_auth(container)
 
 
 def scanning(project: Project, *modules: str) -> Project:

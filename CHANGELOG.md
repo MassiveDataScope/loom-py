@@ -10,13 +10,17 @@
   failures. A FastAPI or Lambda runtime is consumed if post-seal resolution fails.
   SQL shape errors precede deploy-check configuration errors. During deploy checks, an
   unimportable check module is reported before malformed silenced IDs.
+- **http:** An invalid or missing `WWW-Authenticate` challenge is now reported before an SQL
+  endpoint error: an application with both faults, such as a multi-role SQL connection no
+  mechanism binds, fails on the challenge. Constructing `ResolvedAuth` directly validates the
+  mechanism's challenge immediately and raises `ConfigError`, rather than when it is mounted.
 - **rest:** Reject simultaneous JWT and custom selectors during configuration decode, before
   stores build. `loom check --deploy` reports `loom.rest.E004` for conflicting REST or Lambda
   trigger selectors without resolving their secrets.
 - **rest:** `RestDeclaration` holds the planned auth and SQL configuration and exposes resolved
   `auth` and `sql` only after composition. It is mutable and no longer hashable.
-  `SqlExposure.from_config` is removed. Use `SqlConfig.declared_in` to read the SQL section.
-  Lambda HTTP uses the shared reader and reports the replacement for retired SQL keys.
+  `SqlExposure.from_config` is removed. Use `Project.sql_config` to read the SQL section, decoded
+  once per project. Lambda HTTP uses it and reports the replacement for retired SQL keys.
 - **composition:** A recipe can set `after_seal`. Composition calls it once with the sealed
   container, before gathering resources, and propagates its exceptions.
 

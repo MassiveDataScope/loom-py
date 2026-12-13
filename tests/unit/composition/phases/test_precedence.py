@@ -94,7 +94,7 @@ _SCENARIOS: dict[str, _Precedence] = {
         ),
         DependencyGraphError,
     ),
-    # configure_job_service's JobTransportError before resolve_sql's ConfigError.
+    # configure_job_service's JobTransportError before the sql section's ConfigError.
     "job-transport-and-sql-section": _Precedence(
         paths.Composition(config={**_UNKNOWN_BACKEND, **_INVALID_SQL}),
         JobTransportError,
@@ -185,7 +185,7 @@ class TestRefusalPrecedence:
             refusal.composition, overrides=(*refusal.composition.overrides, binds_unbuildable)
         )
         caught = {
-            path: paths.refusal(paths.COMPOSED, path, composition, tmp_path, refusal.prepare)
+            path: paths.refusal(paths.COMPOSED, path, composition, tmp_path, refusal.hidden_modules)
             for path in _representatives(family)
         }
 

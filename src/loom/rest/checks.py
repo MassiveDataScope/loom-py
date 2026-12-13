@@ -102,9 +102,27 @@ class _AuthSection:
 
     @classmethod
     def declared_in(cls, config: ConfigContext) -> list[_AuthSection]:
-        """Read the app and function auth sections without resolving placeholders."""
-        keys = [_AUTH_KEY, *_trigger_auth_keys(config.raw(f"{ConfigSection.LAMBDA}.functions", {}))]
-        return [cls.read(key, config.raw(key)) for key in keys]
+        """Read the app and function auth sections without resolving placeholders.
+
+        Each function's ``trigger.auth`` is read from its own mapping, so a
+        function name holding a dot is judged like any other; its dotted key
+        only names the section in findings.
+        """
+        functions = config.raw(f"{ConfigSection.LAMBDA}.functions", {})
+        declared = functions.items() if isinstance(functions, dict) else ()
+        written = [
+            (f"{ConfigSection.LAMBDA}.functions.{name}.trigger.auth", cls._trigger_auth(function))
+            for name, function in declared
+        ]
+        return [
+            cls.read(_AUTH_KEY, config.raw(_AUTH_KEY)),
+            *(cls.read(key, auth) for key, auth in written if auth is not None),
+        ]
+
+    @staticmethod
+    def _trigger_auth(function: object) -> object:
+        trigger = function.get("trigger") if isinstance(function, dict) else None
+        return trigger.get("auth") if isinstance(trigger, dict) else None
 
     @property
     def selects_both(self) -> bool:
@@ -136,21 +154,6 @@ class _AuthSection:
                 f"set '{setting}' to the value the identity provider writes in the '{claim}' claim."
             ),
         )
-
-
-def _trigger_auth_keys(functions: object) -> list[str]:
-    """The ``trigger.auth`` key of each function that declares one."""
-    declared = functions.items() if isinstance(functions, dict) else ()
-    return [
-        f"{ConfigSection.LAMBDA}.functions.{name}.trigger.auth"
-        for name, function in declared
-        if _trigger_of(function).get("auth") is not None
-    ]
-
-
-def _trigger_of(function: object) -> dict[str, Any]:
-    trigger = function.get("trigger") if isinstance(function, dict) else None
-    return trigger if isinstance(trigger, dict) else {}
 
 
 @CHECKS.register(SCHEMA_CHECK)

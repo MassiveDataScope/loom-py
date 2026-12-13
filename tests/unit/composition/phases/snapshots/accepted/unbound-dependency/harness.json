@@ -21,7 +21,7 @@
       "scope": "APPLICATION"
     },
     "CallerBoundSql": {
-      "provider": "register_sql_collaborators.<locals>.<lambda>",
+      "provider": "SqlWiring.register.<locals>.<lambda>",
       "resolved": "CallerBoundSql",
       "scope": "APPLICATION"
     },
@@ -56,7 +56,7 @@
       "scope": "APPLICATION"
     },
     "SqlQueryService": {
-      "provider": "register_sql_collaborators.<locals>.<lambda>",
+      "provider": "SqlWiring.register.<locals>.<lambda>",
       "resolved": "NullSqlQueryService",
       "scope": "APPLICATION"
     },

@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from loom.composition._sql import SqlWiring, register_sql_collaborators, resolve_sql
-from loom.core.config import ConfigContext
+from loom.composition._sql import SqlWiring
 from loom.core.di.container import LoomContainer
 from loom.core.identity import Identity
 from loom.core.observability.event import EventKind, Scope
@@ -22,18 +21,14 @@ class TestSqlCollaboratorRegistration:
     ) -> None:
         """A use case may inject either path, so both must be resolvable."""
         container = LoomContainer()
-        register_sql_collaborators(container, sql_wiring, Observability.noop())
+        sql_wiring.register(container, Observability.noop())
         assert isinstance(container.resolve(SqlQueryService), SqlQueryService)
         assert isinstance(container.resolve(CallerBoundSql), CallerBoundSql)
 
     def test_registers_the_caller_bound_collaborator_without_a_sql_section(self) -> None:
         """Resolution never depends on the config being present."""
         container = LoomContainer()
-        register_sql_collaborators(
-            container,
-            resolve_sql(ConfigContext.from_dict({})),
-            Observability.noop(),
-        )
+        SqlWiring.from_config(None).register(container, Observability.noop())
         assert isinstance(container.resolve(CallerBoundSql), CallerBoundSql)
 
     async def test_the_registered_collaborator_binds_the_roles_to_the_identity(
@@ -41,7 +36,7 @@ class TestSqlCollaboratorRegistration:
     ) -> None:
         """The instance in the container is the bound one, not a passthrough."""
         container = LoomContainer()
-        register_sql_collaborators(container, sql_wiring, Observability.noop())
+        sql_wiring.register(container, Observability.noop())
         sql = container.resolve(CallerBoundSql)
         identity = make(Identity, subject="user-1", roles=("role_intruder",))
         with pytest.raises(RolesNotBoundError):
@@ -53,7 +48,7 @@ class TestSqlCollaboratorRegistration:
         """The span must reach the app's observers, not a runtime built on the side."""
         observer = EventCollector()
         container = LoomContainer()
-        register_sql_collaborators(container, sql_wiring, Observability([observer]))
+        sql_wiring.register(container, Observability([observer]))
         sql = container.resolve(CallerBoundSql)
         await sql.execute(
             "SELECT 1",

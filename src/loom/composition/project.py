@@ -27,6 +27,7 @@ from loom.core.observability.observability import Observability
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.resources import Resource, ResourceKind, closing
 from loom.core.stores.catalog import StoreCatalog
+from loom.core.stores.sql import SqlConfig
 
 if TYPE_CHECKING:
     from loom.composition.recipe import Runtime
@@ -204,6 +205,15 @@ class Project:
         return PackageScanner(
             self.app.packages, entry_points=self.app.entry_points, installed=self.installed
         ).discover(agents=self.app.agents)
+
+    @functools.cached_property
+    def sql_config(self) -> SqlConfig | None:
+        """The ``sql:`` section, decoded once for every reader; ``None`` when absent.
+
+        Raises:
+            ConfigError: When the section is invalid or holds a retired key.
+        """
+        return SqlConfig.declared_in(self.config)
 
     @functools.cached_property
     def catalog(self) -> StoreCatalog:

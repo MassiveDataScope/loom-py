@@ -29,6 +29,10 @@ class ResolvedAuth:
         authenticator: Mechanism authenticating callers, or ``None`` when the
             application configures none.
         jwt_config: JWT settings when the built-in mechanism is the one in use.
+
+    Raises:
+        ConfigError: When the mechanism's ``www_authenticate`` challenge is
+            missing or invalid; checked on construction.
     """
 
     authenticator: Authenticator | None
@@ -94,7 +98,6 @@ class ResolvedAuth:
         Mounted before the optional middlewares so ``TraceIdMiddleware`` wraps it
         and 401 bodies carry a trace id. A missing ``pyjwt`` extra surfaces at app
         startup as an ``ImportError`` with an install hint (fail-closed).
-
         """
         if self.authenticator is not None:
             app.add_middleware(

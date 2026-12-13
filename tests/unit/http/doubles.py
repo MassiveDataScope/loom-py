@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import Any, Protocol
 
 import httpx
@@ -11,9 +12,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
+from loom.composition import Project, Recipe
+from loom.core.di.container import LoomContainer
 from loom.core.tracing import get_trace_id
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig
+from loom.http.fastapi.runtime import FastAPIRuntime
 
 ROLES_CLAIM = "loom_sql_roles"
 """The claim the HTTP tests' tokens carry the caller's roles in."""
@@ -108,3 +112,42 @@ class HmacConfig(Protocol):
     """
 
     def __call__(self, secret: str | bytes = ..., /, **overrides: Any) -> JwtAuthConfig: ...
+
+
+class ProjectLoader(Protocol):
+    """Load a fixture project for the ``test`` environment with these sections."""
+
+    def __call__(
+        self,
+        *,
+        rest: dict[str, Any] | None = ...,
+        sql: dict[str, Any] | None = ...,
+        sections: Mapping[str, Any] | None = ...,
+    ) -> Project: ...
+
+
+class HookRuntime(FastAPIRuntime):
+    """A FastAPI runtime whose recipe runs *callback* after seal instead of its own."""
+
+    def __init__(self, callback: Callable[[LoomContainer], None]) -> None:
+        super().__init__()
+        self.callback = callback
+
+    def recipe(self, project: Project) -> Recipe:
+        return replace(super().recipe(project), after_seal=self.callback)
+
+
+class CountingResolver:
+    """Resolve ``${count:value}`` to ``value``, counting each read.
+
+    Taking ``_root_`` keeps OmegaConf from caching the resolution, so every read counts.
+    """
+
+    name = "count"
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def resolve(self, key: str, _root_: object = None) -> str:
+        self.reads += 1
+        return key
