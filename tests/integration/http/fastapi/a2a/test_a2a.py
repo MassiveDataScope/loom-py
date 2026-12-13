@@ -720,7 +720,11 @@ class TestConversations:
         code: int,
         reason_field: str,
     ) -> None:
-        """Refuse a task before reading its context or prompt, without opening a span."""
+        """AC4, AC5, AC9: a malformed contextId or taskId answers -32602, a non-empty taskId -32001.
+
+        The taskId refusal comes ahead of the context and the parts.
+        No run, no span, nothing echoed.
+        """
         engine = ScriptedEngine()
         observer = EventCollector()
         async with agent_app(

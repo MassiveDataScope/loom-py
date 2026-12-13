@@ -57,7 +57,10 @@ class IncomingMessage:
 
     @classmethod
     def from_params(cls, params: Mapping[str, Any] | None) -> IncomingMessage:
-        """Read the message object, treating a missing or malformed object as empty."""
+        """Read the message object, treating a missing or malformed object as empty.
+
+        Every reader then refuses on the field it reads.
+        """
         message = params.get("message") if params is not None else None
         return cls(message if isinstance(message, Mapping) else {})
 
@@ -146,7 +149,12 @@ class A2AMethods:
     observability: Observability
 
     async def dispatch(self, call: Call) -> Response:
-        """Serve the requested method or refuse it with the appropriate JSON-RPC fault."""
+        """Serve the requested method or refuse it with the appropriate JSON-RPC fault.
+
+        Raises:
+            RpcFault: ``-32600`` for a malformed envelope, ``-32601`` for an unknown
+                method, ``-32004`` for a method loom does not serve.
+        """
         name = call.envelope.require_method()
         try:
             method = A2AMethodName(name)
@@ -161,7 +169,11 @@ class A2AMethods:
                 raise RpcFault.unsupported(method.value)
 
     def _read_message(self, call: Call) -> tuple[str, str]:
-        """Read the thread before the prompt so an inadmissible run opens no span."""
+        """Return the prompt and thread ID before any span opens.
+
+        A message that continues a task or names a malformed thread is refused on
+        that ground even with no text part.
+        """
         message = IncomingMessage.from_params(call.envelope.params)
         thread_id = message.thread_id()
         return message.prompt(max_bytes=self.config.max_prompt_bytes), thread_id
