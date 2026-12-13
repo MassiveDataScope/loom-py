@@ -9,7 +9,7 @@ from typing import Annotated, Any, Protocol, cast
 
 import msgspec
 import pytest
-from sqlalchemy import event
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -61,6 +61,16 @@ from ._doubles import (
 class _DummyModel(BaseModel):
     __tablename__ = "dummies"
     id: Annotated[int, Integer, Field(primary_key=True, autoincrement=True)] = msgspec.UNSET
+
+
+@pytest.fixture
+def sqlite_engine() -> Iterator[Engine]:
+    """Keep the in-memory database available until the test finishes."""
+    engine = create_engine("sqlite://")
+    try:
+        yield engine
+    finally:
+        engine.dispose()
 
 
 class MockSessionManager:

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from celery import Celery
 
 from loom.celery.runtime import CeleryRuntime
 from loom.composition import Project
@@ -268,17 +270,11 @@ async def _create_schema(db_url: str) -> None:
         await manager.close()
 
 
-async def _drop_schema(db_url: str) -> None:
-    manager = open_session_manager_at(db_url)
-    try:
-        async with manager.engine.begin() as conn:
-            await conn.run_sync(get_metadata().drop_all)
-    finally:
-        await manager.close()
-
-
 @pytest.fixture
-def celery_files(tmp_path: Path, monkeypatch: Any) -> Any:
+def eager_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scanned_package: ScanPackage
+) -> Iterator[tuple[Celery, AcmeCallbackSink]]:
+    """Mount eager tasks and dispose of the store they use during the test."""
     reset_registry()
     compile_all(_Record)
 
@@ -293,7 +289,6 @@ def celery_files(tmp_path: Path, monkeypatch: Any) -> Any:
     callback_sink = AcmeCallbackSink()
 
     def _module(container: LoomContainer) -> None:
-        # SessionManager is the backend's: the composition refuses a module binding it.
         container.register(
             _RecordRepository,
             lambda: _RecordRepository(
@@ -315,12 +310,20 @@ def celery_files(tmp_path: Path, monkeypatch: Any) -> Any:
         )
 
     try:
-        yield str(config_path), db_path, _module, callback_sink
+        adapter = CeleryRuntime(jobs=_JOBS)
+        project = scanning(
+            Project.load(str(config_path), code_path=None, caller="test"),
+            scanned_package(*_JOBS),
+            acme_recording_callbacks.MODULE,
+        )
+        application = project.compose(WithOverrides(adapter, _module))
+        manager = application.kernel.container.resolve(SessionManager)
+        try:
+            yield adapter.mount(application), callback_sink
+        finally:
+            asyncio.run(manager.close())
     finally:
-        asyncio.run(_drop_schema(db_url))
         reset_registry()
-        if db_path.exists():
-            db_path.unlink()
 
 
 _JOBS = (
@@ -337,19 +340,9 @@ _JOBS = (
 
 class TestAutoCreateAppIntegration:
     def test_create_app_executes_job_that_invokes_use_case(
-        self,
-        celery_files: Any,
-        scanned_package: ScanPackage,
+        self, eager_app: tuple[Celery, AcmeCallbackSink]
     ) -> None:
-        config_path, _db_path, module, callback_sink = celery_files
-
-        adapter = CeleryRuntime(jobs=_JOBS)
-        project = scanning(
-            Project.load(config_path, code_path=None, caller="test"),
-            scanned_package(*_JOBS),
-            acme_recording_callbacks.MODULE,
-        )
-        celery_app = adapter.mount(project.compose(WithOverrides(adapter, module)))
+        celery_app, callback_sink = eager_app
 
         create_task = celery_app.tasks[f"loom.job.{_CreateRecordViaUseCaseJob.__qualname__}"]
         get_task = celery_app.tasks[f"loom.job.{_GetRecordViaLoadByIdJob.__qualname__}"]
@@ -378,9 +371,7 @@ class TestAutoCreateAppIntegration:
         failed_dispatch = dispatch_task.apply(
             kwargs={"payload": {"name": "callback-fail", "should_fail": True}}
         )
-        assert (
-            failed_dispatch.result is True
-        )  # fire-and-forget: exception silenced, job returns True
+        assert failed_dispatch.result is True
 
         assert any("callback-ok" in entry for entry in callback_sink.successes)
         assert any("callback-fail" in entry for entry in callback_sink.failures)

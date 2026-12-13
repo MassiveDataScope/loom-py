@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import sqlite3
+from collections.abc import Callable, Iterator, Mapping
 
 import pytest
-from sqlalchemy import MetaData
+from sqlalchemy import Connection, Engine, MetaData, event
 
 from loom.core.model.redaction import Dsn
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
@@ -53,6 +54,23 @@ class StatementRecorder:
 
     def commit(self) -> None:
         self.statements.append(COMMIT)
+
+
+@pytest.fixture
+def settings() -> list[str]:
+    return []
+
+
+@pytest.fixture
+def sqlite_connection(sqlite_engine: Engine, settings: list[str]) -> Iterator[Connection]:
+    """Provide a connection whose set_config records the setting each call names."""
+
+    @event.listens_for(sqlite_engine, "connect")
+    def register(dbapi: sqlite3.Connection, _record: object) -> None:
+        dbapi.create_function("set_config", 3, lambda name, *_: settings.append(name))
+
+    with sqlite_engine.connect() as connection:
+        yield connection
 
 
 @pytest.fixture

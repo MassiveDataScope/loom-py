@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import sqlite3
 from contextlib import suppress
 
 import pytest
-from sqlalchemy import Connection, create_engine, event, text
+from sqlalchemy import Connection, text
 
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
 from loom.stores.sqlalchemy.scoped_ddl import (
@@ -20,23 +19,6 @@ from tests.unit.core.repository.sqlalchemy.migrations.conftest import (
     ROLLBACK,
     StatementRecorder,
 )
-
-
-@pytest.fixture
-def settings() -> list[str]:
-    return []
-
-
-@pytest.fixture
-def sqlite_connection(settings: list[str]) -> Connection:
-    """A SQLite connection whose ``set_config`` records the setting each call names."""
-    engine = create_engine("sqlite://")
-
-    @event.listens_for(engine, "connect")
-    def register(dbapi: sqlite3.Connection, _record: object) -> None:
-        dbapi.create_function("set_config", 3, lambda name, *_: settings.append(name))
-
-    return engine.connect()
 
 
 class TestSchemaLock:

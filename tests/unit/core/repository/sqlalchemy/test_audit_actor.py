@@ -5,11 +5,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 
 import pytest
-from sqlalchemy import String, create_engine, select
+from sqlalchemy import Engine, String, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.stores.sqlalchemy.model import AuditableModel
+from loom.testing import make
 
 
 class Ticket(AuditableModel):
@@ -18,34 +19,29 @@ class Ticket(AuditableModel):
 
 
 @pytest.fixture
-def session() -> Iterator[Session]:
-    engine = create_engine("sqlite://")
-    Ticket.metadata.create_all(engine, tables=[Ticket.__table__])  # type: ignore[list-item]
-    with Session(engine) as session:
+def session(sqlite_engine: Engine) -> Iterator[Session]:
+    Ticket.metadata.create_all(sqlite_engine, tables=[Ticket.__table__])  # type: ignore[list-item]
+    with Session(sqlite_engine) as session:
         yield session
-
-
-def _as(subject: str) -> object:
-    return set_identity(Identity(subject=subject))
 
 
 class TestAuditActor:
     def test_insert_records_the_caller_and_update_records_who_changed_it(
         self, session: Session
     ) -> None:
-        token = _as("ana")
+        token = set_identity(make(Identity, subject="ana"))
         try:
             session.add(Ticket(title="a"))
             session.commit()
         finally:
-            reset_identity(token)  # type: ignore[arg-type]
-        token = _as("bob")
+            reset_identity(token)
+        token = set_identity(make(Identity, subject="bob"))
         try:
             ticket = session.scalars(select(Ticket)).one()
             ticket.title = "b"
             session.commit()
         finally:
-            reset_identity(token)  # type: ignore[arg-type]
+            reset_identity(token)
 
         assert (ticket.created_by, ticket.updated_by) == ("ana", "bob")
 
@@ -56,11 +52,11 @@ class TestAuditActor:
         assert session.scalars(select(Ticket)).one().created_by is None
 
     def test_a_value_the_code_sets_is_kept(self, session: Session) -> None:
-        token = _as("ana")
+        token = set_identity(make(Identity, subject="ana"))
         try:
             session.add(Ticket(title="a", created_by="import"))
             session.commit()
         finally:
-            reset_identity(token)  # type: ignore[arg-type]
+            reset_identity(token)
 
         assert session.scalars(select(Ticket)).one().created_by == "import"
