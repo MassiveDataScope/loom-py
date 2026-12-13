@@ -296,6 +296,20 @@ class SessionManager:
             await self.close()
 
     @asynccontextmanager
+    async def startup_check(self) -> AsyncGenerator[AsyncEngine]:
+        """Lend the engine to a check before the store's lifespan.
+
+        A passed check empties a queued pool and preserves an in-memory SQLite
+        database. A failed check disposes the engine and propagates the failure.
+        """
+        try:
+            yield self._engine
+        except BaseException:
+            await self.close()
+            raise
+        await self.release_queued()
+
+    @asynccontextmanager
     async def lifespan(self) -> AsyncGenerator[None]:
         """Open nothing up front and release the engine on the way out.
 

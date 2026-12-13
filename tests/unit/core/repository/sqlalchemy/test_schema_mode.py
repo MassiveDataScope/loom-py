@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections import Counter
+from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import time
+from pathlib import Path
 from typing import cast
 
 import msgspec
 import pytest
-from sqlalchemy import MetaData
-from sqlalchemy.ext.asyncio import AsyncConnection
+from sqlalchemy import MetaData, text
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap.kernel import create_kernel
@@ -17,12 +22,16 @@ from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, ColumnType, RowScoped, ScopedField
 from loom.core.model.scoped import ScopedTables
 from loom.core.model.types import Integer, Text
+from loom.core.resources import Resource
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin, check_time_zone_columns
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
+from tests.helpers.composition import SQLITE_STORE, Serving, composition_project, store_context
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import (
     CheckStoreAt,
@@ -62,20 +71,19 @@ def _scoped() -> ScopedTables:
     return scoped_tables(metadata)
 
 
-def _wiring(url: str, *models: type, **schema: object):
-    config = {
-        "app": {"name": "demo"},
-        "stores": {
-            "default": {"backend": "sqlalchemy", "url": url, "schema": schema},
-            "settings": {"cursors": {"signing": "ephemeral"}},
-        },
-    }
-    return build_backend(
-        SQLAlchemyStorePlugin(), ConfigContext.from_dict(config), models, SERVER_PROFILE
-    )
-
-
 class TestSchemaMode:
+    def _wiring(self, url: str, *models: type, **schema: object):
+        config = {
+            "app": {"name": "demo"},
+            "stores": {
+                "default": {"backend": "sqlalchemy", "url": url, "schema": schema},
+                "settings": {"cursors": {"signing": "ephemeral"}},
+            },
+        }
+        return build_backend(
+            SQLAlchemyStorePlugin(), ConfigContext.from_dict(config), models, SERVER_PROFILE
+        )
+
     def test_schema_config_defaults_and_is_frozen(self) -> None:
         config = convert_config({"url": "sqlite+aiosqlite://"}, DatabaseConfig, strict=True)
 
@@ -153,19 +161,11 @@ class TestSchemaMode:
             == ()
         )
 
-    async def test_create_all_mode_creates_unscoped_tables_as_before(self) -> None:
-        wiring = _wiring("sqlite+aiosqlite://", Plain)
-        wiring.prepare_models((Plain,))
-
-        await wiring.startup_checks()
-        async with wiring.lifespan_init():
-            assert await wiring.readiness()
-
     async def test_create_all_mode_with_the_dialect_opt_out_warns_and_creates_plain_tables(
         self,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        wiring = _wiring("sqlite+aiosqlite://", Scoped, allow_unprotected_dialect=True)
+        wiring = self._wiring("sqlite+aiosqlite://", Scoped, allow_unprotected_dialect=True)
         wiring.prepare_models((Scoped,))
 
         with caplog.at_level(logging.WARNING):
@@ -179,15 +179,6 @@ class TestSchemaMode:
             for record in caplog.records
             if record.msg == SqlalchemyEvent.SCOPED_TABLES_UNPROTECTED
         ] == [["scoped_items"]]
-
-    async def test_external_mode_fails_at_startup_when_a_table_is_missing(self) -> None:
-        wiring = _wiring("sqlite+aiosqlite://", Plain, mode="external")
-        wiring.prepare_models((Plain,))
-
-        async with wiring.lifespan_init():
-            pass
-        with pytest.raises(ConfigError, match="plain_items"):
-            await wiring.startup_checks()
 
     def test_external_mode_refuses_scoped_models_on_another_dialect_unless_allowed(
         self, check_store: CheckStoreAt
@@ -206,8 +197,10 @@ class TestSchemaMode:
         ) == ("scoped_items",)
 
     def test_external_mode_wires_the_scoped_provider_and_the_store_s_elevation(self) -> None:
-        external = _wiring("postgresql+asyncpg://app:secret@localhost/app", Plain, mode="external")
-        create_all = _wiring("sqlite+aiosqlite://", Plain)
+        external = self._wiring(
+            "postgresql+asyncpg://app:secret@localhost/app", Plain, mode="external"
+        )
+        create_all = self._wiring("sqlite+aiosqlite://", Plain)
 
         assert isinstance(external.elevation, SQLAlchemyStoreElevation)
         assert external.uow_factory._session_manager.has_session_settings
@@ -215,7 +208,7 @@ class TestSchemaMode:
         assert not create_all.uow_factory._session_manager.has_session_settings
 
     async def test_external_mode_validates_scope_bindings_at_startup(self) -> None:
-        wiring = _wiring(
+        wiring = self._wiring(
             "postgresql+asyncpg://app:secret@localhost/app",
             Scoped,
             mode="external",
@@ -250,8 +243,85 @@ class TestSchemaMode:
         check_time_zone_columns("postgresql", _zoned())
 
     async def test_startup_refuses_a_time_with_time_zone_column_on_another_dialect(self) -> None:
-        wiring = _wiring("sqlite+aiosqlite://", Zoned)
+        wiring = self._wiring("sqlite+aiosqlite://", Zoned)
         wiring.prepare_models((Zoned,))
 
         with pytest.raises(ConfigError, match=r"zoned_items\.closes_at"):
             await wiring.startup_checks()
+
+
+class TestApplicationStartup:
+    @pytest.mark.parametrize("entry_point", ["running", "check"], ids=["running", "check"])
+    @pytest.mark.parametrize("database", [":memory:", "file.db"], ids=["memory", "queued"])
+    async def test_refused_store_check_closes_connections(
+        self,
+        entry_point: str,
+        database: str,
+        tmp_path: Path,
+        watch_pool: Callable[[AsyncEngine], Counter[str]],
+    ) -> None:
+        url = (
+            SQLITE_STORE["url"]
+            if database == ":memory:"
+            else f"sqlite+aiosqlite:///{tmp_path / database}"
+        )
+        ctx = store_context({**SQLITE_STORE, "url": url, "schema": {"mode": "external"}})
+        application = composition_project(ctx).compose(Serving(Plain))
+        manager = application.kernel.container.resolve(SessionManager)
+        counts = watch_pool(manager.engine)
+
+        async with manager.lifespan():
+            with pytest.raises(ConfigError, match="tables are missing: plain_items"):
+                if entry_point == "check":
+                    await application.check()
+                else:
+                    async with application.running():
+                        pytest.fail("entered the application")
+
+            assert counts == {"connect": 1, "close": 1}
+
+    async def test_running_keeps_memory_tables_until_exit(
+        self, watch_pool: Callable[[AsyncEngine], Counter[str]]
+    ) -> None:
+        application = composition_project(store_context()).compose(Serving(Plain))
+        manager = application.kernel.container.resolve(SessionManager)
+        counts = watch_pool(manager.engine)
+
+        async with application.running(), manager.engine.connect() as connection:
+            await connection.execute(text("SELECT id FROM plain_items"))
+
+        assert counts == {"connect": 1, "close": 1}
+
+    async def test_later_check_failure_closes_the_started_store(
+        self, watch_pool: Callable[[AsyncEngine], Counter[str]]
+    ) -> None:
+        async def refuse() -> None:
+            raise ConfigError("later resource refused startup")
+
+        application = composition_project(store_context()).compose(Serving(Plain))
+        application.resources += (make(Resource, name="later", manager=nullcontext, check=refuse),)
+        manager = application.kernel.container.resolve(SessionManager)
+        counts = watch_pool(manager.engine)
+
+        async with manager.lifespan():
+            with pytest.raises(ConfigError, match="later resource refused startup"):
+                async with application.running():
+                    pytest.fail("entered the application")
+
+            assert counts == {"connect": 1, "close": 1}
+
+
+class TestSessionManagerStartupCheck:
+    async def test_cancellation_closes_connections(
+        self,
+        session_manager_at: SessionManagerAt,
+        watch_pool: Callable[[AsyncEngine], Counter[str]],
+    ) -> None:
+        manager = session_manager_at()
+        counts = watch_pool(manager.engine)
+
+        with pytest.raises(asyncio.CancelledError, match="cancelled startup"):
+            async with manager.startup_check() as engine, engine.connect():
+                raise asyncio.CancelledError("cancelled startup")
+
+        assert counts == {"connect": 1, "close": 1}

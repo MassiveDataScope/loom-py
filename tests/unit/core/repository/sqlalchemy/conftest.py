@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ import msgspec
 import pytest
 from sqlalchemy import event
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from loom.core.model import BaseModel, Field, Integer
 from loom.core.stores.catalog import DEFAULT_STORE
@@ -304,6 +305,19 @@ def transactions(bulk_session_manager: SessionManager) -> Iterator[list[str]]:
     yield captured
     event.remove(sync_engine, "begin", _begin)
     event.remove(sync_engine, "commit", _commit)
+
+
+@pytest.fixture
+def watch_pool() -> Callable[[AsyncEngine], Counter[str]]:
+    """Count DBAPI connections opened and closed by an engine."""
+
+    def watch(engine: AsyncEngine) -> Counter[str]:
+        counts: Counter[str] = Counter()
+        event.listen(engine.sync_engine, "connect", lambda *_: counts.update(("connect",)))
+        event.listen(engine.sync_engine, "close", lambda *_: counts.update(("close",)))
+        return counts
+
+    return watch
 
 
 @pytest.fixture
