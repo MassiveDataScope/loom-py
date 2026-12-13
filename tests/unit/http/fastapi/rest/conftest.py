@@ -6,6 +6,7 @@ import asyncio
 import types
 from collections.abc import AsyncIterator, Callable, Iterator
 from functools import partial
+from inspect import Parameter
 from pathlib import Path
 from typing import Any
 
@@ -120,6 +121,52 @@ def interface_for() -> InterfaceFor:
         )
 
     return declare
+
+
+@pytest.fixture
+def path_interface(interface_for: InterfaceFor) -> Callable[..., type[RestInterface[Any]]]:
+    def declare(annotation: Any, *, name: str = "item_id") -> type[RestInterface[Any]]:
+        class PathItem(UseCase[Any, str]):
+            async def execute(self, item_id: Any) -> str:
+                return f"{type(item_id).__name__}:{item_id}"
+
+        if annotation is Parameter.empty:
+            del PathItem.execute.__annotations__["item_id"]
+        else:
+            PathItem.execute.__annotations__["item_id"] = annotation
+        return interface_for(PathItem, path=f"/{{{name}}}")
+
+    return declare
+
+
+@pytest.fixture
+def refused_path_config(fixture_project: ProjectFactory) -> str:
+    return fixture_project(
+        source="""from typing import Any
+from loom.core.use_case.use_case import UseCase
+from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
+
+class PathItem(UseCase[Any, str]):
+    async def execute(self, item_id: list[int]) -> str:
+        return ""
+
+class PathItemInterface(RestInterface[str]):
+    prefix = "/items"
+    routes = (make(RestRoute, use_case=PathItem, method="GET", path="/{item_id}"),)
+""",
+        rest=NO_DOCS,
+        settings={"cursors": {"signing": "unsigned"}},
+        sections={
+            "checks": {"silenced": ["loom.cursors.E001", "loom.rest.E001"]},
+            "lambda": {
+                "handler": "entry.handler",
+                "functions": {
+                    "api": {"trigger": {"source": "http", "interfaces": ["PathItemInterface"]}}
+                },
+            },
+        },
+    )
 
 
 @pytest.fixture

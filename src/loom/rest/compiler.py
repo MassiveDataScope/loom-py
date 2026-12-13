@@ -25,9 +25,7 @@ For each served :class:`~loom.rest.model.RestRoute`:
 
 from __future__ import annotations
 
-import functools
 import logging
-import re
 import typing
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -42,7 +40,7 @@ from loom.core.engine.signature import ExecuteSignature
 from loom.core.errors import InvalidValue, UnsupportedBoundaryType
 from loom.core.log_names import LogField
 from loom.core.model import ModelDeclaration, is_pydantic_model, loom_type, msgspec_type
-from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF, definition, without_null
+from loom.core.model._json_schema import DEFS, DEFS_PREFIX, REF, definition, is_scalar, without_null
 from loom.core.model.inference import Annotation
 from loom.core.stores.repository.cursor import cursor_carries
 from loom.core.stores.repository.query import CursorResult, PageResult, QuerySpec
@@ -60,15 +58,12 @@ from loom.rest.model import (
 from loom.rest.selection import (
     InterfaceCompilationError,
     KeyedRoute,
+    PathParameter,
     RouteKey,
     RouteSelection,
 )
 
 _logger = logging.getLogger(__name__)
-_PATH_PARAM = re.compile(r"\{(\w+)\}")
-
-
-_SCALAR_TYPES = frozenset({"string", "integer", "number", "boolean"})
 
 
 @dataclass(frozen=True)
@@ -97,7 +92,7 @@ class QueryField:
         """
         schema = without_null(prop)
         target = definition(schema, definitions)
-        if "enum" not in target and target.get("type") not in _SCALAR_TYPES:
+        if not is_scalar(target):
             raise InvalidValue(
                 f"query field {name!r} must be a string (UUID, date-time and other string "
                 "formats included), integer, number, boolean, enum or Literal, optionally None."
@@ -136,6 +131,7 @@ class CompiledRoute:
         route: Original :class:`~loom.rest.model.RestRoute` declaration.
         full_path: Absolute HTTP path (``interface.prefix + route.path``).
         signature: The ``execute`` signature of the route's use case.
+        path_parameters: Verified path placeholders in declaration order.
         effective_pagination_mode: Resolved pagination strategy after applying
             route → interface → global precedence.
         effective_profile_default: Resolved default profile name.
@@ -169,6 +165,7 @@ class CompiledRoute:
     route: RestRoute
     full_path: str
     signature: ExecuteSignature
+    path_parameters: tuple[PathParameter, ...]
     effective_pagination_mode: PaginationMode
     effective_profile_default: str
     effective_allowed_profiles: tuple[str, ...]
@@ -183,11 +180,6 @@ class CompiledRoute:
     sort_fields: tuple[str, ...] = ()
     result_type: Any = Any
     created_type: Any = None
-
-    @functools.cached_property
-    def path_params(self) -> tuple[str, ...]:
-        """The placeholder names of the route path, in the order the path writes them."""
-        return tuple(_PATH_PARAM.findall(self.route.path))
 
     @property
     def accepted_pagination_modes(self) -> tuple[PaginationMode, ...]:
@@ -567,6 +559,7 @@ class RestInterfaceCompiler:
             route=route,
             full_path=mounted.full_path,
             signature=keyed.signature,
+            path_parameters=keyed.path_parameters,
             effective_pagination_mode=settings.pagination_mode,
             effective_profile_default=settings.profile_default,
             effective_allowed_profiles=settings.allowed_profiles,

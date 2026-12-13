@@ -9,6 +9,8 @@ mount refuse the same input.
 
 from __future__ import annotations
 
+import inspect
+import re
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -16,10 +18,15 @@ from http import HTTPStatus
 from typing import Any, NamedTuple, Self
 
 from loom.core.engine.signature import ExecuteSignature
+from loom.core.errors import InvalidValue, UnsupportedBoundaryType
+from loom.core.model import msgspec_type
+from loom.core.model._json_schema import DEFS, definition, is_scalar
+from loom.core.model.inference import Annotation
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 
 _MAX_LISTED_CANDIDATES = 20
+_PLACEHOLDER = re.compile(r"\{(\w+)\}")
 
 
 class InterfaceCompilationError(Exception):
@@ -67,27 +74,79 @@ class RouteKey(NamedTuple):
 
 
 @dataclass(frozen=True, slots=True)
+class PathParameter:
+    """One path placeholder and the type its segment is validated as."""
+
+    name: str
+    validates_as: type
+
+    @classmethod
+    def declared_by(cls, route: RestRoute, signature: ExecuteSignature) -> tuple[Self, ...]:
+        """Resolve the route's placeholders against its use case's annotations."""
+        declared = {parameter.name: parameter.annotation for parameter in signature.parameters}
+        return tuple(
+            cls.typed(name, declared.get(name, str)) for name in _PLACEHOLDER.findall(route.path)
+        )
+
+    @classmethod
+    def typed(cls, name: str, annotation: Any) -> Self:
+        """Resolve the transport type of a single URL segment.
+
+        Raises:
+            InvalidValue: The annotation cannot be described as a text scalar.
+        """
+        base = Annotation(annotation).column_base.annotation
+        if base in (Any, inspect.Parameter.empty):
+            return cls(name, str)
+        refusal = InvalidValue(
+            f"path parameter {name!r} is annotated {annotation!r}. A path parameter "
+            "must be a non-binary string, integer, number, boolean, enum or Literal, "
+            "optionally None."
+        )
+        try:
+            boundary = msgspec_type(base)
+        except UnsupportedBoundaryType as exc:
+            raise refusal from exc
+        try:
+            schema = boundary.schema()
+        except TypeError as exc:
+            raise refusal from exc
+        target = definition(schema, schema.get(DEFS, {}))
+        if not is_scalar(target) or "contentEncoding" in target:
+            raise refusal
+        return cls(name, base if isinstance(base, type) else str)
+
+
+@dataclass(frozen=True, slots=True)
 class KeyedRoute:
     """A route of one interface, under the key it publishes, with its use case's signature."""
 
     key: RouteKey
     route: RestRoute
     signature: ExecuteSignature
+    path_parameters: tuple[PathParameter, ...]
 
     @classmethod
     def from_route(cls, interface: type[RestInterface[Any]], route: RestRoute) -> Self:
-        """Key *route* under *interface*; check its result against its status and its caller.
+        """Key *route* under *interface* and validate its declaration.
 
         Raises:
             InterfaceCompilationError: The route declares no method; it declares
                 status ``201`` while its use case returns ``Created``; or it is
                 public while it or its interface requires roles, or while its
-                use case declares ``Caller()``.
+                use case declares ``Caller()``; or a path annotation is unsupported.
             CompilationError: The use case's signature cannot be read (see
                 :class:`~loom.core.engine.signature.ExecuteSignature`).
         """
-        keyed = cls(RouteKey.from_route(interface, route), route, ExecuteSignature(route.use_case))
+        key = RouteKey.from_route(interface, route)
+        signature = ExecuteSignature(route.use_case)
         name = interface.__qualname__
+        try:
+            path_parameters = PathParameter.declared_by(route, signature)
+        except InvalidValue as exc:
+            label = RouteKey(key.method, route.path).label
+            raise InterfaceCompilationError(f"{name}: route {label}: {exc}") from exc
+        keyed = cls(key, route, signature, path_parameters)
         _, created_type = keyed.signature.result_types
         if created_type is not None and route.status_code == HTTPStatus.CREATED:
             raise InterfaceCompilationError(

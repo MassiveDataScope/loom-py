@@ -4,20 +4,26 @@ from __future__ import annotations
 
 import asyncio
 import functools
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date, datetime
-from enum import Enum, StrEnum
-from inspect import iscoroutinefunction
-from typing import Annotated, Any
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from enum import Enum, IntEnum, StrEnum
+from inspect import Parameter, iscoroutinefunction
+from ipaddress import IPv4Address
+from pathlib import Path
+from typing import Annotated, Any, Literal, NewType, TypeVar
+from uuid import UUID
 
 import msgspec
 import pydantic
 import pytest
 from pydantic.alias_generators import to_camel
+from typer.testing import CliRunner
 
+from loom.cli.app import app
 from loom.core.command import Command, Internal
-from loom.core.engine.signature import ExecuteSignature
-from loom.core.errors import UnsupportedQuery
+from loom.core.errors import UnsupportedBoundaryType, UnsupportedQuery
 from loom.core.model import BaseModel, ColumnField, LoomStruct, String
 from loom.core.observability.event import EventKind, Scope
 from loom.core.observability.observability import Observability
@@ -31,6 +37,7 @@ from loom.core.stores.repository.query import (
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import ALL, RestInterface, RestRoute
+from loom.rest.selection import DeclaredInterface, InterfaceCompilationError
 from loom.stores.sqlalchemy.query_compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.testing import HttpTestHarness, make
@@ -38,6 +45,7 @@ from tests.helpers.asgi import HostSpanMiddleware
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.openapi import InterfaceDocument
 from tests.helpers.spans import build_recorder
+from tests.unit.http.fastapi.doubles import ServeConfig
 from tests.unit.http.fastapi.rest.doubles import (
     QUERY_VALIDATION,
     UNSUPPORTED_QUERY,
@@ -127,32 +135,6 @@ class OrderLineUseCase(UseCase[Any, dict[str, Any]]):
     async def execute(self, order_id: str, line_id: str) -> dict[str, Any]:
         await asyncio.sleep(0)
         return {"order_id": order_id, "line_id": line_id}
-
-
-class IntItemUseCase(UseCase[Any, dict[str, Any]]):
-    async def execute(self, item_id: int, **kwargs: Any) -> dict[str, Any]:
-        await asyncio.sleep(0)
-        return {"item_id": item_id}
-
-
-class UnsetIntItemUseCase(IntItemUseCase):
-    async def execute(self, item_id: int | msgspec.UnsetType, **kwargs: Any) -> dict[str, Any]:
-        return {"item_id": item_id}
-
-
-class OptionalIntItemUseCase(IntItemUseCase):
-    async def execute(self, item_id: Annotated[int | None, "doc"], **kwargs: Any) -> dict[str, Any]:
-        return {"item_id": item_id}
-
-
-class IntOrStrItemUseCase(IntItemUseCase):
-    async def execute(self, item_id: int | str, **kwargs: Any) -> dict[str, Any]:
-        return {"item_id": item_id}
-
-
-class AnyItemUseCase(IntItemUseCase):
-    async def execute(self, item_id: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"item_id": item_id}
 
 
 class ProfileAwareUseCase(UseCase[Any, dict[str, Any]]):
@@ -349,31 +331,6 @@ class TestMountInterfacesRouting:
 
         assert response.headers["content-type"] == "application/json"
 
-    @pytest.mark.parametrize(
-        ("use_case", "name", "expected"),
-        [
-            pytest.param(IntItemUseCase, "item_id", int, id="plain"),
-            pytest.param(OptionalIntItemUseCase, "item_id", int, id="annotated-optional"),
-            pytest.param(UnsetIntItemUseCase, "item_id", int, id="unset"),
-            pytest.param(IntOrStrItemUseCase, "item_id", str, id="union"),
-            pytest.param(AnyItemUseCase, "item_id", str, id="any"),
-            pytest.param(IntItemUseCase, "absent", str, id="not-an-execute-parameter"),
-        ],
-    )
-    def test_a_path_parameter_validates_as_the_class_its_annotation_stands_for(
-        self, use_case: type[UseCase[Any, Any]], name: str, expected: type
-    ) -> None:
-        assert ExecuteSignature(use_case).path_param_annotation(name) is expected
-
-    def test_mount_interfaces_path_param_extracted(
-        self, rest_client: RestClient, interface_for: InterfaceFor
-    ) -> None:
-        interface = interface_for(ItemUseCase, path="/{item_id}")
-
-        response = rest_client(interface).get("/items/42")
-
-        assert (response.status_code, response.json()) == (200, {"item_id": "42"})
-
     def test_every_path_placeholder_reaches_execute(
         self, rest_client: RestClient, interface_for: InterfaceFor
     ) -> None:
@@ -385,42 +342,6 @@ class TestMountInterfacesRouting:
             200,
             {"order_id": "o-1", "line_id": "l-2"},
         )
-
-    @pytest.mark.parametrize(
-        "use_case",
-        [
-            pytest.param(IntItemUseCase, id="plain"),
-            pytest.param(UnsetIntItemUseCase, id="unset"),
-        ],
-    )
-    def test_mount_interfaces_path_param_typed_from_execute_signature(
-        self,
-        rest_client: RestClient,
-        interface_for: InterfaceFor,
-        use_case: type[UseCase[Any, Any]],
-    ) -> None:
-        interface = interface_for(use_case, prefix="/typed-items", path="/{item_id}")
-
-        response = rest_client(interface).get("/typed-items/42")
-
-        assert (response.status_code, response.json()) == (200, {"item_id": 42})
-
-    @pytest.mark.parametrize(
-        "use_case",
-        [
-            pytest.param(IntItemUseCase, id="plain"),
-            pytest.param(UnsetIntItemUseCase, id="unset"),
-        ],
-    )
-    def test_mount_interfaces_path_param_validation_uses_typed_signature(
-        self,
-        rest_client: RestClient,
-        interface_for: InterfaceFor,
-        use_case: type[UseCase[Any, Any]],
-    ) -> None:
-        interface = interface_for(use_case, prefix="/typed-items", path="/{item_id}")
-
-        assert rest_client(interface).get("/typed-items/not-an-int").status_code == 422
 
     def test_mount_interfaces_status_code_respected(self, rest_client: RestClient) -> None:
         class ThingsInterface(RestInterface[str]):
@@ -445,6 +366,123 @@ class TestMountInterfacesRouting:
             "pong",
             {"item_id": "7"},
         )
+
+
+class _PathNumber(IntEnum):
+    ONE = 1
+
+
+class _OpaquePath:
+    pass
+
+
+_PathId = NewType("_PathId", int)
+_PathType = TypeVar("_PathType")
+_REFUSED_PATH = "PathItemInterface: route (GET, '/{item_id}'): path parameter 'item_id'"
+
+
+class TestPathParameters:
+    @pytest.mark.parametrize(
+        ("annotation", "segment", "bound"),
+        [
+            pytest.param(str, "hello", "str:hello", id="str"),
+            pytest.param(int, "42", "int:42", id="int"),
+            pytest.param(bool, "true", "bool:True", id="bool"),
+            pytest.param(float, "1.5", "float:1.5", id="float"),
+            pytest.param(Decimal, "1.5", "Decimal:1.5", id="decimal"),
+            pytest.param(UUID, "0" * 32, "UUID:00000000-0000-0000-0000-000000000000", id="uuid"),
+            pytest.param(date, "2026-01-02", "date:2026-01-02", id="date"),
+            pytest.param(datetime, "2026-01-02", "datetime:2026-01-02 00:00:00", id="datetime"),
+            pytest.param(time, "03:04:05", "time:03:04:05", id="time"),
+            pytest.param(timedelta, "PT1H", "timedelta:1:00:00", id="timedelta"),
+            pytest.param(_Phase, "open", "_Phase:open", id="string-enum"),
+            pytest.param(_PathNumber, "1", "_PathNumber:1", id="integer-enum"),
+            pytest.param(Annotated[int | None, "doc"], "42", "int:42", id="optional"),
+            pytest.param(int | msgspec.UnsetType, "42", "int:42", id="unset"),
+            pytest.param(Literal["a"], "a", "str:a", id="string-literal"),
+            pytest.param(Literal[1, 2], "1", "str:1", id="integer-literal"),
+            pytest.param(_PathId, "42", "str:42", id="new-type"),
+            pytest.param(Any, "42", "str:42", id="any"),
+            pytest.param(Parameter.empty, "42", "str:42", id="unannotated"),
+        ],
+    )
+    def test_the_segment_reaches_execute_with_its_existing_binding(
+        self,
+        path_interface: Callable,
+        rest_client: RestClient,
+        annotation: Any,
+        segment: str,
+        bound: str,
+    ) -> None:
+        response = rest_client(path_interface(annotation)).get(f"/items/{segment}")
+
+        assert (response.status_code, response.json()) == (200, bound)
+
+    def test_a_placeholder_absent_from_execute_binds_as_text(
+        self, path_interface: Callable
+    ) -> None:
+        declared = DeclaredInterface.from_interface(path_interface(int, name="absent"))
+
+        assert declared.routes[0].path_parameters[0].validates_as is str
+
+    def test_a_bad_integer_segment_answers_422(
+        self, path_interface: Callable, rest_client: RestClient
+    ) -> None:
+        assert rest_client(path_interface(int)).get("/items/not-an-int").status_code == 422
+
+    @pytest.mark.parametrize(
+        ("annotation", "cause"),
+        [
+            pytest.param(list, None, id="list"),
+            pytest.param(list[int], None, id="typed-list"),
+            pytest.param(dict[str, int], None, id="dict"),
+            pytest.param(_AutoItem, None, id="struct"),
+            pytest.param(PlainCreateCmd, None, id="dataclass"),
+            pytest.param(ItemModel, TypeError, id="pydantic-model"),
+            pytest.param(pydantic.RootModel[str], TypeError, id="pydantic-root"),
+            pytest.param(_OpaquePath, TypeError, id="plain-class"),
+            pytest.param(_PathType, None, id="type-var"),
+            pytest.param(object, TypeError, id="object"),
+            pytest.param(complex, TypeError, id="complex"),
+            pytest.param(Path, TypeError, id="path"),
+            pytest.param(IPv4Address, TypeError, id="ipv4"),
+            pytest.param(pydantic.SecretStr, TypeError, id="secret"),
+            pytest.param(bytes, None, id="bytes"),
+            pytest.param(bytearray, None, id="bytearray"),
+            pytest.param(memoryview, None, id="memoryview"),
+            pytest.param(int | str, None, id="int-or-str"),
+            pytest.param(int | float, None, id="int-or-float"),
+            pytest.param(Literal[1.1], UnsupportedBoundaryType, id="float-literal"),
+        ],
+    )
+    def test_the_declaration_refuses_an_unsupported_annotation(
+        self,
+        path_interface: Callable,
+        annotation: Any,
+        cause: type[Exception] | None,
+    ) -> None:
+        with pytest.raises(InterfaceCompilationError) as raised:
+            DeclaredInterface.from_interface(path_interface(annotation))
+
+        assert str(raised.value).startswith(f"{_REFUSED_PATH} is annotated {annotation!r}")
+        error = raised.value.__cause__
+        assert error is not None
+        assert type(error.__cause__) is (cause or type(None))
+
+    def test_startup_refuses_the_route(
+        self, serve_config: ServeConfig, refused_path_config: str
+    ) -> None:
+        with pytest.raises(InterfaceCompilationError) as raised:
+            serve_config(refused_path_config)
+
+        assert str(raised.value).startswith(f"{_REFUSED_PATH} is annotated list[int]")
+
+    def test_manifest_reports_the_same_declaration_fault(self, refused_path_config: str) -> None:
+        result = CliRunner().invoke(app, ["deploy", "manifest", refused_path_config])
+
+        assert result.exit_code == 1
+        assert "app.rest declarations cannot be composed" in result.stderr
+        assert f"{_REFUSED_PATH} is annotated list[int]" in result.stderr
 
 
 class TestMountInterfacesRequestBody:
