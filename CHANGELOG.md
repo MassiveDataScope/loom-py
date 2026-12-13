@@ -4,6 +4,7 @@
 
 ## 💥 Breaking
 
+- **a2a:** Rename the exported `loom.ai.a2a.A2AEventProjector` to `A2ARunProjection`.
 - **checks:** `CheckRun.run()`, `CheckRun.enforce()` and `ChecksConfig.written(config).silenced_ids()` replace `run_deploy_checks`, `enforce_deploy_checks` and `silenced_checks`. Register checks that need the run with `CheckSet.register_run_check` in place of `CompositionCheck`. `CheckSet.items()` and `add_to()` now expose callables that take a `CheckRun`.
 - **checks:** `CheckSet.register` and `register_run_check` reject a duplicate ID when the decorator stores its callable, even if both decorators were created before either was applied.
 - **checks:** The `code.function.name` field on `loom.checks.deploy_skipped`, `loom.checks.deploy_silenced` and `loom.checks.deploy_warned` changes from `enforce_deploy_checks` to `enforce`.
