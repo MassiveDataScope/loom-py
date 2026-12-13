@@ -33,6 +33,9 @@
 - **http:** A bare `InvalidCredentials()` from a use case uses the mechanism's default challenge, including plain `Bearer` behind JWT.
 - **http:** `HttpErrorMapper.response_for` leaves a missing 401 challenge for the HTTP exception handlers and maps explicit challenges as supplied.
 - **rest:** Remove `app.rest.backend` from configuration. It now raises an unknown-field error. Use `app.entry` to select the transport.
+- **stores (sqlalchemy):** A refused or cancelled startup check raises its
+  original error even if engine disposal also fails. Disposal is protected
+  from subsequent cancellation, and a disposal failure is attached as a note.
 - **ai:** On a run or tool deadline, an engine that lets the cancellation
   propagate receives `CancelledError` at its stream exit. The timeout event arrives at the deadline while the engine
   unwinds. A `TimeoutError` raised by the engine surfaces as an engine error.
@@ -1334,6 +1337,11 @@
 - **http:** After a five-second stalled SSE frame send, the server closes the
   connection as a client disconnect. Agent and A2A streams release their run
   slot and preserve the hook outcome.
+- **sqlalchemy:** Close the store's pooled connections when its startup check fails, including on in-memory SQLite.
+- **sqlalchemy:** Close the store's pooled connections when its startup check fails,
+  including on in-memory SQLite. Disposal continues through subsequent cancellation
+  and preserves the original startup error. If disposal fails without another
+  cancellation, its error is attached as a note.
 - **ai:** A run deadline never cancels the run twice. A stalled unwind after
   a deadline is bounded and logged as `loom.ai.run_abandoned_at_bound`.
 - **ai:** Each streamed agent run executes in its own task. Leaving before the

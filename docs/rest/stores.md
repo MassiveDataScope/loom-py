@@ -212,7 +212,7 @@ startup: the host fails closed instead of picking one.
 | `uow_factory` | Bound to the kernel executor. `None` means "no unit of work": use cases run without one, and deferred job dispatch never fires. |
 | `prepare_models` | Called right after `build` with the discovered models — the slot where SQLAlchemy compiles its tables, binds in-memory row-level settings and where a document store validates identifiers. Raise `ConfigError` for a model the backend cannot serve. Defaults to `no_model_preparation`. |
 | `repo_registration_module` | A DI module run against the container; registers one repository per model. |
-| `startup_checks` | Run by `Application.check()`, and by `Application.running()` right before `lifespan_init` unless it is entered with `check=False`. Schema and role checks. When they finish, a queued pool holds no connection; an in-memory pool is the database and stays open. A prefork worker runs them once, in the parent. Defaults to `no_startup_checks`. |
+| `startup_checks` | Run by `Application.check()`, and by `Application.running()` right before `lifespan_init` unless it is entered with `check=False`. Schema and role checks. A failed SQLAlchemy check closes its pool. A successful check empties a queued pool and keeps the in-memory SQLite database open. A prefork worker runs them once, in the parent. Defaults to `no_startup_checks`. |
 | `lifespan_init` | An async context manager entered when `Application.running()` opens and exited when it closes, last to open and first to close, after the cache gateways, the SQL registry and the AI runtime. It does not check the schema and it does not reset the compiled registry, so a closed application reopens. Defaults to `no_lifespan`. |
 | `readiness` | Optional `async () -> bool`. Aggregated by `GET /health`; absent, the route reports no backends. |
 
@@ -605,6 +605,8 @@ operations one of its processes runs at once:
   front of it, so a connection the other side dropped is never reused.
 - In-memory SQLite (`sqlite+aiosqlite:///`) holds a single shared connection:
   `size`, `max_overflow` and `timeout` do not apply to it and are left out.
+  A bare `Application.check()` keeps the connection of a store whose check
+  passed, even if a later resource's check fails.
 - SQLite is intended for development and tests. Its datetime storage does not
   retain a UTC offset, including on columns declared with `DateTime(tz=True)`.
   SQLite reads these values back as naive datetimes. The SQL `NOW` fill emits

@@ -57,8 +57,10 @@ class Resource:
         manager: Called on every open; returns the context manager that opens
             and closes it. Reopening works only if what it returns supports it.
         check: Startup checks, run right before it opens and by
-            :meth:`~loom.composition.Application.check`; they leave no
-            connection open.
+            :meth:`~loom.composition.Application.check`. A successful
+            in-memory SQLite store check keeps the database connection open,
+            even if a later resource's check fails during a bare
+            :meth:`~loom.composition.Application.check`.
         readiness: Probe answering whether it can serve now; the health probe
             asks it when the kind is ``STORE`` or ``APPLICATION``.
         readiness_key: Key its readiness is reported under; its name when empty.

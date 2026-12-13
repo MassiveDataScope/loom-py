@@ -188,14 +188,12 @@ class _Store:
         )
 
     async def run_startup_checks(self) -> None:
-        """Create or verify the store's schema, then drop queued connections.
+        """Create or verify the store's schema.
 
         The checks read the tables :meth:`prepare_models` compiled into the
-        store's metadata, scoped ones included. An in-memory SQLite pool is the
-        database itself, so that connection stays. A failed check releases a
-        queued pool too: the connection must not sit there after the error. On
-        Postgres, a superuser or bypass role is refused in every schema mode:
-        it would read the scoped tables of any store sharing the database.
+        store's metadata, scoped ones included. On Postgres, a superuser or
+        bypass role is refused in every schema mode: it would read the scoped
+        tables of any store sharing the database.
         """
         session_manager, config = self.session_manager, self.schema
         metadata = session_manager.metadata
@@ -208,19 +206,16 @@ class _Store:
                 SqlalchemyEvent.SCOPED_TABLES_UNPROTECTED,
                 extra={SqlalchemyKey.TABLES: list(unprotected)},
             )
-        try:
-            async with session_manager.engine.begin() as connection:
-                if dialect == POSTGRES_DIALECT:
-                    await self._reject_privileged_connection(connection)
-                if config.mode == EXTERNAL:
-                    await self._check_external(connection, scoped)
-                else:
-                    await connection.run_sync(metadata.create_all)
-        finally:
-            await session_manager.release_queued()
+        async with session_manager.startup_check() as engine, engine.begin() as connection:
+            if dialect == POSTGRES_DIALECT:
+                await self._reject_privileged_connection(connection)
+            if config.mode == EXTERNAL:
+                await self._check_external(connection, scoped)
+            else:
+                await connection.run_sync(metadata.create_all)
 
     async def probe_connection(self) -> None:
-        """Open one connection and run ``SELECT 1``, then drop queued connections.
+        """Open one connection and run ``SELECT 1``.
 
         The startup of a backend serving no repository: it compiles no model, so
         no table is created or inspected. On Postgres the refusals that protect
@@ -243,15 +238,12 @@ class _Store:
         guarded = postgres and self.schema.mode != EXTERNAL
         if guarded:
             self._refuse_unprotected(scoped_tables(session_manager.metadata).names)
-        try:
-            async with session_manager.engine.connect() as connection:
-                await connection.execute(_PROBE)
-                if guarded:
-                    await self._refuse_scoped_in_database(connection)
-                if postgres:
-                    await self._reject_privileged_connection(connection)
-        finally:
-            await session_manager.release_queued()
+        async with session_manager.startup_check() as engine, engine.connect() as connection:
+            await connection.execute(_PROBE)
+            if guarded:
+                await self._refuse_scoped_in_database(connection)
+            if postgres:
+                await self._reject_privileged_connection(connection)
 
     async def _check_external(self, connection: AsyncConnection, scoped: ScopedTables) -> None:
         await self._require_tables(connection)
