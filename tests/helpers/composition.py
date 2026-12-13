@@ -18,7 +18,6 @@ import pytest
 import yaml
 
 from loom.composition import AppConfig, Application, Project, Recipe
-from loom.core.checks import run_deploy_checks
 from loom.core.config import ConfigContext, ConfigSection
 from loom.core.di.container import LoomContainer
 from loom.core.discovery.base import AppComponents
@@ -34,6 +33,7 @@ from loom.core.stores import SERVER_PROFILE
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.abc import UnitOfWorkFactory
 from loom.testing.jobs import RecordingJobTransport
+from tests.helpers.deploy_checks import DeployReportFactory
 from tests.helpers.installed import environment_entry_points
 
 NO_DOCS: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
@@ -84,9 +84,11 @@ def signed_cursors(directory: Path) -> dict[str, Any]:
     return {"cursors": {"signing": "signed", "current_key_id": "k1", "keys": keys}}
 
 
-def rest_check_ids(app: dict[str, Any], **sections: Any) -> list[str]:
+def rest_check_ids(
+    deploy_report: DeployReportFactory, app: dict[str, Any], **sections: Any
+) -> list[str]:
     """The ids of the ``loom.rest.*`` deploy checks an ``app`` section, beside *sections*, fails."""
-    report = run_deploy_checks(ConfigContext.from_dict({"app": app, **sections}))
+    report = deploy_report(ConfigContext.from_dict({"app": app, **sections}))
     return [result.id for result in report.results if result.id.startswith("loom.rest.")]
 
 

@@ -25,13 +25,11 @@ holding its own checks under ``checks.modules``; they register in
 :data:`DEPLOY_CHECKS`, which always runs, so the same checks run at startup
 and in ``loom check --deploy``.
 
-The application factories call :func:`enforce_deploy_checks`, which runs the
-checks only in production and staging. ``loom check --deploy`` runs
-:func:`run_deploy_checks` through ``CheckedProject.load``, which runs them whatever
-the environment, for CI.
-A check that needs more than the configuration, such as the installed entry
-points, is a :class:`CompositionCheck`: an entry point passes them as
-``composition`` and each runs as the one check of its configuration path.
+The application factories call :meth:`CheckRun.enforce`, which runs the
+checks only in production and staging. ``loom check --deploy`` calls
+:meth:`CheckRun.run` through ``CheckedProject.load`` in any environment.
+A check that needs the installed entry points registers with
+:meth:`CheckSet.register_run_check` and receives the run.
 An id listed under ``checks.silenced`` in the configuration does not run, and
 enforcing logs a warning naming every silenced id. This module's logger has
 its own WARNING level, so a quieter parent does not hide these warnings.
@@ -45,12 +43,14 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cached_property
 from itertools import groupby
 from operator import attrgetter
 from typing import TYPE_CHECKING, Final
 
 import msgspec
 
+from loom.core.config.context import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION, ConfigSection
 from loom.core.environment import Environment
@@ -61,8 +61,6 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints, MissingDependenc
 
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
-
-    from loom.core.config.context import ConfigContext
 
 _logger = logging.getLogger(__name__)
 _logger.setLevel(logging.WARNING)
@@ -145,6 +143,9 @@ class CheckResult:
 
 DeployCheck = Callable[["ConfigContext"], Finding | None]
 """A check: the loaded configuration in, a :class:`Finding` or ``None`` out."""
+
+RunCheck = Callable[["CheckRun"], Finding | None]
+"""A check of the run, returning a :class:`Finding` or ``None``."""
 
 
 class SkipReason(StrEnum):
@@ -240,29 +241,52 @@ class CheckSet:
     """Deploy checks by id, in registration order."""
 
     def __init__(self) -> None:
-        self._checks: dict[str, DeployCheck] = {}
+        self._checks: dict[str, RunCheck] = {}
 
-    def register(self, check_id: str) -> Callable[[DeployCheck], DeployCheck]:
-        """Return a decorator registering a check under *check_id*.
+    def register_run_check(self, check_id: str) -> Callable[[RunCheck], RunCheck]:
+        """Return a decorator registering a check that receives the run.
 
         Raises:
-            InvalidValue: When *check_id* is outside the id scheme or taken.
+            InvalidValue: When *check_id* is invalid or already registered. The
+                decorator also raises if the id is taken before it is applied.
         """
-        _require_id(check_id)
-        if check_id in self._checks:
-            raise InvalidValue("a deploy check id is already registered")
+        if CHECK_ID.fullmatch(check_id) is None:
+            raise InvalidValue(
+                "a check id must look like '<area>.<E|W><nnn>', e.g. 'loom.rest.E001'"
+            )
 
-        def _register(check: DeployCheck) -> DeployCheck:
+        def require_available() -> None:
+            if check_id in self._checks:
+                raise InvalidValue("a deploy check id is already registered")
+
+        require_available()
+
+        def _register(check: RunCheck) -> RunCheck:
+            require_available()
             self._checks[check_id] = check
             return check
 
         return _register
 
-    def items(self) -> tuple[tuple[str, DeployCheck], ...]:
-        """Return the registered ids with their checks, in registration order."""
+    def register(self, check_id: str) -> Callable[[DeployCheck], DeployCheck]:
+        """Return a decorator registering a check of the configuration under *check_id*.
+
+        Raises:
+            InvalidValue: As in :meth:`register_run_check`.
+        """
+        store = self.register_run_check(check_id)
+
+        def _register(check: DeployCheck) -> DeployCheck:
+            store(lambda run: check(run.config))
+            return check
+
+        return _register
+
+    def items(self) -> tuple[tuple[str, RunCheck], ...]:
+        """Return the registered ids with their run checks, in registration order."""
         return tuple(self._checks.items())
 
-    def add_to(self, checks: dict[str, DeployCheck]) -> None:
+    def add_to(self, checks: dict[str, RunCheck]) -> None:
         """Merge this set's checks into *checks*.
 
         Raises:
@@ -323,35 +347,6 @@ class InstalledChecks:
 
 
 @dataclass(frozen=True)
-class CompositionCheck:
-    """A check of one configuration path, bound to what the composition holds.
-
-    The way in for a finding no check set can make because it needs more than
-    the configuration. It runs as a check set of one: the scope decides by its
-    path, ``checks.silenced`` silences its id, and nothing runs before then.
-
-    Attributes:
-        check_id: Stable id its finding is reported under.
-        path: Configuration path the check judges.
-        find: Runs the check: a :class:`Finding`, or ``None``.
-    """
-
-    check_id: str
-    path: str
-    find: Callable[[], Finding | None]
-
-    def __post_init__(self) -> None:
-        """Validate the check id when the check is constructed."""
-        _require_id(self.check_id)
-
-    def load(self) -> CheckSet:
-        """Return the check as a set of one, as an installed check set loads."""
-        checks = CheckSet()
-        checks.register(self.check_id)(lambda _config: self.find())
-        return checks
-
-
-@dataclass(frozen=True)
 class DeployReport:
     """Outcome of one run of the deploy checks.
 
@@ -382,42 +377,33 @@ class DeployReport:
 class _Selection:
     """The checks a run executes and the paths it checks or skips."""
 
-    checks: dict[str, DeployCheck]
+    checks: dict[str, RunCheck]
     checked: tuple[str, ...]
     skipped: tuple[SkippedCheck, ...]
 
     @classmethod
-    def choose(
-        cls,
-        config: ConfigContext,
-        scope: CheckScope,
-        application: CheckSet,
-        *,
-        installed: InstalledEntryPoints,
-        composition: Iterable[CompositionCheck] = (),
-    ) -> _Selection:
-        """Load the sets of *installed* and *composition* that *scope* uses, then add *application*.
+    def choose(cls, run: CheckRun, scope: CheckScope) -> _Selection:
+        """Load the installed sets *scope* uses, then add the application's set.
 
         Raises:
             ModuleNotFoundError: When a used set misses a module of loom.
             ConfigError: When a used set misses a third-party module.
             InvalidValue: When two sets register one check id.
         """
-        checks: dict[str, DeployCheck] = {}
+        checks: dict[str, RunCheck] = {}
         checked: list[str] = []
         skipped: list[SkippedCheck] = []
-        check_sets = (InstalledChecks(e) for e in installed.in_group(DEPLOY_CHECKS_GROUP))
-        entries: tuple[InstalledChecks | CompositionCheck, ...] = (*check_sets, *composition)
+        entries = (InstalledChecks(entry) for entry in run.installed.in_group(DEPLOY_CHECKS_GROUP))
         path_of = attrgetter("path")
         for path, sets in groupby(sorted(entries, key=path_of), key=path_of):
-            reason = scope.skip_reason(path, config)
+            reason = scope.skip_reason(path, run.config)
             if reason is not None:
                 skipped.append(SkippedCheck(path, reason))
                 continue
             checked.append(path)
             for entry in sets:
                 entry.load().add_to(checks)
-        application.add_to(checks)
+        run.application.add_to(checks)
         return cls(checks=checks, checked=tuple(checked), skipped=tuple(skipped))
 
 
@@ -442,167 +428,145 @@ class DeployCheckError(ConfigError):
         )
 
 
-class _ChecksConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+class ChecksConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """The ``checks`` section as written: silences and modules are literals."""
+
     silenced: tuple[str, ...] = ()
     modules: tuple[str, ...] = ()
 
+    @classmethod
+    def written(cls, config: ConfigContext) -> ChecksConfig:
+        """Decode the written checks section.
 
-def run_deploy_checks(
-    config: ConfigContext,
-    *,
-    installed: InstalledEntryPoints | None = None,
-    scope: CheckScope = UNSCOPED,
-    application: CheckSet = DEPLOY_CHECKS,
-    composition: Iterable[CompositionCheck] = (),
-) -> DeployReport:
-    """Import ``checks.modules``, then run the checks of every path *scope* uses.
-
-    Args:
-        config: Loaded configuration the checks read.
-        installed: The entry points plugins resolve from; read from the environment when
-            omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
-            An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
-            store plugins and check sets are entry points too and are not added.
-        scope: The paths the process requires or leaves out; a path neither
-            required nor excluded is used when the configuration declares it.
-        application: The application's own set, which always runs; loom's by default.
-        composition: The checks the composition runs itself; each runs when
-            *scope* uses its path, as the check set of that path.
-
-    Returns:
-        The findings, the silenced ids, and the paths checked and skipped.
-
-    Raises:
-        ConfigError: When the ``checks`` section holds a placeholder, an
-            unknown key or a value of the wrong type; when ``checks.silenced``
-            holds an entry outside the id scheme; when a module of
-            ``checks.modules`` fails at import; or when a used set needs a
-            third-party module that is not installed.
-        ModuleNotFoundError: When a used set misses a module of loom itself.
-        InvalidValue: When two sets register one check id.
-    """
-    section = _checks_section(config)
-    _import_modules(section.modules)
-    silenced = _silenced(section.silenced)
-    if installed is None:
-        installed = InstalledEntryPoints.read()
-    selection = _Selection.choose(
-        config, scope, application, installed=installed, composition=composition
-    )
-    results = tuple(
-        CheckResult(id=check_id, message=finding.message, hint=finding.hint)
-        for check_id, check in selection.checks.items()
-        if check_id not in silenced
-        if (finding := check(config)) is not None
-    )
-    return DeployReport(
-        results=results,
-        silenced=silenced,
-        checked=selection.checked,
-        skipped=selection.skipped,
-    )
-
-
-def silenced_checks(config: ConfigContext) -> tuple[str, ...]:
-    """Return the ids ``checks.silenced`` lists, as the runner reads them.
-
-    Raises:
-        ConfigError: As :func:`run_deploy_checks` for the ``checks`` section.
-    """
-    return _silenced(_checks_section(config).silenced)
-
-
-def enforce_deploy_checks(
-    config: ConfigContext,
-    environment: Environment,
-    *,
-    installed: InstalledEntryPoints,
-    scope: CheckScope = UNSCOPED,
-    application: CheckSet = DEPLOY_CHECKS,
-    composition: Iterable[CompositionCheck] = (),
-) -> DeployReport | None:
-    """Run the deploy checks at startup when *environment* is deployed.
-
-    Logs the silenced ids and every warning, then fails on the errors.
-
-    Args:
-        config: Loaded configuration the checks read.
-        environment: Resolved environment; only production and staging run checks.
-        installed: The entry points the check sets are read from.
-        scope: See :func:`run_deploy_checks`.
-        application: See :func:`run_deploy_checks`.
-        composition: See :func:`run_deploy_checks`.
-
-    Returns:
-        The report, or ``None`` when the environment runs no check.
-
-    Raises:
-        DeployCheckError: When a check of level error has a finding.
-        ConfigError: When the ``checks`` section holds a placeholder, an
-            unknown key or a value of the wrong type; when ``checks.silenced``
-            holds an entry outside the id scheme; or when a module of
-            ``checks.modules`` fails at import; or when a used set needs a
-            third-party module that is not installed.
-    """
-    if not environment.is_deployed:
-        _logger.warning(ChecksEvent.DEPLOY_SKIPPED, extra={LogField.ENVIRONMENT: str(environment)})
-        return None
-    report = run_deploy_checks(
-        config,
-        installed=installed,
-        scope=scope,
-        application=application,
-        composition=composition,
-    )
-    if report.silenced:
-        _logger.warning(
-            ChecksEvent.DEPLOY_SILENCED,
-            extra={LogField.ENVIRONMENT: str(environment), ChecksKey.IDS: list(report.silenced)},
-        )
-    for result in report.warnings:
-        _logger.warning(
-            ChecksEvent.DEPLOY_WARNED,
-            extra={ChecksKey.ID: result.id, ChecksKey.MESSAGE: result.message},
-        )
-    if report.errors:
-        raise DeployCheckError(environment, report.errors)
-    return report
-
-
-def _require_id(check_id: str) -> None:
-    if CHECK_ID.fullmatch(check_id) is None:
-        raise InvalidValue("a check id must look like '<area>.<E|W><nnn>', e.g. 'loom.rest.E001'")
-
-
-def _checks_section(config: ConfigContext) -> _ChecksConfig:
-    """Decode ``checks`` as written: silences and modules are literals, never placeholders."""
-    raw = config.raw("checks", {})
-    if INTERPOLATION in repr(raw):
-        raise ConfigError(
-            "the checks section holds a placeholder; silenced ids and check modules "
-            "are written literally, where they are reviewed"
-        )
-    try:
-        return msgspec.convert(raw, _ChecksConfig)
-    except msgspec.ValidationError as exc:
-        raise ConfigError(f"the checks section is invalid: {exc}") from exc
-
-
-def _import_modules(modules: tuple[str, ...]) -> None:
-    for module in modules:
-        try:
-            importlib.import_module(module)
-        except Exception as exc:
-            raise ConfigError(f"{MODULES_KEY} entry {module!r} cannot be imported: {exc}") from exc
-
-
-def _silenced(silenced: tuple[str, ...]) -> tuple[str, ...]:
-    for entry in silenced:
-        if CHECK_ID.fullmatch(entry) is None:
+        Raises:
+            ConfigError: When the section contains placeholders or invalid values.
+        """
+        raw = config.raw("checks", {})
+        if INTERPOLATION in repr(raw):
             raise ConfigError(
-                f"{SILENCED_KEY} entry {entry!r} is not a check id like 'loom.rest.E001'"
+                "the checks section holds a placeholder; silenced ids and check modules "
+                "are written literally, where they are reviewed"
             )
-    return silenced
+        try:
+            return msgspec.convert(raw, cls)
+        except msgspec.ValidationError as exc:
+            raise ConfigError(f"the checks section is invalid: {exc}") from exc
+
+    def import_modules(self) -> None:
+        """Import each listed module.
+
+        Raises:
+            ConfigError: When a listed module fails to import.
+        """
+        for module in self.modules:
+            try:
+                importlib.import_module(module)
+            except Exception as exc:
+                raise ConfigError(
+                    f"{MODULES_KEY} entry {module!r} cannot be imported: {exc}"
+                ) from exc
+
+    def silenced_ids(self) -> tuple[str, ...]:
+        """Return the written silenced ids.
+
+        Raises:
+            ConfigError: When an id is outside the check id scheme.
+        """
+        for entry in self.silenced:
+            if CHECK_ID.fullmatch(entry) is None:
+                raise ConfigError(
+                    f"{SILENCED_KEY} entry {entry!r} is not a check id like 'loom.rest.E001'"
+                )
+        return self.silenced
+
+
+@dataclass(frozen=True)
+class CheckRun:
+    """One deploy-check run and the inputs available to its checks.
+
+    Attributes:
+        config: Loaded configuration the checks read.
+        installed: The entry points supplying check sets. A hand-built set is the whole set.
+        environment: The process environment, read by :meth:`enforce` and :meth:`enforces`.
+        application: The application's own set, which always runs.
+    """
+
+    config: ConfigContext
+    installed: InstalledEntryPoints
+    environment: Environment
+    application: CheckSet = DEPLOY_CHECKS
+
+    @cached_property
+    def _written(self) -> ChecksConfig:
+        """Decode the written section once per run."""
+        return ChecksConfig.written(self.config)
+
+    @cached_property
+    def silenced(self) -> tuple[str, ...]:
+        """The ids listed under ``checks.silenced``, validated once per run."""
+        return self._written.silenced_ids()
+
+    def enforces(self, check_id: str) -> bool:
+        """Whether the environment is deployed and *check_id* is not silenced."""
+        return self.environment.is_deployed and check_id not in self.silenced
+
+    def run(self, scope: CheckScope = UNSCOPED) -> DeployReport:
+        """Import application checks and run the checks of every path *scope* uses.
+
+        Raises:
+            ConfigError: When the checks section, its modules or silenced ids are
+                invalid, or a used set needs a missing third-party module.
+            ModuleNotFoundError: When a used set misses a module of loom itself.
+            InvalidValue: When two sets register one check id.
+        """
+        self._written.import_modules()
+        silenced = self.silenced
+        selection = _Selection.choose(self, scope)
+        results = tuple(
+            CheckResult(id=check_id, message=finding.message, hint=finding.hint)
+            for check_id, check in selection.checks.items()
+            if check_id not in silenced
+            if (finding := check(self)) is not None
+        )
+        return DeployReport(
+            results=results,
+            silenced=silenced,
+            checked=selection.checked,
+            skipped=selection.skipped,
+        )
+
+    def enforce(self, scope: CheckScope = UNSCOPED) -> DeployReport | None:
+        """Run at startup when deployed, logging silences and warnings.
+
+        Returns:
+            The report, or ``None`` when the environment runs no check.
+
+        Raises:
+            DeployCheckError: When a check of level error has a finding.
+            ConfigError: When the checks cannot run, as in :meth:`run`.
+        """
+        if not self.environment.is_deployed:
+            _logger.warning(
+                ChecksEvent.DEPLOY_SKIPPED, extra={LogField.ENVIRONMENT: str(self.environment)}
+            )
+            return None
+        report = self.run(scope)
+        if report.silenced:
+            _logger.warning(
+                ChecksEvent.DEPLOY_SILENCED,
+                extra={
+                    LogField.ENVIRONMENT: str(self.environment),
+                    ChecksKey.IDS: list(report.silenced),
+                },
+            )
+        for result in report.warnings:
+            _logger.warning(
+                ChecksEvent.DEPLOY_WARNED,
+                extra={ChecksKey.ID: result.id, ChecksKey.MESSAGE: result.message},
+            )
+        if report.errors:
+            raise DeployCheckError(self.environment, report.errors)
+        return report
 
 
 import loom.core.config.checks as _config_checks  # noqa: E402
@@ -615,21 +579,20 @@ __all__ = [
     "DEPLOY_CHECKS",
     "MODULES_KEY",
     "SILENCED_KEY",
-    "silenced_checks",
     "CheckLevel",
     "CheckResult",
+    "CheckRun",
+    "ChecksConfig",
     "CheckScope",
     "CheckSet",
-    "CompositionCheck",
     "UNSCOPED",
     "DeployCheck",
     "DeployCheckError",
     "DeployReport",
     "Finding",
     "InstalledChecks",
+    "RunCheck",
     "SkipReason",
     "SkippedCheck",
     "deploy_check",
-    "enforce_deploy_checks",
-    "run_deploy_checks",
 ]

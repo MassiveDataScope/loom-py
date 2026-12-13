@@ -510,7 +510,7 @@ class RestDeclaration:
             rest_cfg.auth if auth_section is None else ctx.section(auth_section, RestAuthConfig)
         )
         auth = ResolvedAuth.from_config(auth_cfg, authenticator)
-        auth.require_deployed_claims(ctx, project.environment)
+        auth.require_deployed_claims(project.checks)
         sql = SqlExposure.from_config(ctx, auth)
         routes = discovery.RestRoutes(project)
         declared = cls(

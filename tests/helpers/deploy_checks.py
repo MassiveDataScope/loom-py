@@ -17,9 +17,20 @@ import re
 from dataclasses import dataclass
 from importlib.metadata import EntryPoint
 from pathlib import Path
+from typing import Protocol, TypedDict, Unpack
 
-from loom.core.checks import DEPLOY_CHECKS_GROUP, CheckSet, Finding
+from loom.core.checks import (
+    DEPLOY_CHECKS_GROUP,
+    UNSCOPED,
+    CheckScope,
+    CheckSet,
+    DeployReport,
+    Finding,
+)
+from loom.core.config import ConfigContext
+from loom.core.environment import Environment
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.testing import make
 
 _NON_IDENTIFIER = re.compile(r"\W", re.ASCII)
 _SOURCE = """\
@@ -45,6 +56,7 @@ SHIPPING_CHECKS = CheckSet()
 SHIPPING_CHECKS.register(BILLING_CHECK)(lambda config: None)
 
 BILLING = EntryPoint("billing", f"{__name__}:BILLING_CHECKS", DEPLOY_CHECKS_GROUP)
+DISCOVERY = EntryPoint("app.entry_points", "loom.core.discovery.checks:CHECKS", DEPLOY_CHECKS_GROUP)
 SHIPPING = EntryPoint("shipping", f"{__name__}:SHIPPING_CHECKS", DEPLOY_CHECKS_GROUP)
 BILLING_WITHOUT_ITS_GATEWAY = EntryPoint(
     "billing", "acme_gateway.checks:CHECKS", DEPLOY_CHECKS_GROUP
@@ -53,7 +65,7 @@ BILLING_WITHOUT_ITS_GATEWAY = EntryPoint(
 REST_WITHOUT_ITS_MODULE = EntryPoint("app.rest", "loom.x:CHECKS", DEPLOY_CHECKS_GROUP)
 """A check set in a module of loom that does not exist."""
 
-ONLY_BILLING = InstalledEntryPoints([BILLING])
+ONLY_BILLING = make(InstalledEntryPoints, entries=[BILLING])
 
 APP_WITH_AN_UNKNOWN_GROUP = {"name": "acme", "entry_points": ["acme.unknown"]}
 """An ``app`` section declaring one required entry-point group nothing provides."""
@@ -65,7 +77,25 @@ UNKNOWN_GROUP_WARNING = (
     "",
 )
 """The entry (``CapturedLog.entries``) a deployed start-up logs on ``loom.core.checks`` for it."""
-UNLOADABLE_BILLING = InstalledEntryPoints([BILLING_WITHOUT_ITS_GATEWAY])
+UNLOADABLE_BILLING = make(InstalledEntryPoints, entries=[BILLING_WITHOUT_ITS_GATEWAY])
+
+
+class DeployRunOverrides(TypedDict, total=False):
+    installed: InstalledEntryPoints
+    environment: Environment
+    application: CheckSet
+
+
+class DeployReportFactory(Protocol):
+    """Run deploy checks against a configuration with optional run inputs."""
+
+    def __call__(
+        self,
+        config: ConfigContext,
+        *,
+        scope: CheckScope = UNSCOPED,
+        **overrides: Unpack[DeployRunOverrides],
+    ) -> DeployReport: ...
 
 
 @dataclass(frozen=True)

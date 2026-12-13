@@ -13,10 +13,9 @@ from loom.core.errors import InvalidUse
 if TYPE_CHECKING:
     from pyspark.sql import SparkSession
 
-from loom.core.checks import CheckScope, enforce_deploy_checks
+from loom.core.checks import CheckRun, CheckScope
 from loom.core.config import ConfigContext, ConfigResolver, ConfigSection
 from loom.core.config.convert import convert_config
-from loom.core.discovery.checks import EmptyEntryPointGroups
 from loom.core.environment import Environment, resolve_environment
 from loom.core.observability.observability import Observability
 from loom.core.observability.protocol import LifecycleObserver
@@ -153,12 +152,8 @@ class ETLRunner:
             resolved_obs_config, environment=resolved_environment
         )
         if config_context is not None:
-            enforce_deploy_checks(
-                config_context,
-                resolved_environment,
-                installed=installed,
-                scope=CheckScope.without_rest(),
-                composition=(EmptyEntryPointGroups(config_context, installed).as_check(),),
+            CheckRun(config_context, installed, resolved_environment).enforce(
+                CheckScope.without_rest()
             )
         return cls._assemble(
             config,
@@ -319,13 +314,7 @@ class ETLRunner:
         engine = storage_config.run_engine(spark)
         storage_config.validate(engine)
         observability = Observability.from_config(obs_config, environment=resolved_environment)
-        enforce_deploy_checks(
-            context,
-            resolved_environment,
-            installed=installed,
-            scope=CheckScope.without_rest(),
-            composition=(EmptyEntryPointGroups(context, installed).as_check(),),
-        )
+        CheckRun(context, installed, resolved_environment).enforce(CheckScope.without_rest())
         return cls._assemble(
             storage_config,
             obs_config,
