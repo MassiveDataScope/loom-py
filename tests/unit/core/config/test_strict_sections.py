@@ -12,7 +12,6 @@ import msgspec
 import pytest
 
 from loom.celery.config import CeleryConfig
-from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.observability.config import (
     LogObservabilityConfig,
@@ -25,20 +24,11 @@ from loom.http.fastapi.runtime import RestConfig
 
 
 class TestStrictSections:
-    def test_rest_backend_is_refused_as_an_unknown_field(self) -> None:
-        context = ConfigContext.from_dict({"app": {"rest": {"backend": "fastapi"}}})
-
-        with pytest.raises(
-            ConfigError,
-            match=r"Config section 'app\.rest' failed validation as 'RestConfig': "
-            r"Object contains unknown field `backend`",
-        ):
-            RestConfig.from_context(context)
-
     @pytest.mark.parametrize(
         ("struct", "document", "typo"),
         [
             (RestConfig, {"docs_ulr": None}, "docs_ulr"),
+            (RestConfig, {"backend": "fastapi"}, "backend"),
             (RestAuthConfig, {"custm": True}, "custm"),
             (
                 JwtAuthConfig,
