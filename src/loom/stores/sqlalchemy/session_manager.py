@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import logging
 from collections.abc import AsyncGenerator, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
@@ -302,16 +301,14 @@ class SessionManager:
 
         A passed check empties a queued pool and preserves an in-memory SQLite
         database. A failed check waits for disposal and propagates the original
-        failure. A disposal error is attached as a note when cleanup finishes
-        without another cancellation.
+        failure. A disposal error is attached to it as a note; a cancellation
+        that arrives during disposal propagates once disposal ends.
         """
         try:
             yield self._engine
         except BaseException as error:
             try:
                 await run_to_completion(self.close(), timeout=ROLLBACK_TIMEOUT_S)
-            except asyncio.CancelledError:
-                pass
             except Exception as failure:
                 error.add_note(f"also failed to close: {failure!r}")
             raise
