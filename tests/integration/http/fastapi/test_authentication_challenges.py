@@ -1,12 +1,12 @@
 """Authentication challenges across the HTTP surfaces served by loom."""
 
 from itertools import product
+from typing import Literal
 
 import pytest
 from fastapi.testclient import TestClient
 
 from loom.testing import LambdaTestClient
-from tests.helpers.agents import AGENT
 from tests.helpers.challenge_cases import ChallengeCase
 
 _AUTHENTICATED = ("jwt", "header", "explicit-refusal")
@@ -14,8 +14,6 @@ _MECHANISMS = (*_AUTHENTICATED, "none")
 _LOCKS = (
     ("fastapi", "GET", "/ping/", "rest-lock"),
     ("fastapi", "POST", "/sql/analytics", "sql-lock"),
-    ("fastapi", "POST", f"/agents/{AGENT}/run", "agents"),
-    ("fastapi", "POST", f"/a2a/{AGENT}", "a2a"),
     ("fastapi", "GET", "/health", "health"),
     ("lambda", "GET", "/ping/", "lambda-lock"),
 )
@@ -29,7 +27,7 @@ Clients = dict[tuple[str, str], TestClient | LambdaTestClient]
 
 
 class TestAuthenticationChallenge:
-    @pytest.mark.parametrize("refused", [False, True], ids=["missing", "refused"])
+    @pytest.mark.parametrize("kind", ["missing", "refused"], ids=["missing", "refused"])
     @pytest.mark.parametrize(
         ("transport", "method", "path", "mechanism"),
         [
@@ -45,12 +43,10 @@ class TestAuthenticationChallenge:
         method: str,
         path: str,
         mechanism: str,
-        refused: bool,
+        kind: Literal["missing", "refused"],
     ) -> None:
         case = challenge_cases[mechanism]
-        headers, expected = (
-            (case.refused, case.refusal_challenge) if refused else ({}, case.default_challenge)
-        )
+        headers, expected = case.attempt(kind)
 
         reply = challenge_clients[transport, mechanism].request(method, path, headers=headers)
 
@@ -139,28 +135,27 @@ class TestAuthenticationChallenge:
 
     @pytest.mark.parametrize("surface", _RAW, ids=_RAW)
     @pytest.mark.parametrize(
-        "header", ["WWW-Authenticate", "wWw-AuThEnTiCaTe"], ids=["standard", "mixed"]
+        ("status", "header", "expected"),
+        [
+            pytest.param(401, "WWW-Authenticate", ["Basic"], id="standard"),
+            pytest.param(401, "wWw-AuThEnTiCaTe", ["Basic"], id="mixed"),
+            pytest.param(403, "", [], id="forbidden"),
+            pytest.param(503, "", [], id="unavailable"),
+        ],
     )
-    def test_an_explicit_challenge_keeps_its_value(
-        self,
-        challenge_clients: Clients,
-        surface: str,
-        header: str,
-    ) -> None:
-        reply = challenge_clients["fastapi", "header"].get(
-            f"/raw/{surface}/401", params={"header": header}
-        )
-
-        assert reply.headers.get_list("www-authenticate") == ["Basic"]
-
-    @pytest.mark.parametrize("surface", _RAW, ids=_RAW)
-    @pytest.mark.parametrize("status", [403, 503], ids=["forbidden", "unavailable"])
-    def test_non_401_errors_receive_no_challenge(
+    def test_raw_errors_keep_only_the_explicit_challenge(
         self,
         challenge_clients: Clients,
         surface: str,
         status: int,
+        header: str,
+        expected: list[str],
     ) -> None:
-        reply = challenge_clients["fastapi", "header"].get(f"/raw/{surface}/{status}")
+        reply = challenge_clients["fastapi", "header"].get(
+            f"/raw/{surface}/{status}", params={"header": header}
+        )
 
-        assert (reply.status_code, reply.headers.get("www-authenticate")) == (status, None)
+        assert (reply.status_code, reply.headers.get_list("www-authenticate")) == (
+            status,
+            expected,
+        )

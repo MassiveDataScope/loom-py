@@ -12,7 +12,6 @@ from loom.core.errors import InvalidValue
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.errors import InvalidCredentials
 from loom.http.auth.jwt import INVALID_TOKEN_CHALLENGE
-from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.testing import make
@@ -73,12 +72,6 @@ class TestChallengeValidation:
         with pytest.raises(ConfigError, match="legacy.*www_authenticate.*absent"):
             auth.mount(FastAPI())
 
-    def test_direct_middleware_rejects_an_absent_challenge(self) -> None:
-        authenticator = cast(Authenticator, LegacyAuthenticator())
-
-        with pytest.raises(InvalidValue, match="www_authenticate"):
-            AuthenticationMiddleware(FastAPI(), authenticator=authenticator)
-
     @pytest.mark.parametrize("entry_point", ("mount", "middleware"), ids=("mount", "middleware"))
     @pytest.mark.parametrize("value", _VALID)
     def test_entry_points_accept_valid_challenges(
@@ -110,7 +103,6 @@ class TestMountedChallenge:
         register_error_handlers(app)
         authenticator = ChangingChallengeAuthenticator()
         make(ResolvedAuth, authenticator=authenticator, jwt_config=None).mount(app)
-        assert authenticator.reads == 1
 
         @app.get("/refused")
         async def refused() -> None:

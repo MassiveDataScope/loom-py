@@ -86,13 +86,11 @@ class ResolvedAuth:
         if authenticator is None:
             return
         try:
-            challenge = authenticator.www_authenticate
+            captured = AuthenticationMiddleware.checked_challenge(authenticator.www_authenticate)
         except AttributeError as exc:
             raise ConfigError(
                 f"Authenticator {authenticator.name!r}: www_authenticate is absent"
             ) from exc
-        try:
-            captured = AuthenticationMiddleware.checked_challenge(challenge)
         except InvalidValue as exc:
             raise ConfigError(str(exc)) from exc
         app.add_middleware(

@@ -54,6 +54,7 @@ _ORDER = (
 _FALLBACK_BODY = (
     b'{"detail":{"trace_id":"trace-0001","code":"%s","message":"An unexpected error occurred"}}'
 )
+_CASE_FIELDS = ("error", "status", "challenge", "handler_headers", "keys", "body")
 _MISDECLARED = {
     "colliding-key": (OverridesEntity("User", id=1), b"not_found"),
     "raising-detail": (RaisingDetail(), b"conflict"),
@@ -65,6 +66,7 @@ _CASES = [
         NotFound("User", id=1),
         HTTPStatus.NOT_FOUND,
         None,
+        None,
         (*_ORDER, ("ErrorField", "entity"), ("ErrorField", "id")),
         b'{"detail":{"trace_id":"trace-0001","code":"not_found",'
         b'"message":"User with id=1 not found","entity":"User","id":1}}',
@@ -73,6 +75,7 @@ _CASES = [
     pytest.param(
         PublicDetail(),
         HTTPStatus.CONFLICT,
+        None,
         None,
         (*_ORDER, ("str", "hint"), ("AppKey", "tenant"), ("ErrorField", "reason")),
         b'{"detail":{"trace_id":"trace-0001","code":"conflict","message":"locked",'
@@ -83,6 +86,7 @@ _CASES = [
         Unauthenticated(),
         HTTPStatus.UNAUTHORIZED,
         ("WWW-Authenticate", "Bearer"),
+        None,
         _ORDER,
         b'{"detail":{"trace_id":"trace-0001","code":"unauthenticated",'
         b'"message":"Authentication required"}}',
@@ -92,6 +96,7 @@ _CASES = [
         InsufficientAuthentication("Step up.", max_age=300, acr_values=("urn:mfa",)),
         HTTPStatus.UNAUTHORIZED,
         ("WWW-Authenticate", _STEP_UP),
+        {"WWW-Authenticate": _STEP_UP},
         _ORDER,
         b'{"detail":{"trace_id":"trace-0001","code":"insufficient_authentication",'
         b'"message":"Step up."}}',
@@ -101,6 +106,7 @@ _CASES = [
         RateLimited(1.2),
         HTTPStatus.TOO_MANY_REQUESTS,
         ("Retry-After", "2"),
+        {"Retry-After": "2"},
         _ORDER,
         b'{"detail":{"trace_id":"trace-0001","code":"rate_limited",'
         b'"message":"Too many requests."}}',
@@ -110,6 +116,7 @@ _CASES = [
         pytest.param(
             error,
             HTTPStatus.INTERNAL_SERVER_ERROR,
+            None,
             None,
             _ORDER,
             _FALLBACK_BODY % code,
@@ -205,17 +212,18 @@ class TestRawAsgiReply:
 
         assert (reply.status_code, reply.headers.get("www-authenticate")) == (401, "Bearer")
 
-    @pytest.mark.parametrize(("error", "status", "challenge", "keys", "body"), _CASES)
+    @pytest.mark.parametrize(_CASE_FIELDS, _CASES)
     def test_status_headers_and_body_bytes_stay_the_same(
         self,
         served_error: ServedError,
         error: CodedError,
         status: HTTPStatus,
         challenge: tuple[str, str] | None,
+        handler_headers: dict[str, str] | None,
         keys: tuple[tuple[str, str], ...],
         body: bytes,
     ) -> None:
-        del keys
+        del handler_headers, keys
         extra = [(challenge[0].lower().encode(), challenge[1].encode())] if challenge else []
 
         assert served_error.raw_reply(error) == (
@@ -231,16 +239,18 @@ class TestRawAsgiReply:
 
 
 class TestHandlerObservation:
-    @pytest.mark.parametrize(("error", "status", "challenge", "keys", "body"), _CASES)
+    @pytest.mark.parametrize(_CASE_FIELDS, _CASES)
     def test_a_registered_handler_sees_the_same_exception(
         self,
         served_error: ServedError,
         error: CodedError,
         status: HTTPStatus,
         challenge: tuple[str, str] | None,
+        handler_headers: dict[str, str] | None,
         keys: tuple[tuple[str, str], ...],
         body: bytes,
     ) -> None:
+        del challenge
         seen = served_error.handled(error)
 
         assert type(seen) is HTTPException
@@ -248,9 +258,7 @@ class TestHandlerObservation:
         assert seen.status_code == status
         assert [(type(key).__name__, str(key)) for key in seen.detail] == list(keys)
         assert {str(key): value for key, value in seen.detail.items()} == json.loads(body)["detail"]
-        assert seen.headers == (
-            dict([challenge]) if challenge and type(error) is not Unauthenticated else None
-        )
+        assert seen.headers == handler_headers
         assert seen.__cause__ is error
 
     def test_a_public_detail_changing_the_trace_id_is_seen_in_the_detail(

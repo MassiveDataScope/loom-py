@@ -1,8 +1,9 @@
 """Mechanisms, request credentials and expected challenges for the HTTP acceptance cases."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from types import MappingProxyType
+from typing import Literal
 
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.jwt import INVALID_TOKEN_CHALLENGE, JwtAuthenticator
@@ -10,18 +11,23 @@ from loom.testing import make
 from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.authenticators import SUBJECT_HEADER, HeaderAuthenticator
 
-_EMPTY: Mapping[str, str] = MappingProxyType({})
-
 
 @dataclass(frozen=True, slots=True)
 class ChallengeCase:
     """One mechanism and the requests and challenges it serves on either transport."""
 
-    authenticator: Authenticator | None = None
-    valid: Mapping[str, str] = field(default_factory=lambda: _EMPTY)
-    refused: Mapping[str, str] = field(default_factory=lambda: _EMPTY)
+    authenticator: Authenticator | None
+    valid: Mapping[str, str]
+    refused: Mapping[str, str]
     default_challenge: str = "Bearer"
     refusal_challenge: str = "Bearer"
+
+    def attempt(self, kind: Literal["missing", "refused"]) -> tuple[Mapping[str, str], str]:
+        """Return the request headers and expected challenge for a locked route."""
+        return {
+            "missing": ({}, self.default_challenge),
+            "refused": (self.refused, self.refusal_challenge),
+        }[kind]
 
     @classmethod
     def jwt(cls) -> "ChallengeCase":

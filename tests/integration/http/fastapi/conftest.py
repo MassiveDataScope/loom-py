@@ -6,7 +6,6 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 
 import pytest
-import yaml
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -22,9 +21,7 @@ from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.http.fastapi.sql.endpoints import SqlEndpoint
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import LambdaTestClient, make
-from tests.helpers.agent_entry_points import ANSWER_SPEC, FAKE_ENGINE
 from tests.helpers.agents import (
-    AGENT,
     ConversationRecorder,
     LoadHistory,
     RecordingDepsFactory,
@@ -79,32 +76,20 @@ def challenge_cases() -> dict[str, ChallengeCase]:
         "jwt": ChallengeCase.jwt(),
         "header": ChallengeCase.header(),
         "explicit-refusal": ChallengeCase.header('ApiKey error="invalid_key"'),
-        "none": make(ChallengeCase),
+        "none": make(ChallengeCase, authenticator=None, valid={}, refused={}),
     }
 
 
 @pytest.fixture(scope="class")
 def challenge_project(tmp_path_factory: pytest.TempPathFactory) -> Callable[[ChallengeCase], str]:
-    """Write one project with the acceptance routes and the agent's spec."""
+    """Write one project with the challenge routes and REST settings."""
 
     def write(case: ChallengeCase) -> str:
         directory = tmp_path_factory.mktemp("challenge")
-        spec = directory / "ai" / "agents" / "answer.yaml"
-        spec.parent.mkdir(parents=True)
-        spec.write_text(yaml.safe_dump({**ANSWER_SPEC, "name": AGENT}), encoding="utf-8")
-        ai = {
-            "engine": FAKE_ENGINE.name,
-            "specs": ["ai/agents/*.yaml"],
-            "models": {"default": {"provider": "fake", "model": "fake-model"}},
-        }
-        rest = {}
-        if case.authenticator is not None:
-            ai.update(
-                endpoints={AGENT: {"enabled": True, "auth": "identity"}},
-                a2a={"base_url": "https://agents.example.com", "expose": [AGENT]},
-            )
-            rest = {"auth": {"custom": True}, "health_public": False}
-        path = write_project(directory, rest=rest, sections={"ai": ai})
+        authenticates = case.authenticator is not None
+        path = write_project(
+            directory, rest={"auth": {"custom": authenticates}, "health_public": not authenticates}
+        )
         [source] = directory.glob("*/__init__.py")
         with source.open("a", encoding="utf-8") as file:
             file.write(_CHALLENGE_ROUTES)
@@ -120,7 +105,6 @@ def challenge_clients(
     installed: InstalledEntryPoints,
 ) -> Iterator[dict[tuple[str, str], TestClient | LambdaTestClient]]:
     """One app per mechanism and transport, including the unconfigured fallback."""
-    installed = installed.with_entries(FAKE_ENGINE)
     with ExitStack() as stack:
         clients = {}
         for name, case in challenge_cases.items():
