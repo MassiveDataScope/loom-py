@@ -78,15 +78,15 @@ class TestPrivateRouteLock:
     @pytest.mark.parametrize(
         ("headers", "challenge"),
         [
-            pytest.param({}, 'ApiKey header="X-Subject"', id="no-credential"),
+            pytest.param({}, HeaderAuthenticator.www_authenticate, id="no-credential"),
             pytest.param(
                 {"authorization": "Bearer garbage"},
-                'ApiKey header="X-Subject"',
+                HeaderAuthenticator.www_authenticate,
                 id="unread-header-is-nothing",
             ),
             pytest.param(
                 {SUBJECT_HEADER: " "},
-                'ApiKey header="X-Subject"',
+                HeaderAuthenticator.www_authenticate,
                 id="refused-credential",
             ),
         ],

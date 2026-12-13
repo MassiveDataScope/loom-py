@@ -27,7 +27,8 @@
   `CompiledRoute.path_parameters` constructor field.
 
 - **http:** A custom authenticator supplies the `WWW-Authenticate` challenge on its 401 responses, with a refusal-specific override through `InvalidCredentials(www_authenticate=...)`.
-- **http:** Mounting a mechanism with a missing or invalid `www_authenticate` fails at startup. Supply one ASCII RFC 9110 challenge, such as `ApiKey header="X-API-Key"`.
+- **http:** Mounting a mechanism with a missing or invalid `www_authenticate` fails at startup. Supply one ASCII RFC 9110 challenge with case-insensitively unique parameter names, such as `ApiKey header="X-API-Key"`. A missing attribute is reported by mechanism name at mount and raises `InvalidValue` in directly constructed middleware.
+- **http:** An explicit `InvalidCredentials.www_authenticate` is read-only and rejects duplicate parameter names, regardless of case.
 - **http:** A raised `HTTPException(401)` with no explicit challenge receives the mounted mechanism's challenge, or `Bearer` without a mechanism.
 - **http:** A bare `InvalidCredentials()` from a use case uses the mechanism's default challenge, including plain `Bearer` behind JWT.
 - **http:** `HttpErrorMapper.response_for` leaves a missing 401 challenge for the HTTP exception handlers and maps explicit challenges as supplied.

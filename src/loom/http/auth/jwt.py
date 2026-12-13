@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from types import ModuleType
-from typing import Any
+from typing import Any, Final
 
 from loom.core.errors.summary import ErrorSummary
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX, Identity
@@ -32,7 +32,7 @@ MECHANISM_NAME = "jwt"
 """Label recorded on every identity this mechanism issues."""
 
 _SUBJECT_CLAIM = "sub"
-_INVALID_TOKEN = 'Bearer error="invalid_token"'
+INVALID_TOKEN_CHALLENGE: Final = 'Bearer error="invalid_token"'
 
 
 class JwtAuthenticator:
@@ -110,7 +110,7 @@ class JwtAuthenticator:
         claims = self._decode(token)
         identity = None if claims is None else self._to_identity(claims)
         if identity is None:
-            raise InvalidCredentials(www_authenticate=_INVALID_TOKEN)
+            raise InvalidCredentials(www_authenticate=INVALID_TOKEN_CHALLENGE)
         return identity
 
     def _decode(self, token: str) -> Mapping[str, Any] | None:

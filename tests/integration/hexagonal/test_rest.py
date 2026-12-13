@@ -31,14 +31,15 @@ from tests.integration.hexagonal.conftest import (
     CALLERS,
     KEY_HEADER,
     PATH_TO_GATEWAY,
+    SECOND_SHIPMENT,
+    SHIPMENT,
     STATUS,
     TRANSPORTS,
+    AcmeKeys,
     Compose,
     Seen,
     Stubs,
     acted_as,
-    key_of,
-    report_for,
 )
 from tests.integration.hexagonal.shipping import TrackShipment
 
@@ -75,9 +76,9 @@ class TestTrackShipmentOverHttp:
     def test_answers_each_caller_through_adapters_acting_as_them(
         self, http_client: httpx.Client, stubs: Stubs, seen: Seen, caller: Identity
     ) -> None:
-        response = _track(http_client, key_of(caller))
+        response = _track(http_client, AcmeKeys.key_of(caller))
 
-        assert (response.status_code, response.json()) == (200, report_for(caller))
+        assert (response.status_code, response.json()) == (200, SHIPMENT.report_for(caller))
         assert seen.calls == acted_as(caller)
         assert [(d.server, d.include) for d in stubs.mcp.declarations] == [
             (TRACKING_SERVER, (TRACK_TOOL,))
@@ -98,11 +99,11 @@ class TestTrackShipmentOverHttp:
     def test_refuses_an_anonymous_caller_at_the_first_handle(
         self, http_client: httpx.Client, seen: Seen
     ) -> None:
-        assert _track(http_client, key_of(ANONYMOUS)).is_error
+        assert _track(http_client, AcmeKeys.key_of(ANONYMOUS)).is_error
         assert seen.calls == []
 
     def test_answers_an_anonymous_caller_401(self, http_client: httpx.Client) -> None:
-        assert _track(http_client, key_of(ANONYMOUS)).status_code == 401
+        assert _track(http_client, AcmeKeys.key_of(ANONYMOUS)).status_code == 401
 
 
 class TestConcurrentRequests:
@@ -117,12 +118,12 @@ class TestConcurrentRequests:
             ) as client,
         ):
             ana, bo = await asyncio.gather(
-                client.get("/shipments/ACME-1", headers=key_of(ANA)),
-                client.get("/shipments/ACME-2", headers=key_of(BO)),
+                client.get("/shipments/ACME-1", headers=AcmeKeys.key_of(ANA)),
+                client.get("/shipments/ACME-2", headers=AcmeKeys.key_of(BO)),
             )
 
-        assert ana.json() == report_for(ANA)
-        assert bo.json() == report_for(BO, "ACME-2")
+        assert ana.json() == SHIPMENT.report_for(ANA)
+        assert bo.json() == SECOND_SHIPMENT.report_for(BO)
         assert sorted(seen.calls, key=repr) == sorted(acted_as(ANA, BO), key=repr)
 
 
@@ -151,9 +152,11 @@ class TestSwappingTheTrackingAdapter:
             assert {application.discovered.use_cases for application, _ in builds} == {
                 (TrackShipment,)
             }
-            replies = [await _served(application, app, key_of(ANA)) for application, app in builds]
+            replies = [
+                await _served(application, app, AcmeKeys.key_of(ANA)) for application, app in builds
+            ]
 
-        assert replies == [report_for(ANA), report_for(ANA)]
+        assert replies == [SHIPMENT.report_for(ANA), SHIPMENT.report_for(ANA)]
         assert asked == ["/shipments/ACME-1"]
         assert len(stubs.mcp.declarations) == 1
         assert len(stubs.agent.declarations) == 2

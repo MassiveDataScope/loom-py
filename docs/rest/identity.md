@@ -403,7 +403,11 @@ without `custom: true`, `custom: true` without an `authenticator`, and
   {class}`~loom.http.auth.errors.InvalidCredentials` when it presented a credential the
   mechanism refuses. A refusal can set `InvalidCredentials(www_authenticate=...)`
   to send a challenge specific to that refusal. Keep credentials, subjects and
-  reasons for refusal out of the challenge.
+  reasons for refusal out of the challenge. Clients see both the default and
+  refusal-specific challenges on the wire. Varying them by account or failure
+  reason can reveal private data or let callers probe which accounts exist
+  and why verification failed. Use only public scheme parameters and generic
+  error codes.
 - `www_authenticate` supplies the mechanism's default challenge. Use a single ASCII
   [RFC 9110 §11.3 challenge](https://www.rfc-editor.org/rfc/rfc9110.html#section-11.3).
   Loom captures and validates it at mount time. A missing or invalid value

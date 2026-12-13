@@ -25,12 +25,12 @@ from tests.integration.hexagonal.conftest import (
     BO,
     CALLERS,
     PARAMS,
+    SHIPMENT,
+    AcmeKeys,
     Compose,
     Seen,
     acted_as,
     job_body,
-    key_of,
-    report_for,
 )
 from tests.integration.hexagonal.shipping import TrackShipmentJob
 
@@ -108,11 +108,15 @@ class TestWarmInvocations:
         self, compose: Compose, seen: Seen
     ) -> None:
         with LambdaTestClient(compose("lambda-http")[1]) as client:
-            ana = client.get("/shipments/ACME-1", headers=key_of(ANA))
+            ana = client.get("/shipments/ACME-1", headers=AcmeKeys.key_of(ANA))
             nobody = client.get("/shipments/ACME-1")
-            bo = client.get("/shipments/ACME-1", headers=key_of(BO))
+            bo = client.get("/shipments/ACME-1", headers=AcmeKeys.key_of(BO))
 
-        assert (ana.json(), nobody.status_code, bo.json()) == (report_for(ANA), 401, report_for(BO))
+        assert (ana.json(), nobody.status_code, bo.json()) == (
+            SHIPMENT.report_for(ANA),
+            401,
+            SHIPMENT.report_for(BO),
+        )
         assert seen.calls == acted_as(ANA, BO)
         assert current_caller() is None
 

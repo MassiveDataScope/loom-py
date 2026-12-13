@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Callable, Mapping
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -14,11 +14,12 @@ from fastapi.testclient import TestClient
 from loom.core.model.redaction import Secret
 from loom.http.auth.abc import Authenticator, RequestCredentials
 from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
-from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.auth.issuer import JwtIssuer
 from loom.http.auth.jwt import JwtAuthenticator
 from loom.http.auth.keys import JwtAlgorithm
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
+from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE, TEST_ISSUER
@@ -27,6 +28,7 @@ from tests.helpers.authenticators import (
     SUBJECT_HEADER,
     FailingAuthenticator,
     HeaderAuthenticator,
+    UncheckedChallengeAuthenticator,
 )
 from tests.helpers.loggers import CapturedLog
 from tests.unit.http.auth.doubles import (
@@ -210,3 +212,22 @@ def verifier() -> Verifier:
 def issuer(issuer_config: IssuerConfig, ed25519: KeyMaterial) -> JwtIssuer:
     """An EdDSA issuer signing with :func:`ed25519` under :data:`KID`."""
     return JwtIssuer(issuer_config(ed25519.private_pem))
+
+
+@pytest.fixture
+def challenge_checks() -> dict[str, Callable[[object], object]]:
+    """Expose each public entry point that accepts a challenge."""
+
+    def mount(value: object) -> None:
+        auth = make(
+            ResolvedAuth, authenticator=UncheckedChallengeAuthenticator(value), jwt_config=None
+        )
+        auth.mount(FastAPI())
+
+    return {
+        "mount": mount,
+        "middleware": lambda value: AuthenticationMiddleware(
+            FastAPI(), authenticator=UncheckedChallengeAuthenticator(value)
+        ),
+        "refusal": lambda value: InvalidCredentials(www_authenticate=cast(str | None, value)),
+    }

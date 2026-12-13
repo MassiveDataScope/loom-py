@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 from loom.core.identity import Identity
 from loom.http.auth.abc import Authenticator, InvalidCredentials, RequestCredentials
 from loom.testing import make
@@ -48,8 +50,6 @@ class HeaderAuthenticator:
         if subject is None:
             return None
         if not subject.strip():
-            if self._refusal_challenge is None:
-                raise InvalidCredentials()
             raise InvalidCredentials(www_authenticate=self._refusal_challenge)
         roles = tuple(role for role in (credentials.header(ROLES_HEADER) or "").split(",") if role)
         return make(
@@ -106,3 +106,34 @@ class RecordingAuthenticator:
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         self.seen.append(credentials.path)
         return await self._mechanism.authenticate(credentials)
+
+
+class LegacyAuthenticator:
+    """A mechanism from before the challenge became part of the port."""
+
+    name = "legacy"
+    provides_roles = False
+
+    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
+        return None
+
+
+class UncheckedChallengeAuthenticator(LegacyAuthenticator):
+    """Expose an unchecked challenge so transport entry points can validate it."""
+
+    def __init__(self, value: object) -> None:
+        self.www_authenticate = cast(str, value)
+
+
+class ChangingChallengeAuthenticator(LegacyAuthenticator):
+    """Expose the header challenge once, then fail if the mechanism is read again."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    @property
+    def www_authenticate(self) -> str:
+        self.reads += 1
+        if self.reads > 1:
+            raise RuntimeError("challenge read twice")
+        return HeaderAuthenticator.www_authenticate

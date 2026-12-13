@@ -17,14 +17,14 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable, MutableMapping
 from http import HTTPStatus
-from typing import Any, Protocol
+from typing import Any
 
 from loom.core.errors import InvalidValue, Unauthenticated
 from loom.core.identity import ANONYMOUS, Identity, current_identity
 from loom.core.log_names import LogField
 from loom.http.asgi import DEFAULT_WWW_AUTHENTICATE, WWW_AUTHENTICATE_HEADER
 from loom.http.auth.abc import Authenticator, RequestCredentials
-from loom.http.auth.errors import CHALLENGE, AuthenticationUnavailable, InvalidCredentials
+from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials, is_challenge
 from loom.http.event import HttpEvent
 
 _Scope = MutableMapping[str, Any]
@@ -35,17 +35,10 @@ _ASGIApp = Callable[[_Scope, _Receive, _Send], Awaitable[None]]
 
 _HTTP_SCOPE = "http"
 _CALLER_SCOPE_KEY = "loom.caller"
+_CHALLENGE_HEADER = WWW_AUTHENTICATE_HEADER.lower().encode("ascii")
 _REFUSAL_MESSAGE = "Authentication required: missing or invalid credentials."
 
 _logger = logging.getLogger(__name__)
-
-
-class _ResponseHeaders(Protocol):
-    """Case-insensitive response headers supporting membership and assignment."""
-
-    def __contains__(self, name: str, /) -> bool: ...
-
-    def __setitem__(self, name: str, value: str, /) -> None: ...
 
 
 class RequestCaller:
@@ -86,10 +79,12 @@ class RequestCaller:
         caller: RequestCaller | None = scope.get(_CALLER_SCOPE_KEY)
         return caller if caller is not None else cls(None, scope)
 
-    def add_challenge(self, status: int, headers: _ResponseHeaders) -> None:
-        """Fill a missing challenge on a 401 response in case-insensitive *headers*."""
-        if status == HTTPStatus.UNAUTHORIZED and WWW_AUTHENTICATE_HEADER not in headers:
-            headers[WWW_AUTHENTICATE_HEADER] = self._www_authenticate
+    def add_challenge(self, status: int, headers: list[tuple[bytes, bytes]]) -> None:
+        """Fill a missing challenge in the raw ASGI headers, before generated headers."""
+        if status == HTTPStatus.UNAUTHORIZED and all(
+            name.lower() != _CHALLENGE_HEADER for name, _ in headers
+        ):
+            headers.insert(0, (_CHALLENGE_HEADER, self._www_authenticate.encode("ascii")))
 
     @classmethod
     def locked_app(cls, app: _ASGIApp, route: str) -> _ASGIApp:
@@ -244,6 +239,9 @@ class AuthenticationMiddleware:
         www_authenticate: The captured challenge. When omitted, read it once
             from *authenticator* during construction.
 
+    Raises:
+        InvalidValue: When the challenge is missing or invalid.
+
     Example::
 
         app.add_middleware(AuthenticationMiddleware, authenticator=MyApiKeyAuthenticator(store))
@@ -259,7 +257,9 @@ class AuthenticationMiddleware:
         self._app = app
         self._authenticator = authenticator
         self._www_authenticate = self.checked_challenge(
-            authenticator.www_authenticate if www_authenticate is None else www_authenticate
+            getattr(authenticator, "www_authenticate", None)
+            if www_authenticate is None
+            else www_authenticate
         )
 
     @staticmethod
@@ -269,7 +269,7 @@ class AuthenticationMiddleware:
         Raises:
             InvalidValue: When *value* is outside the challenge grammar.
         """
-        if not isinstance(value, str) or CHALLENGE.fullmatch(value) is None:
+        if not is_challenge(value):
             raise InvalidValue("Authenticator.www_authenticate must be one RFC 9110 challenge")
         return value
 

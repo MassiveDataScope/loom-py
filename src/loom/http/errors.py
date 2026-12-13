@@ -174,10 +174,11 @@ class HttpErrorMapper:
         Returns:
             :class:`~loom.http.asgi.HttpErrorResponse` with the appropriate
             status and a detail keyed by :class:`~loom.http.asgi.ErrorField`.
-            Explicit challenges are mapped into ``WWW-Authenticate``; the
-            HTTP exception handlers fill missing challenges. A
+            Explicit challenges are mapped into ``WWW-Authenticate``. For a
+            plain 401 (such as ``Unauthenticated()``), the transport fills the
+            challenge, as the FastAPI exception handlers do. A
             :class:`~loom.core.errors.RateLimited` carries the ``Retry-After``
-            delay of RFC 9110 §10.2.3. A misdeclared
+            delay of RFC 9110 §10.2.3 unless declared as 401. A misdeclared
             status or public detail is the fixed internal error instead,
             and this method does not raise for one.
         """
@@ -216,7 +217,7 @@ class HttpErrorMapper:
         typed = self._typed_fields(error)
         public = self._public_detail(error, typed_keys=typed.keys())
         fields = tuple({**typed, **public}.items())
-        return HttpErrorResponse(status, code, message, self._headers(error), fields)
+        return HttpErrorResponse(status, code, message, self._headers(error, status), fields)
 
     def _status_for(self, error: CodedError) -> HTTPStatus:
         """Return the error's declared status, or the one its code maps to.
@@ -270,12 +271,12 @@ class HttpErrorMapper:
             raise _Misdeclared(f"public_detail overrides a field the mapper owns: {names}")
         return {key: extra[key] for key in keys}
 
-    def _headers(self, error: CodedError) -> tuple[tuple[str, str], ...]:
+    def _headers(self, error: CodedError, status: HTTPStatus) -> tuple[tuple[str, str], ...]:
         if isinstance(error, InsufficientAuthentication):
             return ((WWW_AUTHENTICATE_HEADER, self._step_up_challenge(error)),)
         if isinstance(error, InvalidCredentials) and error.www_authenticate is not None:
             return ((WWW_AUTHENTICATE_HEADER, error.www_authenticate),)
-        if isinstance(error, RateLimited):
+        if isinstance(error, RateLimited) and status is not HTTPStatus.UNAUTHORIZED:
             return ((RETRY_AFTER_HEADER, str(error.retry_after)),)
         return ()
 

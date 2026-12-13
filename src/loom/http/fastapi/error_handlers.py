@@ -20,7 +20,6 @@ from fastapi import HTTPException
 from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from starlette.applications import Starlette
-from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import Response
@@ -107,19 +106,21 @@ async def _handle_http_exception(request: Request, exc: Exception) -> Response:
             ErrorField.MESSAGE: HttpErrorMapper.public_message(exc.status_code, message),
             ErrorField.TRACE_ID: get_trace_id(),
         }
-    headers = MutableHeaders(exc.headers)
-    RequestCaller.from_scope(request.scope).add_challenge(status_code, headers)
-    return MsgspecJSONResponse(
+    response = MsgspecJSONResponse(
         status_code=status_code,
         content={"detail": detail},
-        headers=headers,
+        headers=dict(exc.headers) if exc.headers else None,
     )
+    RequestCaller.from_scope(request.scope).add_challenge(status_code, response.raw_headers)
+    return response
 
 
 async def _handle_starlette_exception(request: Request, exc: Exception) -> Response:
     """Keep Starlette's error body and fill any missing 401 challenge."""
     response = await http_exception_handler(request, cast(StarletteHTTPException, exc))
-    RequestCaller.from_scope(request.scope).add_challenge(response.status_code, response.headers)
+    RequestCaller.from_scope(request.scope).add_challenge(
+        response.status_code, response.raw_headers
+    )
     return response
 
 

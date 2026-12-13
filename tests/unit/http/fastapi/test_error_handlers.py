@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from starlette.datastructures import Headers
 
 from loom.core.errors import (
     CodedError,
@@ -159,6 +160,36 @@ class TestHttpExceptionFixedMessage:
 
 
 class TestRawAsgiReply:
+    def test_fastapi_exception_keeps_base_header_conversion(self) -> None:
+        app = FastAPI()
+        register_error_handlers(app)
+
+        @app.get("/repeated")
+        async def repeated() -> None:
+            raise HTTPException(
+                403,
+                headers=Headers(raw=[(b"link", b"<first>"), (b"link", b"<second>")]),
+            )
+
+        reply = TestClient(app).get("/repeated")
+
+        assert (reply.status_code, reply.headers.raw[0]) == (403, (b"link", b"<first>"))
+        assert reply.headers.get_list("link") == ["<first>"]
+
+    def test_a_rate_limit_declared_as_401_sends_only_the_challenge(
+        self, served_error: ServedError
+    ) -> None:
+        error = RateLimited(retry_after=3)
+        error.http_status = HTTPStatus.UNAUTHORIZED
+
+        reply = served_error.get(error)
+
+        assert (
+            reply.status_code,
+            reply.headers.get_list("www-authenticate"),
+            reply.headers.get_list("retry-after"),
+        ) == (401, ["Bearer"], [])
+
     @pytest.mark.parametrize(
         "error",
         [

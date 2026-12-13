@@ -57,7 +57,7 @@ from loom.core.model.redaction import Dsn
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
-from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.jwt import INVALID_TOKEN_CHALLENGE, JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.a2a.server import A2AExposure
 from loom.http.fastapi.agents.transport import TransportError
@@ -95,7 +95,7 @@ from tests.helpers.ai import (
     make_ai_config,
 )
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive, StreamingClient, http_scope
-from tests.helpers.authenticators import SUBJECT_HEADER
+from tests.helpers.authenticators import SUBJECT_HEADER, HeaderAuthenticator
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.openapi import AppSurface
@@ -1026,7 +1026,7 @@ class TestResponseProtocol:
 
         assert (response.status_code, response.headers["www-authenticate"]) == (
             401,
-            'ApiKey header="X-Subject"',
+            HeaderAuthenticator.www_authenticate,
         )
         assert "jsonrpc" not in response.text
 
@@ -1046,7 +1046,7 @@ class TestResponseProtocol:
 
         assert (response.status_code, response.headers["www-authenticate"], engine.identities) == (
             401,
-            'Bearer error="invalid_token"',
+            INVALID_TOKEN_CHALLENGE,
             [],
         )
 

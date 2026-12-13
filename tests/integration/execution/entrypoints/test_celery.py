@@ -47,7 +47,7 @@ from .doubles import (
     AcmeRun,
     AcmeSuccessOnlyCallback,
     CallbackLog,
-    seen_now,
+    Seen,
 )
 
 AN_HOUR = 3600.0
@@ -303,16 +303,16 @@ class AcmeAsyncCallerCallback:
     """An async job callback whose constructor declares ``Caller()``."""
 
     def __init__(self, log: CallbackLog, caller: Identity = Caller()) -> None:
-        log.append(("caller", replace(seen_now(), caller=caller)))
+        log.append(("caller", replace(Seen.now(), caller=caller)))
         self.log = log
 
     async def on_success(self, job_id: str, result: Any, **context: Any) -> None:
-        self.log.append(("on_success", seen_now()))
+        self.log.append(("on_success", Seen.now()))
 
     async def on_failure(
         self, job_id: str, exc_type: str, exc_code: str | None, **context: Any
     ) -> None:
-        self.log.append(("on_failure", seen_now()))
+        self.log.append(("on_failure", Seen.now()))
 
 
 @pytest.fixture(params=["portal", "context-free"])

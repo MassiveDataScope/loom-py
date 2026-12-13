@@ -76,7 +76,8 @@ class ResolvedAuth:
         """Mount :class:`AuthenticationMiddleware` when a mechanism is configured.
 
         Mounted before the optional middlewares so ``TraceIdMiddleware`` wraps it
-        and 401 bodies carry a trace id.
+        and 401 bodies carry a trace id. A missing ``pyjwt`` extra surfaces at app
+        startup as an ``ImportError`` with an install hint (fail-closed).
 
         Raises:
             ConfigError: When the mechanism's challenge is missing or invalid.
@@ -85,9 +86,13 @@ class ResolvedAuth:
         if authenticator is None:
             return
         try:
-            captured = AuthenticationMiddleware.checked_challenge(
-                getattr(authenticator, "www_authenticate", None)
-            )
+            challenge = authenticator.www_authenticate
+        except AttributeError as exc:
+            raise ConfigError(
+                f"Authenticator {authenticator.name!r}: www_authenticate is absent"
+            ) from exc
+        try:
+            captured = AuthenticationMiddleware.checked_challenge(challenge)
         except InvalidValue as exc:
             raise ConfigError(str(exc)) from exc
         app.add_middleware(

@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import re
-from typing import Final
+from typing import Final, TypeGuard
 
 from loom.core.errors import InvalidValue, SystemError, Unauthenticated
 from loom.core.errors.codes import ErrorCode
 
-_TOKEN = r"[!#$%&'*+.\-^_`|~0-9A-Za-z]+"
-_TOKEN68 = r"[0-9A-Za-z._~+/\-]+=*"
-_QUOTED_STRING = r'"(?:[\t !\x23-\x5b\x5d-\x7e]|\\[\t \x21-\x7e])*"'
-_AUTH_PARAM = rf"{_TOKEN}[ \t]*=[ \t]*(?:{_TOKEN}|{_QUOTED_STRING})"
-CHALLENGE: Final = re.compile(
-    rf"{_TOKEN}(?: +(?:{_TOKEN68}|{_AUTH_PARAM}(?:[ \t]*,[ \t]*{_AUTH_PARAM})*))?"
+_TOKEN: Final = r"[!#$%&'*+.\-^_`|~0-9A-Za-z]+"
+_TOKEN68: Final = r"[0-9A-Za-z._~+/\-]+=*"
+_QUOTED_STRING: Final = r'"(?:[\t !\x23-\x5b\x5d-\x7e]|\\[\t \x21-\x7e])*"'
+_AUTH_PARAM: Final = rf"({_TOKEN})[ \t]*=[ \t]*(?:{_TOKEN}|{_QUOTED_STRING})"
+_AUTH_PARAM_PATTERN: Final = re.compile(_AUTH_PARAM)
+_CHALLENGE: Final = re.compile(
+    rf"{_TOKEN}(?: +(?:{_TOKEN68}|(?P<params>{_AUTH_PARAM}(?:[ \t]*,[ \t]*{_AUTH_PARAM})*)))?"
 )
 """One ASCII RFC 9110 §11.3 challenge, safe for ASGI and Lambda HTTP."""
+
+
+def is_challenge(value: object) -> TypeGuard[str]:
+    """Whether *value* is one ASCII RFC 9110 challenge with unique parameter names."""
+    if not isinstance(value, str) or (match := _CHALLENGE.fullmatch(value)) is None:
+        return False
+    names = [param[1].lower() for param in _AUTH_PARAM_PATTERN.finditer(match["params"] or "")]
+    return len(names) == len(set(names))
 
 
 class AuthenticationUnavailable(SystemError):
@@ -74,18 +83,23 @@ class InvalidCredentials(Unauthenticated):
             raise InvalidCredentials()
     """
 
+    __slots__ = ("_www_authenticate",)
+
     def __init__(
         self,
         message: str = "The credentials presented were refused.",
         *,
         www_authenticate: str | None = None,
     ) -> None:
-        if www_authenticate is not None and (
-            not isinstance(www_authenticate, str) or CHALLENGE.fullmatch(www_authenticate) is None
-        ):
+        if www_authenticate is not None and not is_challenge(www_authenticate):
             raise InvalidValue("InvalidCredentials.www_authenticate must be one RFC 9110 challenge")
         super().__init__(message)
-        self.www_authenticate = www_authenticate
+        self._www_authenticate = www_authenticate
+
+    @property
+    def www_authenticate(self) -> str | None:
+        """The validated refusal challenge, or ``None`` to use the mechanism default."""
+        return self._www_authenticate
 
 
 __all__ = ["AuthenticationUnavailable", "InvalidCredentials"]
