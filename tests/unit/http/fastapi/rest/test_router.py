@@ -370,7 +370,7 @@ class TestMountInterfacesRouting:
 
 _PathNumber = IntEnum("_PathNumber", {"ONE": 1})
 _PlainPathNumber = Enum("_PlainPathNumber", {"ONE": 1})
-_UnresolvedPath = make_dataclass("_UnresolvedPath", [("value", "MissingPathType")], module=__name__)
+_UnresolvedPath = make_dataclass("_UnresolvedPath", [("value", "MissingPathType")])
 _PathId = NewType("_PathId", int)
 _OpaquePath = type("OpaquePath", (), {})
 _REFUSED_PATH = "PathItemInterface: route (GET, '/{item_id}'): path parameter 'item_id'"
