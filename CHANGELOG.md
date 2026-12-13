@@ -1304,6 +1304,7 @@
 
 - **discovery:** Findings and start-up warnings from multiple `app.entry_points` check sets follow installed order, so `loom.discovery.W001` can precede another finding for that path.
 - **docs:** Document Lambda database connection pooling, session scope, and concurrency limits.
+- **lambda:** Lambda HTTP uses the shared FastAPI REST mount and request stack through Mangum. OpenAPI and documentation endpoints remain unserved.
 
 - **ai:** The provider can start as soon as the stream context is entered. The
   output hook runs when the run reaches its final event, even if the consumer
