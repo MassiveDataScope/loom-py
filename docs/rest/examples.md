@@ -606,7 +606,6 @@ app:
   code_path: src
   packages: [app]
   rest:
-    backend: fastapi
     title: Dummy Store API
     version: 0.1.0
     docs_url: /docs

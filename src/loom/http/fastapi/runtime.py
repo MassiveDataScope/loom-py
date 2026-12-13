@@ -89,7 +89,6 @@ class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fiel
     that authenticates; both do by default.
     """
 
-    backend: str = "fastapi"
     title: str = "Loom API"
     version: str = "0.1.0"
     docs_url: str | None = "/docs"

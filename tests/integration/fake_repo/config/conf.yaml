@@ -2,7 +2,6 @@ app:
   name: fake_repo
   code_path: ../../..
   rest:
-    backend: fastapi
     title: Fake Repo Integration API
     version: 1.0.0
     docs_url: /docs
