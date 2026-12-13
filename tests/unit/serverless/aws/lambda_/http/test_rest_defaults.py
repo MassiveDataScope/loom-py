@@ -39,6 +39,15 @@ class TestRestDefaults:
             RestApiDefaults("offset")
 
     @pytest.mark.parametrize(
+        "path",
+        ["/openapi.json", "/docs", "/redoc"],
+        ids=["schema", "docs", "redoc"],
+    )
+    def test_lambda_serves_no_documentation(self, lambda_defaults: Client, path: str) -> None:
+        """A config that enables documentation on FastAPI serves none of it on Lambda."""
+        assert lambda_defaults("GET", path).status == 404
+
+    @pytest.mark.parametrize(
         ("path", "limit", "mode", "profile"),
         [
             pytest.param("/items/", 7, "cursor", "global", id="omitted-limit"),
