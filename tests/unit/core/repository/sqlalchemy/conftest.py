@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated, Any, Protocol, cast
 
@@ -359,6 +360,30 @@ async def observed_application_at(
     yield compose
     for manager in managers:
         await manager.close()
+
+
+@pytest.fixture(
+    params=[
+        pytest.param((entry, filename), id=f"{entry}-{pool}")
+        for entry in ("running", "check")
+        for pool, filename in (("memory", None), ("queued", "file.db"))
+    ]
+)
+def startup_entry(
+    request: pytest.FixtureRequest, tmp_path: Path
+) -> tuple[str, Callable[[Application], Awaitable[None]]]:
+    entry, filename = request.param
+    url = (
+        str(SQLITE_STORE["url"])
+        if filename is None
+        else f"sqlite+aiosqlite:///{tmp_path / filename}"
+    )
+
+    async def run(application: Application) -> None:
+        async with application.running():
+            pytest.fail("entered the application")
+
+    return url, Application.check if entry == "check" else run
 
 
 @pytest.fixture

@@ -1338,6 +1338,10 @@
   connection as a client disconnect. Agent and A2A streams release their run
   slot and preserve the hook outcome.
 - **sqlalchemy:** Close the store's pooled connections when its startup check fails, including on in-memory SQLite.
+- **sqlalchemy:** Close the store's pooled connections when its startup check fails,
+  including on in-memory SQLite. Disposal continues through subsequent cancellation
+  and preserves the original startup error. If disposal fails without another
+  cancellation, its error is attached as a note.
 - **ai:** A run deadline never cancels the run twice. A stalled unwind after
   a deadline is bounded and logged as `loom.ai.run_abandoned_at_bound`.
 - **ai:** Each streamed agent run executes in its own task. Leaving before the

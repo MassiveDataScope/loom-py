@@ -3,17 +3,17 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from datetime import time
-from pathlib import Path
 from typing import cast
 
 import msgspec
 import pytest
-from sqlalchemy import AdaptedConnection, MetaData, event, text
+from sqlalchemy import MetaData, event, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from loom.composition import Application
 from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap.kernel import create_kernel
 from loom.core.config import ConfigError
@@ -242,50 +242,33 @@ class TestSchemaMode:
 
 
 class TestApplicationStartup:
-    @pytest.mark.parametrize(
-        ("entry_point", "mode", "filename", "message"),
-        [
-            pytest.param(
-                entry, "external", filename, "tables are missing: plain_items", id=f"{entry}-{pool}"
-            )
-            for entry in ("running", "check")
-            for pool, filename in (("memory", ""), ("queued", "file.db"))
-        ]
-        + [
-            pytest.param(
-                "running", "create_all", "", "later resource refused startup", id="later-resource"
-            ),
-        ],
-    )
     async def test_refused_startup_closes_connections(
         self,
-        entry_point: str,
-        mode: str,
-        filename: str,
-        message: str,
-        tmp_path: Path,
+        startup_entry: tuple[str, Callable[[Application], Awaitable[None]]],
         observed_application_at: ObservedApplicationAt,
     ) -> None:
-        store = {**SQLITE_STORE, "schema": {"mode": mode}}
-        if filename:
-            store["url"] = f"sqlite+aiosqlite:///{tmp_path / filename}"
+        url, start = startup_entry
+        store = {**SQLITE_STORE, "url": url, "schema": {"mode": "external"}}
         application, _, counts = observed_application_at(Plain, store)
 
-        if mode == "create_all":
+        with pytest.raises(ConfigError, match="tables are missing: plain_items"):
+            await start(application)
 
-            async def refuse() -> None:
-                raise ConfigError("later resource refused startup")
+        assert counts == {"connect": 1, "close": 1}
 
-            application.resources += (
-                make(Resource, name="later", manager=nullcontext, check=refuse),
-            )
+    async def test_later_resource_refusing_startup_closes_connections(
+        self, observed_application_at: ObservedApplicationAt
+    ) -> None:
+        application, _, counts = observed_application_at(Plain, SQLITE_STORE)
 
-        with pytest.raises(ConfigError, match=message):
-            if entry_point == "check":
-                await application.check()
-            else:
-                async with application.running():
-                    pytest.fail("entered the application")
+        async def refuse() -> None:
+            raise ConfigError("later resource refused startup")
+
+        application.resources += (make(Resource, name="later", manager=nullcontext, check=refuse),)
+
+        with pytest.raises(ConfigError, match="later resource refused startup"):
+            async with application.running():
+                pytest.fail("entered the application")
 
         assert counts == {"connect": 1, "close": 1}
 
@@ -311,14 +294,9 @@ class TestSessionManagerStartupCheck:
         task = asyncio.current_task()
         assert task is not None
 
+        @event.listens_for(manager.engine.sync_engine, "engine_disposed", once=True)
         def disposed(_engine: object) -> None:
             raise RuntimeError("dispose failed")
-
-        @event.listens_for(manager.engine.sync_engine, "close", once=True)
-        def cancel_during_close(connection: AdaptedConnection, _record: object) -> None:
-            task.cancel("cancelled during disposal")
-            connection.run_async(lambda _: asyncio.sleep(0))
-            event.listen(manager.engine.sync_engine, "engine_disposed", disposed, once=True)
 
         with pytest.raises(asyncio.CancelledError, match="^cancelled startup") as caught:
             async with manager.startup_check() as engine:
