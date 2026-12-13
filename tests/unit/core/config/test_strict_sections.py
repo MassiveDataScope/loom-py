@@ -28,6 +28,7 @@ class TestStrictSections:
         ("struct", "document", "typo"),
         [
             (RestConfig, {"docs_ulr": None}, "docs_ulr"),
+            (RestConfig, {"backend": "fastapi"}, "backend"),
             (RestAuthConfig, {"custm": True}, "custm"),
             (
                 JwtAuthConfig,

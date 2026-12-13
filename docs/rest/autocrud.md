@@ -250,7 +250,6 @@ app:
   code_path: src
   packages: [app]
   rest:
-    backend: fastapi
     title: My Store API
     version: 0.1.0
 
