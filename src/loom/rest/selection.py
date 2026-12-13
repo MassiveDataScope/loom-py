@@ -24,6 +24,7 @@ from loom.core.model import msgspec_type
 from loom.core.model._json_schema import DEFS, definition, is_scalar
 from loom.core.model.inference import Annotation
 from loom.core.use_case.use_case import UseCase
+from loom.rest.constants import QueryParam
 from loom.rest.model import RestInterface, RestRoute
 
 _MAX_LISTED_CANDIDATES = 20
@@ -102,7 +103,8 @@ class PathParameter:
 
         Raises:
             InvalidValue: A brace outside a placeholder; a placeholder that is
-                not a name ``execute`` can declare; or a name written twice.
+                not a name ``execute`` can declare, or the name ``profile``, which
+                carries the selected profile; or a name written twice.
         """
         names = tuple(_BRACED.findall(path))
         if set("{}") & set(_BRACED.sub("", path)):
@@ -114,6 +116,11 @@ class PathParameter:
                 raise InvalidValue(
                     f"placeholder '{{{name}}}' of path {path!r} is not a parameter name: "
                     "write an ASCII identifier that is not a Python keyword, without a converter."
+                )
+            if name == QueryParam.PROFILE:
+                raise InvalidValue(
+                    f"placeholder '{{{name}}}' of path {path!r} has the name loom passes the "
+                    "selected profile under; rename the placeholder."
                 )
         repeated = sorted({name for name in names if names.count(name) > 1})
         if repeated:

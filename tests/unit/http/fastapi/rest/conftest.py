@@ -46,8 +46,10 @@ from tests.unit.http.doubles import AsgiClient, HmacConfig, JwtSection
 from tests.unit.http.fastapi.doubles import ServeConfig
 from tests.unit.http.fastapi.rest.doubles import (
     INTERNAL_TOKEN,
+    NOT_A_NAME,
     PUBLIC_APP_SOURCE,
     AnonymousWalk,
+    AnyPath,
     CustomClient,
     EntryClient,
     InterfaceFor,
@@ -56,10 +58,8 @@ from tests.unit.http.fastapi.rest.doubles import (
     MountedEndpoints,
     NamedPayload,
     PathInterface,
-    PathValues,
     QueryLog,
     RecordingFactory,
-    RefusedDeclaration,
     RefusedRunInterface,
     RestClient,
     Whoami,
@@ -148,61 +148,53 @@ from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 
 class PathItem(UseCase[Any, str]):
-    async def execute(self, item_id: list[int]) -> str:
+    async def execute(self, item_id: int) -> str:
         return ""
 
 class PathItemInterface(RestInterface[str]):
     prefix = "/items"
-    routes = (make(RestRoute, use_case=PathItem, method="GET", path="/{item_id}"),)
+    routes = (make(RestRoute, use_case=PathItem, method="GET", path="/{item_id:int}"),)
 """
 
 _SHELF_ROUTE = {
-    "use_case": f"{PathValues.__module__}:PathValues",
+    "use_case": f"{AnyPath.__module__}:AnyPath",
     "method": "GET",
-    "path": "/{shelf:int}",
-}
-
-_REFUSED_DECLARATIONS = {
-    "python-annotation": RefusedDeclaration(
-        source=_PATH_ITEM_SOURCE,
-        interfaces={},
-        served="PathItemInterface",
-        refusal=(
-            "PathItemInterface: route (GET, '/{item_id}'): path parameter 'item_id' "
-            "is annotated list[int]"
-        ),
-    ),
-    "yaml-grammar": RefusedDeclaration(
-        source=None,
-        interfaces={"shelves": {"prefix": "/shelves", "routes": [_SHELF_ROUTE]}},
-        served="shelvesRestInterface",
-        refusal=(
-            "shelvesRestInterface: route (GET, '/{shelf:int}'): placeholder '{shelf:int}' "
-            "of path '/{shelf:int}' is not a parameter name"
-        ),
-    ),
+    "path": "/{item_id:int}",
 }
 
 
-@pytest.fixture(params=list(_REFUSED_DECLARATIONS))
-def refused_declaration(
+@pytest.fixture(
+    params=[
+        pytest.param((_PATH_ITEM_SOURCE, {}, "PathItemInterface"), id="python"),
+        pytest.param(
+            (
+                None,
+                {"shelves": {"prefix": "/shelves", "routes": [_SHELF_ROUTE]}},
+                "shelvesRestInterface",
+            ),
+            id="yaml",
+        ),
+    ]
+)
+def refused_converter(
     request: pytest.FixtureRequest, fixture_project: ProjectFactory
 ) -> tuple[str, str]:
-    declaration = _REFUSED_DECLARATIONS[request.param]
+    source, interfaces, served = request.param
     config = fixture_project(
-        source=declaration.source,
-        rest={**NO_DOCS, "interfaces": declaration.interfaces},
+        source=source,
+        rest={**NO_DOCS, "interfaces": interfaces},
         sections={
             "checks": {"silenced": ["loom.cursors.E001", "loom.rest.E001"]},
             "lambda": {
                 "handler": "entry.handler",
-                "functions": {
-                    "api": {"trigger": {"source": "http", "interfaces": [declaration.served]}}
-                },
+                "functions": {"api": {"trigger": {"source": "http", "interfaces": [served]}}},
             },
         },
     )
-    return config, declaration.refusal
+    refusal = f"{served}: route (GET, '/{{item_id:int}}'): " + NOT_A_NAME.format(
+        "{item_id:int}", "'/{item_id:int}'"
+    )
+    return config, refusal
 
 
 @pytest.fixture

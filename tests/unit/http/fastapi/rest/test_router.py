@@ -46,13 +46,15 @@ from tests.helpers.openapi import InterfaceDocument
 from tests.helpers.spans import build_recorder
 from tests.unit.http.fastapi.doubles import ServeConfig
 from tests.unit.http.fastapi.rest.doubles import (
+    NOT_A_NAME,
     QUERY_VALIDATION,
+    STRAY_BRACE,
     UNSUPPORTED_QUERY,
+    AnyPath,
     EntryClient,
     InterfaceFor,
     MountedEndpoints,
     PathInterface,
-    PathValues,
     QueryLog,
     RestClient,
 )
@@ -375,11 +377,6 @@ _UnresolvedPath = make_dataclass("_UnresolvedPath", [("value", "MissingPathType"
 _PathId = NewType("_PathId", int)
 _OpaquePath = type("OpaquePath", (), {})
 _REFUSED_PATH = "PathItemInterface: route (GET, '/{item_id}'): path parameter 'item_id'"
-_STRAY_BRACE = "path {} has a brace outside a placeholder; write '{{name}}'."
-_NOT_A_NAME = (
-    "placeholder '{}' of path {} is not a parameter name: write an ASCII identifier "
-    "that is not a Python keyword, without a converter."
-)
 
 
 class RequestNamedUseCase(UseCase[Any, dict[str, Any]]):
@@ -481,19 +478,19 @@ class TestPathParameters:
         )
 
     def test_startup_refuses(
-        self, serve_config: ServeConfig, refused_declaration: tuple[str, str]
+        self, serve_config: ServeConfig, refused_converter: tuple[str, str]
     ) -> None:
-        config, refusal = refused_declaration
+        config, refusal = refused_converter
 
         with pytest.raises(InterfaceCompilationError) as raised:
             serve_config(config)
 
-        assert str(raised.value).startswith(refusal)
+        assert str(raised.value) == refusal
 
     def test_manifest_reports_the_same_declaration_fault(
-        self, refused_declaration: tuple[str, str]
+        self, refused_converter: tuple[str, str]
     ) -> None:
-        config, refusal = refused_declaration
+        config, refusal = refused_converter
 
         result = CliRunner().invoke(app, ["deploy", "manifest", config])
 
@@ -520,9 +517,9 @@ class TestPathParameters:
         url: str,
         names: tuple[str, ...],
     ) -> None:
-        interface = interface_for(PathValues, path=path)
+        interface = interface_for(AnyPath, path=path)
 
-        response = rest_client(interface).get(url)
+        response = rest_client(interface).get(url, follow_redirects=False)
 
         declared = DeclaredInterface.from_interface(interface).routes[0].path_parameters
         assert (response.status_code, tuple(p.name for p in declared)) == (200, names)
@@ -531,28 +528,32 @@ class TestPathParameters:
         ("path", "rule"),
         [
             pytest.param("/{id}/{id}", "path '/{id}/{id}' writes id more than once.", id="twice"),
+            pytest.param("/{id:int}", NOT_A_NAME.format("{id:int}", "'/{id:int}'"), id="converter"),
+            pytest.param("/{id", STRAY_BRACE.format("'/{id'"), id="unclosed"),
+            pytest.param("/id}", STRAY_BRACE.format("'/id}'"), id="unopened"),
+            pytest.param("/{}", NOT_A_NAME.format("{}", "'/{}'"), id="empty"),
+            pytest.param("/{{id}}", STRAY_BRACE.format("'/{{id}}'"), id="doubled"),
+            pytest.param("/{class}", NOT_A_NAME.format("{class}", "'/{class}'"), id="keyword"),
+            pytest.param("/{café}", NOT_A_NAME.format("{café}", "'/{café}'"), id="non-ascii"),
+            pytest.param("/{1x}", NOT_A_NAME.format("{1x}", "'/{1x}'"), id="digit-first"),
+            pytest.param("/{a b}", NOT_A_NAME.format("{a b}", "'/{a b}'"), id="space"),
             pytest.param(
-                "/{id:int}", _NOT_A_NAME.format("{id:int}", "'/{id:int}'"), id="converter"
+                "/{profile}",
+                "placeholder '{profile}' of path '/{profile}' has the name loom passes the "
+                "selected profile under; rename the placeholder.",
+                id="profile",
             ),
-            pytest.param("/{id", _STRAY_BRACE.format("'/{id'"), id="unclosed"),
-            pytest.param("/id}", _STRAY_BRACE.format("'/id}'"), id="unopened"),
-            pytest.param("/{}", _NOT_A_NAME.format("{}", "'/{}'"), id="empty"),
-            pytest.param("/{{id}}", _STRAY_BRACE.format("'/{{id}}'"), id="doubled"),
-            pytest.param("/{class}", _NOT_A_NAME.format("{class}", "'/{class}'"), id="keyword"),
-            pytest.param("/{café}", _NOT_A_NAME.format("{café}", "'/{café}'"), id="non-ascii"),
-            pytest.param("/{1x}", _NOT_A_NAME.format("{1x}", "'/{1x}'"), id="digit-first"),
-            pytest.param("/{a b}", _NOT_A_NAME.format("{a b}", "'/{a b}'"), id="space"),
         ],
     )
     def test_a_malformed_path_is_refused_when_declared(
         self, interface_for: InterfaceFor, path: str, rule: str
     ) -> None:
-        interface = interface_for(PathValues, path=path)
+        interface = interface_for(AnyPath, path=path)
 
         with pytest.raises(InterfaceCompilationError) as raised:
             DeclaredInterface.from_interface(interface)
 
-        assert str(raised.value) == f"PathValuesInterface: route (GET, {path!r}): {rule}"
+        assert str(raised.value) == f"AnyPathInterface: route (GET, {path!r}): {rule}"
 
     def test_placeholders_named_like_the_request_reach_execute(
         self, rest_client: RestClient, interface_for: InterfaceFor

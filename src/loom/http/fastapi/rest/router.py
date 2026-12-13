@@ -358,13 +358,13 @@ class RouteBinding:
         """Expose the request plus every path parameter so FastAPI validates them."""
         sig_params = [
             inspect.Parameter(
-                self.request_name(), inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=Request
+                self.request_name(), inspect.Parameter.KEYWORD_ONLY, annotation=Request
             )
         ]
         sig_params.extend(
             inspect.Parameter(
                 parameter.name,
-                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                inspect.Parameter.KEYWORD_ONLY,
                 annotation=parameter.validates_as,
             )
             for parameter in self.compiled_route.path_parameters
