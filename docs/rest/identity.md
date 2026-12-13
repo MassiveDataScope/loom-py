@@ -365,6 +365,7 @@ from loom.http.auth.abc import Authenticator, InvalidCredentials, RequestCredent
 class ApiKeyAuthenticator:
     name = "api-key"
     provides_roles = True
+    www_authenticate = 'ApiKey header="X-API-Key"'
 
     def __init__(self, keys: KeyStore) -> None:
         self._keys = keys
@@ -400,8 +401,18 @@ without `custom: true`, `custom: true` without an `authenticator`, and
 - The mechanism alone says whether a credential was presented; loom never guesses it
   from a header. Return `None` when the request presents nothing it reads, and raise
   {class}`~loom.http.auth.errors.InvalidCredentials` when it presented a credential the
-  mechanism refuses. The refusal carries no reason on purpose: the `401` must not say
-  which part of the credential failed.
+  mechanism refuses. A refusal can set `InvalidCredentials(www_authenticate=...)`
+  to send a challenge specific to that refusal. Keep credentials, subjects and
+  reasons for refusal out of the challenge. Clients see both the default and
+  refusal-specific challenges on the wire. Varying them by account or failure
+  reason can reveal private data or let callers probe which accounts exist
+  and why verification failed. Use only public scheme parameters and generic
+  error codes.
+- `www_authenticate` supplies the mechanism's default challenge. Use a single ASCII
+  [RFC 9110 §11.3 challenge](https://www.rfc-editor.org/rfc/rfc9110.html#section-11.3).
+  Loom captures and validates it at mount time. A missing or invalid value
+  fails application startup. ASCII lets the same value pass through the ASGI
+  response and Lambda's API Gateway adapter.
 - Raising {class}`~loom.http.auth.errors.AuthenticationUnavailable` means the credentials
   cannot be checked right now — the identity provider's key set, the key store or a
   revocation list is unreachable. The request answers `503` with
@@ -445,9 +456,16 @@ resolved the parameters it declares; `app.mount("/prefix", sub_app)` keeps the w
 
 | Request to a private route | Answer |
 | --- | --- |
-| Nothing the mechanism reads (for JWT: no bearer token, or another scheme) | `401`, `WWW-Authenticate: Bearer` |
-| A credential the mechanism refuses (`InvalidCredentials`: expired, forged, other audience) | `401`, `WWW-Authenticate: Bearer error="invalid_token"` |
+| Nothing the mechanism reads | `401` with the mechanism's default challenge, `Bearer` for JWT |
+| A credential the mechanism refuses (`InvalidCredentials`) | `401` with the refusal's challenge if supplied, otherwise the mechanism's default. JWT supplies `Bearer error="invalid_token"`. |
 | The mechanism cannot decide (`AuthenticationUnavailable`) | `503`, no challenge |
+
+Loom's exception handlers fill a missing `WWW-Authenticate` on any `401` they
+serve, including a use-case failure or a raised `HTTPException(401)`. They use
+the mounted mechanism's default, or `Bearer` when no mechanism is mounted.
+An explicit challenge takes precedence, and RFC 9470 step-up responses use
+`Bearer`. Hand-written routes that return `Response(status_code=401)` supply
+their own header.
 
 Every refusal carries the same message, so the answer is no oracle. The refusal is
 logged at `INFO` as `loom.http.authentication_refused` with the method and the route
@@ -474,9 +492,9 @@ is left open by a mistyped path.
 An agent that allows anonymous callers asks the mechanism too, once per request, so an
 API key or a client certificate works like a bearer token. It runs as `ANONYMOUS` when
 the mechanism reads nothing, and as the verified caller otherwise; a credential the
-mechanism refuses answers `401` with `error="invalid_token"`, and an unavailable
-mechanism `503`, as on a private route (RFC 6750 §3.1: a client that sent a credential
-learns that it failed). Its health shows its `checks` to a verified caller only.
+mechanism refuses answers `401` with the same challenge as on a private route,
+and an unavailable mechanism answers `503`. Its health shows its `checks` to
+a verified caller only.
 
 The lock answers after routing, so a request to a path no route serves gets `404`, a
 method the path does not serve `405`, and a path missing its trailing slash a `307`
@@ -626,6 +644,5 @@ route reads the caller with `await RequestCaller.from_scope(scope).identity()`.
 Other renames in the same change:
 
 - `auth: jwt` → `auth: identity`; `jwt` is no longer accepted.
-- The `401` error code is now `unauthenticated`, matching
-  `ErrorCode`, and the response carries a
-  `WWW-Authenticate: Bearer` challenge.
+- The `401` error code is now `unauthenticated`, matching `ErrorCode`.
+  The response carries the applicable `WWW-Authenticate` challenge.

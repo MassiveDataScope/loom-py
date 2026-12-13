@@ -52,7 +52,7 @@ from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.errors import AuthenticationUnavailable
-from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.jwt import INVALID_TOKEN_CHALLENGE, JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.agents.endpoints import AgentExposure
 from loom.http.fastapi.auth.wiring import ResolvedAuth
@@ -238,7 +238,6 @@ _ADA_HEADERS = {SUBJECT_HEADER: "ada"}
 _REFUSED_HEADERS = {SUBJECT_HEADER: " "}
 _JWT = jwt_test_auth()
 _EXPIRED_TOKEN = {"authorization": f"Bearer {_JWT.token('ada', ttl_seconds=-3600)}"}
-_INVALID_TOKEN = 'Bearer error="invalid_token"'
 _KEYS_DOWN = FailingAuthenticator(AuthenticationUnavailable("keys down"))
 _ADA = make(
     Identity, subject="ada", attributes={"email": "ada@example.com"}, mechanism="test-header"
@@ -251,13 +250,18 @@ class TestAgentLock:
     @pytest.mark.parametrize(
         ("allow_anonymous", "headers", "answer"),
         [
-            pytest.param(False, _REFUSED_HEADERS, (401, _INVALID_TOKEN, 1, []), id="private"),
+            pytest.param(
+                False,
+                _REFUSED_HEADERS,
+                (401, HeaderAuthenticator.www_authenticate, 1, []),
+                id="private",
+            ),
             pytest.param(False, _ADA_HEADERS, (200, None, 1, [_ADA]), id="private-verified-caller"),
             pytest.param(True, {}, (200, None, 1, [ANONYMOUS]), id="anonymous-allowed"),
             pytest.param(
                 True,
                 _REFUSED_HEADERS,
-                (401, _INVALID_TOKEN, 1, []),
+                (401, HeaderAuthenticator.www_authenticate, 1, []),
                 id="anonymous-allowed-refused-credential",
             ),
             pytest.param(
@@ -304,7 +308,7 @@ class TestAgentLock:
                 True,
                 JwtAuthenticator(_JWT.config),
                 _EXPIRED_TOKEN,
-                (401, _INVALID_TOKEN, []),
+                (401, INVALID_TOKEN_CHALLENGE, []),
                 id="run-expired-jwt",
             ),
             pytest.param(
@@ -312,7 +316,7 @@ class TestAgentLock:
                 True,
                 JwtAuthenticator(_JWT.config),
                 _EXPIRED_TOKEN,
-                (401, _INVALID_TOKEN, []),
+                (401, INVALID_TOKEN_CHALLENGE, []),
                 id="stream-expired-jwt",
             ),
             pytest.param(

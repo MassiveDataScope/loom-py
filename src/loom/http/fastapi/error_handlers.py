@@ -23,7 +23,6 @@ from starlette.applications import Starlette
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request
 from starlette.responses import Response
-from starlette.types import ExceptionHandler
 
 from loom.core.errors import BODY_FIELD, CodedError, Unauthenticated
 from loom.core.errors.codes import ErrorCode
@@ -31,6 +30,7 @@ from loom.core.log_names import LogField
 from loom.core.tracing import get_trace_id
 from loom.http.asgi import ErrorField
 from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.auth.middleware import RequestCaller
 from loom.http.errors import HttpErrorMapper
 from loom.http.event import HttpEvent
 from loom.http.fastapi.response import MsgspecJSONResponse
@@ -57,9 +57,7 @@ def register_error_handlers(app: Starlette) -> None:
     """
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
     app.add_exception_handler(HTTPException, _handle_http_exception)
-    app.add_exception_handler(
-        StarletteHTTPException, cast(ExceptionHandler, http_exception_handler)
-    )
+    app.add_exception_handler(StarletteHTTPException, _handle_starlette_exception)
     app.add_exception_handler(Unauthenticated, _handle_refused_caller)
     app.add_exception_handler(AuthenticationUnavailable, _handle_refused_caller)
 
@@ -89,7 +87,6 @@ async def _handle_validation_error(request: Request, exc: Exception) -> Response
 
 async def _handle_http_exception(request: Request, exc: Exception) -> Response:
     """Answer an ``HTTPException`` with the framework error body."""
-    del request
     if not isinstance(exc, HTTPException):  # pragma: no cover
         raise exc
     status_code = exc.status_code
@@ -109,11 +106,22 @@ async def _handle_http_exception(request: Request, exc: Exception) -> Response:
             ErrorField.MESSAGE: HttpErrorMapper.public_message(exc.status_code, message),
             ErrorField.TRACE_ID: get_trace_id(),
         }
-    return MsgspecJSONResponse(
+    response = MsgspecJSONResponse(
         status_code=status_code,
         content={"detail": detail},
         headers=dict(exc.headers) if exc.headers else None,
     )
+    RequestCaller.from_scope(request.scope).add_challenge(status_code, response.raw_headers)
+    return response
+
+
+async def _handle_starlette_exception(request: Request, exc: Exception) -> Response:
+    """Keep Starlette's error body and fill any missing 401 challenge."""
+    response = await http_exception_handler(request, cast(StarletteHTTPException, exc))
+    RequestCaller.from_scope(request.scope).add_challenge(
+        response.status_code, response.raw_headers
+    )
+    return response
 
 
 def _code_for(status: int) -> str:

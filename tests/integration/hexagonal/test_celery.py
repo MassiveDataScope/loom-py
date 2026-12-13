@@ -27,10 +27,10 @@ from tests.integration.hexagonal.conftest import (
     CALLERS,
     PARAMS,
     RENDEZVOUS_SECONDS,
+    SHIPMENT,
     Compose,
     Seen,
     acted_as,
-    notice_for,
 )
 from tests.integration.hexagonal.shipping import TrackShipmentJob
 
@@ -57,7 +57,7 @@ class TestTrackShipmentJobOnCelery:
     ) -> None:
         result = task.apply(kwargs=_enqueued_with(Delegation(caller, None).encoded()))
 
-        assert result.get() == notice_for(caller)
+        assert result.get() == SHIPMENT.notice_for(caller)
         assert seen.calls == acted_as(caller)
 
     def test_a_task_without_a_caller_fails_closed_before_reaching_an_adapter(
@@ -104,5 +104,8 @@ class TestTasksAppliedFromTwoThreads:
         for thread in threads:
             thread.join(RENDEZVOUS_SECONDS)
 
-        assert notices == {ANA.subject: notice_for(ANA), BO.subject: notice_for(BO)}
+        assert notices == {
+            ANA.subject: SHIPMENT.notice_for(ANA),
+            BO.subject: SHIPMENT.notice_for(BO),
+        }
         assert sorted(seen.calls, key=repr) == sorted(acted_as(ANA, BO), key=repr)

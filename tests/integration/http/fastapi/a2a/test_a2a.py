@@ -57,7 +57,7 @@ from loom.core.model.redaction import Dsn
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
 from loom.http.asgi import BodyTooLarge
-from loom.http.auth.jwt import JwtAuthenticator
+from loom.http.auth.jwt import INVALID_TOKEN_CHALLENGE, JwtAuthenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.a2a.server import A2AExposure
 from loom.http.fastapi.agents.transport import TransportError
@@ -95,7 +95,7 @@ from tests.helpers.ai import (
     make_ai_config,
 )
 from tests.helpers.asgi import AnotherRequestsRefusal, RaisingReceive, StreamingClient, http_scope
-from tests.helpers.authenticators import SUBJECT_HEADER
+from tests.helpers.authenticators import SUBJECT_HEADER, HeaderAuthenticator
 from tests.helpers.lifecycle import EventCollector
 from tests.helpers.loggers import CapturedLog
 from tests.helpers.openapi import AppSurface
@@ -1017,14 +1017,17 @@ class TestResponseProtocol:
         """Authentication precedes the protocol, so it answers outside it.
 
         ``require_caller`` asks the lock every private route asks: the answer
-        is an HTTP status with the bearer challenge, never a JSON-RPC envelope.
+        is an HTTP status with the mechanism's challenge, outside the JSON-RPC envelope.
         """
         async with agent_app() as served:
             response = await served.client.post(
                 f"{A2A_PREFIX}/{AGENT}", json=A2AMessage("message/send").body()
             )
 
-        assert (response.status_code, response.headers["www-authenticate"]) == (401, "Bearer")
+        assert (response.status_code, response.headers["www-authenticate"]) == (
+            401,
+            HeaderAuthenticator.www_authenticate,
+        )
         assert "jsonrpc" not in response.text
 
     async def test_an_open_agent_refuses_an_expired_token(self, agent_app: AgentAppFactory) -> None:
@@ -1043,7 +1046,7 @@ class TestResponseProtocol:
 
         assert (response.status_code, response.headers["www-authenticate"], engine.identities) == (
             401,
-            'Bearer error="invalid_token"',
+            INVALID_TOKEN_CHALLENGE,
             [],
         )
 

@@ -27,6 +27,7 @@ from loom.core.use_case.kinds import declare_kinds
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
 from tests.helpers.delegation import acting_as
 
 ALICE = Identity(subject="acme-alice", mechanism="test")
@@ -168,21 +169,27 @@ class Seen:
     ambient: Identity
     handle: str
 
+    @classmethod
+    def now(cls) -> Seen:
+        """What a handle reading the execution identity at call time would get here."""
+        execution = current_execution()
+        try:
+            handle = execution_identity().subject
+        except (ExecutionRequired, Unauthenticated) as exc:
+            handle = type(exc).__name__
+        return make(
+            cls,
+            in_execution=execution is not None,
+            caller=current_caller(),
+            ambient=current_identity(),
+            handle=handle,
+        )
 
-def seen_now() -> Seen:
-    """What a handle reading the execution identity at call time (D2) would get here."""
-    execution = current_execution()
-    try:
-        handle = execution_identity().subject
-    except (ExecutionRequired, Unauthenticated) as exc:
-        handle = type(exc).__name__
-    return Seen(execution is not None, current_caller(), current_identity(), handle)
 
-
-AS_ALICE = Seen(in_execution=True, caller=ALICE, ambient=ALICE, handle=ALICE.subject)
+AS_ALICE = make(Seen, in_execution=True, caller=ALICE, ambient=ALICE, handle=ALICE.subject)
 """What a job callback alice's dispatch caused sees, built and called (D7 revised, T09a)."""
 
-NO_CALLER = Seen(in_execution=True, caller=None, ambient=ANONYMOUS, handle="Unauthenticated")
+NO_CALLER = make(Seen, in_execution=True, caller=None, ambient=ANONYMOUS, handle="Unauthenticated")
 """What a job callback whose dispatch had no caller sees: an execution acting as no one."""
 
 
@@ -195,23 +202,23 @@ class AcmeCallback(JobCallback):
 
     def __init__(self, log: CallbackLog) -> None:
         self.log = log
-        log.append(("built", seen_now()))
+        log.append(("built", Seen.now()))
 
     def on_success(self, job_id: str, result: Any, **context: Any) -> None:
-        self.log.append(("on_success", seen_now()))
+        self.log.append(("on_success", Seen.now()))
 
     def on_failure(self, job_id: str, exc_type: str, exc_code: str | None, **context: Any) -> None:
-        self.log.append(("on_failure", seen_now()))
+        self.log.append(("on_failure", Seen.now()))
 
 
 class AcmeAsyncCallback(AcmeCallback):
     async def on_success(self, job_id: str, result: Any, **context: Any) -> None:  # type: ignore[override]
-        self.log.append(("on_success", seen_now()))
+        self.log.append(("on_success", Seen.now()))
 
     async def on_failure(  # type: ignore[override]
         self, job_id: str, exc_type: str, exc_code: str | None, **context: Any
     ) -> None:
-        self.log.append(("on_failure", seen_now()))
+        self.log.append(("on_failure", Seen.now()))
 
 
 class AcmeSuccessOnlyCallback(JobCallback):
@@ -219,10 +226,10 @@ class AcmeSuccessOnlyCallback(JobCallback):
 
     def __init__(self, log: CallbackLog) -> None:
         self.log = log
-        log.append(("built", seen_now()))
+        log.append(("built", Seen.now()))
 
     def on_success(self, job_id: str, result: Any, **context: Any) -> None:
-        self.log.append(("on_success", seen_now()))
+        self.log.append(("on_success", Seen.now()))
 
 
 CALLBACKS = pytest.mark.parametrize(
@@ -235,7 +242,7 @@ class AcmeCallerCallback(JobCallback):
     """A job callback whose constructor declares ``Caller()``: its dispatcher's (D7)."""
 
     def __init__(self, log: CallbackLog, caller: Identity = Caller()) -> None:
-        log.append(("caller", seen_now()))
+        log.append(("caller", Seen.now()))
         self.caller = caller
 
     def on_success(self, job_id: str, result: Any, **context: Any) -> None: ...
@@ -281,6 +288,7 @@ class AcmeAuthenticator:
 
     name = "acme"
     provides_roles = False
+    www_authenticate = "Bearer"
 
     def __init__(self, identity: Identity) -> None:
         self._identity = identity

@@ -78,29 +78,26 @@ class TestPrivateRouteLock:
     @pytest.mark.parametrize(
         ("headers", "challenge"),
         [
-            pytest.param({}, "Bearer", id="no-credential-gets-no-error-code"),
+            pytest.param({}, HeaderAuthenticator.www_authenticate, id="no-credential"),
             pytest.param(
-                {"authorization": "Bearer garbage"}, "Bearer", id="unread-header-is-nothing"
+                {"authorization": "Bearer garbage"},
+                HeaderAuthenticator.www_authenticate,
+                id="unread-header-is-nothing",
             ),
             pytest.param(
                 {SUBJECT_HEADER: " "},
-                'Bearer error="invalid_token"',
-                id="refused-credential-is-invalid",
+                HeaderAuthenticator.www_authenticate,
+                id="refused-credential",
             ),
         ],
     )
-    async def test_the_401_carries_the_challenge_rfc_6750_names(
+    async def test_the_401_carries_the_header_mechanisms_challenge(
         self,
         headers: dict[str, str],
         challenge: str,
         locked_route_app: LockedRouteApp,
         asgi_client: AsgiClient,
     ) -> None:
-        """RFC 6750 §3.1: nothing presented gets no error code; a refused credential does.
-
-        The mechanism decides what was presented: a bearer token a header
-        mechanism does not read is nothing presented.
-        """
         async with asgi_client(locked_route_app(HeaderAuthenticator())) as client:
             response = await client.get(LOCKED_PATH, headers=headers)
 

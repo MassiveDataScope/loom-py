@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.auth.jwt import INVALID_TOKEN_CHALLENGE
 from loom.testing import LambdaTestClient
 from loom.testing.jwt_auth import TEST_AUDIENCE
 from tests.helpers.authenticators import FailingAuthenticator, RecordingAuthenticator
@@ -43,7 +44,7 @@ _OUTAGE = "https://idp.internal/jwks unreachable"
 
 _CHALLENGES = [
     pytest.param({}, "Bearer", id="no-token"),
-    pytest.param({"authorization": "Bearer garbage"}, 'Bearer error="invalid_token"', id="bad"),
+    pytest.param({"authorization": "Bearer garbage"}, INVALID_TOKEN_CHALLENGE, id="bad"),
 ]
 
 

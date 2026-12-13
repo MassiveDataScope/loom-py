@@ -27,10 +27,11 @@ from tests.integration.hexagonal.conftest import (
     BO,
     CALLERS,
     PARAMS,
+    SECOND_SHIPMENT,
+    SHIPMENT,
     Compose,
     Seen,
     acted_as,
-    notice_for,
 )
 from tests.integration.hexagonal.shipping import ShipmentQueries, TrackShipmentJob
 
@@ -76,7 +77,7 @@ class TestTrackShipmentJobInline:
         async with application.running():
             handle = await _dispatched_by(application, caller)
 
-        assert handle.wait() == notice_for(caller)
+        assert handle.wait() == SHIPMENT.notice_for(caller)
         assert seen.calls == acted_as(caller)
 
     async def test_two_concurrent_runs_never_see_each_others_caller(
@@ -89,7 +90,7 @@ class TestTrackShipmentJobInline:
                 _run_as(application, ANA, "ACME-1"), _run_as(application, BO, "ACME-2")
             )
 
-        assert (ana, bo) == (notice_for(ANA), notice_for(BO, "ACME-2"))
+        assert (ana, bo) == (SHIPMENT.notice_for(ANA), SECOND_SHIPMENT.notice_for(BO))
         assert sorted(seen.calls, key=repr) == sorted(acted_as(ANA, BO), key=repr)
 
 

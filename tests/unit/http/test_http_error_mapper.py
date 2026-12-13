@@ -105,11 +105,11 @@ class TestHttpErrorMapper:
         [Unauthenticated(), CodedError("Step up.", code="insufficient_authentication")],
         ids=["unauthenticated", "custom-insufficient-authentication"],
     )
-    def test_a_401_carries_the_plain_bearer_challenge(
+    def test_the_mapper_leaves_a_missing_challenge_for_the_handler(
         self, error: CodedError, mapper: HttpErrorMapper
     ) -> None:
         response = mapper.response_for(error)
-        assert (response.status, response.headers) == (401, (("WWW-Authenticate", "Bearer"),))
+        assert (response.status, response.headers) == (401, ())
 
     def test_insufficient_authentication_challenges_a_step_up(
         self, mapper: HttpErrorMapper
@@ -587,11 +587,10 @@ class TestDeclaredStatusAcceptance:
         }
 
     def test_a_bare_401_is_the_unauthorized_status(self, mapper: HttpErrorMapper) -> None:
-        """Normalising matters: the challenge compares with ``is``, not equality."""
         response = mapper.response_for(DeclaredError(401, message="sign in"))
 
         assert response.status is HTTPStatus.UNAUTHORIZED
-        assert response.headers == (("WWW-Authenticate", "Bearer"),)
+        assert response.headers == ()
         assert response.detail()["message"] == "sign in"
 
     @pytest.mark.parametrize("status", [400, 451, 511])

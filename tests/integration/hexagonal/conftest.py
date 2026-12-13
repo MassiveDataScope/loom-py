@@ -31,6 +31,7 @@ from loom.core.use_case.kinds import AGENT, MCP
 from loom.http.auth.abc import InvalidCredentials, RequestCredentials
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from loom.testing import make
 from tests.helpers.composition import Serving, WithOverrides, composition_project
 from tests.integration.hexagonal.adapters import gateway_root
 from tests.integration.hexagonal.shipping import TrackShipment, TrackShipmentJob
@@ -67,6 +68,7 @@ class AcmeKeys:
 
     name = "acme-key"
     provides_roles = True
+    www_authenticate = "Bearer"
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         key = credentials.header(KEY_HEADER)
@@ -77,21 +79,33 @@ class AcmeKeys:
             raise InvalidCredentials()
         return known
 
-
-def key_of(identity: Identity) -> dict[str, str]:
-    """The header that authenticates *identity*."""
-    return {KEY_HEADER: next(key for key, known in KEYS.items() if known == identity)}
-
-
-def notice_for(identity: Identity, shipment_id: str = "ACME-1") -> str:
-    """The notice the stub agent words for *identity* about *shipment_id*."""
-    return f"{identity.subject}: Tell the customer that {shipment_id} is {STATUS}."
+    @staticmethod
+    def key_of(identity: Identity) -> dict[str, str]:
+        """The header that authenticates *identity*."""
+        return {KEY_HEADER: next(key for key, known in KEYS.items() if known == identity)}
 
 
-def report_for(identity: Identity, shipment_id: str = "ACME-1") -> dict[str, str]:
-    """The report ``TrackShipment`` returns to *identity* for *shipment_id*."""
-    notice = notice_for(identity, shipment_id)
-    return {"shipment_id": shipment_id, "status": STATUS, "notice": notice}
+@dataclasses.dataclass(frozen=True, slots=True)
+class ShipmentScenario:
+    """The expected notice and report for a fixture shipment."""
+
+    shipment_id: str = "ACME-1"
+
+    def notice_for(self, identity: Identity) -> str:
+        """The notice the stub agent words for *identity*."""
+        return f"{identity.subject}: Tell the customer that {self.shipment_id} is {STATUS}."
+
+    def report_for(self, identity: Identity) -> dict[str, str]:
+        """The report ``TrackShipment`` returns to *identity*."""
+        return {
+            "shipment_id": self.shipment_id,
+            "status": STATUS,
+            "notice": self.notice_for(identity),
+        }
+
+
+SHIPMENT = make(ShipmentScenario)
+SECOND_SHIPMENT = make(ShipmentScenario, shipment_id="ACME-2")
 
 
 def acted_as(*identities: Identity) -> list[Call]:
