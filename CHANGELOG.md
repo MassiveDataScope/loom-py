@@ -37,6 +37,8 @@
 - **stores (sqlalchemy):** A refused or cancelled startup check raises its
   original error even if engine disposal also fails. Disposal is protected
   from subsequent cancellation, and a disposal failure is attached as a note.
+- **prometheus:** Base and Lambda installs no longer include `prometheus-client`. Install `loom-kernel[prometheus]` to enable metrics outside the REST extra.
+
 - **ai:** On a run or tool deadline, an engine that lets the cancellation
   propagate receives `CancelledError` at its stream exit. The timeout event arrives at the deadline while the engine
   unwinds. A `TimeoutError` raised by the engine surfaces as an engine error.

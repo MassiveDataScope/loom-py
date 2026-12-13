@@ -22,7 +22,6 @@ from time import perf_counter
 from typing import Self, TextIO
 
 from opentelemetry.trace import Link, NoOpTracer, Span, Tracer
-from prometheus_client import start_http_server
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.observability import DEFAULT_SERVICE_NAME
@@ -45,8 +44,8 @@ from loom.core.observability.span import (
     elapsed_ms,
 )
 from loom.core.observability.topology import ROOT_SCOPES
+from loom.core.plugins.optional import import_optional
 from loom.core.tracing.context import active_trace_id
-from loom.prometheus.lifecycle import PrometheusLifecycleObserver
 
 
 class Observability:
@@ -131,6 +130,8 @@ class Observability:
         """
         if self._scrape_port is None or self._scrape_server_started:
             return
+        from prometheus_client import start_http_server
+
         start_http_server(self._scrape_port, addr=self._scrape_addr)
         self._scrape_server_started = True
 
@@ -387,8 +388,11 @@ class Observability:
         if config.log.enabled:
             observers.append(LogLifecycleObserver())
         if config.prometheus.enabled:
+            prometheus = import_optional("loom.prometheus", extra="prometheus")
             observers.append(
-                PrometheusLifecycleObserver(pushgateway_url=config.prometheus.pushgateway_url)
+                prometheus.PrometheusLifecycleObserver(
+                    pushgateway_url=config.prometheus.pushgateway_url
+                )
             )
         if config.otel.enabled and otel_config is not None:
             from loom.core.observability.observer.otel import OtelExport

@@ -16,7 +16,6 @@ classifiers = [
 dependencies = [
     "msgspec>=0.18,<1.0",
     "omegaconf>=2.3,<2.5",
-    "prometheus-client>=0.20",
     "aiocache>=0.12,<1.0",
     "typing_extensions>=4.12",
     "opentelemetry-api>=1.27,<2.0",
@@ -187,7 +186,6 @@ cli = [
 lambda = [
     "fastapi>=0.115,<1.0",
     "pydantic>=2.0,<3.0",
-    "prometheus-client>=0.20",
     "mangum>=0.22,<1.0",
 ]
 

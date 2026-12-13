@@ -2332,7 +2332,6 @@ dependencies = [
     { name = "msgspec" },
     { name = "omegaconf" },
     { name = "opentelemetry-api" },
-    { name = "prometheus-client" },
     { name = "typing-extensions" },
 ]
 
@@ -2421,7 +2420,6 @@ jwt = [
 lambda = [
     { name = "fastapi" },
     { name = "mangum" },
-    { name = "prometheus-client" },
     { name = "pydantic" },
 ]
 logfire = [
@@ -2610,8 +2608,6 @@ requires-dist = [
     { name = "polars", marker = "extra == 'etl-polars'", specifier = ">=1.24,<2.0" },
     { name = "polyfactory", marker = "extra == 'testing'", specifier = ">=3.5,<4" },
     { name = "prefect", marker = "extra == 'prefect'", specifier = ">=3.0,<4.0" },
-    { name = "prometheus-client", specifier = ">=0.20" },
-    { name = "prometheus-client", marker = "extra == 'lambda'", specifier = ">=0.20" },
     { name = "prometheus-client", marker = "extra == 'prometheus'", specifier = ">=0.20" },
     { name = "prometheus-client", marker = "extra == 'rest'", specifier = ">=0.20" },
     { name = "pyarrow", marker = "extra == 'etl-polars'", specifier = ">=14.0" },
