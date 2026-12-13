@@ -26,7 +26,7 @@ start-up refusals included.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import cast
 
@@ -40,20 +40,11 @@ from loom.ai.config import A2AConfig, AiConfig
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.event import AiEvent, AiKey
 from loom.ai.execution import AgentHost
-from loom.core.identity import Identity
 from loom.core.observability.observability import Observability
 from loom.http.asgi import RequestBodyLimit
 from loom.http.fastapi.a2a.binding import PublishedAgent
-from loom.http.fastapi.a2a.handlers import A2AMethods, Call, Handler
-from loom.http.fastapi.a2a.rpc import (
-    RpcFault,
-    decode_envelope,
-    error_response,
-    invalid_params_error,
-    method_not_found_error,
-    require_method,
-    unexpected_error,
-)
+from loom.http.fastapi.a2a.handlers import A2AMethods, Call
+from loom.http.fastapi.a2a.rpc import RpcEnvelope, RpcFault
 from loom.http.fastapi.agents.transport import BODY_OVERHEAD_BYTES, TransportError, require_caller
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.json import ENCODER
@@ -110,16 +101,14 @@ class A2AExposure:
         for agent in agents:
             if not agent.is_anonymous_allowed:
                 self.auth.require_verified_callers(f"Agent {agent.name!r}")
-        handlers = A2AMethods(
-            self.host, self.config, self.prefix, self.observability
-        ).dispatch_table()
+        methods = A2AMethods(self.host, self.config, self.prefix, self.observability)
         for agent in agents:
             app.add_api_route(
                 card_path(agent.name, prefix=self.prefix), agent.card_response, methods=["GET"]
             )
             rpc_path = f"{self.prefix}/{agent.name}"
             app.add_api_route(
-                rpc_path, self._rpc_handler(agent, handlers, path=rpc_path), methods=["POST"]
+                rpc_path, self._rpc_handler(agent, methods, path=rpc_path), methods=["POST"]
             )
             agent.announce(prefix=self.prefix)
 
@@ -157,7 +146,7 @@ class A2AExposure:
         return tuple(published)
 
     def _rpc_handler(
-        self, agent: PublishedAgent, handlers: Mapping[str, Handler], *, path: str
+        self, agent: PublishedAgent, methods: A2AMethods, *, path: str
     ) -> Callable[[Request], Awaitable[Response]]:
         """Build the JSON-RPC endpoint of one published agent.
 
@@ -170,31 +159,24 @@ class A2AExposure:
         """
         body_limit = RequestBodyLimit(self.config.max_prompt_bytes + BODY_OVERHEAD_BYTES)
 
-        async def dispatch(request: Request, identity: Identity) -> Response:
+        async def serve_rpc(request: Request) -> Response:
+            identity = await require_caller(
+                request.scope, path, is_anonymous_allowed=agent.is_anonymous_allowed
+            )
             request_id: int | str | None = None
             try:
                 body = await body_limit.read(request)
                 if body is None:
                     raise TransportError.prompt_too_large(body_limit.max_bytes)
-                envelope = decode_envelope(body)
+                envelope = RpcEnvelope.decode(body)
                 request_id = envelope.id
-                method = require_method(envelope)
-                handler = handlers.get(method)
-                if handler is None:
-                    return error_response(request_id, method_not_found_error(method))
-                return await handler(Call(agent, request_id, envelope.params, identity))
+                return await methods.dispatch(Call(agent, envelope, identity))
             except TransportError as exc:
-                return error_response(request_id, invalid_params_error(exc.message))
+                return RpcFault.invalid_params(exc.message).response(request_id)
             except RpcFault as exc:
-                return error_response(request_id, exc.error)
+                return exc.response(request_id)
             except Exception:
                 _logger.exception(AiEvent.ENDPOINT_FAILED, extra={AiKey.AGENT: agent.name})
-                return error_response(request_id, unexpected_error())
-
-        async def serve_rpc(request: Request) -> Response:
-            identity = await require_caller(
-                request.scope, path, is_anonymous_allowed=agent.is_anonymous_allowed
-            )
-            return await dispatch(request, identity)
+                return RpcFault.unexpected().response(request_id)
 
         return serve_rpc

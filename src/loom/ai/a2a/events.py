@@ -60,10 +60,10 @@ def _agent_message(parts: Sequence[Mapping[str, object]]) -> Mapping[str, object
     return {"kind": "message", "role": "agent", "parts": list(parts)}
 
 
-class A2AEventProjector:
-    """Projects one run's agent events onto A2A streaming events.
+class A2ARunProjection:
+    """Project one run as A2A task snapshots and streaming updates.
 
-    A projector belongs to a single run: it holds the correlation ids of that
+    A projection belongs to a single run: it holds the correlation ids of that
     run and the tool-call counter backing the opaque ordinal, so it is neither
     shared between runs nor safe to reuse across them.
 
@@ -75,9 +75,9 @@ class A2AEventProjector:
 
     Example::
 
-        projector = A2AEventProjector(task_id=task, context_id=ctx, max_steps=12)
+        projection = A2ARunProjection(task_id=task, context_id=ctx, max_steps=12)
         for event in events:
-            frames = projector.project(event)
+            frames = projection.project(event)
     """
 
     __slots__ = ("_context_id", "_max_steps", "_steps", "_task_id")
@@ -87,6 +87,23 @@ class A2AEventProjector:
         self._context_id = context_id
         self._max_steps = max_steps
         self._steps = 0
+
+    def submitted_task(self) -> Mapping[str, object]:
+        """Return the initial task snapshot sent before streaming events."""
+        return self._task(TaskState.SUBMITTED)
+
+    def completed_task(self, output: object) -> Mapping[str, object]:
+        """Return the terminal task with the run's structured output."""
+        artifact = {"artifactId": _OUTPUT_ARTIFACT_ID, "parts": [_data_part(output)]}
+        return {**self._task(TaskState.COMPLETED), "artifacts": [artifact]}
+
+    def _task(self, state: TaskState) -> Mapping[str, object]:
+        return {
+            "id": self._task_id,
+            "contextId": self._context_id,
+            "kind": "task",
+            "status": {"state": state},
+        }
 
     def project(self, event: AgentEvent) -> tuple[Mapping[str, object], ...]:
         """Project one agent event onto the A2A events it maps to.
@@ -160,11 +177,11 @@ class A2AEventProjector:
 
 
 _DISPATCH: Final[
-    Mapping[type[Any], Callable[[A2AEventProjector, Any], tuple[Mapping[str, object], ...]]]
+    Mapping[type[Any], Callable[[A2ARunProjection, Any], tuple[Mapping[str, object], ...]]]
 ] = {
-    TextDeltaEvent: A2AEventProjector._project_text_delta,
-    ToolCallEvent: A2AEventProjector._project_tool_call,
-    ToolResultEvent: A2AEventProjector._project_tool_result,
-    FinalEvent: A2AEventProjector._project_final,
-    ErrorEvent: A2AEventProjector._project_error,
+    TextDeltaEvent: A2ARunProjection._project_text_delta,
+    ToolCallEvent: A2ARunProjection._project_tool_call,
+    ToolResultEvent: A2ARunProjection._project_tool_result,
+    FinalEvent: A2ARunProjection._project_final,
+    ErrorEvent: A2ARunProjection._project_error,
 }

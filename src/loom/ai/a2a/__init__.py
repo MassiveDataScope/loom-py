@@ -18,13 +18,13 @@ from loom.ai.a2a.card import (
     agent_url,
     card_path,
 )
-from loom.ai.a2a.events import A2AEventProjector
+from loom.ai.a2a.events import A2ARunProjection
 
 __all__ = [
     "DEFAULT_A2A_PREFIX",
     "PROTOCOL_VERSION",
     "SKILL_TAGS",
-    "A2AEventProjector",
+    "A2ARunProjection",
     "AgentCard",
     "agent_url",
     "card_path",

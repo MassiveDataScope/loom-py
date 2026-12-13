@@ -16,3 +16,9 @@ class TestRunErrorClasses:
     def test_every_run_error_code_has_a_class(self, code: AgentRunErrorCode) -> None:
         """``error_class`` raises ``KeyError`` for a code it does not know."""
         assert isinstance(code.error_class, AgentRunErrorClass)
+
+
+class TestRunErrorDetails:
+    @pytest.mark.parametrize("code", list(AgentRunErrorCode), ids=str)
+    def test_every_run_error_code_has_a_public_detail(self, code: AgentRunErrorCode) -> None:
+        assert code.public_detail
