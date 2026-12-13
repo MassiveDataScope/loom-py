@@ -104,6 +104,12 @@ class InterfaceFor(Protocol):
     ) -> type[RestInterface[Any]]: ...
 
 
+class PathInterface(Protocol):
+    """Declare one route whose execute parameter uses the supplied annotation."""
+
+    def __call__(self, annotation: object, *, name: str = ...) -> type[RestInterface[Any]]: ...
+
+
 class EntryClient(Protocol):
     """A client of the entries route served by *use_case*, answering failures as responses."""
 

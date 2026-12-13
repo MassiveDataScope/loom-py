@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, make_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
@@ -52,6 +51,7 @@ from tests.unit.http.fastapi.rest.doubles import (
     EntryClient,
     InterfaceFor,
     MountedEndpoints,
+    PathInterface,
     QueryLog,
     RestClient,
 )
@@ -368,110 +368,108 @@ class TestMountInterfacesRouting:
         )
 
 
-class _PathNumber(IntEnum):
-    ONE = 1
-
-
-class _OpaquePath:
-    pass
-
-
+_PathNumber = IntEnum("_PathNumber", {"ONE": 1})
+_PlainPathNumber = Enum("_PlainPathNumber", {"ONE": 1})
+_UnresolvedPath = make_dataclass("_UnresolvedPath", [("value", "MissingPathType")], module=__name__)
 _PathId = NewType("_PathId", int)
-_PathType = TypeVar("_PathType")
+_OpaquePath = type("OpaquePath", (), {})
 _REFUSED_PATH = "PathItemInterface: route (GET, '/{item_id}'): path parameter 'item_id'"
 
 
 class TestPathParameters:
     @pytest.mark.parametrize(
-        ("annotation", "segment", "bound"),
+        ("annotations", "segment", "bound"),
         [
-            pytest.param(str, "hello", "str:hello", id="str"),
-            pytest.param(int, "42", "int:42", id="int"),
-            pytest.param(bool, "true", "bool:True", id="bool"),
-            pytest.param(float, "1.5", "float:1.5", id="float"),
-            pytest.param(Decimal, "1.5", "Decimal:1.5", id="decimal"),
-            pytest.param(UUID, "0" * 32, "UUID:00000000-0000-0000-0000-000000000000", id="uuid"),
-            pytest.param(date, "2026-01-02", "date:2026-01-02", id="date"),
-            pytest.param(datetime, "2026-01-02", "datetime:2026-01-02 00:00:00", id="datetime"),
-            pytest.param(time, "03:04:05", "time:03:04:05", id="time"),
-            pytest.param(timedelta, "PT1H", "timedelta:1:00:00", id="timedelta"),
-            pytest.param(_Phase, "open", "_Phase:open", id="string-enum"),
-            pytest.param(_PathNumber, "1", "_PathNumber:1", id="integer-enum"),
-            pytest.param(Annotated[int | None, "doc"], "42", "int:42", id="optional"),
-            pytest.param(int | msgspec.UnsetType, "42", "int:42", id="unset"),
-            pytest.param(Literal["a"], "a", "str:a", id="string-literal"),
-            pytest.param(Literal[1, 2], "1", "str:1", id="integer-literal"),
-            pytest.param(_PathId, "42", "str:42", id="new-type"),
-            pytest.param(Any, "42", "str:42", id="any"),
-            pytest.param(Parameter.empty, "42", "str:42", id="unannotated"),
+            pytest.param((str,), "hello", "str:hello", id="str"),
+            pytest.param((bool,), "true", "bool:True", id="bool"),
+            pytest.param((float,), "1.5", "float:1.5", id="float"),
+            pytest.param((Decimal,), "1.5", "Decimal:1.5", id="decimal"),
+            pytest.param((UUID,), "0" * 32, "UUID:00000000-0000-0000-0000-000000000000", id="uuid"),
+            pytest.param((date,), "2026-01-02", "date:2026-01-02", id="date"),
+            pytest.param((datetime,), "2026-01-02", "datetime:2026-01-02 00:00:00", id="datetime"),
+            pytest.param((time,), "03:04:05", "time:03:04:05", id="time"),
+            pytest.param((timedelta,), "PT1H", "timedelta:1:00:00", id="timedelta"),
+            pytest.param((_Tone,), "light", "_Tone:_Tone.LIGHT", id="plain-string-enum"),
+            pytest.param((_Phase,), "open", "_Phase:open", id="str-enum"),
+            pytest.param((_PathNumber,), "1", "_PathNumber:1", id="int-enum"),
+            pytest.param(
+                (int, Annotated[int | None, "doc"]), "42", "int:42", id="int-and-optional"
+            ),
+            pytest.param((int | msgspec.UnsetType,), "42", "int:42", id="unset"),
+            pytest.param((Literal["a"],), "a", "str:a", id="string-literal"),
+            pytest.param((Literal[1, 2],), "1", "str:1", id="integer-literal"),
+            pytest.param((_PathId, Any, Parameter.empty), "42", "str:42", id="fallback-to-text"),
         ],
     )
     def test_the_segment_reaches_execute_with_its_existing_binding(
         self,
-        path_interface: Callable,
+        path_interface: PathInterface,
         rest_client: RestClient,
-        annotation: Any,
+        annotations: tuple[object, ...],
         segment: str,
         bound: str,
     ) -> None:
-        response = rest_client(path_interface(annotation)).get(f"/items/{segment}")
-
-        assert (response.status_code, response.json()) == (200, bound)
+        for annotation in annotations:
+            response = rest_client(path_interface(annotation)).get(f"/items/{segment}")
+            assert (response.status_code, response.json()) == (200, bound), annotation
 
     def test_a_placeholder_absent_from_execute_binds_as_text(
-        self, path_interface: Callable
+        self, path_interface: PathInterface
     ) -> None:
         declared = DeclaredInterface.from_interface(path_interface(int, name="absent"))
 
         assert declared.routes[0].path_parameters[0].validates_as is str
 
-    def test_a_bad_integer_segment_answers_422(
-        self, path_interface: Callable, rest_client: RestClient
+    def test_bad_integer_answers_422(
+        self, path_interface: PathInterface, rest_client: RestClient
     ) -> None:
         assert rest_client(path_interface(int)).get("/items/not-an-int").status_code == 422
 
     @pytest.mark.parametrize(
-        ("annotation", "cause"),
+        ("annotations", "cause"),
         [
-            pytest.param(list, None, id="list"),
-            pytest.param(list[int], None, id="typed-list"),
-            pytest.param(dict[str, int], None, id="dict"),
-            pytest.param(_AutoItem, None, id="struct"),
-            pytest.param(PlainCreateCmd, None, id="dataclass"),
-            pytest.param(ItemModel, TypeError, id="pydantic-model"),
-            pytest.param(pydantic.RootModel[str], TypeError, id="pydantic-root"),
-            pytest.param(_OpaquePath, TypeError, id="plain-class"),
-            pytest.param(_PathType, None, id="type-var"),
-            pytest.param(object, TypeError, id="object"),
-            pytest.param(complex, TypeError, id="complex"),
-            pytest.param(Path, TypeError, id="path"),
-            pytest.param(IPv4Address, TypeError, id="ipv4"),
-            pytest.param(pydantic.SecretStr, TypeError, id="secret"),
-            pytest.param(bytes, None, id="bytes"),
-            pytest.param(bytearray, None, id="bytearray"),
-            pytest.param(memoryview, None, id="memoryview"),
-            pytest.param(int | str, None, id="int-or-str"),
-            pytest.param(int | float, None, id="int-or-float"),
-            pytest.param(Literal[1.1], UnsupportedBoundaryType, id="float-literal"),
+            pytest.param((list, list[int], dict[str, int]), None, id="containers"),
+            pytest.param((_AutoItem, PlainCreateCmd), None, id="records"),
+            pytest.param((ItemModel, pydantic.RootModel[str]), TypeError, id="pydantic-models"),
+            pytest.param((_OpaquePath, object, complex), TypeError, id="plain-classes"),
+            pytest.param((Path, IPv4Address, pydantic.SecretStr), TypeError, id="no-scalar-schema"),
+            pytest.param((bytes, bytearray, memoryview), None, id="binary"),
+            pytest.param((int | str, int | float), None, id="unions"),
+            pytest.param((TypeVar("PathType"),), None, id="type-var"),
+            pytest.param((TypeVar("BoundPath", bound=int),), None, id="bound-type-var"),
+            pytest.param((TypeVar("ConstrainedPath", str, int),), None, id="constrained-type-var"),
+            pytest.param((_PlainPathNumber,), None, id="plain-integer-enum"),
+            pytest.param((_UnresolvedPath,), NameError, id="unresolved-field"),
+            pytest.param((Literal[1.1],), UnsupportedBoundaryType, id="float-literal"),
         ],
     )
     def test_the_declaration_refuses_an_unsupported_annotation(
         self,
-        path_interface: Callable,
-        annotation: Any,
+        path_interface: PathInterface,
+        annotations: tuple[object, ...],
         cause: type[Exception] | None,
     ) -> None:
+        for annotation in annotations:
+            with pytest.raises(InterfaceCompilationError) as raised:
+                DeclaredInterface.from_interface(path_interface(annotation))
+
+            assert str(raised.value).startswith(f"{_REFUSED_PATH} is annotated {annotation!r}")
+            error = raised.value.__cause__
+            assert error is not None
+            assert type(error.__cause__) is (cause or type(None))
+
+    def test_refusal_explains_the_supported_path_types(self, path_interface: PathInterface) -> None:
         with pytest.raises(InterfaceCompilationError) as raised:
-            DeclaredInterface.from_interface(path_interface(annotation))
+            DeclaredInterface.from_interface(path_interface(Literal[1.1]))
 
-        assert str(raised.value).startswith(f"{_REFUSED_PATH} is annotated {annotation!r}")
-        error = raised.value.__cause__
-        assert error is not None
-        assert type(error.__cause__) is (cause or type(None))
+        assert str(raised.value) == (
+            "PathItemInterface: route (GET, '/{item_id}'): path parameter 'item_id' is annotated "
+            "typing.Literal[1.1]. A path parameter must be a non-binary string, integer, number, "
+            "boolean, an IntEnum or an enum with string values, or a Literal of strings, "
+            "integers, booleans or None. The annotation may be optional."
+        )
 
-    def test_startup_refuses_the_route(
-        self, serve_config: ServeConfig, refused_path_config: str
-    ) -> None:
+    def test_startup_refuses(self, serve_config: ServeConfig, refused_path_config: str) -> None:
         with pytest.raises(InterfaceCompilationError) as raised:
             serve_config(refused_path_config)
 

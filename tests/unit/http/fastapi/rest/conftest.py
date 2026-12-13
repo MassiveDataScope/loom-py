@@ -55,6 +55,7 @@ from tests.unit.http.fastapi.rest.doubles import (
     LateMarkers,
     MountedEndpoints,
     NamedPayload,
+    PathInterface,
     QueryLog,
     RecordingFactory,
     RefusedRunInterface,
@@ -124,8 +125,8 @@ def interface_for() -> InterfaceFor:
 
 
 @pytest.fixture
-def path_interface(interface_for: InterfaceFor) -> Callable[..., type[RestInterface[Any]]]:
-    def declare(annotation: Any, *, name: str = "item_id") -> type[RestInterface[Any]]:
+def path_interface(interface_for: InterfaceFor) -> PathInterface:
+    def declare(annotation: object, *, name: str = "item_id") -> type[RestInterface[Any]]:
         class PathItem(UseCase[Any, str]):
             async def execute(self, item_id: Any) -> str:
                 return f"{type(item_id).__name__}:{item_id}"
@@ -156,7 +157,6 @@ class PathItemInterface(RestInterface[str]):
     routes = (make(RestRoute, use_case=PathItem, method="GET", path="/{item_id}"),)
 """,
         rest=NO_DOCS,
-        settings={"cursors": {"signing": "unsigned"}},
         sections={
             "checks": {"silenced": ["loom.cursors.E001", "loom.rest.E001"]},
             "lambda": {

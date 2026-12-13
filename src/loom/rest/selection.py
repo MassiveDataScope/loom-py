@@ -13,9 +13,9 @@ import inspect
 import re
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import Enum, IntEnum, StrEnum
 from http import HTTPStatus
-from typing import Any, NamedTuple, Self
+from typing import Any, NamedTuple, Self, TypeVar
 
 from loom.core.engine.signature import ExecuteSignature
 from loom.core.errors import InvalidValue, UnsupportedBoundaryType
@@ -72,6 +72,10 @@ class RouteKey(NamedTuple):
         """Render the method and quoted path for compilation diagnostics."""
         return f"({self.method}, {self.full_path!r})"
 
+    def written_label(self, route: RestRoute) -> str:
+        """Render the route's declared path without the interface prefix."""
+        return RouteKey(self.method, route.path).label
+
 
 @dataclass(frozen=True, slots=True)
 class PathParameter:
@@ -100,16 +104,22 @@ class PathParameter:
             return cls(name, str)
         refusal = InvalidValue(
             f"path parameter {name!r} is annotated {annotation!r}. A path parameter "
-            "must be a non-binary string, integer, number, boolean, enum or Literal, "
-            "optionally None."
+            "must be a non-binary string, integer, number, boolean, an IntEnum or an enum "
+            "with string values, or a Literal of strings, integers, booleans or None. "
+            "The annotation may be optional."
         )
+        if isinstance(base, TypeVar):
+            raise refusal
+        if (
+            isinstance(base, type)
+            and issubclass(base, Enum)
+            and not issubclass(base, IntEnum)
+            and any(not isinstance(member.value, str) for member in base)
+        ):
+            raise refusal
         try:
-            boundary = msgspec_type(base)
-        except UnsupportedBoundaryType as exc:
-            raise refusal from exc
-        try:
-            schema = boundary.schema()
-        except TypeError as exc:
+            schema = msgspec_type(base).schema()
+        except (UnsupportedBoundaryType, TypeError, NameError) as exc:
             raise refusal from exc
         target = definition(schema, schema.get(DEFS, {}))
         if not is_scalar(target) or "contentEncoding" in target:
@@ -144,8 +154,9 @@ class KeyedRoute:
         try:
             path_parameters = PathParameter.declared_by(route, signature)
         except InvalidValue as exc:
-            label = RouteKey(key.method, route.path).label
-            raise InterfaceCompilationError(f"{name}: route {label}: {exc}") from exc
+            raise InterfaceCompilationError(
+                f"{name}: route {key.written_label(route)}: {exc}"
+            ) from exc
         keyed = cls(key, route, signature, path_parameters)
         _, created_type = keyed.signature.result_types
         if created_type is not None and route.status_code == HTTPStatus.CREATED:
@@ -173,7 +184,7 @@ class KeyedRoute:
     @property
     def written_label(self) -> str:
         """The method and the path as the route declares it, without the prefix."""
-        return RouteKey(self.key.method, self.route.path).label
+        return self.key.written_label(self.route)
 
 
 @dataclass(frozen=True, slots=True)
