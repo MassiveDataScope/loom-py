@@ -71,15 +71,10 @@ class TestRestMiddleware:
     ) -> None:
         reply = middleware_served("POST", "/ops/whoami", headers=_CALLER)
 
-        caller_events = [
-            (step, subject)
-            for step, subject in middleware_recording.events
-            if isinstance(subject, str)
-        ]
-        expected = [("A in", "alice"), ("B in", "alice"), ("B out", "alice"), ("A out", "alice")]
-        assert (reply.json(), caller_events, len(middleware_authenticator.seen)) == (
+        assert (reply.json(), middleware_recording.events, len(middleware_authenticator.seen)) == (
             {"subject": "alice"},
-            expected,
+            [("A in", "alice"), ("B in", "alice"), ("B response", 200), ("A response", 200)]
+            + [("B out", "alice"), ("A out", "alice")],
             1,
         )
 

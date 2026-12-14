@@ -14,8 +14,8 @@
   instead of resolved middleware factories.
 - **http:** Lambda HTTP builds and validates the middleware stack during
   mount. FastAPI builds and validates it during ASGI lifespan start-up.
-  `loom serve` enables Uvicorn's strict lifespan mode so a startup failure
-  stops the server before it serves requests. Pass `--lifespan on` when
+  `loom serve` enables Uvicorn's strict lifespan mode, so a startup failure
+  stops the worker before it accepts requests. Pass `--lifespan on` when
   launching Uvicorn directly. With lifespan off, FastAPI builds its stack
   on the first request.
   `RestDeclaration.mount_request_stack` now takes the sealed container.

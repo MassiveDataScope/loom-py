@@ -935,8 +935,8 @@ Lambda HTTP builds its request stack during mount. FastAPI builds it when
 the server enters the ASGI lifespan, or on the first request if the server
 runs with lifespan off. Building the stack calls each selected provider
 and checks that its result accepts the three ASGI arguments. The result
-must return an awaitable when called. `loom serve` requires ASGI lifespan
-so a startup error stops the server before it handles requests. When
+must return an awaitable when called. `loom serve` enables strict ASGI lifespan,
+so a startup error stops the worker before it accepts requests. When
 starting Uvicorn directly, pass `--lifespan on`.
 
 Authentication, the body cap, and CORS wrap these layers. The route lock
