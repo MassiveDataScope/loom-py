@@ -18,6 +18,12 @@ Each ``auth`` that ``E001`` reads is judged.
 
 ``loom.rest.E004``: an ``auth`` section selects both mechanisms.
 
+``loom.rest.W002``: a served route answers without credentials and changes
+state. It reads the routes the REST declarations serve: at ``loom check``,
+every served API the configuration deploys, read as start-up reads them, so a
+declaration start-up would refuse fails the check; at start-up, the routes the
+process selected.
+
 All read the keys as written and resolve no placeholder, so
 ``loom check --deploy`` runs them in CI without the application's secrets. A
 value given by a placeholder is judged as written: ``jwt`` must be a literal
@@ -29,17 +35,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Self
 
-from loom.core.checks import CheckSet, Finding
-from loom.core.config.keys import ConfigSection
+from loom.core.checks import CheckRun, CheckSet, Finding
+from loom.core.config.keys import FASTAPI_ENTRY, ConfigSection
 from loom.http.auth.config import RestAuthConfig
+from loom.rest.discovery import RestRoutes
+from loom.rest.selection import RestDeclarationRefused, RouteSelection
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
-
-CHECKS: Final = CheckSet()
-"""Checks of ``app.rest``, run when the process serves HTTP or declares that section."""
+    from loom.rest.model import RestInterface
 
 _AREA: Final = "loom.rest"
 
@@ -58,8 +64,83 @@ ISSUER_CHECK: Final = f"{_AREA}.E003"
 SELECTOR_CONFLICT_CHECK: Final = f"{_AREA}.E004"
 """Id of the check refusing two mechanisms selected in the same auth section."""
 
+PUBLIC_WRITE_CHECK: Final = f"{_AREA}.W002"
+"""Id of the check warning that a served route changes state without credentials."""
+
 _AUTH_KEY = "app.rest.auth"
 _SCHEMA_KEYS = ("docs_url", "redoc_url", "openapi_url")
+_FUNCTIONS_KEY = f"{ConfigSection.LAMBDA}.functions"
+_HTTP_SOURCE = "http"
+
+
+@dataclass(frozen=True, slots=True)
+class _ServedApi:
+    """One HTTP composition the configuration deploys, as written: where, and what it serves.
+
+    Attributes:
+        where: ``app.rest``, or the ``lambda.functions`` entry of an http function.
+        interfaces: The interface names the function lists; ``None`` serves every one.
+    """
+
+    where: str
+    interfaces: tuple[str, ...] | None
+
+    @classmethod
+    def written_in(cls, config: ConfigContext) -> tuple[Self, ...]:
+        """Every API the configuration serves, as written.
+
+        One serves every interface when ``app.entry`` is ``fastapi`` or no http
+        function is declared; then one per http function of ``lambda.functions``.
+        """
+        functions = config.raw(_FUNCTIONS_KEY, {})
+        declared = functions.items() if isinstance(functions, dict) else ()
+        http = tuple(
+            served
+            for name, function in declared
+            if (served := cls._http_function(name, function)) is not None
+        )
+        if config.raw(f"{ConfigSection.APP}.entry") == FASTAPI_ENTRY or not http:
+            return (cls(ConfigSection.APP_REST, None), *http)
+        return http
+
+    @classmethod
+    def _http_function(cls, name: str, function: object) -> Self | None:
+        trigger = function.get("trigger") if isinstance(function, dict) else None
+        if not isinstance(trigger, dict) or trigger.get("source") != _HTTP_SOURCE:
+            return None
+        listed = trigger.get("interfaces")
+        names = listed if isinstance(listed, list) else ()
+        return cls(f"{_FUNCTIONS_KEY}.{name}", tuple(n for n in names if isinstance(n, str)))
+
+    def select(
+        self, named: Mapping[str, tuple[type[RestInterface[Any]], ...]]
+    ) -> tuple[type[RestInterface[Any]], ...]:
+        """The interfaces this API serves; a name no interface has selects none."""
+        names = named if self.interfaces is None else self.interfaces
+        return tuple(interface for name in names for interface in named.get(name, ()))
+
+    @classmethod
+    def selections(cls, run: CheckRun) -> tuple[object, ...]:
+        """The routes of every served API, read as start-up reads them; none without a scan.
+
+        Raises:
+            RestDeclarationRefused: A declaration or a selection start-up would refuse.
+            ConfigError: A package cannot be scanned, or a YAML interface or a
+                disabled route is malformed.
+        """
+        if run.scan is None:
+            return ()
+        with RestDeclarationRefused.at(f"{ConfigSection.APP_REST} declarations"):
+            routes = RestRoutes(run)
+        selected: list[RouteSelection] = []
+        for served in cls.written_in(run.config):
+            with RestDeclarationRefused.at(served.where):
+                selected.append(routes.selection(served.select))
+        return tuple(selected)
+
+
+CHECKS: Final = CheckSet(prepare=_ServedApi.selections)
+"""Checks of ``app.rest``, run when the process serves HTTP or declares that section."""
 
 
 @CHECKS.register(AUTHENTICATION_CHECK)
@@ -187,4 +268,26 @@ def _auth_selectors_exclusive(config: ConfigContext) -> Finding | None:
     return Finding(
         message=f"{', '.join(conflicting)}: {RestAuthConfig.SELECTOR_CONFLICT}",
         hint=RestAuthConfig.SELECTOR_HINT,
+    )
+
+
+@CHECKS.register_run_check(PUBLIC_WRITE_CHECK)
+def _public_writes(run: CheckRun) -> Finding | None:
+    selections = run.prepared_for(CHECKS)
+    keys = sorted(
+        {
+            key
+            for selection in selections
+            if isinstance(selection, RouteSelection)
+            for key in selection.public_writes
+        }
+    )
+    if not keys:
+        return None
+    return Finding(
+        message=f"the API answers without credentials on {', '.join(k.label for k in keys)}.",
+        hint=(
+            f"remove 'public' from each route that changes state, or list {PUBLIC_WRITE_CHECK} "
+            "under checks.silenced when every one is meant to be public."
+        ),
     )

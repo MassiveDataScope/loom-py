@@ -65,6 +65,7 @@ from loom.http.fastapi.health import HEALTH_PATH, HealthEndpoint
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.sql.exposure import SqlExposure
 from loom.rest import discovery
+from loom.rest.checks import CHECKS
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.model import RestApiDefaults
 from loom.rest.selection import InterfaceCompilationError, RouteSelection
@@ -556,7 +557,9 @@ class RestDeclaration:
             profile=SERVER_PROFILE,
             discovered=routes.components,
             default_store_plugin=SQLALCHEMY_BACKEND,
-            check_scope=CheckScope(required=frozenset({ConfigSection.APP_REST})),
+            check_scope=CheckScope(
+                required=frozenset({ConfigSection.APP_REST}), prepared={CHECKS: (declared.routes,)}
+            ),
             agents=True,
             log_runtime=LogRuntime.FASTAPI,
             execution_observer=metrics.execution_observer(),

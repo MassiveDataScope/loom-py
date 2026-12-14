@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import sys
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from importlib.metadata import entry_points
 from pathlib import Path
 from threading import Barrier
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Unpack
 
 import pytest
@@ -18,10 +20,15 @@ from httpx2 import Response as ClientResponse
 
 from loom.composition import Application, Project
 from loom.composition._sql import SqlWiring
+from loom.core.checks import DEPLOY_CHECKS_GROUP, CheckRun, CheckScope, CheckSet, DeployReport
 from loom.core.command import Command
+from loom.core.config import ConfigContext
+from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.environment import Environment
 from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.repository.capabilities import (
     Creatable,
     Deletable,
@@ -49,9 +56,13 @@ from tests.helpers.composition import (
     store_context,
     write_project,
 )
+from tests.helpers.deploy_checks import CheckCalls
+from tests.helpers.installed import LoadedEntryPoint
+from tests.unit.rest import served_apis
 from tests.unit.rest.doubles import (
     BUILDS,
     Book,
+    CheckDeclared,
     CompileBooks,
     CompileRoute,
     ComposeRest,
@@ -66,8 +77,11 @@ from tests.unit.rest.doubles import (
     RestInterfaceFactory,
     RestInterfaceOptions,
     RestrictedRecord,
+    ServedProject,
+    ThirdPartyRestChecks,
     TicketConfig,
 )
+from tests.unit.rest.served_apis import SERVED_REST
 
 if TYPE_CHECKING:
     from tests.unit.rest.test_fastapi_auto_persistence import _RecordingBackend
@@ -380,3 +394,70 @@ def sql_wiring() -> SqlWiring:
         config=config,
         service=FakeSqlExecutor().query_service(config),
     )
+
+
+@pytest.fixture
+def check_declared(installed: InstalledEntryPoints) -> CheckDeclared:
+    """Run ``loom check``'s deploy checks on an application whose scan finds the given classes."""
+
+    def run(
+        *classes: type,
+        rest: Mapping[str, Any] = NO_DOCS,
+        excluded: Collection[str] = (),
+        **sections: Any,
+    ) -> DeployReport:
+        config = ConfigContext.from_dict({"app": {"name": "acme", "rest": dict(rest)}, **sections})
+        components = AppComponents.from_classes(classes)
+        checks = make(CheckRun, config=config, installed=installed, scan=lambda: components)
+        return checks.run(CheckScope.declared_by(config, excluded=excluded))
+
+    return run
+
+
+@pytest.fixture
+def rest_route_reads(monkeypatch: pytest.MonkeyPatch) -> list[RestRoutes]:
+    """Every ``RestRoutes`` read during the test, in order."""
+    built: list[RestRoutes] = []
+    construct = RestRoutes.__init__
+
+    def counted(self: RestRoutes, source: Any) -> None:
+        built.append(self)
+        construct(self, source)
+
+    monkeypatch.setattr(RestRoutes, "__init__", counted)
+    return built
+
+
+@pytest.fixture
+def third_party_rest_checks() -> ThirdPartyRestChecks:
+    """The installed entry points plus a set on ``app.rest`` whose preparer records its runs."""
+    calls = CheckCalls()
+    checks = CheckSet(prepare=calls.preparer("third-party"))
+    installed = entry_points()
+    entries = (entry for group in installed.groups for entry in installed.select(group=group))
+    extra = LoadedEntryPoint("app.rest", DEPLOY_CHECKS_GROUP, checks)
+    return ThirdPartyRestChecks(InstalledEntryPoints([*entries, extra]), calls.calls)
+
+
+@pytest.fixture
+def served_project() -> ServedProject:
+    """The project of the ``served_apis`` application, its ``app`` and ``app.rest`` overridden."""
+
+    def build(
+        *,
+        app: Mapping[str, Any] = MappingProxyType({}),
+        rest: Mapping[str, Any] = MappingProxyType({}),
+        environment: Environment = Environment.TEST,
+        installed: InstalledEntryPoints | None = None,
+        **sections: Any,
+    ) -> Project:
+        written = {
+            "name": "acme",
+            "packages": [served_apis.__name__],
+            "rest": {**SERVED_REST, **rest},
+            **app,
+        }
+        config = ConfigContext.from_dict({"app": written, **sections})
+        return composition_project(config, environment=environment, installed=installed)
+
+    return build

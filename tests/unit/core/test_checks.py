@@ -39,6 +39,7 @@ from tests.helpers.deploy_checks import (
     REST_WITHOUT_ITS_MODULE,
     SHIPPING,
     UNLOADABLE_BILLING,
+    CheckCalls,
     DeployReportFactory,
     write_failing_check_module,
 )
@@ -46,6 +47,10 @@ from tests.helpers.installed import LoadedEntryPoint
 from tests.helpers.loggers import CapturedLog, CapturingHandler
 
 _ERROR_ID = "loom.sample.E001"
+_ORDERS_CHECK = "orders.W001"
+_ORDERS_RAISED = InvalidValue("the orders check raised")
+_APPLICATION_RAISED = RuntimeError("the application check raised")
+_ORDERS_UNREADABLE = ConfigError("the orders cannot be read")
 _WARNING_ID = "loom.sample.W001"
 _LOGGER = "loom.core.checks"
 
@@ -434,6 +439,101 @@ class TestRunCheck:
         )
 
         assert report.results == ()
+
+
+class TestPreparedSets:
+    def test_a_set_prepares_though_its_checks_are_silenced_and_they_never_run(
+        self, deploy_report: DeployReportFactory, check_calls: CheckCalls
+    ) -> None:
+        orders = CheckSet(prepare=check_calls.preparer("prepare"))
+        orders.register_run_check(_ORDERS_CHECK)(check_calls.check("check"))
+        entry = LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, orders)
+
+        deploy_report(
+            _config(orders={}, checks={"silenced": [_ORDERS_CHECK]}),
+            installed=make(InstalledEntryPoints, entries=[entry]),
+        )
+
+        assert check_calls.calls == ["prepare"]
+
+    def test_what_the_scope_holds_for_a_set_is_not_read_again_and_its_neighbour_reads(
+        self, deploy_report: DeployReportFactory, check_calls: CheckCalls
+    ) -> None:
+        held = CheckSet(prepare=check_calls.preparer("held"))
+        read = CheckSet(prepare=check_calls.preparer("read"))
+        held.register_run_check("orders.W001")(
+            lambda run: Finding(message=repr(run.prepared_for(held)), hint="-")
+        )
+        read.register_run_check("orders.W002")(
+            lambda run: Finding(message=repr(run.prepared_for(read)), hint="-")
+        )
+        installed = make(
+            InstalledEntryPoints,
+            entries=[
+                LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, held),
+                LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, read),
+            ],
+        )
+
+        report = deploy_report(
+            _config(orders={}),
+            installed=installed,
+            scope=make(CheckScope, prepared={held: ("from the process",)}),
+        )
+
+        assert ([r.message for r in report.results], check_calls.calls) == (
+            ["('from the process',)", "('read',)"],
+            ["read"],
+        )
+
+    @pytest.mark.parametrize(
+        ("orders_raises", "refusal", "expected"),
+        [
+            pytest.param(_ORDERS_RAISED, None, _ORDERS_RAISED, id="set-check-before-application"),
+            pytest.param(_ORDERS_RAISED, _ORDERS_UNREADABLE, _ORDERS_RAISED, id="refused-set"),
+            pytest.param(None, _ORDERS_UNREADABLE, _APPLICATION_RAISED, id="application-check"),
+        ],
+    )
+    def test_a_check_that_raises_keeps_its_place_whatever_a_preparation_does(
+        self,
+        deploy_report: DeployReportFactory,
+        check_calls: CheckCalls,
+        orders_raises: Exception | None,
+        refusal: ConfigError | None,
+        expected: Exception,
+    ) -> None:
+        orders = CheckSet(prepare=check_calls.preparer("orders", refusal=refusal))
+        orders.register_run_check(_ORDERS_CHECK)(check_calls.check("o", raises=orders_raises))
+        application = CheckSet()
+        application.register_run_check("acme.W001")(
+            check_calls.check("a", raises=_APPLICATION_RAISED)
+        )
+        entry = LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, orders)
+
+        with pytest.raises(type(expected), match=str(expected)):
+            deploy_report(
+                _config(orders={}),
+                installed=make(InstalledEntryPoints, entries=[entry]),
+                application=application,
+            )
+
+    def test_a_refused_preparation_is_raised_after_every_check_ran(
+        self, deploy_report: DeployReportFactory, check_calls: CheckCalls
+    ) -> None:
+        orders = CheckSet(prepare=check_calls.preparer("prepare", refusal=_ORDERS_UNREADABLE))
+        orders.register_run_check(_ORDERS_CHECK)(check_calls.check("orders"))
+        application = CheckSet()
+        application.register_run_check("acme.W001")(check_calls.check("application"))
+        entry = LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, orders)
+
+        with pytest.raises(ConfigError, match=str(_ORDERS_UNREADABLE)):
+            deploy_report(
+                _config(orders={}),
+                installed=make(InstalledEntryPoints, entries=[entry]),
+                application=application,
+            )
+
+        assert check_calls.calls == ["prepare", "orders", "application"]
 
 
 class TestApplicationCheckModules:

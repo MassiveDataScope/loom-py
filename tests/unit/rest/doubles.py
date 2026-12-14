@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from typing import Any, Protocol, TypedDict, Unpack
+from collections.abc import Callable, Collection, Mapping
+from typing import Any, NamedTuple, Protocol, TypedDict, Unpack
 
 from httpx2 import Response
 
-from loom.composition import Application
+from loom.composition import Application, Project
+from loom.core.checks import DeployReport
+from loom.core.environment import Environment
 from loom.core.identity import Identity
 from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationField
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
@@ -166,3 +169,36 @@ class ComposeRest(Protocol):
 
 RestrictedRecord = Callable[[str], tuple[type[BaseModel], type[RestInterface[Any]]]]
 """A model and its interface restricted to one capability."""
+
+
+class CheckDeclared(Protocol):
+    """Run ``loom check``'s deploy checks on an application whose scan finds *classes*."""
+
+    def __call__(
+        self,
+        *classes: type,
+        rest: Mapping[str, Any] = ...,
+        excluded: Collection[str] = ...,
+        **sections: Any,
+    ) -> DeployReport: ...
+
+
+class ThirdPartyRestChecks(NamedTuple):
+    """The installed entry points plus a third-party set on ``app.rest`` that records preparing."""
+
+    installed: InstalledEntryPoints
+    calls: list[str]
+
+
+class ServedProject(Protocol):
+    """The project of the ``served_apis`` application, its ``app`` and ``app.rest`` overridden."""
+
+    def __call__(
+        self,
+        *,
+        app: Mapping[str, Any] = ...,
+        rest: Mapping[str, Any] = ...,
+        environment: Environment = ...,
+        installed: InstalledEntryPoints | None = ...,
+        **sections: Any,
+    ) -> Project: ...

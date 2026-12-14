@@ -4,6 +4,19 @@
 
 ## 💥 Breaking
 
+- **rest:** `loom check --deploy` reads the REST declarations as start-up reads them, for
+  `app.rest` and for each http function of `lambda.functions`, whenever the process uses
+  `app.rest`. A declaration start-up refuses now fails the check with
+  `<where> cannot be composed: <start-up text>`, where `<where>` is `app.rest declarations`,
+  `app.rest` or `lambda.functions.<name>`, whatever `checks.silenced` lists; `--skip app.rest`
+  leaves the declarations unread. A package of `app.packages` that cannot be scanned is
+  reported after every check has run, as before. `loom check` converts the `app` section
+  before running the checks, so an invalid `app` section is reported before an invalid
+  `checks` section.
+- **composition:** `CheckedProject` takes its `Project` as a required `project` field.
+- **rest:** `RestRoutes(source)` names its argument `source` (a `Project` or a `CheckRun`)
+  instead of `project`.
+
 - **rest:** Resolve authentication, validate its `WWW-Authenticate` challenge and deployed JWT
   claims, and enforce SQL endpoint authentication after sealing the container. Route selection,
   deploy checks, stores, installers and kernel verification now take precedence over those
@@ -1193,6 +1206,18 @@
 - **core:** A `ConfiguredInstaller` section that is absent or `null` decodes as an empty
   mapping, so it may be left out when every field of `settings_type` has a default; a required
   field still fails at start-up and in `loom check`, naming the field.
+- **rest:** `loom.rest.W002` warns that a served route answers without credentials and changes
+  state (`POST`, `PUT`, `PATCH`, `DELETE`): at `loom check`, every served API's routes; at a
+  deployed start-up, the routes the starting process serves.
+- **checks:** A check set can name a preparer, `CheckSet(prepare=...)`, which reads once per
+  run what its checks ask for with `CheckRun.prepared_for(set)`. A process that already read
+  it hands it over as `CheckScope(prepared={set: ...})`, so it is not read twice. A refused
+  preparation is raised after the last check. `CheckRun.scan` and `CheckRun.discovered` give
+  a preparer the root's scan of `app.packages`.
+- **rest:** `RestRoutes.selection()` selects the served routes without refusing an application
+  that discovers nothing; `RouteSelection.public_writes` lists the public routes that change
+  state; `RestDeclarationRefused` reports a REST declaration start-up would refuse.
+
 - **http:** `loom.http.fastapi.app.create_app` takes `installed=`, the entry points
   plugins and discovery resolve from, as `loom.composition.create_app` does.
 - **rest:** an interface can be a template. A class that leaves the model as a

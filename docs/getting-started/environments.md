@@ -436,6 +436,7 @@ check fails startup, a `W` check logs a warning.
 |---|---|
 | `loom.rest.E001` | The API authenticates no caller: neither a literal `app.rest.auth.jwt` mapping nor the literal `app.rest.auth.custom: true` is set, or the trigger `auth` of an http function of `lambda.functions`, which replaces it for that function, sets neither. A `jwt` given by a placeholder fails, since it may resolve to null. |
 | `loom.rest.W001` | The API publishes its documentation or schema: one of `app.rest.docs_url`, `redoc_url`, `openapi_url` is not `null`. |
+| `loom.rest.W002` | A served route is `public` and changes state (`POST`, `PUT`, `PATCH`, `DELETE`): every served API's at `loom check`, the starting process's at startup. |
 | `loom.logger.E001` | `observability.log.format` is not `lambda`, `json` or `text`. |
 | `loom.logger.E002` | `observability.log.level` or `named_levels` values are not a log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, in capitals); one finding names every one. |
 | `loom.discovery.W001` | A required group of `app.entry_points` has no installed entry point: it adds nothing to the scan. A typo in the name shows here; declare a legitimately empty group as `{group: <name>, optional: true}` to leave it out of the check. |
@@ -556,6 +557,12 @@ set whose path is used but whose third-party dependency is not installed (the
 REST checks without FastAPI) is a configuration error naming the path, the
 module and the extras, not a finding, so it cannot be silenced: install the
 extra, or pass `--skip <path>` for a process that does not use it.
+
+When `app.rest` is used, `loom check` also reads the REST declarations as
+startup reads them, once for `app.rest` and once per http function of
+`lambda.functions`. A declaration startup would refuse fails the command,
+silenced or not, as `<where> cannot be composed: <startup text>`; a package of
+`app.packages` that cannot be scanned is reported after the checks have run.
 
 ## Tests
 

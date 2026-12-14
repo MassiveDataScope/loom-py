@@ -5,9 +5,11 @@ import, so a test builds the installed set it needs from them.
 
 Each call of :func:`write_failing_check_module` writes a module registering
 one error check under an area unique to the test directory, so the global
-registry never holds two checks with one id. The check fails only when the
-configuration sets its trigger key, so it stays inert for every other test
-in the process.
+registry never holds two checks with one id. The check fails, or raises, only
+when the configuration sets its trigger key, so it stays inert for every other
+test in the process.
+
+:class:`CheckCalls` hands out checks and preparers that record when they run.
 """
 
 from __future__ import annotations
@@ -22,12 +24,15 @@ from typing import Protocol, TypedDict, Unpack
 from loom.core.checks import (
     DEPLOY_CHECKS_GROUP,
     UNSCOPED,
+    CheckRun,
     CheckScope,
     CheckSet,
     DeployReport,
     Finding,
+    Prepare,
+    RunCheck,
 )
-from loom.core.config import ConfigContext
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.environment import Environment
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.testing import make
@@ -41,8 +46,10 @@ from loom.core.checks import Finding, deploy_check
 def _triggered(config):
     if not config.has("{trigger}"):
         return None
-    return Finding(message="{trigger} is set", hint="unset {trigger}")
+    {outcome}
 """
+_FINDS = 'return Finding(message="{trigger} is set", hint="unset {trigger}")'
+_RAISES = 'raise RuntimeError("{check_id} raised")'
 
 BILLING_CHECK = "billing.gateway.E001"
 
@@ -119,8 +126,8 @@ class FailingCheckModule:
         return {"modules": [self.module]}
 
 
-def write_failing_check_module(tmp_path: Path) -> FailingCheckModule:
-    """Write the module into *tmp_path* and describe it."""
+def write_failing_check_module(tmp_path: Path, *, raising: bool = False) -> FailingCheckModule:
+    """Write the module into *tmp_path* and describe it; its check raises when *raising*."""
     unique = f"{tmp_path.parent.name}_{tmp_path.name}"
     area = f"apptest_{_NON_IDENTIFIER.sub('_', unique)}".lower()
     module = f"{area}_checks"
@@ -131,7 +138,44 @@ def write_failing_check_module(tmp_path: Path) -> FailingCheckModule:
         directory=tmp_path,
     )
     tmp_path.mkdir(parents=True, exist_ok=True)
+    outcome = (_RAISES if raising else _FINDS).format(
+        check_id=check.check_id, trigger=check.trigger
+    )
     (tmp_path / f"{module}.py").write_text(
-        _SOURCE.format(check_id=check.check_id, trigger=check.trigger), encoding="utf-8"
+        _SOURCE.format(check_id=check.check_id, trigger=check.trigger, outcome=outcome),
+        encoding="utf-8",
     )
     return check
+
+
+class CheckCalls:
+    """Checks and preparers that record their name, in call order, when they run.
+
+    Attributes:
+        calls: The names, one per call.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def check(self, name: str, *, raises: Exception | None = None) -> RunCheck:
+        """A check recording *name* that finds nothing, or raises *raises* when given."""
+
+        def run_check(run: CheckRun) -> Finding | None:
+            self.calls.append(name)
+            if raises is not None:
+                raise raises
+            return None
+
+        return run_check
+
+    def preparer(self, name: str, *, refusal: ConfigError | None = None) -> Prepare:
+        """A preparer recording *name* that reads ``(name,)``, or raises *refusal* when given."""
+
+        def prepare(run: CheckRun) -> tuple[object, ...]:
+            self.calls.append(name)
+            if refusal is not None:
+                raise refusal
+            return (name,)
+
+        return prepare

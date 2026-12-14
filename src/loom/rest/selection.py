@@ -9,18 +9,21 @@ mount refuse the same input.
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import keyword
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Generator, Iterable
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum, StrEnum
 from http import HTTPStatus
 from typing import Any, NamedTuple, Self, TypeVar
 
+from loom.core.config.errors import ConfigError
+from loom.core.engine.errors import CompilationError
 from loom.core.engine.signature import ExecuteSignature
-from loom.core.errors import InvalidValue, UnsupportedBoundaryType
+from loom.core.errors import InvalidUse, InvalidValue, UnsupportedBoundaryType
 from loom.core.model import msgspec_type
 from loom.core.model._json_schema import DEFS, definition, is_scalar
 from loom.core.model.inference import Annotation
@@ -31,6 +34,7 @@ from loom.rest.model import RestInterface, RestRoute
 _MAX_LISTED_CANDIDATES = 20
 _BRACED = re.compile(r"\{([^{}]*)\}")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 
 
 class InterfaceCompilationError(Exception):
@@ -42,6 +46,24 @@ class InterfaceCompilationError(Exception):
             "UserRestInterface: duplicate route (GET, /{user_id})"
         )
     """
+
+
+class RestDeclarationRefused(ConfigError):
+    """A REST declaration start-up would refuse, reported against where it is written."""
+
+    @classmethod
+    @contextlib.contextmanager
+    def at(cls, where: str) -> Generator[None]:
+        """Report what start-up would refuse inside the block as this error, naming *where*.
+
+        Raises:
+            RestDeclarationRefused: An interface, a route or a selection does not
+                compose; the fault is chained as the cause.
+        """
+        try:
+            yield
+        except (CompilationError, InterfaceCompilationError, InvalidUse, InvalidValue) as exc:
+            raise cls(f"{where} cannot be composed: {exc}") from exc
 
 
 class RouteKey(NamedTuple):
@@ -361,6 +383,15 @@ class RouteSelection:
         """The key of every served route, in mount order."""
         return tuple(keyed.key for keyed in self.published_routes)
 
+    @property
+    def public_writes(self) -> tuple[RouteKey, ...]:
+        """The key of every served route that is public and changes state, in mount order."""
+        return tuple(
+            keyed.key
+            for keyed in self.published_routes
+            if keyed.route.public and keyed.key.method in _WRITE_METHODS
+        )
+
 
 class _RouteOrigin(StrEnum):
     """Which pillar declared a route — the label a collision error names.
@@ -534,6 +565,7 @@ __all__ = [
     "DeclaredInterface",
     "InterfaceCompilationError",
     "KeyedRoute",
+    "RestDeclarationRefused",
     "RouteKey",
     "RouteSelection",
     "RouteSources",
