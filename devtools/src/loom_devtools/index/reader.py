@@ -1,0 +1,541 @@
+"""DevtoolsIndex: the queries the MCP tools answer from, over the read-only index file.
+
+Every call opens its own connection, so one ``DevtoolsIndex`` serves tools
+running in several threads at once.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+from importlib.resources import as_file, files
+from itertools import groupby
+from operator import itemgetter
+from pathlib import Path
+from typing import Any, Final, Self, TypeAlias
+
+from packaging.version import Version
+
+from loom_devtools.index.schema import (
+    CHANGES_TABLE,
+    CHECKS_TABLE,
+    DOC_SECTIONS_FTS_TABLE,
+    DOC_SECTIONS_TABLE,
+    META_TABLE,
+    RELATIONS_TABLE,
+    SCHEMA_VERSION,
+    SYMBOL_NAMES_TABLE,
+    SYMBOLS_FTS_TABLE,
+    SYMBOLS_TABLE,
+    MetaKey,
+)
+
+MAX_LIMIT: Final = 50
+"""The most matches a search returns."""
+
+RELATED_PER_KIND: Final = 20
+"""The most symbols a definition lists per relation kind and direction."""
+
+EXCERPT_TOKENS: Final = 24
+"""The words of a documentation section a search match quotes."""
+
+_PACKAGED_INDEX: Final = ("data", "loom-index.db")
+
+_NAME_ORDER: Final = (
+    "length(qualified_name) - length(replace(qualified_name, '.', '')), qualified_name"
+)
+"""The order of the public names of a definition: the shortest path first, the principal one."""
+
+
+def _principal_name_join(symbol_id: str) -> str:
+    """A join of ``principal``, the ``symbol_names`` row of the principal name of *symbol_id*."""
+    return f"""{SYMBOL_NAMES_TABLE} AS principal ON principal.qualified_name = (
+    SELECT qualified_name FROM {SYMBOL_NAMES_TABLE}
+    WHERE symbol_id = {symbol_id} ORDER BY {_NAME_ORDER} LIMIT 1
+)"""
+
+
+def _related_query(near: str, far: str) -> str:
+    """The relations whose *near* end is ``:symbol_id``, the first ``:per_kind`` of each kind.
+
+    Each row is a kind, the principal name of the *far* end and how many
+    relations of that kind there are.
+    """
+    return f"""WITH related AS (
+    SELECT relation.kind, principal.qualified_name AS name,
+        row_number() OVER (
+            PARTITION BY relation.kind ORDER BY principal.qualified_name
+        ) AS position,
+        count(*) OVER (PARTITION BY relation.kind) AS total
+    FROM {RELATIONS_TABLE} AS relation
+    JOIN {_principal_name_join(f"relation.{far}")}
+    WHERE relation.{near} = :symbol_id
+)
+SELECT kind, name, total FROM related WHERE position <= :per_kind ORDER BY kind, name"""
+
+
+_SEARCH_SYMBOLS: Final = f"""SELECT principal.qualified_name, symbol.kind, principal.module,
+    symbol.signature, symbol.docstring, symbol.requires_extra
+FROM {SYMBOLS_FTS_TABLE}
+JOIN {SYMBOLS_TABLE} AS symbol ON symbol.id = {SYMBOLS_FTS_TABLE}.rowid
+JOIN {_principal_name_join("symbol.id")}
+WHERE {SYMBOLS_FTS_TABLE} MATCH :match
+ORDER BY EXISTS (
+        SELECT 1 FROM {SYMBOL_NAMES_TABLE} AS named
+        WHERE named.symbol_id = symbol.id AND (
+            lower(named.qualified_name) = lower(:name)
+            OR lower(substr(named.qualified_name, -length(:name) - 1)) = lower('.' || :name)
+        )
+    ) DESC,
+    bm25({SYMBOLS_FTS_TABLE}, 10.0, 1.0, 1.0),
+    principal.qualified_name
+LIMIT :limit"""
+"""Definitions with a public name ending in the query first, then bm25, names weighing most."""
+
+_OUTGOING: Final = _related_query(near="source_symbol", far="target_symbol")
+_INCOMING: Final = _related_query(near="target_symbol", far="source_symbol")
+
+_SEARCH_DOCS: Final = f"""SELECT section.slug, section.page_title, section.heading,
+    snippet({DOC_SECTIONS_FTS_TABLE}, 2, '', '', '…', {EXCERPT_TOKENS})
+FROM {DOC_SECTIONS_FTS_TABLE}
+JOIN {DOC_SECTIONS_TABLE} AS section ON section.id = {DOC_SECTIONS_FTS_TABLE}.rowid
+WHERE {DOC_SECTIONS_FTS_TABLE} MATCH :match
+ORDER BY bm25({DOC_SECTIONS_FTS_TABLE}, 2.0, 4.0, 1.0), section.slug
+LIMIT :limit"""
+"""Sections by bm25, the heading weighing most, then the page title."""
+
+_WORD: Final = re.compile(r"\w")
+
+_Parameters: TypeAlias = Mapping[str, object] | Sequence[object]
+
+
+class DevtoolsIndexError(Exception):
+    """The index cannot be read."""
+
+
+class IndexSchemaError(DevtoolsIndexError):
+    """The file is not an index this loom-devtools reads."""
+
+
+class FullTextSearchUnavailableError(DevtoolsIndexError):
+    """This Python's sqlite3 cannot search the index's full-text tables."""
+
+
+@dataclass(frozen=True, slots=True)
+class SymbolMatch:
+    """A public definition a symbol search found.
+
+    Args:
+        name: Its principal public name, the shortest path to it.
+        kind: ``class``, ``function``, ``method`` or ``variable``.
+        module: The public module *name* goes through.
+        signature: Its signature as written.
+        summary: The first line of its docstring, if it has one.
+        requires_extra: The loom-kernel extra its module needs, if any.
+    """
+
+    name: str
+    kind: str
+    module: str
+    signature: str
+    summary: str | None
+    requires_extra: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RelatedSymbols:
+    """The symbols at the other end of one kind of relation, by principal public name.
+
+    Args:
+        kind: ``extends``, ``instantiates`` or ``calls``.
+        names: The first ``RELATED_PER_KIND`` of them, by name.
+        total: How many there are, listed or not.
+    """
+
+    kind: str
+    names: tuple[str, ...]
+    total: int
+
+
+@dataclass(frozen=True, slots=True)
+class SymbolDefinition:
+    """A public definition, whole.
+
+    Args:
+        name: Its principal public name.
+        names: Every public name, the principal one first.
+        defined_in: Where it is defined, a private path when only re-exported.
+        kind: ``class``, ``function``, ``method`` or ``variable``.
+        module: The public module *name* goes through.
+        signature: Its signature as written.
+        docstring: Its docstring, if it has one.
+        requires_extra: The loom-kernel extra its module needs, if any.
+        outgoing: What it extends, instantiates and calls, by kind.
+        incoming: What extends, instantiates and calls it, by kind.
+    """
+
+    name: str
+    names: tuple[str, ...]
+    defined_in: str
+    kind: str
+    module: str
+    signature: str
+    docstring: str | None
+    requires_extra: str | None
+    outgoing: tuple[RelatedSymbols, ...]
+    incoming: tuple[RelatedSymbols, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DocMatch:
+    """A documentation section a search found, with an excerpt of its body around the match."""
+
+    slug: str
+    page_title: str
+    heading: str
+    excerpt: str
+
+
+@dataclass(frozen=True, slots=True)
+class DocSection:
+    """A documentation section, whole; *slug* is its page path and anchor."""
+
+    slug: str
+    page_title: str
+    heading: str
+    body: str
+
+
+@dataclass(frozen=True, slots=True)
+class CheckEntry:
+    """A deploy check of the catalogue.
+
+    Args:
+        id: Its id, such as ``loom.rest.E001``.
+        level: ``error`` or ``warning``.
+        area: The area that registers it.
+        module: The module that registers it.
+        summary: What it checks, if documented.
+        area_summary: What its area checks, if documented.
+        docs: The first documentation section that cites it, if any.
+    """
+
+    id: str
+    level: str
+    area: str
+    module: str
+    summary: str | None
+    area_summary: str | None
+    docs: DocSection | None
+
+
+@dataclass(frozen=True, slots=True)
+class ChangeNote:
+    """A breaking or behaviour change of one loom-kernel version.
+
+    Args:
+        version: The version it came with.
+        kind: ``breaking`` or ``behaviour``.
+        area: The area the changelog gives it, if any.
+        summary: Its first sentence.
+        migrations: Every migration it asks for, whole and in order.
+    """
+
+    version: str
+    kind: str
+    area: str | None
+    summary: str
+    migrations: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DevtoolsIndex:
+    """The index of one loom-kernel version, read-only.
+
+    Args:
+        path: The index file, absolute.
+        loom_version: The loom-kernel version it describes.
+        codegraph_version: The CodeGraph release its relations come from.
+        built_at: When it was built.
+    """
+
+    path: Path
+    loom_version: str
+    codegraph_version: str
+    built_at: datetime
+
+    @classmethod
+    def open(cls, path: Path) -> Self:
+        """Open the index at *path*, once it is known to be one this reader understands.
+
+        Raises:
+            DevtoolsIndexError: There is no file at *path*.
+            IndexSchemaError: The file is not an index, one of another schema
+                version, or one whose meta cannot be read.
+            FullTextSearchUnavailableError: This Python's sqlite3 has no FTS5.
+        """
+        absolute = path.resolve()
+        if not absolute.is_file():
+            raise DevtoolsIndexError(f"no index at {absolute}")
+        with _IndexFile.connect(absolute) as index_file:
+            meta = index_file.meta()
+            index_file.probe_full_text_search()
+        try:
+            built_at = datetime.fromisoformat(meta[MetaKey.BUILT_AT])
+        except ValueError as exc:
+            raise IndexSchemaError(
+                f"the index at {absolute} has a built_at that is not an ISO 8601 time: {exc}"
+            ) from exc
+        return cls(
+            path=absolute,
+            loom_version=meta[MetaKey.LOOM_VERSION],
+            codegraph_version=meta[MetaKey.CODEGRAPH_VERSION],
+            built_at=built_at,
+        )
+
+    @classmethod
+    @contextmanager
+    def packaged(cls) -> Iterator[Self]:
+        """Open the index shipped in this package, for as long as the block lasts.
+
+        Raises:
+            DevtoolsIndexError: As ``open`` does.
+        """
+        with as_file(files("loom_devtools").joinpath(*_PACKAGED_INDEX)) as path:
+            yield cls.open(path)
+
+    def search_symbols(self, query: str, limit: int = 10) -> tuple[SymbolMatch, ...]:
+        """Public definitions whose names, signature or docstring hold every word of *query*.
+
+        When none holds them all and *query* has several words, those holding
+        any of them. A definition with a public name ending in *query* comes first; then
+        bm25 decides, a name weighing more than a signature or a docstring.
+
+        Raises:
+            ValueError: *limit* is not between 1 and ``MAX_LIMIT``.
+        """
+        checked_limit = _checked_limit(limit)
+        terms = _full_text_terms(query)
+        parameters = {"name": query.strip(), "limit": checked_limit}
+        with _IndexFile.connect(self.path) as index_file:
+            rows = index_file.matching(_SEARCH_SYMBOLS, terms, parameters)
+        return tuple(
+            SymbolMatch(name, kind, module, signature, _summary_of(docstring), requires_extra)
+            for name, kind, module, signature, docstring, requires_extra in rows
+        )
+
+    def symbol(self, qualified_name: str) -> SymbolDefinition | None:
+        """The definition *qualified_name*, a public name or where it is defined, or ``None``."""
+        with _IndexFile.connect(self.path) as index_file:
+            found = index_file.first(
+                f"SELECT id, defined_in, kind, signature, docstring, requires_extra "
+                f"FROM {SYMBOLS_TABLE} WHERE defined_in = :name OR id = ("
+                f"SELECT symbol_id FROM {SYMBOL_NAMES_TABLE} WHERE qualified_name = :name)",
+                {"name": qualified_name},
+            )
+            if found is None:
+                return None
+            symbol_id, defined_in, kind, signature, docstring, requires_extra = found
+            names = index_file.rows(
+                f"SELECT qualified_name, module FROM {SYMBOL_NAMES_TABLE} "
+                f"WHERE symbol_id = ? ORDER BY {_NAME_ORDER}",
+                (symbol_id,),
+            )
+            outgoing = index_file.related(_OUTGOING, symbol_id)
+            incoming = index_file.related(_INCOMING, symbol_id)
+        (name, module), *_ = names
+        return SymbolDefinition(
+            name=name,
+            names=tuple(each for each, _ in names),
+            defined_in=defined_in,
+            kind=kind,
+            module=module,
+            signature=signature,
+            docstring=docstring,
+            requires_extra=requires_extra,
+            outgoing=outgoing,
+            incoming=incoming,
+        )
+
+    def search_docs(self, query: str, limit: int = 5) -> tuple[DocMatch, ...]:
+        """Documentation sections holding every word of *query*, in any of its forms.
+
+        When none holds them all and *query* has several words, those holding any of them.
+
+        Raises:
+            ValueError: *limit* is not between 1 and ``MAX_LIMIT``.
+        """
+        checked_limit = _checked_limit(limit)
+        terms = _full_text_terms(query)
+        with _IndexFile.connect(self.path) as index_file:
+            rows = index_file.matching(_SEARCH_DOCS, terms, {"limit": checked_limit})
+        return tuple(DocMatch(*row) for row in rows)
+
+    def check_entry(self, check_id: str) -> CheckEntry | None:
+        """The deploy check *check_id*, with its documentation section, or ``None``."""
+        with _IndexFile.connect(self.path) as index_file:
+            found = index_file.first(
+                f"SELECT id, level, area, module, summary, area_summary, docs_slug "
+                f"FROM {CHECKS_TABLE} WHERE id = ?",
+                (check_id,),
+            )
+            if found is None:
+                return None
+            found_id, level, area, module, summary, area_summary, docs_slug = found
+            docs = None if docs_slug is None else index_file.section(docs_slug)
+        return CheckEntry(found_id, level, area, module, summary, area_summary, docs)
+
+    def changes_between(
+        self, from_version: str, to_version: str | None = None
+    ) -> tuple[ChangeNote, ...]:
+        """The changes after *from_version* up to *to_version*, by default the indexed one.
+
+        Versions compare as PEP 440 says: ``12.0.0rc1`` comes before
+        ``12.0.0``, and ``11.2.0.dev3`` after ``11.1.0``. Changes of one
+        version keep their changelog order.
+
+        Raises:
+            packaging.version.InvalidVersion: A version is not a PEP 440 version.
+        """
+        after = Version(from_version)
+        up_to = Version(self.loom_version if to_version is None else to_version)
+        with _IndexFile.connect(self.path) as index_file:
+            rows = index_file.rows(
+                f"SELECT id, version, kind, area, summary, migrations FROM {CHANGES_TABLE} "
+                "WHERE (major, minor, patch) BETWEEN (?, ?, ?) AND (?, ?, ?)",
+                (after.major, after.minor, after.micro, up_to.major, up_to.minor, up_to.micro),
+            )
+        notes = sorted(
+            (
+                Version(version),
+                row_id,
+                ChangeNote(version, kind, area, summary, tuple(json.loads(migrations))),
+            )
+            for row_id, version, kind, area, summary, migrations in rows
+        )
+        return tuple(note for version, _, note in notes if after < version <= up_to)
+
+
+class _IndexFile:
+    """The index file through one read-only connection, open for one call."""
+
+    def __init__(self, connection: sqlite3.Connection, path: Path) -> None:
+        self._connection = connection
+        self._path = path
+
+    @classmethod
+    @contextmanager
+    def connect(cls, path: Path) -> Iterator[_IndexFile]:
+        """Connect to *path*, which nothing else changes meanwhile, and close on leaving."""
+        uri = f"{path.resolve().as_uri()}?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as connection:
+            yield cls(connection, path)
+
+    def rows(self, query: str, parameters: _Parameters) -> list[Any]:
+        return self._connection.execute(query, parameters).fetchall()
+
+    def matching(
+        self, query: str, terms: Sequence[str], parameters: Mapping[str, object]
+    ) -> list[Any]:
+        """The rows of *query* whose ``:match`` holds every one of *terms*, else any of them.
+
+        Falling back to any term keeps a query with one word the index lacks
+        from finding nothing. No terms find nothing.
+        """
+        if not terms:
+            return []
+        rows = self.rows(query, {**parameters, "match": " ".join(terms)})
+        if rows or len(terms) == 1:
+            return rows
+        return self.rows(query, {**parameters, "match": " OR ".join(terms)})
+
+    def first(self, query: str, parameters: _Parameters) -> Any | None:
+        return self._connection.execute(query, parameters).fetchone()
+
+    def meta(self) -> dict[str, str]:
+        """The ``meta`` pairs, once the schema version is known to be ``SCHEMA_VERSION``.
+
+        Raises:
+            IndexSchemaError: There is no ``meta``, it names another schema
+                version or it lacks one of its keys.
+        """
+        try:
+            meta = dict(self.rows(f"SELECT key, value FROM {META_TABLE}", ()))
+        except sqlite3.DatabaseError as exc:
+            raise IndexSchemaError(f"{self._path} is not a loom-devtools index: {exc}") from exc
+        found = meta.get(MetaKey.SCHEMA_VERSION)
+        if found != str(SCHEMA_VERSION):
+            raise IndexSchemaError(
+                f"the index at {self._path} has schema version {found}, and this "
+                f"loom-devtools reads version {SCHEMA_VERSION}; reinstall loom-devtools "
+                "to get an index it can read"
+            )
+        missing = [key.value for key in MetaKey if key not in meta]
+        if missing:
+            raise IndexSchemaError(
+                f"{self._path} is not a complete loom-devtools index: meta lacks {missing}"
+            )
+        return meta
+
+    def probe_full_text_search(self) -> None:
+        """Fail unless this Python's sqlite3 can read the index's full-text tables.
+
+        Raises:
+            FullTextSearchUnavailableError: It cannot, as without FTS5.
+            IndexSchemaError: The index has no full-text table to read.
+        """
+        try:
+            self.rows(f"SELECT 1 FROM {SYMBOLS_FTS_TABLE} LIMIT 0", ())
+        except sqlite3.OperationalError as exc:
+            if "no such module" not in str(exc):
+                raise IndexSchemaError(
+                    f"{self._path} is not a complete loom-devtools index: {exc}"
+                ) from exc
+            raise FullTextSearchUnavailableError(
+                f"this Python's sqlite3 cannot read the index's full-text tables ({exc}); "
+                "loom-devtools needs SQLite built with FTS5"
+            ) from exc
+
+    def related(self, query: str, symbol_id: int) -> tuple[RelatedSymbols, ...]:
+        """The relations *query*, ``_OUTGOING`` or ``_INCOMING``, finds for *symbol_id*."""
+        rows = self.rows(query, {"symbol_id": symbol_id, "per_kind": RELATED_PER_KIND})
+        grouped = ((kind, list(group)) for kind, group in groupby(rows, key=itemgetter(0)))
+        return tuple(
+            RelatedSymbols(kind, tuple(name for _, name, _ in group), total=group[0][2])
+            for kind, group in grouped
+        )
+
+    def section(self, slug: str) -> DocSection | None:
+        found = self.first(
+            f"SELECT slug, page_title, heading, body FROM {DOC_SECTIONS_TABLE} WHERE slug = ?",
+            (slug,),
+        )
+        return None if found is None else DocSection(*found)
+
+
+def _full_text_terms(query: str) -> tuple[str, ...]:
+    """The words of *query* as FTS5 quoted strings, so no character is an operator.
+
+    Inside quotes ``*``, ``-``, ``:`` and parentheses only separate tokens.
+    Words without a letter or digit are left out.
+    """
+    return tuple(
+        '"{}"'.format(term.replace('"', '""')) for term in query.split() if _WORD.search(term)
+    )
+
+
+def _checked_limit(limit: int) -> int:
+    if not 1 <= limit <= MAX_LIMIT:
+        raise ValueError(f"limit must be between 1 and {MAX_LIMIT}, not {limit}")
+    return limit
+
+
+def _summary_of(docstring: str | None) -> str | None:
+    """The first line of *docstring*, its summary line."""
+    stripped = (docstring or "").strip()
+    return stripped.splitlines()[0] if stripped else None
