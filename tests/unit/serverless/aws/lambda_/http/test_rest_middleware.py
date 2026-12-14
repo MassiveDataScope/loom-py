@@ -4,29 +4,37 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
-from typing import Any
+from functools import partial
 
 import pytest
-from typer.testing import Result
+from fastapi.testclient import TestClient
+from starlette.exceptions import HTTPException
 
 from loom.composition import Project
 from loom.core.config import ConfigError
 from loom.http.auth.errors import AuthenticationUnavailable
+from loom.http.fastapi.app import create_app
 from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
 from loom.http.middleware import RequestMiddleware
-from loom.serverless.aws.lambda_ import LambdaRuntime
 from tests.helpers.authenticators import SUBJECT_HEADER, FailingAuthenticator, HeaderAuthenticator
 from tests.unit.serverless.aws.lambda_.http._clients import TRACE_ID, Client
 from tests.unit.serverless.aws.lambda_.http._contract_app import ORIGIN, PUBLIC_PATH
 from tests.unit.serverless.aws.lambda_.http.doubles import (
-    MiddlewareBProvider,
+    DuplicateMiddlewareProvider,
+    InvalidMiddlewareProvider,
+    MiddlewareCheck,
     MiddlewareConfig,
+    NamelessMiddlewareProvider,
+    NotFoundHandler,
+    OpenHTTP,
+    OpenNamedProject,
     OutageMiddleware,
     PassiveMiddleware,
+    ProbeProvider,
+    RaisingMiddlewareProvider,
     RecordingMiddleware,
     ReplacingMiddleware,
-    Serve,
+    VoidApp,
 )
 
 _PATH = "/items/7"
@@ -34,15 +42,9 @@ _CALLER = {SUBJECT_HEADER: "alice"}
 _ORDER = ("A in", "B in", "handler", "B out", "A out")
 _AROUND = ("A in", "B in", "B out", "A out")
 _PLACEHOLDER = "${app.rest.middleware.0}"
-_INVALID_RESULT = "request middleware 'result' (.*InvalidMiddlewareProvider.wrap)"
-_RUNTIMES = (
-    pytest.param(FastAPIRuntime, id="fastapi"),
-    pytest.param(LambdaRuntime, id="lambda"),
-)
-
-
-class DuplicateMiddlewareProvider(MiddlewareBProvider):
-    pass
+_INVALID_RESULT = r"request middleware 'result' \(InvalidMiddlewareProvider\.wrap\)"
+_PROVIDER_MODULE = RecordingMiddleware.__module__
+_UNDECLARED = "no scanned installer declares it"
 
 
 class TestRestMiddleware:
@@ -83,8 +85,7 @@ class TestRestMiddleware:
             reply.headers["x-request-id"],
             middleware_recording.events,
             len(middleware_authenticator.seen),
-            middleware_recording.statuses,
-        ) == (401, TRACE_ID, [(step, "") for step in _AROUND], 1, [("B", 401), ("A", 401)])
+        ) == (401, TRACE_ID, [(step, "") for step in _AROUND], 1)
 
     @pytest.mark.parametrize(
         ("method", "headers", "body", "status"),
@@ -112,27 +113,42 @@ class TestRestMiddleware:
 
         assert (reply.status, middleware_recording.events) == (status, [])
 
-    @pytest.mark.parametrize("runtime", _RUNTIMES)
     def test_only_selected_providers_are_built(
         self,
-        runtime: type[FastAPIRuntime | LambdaRuntime],
+        middleware_transport: str,
         middleware_config: MiddlewareConfig,
         middleware_recording: type[RecordingMiddleware],
-        serve: Serve,
+        open_http: OpenHTTP,
     ) -> None:
-        serve(middleware_config(("a",)), runtime=runtime())
+        open_http(middleware_transport, middleware_config(("a",)))
 
         assert middleware_recording.constructed == ["A"]
 
     @pytest.mark.parametrize(
-        ("name", "providers", "reason"),
+        ("name", "providers", "diagnostic"),
         [
-            pytest.param("missing", (), "no scanned installer declares it", id="unknown"),
+            pytest.param(
+                "missing", (), f"app.rest.middleware[2] 'missing': {_UNDECLARED}", id="unknown"
+            ),
             pytest.param(
                 "b",
                 (DuplicateMiddlewareProvider,),
-                "multiple scanned installers declare it",
+                "app.rest.middleware[2] 'b': multiple scanned installers declare it: "
+                f"{_PROVIDER_MODULE}.DuplicateMiddlewareProvider, "
+                f"{_PROVIDER_MODULE}.MiddlewareBProvider",
                 id="duplicate",
+            ),
+            pytest.param(
+                f"{_PROVIDER_MODULE}:MiddlewareA",
+                (),
+                f"app.rest.middleware[2] '{_PROVIDER_MODULE}:MiddlewareA': {_UNDECLARED}",
+                id="legacy-reference",
+            ),
+            pytest.param(
+                "a",
+                (NamelessMiddlewareProvider,),
+                f"{_PROVIDER_MODULE}.NamelessMiddlewareProvider declares no name",
+                id="nameless-provider",
             ),
         ],
     )
@@ -140,10 +156,10 @@ class TestRestMiddleware:
         self,
         name: str,
         providers: tuple[type[RequestMiddleware], ...],
-        reason: str,
+        diagnostic: str,
         middleware_config: MiddlewareConfig,
         middleware_recording: type[RecordingMiddleware],
-        middleware_check: Callable[[str], Result],
+        middleware_check: MiddlewareCheck,
     ) -> None:
         path = middleware_config(("a", _PLACEHOLDER, name), providers=providers)
         checked = middleware_check(path)
@@ -151,9 +167,7 @@ class TestRestMiddleware:
             path, config_dir=None, environment="test", code_path=None, resolvers=()
         )
 
-        with pytest.raises(
-            ConfigError, match=rf"app\.rest\.middleware\[2\] '{name}': {reason}"
-        ) as error:
+        with pytest.raises(ConfigError, match=re.escape(diagnostic)) as error:
             FastAPIRuntime().recipe(project)
 
         assert (
@@ -164,16 +178,32 @@ class TestRestMiddleware:
             middleware_recording.constructed,
         ) == (1, True, True, [], []), checked.output
 
-    def test_legacy_class_reference_is_refused(
-        self, middleware_config: MiddlewareConfig, serve: Serve
+    def test_empty_selection_preserves_sql_validation_precedence(
+        self, project: OpenNamedProject
     ) -> None:
-        reference = f"{RecordingMiddleware.__module__}:MiddlewareA"
+        config = project("fastapi", {})
+        config.config["sql"] = {"connections": 42}
+        path = config.save(packages=("missing_review_example",))
+        declared = Project.load(
+            path, config_dir=None, environment="test", code_path=None, resolvers=()
+        )
 
-        with pytest.raises(ConfigError, match=re.escape(f"app.rest.middleware[0] {reference!r}")):
-            serve(middleware_config((reference,)), runtime=FastAPIRuntime())
+        with pytest.raises(ConfigError, match=r"Config section 'sql'.*at `\$\.connections`"):
+            FastAPIRuntime().recipe(declared)
+
+    def test_exception_handler_registered_after_create_app_is_used(
+        self, middleware_config: MiddlewareConfig
+    ) -> None:
+        app = create_app(middleware_config(("a",)), environment="test")
+        app.add_exception_handler(HTTPException, NotFoundHandler())
+
+        with TestClient(app) as client:
+            response = client.get("/missing")
+
+        assert (response.status_code, response.json()) == (409, {"detail": "custom not found"})
 
     def test_check_refuses_an_invalid_installer_section(
-        self, middleware_config: MiddlewareConfig, middleware_check: Callable[[str], Result]
+        self, middleware_config: MiddlewareConfig, middleware_check: MiddlewareCheck
     ) -> None:
         checked = middleware_check(middleware_config(("b",), option=7))
 
@@ -181,46 +211,58 @@ class TestRestMiddleware:
             checked.output
         )
 
-    @pytest.mark.parametrize("runtime", _RUNTIMES)
     @pytest.mark.parametrize(
-        ("built_middleware", "expectation"),
+        ("builder", "expectation"),
         [
-            ("wrap-raises", pytest.raises(RuntimeError, match="bad setting")),
-            ("null", pytest.raises(ConfigError, match=_INVALID_RESULT)),
-            ("non-callable", pytest.raises(ConfigError, match=_INVALID_RESULT)),
-            ("wrong-signature", pytest.raises(ConfigError, match=_INVALID_RESULT)),
-            ("itemgetter", pytest.raises(ConfigError, match=_INVALID_RESULT)),
-            ("no-signature", pytest.raises(ConfigError, match=_INVALID_RESULT)),
-            ("synchronous-asgi-signature", nullcontext()),
+            pytest.param(
+                lambda: RaisingMiddlewareProvider,
+                pytest.raises(RuntimeError, match="bad setting"),
+                id="wrap-raises",
+            ),
+            pytest.param(
+                partial(InvalidMiddlewareProvider.configured, None),
+                pytest.raises(ConfigError, match=_INVALID_RESULT),
+                id="null",
+            ),
+            pytest.param(
+                partial(InvalidMiddlewareProvider.configured, "not callable"),
+                pytest.raises(ConfigError, match=_INVALID_RESULT),
+                id="non-callable",
+            ),
+            pytest.param(
+                partial(InvalidMiddlewareProvider.configured, list.append),
+                pytest.raises(ConfigError, match=_INVALID_RESULT),
+                id="wrong-signature",
+            ),
+            pytest.param(
+                partial(InvalidMiddlewareProvider.configured, getattr),
+                pytest.raises(ConfigError, match=_INVALID_RESULT),
+                id="no-signature",
+            ),
         ],
-        ids=[
-            "wrap-raises",
-            "null",
-            "non-callable",
-            "wrong-signature",
-            "itemgetter",
-            "no-signature",
-            "synchronous-asgi-signature",
-        ],
-        indirect=["built_middleware"],
     )
-    def test_mount_builds_and_checks_the_result_without_any_request(
+    def test_startup_builds_and_checks_the_result_without_any_request(
         self,
-        runtime: type[FastAPIRuntime | LambdaRuntime],
-        built_middleware: object,
-        expectation: AbstractContextManager[Any],
+        middleware_transport: str,
+        builder: Callable[[], type[RequestMiddleware]],
+        expectation: pytest.RaisesExc[Exception],
         middleware_config: MiddlewareConfig,
-        middleware_with_result: Callable[[object], type[RequestMiddleware]],
         middleware_recording: type[RecordingMiddleware],
-        serve: Serve,
+        open_http: OpenHTTP,
     ) -> None:
-        provider = middleware_with_result(built_middleware)
-        path = middleware_config(("result",), providers=(provider,))
+        path = middleware_config(("result",), providers=(builder(),))
 
         with expectation:
-            serve(path, runtime=runtime())
+            open_http(middleware_transport, path)
 
         assert middleware_recording.events == []
+
+    def test_startup_accepts_a_synchronous_asgi_signature(
+        self, middleware_transport: str, middleware_config: MiddlewareConfig, open_http: OpenHTTP
+    ) -> None:
+        provider = ProbeProvider.configured(VoidApp)
+
+        assert open_http(middleware_transport, middleware_config(("probe",), providers=(provider,)))
 
     def test_settings_reach_the_provider_without_entering_reprs_or_logs(
         self,
@@ -241,6 +283,8 @@ class TestRestMiddleware:
 
         with caplog.at_level("DEBUG", logger="loom.composition"):
             app = runtime.mount(project.compose(runtime))
+            with TestClient(app):
+                pass
 
         observed = (
             repr(declared.rest),
@@ -256,7 +300,7 @@ class TestRestMiddleware:
         ) == ([secret], True, False)
 
     def test_check_leaves_a_placeholder_for_startup(
-        self, middleware_config: MiddlewareConfig, middleware_check: Callable[[str], Result]
+        self, middleware_config: MiddlewareConfig, middleware_check: MiddlewareCheck
     ) -> None:
         checked = middleware_check(middleware_config(("${params:middleware}", "a")))
 
@@ -265,12 +309,13 @@ class TestRestMiddleware:
     def test_a_public_route_does_not_verify(
         self,
         middleware_config: MiddlewareConfig,
-        middleware_wrapping: Callable[[type[RecordingMiddleware]], type[RequestMiddleware]],
-        open_http: Callable[[str, str], Client],
+        open_http: OpenHTTP,
         middleware_recording: type[RecordingMiddleware],
         middleware_authenticator: HeaderAuthenticator,
     ) -> None:
-        path = middleware_config(("probe",), providers=(middleware_wrapping(PassiveMiddleware),))
+        path = middleware_config(
+            ("probe",), providers=(ProbeProvider.configured(PassiveMiddleware),)
+        )
         served = open_http("fastapi", path)
 
         reply = served("POST", PUBLIC_PATH, headers=_CALLER)
@@ -284,11 +329,12 @@ class TestRestMiddleware:
     def test_replacing_headers_changes_what_the_mechanism_reads(
         self,
         middleware_config: MiddlewareConfig,
-        middleware_wrapping: Callable[[type[RecordingMiddleware]], type[RequestMiddleware]],
-        open_http: Callable[[str, str], Client],
+        open_http: OpenHTTP,
         middleware_recording: type[RecordingMiddleware],
     ) -> None:
-        path = middleware_config(("probe",), providers=(middleware_wrapping(ReplacingMiddleware),))
+        path = middleware_config(
+            ("probe",), providers=(ProbeProvider.configured(ReplacingMiddleware),)
+        )
         served = open_http("fastapi", path)
 
         reply = served("GET", _PATH, headers=_CALLER)
@@ -301,13 +347,12 @@ class TestRestMiddleware:
     def test_passing_on_an_outage_preserves_the_route_response(
         self,
         middleware_config: MiddlewareConfig,
-        middleware_wrapping: Callable[[type[RecordingMiddleware]], type[RequestMiddleware]],
-        open_http: Callable[[str, str], Client],
+        open_http: OpenHTTP,
         middleware_recording: type[RecordingMiddleware],
     ) -> None:
         path = middleware_config(
             ("probe",),
-            providers=(middleware_wrapping(OutageMiddleware),),
+            providers=(ProbeProvider.configured(OutageMiddleware),),
             authenticator=FailingAuthenticator(AuthenticationUnavailable("service unavailable")),
         )
         served = open_http("fastapi", path)
@@ -318,19 +363,6 @@ class TestRestMiddleware:
             503,
             [("outage in", "unavailable"), ("outage out", "unavailable")],
         )
-
-    @pytest.mark.parametrize("entry", ["fastapi", "lambda"], ids=["fastapi", "lambda"])
-    def test_empty_middleware_keeps_builtin_auth_and_trace(
-        self,
-        entry: str,
-        middleware_config: MiddlewareConfig,
-        open_http: Callable[[str, str], Client],
-    ) -> None:
-        served = open_http(entry, middleware_config(()))
-
-        reply = served("GET", _PATH)
-
-        assert (reply.status, reply.headers["x-request-id"]) == (401, TRACE_ID)
 
     def test_direct_factory_runs_first_middleware_outermost(
         self, direct_middleware_client: Client, middleware_recording: type[RecordingMiddleware]

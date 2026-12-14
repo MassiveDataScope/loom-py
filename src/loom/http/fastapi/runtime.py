@@ -59,7 +59,7 @@ from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.health import HEALTH_PATH, HealthEndpoint
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.sql.exposure import SqlExposure
-from loom.http.middleware import MIDDLEWARE_KEY, RequestMiddleware
+from loom.http.middleware import RequestMiddleware
 from loom.rest import discovery
 from loom.rest.checks import CHECKS
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
@@ -504,9 +504,11 @@ class RestDeclaration:
         """
         ctx = project.config
         rest_cfg = RestConfig.from_context(ctx)
-        middleware = RequestMiddleware.named(
-            enumerate(rest_cfg.middleware), project.discovered.installers, key=MIDDLEWARE_KEY
-        )
+        middleware: tuple[type[RequestMiddleware], ...] = ()
+        if rest_cfg.middleware:
+            middleware = RequestMiddleware.named(
+                enumerate(rest_cfg.middleware), project.discovered.installers
+            )
         metrics = PrometheusMetrics(project.observability_config.prometheus, metrics_registry)
         auth_cfg = (
             rest_cfg.auth if auth_section is None else ctx.section(auth_section, RestAuthConfig)
@@ -633,5 +635,4 @@ class FastAPIRuntime:
         )
         health.reject_collision(app)
         declared.warn_anonymous_schema()
-        app.middleware_stack = app.build_middleware_stack()
         return app

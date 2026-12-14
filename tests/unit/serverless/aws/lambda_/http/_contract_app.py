@@ -40,6 +40,7 @@ from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 
 SEEN: list[tuple[asyncio.AbstractEventLoop, object]] = []
+REQUEST_STEPS: list[tuple[str, str]] = []
 
 
 class Item(BaseModel):
@@ -55,9 +56,7 @@ class NewItem(Command, frozen=True):
 
 class GetItem(UseCase[Item, dict[str, Any]]):
     async def execute(self, item_id: int) -> dict[str, Any]:
-        from tests.unit.serverless.aws.lambda_.http.doubles import RecordingMiddleware
-
-        RecordingMiddleware.record_handler()
+        REQUEST_STEPS.append(("handler", ""))
         if item_id == 404:
             raise NotFound("Item", id=item_id)
         return {"id": item_id, "type": type(item_id).__name__}

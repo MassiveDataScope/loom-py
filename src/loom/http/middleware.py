@@ -22,7 +22,10 @@ MIDDLEWARE_KEY: Final = f"{ConfigSection.APP_REST}.middleware"
 class RequestMiddleware(Installer):
     """Provide one ASGI middleware under a name selected by ``app.rest.middleware``.
 
-    Providers with settings also inherit ``ConfiguredInstaller``.
+    Providers with settings also inherit ``ConfiguredInstaller``. The
+    authentication middleware and body cap wrap these layers. A layer that
+    decompresses a request must enforce its own limit on the decoded body,
+    and any filtering before authentication belongs outside these layers.
     """
 
     name: ClassVar[str]
@@ -56,33 +59,39 @@ class RequestMiddleware(Installer):
         cls,
         names: Iterable[tuple[int, str]],
         installers: Collection[type[Installer]],
-        *,
-        key: str,
     ) -> tuple[type[Self], ...]:
         """Resolve providers in selection order, preserving each written index.
 
         Raises:
-            ConfigError: If a name is missing or ambiguous among scanned providers.
+            ConfigError: If a provider has no name or a selection has no unique provider.
         """
         providers: dict[str, list[type[Self]]] = {}
         for installer in installers:
-            if issubclass(installer, cls):
-                providers.setdefault(installer.name, []).append(installer)
+            if not issubclass(installer, cls):
+                continue
+            declared_name = getattr(installer, "name", None)
+            if declared_name is None:
+                raise ConfigError(
+                    f"{MIDDLEWARE_KEY}: {installer.__module__}.{installer.__qualname__} "
+                    "declares no name."
+                )
+            providers.setdefault(declared_name, []).append(installer)
 
         selected: list[type[Self]] = []
         for index, name in names:
             matches = providers.get(name, [])
-            if len(matches) != 1:
-                reason = (
-                    "no scanned installer declares it"
-                    if not matches
-                    else (
-                        "multiple scanned installers declare it: "
-                        + ", ".join(sorted(provider.__qualname__ for provider in matches))
-                    )
+            if len(matches) == 1:
+                selected.append(matches[0])
+                continue
+            if matches:
+                qualified = sorted(
+                    f"{provider.__module__}.{provider.__qualname__}" for provider in matches
                 )
-                raise ConfigError(
-                    f"{key}[{index}] {name!r}: {reason}. Declared names: {sorted(providers)}."
-                )
-            selected.append(matches[0])
+                reason = "multiple scanned installers declare it: " + ", ".join(qualified)
+            else:
+                reason = "no scanned installer declares it"
+            raise ConfigError(
+                f"{MIDDLEWARE_KEY}[{index}] {name!r}: {reason}. "
+                f"Declared names: {sorted(providers)}."
+            )
         return tuple(selected)

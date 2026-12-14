@@ -114,11 +114,3 @@ class TestRequestObservabilityStack:
             scrape, trailing = client.get("/metrics"), client.get("/metrics/")
 
         assert (scrape.status_code, trailing.status_code, len(raised)) == answer
-
-    def test_mounted_application_rejects_late_middleware(
-        self, fixture_project: ProjectFactory
-    ) -> None:
-        app = create_app(fixture_project(), environment="development")
-
-        with pytest.raises(RuntimeError, match="Cannot add middleware"):
-            app.add_middleware(TraceIdMiddleware)

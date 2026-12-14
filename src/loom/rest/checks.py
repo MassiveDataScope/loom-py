@@ -310,7 +310,7 @@ def _middleware_named(run: CheckRun) -> Finding | None:
         if isinstance(name, str) and INTERPOLATION not in name
     ]
     try:
-        RequestMiddleware.named(names, run.scan().installers, key=MIDDLEWARE_KEY)
+        RequestMiddleware.named(names, run.scan().installers)
     except ConfigError as refused:
         return Finding(
             message=str(refused),

@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import sys
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import ExitStack
+from copy import deepcopy
 from dataclasses import dataclass
+from functools import partialmethod
 from pathlib import Path
-from typing import Any, Protocol, Self, TypedDict, Unpack
+from typing import Any, Self, TypedDict, Unpack, cast
 
 import msgspec
+import pytest
 import yaml
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.testclient import TestClient
+from starlette.types import ASGIApp, Receive, Scope, Send
+from typer.testing import CliRunner, Result
 
-from loom.composition import Runtime
+from loom.cli.app import app as cli_app
+from loom.composition import Runtime, create_app
 from loom.core.config import ConfigResolver
 from loom.core.di.container import LoomContainer
 from loom.core.di.installer import ConfiguredInstaller
@@ -19,10 +29,19 @@ from loom.http.auth.abc import Authenticator
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.middleware import RequestCaller
 from loom.http.middleware import RequestMiddleware
+from loom.serverless.aws.lambda_ import LambdaRuntime
+from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
+from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import SUBJECT_HEADER
 from tests.helpers.lambda_jobs import jobs_queue as jobs_queue_section
-from tests.unit.serverless.aws.lambda_.http._clients import LambdaProject
-from tests.unit.serverless.aws.lambda_.http._contract_app import ListItems
+from tests.helpers.package_writer import ScanPackage
+from tests.unit.serverless.aws.lambda_.http._clients import (
+    Client,
+    LambdaProject,
+    driven_by,
+    lambda_client,
+)
+from tests.unit.serverless.aws.lambda_.http._contract_app import ListItems, write_contract_project
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,12 +106,45 @@ class ContractOptions(TypedDict, total=False):
     sql: Mapping[str, object]
 
 
-class ContractProject(Protocol):
-    def __call__(self, **options: Unpack[ContractOptions]) -> str: ...
+class ContractProject:
+    def __init__(self, directories: pytest.TempPathFactory) -> None:
+        self._directories = directories
+
+    def __call__(self, **options: Unpack[ContractOptions]) -> str:
+        return write_contract_project(self._directories.mktemp("contract"), **options)
+
+    def steps(self, config_path: str) -> list[tuple[str, str]]:
+        config = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
+        return sys.modules[config["app"]["packages"][0]].REQUEST_STEPS
 
 
-class OpenLambda(Protocol):
-    def __call__(self, **options: Unpack[ContractOptions]) -> LambdaProject: ...
+class OpenLambda:
+    def __init__(self, project: ContractProject, stack: ExitStack) -> None:
+        self._project = project
+        self._stack = stack
+
+    def __call__(self, **options: Unpack[ContractOptions]) -> LambdaProject:
+        config = self._project(**options)
+        handler = cast(
+            LambdaHTTPHandler, create_app(config, runtime=LambdaRuntime(), environment="test")
+        )
+        self._stack.callback(handler.close)
+        return LambdaProject(config, handler)
+
+
+class OpenHTTP:
+    def __init__(self, stack: ExitStack) -> None:
+        self._stack = stack
+
+    def __call__(self, entry: str, config: str) -> Client:
+        with pytest.MonkeyPatch.context() as env:
+            env.setenv("LOOM__APP__ENTRY", entry)
+            app = create_app(config, environment="test")
+        if isinstance(app, FastAPI):
+            return driven_by(self._stack.enter_context(TestClient(app)))
+        assert isinstance(app, LambdaHTTPHandler)
+        self._stack.callback(app.close)
+        return lambda_client(app)
 
 
 class ServeOptions(TypedDict, total=False):
@@ -101,8 +153,17 @@ class ServeOptions(TypedDict, total=False):
     runtime: Runtime[object]
 
 
-class Serve(Protocol):
-    def __call__(self, path: str, **options: Unpack[ServeOptions]) -> object: ...
+class Serve:
+    def __init__(self, stack: ExitStack) -> None:
+        self._stack = stack
+
+    def __call__(self, path: str, **options: Unpack[ServeOptions]) -> object:
+        options.setdefault("environment", "test")
+        handler = create_app(path, **options)
+        close = getattr(handler, "close", None)
+        if close is not None:
+            self._stack.callback(close)
+        return handler
 
 
 class RecordingMiddleware:
@@ -110,7 +171,6 @@ class RecordingMiddleware:
     constructed: list[str] = []
     installed: list[str] = []
     settings_seen: list[str] = []
-    statuses: list[tuple[str, int]] = []
     label: str
 
     def __init__(self, app: ASGIApp) -> None:
@@ -124,20 +184,11 @@ class RecordingMiddleware:
         subject = await self.subject(scope)
         self.events.append((f"{self.label} in", subject))
 
-        async def record_response(message: Message) -> None:
-            if message["type"] == "http.response.start":
-                self.statuses.append((self.label, message["status"]))
-            await send(message)
-
-        await self._app(scope, receive, record_response)
+        await self._app(scope, receive, send)
         self.events.append((f"{self.label} out", subject))
 
     async def subject(self, scope: Scope) -> str:
         return (await RequestCaller.from_scope(scope).identity()).subject
-
-    @classmethod
-    def record_handler(cls) -> None:
-        cls.events.append(("handler", ""))
 
 
 class MiddlewareA(RecordingMiddleware):
@@ -205,15 +256,111 @@ class MiddlewareBProvider(ConfiguredInstaller[MiddlewareSettings], RequestMiddle
         return MiddlewareWithOption(app, self.settings.option)
 
 
-class MiddlewareConfig(Protocol):
+class DuplicateMiddlewareProvider(MiddlewareBProvider):
+    pass
+
+
+class NamelessMiddlewareProvider(RequestMiddleware):
+    def wrap(self, app: ASGIApp) -> ASGIApp:
+        return app
+
+
+class ProbeProvider(RequestMiddleware):
+    name = "probe"
+
+    def __init__(self, wrapper: Callable[[ASGIApp], ASGIApp]) -> None:
+        self._wrapper = wrapper
+
+    def wrap(self, app: ASGIApp) -> ASGIApp:
+        return self._wrapper(app)
+
+    @classmethod
+    def configured(cls, argument: object) -> type[Self]:
+        return cast(
+            "type[Self]",
+            type(
+                cls.__name__,
+                (cls,),
+                {"__module__": cls.__module__, "__init__": partialmethod(cls.__init__, argument)},
+            ),
+        )
+
+
+class InvalidMiddlewareProvider(ProbeProvider):
+    name = "result"
+
+    def __init__(self, result: object) -> None:
+        self._result = result
+
+    def wrap(self, app: ASGIApp) -> ASGIApp:
+        return cast(ASGIApp, self._result)
+
+
+class RaisingMiddlewareProvider(RequestMiddleware):
+    name = "result"
+
+    def wrap(self, app: ASGIApp) -> ASGIApp:
+        raise RuntimeError("bad setting")
+
+
+class VoidApp:
+    def __init__(self, app: ASGIApp) -> None:
+        self._app = app
+
+    def __call__(self, scope: Scope, receive: Receive, send: Send) -> Awaitable[None]:
+        return self._app(scope, receive, send)
+
+
+class NotFoundHandler:
+    async def __call__(self, request: Request, error: Exception) -> JSONResponse:
+        return JSONResponse({"detail": "custom not found"}, status_code=409)
+
+
+class MiddlewareCheck:
+    def __init__(self, runner: CliRunner) -> None:
+        self._runner = runner
+
+    def __call__(self, path: str) -> Result:
+        return self._runner.invoke(
+            cli_app,
+            ["check", "--deploy", "--env", "test", "--skip", "stores.settings.cursors", path],
+        )
+
+
+class MiddlewareConfig:
+    def __init__(
+        self,
+        project: ContractProject,
+        scan: ScanPackage,
+        auth: AuthInstaller,
+        default_authenticator: Authenticator,
+    ) -> None:
+        self._project = project
+        self._scan = scan
+        self._auth = auth
+        self._default_authenticator = default_authenticator
+
     def __call__(
         self,
         names: Sequence[str],
         *,
         providers: Sequence[type[RequestMiddleware]] = (),
-        option: object = ...,
+        option: object = "configured",
         authenticator: Authenticator | None = None,
-    ) -> str: ...
+    ) -> str:
+        path = Path(self._project())
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config["app"]["rest"]["middleware"] = list(names)
+        config["app"]["rest"]["auth"] = CUSTOM_AUTH
+        config["app"]["packages"].extend(
+            (
+                self._scan(MiddlewareAProvider, MiddlewareBProvider, *providers),
+                self._auth.package(authenticator or self._default_authenticator),
+            )
+        )
+        config["orders"] = {"middleware": {"option": option}}
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        return str(path)
 
 
 class FunctionSecrets:
@@ -310,8 +457,16 @@ class NamedProject:
         return self
 
 
-class OpenNamedProject(Protocol):
-    def __call__(self, entry: str, functions: Mapping[str, object]) -> NamedProject: ...
+class OpenNamedProject:
+    def __init__(self, project: ContractProject) -> None:
+        self._project = project
+
+    def __call__(self, entry: str, functions: Mapping[str, object]) -> NamedProject:
+        path = Path(self._project())
+        config = yaml.safe_load(path.read_text(encoding="utf-8"))
+        config["app"]["entry"] = entry
+        config["lambda"] = {"functions": deepcopy(dict(functions))}
+        return NamedProject(config, path)
 
 
 ITEM_HTTP = NamedProject.http("ItemInterface")

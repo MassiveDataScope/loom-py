@@ -882,7 +882,8 @@ Direct Python construction skips value validation.
 
 FastAPI and Lambda HTTP select request middleware by name from the installers
 discovered in `app.packages`. Requests enter the first selected middleware
-first, and responses unwind in reverse order.
+first, and responses unwind in reverse order. Listing a name twice mounts
+two layers.
 
 ```yaml
 app:
@@ -921,15 +922,20 @@ class Gzip(ConfiguredInstaller[GzipSettings], RequestMiddleware):
         return GZipMiddleware(app, minimum_size=self.settings.minimum_size)
 ```
 
-A provider without settings can inherit `RequestMiddleware` directly. Keep
-its inherited `install` registration when adding bindings of your own.
-`loom check --deploy` reports `loom.rest.E005` for literal names with no
-unique scanned provider and validates installer settings as written.
-Placeholders in the list are resolved and checked at startup. Startup
-constructs each selected layer and checks that its result accepts the three
-ASGI arguments. The resulting callable must be awaitable when invoked.
-The production stack is already built when mounting returns, so Starlette
-rejects subsequent calls to `add_middleware`.
+A provider without settings can inherit `RequestMiddleware` directly. Each
+concrete provider must declare a `name`. A subclass of a concrete provider
+inherits its name, so scanning both with the same name makes the selection
+ambiguous. Keep the inherited `install` registration when adding bindings of
+your own. Loom installs every scanned provider and validates its configuration
+section, even when the middleware list does not select it.
+`loom check --deploy` reports `loom.rest.E005` when a provider has no name or
+a literal selection has no unique provider. Placeholders resolve at startup.
+
+Lambda HTTP builds its request stack during mount. FastAPI builds it when
+the server enters the ASGI lifespan, or on the first request if the server
+runs with lifespan off. Building the stack calls each selected provider
+and checks that its result accepts the three ASGI arguments. The result
+must return an awaitable when called.
 
 Authentication, the body cap, and CORS wrap these layers. The route lock
 runs inside them, so they can observe a private route's refusal. Layers
@@ -937,7 +943,12 @@ that need the caller can read it with
 `await RequestCaller.from_scope(scope).identity()`. Verification is on
 demand and the route lock and handler reuse the result. A public route
 does not verify on its own, so use care when reading the caller in
-middleware shared by public and private routes.
+middleware shared by public and private routes. To change the headers that
+authentication reads, update the received ASGI scope in place before
+identity is first read. A layer that probes identity must catch
+`AuthenticationUnavailable` and delegate to the downstream app to preserve
+the route's 503 response. A decompression layer must limit its decoded
+output because the outer body cap counts the incoming bytes.
 
 Installer settings stay out of REST and mounted middleware representations
 and Loom composition logs. The configuration document itself may contain
