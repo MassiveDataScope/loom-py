@@ -197,6 +197,8 @@ _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "loom.ai": (("loom.rest", "loom.http.fastapi", "fasta2a", "fastapi", "starlette"), ()),
     # A job transport raises its own errors; the composition root maps them.
     "loom.jobs": (("loom.composition",), ()),
+    # loom-devtools builds on the kernel; the kernel reaches it only through the CLI entry points.
+    "loom": (("loom_devtools",), ()),
 }
 
 

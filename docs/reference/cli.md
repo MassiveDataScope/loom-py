@@ -132,3 +132,31 @@ the `loom` script is not on the path:
 python -m loom.cli check --deploy --format json config/
 ```
 
+## Commands from other packages
+
+A distribution adds a subcommand to `loom` by registering a `typer.Typer` in
+the `loom.cli.commands` entry-point group; the entry-point name becomes the
+subcommand:
+
+```toml
+[project.entry-points."loom.cli.commands"]
+greet = "greet_plugin.cli:app"
+```
+
+With that package installed, `loom greet --help` runs the plugin and
+`loom --help` lists it. The contract of the group:
+
+- The entry module is imported on every run of `loom`, whatever the command, so
+  it imports nothing heavy at module level; a command imports what it needs
+  inside its function.
+- A name loom already uses for one of its own commands is refused.
+- A plugin that cannot be used is skipped with one line on stderr naming the
+  command, its module and distribution, and why: the name is registered by
+  several distributions, importing it fails (a missing dependency names the
+  module and, when the metadata says, the extra that installs it), or the object
+  is not a `typer.Typer`. loom's own commands keep working.
+
+`loom devtools` belongs to the `loom-devtools` package. When no installed
+distribution registers `devtools`, the command prints
+`uv add --dev loom-devtools` on stderr and exits with status `1`. When one does
+but it fails to load, `loom` prints the load failure instead.
