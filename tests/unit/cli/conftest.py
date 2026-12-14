@@ -18,6 +18,29 @@ import yaml
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
 from tests.helpers.aws_island import FakeAwsIsland
 
+
+@pytest.fixture
+def unparseable_config(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    config = tmp_path / "input.yaml"
+    config.write_bytes(request.param)
+    return config
+
+
+@pytest.fixture(params=("file", "parent"), ids=("unreadable-file", "unsearchable-parent"))
+def unreadable_config(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Path]:
+    parent = tmp_path / "permissioncanary"
+    parent.mkdir()
+    config = parent / "input.yaml"
+    config.touch()
+    locked = {"file": config, "parent": parent}[request.param]
+    original_mode = locked.stat().st_mode
+    locked.chmod(0)
+    try:
+        yield config
+    finally:
+        locked.chmod(original_mode)
+
+
 _API_SOURCE = """\
 from loom.core.command import Command
 from loom.core.job.job import Job

@@ -89,6 +89,7 @@ from loom.core.config._includes import (
     expand_include,
     failure_detail,
     is_cloud_uri,
+    parse_failure_detail,
     read_text,
     resolve_include,
 )
@@ -159,10 +160,13 @@ def _fetch_cloud_content(uri: str, label: str) -> str:
     """
     try:
         return read_text(uri)
+    except UnicodeDecodeError as exc:
+        failure = parse_failure_detail(exc)
     except Exception as exc:
         raise ConfigError(
             f"Failed to fetch config from {label!r}: {failure_detail(exc, label)}"
         ) from exc
+    raise ConfigError(f"Failed to fetch config from {label!r}: {failure}")
 
 
 def _parse_cloud_file(uri: str, label: str, omega_conf: Any) -> Any:
@@ -183,7 +187,8 @@ def _parse_cloud_file(uri: str, label: str, omega_conf: Any) -> Any:
     try:
         return omega_conf.create(content)
     except Exception as exc:
-        raise ConfigError(f"Failed to parse config from {label!r}: {exc}") from exc
+        failure = parse_failure_detail(exc)
+    raise ConfigError(f"Failed to parse config from {label!r}: {failure}")
 
 
 def _parse_local_file(path: str, label: str, omega_conf: Any) -> Any:
@@ -205,9 +210,8 @@ def _parse_local_file(path: str, label: str, omega_conf: Any) -> Any:
     except FileNotFoundError as exc:
         raise ConfigError(f"Configuration file not found: {label!r}") from exc
     except Exception as exc:
-        raise ConfigError(
-            f"Failed to parse configuration file {label!r}: {failure_detail(exc, label)}"
-        ) from exc
+        failure = parse_failure_detail(exc)
+    raise ConfigError(f"Failed to parse configuration file {label!r}: {failure}")
 
 
 def _load_file(uri: str, label: str, seen: set[str], state: _LoadState) -> _Layer:

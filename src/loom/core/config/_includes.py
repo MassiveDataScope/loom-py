@@ -9,11 +9,16 @@ from __future__ import annotations
 import glob
 import os
 import posixpath
+import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit, urlunsplit
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import INTERPOLATION
+
+if TYPE_CHECKING:
+    from yaml.error import MarkedYAMLError
 
 _CLOUD_SCHEMES = frozenset({"s3", "gs", "gcs", "abfss", "abfs", "az", "r2", "memory"})
 _CONFIG_SUFFIXES = frozenset({".yaml", ".yml"})
@@ -106,6 +111,20 @@ def failure_detail(exc: BaseException, label: str) -> str:
         ``str(exc)`` for a plain label, the exception class name otherwise.
     """
     return type(exc).__name__ if INTERPOLATION in label else str(exc)
+
+
+def parse_failure_detail(exc: Exception) -> str:
+    """Describe a parse failure without importing a parser or reading its text."""
+    grammar_error = getattr(sys.modules.get("omegaconf.errors"), "GrammarParseError", ())
+    if isinstance(exc, grammar_error):
+        return "a value holds a malformed ${...} placeholder"
+    marked_yaml_error = getattr(sys.modules.get("yaml.error"), "MarkedYAMLError", ())
+    if isinstance(exc, marked_yaml_error):
+        error = cast("MarkedYAMLError", exc)
+        if error.problem_mark is not None:
+            mark = error.problem_mark
+            return f"invalid YAML at line {mark.line + 1}, column {mark.column + 1}"
+    return type(exc).__name__
 
 
 def expand_include(pattern: str, label: str) -> list[str]:

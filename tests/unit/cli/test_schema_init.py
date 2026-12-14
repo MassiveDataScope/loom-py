@@ -3,13 +3,17 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 import pytest
+import typer
 import yaml
 from typer.testing import CliRunner
 
 from loom.cli.app import app
+from loom.cli.schema import init
+from loom.core.config.errors import ConfigError
 
 runner = CliRunner()
 SRC = Path(__file__).resolve().parents[3] / "src"
@@ -20,6 +24,18 @@ DERIVED = {
     "groups": {"readers": "notes_readers", "writers": "notes_writers"},
     "version_tables": {"structure": "alembic_version", "data": "alembic_version_data"},
 }
+
+PARSE_FAILURES = (
+    pytest.param(
+        b"a:\n  secret: YAMLCANARY: x: y\n", "invalid YAML at line 2, column 21", id="syntax"
+    ),
+    pytest.param(b"a:\n  secret: !CANARYTAG x\n", "invalid YAML at line 2, column 11", id="tag"),
+    pytest.param(b"a:\n  secret: !!int PROBECANARY\n", "ValueError", id="int"),
+    pytest.param(b"a:\n  secret: !!float PROBECANARY\n", "ValueError", id="float"),
+    pytest.param(b"a:\n  secret: !!bool PROBECANARY\n", "KeyError", id="bool"),
+    pytest.param(b"a:\n  secret: !!timestamp PROBECANARY\n", "AttributeError", id="timestamp"),
+    pytest.param(b"secret: \xffPROBECANARY\n", "UnicodeDecodeError", id="non-utf8"),
+)
 
 
 def _run(script: str) -> subprocess.CompletedProcess[str]:
@@ -33,6 +49,53 @@ def _run(script: str) -> subprocess.CompletedProcess[str]:
 
 
 class TestSchemaInit:
+    @pytest.mark.parametrize(
+        ("unparseable_config", "detail"), PARSE_FAILURES, indirect=["unparseable_config"]
+    )
+    def test_init_reports_only_safe_parse_details(
+        self, unparseable_config: Path, detail: str
+    ) -> None:
+        result = runner.invoke(
+            app, ["schema", "init", "notes", "--config", str(unparseable_config)]
+        )
+
+        assert result.exit_code == 1
+        assert result.stderr == f"could not read the config file: {detail}\n"
+        assert "canary" not in (result.stdout + result.stderr).casefold()
+
+    @pytest.mark.parametrize(
+        ("unparseable_config", "detail"), PARSE_FAILURES, indirect=["unparseable_config"]
+    )
+    def test_init_exit_chain_contains_only_the_config_error(
+        self, unparseable_config: Path, detail: str
+    ) -> None:
+        with pytest.raises(typer.Exit) as caught:
+            init("notes", config=unparseable_config)
+
+        error = caught.value.__cause__
+        assert caught.value.exit_code == 1
+        assert isinstance(error, ConfigError)
+        assert str(error) == f"could not read the config file: {detail}"
+        assert error.__cause__ is error.__context__ is None
+        assert "canary" not in "".join(traceback.format_exception(caught.value)).casefold()
+
+    @pytest.mark.skipif(
+        os.name != "posix" or os.geteuid() == 0,
+        reason="requires POSIX permissions enforced for the current user",
+    )
+    def test_init_reports_a_permission_failure(self, unreadable_config: Path) -> None:
+        result = runner.invoke(app, ["schema", "init", "notes", "--config", str(unreadable_config)])
+
+        assert result.exit_code == 1
+        assert result.stderr == "could not read the config file: PermissionError\n"
+        assert "canary" not in (result.stdout + result.stderr).casefold()
+
+    def test_init_reports_a_directory_at_the_config_path(self, tmp_path: Path) -> None:
+        result = runner.invoke(app, ["schema", "init", "notes", "--config", str(tmp_path)])
+
+        assert result.exit_code == 1
+        assert result.stderr == "could not read the config file: IsADirectoryError\n"
+
     def test_init_prints_the_derived_names(self) -> None:
         result = runner.invoke(app, ["schema", "init", "notes"])
 
