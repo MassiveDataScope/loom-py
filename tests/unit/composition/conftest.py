@@ -20,7 +20,7 @@ from loom.composition import AppConfig, Application, Project
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.stores.catalog import StoreCatalog
+from loom.core.stores import StorePluginContext
 from loom.rest.model import RestInterface
 from loom.testing import LambdaTestClient, make
 from tests.helpers.composition import (
@@ -33,15 +33,19 @@ from tests.helpers.deploy_checks import BILLING
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
 from tests.helpers.package_writer import PackageWriter
-from tests.helpers.persistence import record_catalogs
 from tests.helpers.sql import (
     DEFAULT_ROLES,
     DEFAULT_URL,
     FakeClickHouseClient,
     RecordingClientFactory,
 )
-from tests.helpers.store_plugins import FAKE, WITHOUT_ITS_DRIVER
-from tests.unit.composition.doubles import AcmeProbeAdapter
+from tests.helpers.store_plugins import (
+    FAKE,
+    RECORDING_STORE_ENTRIES,
+    STORE_CONTEXTS,
+    WITHOUT_ITS_DRIVER,
+)
+from tests.unit.composition.doubles import AcmeProbeAdapter, CursorStore
 
 __all__ = ["event_loops"]
 
@@ -460,5 +464,23 @@ def store_worker_project() -> StoreWorkerProject:
 
 
 @pytest.fixture
-def catalogs(monkeypatch: pytest.MonkeyPatch) -> list[StoreCatalog]:
-    return record_catalogs(monkeypatch)
+def store_contexts() -> Iterator[list[StorePluginContext]]:
+    STORE_CONTEXTS.clear()
+    yield STORE_CONTEXTS
+    STORE_CONTEXTS.clear()
+
+
+@pytest.fixture
+def recording_stores(installed: InstalledEntryPoints) -> InstalledEntryPoints:
+    return installed.with_entries(*RECORDING_STORE_ENTRIES)
+
+
+@pytest.fixture
+def cursor_store(recording_stores: InstalledEntryPoints) -> CursorStore:
+    return CursorStore(
+        composition_project(
+            ConfigContext.from_dict({}),
+            app=make(AppConfig, name="notes"),
+            installed=recording_stores,
+        )
+    )

@@ -3,17 +3,21 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
+from importlib.metadata import EntryPoint
 
 import pytest
+from aiocache import caches
 
 from loom.composition import Application, Project, Recipe
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
 from loom.core.di.graph import DependencyGraph, GraphAnalysis
+from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP
 from loom.core.stores.repository import Listable
 from loom.testing.overrides import Override
 from tests.helpers.composition import Serving, composition_project
+from tests.unit.composition.phases import components
 from tests.unit.composition.phases.components import AcmeJob, AcmePing, AcmeRecord
 from tests.unit.composition.phases.paths import SQLITE
 
@@ -114,6 +118,40 @@ def project() -> Project:
             }
         )
     )
+
+
+_FAILING_REPOSITORIES = EntryPoint(
+    "sqlalchemy", f"{components.__name__}:FailingRepositoryStorePlugin", PLUGIN_ENTRY_POINT_GROUP
+)
+_FAILING_CACHE = {
+    "cache": {
+        "aiocache_config": {"default": {"cache": f"{components.__name__}.FailingCacheBackend"}}
+    }
+}
+
+
+@pytest.fixture(
+    params=[
+        ((components.raises_at_registration,), (), {}, "failed in raises_at_registration"),
+        ((), (_FAILING_REPOSITORIES,), {}, "failed"),
+        ((), (), _FAILING_CACHE, "failed"),
+    ],
+    ids=["override", "repository-module", "cache-module"],
+)
+def registration_failure(
+    request: pytest.FixtureRequest, project: Project, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Project, Serving, str]:
+    """Compose the same app with the named source of a registration failure."""
+    overrides, entries, sections, message = request.param
+    monkeypatch.setattr(caches, "_config", caches.get_config())
+    monkeypatch.setattr(caches, "_caches", {})
+    source = replace(
+        project,
+        config=ConfigContext.from_dict({**project.config.document(), **sections}),
+        installed=project.installed.with_entries(*entries),
+    )
+    runtime = Serving(AcmeRecord, use_cases=(AcmePing,), jobs=(AcmeJob,), overrides=overrides)
+    return source, runtime, message
 
 
 @pytest.fixture

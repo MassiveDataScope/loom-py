@@ -12,13 +12,12 @@ below.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
 import pytest
 
-from loom.composition import Application, phases
+from loom.composition import phases
 from loom.composition.errors import ReservedBindingError
 from loom.composition.project import Project
 from loom.core.bootstrap import BootstrapError
@@ -26,11 +25,11 @@ from loom.core.di import ContainerSealed
 from loom.core.di.container import ResolutionError
 from tests.helpers.composition import Serving
 from tests.unit.composition.phases.components import (
+    MODULE_FAILURE,
     AcmeJob,
     AcmePing,
     AcmeRecord,
     binds_unbuildable,
-    raises_at_registration,
 )
 from tests.unit.composition.phases.snapshot import SNAPSHOTS, path_recordings
 from tests.unit.composition.phases.test_refusals import REFUSALS
@@ -79,28 +78,6 @@ def _type(qualified: str) -> str:
     return qualified.rsplit(".", 1)[1]
 
 
-def _failing_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
-    build_stores = phases.build_stores
-
-    def failing(*args: Any) -> phases.Stores:
-        stores = build_stores(*args)
-        wirings = {
-            key: replace(wiring, repo_registration_module=raises_at_registration)
-            for key, wiring in stores.wirings.items()
-        }
-        return replace(stores, wirings=wirings)
-
-    monkeypatch.setattr(phases, "build_stores", failing)
-
-
-def _failing_cache(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(phases, "cache_module_for", lambda ctx: raises_at_registration)
-
-
-def _unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
-    del monkeypatch
-
-
 class TestStartupErrors:
     def test_the_recordings_cover_every_refusal(self) -> None:
         recorded = {path.name.split(".")[0] for path in (SNAPSHOTS / "refusals").iterdir()}
@@ -126,32 +103,18 @@ class TestStartupErrors:
         assert issubclass(ReservedBindingError, BootstrapError)
         assert all(recorded["cause"] is None for _, recorded in _recorded("reserved-binding"))
 
-    @pytest.mark.parametrize(
-        ("overrides", "setup", "message"),
-        [
-            ((raises_at_registration,), _unchanged, "failed in raises_at_registration"),
-            ((), _failing_repositories, "failed"),
-            ((), _failing_cache, "failed"),
-        ],
-        ids=["override", "repository-module", "cache-module"],
-    )
     def test_a_failing_registration_module_is_wrapped(
-        self,
-        overrides: tuple[Callable[..., None], ...],
-        setup: Callable[[pytest.MonkeyPatch], None],
-        message: str,
-        overridden: Callable[..., Application],
-        monkeypatch: pytest.MonkeyPatch,
+        self, registration_failure: tuple[Project, Serving, str]
     ) -> None:
-        setup(monkeypatch)
+        project, runtime, message = registration_failure
 
         with pytest.raises(BootstrapError) as caught:
-            overridden(*overrides)
+            project.compose(runtime)
 
         assert type(caught.value) is BootstrapError
         assert str(caught.value) == f"Bootstrap {message}: RuntimeError"
         assert isinstance(caught.value.__cause__, RuntimeError)
-        assert str(caught.value.__cause__) == "acme module failed"
+        assert str(caught.value.__cause__) == MODULE_FAILURE
 
     def test_seal_validates_the_container_it_seals(self, project: Project) -> None:
         adapter = Serving(AcmeRecord, use_cases=(AcmePing,), jobs=(AcmeJob,))

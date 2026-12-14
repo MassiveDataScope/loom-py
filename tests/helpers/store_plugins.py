@@ -2,11 +2,45 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from importlib.metadata import EntryPoint
 from typing import ClassVar
 
+from loom.core.config import ConfigContext
+from loom.core.model import BaseModel
 from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.stores import StorePluginContext, StoreWiring
 from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP, StoreCapabilities, StoreSpec
+from loom.core.stores.none import NullStorePlugin
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+
+STORE_CONTEXTS: list[StorePluginContext] = []
+
+
+class RecordingSQLAlchemyStorePlugin(SQLAlchemyStorePlugin):
+    """Record the context before building the real SQLAlchemy wiring."""
+
+    def build(
+        self, ctx: ConfigContext, models: Sequence[type[BaseModel]], context: StorePluginContext
+    ) -> StoreWiring:
+        STORE_CONTEXTS.append(context)
+        return super().build(ctx, models, context)
+
+
+class RecordingNullStorePlugin(NullStorePlugin):
+    """Record the context before building the real null wiring."""
+
+    def build(
+        self, ctx: ConfigContext, models: Sequence[type[BaseModel]], context: StorePluginContext
+    ) -> StoreWiring:
+        STORE_CONTEXTS.append(context)
+        return super().build(ctx, models, context)
+
+
+RECORDING_STORE_ENTRIES = tuple(
+    EntryPoint(plugin.name, f"{__name__}:{plugin.__name__}", PLUGIN_ENTRY_POINT_GROUP)
+    for plugin in (RecordingSQLAlchemyStorePlugin, RecordingNullStorePlugin)
+)
 
 
 class FakePlugin:

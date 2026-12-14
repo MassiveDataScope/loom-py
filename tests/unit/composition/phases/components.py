@@ -6,21 +6,28 @@ stable.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
+
+from aiocache import SimpleMemoryCache
 
 from loom.ai.abc import AgentHandle, McpHandle
 from loom.core.command import Command
+from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.identity import Identity
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
 from loom.core.model import BaseModel, ColumnField
+from loom.core.stores import StorePluginContext, StoreWiring
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.repository.registry import RepositoryToken
 from loom.core.stores.sql import SqlQueryService
 from loom.core.use_case import Agent, Caller, Input, Joined, LoadById, Mcp, UseCase
 from loom.rest.model import RestInterface, RestRoute
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.testing.in_memory import InMemoryRepository
 
 
@@ -308,10 +315,30 @@ def binds_unbuildable(container: LoomContainer) -> None:
     container.register(AcmeUnbuildable, AcmeUnbuildable, scope=Scope.APPLICATION)
 
 
+MODULE_FAILURE = "acme module failed"
+
+
 def raises_at_registration(container: LoomContainer) -> None:
     """Fails while it registers."""
     del container
-    raise RuntimeError("acme module failed")
+    raise RuntimeError(MODULE_FAILURE)
+
+
+class FailingRepositoryStorePlugin(SQLAlchemyStorePlugin):
+    """Build real store wiring whose repository module raises on registration."""
+
+    def build(
+        self, ctx: ConfigContext, models: Sequence[type[BaseModel]], context: StorePluginContext
+    ) -> StoreWiring:
+        wiring = super().build(ctx, models, context)
+        return replace(wiring, repo_registration_module=raises_at_registration)
+
+
+class FailingCacheBackend(SimpleMemoryCache):
+    """Fail when aiocache builds the configured backend."""
+
+    def __init__(self, **_options: object) -> None:
+        raise RuntimeError(MODULE_FAILURE)
 
 
 FAKE_RECORDS = InMemoryRepository(AcmeRecord)

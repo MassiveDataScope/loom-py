@@ -1,8 +1,4 @@
-"""The composition builds its one cursor codec only when ``stores.settings.cursors`` is configured.
-
-A ``signed`` codec (the default) needs keys; an application with no cursor
-settings composes without them and issues no cursor.
-"""
+"""The composition builds its cursor codec only when stores.settings.cursors is configured."""
 
 from __future__ import annotations
 
@@ -10,102 +6,64 @@ from typing import Any
 
 import pytest
 
-from loom.composition import AppConfig, Recipe
-from loom.composition.phases import build_stores
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.discovery.base import AppComponents
-from loom.core.model import BaseModel, ColumnField
-from loom.core.stores import SERVER_PROFILE, StorePluginContext
-from loom.core.stores.none import NullStorePlugin
+from loom.core.stores import StorePluginContext
 from loom.core.stores.repository import CursorCodec
-from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
-from tests.helpers.composition import composition_project
+from tests.helpers.composition import SQLITE_STORE
+from tests.unit.composition.doubles import CursorStore
 
-_SQLITE = {"default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///:memory:"}}
-
-
-class AcmeCursorNote(BaseModel):
-    __tablename__ = "cursor_codec_notes"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-
-
-def _build(raw: dict[str, Any], *, connection_only: bool = False) -> None:
-    project = composition_project(ConfigContext.from_dict(raw), app=AppConfig(name="notes"))
-    build_stores(project, _recipe(connection_only=connection_only))
-
-
-def _recipe(*, connection_only: bool = False) -> Recipe:
-    return Recipe(
-        profile=SERVER_PROFILE,
-        discovered=AppComponents(models=(AcmeCursorNote,), use_cases=()),
-        connection_only=connection_only,
-    )
+_SQLITE = {"default": SQLITE_STORE}
+_EPHEMERAL = {"settings": {"cursors": {"signing": "ephemeral"}}}
 
 
 class TestStoreCursorCodec:
-    @pytest.fixture
-    def contexts(self, monkeypatch: pytest.MonkeyPatch) -> list[StorePluginContext]:
-        """Every context a ``none`` or SQLAlchemy store is built with, in order."""
-        seen: list[StorePluginContext] = []
-        for backend in (NullStorePlugin, SQLAlchemyStorePlugin):
-            build = backend.build
-
-            def recorded(self: Any, ctx: Any, models: Any, context: Any, build: Any = build) -> Any:
-                seen.append(context)
-                return build(self, ctx, models, context)
-
-            monkeypatch.setattr(backend, "build", recorded)
-        return seen
-
     @pytest.mark.parametrize(
-        "raw",
-        [{}, {"stores": _SQLITE}, {"stores": {"default": {"backend": "none"}}}],
-        ids=["no-stores", "sqlalchemy-without-keys", "declared-none"],
+        ("raw", "connection_only", "uses_disabled"),
+        [
+            ({}, False, True),
+            ({"stores": _SQLITE}, False, True),
+            ({"stores": {"default": {"backend": "none"}}}, False, True),
+            ({"stores": _SQLITE}, True, True),
+            ({"stores": {**_SQLITE, **_EPHEMERAL}}, True, True),
+            ({"stores": {**_SQLITE, **_EPHEMERAL}}, False, False),
+        ],
+        ids=[
+            "no-stores",
+            "sqlalchemy-without-keys",
+            "declared-none",
+            "connection-only-without-keys",
+            "connection-only-with-signing",
+            "configured",
+        ],
     )
-    def test_without_cursor_settings_the_codec_is_disabled(
-        self, raw: dict[str, Any], contexts: list[StorePluginContext]
+    def test_the_store_receives_its_recipe_codec(
+        self,
+        raw: dict[str, Any],
+        connection_only: bool,
+        uses_disabled: bool,
+        cursor_store: CursorStore,
+        store_contexts: list[StorePluginContext],
     ) -> None:
-        _build(raw)
+        cursor_store.build(raw, connection_only=connection_only)
 
-        assert [context.cursor_codec for context in contexts] == [CursorCodec.disabled()]
+        (context,) = store_contexts
+        codec = context.cursor_codec
+        assert (type(codec), codec is CursorCodec.disabled()) == (CursorCodec, uses_disabled)
 
-    def test_configured_cursor_settings_share_one_codec(
-        self, contexts: list[StorePluginContext]
+    def test_cursor_settings_without_a_signing_key_fail_naming_the_section(
+        self, cursor_store: CursorStore
     ) -> None:
-        _build({"stores": {**_SQLITE, "settings": {"cursors": {"signing": "ephemeral"}}}})
-
-        assert [type(context.cursor_codec) for context in contexts] == [CursorCodec]
-
-    def test_cursor_settings_without_a_signing_key_fail_naming_the_section(self) -> None:
         with pytest.raises(ConfigError, match=r"stores\.settings\.cursors\.current_key_id"):
-            _build({"stores": {**_SQLITE, "settings": {"cursors": {"signing": "signed"}}}})
+            cursor_store.build(
+                {"stores": {**_SQLITE, "settings": {"cursors": {"signing": "signed"}}}}
+            )
 
-    def test_an_absent_section_builds_the_disabled_codec(self) -> None:
-        codec = _recipe().build_cursor_codec(ConfigContext.from_dict({}))
+    def test_an_absent_section_builds_the_disabled_codec(self, cursor_store: CursorStore) -> None:
+        codec = cursor_store.recipe.build_cursor_codec(ConfigContext.from_dict({}))
 
         assert codec is CursorCodec.disabled()
 
-    def test_a_configured_section_builds_the_codec(self) -> None:
-        ctx = ConfigContext.from_dict(
-            {"stores": {"settings": {"cursors": {"signing": "ephemeral"}}}}
-        )
+    def test_a_configured_section_builds_the_codec(self, cursor_store: CursorStore) -> None:
+        ctx = ConfigContext.from_dict({"stores": _EPHEMERAL})
 
-        assert isinstance(_recipe().build_cursor_codec(ctx), CursorCodec)
-
-    def test_a_connection_only_composition_gets_the_disabled_codec(
-        self, contexts: list[StorePluginContext]
-    ) -> None:
-        _build({"stores": _SQLITE}, connection_only=True)
-
-        assert [context.cursor_codec for context in contexts] == [CursorCodec.disabled()]
-
-    def test_a_connection_only_composition_ignores_configured_cursor_settings(
-        self, contexts: list[StorePluginContext]
-    ) -> None:
-        _build(
-            {"stores": {**_SQLITE, "settings": {"cursors": {"signing": "ephemeral"}}}},
-            connection_only=True,
-        )
-
-        assert [context.cursor_codec for context in contexts] == [CursorCodec.disabled()]
+        assert isinstance(cursor_store.recipe.build_cursor_codec(ctx), CursorCodec)

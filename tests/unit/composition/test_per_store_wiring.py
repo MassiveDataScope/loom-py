@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -20,6 +21,8 @@ from loom.core.discovery.base import AppComponents
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.stores import StorePluginContext
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_binding
 from loom.core.stores.repository import (
     CursorCodec,
@@ -32,7 +35,6 @@ from loom.core.use_case import Input, UseCase
 from loom.core.use_case.errors import UncomposedWriteStore
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.model import RestInterface
-from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -384,17 +386,34 @@ class TestPerStoreWiring:
 
         assert ready == {"sqlalchemy": True, "ledger": True}
 
-    def test_a_store_named_after_the_default_stores_backend_is_refused_before_any_is_built(
-        self, databases: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+    def test_two_served_stores_share_the_identical_cursor_codec(
+        self,
+        databases: tuple[Path, Path],
+        recording_stores: InstalledEntryPoints,
+        store_contexts: list[StorePluginContext],
     ) -> None:
-        def build(*args: object) -> None:
-            raise AssertionError("a store was built")
+        project = replace(_project(databases), installed=recording_stores)
 
-        monkeypatch.setattr(SQLAlchemyStorePlugin, "build", build)
-        source, adapter = _project(databases, second="sqlalchemy"), Serving(AcmeBackendNamedAudit)
+        project.compose(Serving(_Account, AcmeLedgerStoreEntry))
+
+        default, ledger = store_contexts
+        assert (default.cursor_codec.signing, default.cursor_codec is ledger.cursor_codec) == (
+            "ephemeral",
+            True,
+        )
+
+    def test_a_store_named_after_the_default_stores_backend_is_refused_before_any_is_built(
+        self,
+        databases: tuple[Path, Path],
+        recording_stores: InstalledEntryPoints,
+        store_contexts: list[StorePluginContext],
+    ) -> None:
+        source = replace(_project(databases, second="sqlalchemy"), installed=recording_stores)
 
         with pytest.raises(ConfigError, match=r"stores\.sqlalchemy would report its readiness"):
-            source.compose(adapter)
+            source.compose(Serving(AcmeBackendNamedAudit))
+
+        assert store_contexts == []
 
     def test_autocrud_routes_of_a_model_follow_the_backend_of_its_store(
         self,
