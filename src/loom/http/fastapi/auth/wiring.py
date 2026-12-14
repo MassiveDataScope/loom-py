@@ -99,7 +99,7 @@ class ResolvedAuth:
                 "application: bind it with register_instance, or "
                 "register(..., scope=Scope.APPLICATION)."
             )
-        bound = container.resolve(Authenticator)
+        bound: Authenticator = container.resolve(Authenticator)
         members = ("name", "provides_roles", "www_authenticate")
         if not (
             all(inspect.getattr_static(bound, member, None) is not None for member in members)
