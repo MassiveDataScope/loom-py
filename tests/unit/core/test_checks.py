@@ -524,7 +524,7 @@ class TestPreparedSets:
     def test_a_run_is_hashable_whatever_was_prepared(self, held: dict[str, Any]) -> None:
         run = make(CheckRun, config=_config(), installed=ONLY_BILLING)
 
-        assert hash(replace(run, **held)) == hash(run)
+        assert (replace(run, **held), hash(replace(run, **held))) == (run, hash(run))
 
     def test_a_set_used_under_two_paths_prepares_once(
         self, deploy_report: DeployReportFactory, check_calls: CheckCalls

@@ -21,7 +21,7 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.testing import make
 from tests.helpers.composition import composition_project
-from tests.helpers.deploy_checks import DeployReportFactory
+from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory
 from tests.helpers.lambda_jobs import jobs_trigger
 from tests.unit.rest import served_apis
 from tests.unit.rest.served_apis import OrdersApi
@@ -57,7 +57,7 @@ class TestStartUpAndCheckParity:
             config=ConfigContext.from_dict(_DOCUMENT),
             installed=installed,
             environment=Environment.PRODUCTION,
-            scan=lambda: AppComponents.from_classes(()),
+            scan=EMPTY_SCAN,
         ).enforce(scope)
 
         assert started is not None
