@@ -22,13 +22,13 @@ from loom.core.stores.profile import (
     SERVER_PROFILE,
     PoolDefaults,
     RuntimeProfile,
-    StorePluginContext,
 )
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from tests.helpers.composition import ProjectFactory, coordinator_of
 from tests.helpers.deploy_checks import BILLING, ONLY_BILLING
 from tests.helpers.store_plugins import NO_PLUGIN, FakePlugin
+from tests.unit.composition.conftest import RecordingStores
 
 
 class AcmeTransportFreeAdapter:
@@ -90,17 +90,16 @@ class TestTransportFreeComposition:
     async def test_a_runtime_of_its_own_gets_its_profile_its_use_case_and_its_type(
         self,
         fixture_project: ProjectFactory,
-        recording_stores: InstalledEntryPoints,
-        store_contexts: list[StorePluginContext],
+        recording_stores: RecordingStores,
     ) -> None:
         config = fixture_project()
 
         handler = create_app(
-            config, runtime=_TinyAdapter(), environment="test", installed=recording_stores
+            config, runtime=_TinyAdapter(), environment="test", installed=recording_stores.installed
         )
 
         assert_type(handler, _Handler)
-        assert [context.profile for context in store_contexts] == [_TINY]
+        assert [context.profile for context in recording_stores.contexts] == [_TINY]
         async with handler.application.running():
             assert await handler() == 42
 

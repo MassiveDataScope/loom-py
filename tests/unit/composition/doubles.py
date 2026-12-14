@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-from typing import Any
+from collections.abc import Callable, Sequence
+from importlib.metadata import EntryPoint
+from typing import cast
 
 from loom.composition import Application, Project, Recipe
-from loom.composition.phases import build_stores
+from loom.core.command import Command
 from loom.core.config import ConfigContext
+from loom.core.di.container import LoomContainer
+from loom.core.di.scope import Scope
 from loom.core.discovery.base import AppComponents
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
+from loom.core.stores import StorePlugin, StorePluginContext, StoreWiring
+from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP, StoreKey
+from loom.core.stores.none import NullStorePlugin
 from loom.core.stores.profile import WORKER_PROFILE
-from loom.core.use_case.use_case import UseCase
+from loom.core.stores.repository import RepoFor
+from loom.core.use_case import Input, UseCase
+from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.transactional import transactional
 from loom.testing import make
 from tests.helpers.composition import Serving
 
@@ -41,19 +51,119 @@ class AcmeProbeAdapter:
         return application
 
 
-class CursorNote(BaseModel):
-    __tablename__ = "cursor_codec_notes"
+STORE_CONTEXTS: list[StorePluginContext] = []
+
+
+class RecordingStorePlugin:
+    """Record the context before handing it to the real backend in the MRO."""
+
+    def build(
+        self, ctx: ConfigContext, models: Sequence[type[BaseModel]], context: StorePluginContext
+    ) -> StoreWiring:
+        STORE_CONTEXTS.append(context)
+        return cast(StorePlugin, super()).build(ctx, models, context)
+
+
+class RecordingSQLAlchemyStorePlugin(RecordingStorePlugin, SQLAlchemyStorePlugin):
+    pass
+
+
+class RecordingNullStorePlugin(RecordingStorePlugin, NullStorePlugin):
+    pass
+
+
+RECORDING_STORE_ENTRIES = tuple(
+    EntryPoint(plugin.name, f"{__name__}:{plugin.__name__}", PLUGIN_ENTRY_POINT_GROUP)
+    for plugin in (RecordingSQLAlchemyStorePlugin, RecordingNullStorePlugin)
+)
+
+
+LEDGER = StoreKey("ledger")
+
+
+class StoreAccount(BaseModel):
+    __tablename__ = "per_store_accounts"
 
     id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=20)
 
 
-class CursorStore:
-    """Build the cursor test store with the recording plugins in the supplied project."""
+class AcmeLedgerStoreEntry(BaseModel):
+    __tablename__ = "per_store_entries"
+    __store__ = "ledger"
 
-    def __init__(self, project: Project) -> None:
-        self.project = project
-        self.recipe = Serving(CursorNote).recipe(project)
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=20)
 
-    def build(self, raw: dict[str, Any], *, connection_only: bool = False) -> None:
-        project = replace(self.project, config=ConfigContext.from_dict(raw))
-        build_stores(project, replace(self.recipe, connection_only=connection_only))
+
+class StoreName(Command, frozen=True):
+    name: str
+
+
+class RecordEntry(UseCase[AcmeLedgerStoreEntry, int]):
+    """A use case whose primary store is ``ledger``, not ``default``."""
+
+    def __init__(self, entries: RepoFor[AcmeLedgerStoreEntry]) -> None:
+        self.entries = entries
+
+    async def execute(self, cmd: StoreName = Input()) -> int:
+        created = await self.entries.create(cmd)
+        return int(created.id)
+
+
+class _Service:
+    """A service whose ``@transactional`` method joins the store of its session manager."""
+
+    def __init__(self, session_manager: SessionManager) -> None:
+        self.session_manager = session_manager
+
+    @transactional
+    async def joined(self) -> bool:
+        return self.session_manager.active_session is not None
+
+
+class _LedgerService(_Service):
+    pass
+
+
+class _DefaultService(_Service):
+    pass
+
+
+class ViaLedgerService(UseCase[AcmeLedgerStoreEntry, bool]):
+    def __init__(self, service: _LedgerService) -> None:
+        self.service = service
+
+    async def execute(self) -> bool:
+        return await self.service.joined()
+
+
+class ViaDefaultService(UseCase[AcmeLedgerStoreEntry, bool]):
+    def __init__(self, service: _DefaultService) -> None:
+        self.service = service
+
+    async def execute(self) -> bool:
+        return await self.service.joined()
+
+
+class PerStoreRuntime(Serving):
+    def __init__(self, *modules: Callable[[LoomContainer], None]) -> None:
+        super().__init__(
+            StoreAccount,
+            AcmeLedgerStoreEntry,
+            use_cases=(RecordEntry, ViaLedgerService, ViaDefaultService),
+            overrides=(self._services, *modules),
+        )
+
+    @staticmethod
+    def _services(container: LoomContainer) -> None:
+        container.register(
+            _LedgerService,
+            lambda: _LedgerService(container.resolve((SessionManager, LEDGER))),
+            scope=Scope.APPLICATION,
+        )
+        container.register(
+            _DefaultService,
+            lambda: _DefaultService(container.resolve(SessionManager)),
+            scope=Scope.APPLICATION,
+        )

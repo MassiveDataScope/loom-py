@@ -49,24 +49,28 @@ class TestStoreCatalog:
     def test_the_api_builds_its_catalog_once_and_binds_that_one(
         self, fixture_project: ProjectFactory
     ) -> None:
-        with CallCounter() as constructions:
+        with CallCounter(StoreCatalog.__init__.__code__) as constructions:
             project = Project.load(fixture_project("catalog_api"), environment="test")
             application = project.compose(FastAPIRuntime())
-            assert application.kernel.container.resolve(StoreCatalog) is project.catalog
+            resolved = application.kernel.container.resolve(StoreCatalog)
+            catalog = project.catalog
 
-        assert constructions.calls_to(StoreCatalog.__init__.__code__) == 1
+        assert len(constructions.receivers) == 1
+        assert resolved is catalog is constructions.receivers[0]
 
     def test_the_worker_builds_its_catalog_once_and_binds_that_one(
         self, store_worker_project: StoreWorkerProject
     ) -> None:
-        with CallCounter() as constructions:
+        with CallCounter(StoreCatalog.__init__.__code__) as constructions:
             project = store_worker_project(
                 {DEFAULT_STORE: {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}}
             )
             application = project.compose(CeleryRuntime())
-            assert application.kernel.container.resolve(StoreCatalog) is project.catalog
+            resolved = application.kernel.container.resolve(StoreCatalog)
+            catalog = project.catalog
 
-        assert constructions.calls_to(StoreCatalog.__init__.__code__) == 1
+        assert len(constructions.receivers) == 1
+        assert resolved is catalog is constructions.receivers[0]
 
     def test_a_connection_only_default_store_fails_the_composition(
         self, store_worker_project: StoreWorkerProject

@@ -1,14 +1,27 @@
-"""Counts of Python calls observed by tests without replacing the callable."""
+"""Observe Python calls without replacing the callable."""
 
 from __future__ import annotations
 
-from cProfile import Profile
-from types import CodeType
+import sys
+from types import CodeType, FrameType
+from typing import Self
 
 
-class CallCounter(Profile):
-    """Count entries to one code object within a profiling scope."""
+class CallCounter:
+    """Record the receivers of calls to one exact code object."""
 
-    def calls_to(self, code: CodeType) -> int:
-        """Return the total calls to this exact code object, or zero when absent."""
-        return next((entry.callcount for entry in self.getstats() if entry.code is code), 0)
+    def __init__(self, code: CodeType) -> None:
+        self.code = code
+        self.receivers: list[object] = []
+
+    def __enter__(self) -> Self:
+        self._previous = sys.getprofile()
+        sys.setprofile(self._observe)
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        sys.setprofile(self._previous)
+
+    def _observe(self, frame: FrameType, event: str, arg: object) -> None:
+        if event == "call" and frame.f_code is self.code:
+            self.receivers.append(frame.f_locals.get("self"))
