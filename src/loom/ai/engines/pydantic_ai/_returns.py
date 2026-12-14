@@ -75,6 +75,11 @@ def refusal(reason: str) -> ToolReturn:
     )
 
 
+def encode_tool_data(value: object) -> bytes:
+    """Encode structured tool data as compact UTF-8 JSON for the calling model."""
+    return msgspec.json.encode(value)
+
+
 def bounded_return(capability: CompiledSqlCapability, result: SqlQueryResult) -> ToolReturn:
     """Encode *result* for the model, or refuse it above ``max_rows`` or ``max_result_bytes``."""
     rows = len(result.rows)
@@ -83,7 +88,7 @@ def bounded_return(capability: CompiledSqlCapability, result: SqlQueryResult) ->
             f"the result has {rows} rows, above the max_rows bound of "
             f"{capability.max_rows}; narrow the query"
         )
-    payload = msgspec.json.encode(
+    payload = encode_tool_data(
         {"columns": [column.name for column in result.columns], "rows": result.rows}
     )
     if len(payload) > capability.max_result_bytes:

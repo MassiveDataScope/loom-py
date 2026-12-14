@@ -27,6 +27,7 @@ from pydantic_ai.tools import RunContext
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
 
 from loom.ai.compiler import AgentPlan, CompiledMcpCapability
+from loom.ai.engines.pydantic_ai._a2a import RemoteSender
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.engines.pydantic_ai._returns import foreign_return, refusal
 from loom.ai.errors import (
@@ -75,6 +76,7 @@ class BuildContext:
         mcp: The worker's shared MCP toolsets.
         mcp_grants: The plan's ``mcp`` grants, in declaration order: the only
             servers a ``python`` factory may reach through its context.
+        remote_sender: Sends one prompt for an A2A grant.
     """
 
     agent: str
@@ -83,10 +85,15 @@ class BuildContext:
     timeout_s: float
     mcp: SharedMcpToolsets
     mcp_grants: tuple[CompiledMcpCapability, ...]
+    remote_sender: RemoteSender
 
     @classmethod
     def from_plan(
-        cls, plan: AgentPlan, container: LoomContainer, mcp: SharedMcpToolsets
+        cls,
+        plan: AgentPlan,
+        container: LoomContainer,
+        mcp: SharedMcpToolsets,
+        remote_sender: RemoteSender,
     ) -> BuildContext:
         """Derive the build context of one compiled plan.
 
@@ -94,6 +101,7 @@ class BuildContext:
             plan: The compiled plan being built.
             container: Application container.
             mcp: The worker's shared MCP toolsets.
+            remote_sender: Sends one prompt for an A2A grant.
 
         Returns:
             The context every builder of this plan reads.
@@ -104,6 +112,7 @@ class BuildContext:
             observability=container.resolve_or_none(Observability),
             timeout_s=plan.policies.tool_timeout_ms / _MS_PER_SECOND,
             mcp=mcp,
+            remote_sender=remote_sender,
             mcp_grants=tuple(
                 grant for grant in plan.capabilities if type(grant) is CompiledMcpCapability
             ),

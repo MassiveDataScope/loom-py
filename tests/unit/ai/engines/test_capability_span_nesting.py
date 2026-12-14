@@ -16,6 +16,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
+from loom.ai.engines.pydantic_ai._a2a import send_to_remote_agent
 from loom.ai.engines.pydantic_ai._guards import BuildContext, capability_call
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
@@ -53,6 +54,7 @@ class TestToolSpanNesting:
                 timeout_s=timeout_s,
                 mcp=SharedMcpToolsets(),
                 mcp_grants=(),
+                remote_sender=send_to_remote_agent,
             )
             agent = host.open_span(Scope.AGENT, "agent_run", agent="analyst")
             return exporter, context, agent

@@ -8,6 +8,7 @@ import pytest
 
 from loom.ai.compiler import CompiledCapability, CompiledNativeCapability
 from loom.ai.declarative import PolicySpec
+from loom.ai.engines.pydantic_ai._a2a import send_to_remote_agent
 from loom.ai.engines.pydantic_ai._capabilities import build_capabilities, build_toolsets
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.engines.pydantic_ai._native import TOOL_CLASSES, supported_native_tools
@@ -109,7 +110,12 @@ class TestBuildingNativeCapabilities:
 
         plan = _NativePlan()
 
-        assert build_toolsets(plan, LoomContainer(), mcp=SharedMcpToolsets()) == ()  # pyright: ignore[reportArgumentType]
+        assert (
+            build_toolsets(
+                plan, LoomContainer(), mcp=SharedMcpToolsets(), remote_sender=send_to_remote_agent
+            )
+            == ()
+        )  # pyright: ignore[reportArgumentType]
         assert len(build_capabilities(plan)) == 1  # pyright: ignore[reportArgumentType]
 
 

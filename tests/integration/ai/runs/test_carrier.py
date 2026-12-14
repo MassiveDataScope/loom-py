@@ -11,7 +11,8 @@ from typing import Any
 import pytest
 
 from loom.ai.compiler import CompiledMcpCapability, CompiledUsecaseCapability
-from loom.ai.engines.pydantic_ai import NativeAgent, _capabilities
+from loom.ai.engines.pydantic_ai import NativeAgent
+from loom.ai.engines.pydantic_ai._a2a import RemoteSender
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.core.di import LoomContainer
@@ -47,24 +48,36 @@ from .doubles import ALICE
 BOB = Identity(subject="acme-bob", roles=("analyst",), mechanism="test")
 
 
-def _python(calls: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
+def _python(
+    calls: list[str], monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, str, RemoteSender | None]:
     del monkeypatch
-    return python_capability(calls), "ping"
+    return python_capability(calls), "ping", None
 
 
-def _mcp(calls: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
+def _mcp(calls: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str, RemoteSender | None]:
     monkeypatch.setattr(SharedMcpToolsets, "for_build", stub_mcp_server(calls))
-    return CompiledMcpCapability(server="tools", url="https://tools.internal/mcp"), "remote_ping"
+    return (
+        CompiledMcpCapability(server="tools", url="https://tools.internal/mcp"),
+        "remote_ping",
+        None,
+    )
 
 
-def _a2a(calls: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
-    async def transport(capability: object, prompt: str) -> str:
-        del capability
-        calls.append(prompt)
+class _RecordingSender:
+    """Share the A2A backend's prompts with the carrier assertions."""
+
+    def __init__(self, calls: list[str]) -> None:
+        self.calls = calls
+
+    async def __call__(self, capability: object, prompt: str) -> str:
+        self.calls.append(prompt)
         return "42"
 
-    monkeypatch.setattr(_capabilities, "send_to_remote_agent", transport)
-    return a2a_capability(), REMOTE_TOOL
+
+def _a2a(calls: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str, RemoteSender]:
+    del monkeypatch
+    return a2a_capability(), REMOTE_TOOL, _RecordingSender(calls)
 
 
 _GRANTS = {"python": _python, "mcp": _mcp, "a2a": _a2a}
@@ -84,13 +97,14 @@ def carrier(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     recorder = EventCollector()
     container = LoomContainer(classify_key=classify_key, implicit=main_repository)
     container.register_instance(Observability, Observability([recorder]))
-    capability, tool = _GRANTS[request.param](calls, monkeypatch)
+    capability, tool, remote_sender = _GRANTS[request.param](calls, monkeypatch)
     model = ScriptedToolModel(calls=((tool, {"prompt": "p"} if tool == REMOTE_TOOL else {}),))
     engine: Any = build_engine(
         capabilities=(capability,),
         model=model,
         container=container,
         deps=CapabilityDepsFactory(),
+        remote_sender=remote_sender,
     )
     access = engine.native(identity=ALICE, guard=_alice_guard)
     return access.native, access.guard, calls, recorder

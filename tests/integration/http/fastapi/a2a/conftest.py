@@ -10,14 +10,19 @@ from typing import NamedTuple
 import pytest
 from starlette.middleware import Middleware
 
+from loom.ai.compiler import CompiledA2ACapability
 from loom.ai.config import A2AConfig
-from loom.core.model.redaction import Dsn
+from loom.ai.engines.pydantic_ai._a2a import RemoteSender
+from loom.core.di import LoomContainer
+from loom.core.execution import ExecutionScope
+from loom.core.model.redaction import Dsn, Secret
 from loom.core.observability.observability import Observability
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.testing import make
 from tests.helpers.agent_apps import (
     A2A_BASE_URL,
+    A2A_PREFIX,
     A2ASurface,
     AgentAppFactory,
     AgentConfigFactory,
@@ -34,6 +39,12 @@ from tests.helpers.agents import (
 from tests.helpers.ai import ScriptedEngine
 from tests.helpers.authenticators import ROLES_HEADER, SUBJECT_HEADER, HeaderAuthenticator
 from tests.helpers.lifecycle import EventCollector
+from tests.integration.ai.test_capabilities import (
+    ANALYST,
+    CapabilityDepsFactory,
+    ScriptedToolModel,
+    build_engine,
+)
 
 
 @pytest.fixture
@@ -102,3 +113,43 @@ def refusal_app(
         max_prompt_bytes=1024,
     )
     return RefusalApp(serve, conversation_recorder, engine, observer)
+
+
+@pytest.fixture
+def delegation() -> Delegation:
+    """The calling model and its engine, built with the selected sender."""
+    pytest.importorskip("a2a.client")
+    from tests.unit.ai.engines.test_a2a_capability import REMOTE_TOOL, a2a_capability
+
+    model = ScriptedToolModel(calls=((REMOTE_TOOL, {"prompt": "hello"}),))
+    return Delegation(model, a2a_capability())
+
+
+@pytest.fixture
+def served_grant(caller_headers: Mapping[str, str]) -> CompiledA2ACapability:
+    """Grant the served agent with the subject header as its credential."""
+    return make(
+        CompiledA2ACapability,
+        agent="market",
+        url=f"{A2A_BASE_URL}{A2A_PREFIX}/{AGENT}",
+        headers_ref=Secret(f"{SUBJECT_HEADER}={caller_headers[SUBJECT_HEADER]}"),
+    )
+
+
+class Delegation:
+    """Run one delegation and observe what the model received."""
+
+    def __init__(self, model: ScriptedToolModel, default_grant: CompiledA2ACapability) -> None:
+        self.model = model
+        self.default_grant = default_grant
+
+    async def run(self, send: RemoteSender, grant: CompiledA2ACapability | None = None) -> None:
+        engine = build_engine(
+            capabilities=(self.default_grant if grant is None else grant,),
+            model=self.model,
+            container=LoomContainer(),
+            deps=CapabilityDepsFactory(),
+            remote_sender=send,
+        )
+        with ExecutionScope(ANALYST):
+            await engine.run("hello", identity=ANALYST)

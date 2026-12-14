@@ -53,6 +53,7 @@ from loom.ai.compiler import (
 )
 from loom.ai.declarative import PolicySpec
 from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin, _capabilities
+from loom.ai.engines.pydantic_ai._a2a import RemoteSender, send_to_remote_agent
 from loom.ai.engines.pydantic_ai._events import translate
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.errors import (
@@ -502,9 +503,12 @@ def build_engine(
     container: LoomContainer,
     deps: object,
     policies: PolicySpec = TEST_POLICIES,
+    remote_sender: RemoteSender | None = None,
 ) -> AgentEngine:
     """Build the real adapter for a plan carrying ``capabilities``."""
-    provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
+    provider = PydanticAIEnginePlugin(
+        model_resolver=lambda target: model.as_model(), remote_sender=remote_sender
+    )
     plan = scripted_plan("analyst", capabilities=tuple(capabilities), policies=policies)
     return provider.create_engine(plan, deps=deps, container=container)  # type: ignore[arg-type]
 
@@ -1032,7 +1036,12 @@ class TestSkillsCapability:
         directory = write_skill_library(tmp_path)
         plan = scripted_plan(capabilities=(skills_capability(directory, "pricing"),))
 
-        assert _capabilities.build_toolsets(plan, app_container, mcp=SharedMcpToolsets()) == ()
+        assert (
+            _capabilities.build_toolsets(
+                plan, app_container, mcp=SharedMcpToolsets(), remote_sender=send_to_remote_agent
+            )
+            == ()
+        )
 
     def test_builds_no_capabilities_when_the_plan_grants_no_skills(
         self,

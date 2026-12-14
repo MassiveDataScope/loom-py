@@ -52,8 +52,28 @@ A delegation is a capability like any other, with none of the exemptions a
 - `policies.tool_timeout_ms` bounds the call;
 - it counts against `policies.max_iterations`;
 - it appears in the trace as a capability call under `Scope.TOOL`;
-- failure maps to `TOOL_UNAVAILABLE` or `TOOL_TIMEOUT` — infrastructure-class,
-  and therefore retriable.
+- delegation failures are infrastructure-class and retriable.
+
+A delegation reads the parts of a message or the artifacts of a completed task.
+It joins parts with newlines within each message or artifact, then joins the
+non-empty groups with newlines.
+
+| Part | Answer text |
+| --- | --- |
+| Text | The text as sent, including empty parts within a group. |
+| Data object whose only key is `result` | Read the value of `result` as data. |
+| String data | The string itself. |
+| Other data | Compact JSON, with numbers as the SDK delivers them. For example, `[1, 2]` becomes `[1.0,2.0]`. |
+| File or a part with no content | The whole reply is refused. |
+
+| Failure | Run code | Warning fields |
+| --- | --- | --- |
+| Task in any state other than completed, unsupported part, or blank answer | `TOOL_CALL_FAILED` (HTTP 500) | `loom.ai.tool_remote_agent_reply_unusable` records the tool and a fixed `loom.reason`. |
+| Card, connection, protocol, or reply decoding failure | `TOOL_UNAVAILABLE` (HTTP 503) | `loom.ai.tool_remote_agent_unreachable` records the tool, `error.type` and, for an HTTP status error, `http.response.status_code`. |
+| Tool deadline | `TOOL_TIMEOUT` (HTTP 504) | |
+
+The reply is untrusted data and reaches the model as a tool value. Delegation
+warnings omit the reply bytes and SDK traceback.
 
 The remote URL must be `https://`, with no credentials in its userinfo and no
 query string. Compilation refuses anything else, and the offending URL is

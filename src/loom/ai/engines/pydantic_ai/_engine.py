@@ -383,6 +383,8 @@ class PydanticAIEngine:
                 if self._may_retry(error.code, attempt):
                     await _backoff(attempt)
                     continue
+                if error is exc:
+                    raise
                 raise error from exc
             self._record(None)
             return result
