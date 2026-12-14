@@ -251,3 +251,23 @@ def queued() -> Callable[[QueueableEvent, str], LambdaEvent]:
         return event.via_sqs(message_id=message_id, queue_arn=EVENTS_ARN)
 
     return deliver
+
+
+@pytest.fixture
+def written_lambda_auth(auth_canary: str) -> ConfigContext:
+    return ConfigContext.from_dict(
+        {
+            "lambda": {
+                "functions": {
+                    "admin": {
+                        "trigger": {
+                            "source": "http",
+                            "interfaces": ["AdminInterface"],
+                            "auth": {"jwt": {"secret": auth_canary}},
+                        }
+                    },
+                    "public": {"trigger": {"source": "http", "interfaces": ["OrdersInterface"]}},
+                }
+            }
+        }
+    )

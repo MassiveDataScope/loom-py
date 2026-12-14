@@ -2,37 +2,297 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
-from collections.abc import Callable
+import uuid
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 import uvicorn
-from omegaconf import OmegaConf
+import yaml
 
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
+from tests.helpers.aws_island import FakeAwsIsland
+
+_API_SOURCE = """\
+from loom.core.command import Command
+from loom.core.job.job import Job
+from loom.core.model import BaseModel, ColumnField
+from loom.core.use_case import Input
+from loom.core.use_case.use_case import UseCase
+from loom.rest.model import RestInterface, RestRoute
+
+
+class Order(BaseModel):
+    __tablename__ = "manifest_orders"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+
+
+class GetOrder(UseCase[Order, int]):
+    async def execute(self, order_id: int) -> int:
+        return order_id
+
+
+class ListOrders(UseCase[Order, int]):
+    async def execute(self) -> int:
+        return 0
+
+
+class OrdersInterface(RestInterface[Order]):
+    prefix = "/orders"
+    routes = (
+        RestRoute(use_case=GetOrder, method="get", path="/{order_id}", public=True),
+        RestRoute(use_case=ListOrders, method="GET", path=""),
+        RestRoute(use_case=ListOrders, method="DELETE", path=""),
+    )
+
+
+class AdminInterface(RestInterface[Order]):
+    prefix = "/admin"
+    routes = (RestRoute(use_case=ListOrders, method="POST", path="/purge"),)
+
+
+class InvoiceArrived(Command, frozen=True):
+    number: str
+
+
+class ImportInvoice(Job[None]):
+    async def execute(self, invoice: InvoiceArrived = Input()) -> None:
+        return None
+"""
+
+_OUTSIDE_SOURCE = """\
+from loom.core.model import BaseModel, ColumnField
+
+
+class Note(BaseModel):
+    __tablename__ = "manifest_notes"
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+
+
+class Line(BaseModel):
+    __tablename__ = "manifest_lines"
+    order_id: int = ColumnField(primary_key=True)
+    position: int = ColumnField(primary_key=True)
+"""
+"""Models of a sibling module ``app.packages`` does not scan."""
+
+_QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-jobs"
+_ALERTS_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-alerts"
+
+Edit = Callable[[dict[str, Any]], dict[str, Any]]
+
+
+def _config(package: str) -> dict[str, Any]:
+    admin_auth = {
+        "jwt": {
+            "secret_path": "${secrets:/shop/admin-key}",
+            "audience": "${ssm:/shop/admin-audience}",
+            "issuer": "shop-idp",
+            "algorithms": ["HS256"],
+        }
+    }
+    return {
+        "app": {
+            "name": "shop",
+            "packages": [package],
+            "rest": {
+                "docs_url": None,
+                "redoc_url": None,
+                "openapi_url": None,
+                "auth": {
+                    "jwt": {
+                        "secret_path": "${secrets:/shop/jwt.path}",
+                        "audience": "shop-api",
+                        "issuer": "shop-idp",
+                        "algorithms": ["HS256"],
+                    }
+                },
+                "disable_routes": [{"method": "DELETE", "path": "/orders"}],
+                "interfaces": {
+                    "health": {
+                        "prefix": "/status",
+                        "routes": [
+                            {
+                                "use_case": f"{package}.api:ListOrders",
+                                "method": "GET",
+                                "path": "",
+                                "public": True,
+                            }
+                        ],
+                    }
+                },
+            },
+        },
+        "stores": {
+            "default": {"backend": "sqlalchemy", "url": "${ ssm : '/shop/db-url' }"},
+            "reports": {"backend": "none"},
+            "settings": {"cursors": {"signing": "unsigned"}},
+        },
+        "sqs": {"queues": {"jobs": {"url": _QUEUE_URL}, "alerts": {"url": _ALERTS_URL}}},
+        "checks": {"silenced": ["loom.cursors.E001"]},
+        "lambda": {
+            "handler": "entry.handler",
+            "functions": {
+                "public": _trigger("http", interfaces=["OrdersInterface", "health"]),
+                "admin": _trigger("http", interfaces=["AdminInterface"], auth=admin_auth),
+                "worker": _trigger("jobs", queue={"name": "jobs", "batch_size": 5}),
+                "invoices_in": _trigger(
+                    "eventbridge",
+                    job="ImportInvoice",
+                    identity={"subject": "svc:invoices", "roles": ["invoice_importer"]},
+                    maximum_retry_attempts=1,
+                ),
+                "alerts": _trigger("sns", queue={"name": "alerts"}, job="ImportInvoice"),
+            },
+        },
+    }
+
+
+def _trigger(source: str, **declared: Any) -> dict[str, Any]:
+    if source in {"eventbridge", "s3", "sns", "schedule"}:
+        declared = {"identity": {"subject": "svc:test"}, **declared}
+    return {"trigger": {"source": source, **declared}}
+
+
+_DELETE = object()
+
+
+@dataclass(frozen=True, slots=True)
+class SetKey:
+    """An edit setting the dotted *key* to *value*, or deleting it for ``_DELETE``."""
+
+    key: str
+    value: object
+
+    def __call__(self, config: dict[str, Any]) -> dict[str, Any]:
+        *parents, leaf = self.key.split(".")
+        node = config
+        for part in parents:
+            node = node.setdefault(part, {})
+        if self.value is _DELETE:
+            del node[leaf]
+        else:
+            node[leaf] = self.value
+        return config
+
+
+def _unchanged(config: dict[str, Any]) -> dict[str, Any]:
+    return config
+
+
+@dataclass(frozen=True, slots=True)
+class Project:
+    """Write ``base.yaml`` for the application package with the requested config edits."""
+
+    root: Path
+    package: str
+
+    def __call__(self, *edits: Edit) -> Path:
+        path = self.root / "base.yaml"
+        config = _config(self.package)
+        for edit in edits:
+            config = edit(config)
+        path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+        return path
+
+
+@dataclass(frozen=True, slots=True)
+class Declare:
+    """Write *python* into the application package; return the edit setting *key* to *value*.
+
+    ``PACKAGE`` in either names the application package; the sibling module
+    ``PACKAGE_outside``, holding models ``app.packages`` does not scan, is
+    written too.
+    """
+
+    code: Path
+    package: str
+
+    def __call__(self, key: str | None, value: object, python: str) -> Edit:
+        (self.code / f"{self.package}_outside.py").write_text(_OUTSIDE_SOURCE, encoding="utf-8")
+        (self.code / self.package / "declared.py").write_text(
+            python.replace("PACKAGE", self.package)
+        )
+        if key is None:
+            return _unchanged
+        rendered = json.loads(json.dumps(value).replace("PACKAGE", self.package))
+        return SetKey(key, rendered)
 
 
 @pytest.fixture
-def auth_canary() -> str:
-    """Return a literal that must stay inside the written auth configuration."""
-    return "manifest-auth-canary-6bdc290e4f1c"
+def package(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """A unique application package name, unloaded and off the import path afterwards."""
+    name = f"manifest_shop_{uuid.uuid4().hex}"
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    yield name
+    for module in [module for module in sys.modules if module.startswith(name)]:
+        del sys.modules[module]
 
 
 @pytest.fixture
-def literal_auth_config(project: Callable[[], Path], auth_section: str, auth_canary: str) -> Path:
+def project(tmp_path: Path, package: str) -> Project:
+    """Write application code and a ``base.yaml`` with the requested config edits."""
+    code = tmp_path / "src" / package
+    code.mkdir(parents=True)
+    (code / "__init__.py").write_text("", encoding="utf-8")
+    (code / "api.py").write_text(_API_SOURCE, encoding="utf-8")
+    return Project(tmp_path, package)
+
+
+@pytest.fixture
+def declare(project: Project, tmp_path: Path, package: str) -> Declare:
+    """Declarations written into the package that *project* created."""
+    del project
+    return Declare(tmp_path / "src", package)
+
+
+@pytest.fixture
+def literal_auth_config(project: Project, auth_section: str, auth_canary: str) -> Path:
     """Write a deployment with a literal JWT key and every check enabled."""
-    path = project()
-    config = OmegaConf.load(path)
-    del config["checks"]
-    del config["stores"]["settings"]["cursors"]
-    jwt = OmegaConf.select(config, f"{auth_section}.jwt")
-    del jwt["secret_path"]
-    jwt["secret"] = auth_canary
-    OmegaConf.save(config, path)
-    return path
+    return project(
+        SetKey("checks", _DELETE),
+        SetKey("stores.settings.cursors", _DELETE),
+        SetKey(f"{auth_section}.jwt.secret_path", _DELETE),
+        SetKey(f"{auth_section}.jwt.secret", auth_canary),
+    )
+
+
+class DeployAwsClient:
+    """AWS SDK responses for the deployment's written references."""
+
+    def __init__(self, key_file: Path) -> None:
+        self._secrets = {
+            "/shop/jwt": json.dumps({"path": str(key_file)}),
+            "/shop/admin-key": str(key_file),
+        }
+        self._parameters = {
+            "/shop/db-url": "sqlite+aiosqlite:///:memory:",
+            "/shop/admin-audience": "shop-admin",
+        }
+
+    def get_secret_value(self, *, SecretId: str) -> dict[str, str]:  # noqa: N803
+        return {"SecretString": self._secrets[SecretId]}
+
+    def get_parameter(
+        self,
+        *,
+        Name: str,
+        WithDecryption: bool,  # noqa: N803
+    ) -> dict[str, dict[str, str]]:
+        return {"Parameter": {"Value": self._parameters[Name]}}
+
+
+@pytest.fixture
+def resolvable(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Serve deployment placeholders through the AWS port with mounted JWT keys."""
+    key_file = tmp_path / "jwt.key"
+    key_file.write_text("a-signing-key-of-at-least-thirty-two-bytes", encoding="utf-8")
+    FakeAwsIsland(client=DeployAwsClient(key_file)).install(monkeypatch)
 
 
 class RecordingServer:

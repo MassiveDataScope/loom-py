@@ -39,7 +39,7 @@ from loom.serverless.aws.lambda_.functions import (
     EventTrigger,
     HttpTrigger,
     JobsTrigger,
-    served_trigger,
+    LambdaConfig,
     source_of,
 )
 from loom.serverless.aws.lambda_.trigger_jobs import trigger_job
@@ -137,7 +137,9 @@ class LambdaRuntime:
                 CompositionErrorCode.RUNTIME_ALREADY_COMPOSED.issue(component=COMPONENT)
             )
         refuse_unserved_config(project)
-        name, trigger = served_trigger(project.config, self._function, project.app.entry)
+        name, trigger = LambdaConfig.declared_in(project.config).served_trigger(
+            self._function, project.app.entry
+        )
         if trigger is None or isinstance(trigger, HttpTrigger):
             recipe, self._bind = self._compose_http(project, name)
         else:

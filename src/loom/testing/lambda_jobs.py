@@ -28,7 +28,7 @@ from loom.core.job.policy import Countdown
 from loom.core.plugins.optional import import_optional
 from loom.jobs.aws.queue import AbandonedMessage, QueueConfig, SQSQueue
 from loom.jobs.aws.sqs import SQSConfig
-from loom.serverless.aws.lambda_.functions import JobsTrigger, served_trigger
+from loom.serverless.aws.lambda_.functions import JobsTrigger, LambdaConfig
 from loom.serverless.aws.lambda_.handler import LambdaRuntime
 from loom.testing.overrides import Override, OverrideRuntime
 
@@ -88,7 +88,9 @@ class LambdaWorker:
     ) -> None:
         island = import_optional(_ISLAND, extra=_EXTRA)
         project = Project.load(*(() if config is None else (config,)), **options)
-        _, trigger = served_trigger(project.config, function, project.app.entry)
+        _, trigger = LambdaConfig.declared_in(project.config).served_trigger(
+            function, project.app.entry
+        )
         if not isinstance(trigger, JobsTrigger) or trigger.queue is None:
             raise ConfigError(f"lambda.functions.{function} is not a jobs function")
         sqs_config = SQSConfig.load(project.config)

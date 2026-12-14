@@ -27,9 +27,9 @@ from loom.serverless.aws.lambda_.functions import (
     EventTrigger,
     HttpTrigger,
     JobsTrigger,
+    LambdaConfig,
     LambdaFunction,
     SnsTrigger,
-    declared_lambda,
     source_of,
 )
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
@@ -87,7 +87,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
                 selection is invalid (reported against its function).
         """
         ctx = project.config
-        declared = declared_lambda(ctx)
+        declared = LambdaConfig.declared_in(ctx)
         handler = _literal("lambda.handler", declared.handler)
         if not _HANDLER.fullmatch(handler):
             raise ConfigError(f"lambda.handler {handler!r} must be 'module.attribute'")
@@ -98,7 +98,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         for queue, config in queues.items():
             _literal(f"sqs.queues.{queue}.url", config.url)
         check_triggers(project)
-        builder = _ManifestBuilder(project, declared.functions, queues)
+        builder = _ManifestBuilder(project, declared, queues)
         return cls(
             manifest_version=MANIFEST_VERSION,
             environment=str(project.environment),
@@ -123,13 +123,13 @@ class _ManifestBuilder:
     def __init__(
         self,
         project: Project,
-        functions: Mapping[str, LambdaFunction],
+        declared: LambdaConfig,
         queues: Mapping[str, QueueConfig],
     ) -> None:
         from loom.rest.discovery import RestRoutes
 
         self._project = project
-        self._functions = functions
+        self._declared = declared
         self._document = project.config.document()
         self._queues = queues
         with UncomposableDeclaration.at("app.rest declarations"):
@@ -210,7 +210,7 @@ class _ManifestBuilder:
         Each route says whether it is ``public``, as its declaration does, so a
         gateway authorizer can skip it.
         """
-        served = HttpFunction.from_config(self._project.config, name, self._functions)
+        served = HttpFunction.from_config(self._project.config, name, self._declared)
         published = self._routes.select_routes(served.select).published_routes
         routes = sorted(published, key=lambda keyed: (keyed.key.full_path, keyed.key.method))
         return {
