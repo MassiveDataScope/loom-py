@@ -25,31 +25,21 @@ from loom.celery.runtime import CeleryRuntime
 from loom.composition import Application, Project, Recipe, Runtime
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
-from loom.core.identity import ANONYMOUS, NO_DELEGATION, Delegation, Identity
+from loom.core.identity import NO_DELEGATION, Delegation, Identity
 from loom.core.job.envelope import JobEnvelope
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.use_case.kinds import AGENT, MCP
-from loom.http.auth.abc import InvalidCredentials, RequestCredentials
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import make
-from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
-from tests.helpers.composition import Serving, WithOverrides, composition_project, scanning
-from tests.integration.hexagonal.adapters import gateway_root
+from tests.helpers.auth_installer import CUSTOM_AUTH
+from tests.helpers.composition import Serving, WithOverrides, composition_project
+from tests.integration.hexagonal.adapters import ANA, BO, gateway_root
 from tests.integration.hexagonal.shipping import TrackShipment, TrackShipmentJob
 
 SHIPPING = "tests.integration.hexagonal.shipping"
 API_FUNCTION = "acme-api"
 WORKER_FUNCTION = "acme-worker"
-KEY_HEADER = "x-acme-key"
-ANA = make(Identity, subject="acme-ana", mechanism="acme-key")
-BO = make(
-    Identity,
-    subject="acme-bo",
-    roles=("dispatcher",),
-    attributes={"depot": "north"},
-    mechanism="acme-key",
-)
-KEYS = {"key-ana": ANA, "key-bo": BO, "key-guest": ANONYMOUS}
 STATUS = "in transit"
 PATH_TO_GATEWAY = "TrackShipment -> queries: ShipmentQueries: gateway"
 CALLERS = pytest.mark.parametrize("caller", [ANA, BO], ids=["ana", "bo"])
@@ -66,28 +56,6 @@ BAD_IDENTITIES: dict[str, object] = {
 
 Module = Callable[[LoomContainer], None]
 Call = tuple[str, Identity]
-
-
-class AcmeKeys:
-    """Authenticates a request by its exact ``x-acme-key`` header."""
-
-    name = "acme-key"
-    provides_roles = True
-    www_authenticate = "Bearer"
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        key = credentials.header(KEY_HEADER)
-        if key is None:
-            return None
-        known = KEYS.get(key)
-        if known is None:
-            raise InvalidCredentials()
-        return known
-
-    @staticmethod
-    def key_of(identity: Identity) -> dict[str, str]:
-        """The header that authenticates *identity*."""
-        return {KEY_HEADER: next(key for key, known in KEYS.items() if known == identity)}
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -225,7 +193,7 @@ def acme_config() -> dict[str, Any]:
         "app": {
             "name": "acme-shipping",
             "job_service": "inline",
-            "packages": [SHIPPING],
+            "packages": [SHIPPING, gateway_root.__module__],
             "rest": {
                 "docs_url": None,
                 "redoc_url": None,
@@ -268,13 +236,10 @@ TRANSPORTS: dict[str, Callable[[], Runtime[Any]]] = {
 """Each entry point's own adapter, as acme builds it; ``inline-jobs`` mounts no transport."""
 
 
-@pytest.fixture
-def project(auth_installer: AuthInstaller) -> Project:
-    """Acme shipping's configuration, held in memory."""
-    return scanning(
-        composition_project(ConfigContext.from_dict(acme_config())),
-        auth_installer.package(AcmeKeys()),
-    )
+@pytest.fixture(scope="session")
+def project(installed: InstalledEntryPoints) -> Project:
+    """Share the shipping configuration and discovery across fresh compositions."""
+    return composition_project(ConfigContext.from_dict(acme_config()), installed=installed)
 
 
 @pytest.fixture

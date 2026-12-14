@@ -9,7 +9,6 @@ catch-all route that would capture it, or an interface that would replace it.
 from __future__ import annotations
 
 import asyncio
-from functools import partial
 
 import pytest
 from fastapi import FastAPI
@@ -74,9 +73,10 @@ class TestHealthAuthentication:
         self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
     ) -> None:
         rest = {**NO_DOCS, "auth": {"custom": True}}
-        app = create_app(
-            auth_installer.in_config(partial(fixture_project, rest=rest), RefusingAuthenticator())
+        path = fixture_project(
+            rest=rest, packages=(auth_installer.package(RefusingAuthenticator()),)
         )
+        app = create_app(path)
 
         with TestClient(app) as client:
             assert client.get(HEALTH_PATH).status_code == 200

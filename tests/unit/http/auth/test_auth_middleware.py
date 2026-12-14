@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from functools import partial
 
 import httpx
 import pytest
@@ -273,9 +272,8 @@ class TestAuthenticatorOutage:
         """Through the real middleware stack the 503 still carries the request's trace."""
         rest = {**NO_DOCS, "auth": {"custom": True}}
         authenticator = FailingAuthenticator(AuthenticationUnavailable(OUTAGE))
-        app = create_app(
-            auth_installer.in_config(partial(fixture_project, rest=rest), authenticator)
-        )
+        path = fixture_project(rest=rest, packages=(auth_installer.package(authenticator),))
+        app = create_app(path)
 
         with TestClient(app) as client:
             response = client.get("/ping/", headers={"x-request-id": TRACE_ID})

@@ -20,10 +20,9 @@ from loom.core.identity import Identity
 from loom.core.identity.wire import Delegation
 from loom.core.job.envelope import JobEnvelope
 from tests.helpers.celery import WorkerDouble, isolated_signals
+from tests.integration.hexagonal.adapters import ANA, BO
 from tests.integration.hexagonal.conftest import (
-    ANA,
     BAD_IDENTITIES,
-    BO,
     CALLERS,
     PARAMS,
     RENDEZVOUS_SECONDS,

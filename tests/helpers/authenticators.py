@@ -15,18 +15,6 @@ ROLES_HEADER = "x-roles"
 """The header :class:`HeaderAuthenticator` reads the caller's comma-separated roles from."""
 
 
-class RefusingAuthenticator:
-    """Authenticator that reads nothing and so accepts no one, to prove preflights bypass it."""
-
-    name = "never"
-    provides_roles = False
-    www_authenticate = "Bearer"
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        del credentials
-        return None
-
-
 class HeaderAuthenticator:
     """Authenticates the subject and roles plain headers name: deliberately not a JWT.
 
@@ -35,12 +23,12 @@ class HeaderAuthenticator:
     credential it is asked about is kept in :attr:`seen`.
     """
 
-    name = "test-header"
     provides_roles = True
 
     www_authenticate = 'ApiKey header="X-Subject"'
 
     def __init__(self, *, refusal_challenge: str | None = None) -> None:
+        self.name = "test-header"
         self._refusal_challenge = refusal_challenge
         self.seen: list[RequestCredentials] = []
 
@@ -118,6 +106,13 @@ class LegacyAuthenticator:
         return None
 
 
+class RefusingAuthenticator(LegacyAuthenticator):
+    """Authenticator that reads nothing and so accepts no one, to prove preflights bypass it."""
+
+    name = "never"
+    www_authenticate = "Bearer"
+
+
 class UncheckedChallengeAuthenticator(LegacyAuthenticator):
     """Expose an unchecked challenge so transport entry points can validate it."""
 
@@ -137,29 +132,3 @@ class ChangingChallengeAuthenticator(LegacyAuthenticator):
         if self.reads > 1:
             raise RuntimeError("challenge read twice")
         return HeaderAuthenticator.www_authenticate
-
-
-class NonCallableAuthenticator:
-    name = "non-callable"
-    provides_roles = False
-    www_authenticate = "Bearer"
-    authenticate = 42
-
-
-class SynchronousAuthenticator:
-    name = "synchronous"
-    provides_roles = False
-    www_authenticate = "Bearer"
-
-    def authenticate(self, credentials: object) -> None:
-        return None
-
-
-class NamelessAuthenticator:
-    """An otherwise asynchronous binding that lacks the mechanism name."""
-
-    provides_roles = False
-    www_authenticate = "Bearer"
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        return None

@@ -22,9 +22,8 @@ from loom.core.job.context import flush_pending_dispatches
 from loom.core.job.handle import JobFailedError, JobHandle
 from loom.core.log_names import LogField
 from tests.helpers.loggers import CapturedLog
+from tests.integration.hexagonal.adapters import ANA, BO
 from tests.integration.hexagonal.conftest import (
-    ANA,
-    BO,
     CALLERS,
     PARAMS,
     SECOND_SHIPMENT,

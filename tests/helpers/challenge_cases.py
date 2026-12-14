@@ -12,7 +12,7 @@ from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.authenticators import SUBJECT_HEADER, HeaderAuthenticator
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ChallengeCase:
     """One mechanism and the requests and challenges it serves on either transport."""
 
@@ -30,13 +30,20 @@ class ChallengeCase:
         }[kind]
 
     @classmethod
+    def none(cls) -> "ChallengeCase":
+        """Exercise routes served without a configured authenticator."""
+        return make(cls, authenticator=None, valid={}, refused={})
+
+    @classmethod
     def jwt(cls) -> "ChallengeCase":
         """Mint one good token and provide a malformed token for refusals."""
         jwt = jwt_test_auth()
         return make(
             cls,
             authenticator=JwtAuthenticator(jwt.config),
-            valid=MappingProxyType({"Authorization": f"Bearer {jwt.token('reader')}"}),
+            valid=MappingProxyType(
+                {"Authorization": f"Bearer {jwt.token('reader', ttl_seconds=3600)}"}
+            ),
             refused=MappingProxyType({"Authorization": "Bearer malformed"}),
             refusal_challenge=INVALID_TOKEN_CHALLENGE,
         )

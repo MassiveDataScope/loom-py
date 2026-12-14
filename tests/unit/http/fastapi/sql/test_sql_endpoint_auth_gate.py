@@ -13,7 +13,6 @@ ever runs.
 from __future__ import annotations
 
 import re
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -92,9 +91,12 @@ class TestSqlEndpointMounting:
         auth_installer: AuthInstaller,
     ) -> None:
         """``auth: external``, or any mechanism able to guard ``auth: identity``, mounts it."""
-        write = partial(fixture_project, sql=sql_section(endpoint, **connection), rest=rest)
+        packages = (auth_installer.package(authenticator),) if authenticator is not None else ()
+        path = fixture_project(
+            sql=sql_section(endpoint, **connection), rest=rest, packages=packages
+        )
 
-        app = create_app(auth_installer.in_config(write, authenticator))
+        app = create_app(path)
 
         assert SQL_PATH in AppSurface(app).paths()
 
@@ -220,13 +222,13 @@ class TestUnboundMultiRoleRefusal:
         auth_installer: AuthInstaller,
     ) -> None:
         """A mechanism that binds no role cannot guard a multi-role endpoint at startup."""
-        write = partial(
-            fixture_project,
+        authenticator = roleless_mechanism.authenticator
+        packages = (auth_installer.package(authenticator),) if authenticator is not None else ()
+        path = fixture_project(
             sql=sql_section(IDENTITY_SETTING, allowed_roles=list(DEFAULT_ROLES)),
             rest={"auth": roleless_mechanism.rest_auth},
+            packages=packages,
         )
-
-        path = auth_installer.in_config(write, roleless_mechanism.authenticator)
         with pytest.raises(ConfigError) as refused:
             Project.load(path).compose(FastAPIRuntime())
 

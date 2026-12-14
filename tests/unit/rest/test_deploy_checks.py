@@ -10,7 +10,6 @@ staging, and hands the environment to the use cases through the container.
 from __future__ import annotations
 
 import logging
-from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +26,7 @@ from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.http.fastapi.app import create_app
 from loom.rest.checks import AUDIENCE_CHECK, AUTHENTICATION_CHECK, ISSUER_CHECK, SCHEMA_CHECK
-from tests.helpers.auth_installer import AuthInstaller
+from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import NO_DOCS, rest_check_ids, signed_cursors, write_project
 from tests.helpers.deploy_checks import DeployReportFactory, write_failing_check_module
@@ -203,30 +202,29 @@ class TestCreateAppInADeployedEnvironment:
     def test_an_authenticator_declared_as_custom_starts_in_production(
         self, tmp_path: Path, auth_installer: AuthInstaller
     ) -> None:
-        write = partial(
-            write_project, tmp_path, rest=_CUSTOM_AUTH, settings=signed_cursors(tmp_path)
+        path = write_project(
+            tmp_path,
+            rest=_CUSTOM_AUTH,
+            settings=signed_cursors(tmp_path),
+            packages=(auth_installer.package(HeaderAuthenticator()),),
         )
 
-        app = create_app(
-            auth_installer.in_config(write, HeaderAuthenticator()), environment=_PRODUCTION
-        )
+        app = create_app(path, environment=_PRODUCTION)
 
         assert app.title == "Loom API"
 
     def test_a_warning_is_logged_and_the_app_starts(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, auth_installer: AuthInstaller
     ) -> None:
-        write = partial(
-            write_project,
+        path = write_project(
             tmp_path,
-            rest={"auth": {"custom": True}},
+            rest={"auth": CUSTOM_AUTH},
             settings=signed_cursors(tmp_path),
+            packages=(auth_installer.package(HeaderAuthenticator()),),
         )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
-            create_app(
-                auth_installer.in_config(write, HeaderAuthenticator()), environment="staging"
-            )
+            create_app(path, environment="staging")
 
         assert any(SCHEMA_CHECK in text for text in CapturedLog(caplog).rendered())
 
@@ -253,29 +251,27 @@ class TestCursorSigningCheck:
     def test_a_deployed_app_with_ephemeral_cursors_fails_naming_the_check(
         self, tmp_path: Path, auth_installer: AuthInstaller
     ) -> None:
-        write = partial(write_project, tmp_path, rest=_CUSTOM_AUTH)
+        path = write_project(
+            tmp_path, rest=_CUSTOM_AUTH, packages=(auth_installer.package(HeaderAuthenticator()),)
+        )
 
         with pytest.raises(DeployCheckError) as caught:
-            create_app(
-                auth_installer.in_config(write, HeaderAuthenticator()), environment=_PRODUCTION
-            )
+            create_app(path, environment=_PRODUCTION)
 
         assert [result.id for result in caught.value.results] == [CURSOR_SIGNING_CHECK]
 
     def test_silencing_the_check_lets_the_app_start_and_is_logged(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, auth_installer: AuthInstaller
     ) -> None:
-        write = partial(
-            write_project,
+        path = write_project(
             tmp_path,
             rest=_CUSTOM_AUTH,
             sections={"checks": {"silenced": [CURSOR_SIGNING_CHECK]}},
+            packages=(auth_installer.package(HeaderAuthenticator()),),
         )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
-            create_app(
-                auth_installer.in_config(write, HeaderAuthenticator()), environment=_PRODUCTION
-            )
+            create_app(path, environment=_PRODUCTION)
 
         silenced = CapturedLog(caplog).rendered(ChecksEvent.DEPLOY_SILENCED)
         assert any(CURSOR_SIGNING_CHECK in text for text in silenced)

@@ -19,14 +19,12 @@ from loom.core.log_names import LogField
 from loom.serverless.aws.lambda_ import LambdaHandler
 from loom.testing import LambdaEvent, LambdaTestClient
 from tests.helpers.aws_island import FakeAwsIsland
+from tests.integration.hexagonal.adapters import ANA, BO, AcmeKeys
 from tests.integration.hexagonal.conftest import (
-    ANA,
     BAD_IDENTITIES,
-    BO,
     CALLERS,
     PARAMS,
     SHIPMENT,
-    AcmeKeys,
     Compose,
     Seen,
     acted_as,

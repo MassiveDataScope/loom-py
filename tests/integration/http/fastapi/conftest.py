@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import closing
-from functools import partial
-from pathlib import Path
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, closing
+from functools import cache
 
 import pytest
 from fastapi import HTTPException
@@ -32,6 +31,7 @@ from tests.helpers.agents import (
 from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.challenge_cases import ChallengeCase
 from tests.helpers.composition import write_project
+from tests.helpers.package_writer import ScanPackage
 from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
 
 
@@ -72,84 +72,62 @@ class ChallengeRoutes(RestInterface[str]):
 """
 
 
-@pytest.fixture
-def mechanism() -> str:
-    """The default for tests that exercise only the header authenticator."""
-    return "header"
+@pytest.fixture(scope="module")
+def challenge_clients(
+    tmp_path_factory: pytest.TempPathFactory,
+    installed: InstalledEntryPoints,
+    module_scanned_package: ScanPackage,
+) -> Iterator[Callable[[str, ChallengeCase], TestClient | LambdaTestClient]]:
+    """Reuse the mounted client for each transport and parametrized mechanism."""
+    with ExitStack() as stack:
+        installer = AuthInstaller(module_scanned_package)
 
+        @cache
+        def client(transport: str, case: ChallengeCase) -> TestClient | LambdaTestClient:
+            directory = tmp_path_factory.mktemp("challenge")
+            authenticates = case.authenticator is not None
+            packages = (installer.package(case.authenticator),) if authenticates else ()
+            path = write_project(
+                directory,
+                rest={"auth": {"custom": authenticates}, "health_public": not authenticates},
+                packages=packages,
+            )
+            [source] = directory.glob("*/__init__.py")
+            with source.open("a", encoding="utf-8") as file:
+                file.write(_CHALLENGE_ROUTES)
+            if transport == "lambda":
+                handler = compose_app(path, runtime=LambdaRuntime(), installed=installed)
+                stack.enter_context(closing(handler))
+                return stack.enter_context(LambdaTestClient(handler))
 
-@pytest.fixture
-def transport() -> str:
-    """The default transport for raw HTTP errors and step-up responses."""
-    return "fastapi"
+            app = compose_app(path, runtime=FastAPIRuntime(), installed=installed)
+            connection = make_connection_config(
+                sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="external"),
+                allowed_roles=(),
+            )
+            executor = FakeSqlExecutor(error=Unauthenticated())
+            make(
+                SqlEndpoint,
+                name="analytics",
+                connection=connection,
+                service=executor.query_service(make_sql_config(analytics=connection)),
+                observability=Observability.noop(),
+                bound_mechanism=None,
+                auth=make(ResolvedAuth, authenticator=case.authenticator, jwt_config=None),
+            ).mount_on(app)
+            app.add_api_route("/raw/{surface}/{status}", _raw_challenge, methods=["GET"])
+            return stack.enter_context(TestClient(app))
 
-
-@pytest.fixture
-def challenge_case(mechanism: str) -> ChallengeCase:
-    """Build the mechanism and credentials requested by this case."""
-    if mechanism == "none":
-        return make(ChallengeCase, authenticator=None, valid={}, refused={})
-    return {
-        "jwt": ChallengeCase.jwt,
-        "header": ChallengeCase.header,
-        "explicit-refusal": partial(ChallengeCase.header, 'ApiKey error="invalid_key"'),
-    }[mechanism]()
-
-
-@pytest.fixture
-def challenge_project(
-    tmp_path: Path, challenge_case: ChallengeCase, auth_installer: AuthInstaller
-) -> str:
-    """Write one project with the challenge routes and REST settings."""
-    authenticator = challenge_case.authenticator
-    authenticates = authenticator is not None
-    write = partial(
-        write_project,
-        tmp_path,
-        rest={"auth": {"custom": authenticates}, "health_public": not authenticates},
-    )
-    path = auth_installer.in_config(write, authenticator)
-    [source] = tmp_path.glob("*/__init__.py")
-    with source.open("a", encoding="utf-8") as file:
-        file.write(_CHALLENGE_ROUTES)
-    return path
+        yield client
 
 
 @pytest.fixture
 def challenge_client(
     transport: str,
     challenge_case: ChallengeCase,
-    challenge_project: str,
-    installed: InstalledEntryPoints,
-) -> Iterator[TestClient | LambdaTestClient]:
-    """Compose the requested mechanism on the requested transport."""
-    compose = partial(compose_app, challenge_project, installed=installed, environment="test")
-    if transport == "lambda":
-        with (
-            closing(compose(runtime=LambdaRuntime())) as handler,
-            LambdaTestClient(handler) as client,
-        ):
-            yield client
-        return
-
-    app = compose(runtime=FastAPIRuntime())
-    connection = make_connection_config(
-        sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="external"),
-        allowed_roles=(),
-    )
-    executor = FakeSqlExecutor(error=Unauthenticated())
-    make(
-        SqlEndpoint,
-        name="analytics",
-        connection=connection,
-        service=executor.query_service(make_sql_config(analytics=connection)),
-        observability=Observability.noop(),
-        bound_mechanism=None,
-        auth=make(ResolvedAuth, authenticator=challenge_case.authenticator, jwt_config=None),
-    ).mount_on(app)
-    app.add_api_route("/raw/{surface}/{status}", _raw_challenge, methods=["GET"])
-    with TestClient(app) as client:
-        yield client
+    challenge_clients: Callable[[str, ChallengeCase], TestClient | LambdaTestClient],
+) -> TestClient | LambdaTestClient:
+    return challenge_clients(transport, challenge_case)
 
 
 async def _raw_challenge(surface: str, status: int, header: str = "") -> None:

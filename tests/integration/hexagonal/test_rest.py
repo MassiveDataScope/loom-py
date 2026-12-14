@@ -20,22 +20,22 @@ from loom.composition import Application
 from loom.core.identity import ANONYMOUS, Identity
 from loom.testing import LambdaTestClient
 from tests.integration.hexagonal.adapters import (
+    ANA,
+    BO,
+    KEY_HEADER,
     NOTICE_WRITER,
     TRACK_TOOL,
     TRACKING_SERVER,
+    AcmeKeys,
     http_root,
 )
 from tests.integration.hexagonal.conftest import (
-    ANA,
-    BO,
     CALLERS,
-    KEY_HEADER,
     PATH_TO_GATEWAY,
     SECOND_SHIPMENT,
     SHIPMENT,
     STATUS,
     TRANSPORTS,
-    AcmeKeys,
     Compose,
     Seen,
     Stubs,

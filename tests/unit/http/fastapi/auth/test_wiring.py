@@ -112,15 +112,15 @@ class TestDeployedClaims:
 
 class TestBoundAuthenticator:
     def test_a_per_execution_binding_is_refused_without_construction(self) -> None:
-        constructed: list[str] = []
+        constructed: list[HeaderAuthenticator] = []
 
-        class CountingAuthenticator(HeaderAuthenticator):
-            def __init__(self) -> None:
-                super().__init__()
-                constructed.append(self.name)
+        def construct() -> HeaderAuthenticator:
+            binding = HeaderAuthenticator()
+            constructed.append(binding)
+            return binding
 
         container = LoomContainer()
-        container.register(Authenticator, CountingAuthenticator)
+        container.register(Authenticator, construct)
         container.seal()
         auth = make(RestAuthConfig, custom=True)
 
@@ -133,7 +133,7 @@ class TestBoundAuthenticator:
 class TestGuard:
     def test_a_private_path_that_names_no_route_is_refused(self) -> None:
         """A path left unlocked would serve without credentials, so start-up fails."""
-        auth = ResolvedAuth(RefusingAuthenticator(), jwt_config=None)
+        auth = make(ResolvedAuth, authenticator=RefusingAuthenticator(), jwt_config=None)
 
         with pytest.raises(ConfigError, match=re.escape("No route to lock at /missing.")):
             auth.lock_paths(FastAPI(), ("/missing",), is_public=False)

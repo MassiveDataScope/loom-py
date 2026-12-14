@@ -9,8 +9,17 @@ from fastapi.testclient import TestClient
 from loom.testing import LambdaTestClient
 from tests.helpers.challenge_cases import ChallengeCase
 
-_AUTHENTICATED = ("jwt", "header", "explicit-refusal")
-_MECHANISMS = (*_AUTHENTICATED, "none")
+_JWT = ChallengeCase.jwt()
+_HEADER = ChallengeCase.header()
+_AUTHENTICATED = {
+    "jwt": _JWT,
+    "header": _HEADER,
+    "explicit-refusal": ChallengeCase.header('ApiKey error="invalid_key"'),
+}
+_MECHANISMS = {**_AUTHENTICATED, "none": ChallengeCase.none()}
+_FASTAPI_HEADER = pytest.mark.parametrize(
+    ("transport", "challenge_case"), [pytest.param("fastapi", _HEADER)]
+)
 _LOCKS = (
     ("fastapi", "GET", "/ping/", "rest-lock"),
     ("fastapi", "POST", "/sql/analytics", "sql-lock"),
@@ -28,10 +37,12 @@ _RAW = ("fastapi", "starlette")
 class TestAuthenticationChallenge:
     @pytest.mark.parametrize("kind", ["missing", "refused"], ids=["missing", "refused"])
     @pytest.mark.parametrize(
-        ("transport", "method", "path", "mechanism"),
+        ("transport", "method", "path", "challenge_case"),
         [
-            pytest.param(transport, method, path, mechanism, id=f"{surface}-{mechanism}")
-            for (transport, method, path, surface), mechanism in product(_LOCKS, _AUTHENTICATED)
+            pytest.param(transport, method, path, case, id=f"{surface}-{mechanism}")
+            for (transport, method, path, surface), (mechanism, case) in product(
+                _LOCKS, _AUTHENTICATED.items()
+            )
         ],
     )
     def test_locked_routes_challenge_missing_and_refused_credentials(
@@ -49,24 +60,26 @@ class TestAuthenticationChallenge:
         assert (reply.status_code, reply.headers.get("www-authenticate")) == (401, expected)
 
     @pytest.mark.parametrize(
-        ("transport", "method", "path", "mechanism", "message"),
+        ("transport", "method", "path", "challenge_case", "message"),
         [
             pytest.param(
                 transport,
                 method,
                 path,
-                mechanism,
+                case,
                 "Authentication required",
                 id=f"{surface}-{mechanism}",
             )
-            for (transport, method, path, surface), mechanism in product(_ERRORS, _MECHANISMS)
+            for (transport, method, path, surface), (mechanism, case) in product(
+                _ERRORS, _MECHANISMS.items()
+            )
         ]
         + [
             pytest.param(
                 "fastapi",
                 "GET",
                 "/challenge/credentials",
-                "jwt",
+                _JWT,
                 "The credentials presented were refused.",
                 id="bare-invalid-credentials-jwt",
             ),
@@ -80,7 +93,6 @@ class TestAuthenticationChallenge:
         path: str,
         message: str,
     ) -> None:
-
         reply = challenge_client.request(
             method, path, headers=challenge_case.valid, json={"sql": "SELECT 1"}
         )
@@ -92,14 +104,16 @@ class TestAuthenticationChallenge:
         ) == (401, challenge_case.default_challenge, message)
 
     @pytest.mark.parametrize("surface", _RAW, ids=_RAW)
-    @pytest.mark.parametrize("mechanism", _MECHANISMS, ids=_MECHANISMS)
+    @pytest.mark.parametrize(
+        ("transport", "challenge_case"),
+        [pytest.param("fastapi", case, id=name) for name, case in _MECHANISMS.items()],
+    )
     def test_raw_401_errors_use_the_default_challenge(
         self,
         challenge_client: TestClient | LambdaTestClient,
         challenge_case: ChallengeCase,
         surface: str,
     ) -> None:
-
         reply = challenge_client.get(f"/raw/{surface}/401", headers=challenge_case.valid)
 
         assert (reply.status_code, reply.headers.get("www-authenticate")) == (
@@ -107,6 +121,7 @@ class TestAuthenticationChallenge:
             challenge_case.default_challenge,
         )
 
+    @_FASTAPI_HEADER
     def test_step_up_keeps_the_bearer_challenge(
         self,
         challenge_client: TestClient | LambdaTestClient,
@@ -130,6 +145,7 @@ class TestAuthenticationChallenge:
             pytest.param(503, "", [], id="unavailable"),
         ],
     )
+    @_FASTAPI_HEADER
     def test_raw_errors_keep_only_the_explicit_challenge(
         self,
         challenge_client: TestClient | LambdaTestClient,

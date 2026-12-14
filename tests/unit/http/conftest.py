@@ -6,7 +6,6 @@ import logging
 import tempfile
 import time
 from collections.abc import Iterator, Mapping
-from functools import partial
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -55,10 +54,9 @@ def cors_client(fixture_project: ProjectFactory, auth_installer: AuthInstaller) 
             rest["cors"] = dict(cors)
         if authenticator is not None:
             rest["auth"] = {"custom": True}
-        write = partial(fixture_project, rest=rest, route_path="")
-        return TestClient(
-            create_app(auth_installer.in_config(write, authenticator), environment="test")
-        )
+        packages = (auth_installer.package(authenticator),) if authenticator is not None else ()
+        path = fixture_project(rest=rest, route_path="", packages=packages)
+        return TestClient(create_app(path, environment="test"))
 
     return client
 

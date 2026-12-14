@@ -5,7 +5,6 @@ The root conftest registers ``write_package``, ``scanned_package`` and ``install
 
 from __future__ import annotations
 
-import hashlib
 import importlib
 import itertools
 import sys
@@ -101,28 +100,32 @@ class ScanPackage(Protocol):
     def __call__(self, *classes: type[Any]) -> str: ...
 
 
-@pytest.fixture
-def scanned_package(monkeypatch: pytest.MonkeyPatch) -> ScanPackage:
-    """Register packages the scan of ``app.packages`` reads as exactly the given classes.
+class ScannedPackages:
+    """Register distinct packages until the owning monkeypatch scope ends."""
 
-    The classes share one defining module, and the scan reads one package
-    per module: name every class of that module one project scans in one
-    call. Each package is named after its classes and stays registered until
-    the test ends, so a test names its jobs in ``app.packages`` the way an
-    application does.
-    """
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._patch = monkeypatch
 
-    def scan(*classes: type[Any]) -> str:
+    def __call__(self, *classes: type[Any]) -> str:
         (module_name,) = {cls.__module__ for cls in classes}
-        names = sorted(cls.__qualname__ for cls in classes)
-        digest = hashlib.sha1(f"{module_name}:{names}".encode()).hexdigest()[:12]
-        package = f"_scanned_{digest}"
         module = types.ModuleType(module_name)
+        package = f"_scanned_{id(module)}"
         module.__dict__.update({cls.__name__: cls for cls in classes})
-        monkeypatch.setitem(sys.modules, package, module)
+        self._patch.setitem(sys.modules, package, module)
         return package
 
-    return scan
+
+@pytest.fixture
+def scanned_package(monkeypatch: pytest.MonkeyPatch) -> ScanPackage:
+    """Scan exactly the given classes, which must share one defining module."""
+    return ScannedPackages(monkeypatch)
+
+
+@pytest.fixture(scope="module")
+def module_scanned_package() -> Iterator[ScanPackage]:
+    """Keep package registrations valid across the tests sharing an application."""
+    with pytest.MonkeyPatch.context() as patch:
+        yield ScannedPackages(patch)
 
 
 @pytest.fixture

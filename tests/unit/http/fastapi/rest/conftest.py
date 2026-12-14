@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from functools import partial
 from inspect import Parameter
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 import yaml
@@ -19,6 +19,7 @@ from starlette.routing import Route
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.composition import create_app
 from loom.core.di.container import LoomContainer
+from loom.core.di.installer import Installer
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
@@ -38,11 +39,12 @@ from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import LambdaTestClient, make
 from loom.testing.jwt_auth import TEST_AUDIENCE
 from tests.helpers.asgi import HeaderIdentityMiddleware
-from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
+from tests.helpers.auth_installer import CUSTOM_AUTH
 from tests.helpers.authenticators import RecordingAuthenticator
 from tests.helpers.compiled_routes import MountedApp, SelectRoutes
-from tests.helpers.composition import NO_DOCS, ProjectFactory
+from tests.helpers.composition import NO_DOCS, ProjectFactory, write_project
 from tests.helpers.openapi import AppSurface, InterfaceDocument, OpenApiDocument
+from tests.helpers.package_writer import ScanPackage
 from tests.unit.http.doubles import AsgiClient, HmacConfig, JwtSection
 from tests.unit.http.fastapi.doubles import ServeConfig
 from tests.unit.http.fastapi.rest.doubles import (
@@ -357,19 +359,36 @@ def public_client(serve_config: ServeConfig, public_project: str) -> TestClient 
     return serve_config(public_project)
 
 
+class PublicAuthInstaller(Installer):
+    """Bind the authenticator supplied by each public-route test."""
+
+    binding: ClassVar[Authenticator]
+
+    def install(self, container: LoomContainer) -> None:
+        container.register_instance(Authenticator, self.binding)
+
+
+@pytest.fixture(scope="module")
+def custom_public_project(
+    tmp_path_factory: pytest.TempPathFactory, module_scanned_package: ScanPackage
+) -> str:
+    return write_project(
+        tmp_path_factory.mktemp("custom_public"),
+        source=PUBLIC_APP_SOURCE,
+        rest={**NO_DOCS, "auth": CUSTOM_AUTH},
+        packages=(module_scanned_package(PublicAuthInstaller),),
+    )
+
+
 @pytest.fixture
 def custom_public_client(
-    serve_config: ServeConfig, fixture_project: ProjectFactory, auth_installer: AuthInstaller
+    serve_config: ServeConfig, custom_public_project: str, monkeypatch: pytest.MonkeyPatch
 ) -> CustomClient:
-    """A client of :data:`PUBLIC_APP_SOURCE` authenticated by a mechanism of the test's own."""
+    """Serve the shared project with the mechanism supplied by this test."""
 
     def client(authenticator: Authenticator) -> TestClient | LambdaTestClient:
-        path = fixture_project(
-            source=PUBLIC_APP_SOURCE,
-            rest={**NO_DOCS, "auth": CUSTOM_AUTH},
-            packages=(auth_installer.package(authenticator),),
-        )
-        return serve_config(path)
+        monkeypatch.setattr(PublicAuthInstaller, "binding", authenticator, raising=False)
+        return serve_config(custom_public_project)
 
     return client
 

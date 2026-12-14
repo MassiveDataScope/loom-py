@@ -6,7 +6,7 @@ import json
 import logging
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime, tzinfo
 from functools import lru_cache
 from pathlib import Path
@@ -18,11 +18,14 @@ from moto import mock_aws
 from omegaconf import OmegaConf
 
 from loom.connections.resolvers import built_in_resolvers
+from loom.core.config.errors import ConfigError
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.model.enums import StoreFill
 from loom.core.plugins.entrypoints import InstalledEntryPoints, list_entry_points
+from loom.core.resources import Resource
+from loom.testing import make
 from loom.testing.golden import GoldenHarness, _serialize_result, serialize_plan
 from loom.testing.jobs import JobTestData
 from tests.helpers.auth_installer import AuthInstaller
@@ -512,3 +515,16 @@ def restored_root_logger() -> Iterator[None]:
 def auth_installer(scanned_package: ScanPackage) -> AuthInstaller:
     """Bind the authenticator a test uses without overriding the runtime."""
     return AuthInstaller(scanned_package)
+
+
+@pytest.fixture
+def refusing_resource() -> Callable[[str, str], Resource]:
+    """Make a resource whose check refuses startup with the given message."""
+
+    def resource(name: str, message: str) -> Resource:
+        async def refuse() -> None:
+            raise ConfigError(message)
+
+        return make(Resource, name=name, manager=nullcontext, check=refuse)
+
+    return resource

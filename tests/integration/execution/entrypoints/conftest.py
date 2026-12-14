@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from functools import partial
 from pathlib import Path
 
 import pytest
@@ -94,9 +93,10 @@ def lambda_route_client(
 ) -> Iterator[LambdaTestClient]:
     auth = AcmeAuthenticator(caller) if caller is not None else None
     route = {"use_case": f"{AcmeRouted.__module__}:AcmeRouted", "method": "GET", "path": "/"}
-    write = partial(
-        write_project,
+    packages = (auth_installer.package(auth),) if auth is not None else ()
+    config = write_project(
         tmp_path,
+        packages=packages,
         rest={
             "auth": {"custom": auth is not None},
             "interfaces": {"routes": {"prefix": "/acme", "routes": [route]}},
@@ -106,7 +106,6 @@ def lambda_route_client(
     def register(container: LoomContainer) -> None:
         container.register(AcmeSession, AcmeSession, scope=Scope.REQUEST)
 
-    config = auth_installer.in_config(write, auth)
     runtime = WithOverrides(LambdaRuntime(), register)
     handler = create_app(config, runtime=runtime, environment="test", installed=installed)
     assert isinstance(handler, LambdaHTTPHandler)

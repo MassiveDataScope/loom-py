@@ -4,7 +4,6 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable
-from contextlib import nullcontext
 from datetime import time
 from typing import cast
 
@@ -28,7 +27,6 @@ from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.plugin import check_time_zone_columns
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.schema import compile_all, scoped_tables
-from loom.testing import make
 from tests.helpers.composition import SQLITE_STORE
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import (
@@ -257,16 +255,15 @@ class TestApplicationStartup:
         assert counts == {"connect": 1, "close": 1}
 
     async def test_later_resource_refusing_startup_closes_connections(
-        self, observed_application_at: ObservedApplicationAt
+        self,
+        observed_application_at: ObservedApplicationAt,
+        refusing_resource: Callable[[str, str], Resource],
     ) -> None:
         application, _, counts = observed_application_at(Plain, SQLITE_STORE)
+        refusal = "later resource refused startup"
+        application.resources += (refusing_resource("later", refusal),)
 
-        async def refuse() -> None:
-            raise ConfigError("later resource refused startup")
-
-        application.resources += (make(Resource, name="later", manager=nullcontext, check=refuse),)
-
-        with pytest.raises(ConfigError, match="later resource refused startup"):
+        with pytest.raises(ConfigError, match=refusal):
             async with application.running():
                 pytest.fail("entered the application")
 
