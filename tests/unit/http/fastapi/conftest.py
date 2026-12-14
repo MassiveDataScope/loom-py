@@ -18,6 +18,7 @@ from loom.http.fastapi import health as health_module
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import LambdaTestClient
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.composition import (
     ProjectFactory,
     composition_project,
@@ -125,23 +126,17 @@ def clock_app_config(fixture_project: ProjectFactory) -> str:
     return fixture_project(source=_CLOCK_APP_SOURCE)
 
 
-_RUNTIME_CLIENTS: dict[
-    str, Callable[[str, ExitStack, Authenticator | None], TestClient | LambdaTestClient]
-] = {
-    "fastapi": lambda config, stack, authenticator: stack.enter_context(
-        TestClient(
-            create_app(
-                config, runtime=FastAPIRuntime(authenticator=authenticator), environment="test"
-            )
-        )
+_RUNTIME_CLIENTS: dict[str, Callable[[str, ExitStack], TestClient | LambdaTestClient]] = {
+    "fastapi": lambda config, stack: stack.enter_context(
+        TestClient(create_app(config, runtime=FastAPIRuntime(), environment="test"))
     ),
-    "lambda": lambda config, stack, authenticator: stack.enter_context(
+    "lambda": lambda config, stack: stack.enter_context(
         LambdaTestClient(
             stack.enter_context(
                 closing(
                     create_app(
                         config,
-                        runtime=LambdaRuntime(authenticator=authenticator),
+                        runtime=LambdaRuntime(),
                         environment="test",
                     )
                 )
@@ -152,7 +147,9 @@ _RUNTIME_CLIENTS: dict[
 
 
 @pytest.fixture(params=list(_RUNTIME_CLIENTS))
-def serve_config(request: pytest.FixtureRequest) -> Iterator[ServeConfig]:
+def serve_config(
+    request: pytest.FixtureRequest, auth_installer: AuthInstaller
+) -> Iterator[ServeConfig]:
     """Serve a configuration through each runtime; close every client and app at the end."""
     client_of = _RUNTIME_CLIENTS[request.param]
     with ExitStack() as stack:
@@ -160,7 +157,7 @@ def serve_config(request: pytest.FixtureRequest) -> Iterator[ServeConfig]:
         def open_client(
             path: str, authenticator: Authenticator | None = None
         ) -> TestClient | LambdaTestClient:
-            return client_of(path, stack, authenticator)
+            return client_of(auth_installer.in_config(path, authenticator), stack)
 
         yield open_client
 

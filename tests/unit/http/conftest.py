@@ -26,6 +26,7 @@ from loom.http.fastapi.app import create_app
 from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE, JwtTestAuth, jwt_test_auth
 from tests.helpers.asgi import TRACE_ID
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.loggers import CapturedLog
 from tests.unit.http.doubles import (
@@ -44,7 +45,7 @@ _NO_HEADERS: Mapping[str, Any] = MappingProxyType({})
 
 
 @pytest.fixture
-def cors_client(fixture_project: ProjectFactory) -> CorsClient:
+def cors_client(fixture_project: ProjectFactory, auth_installer: AuthInstaller) -> CorsClient:
     def client(
         cors: Mapping[str, Any] = _NO_HEADERS, *, authenticator: Authenticator | None = None
     ) -> TestClient:
@@ -54,7 +55,9 @@ def cors_client(fixture_project: ProjectFactory) -> CorsClient:
         if authenticator is not None:
             rest["auth"] = {"custom": True}
         path = fixture_project(rest=rest, route_path="")
-        return TestClient(create_app(path, authenticator=authenticator, environment="test"))
+        return TestClient(
+            create_app(auth_installer.in_config(path, authenticator), environment="test")
+        )
 
     return client
 

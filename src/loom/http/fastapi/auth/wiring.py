@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
@@ -19,6 +20,7 @@ from loom.rest.checks import AUDIENCE_CHECK, ISSUER_CHECK
 
 if TYPE_CHECKING:
     from loom.core.checks import CheckRun
+    from loom.core.di.container import LoomContainer
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,32 +62,30 @@ class ResolvedAuth:
         return cls(authenticator=None, jwt_config=None)
 
     @classmethod
-    def from_config(
-        cls,
-        auth_cfg: RestAuthConfig,
-        authenticator: Authenticator | None,
-    ) -> ResolvedAuth:
-        """Pick the single authentication mechanism of the application.
-
-        The configuration names the mechanism, so ``loom check --deploy`` sees
-        what ``create_app`` builds: ``app.rest.auth.jwt`` for the built-in one,
-        ``app.rest.auth.custom: true`` for *authenticator*.
-
-        Args:
-            auth_cfg: Parsed ``app.rest.auth`` section.
-            authenticator: Mechanism supplied by the composition root, if any.
-
-        Raises:
-            ConfigError: When *authenticator* and ``custom: true`` do not come together,
-                or the mechanism's challenge is missing or invalid.
-        """
+    def from_config(cls, auth_cfg: RestAuthConfig, container: LoomContainer) -> ResolvedAuth:
+        """Pick JWT, the bound Authenticator, or no mechanism as configured."""
         jwt_cfg = auth_cfg.jwt
-        auth_cfg.require_declared_mechanism(authenticator)
-        if authenticator is not None:
-            return cls(authenticator=authenticator, jwt_config=None)
         if jwt_cfg is not None:
             return cls(authenticator=JwtAuthenticator(jwt_cfg), jwt_config=jwt_cfg)
+        if auth_cfg.custom:
+            return cls(authenticator=cls._bound_in(container), jwt_config=None)
         return cls.unauthenticated()
+
+    @staticmethod
+    def _bound_in(container: LoomContainer) -> Authenticator:
+        """Resolve the installed mechanism and require an asynchronous authenticate method."""
+        bound: Authenticator | None = container.resolve_or_none(Authenticator)
+        if bound is None:
+            raise ConfigError(
+                "'auth.custom' is true but no installer binds Authenticator: bind it in an "
+                "installer of a package listed in app.packages, or drop 'custom: true'."
+            )
+        if not inspect.iscoroutinefunction(getattr(bound, "authenticate", None)):
+            raise ConfigError(
+                f"the bound Authenticator, a {type(bound).__qualname__}, "
+                "needs 'async def authenticate'."
+            )
+        return bound
 
     @property
     def authenticates(self) -> bool:
@@ -179,7 +179,7 @@ class ResolvedAuth:
             raise ConfigError(
                 f"{subject}: the endpoint requires a verified caller but the "
                 "application configures no authentication. Add the 'app.rest.auth.jwt' section "
-                "or pass create_app(authenticator=...)."
+                "or set 'app.rest.auth.custom: true' and bind an Authenticator in an installer."
             )
         if self.jwt_config is not None and self.jwt_config.audience is None:
             raise ConfigError(

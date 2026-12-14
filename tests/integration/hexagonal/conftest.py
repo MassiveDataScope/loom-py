@@ -32,7 +32,8 @@ from loom.http.auth.abc import InvalidCredentials, RequestCredentials
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import make
-from tests.helpers.composition import Serving, WithOverrides, composition_project
+from tests.helpers.auth_installer import AuthInstaller
+from tests.helpers.composition import Serving, WithOverrides, composition_project, scanning
 from tests.integration.hexagonal.adapters import gateway_root
 from tests.integration.hexagonal.shipping import TrackShipment, TrackShipmentJob
 
@@ -254,8 +255,8 @@ def acme_config() -> dict[str, Any]:
 
 
 TRANSPORTS: dict[str, Callable[[], Runtime[Any]]] = {
-    "fastapi": lambda: FastAPIRuntime(authenticator=AcmeKeys()),
-    "lambda-http": lambda: LambdaRuntime(function=API_FUNCTION, authenticator=AcmeKeys()),
+    "fastapi": FastAPIRuntime,
+    "lambda-http": lambda: LambdaRuntime(function=API_FUNCTION),
     "lambda-jobs": lambda: LambdaRuntime(function=WORKER_FUNCTION, jobs=(TrackShipmentJob,)),
     "celery": lambda: CeleryRuntime(jobs=(TrackShipmentJob,)),
     "inline-jobs": lambda: Serving(use_cases=(TrackShipment,), jobs=(TrackShipmentJob,)),
@@ -264,9 +265,12 @@ TRANSPORTS: dict[str, Callable[[], Runtime[Any]]] = {
 
 
 @pytest.fixture
-def project() -> Project:
+def project(auth_installer: AuthInstaller) -> Project:
     """Acme shipping's configuration, held in memory."""
-    return composition_project(ConfigContext.from_dict(acme_config()))
+    return scanning(
+        composition_project(ConfigContext.from_dict(acme_config())),
+        auth_installer.package(AcmeKeys()),
+    )
 
 
 @pytest.fixture

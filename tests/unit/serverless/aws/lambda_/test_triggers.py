@@ -27,7 +27,6 @@ from loom.serverless.aws.lambda_.triggers import eventbridge, s3, schedule, sns
 from loom.serverless.event import ServerlessEvent
 from loom.testing import LambdaEvent
 from loom.testing.serverless import QueueableEvent
-from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.aws import ACCOUNT
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
@@ -526,10 +525,3 @@ class TestTriggerBoundaries:
 
         with pytest.raises(ConfigError, match="'Missing', which is no discovered Job"):
             serve(document)
-
-    def test_startup_refuses_an_authenticator_for_an_event_trigger(self, serve: Serve) -> None:
-        document = _events()
-        authenticator = HeaderAuthenticator()
-
-        with pytest.raises(ConfigError, match="applies to an http function only"):
-            serve(document, authenticator=authenticator)

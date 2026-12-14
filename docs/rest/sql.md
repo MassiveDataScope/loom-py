@@ -208,7 +208,7 @@ A connection mounts `POST /sql/{connection}` only with **double opt-in**:
 
 | `auth` value | Meaning |
 |--------------|---------|
-| `identity` | Requires a configured authentication mechanism — the built-in `app.rest.auth.jwt` section (with a validated `audience`) or `app.rest.auth.custom: true` with a `create_app(authenticator=...)` of your own; startup fails with `ConfigError` otherwise. The only mode that can bind roles to an identity |
+| `identity` | Requires a configured authentication mechanism — the built-in `app.rest.auth.jwt` section (with a validated `audience`) or `app.rest.auth.custom: true` with an `Authenticator` [bound by an installer](identity.md#a-mechanism-of-your-own); startup fails with `ConfigError` otherwise. The only mode that can bind roles to an identity |
 | `external` | Explicit acknowledgement that the operator provides authentication in front of the app. No identity the framework can read, therefore no allowlist: single-role endpoint only |
 
 `auth` decides **who gets in**; the authentication mechanism decides **what they may

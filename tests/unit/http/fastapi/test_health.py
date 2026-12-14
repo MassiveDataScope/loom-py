@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from loom.http.fastapi import health as health_module
 from loom.http.fastapi.app import create_app
 from loom.rest.selection import InterfaceCompilationError
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.authenticators import RefusingAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.unit.http.doubles import JwtSection
@@ -69,10 +70,12 @@ class TestHealthAuthentication:
             assert client.get(_PING).status_code == 401
 
     def test_health_is_served_without_credentials_under_a_custom_authenticator(
-        self, fixture_project: ProjectFactory
+        self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
     ) -> None:
         rest = {**NO_DOCS, "auth": {"custom": True}}
-        app = create_app(fixture_project(rest=rest), authenticator=RefusingAuthenticator())
+        app = create_app(
+            auth_installer.in_config(fixture_project(rest=rest), RefusingAuthenticator())
+        )
 
         with TestClient(app) as client:
             assert client.get(HEALTH_PATH).status_code == 200

@@ -27,6 +27,7 @@ from tests.helpers.agents import (
     RecordingDepsFactory,
     RecordTurn,
 )
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.challenge_cases import ChallengeCase
 from tests.helpers.composition import write_project
 from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
@@ -69,7 +70,7 @@ class ChallengeRoutes(RestInterface[str]):
 """
 
 
-@pytest.fixture(scope="class")
+@pytest.fixture
 def challenge_cases() -> dict[str, ChallengeCase]:
     """Build fresh mechanisms and credentials for the requests of this class."""
     return {
@@ -98,20 +99,21 @@ def challenge_project(tmp_path_factory: pytest.TempPathFactory) -> Callable[[Cha
     return write
 
 
-@pytest.fixture(scope="class")
+@pytest.fixture
 def challenge_clients(
     challenge_cases: dict[str, ChallengeCase],
     challenge_project: Callable[[ChallengeCase], str],
     installed: InstalledEntryPoints,
+    auth_installer: AuthInstaller,
 ) -> Iterator[dict[tuple[str, str], TestClient | LambdaTestClient]]:
     """One app per mechanism and transport, including the unconfigured fallback."""
     with ExitStack() as stack:
         clients = {}
         for name, case in challenge_cases.items():
-            path = challenge_project(case)
+            path = auth_installer.in_config(challenge_project(case), case.authenticator)
             app = compose_app(
                 path,
-                runtime=FastAPIRuntime(authenticator=case.authenticator),
+                runtime=FastAPIRuntime(),
                 installed=installed,
                 environment="test",
             )
@@ -133,7 +135,7 @@ def challenge_clients(
             clients["fastapi", name] = stack.enter_context(TestClient(app))
             handler = compose_app(
                 path,
-                runtime=LambdaRuntime(authenticator=case.authenticator),
+                runtime=LambdaRuntime(),
                 installed=installed,
                 environment="test",
             )

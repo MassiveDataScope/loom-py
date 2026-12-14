@@ -59,7 +59,6 @@ if TYPE_CHECKING:
     from loom.composition import Application, Project
     from loom.core.engine.execution_observer import ExecutionObserver
     from loom.core.job.job import Job
-    from loom.http.auth.abc import Authenticator
 
 _log = logging.getLogger(__name__)
 _DIRECT: Final[Mapping[str, Decoder]] = {
@@ -103,8 +102,6 @@ class LambdaRuntime:
         function: The function of ``lambda.functions`` to serve; the one
             ``app.entry`` names when omitted. Pin it in code for a function
             whose trigger declares an identity.
-        authenticator: Custom authentication of an ``http`` function;
-            requires ``custom: true`` in the authentication in effect.
         jobs: The discovered jobs a function running jobs consumes; every
             discovered job when empty.
         execution_observer: Receives the executor events of a function running jobs.
@@ -114,12 +111,10 @@ class LambdaRuntime:
         self,
         *,
         function: str | None = None,
-        authenticator: Authenticator | None = None,
         jobs: Sequence[type[Job[Any]]] = (),
         execution_observer: ExecutionObserver | None = None,
     ) -> None:
         self._function = function
-        self._authenticator = authenticator
         self._jobs = tuple(jobs)
         self._execution_observer = execution_observer
         self._bind: _Bind | None = None
@@ -181,13 +176,11 @@ class LambdaRuntime:
             raise ConfigError(f"{COMPONENT} jobs= and execution_observer= run jobs, not http")
         from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 
-        return LambdaHTTPHandler.compose(project, name, self._authenticator)
+        return LambdaHTTPHandler.compose(project, name)
 
     def _compose_jobs(
         self, project: Project, name: str, trigger: JobsTrigger | EventTrigger
     ) -> tuple[Recipe, _Bind]:
-        if self._authenticator is not None:
-            raise ConfigError(f"{COMPONENT} authenticator= applies to an http function only")
         from loom.rest.discovery import RestRoutes
 
         components = RestRoutes(project).components

@@ -56,7 +56,6 @@ from loom.core.stores.sql import SqlConfig
 from loom.core.symbols import import_symbol
 from loom.core.use_case.factory import UseCaseFactory
 from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, TraceIdMiddleware
-from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import RestAuthConfig
 from loom.http.cors import CorsConfig
 from loom.http.fastapi.auth.wiring import ResolvedAuth
@@ -369,14 +368,13 @@ class RestDeclaration:
     routes: RouteSelection
     sql_config: SqlConfig | None
     middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
-    authenticator: Authenticator | None = None
     _resolved: tuple[ResolvedAuth, SqlExposure | None] | None = dataclasses.field(
         default=None, init=False, repr=False
     )
 
-    def resolve_auth(self, _container: LoomContainer) -> None:
+    def resolve_auth(self, container: LoomContainer) -> None:
         """Resolve authentication and validate any SQL exposure after seal."""
-        auth = ResolvedAuth.from_config(self.auth_config, self.authenticator)
+        auth = ResolvedAuth.from_config(self.auth_config, container)
         auth.require_deployed_claims(self.checks)
         sql = None if self.sql_config is None else SqlExposure(self.sql_config, auth)
         self._resolved = (auth, sql)
@@ -505,7 +503,6 @@ class RestDeclaration:
         cls,
         project: Project,
         *,
-        authenticator: Authenticator | None = None,
         metrics_registry: CollectorRegistry | None = None,
         auth_section: str | None = None,
         select_interfaces: discovery.InterfaceSelector | None = None,
@@ -518,8 +515,6 @@ class RestDeclaration:
 
         Args:
             project: What the entry point composes from.
-            authenticator: Custom authentication mechanism; requires
-                ``app.rest.auth.custom: true``.
             metrics_registry: Prometheus registry of the metrics; the global one
                 when ``None``.
             auth_section: Dot-path of a section with the ``app.rest.auth``
@@ -551,7 +546,6 @@ class RestDeclaration:
             routes=routes.select_routes(select_interfaces),
             sql_config=sql_config,
             middleware=middleware,
-            authenticator=authenticator,
         )
         recipe = Recipe(
             profile=SERVER_PROFILE,
@@ -578,18 +572,14 @@ class FastAPIRuntime:
     Args:
         metrics_registry: Prometheus registry for the middleware and the
             scrape endpoint; the global one when ``None``.
-        authenticator: Custom authentication mechanism; requires
-            ``app.rest.auth.custom: true``.
     """
 
     def __init__(
         self,
         *,
         metrics_registry: CollectorRegistry | None = None,
-        authenticator: Authenticator | None = None,
     ) -> None:
         self._metrics_registry = metrics_registry
-        self._authenticator = authenticator
         self._declared: RestDeclaration | None = None
         self._is_mounted = False
 
@@ -611,7 +601,6 @@ class FastAPIRuntime:
             )
         recipe, self._declared = RestDeclaration.compose(
             project,
-            authenticator=self._authenticator,
             metrics_registry=self._metrics_registry,
         )
         return recipe

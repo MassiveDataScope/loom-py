@@ -1,4 +1,4 @@
-"""Config-driven auth gate tests for the SQL endpoint in ``create_app`` (spec §4/§7.11).
+"""Config-driven auth gate tests for the SQL endpoint (spec §4/§7.11).
 
 These tests drive :func:`loom.http.fastapi.app.create_app` over a fixture
 project. ``create_app`` must not open any network connection: the ClickHouse
@@ -19,14 +19,17 @@ from typing import Any
 import msgspec
 import pytest
 
+from loom.composition import Project
 from loom.core.config.errors import ConfigError
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.app import create_app
 from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.http.fastapi.sql.exposure import SqlExposure
 from loom.testing import make
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.openapi import AppSurface
 from tests.helpers.sql import DEFAULT_ROLES, make_sql_config
@@ -85,11 +88,14 @@ class TestSqlEndpointMounting:
         authenticator: Authenticator | None,
         fixture_project: ProjectFactory,
         sql_section: SqlSection,
+        auth_installer: AuthInstaller,
     ) -> None:
         """``auth: external``, or any mechanism able to guard ``auth: identity``, mounts it."""
         config_path = fixture_project(sql=sql_section(endpoint, **connection), rest=rest)
 
-        app = create_app(config_path, authenticator=authenticator)
+        runtime = FastAPIRuntime()
+        project = Project.load(auth_installer.in_config(config_path, authenticator))
+        app = runtime.mount(project.compose(runtime))
 
         assert SQL_PATH in AppSurface(app).paths()
 
@@ -185,7 +191,7 @@ class TestSqlEndpointAuthStartupFailures:
         )
 
         with pytest.raises(ConfigError, match="Exactly one authentication mechanism"):
-            create_app(config_path, authenticator=ROLE_BINDING)
+            create_app(config_path)
 
     def test_a_jwt_without_an_audience_fails_at_startup(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
@@ -207,11 +213,12 @@ class TestSqlEndpointAuthStartupFailures:
 
 
 class TestUnboundMultiRoleRefusal:
-    def test_create_app_refuses_with_the_one_template(
+    def test_compose_refuses_with_the_one_template(
         self,
         fixture_project: ProjectFactory,
         roleless_mechanism: RolelessMechanism,
         sql_section: SqlSection,
+        auth_installer: AuthInstaller,
     ) -> None:
         """A mechanism that binds no role cannot guard a multi-role endpoint at startup."""
         config_path = fixture_project(
@@ -219,8 +226,9 @@ class TestUnboundMultiRoleRefusal:
             rest={"auth": roleless_mechanism.rest_auth},
         )
 
+        path = auth_installer.in_config(config_path, roleless_mechanism.authenticator)
         with pytest.raises(ConfigError) as refused:
-            create_app(config_path, authenticator=roleless_mechanism.authenticator)
+            Project.load(path).compose(FastAPIRuntime())
 
         assert str(refused.value) == _UNBOUND_REFUSAL.format(reason=roleless_mechanism.reason)
 
@@ -234,7 +242,7 @@ class TestSqlExposureRefusals:
         assert str(refused.value) == (
             "SQL connection 'analytics': the endpoint requires a verified caller but the "
             "application configures no authentication. Add the 'app.rest.auth.jwt' section "
-            "or pass create_app(authenticator=...)."
+            "or set 'app.rest.auth.custom: true' and bind an Authenticator in an installer."
         )
 
     def test_building_an_unbound_multi_role_endpoint_is_refused_with_the_one_template(

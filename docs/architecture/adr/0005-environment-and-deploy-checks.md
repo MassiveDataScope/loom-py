@@ -324,7 +324,7 @@ ordering. Backends carry no checks of their own.
 ### Initial checks
 
 Only settings loom already had, plus the one declaration that lets the
-configuration name a mechanism supplied in code:
+configuration select a mechanism bound by an installer.
 
 | Id | Finding |
 |---|---|
@@ -333,13 +333,16 @@ configuration name a mechanism supplied in code:
 | `loom.logger.E001` | `observability.log.format` is not `lambda`, `json` or `text`. |
 | `loom.logger.E002` | `observability.log.level` or `named_levels` values are not a log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, in capitals); one finding names every one. |
 
-`app.rest.auth.custom: true` declares that `create_app` receives an
-`authenticator`. `create_app` refuses an `authenticator` without it, `custom:
-true` without an `authenticator`, and `custom: true` beside `jwt`. The CLI and
-`create_app` therefore read the same answer, and nobody has to silence
-`loom.rest.E001` to pass CI. `create_app` registers the in-process job service
-when the `celery` section is absent (with a warning) or the Celery extra is
-not installed; a `celery` section that fails validation stops startup.
+`app.rest.auth.custom: true` selects the `Authenticator` bound by an
+installer discovered in `app.packages`. Startup resolves the binding after
+sealing the container and validates its coroutine method and challenge.
+`jwt` selects the built-in verifier independently of any binding. With neither
+selector the API authenticates no caller. `loom.rest.E004` and configuration
+decoding refuse sections selecting both mechanisms.
+
+`create_app` registers the in-process job service when the `celery` section is
+absent (with a warning) or the Celery extra is missing. A `celery` section
+that fails validation stops startup.
 
 The checks read keys as written (`ConfigContext.raw`) and resolve no
 placeholder, so they run in CI without the application's secrets; a value
@@ -442,7 +445,8 @@ unknown fields.
 - An application that sets no `LOOM_ENV` starts as production: JSON logs and
   the deploy checks. One without authentication fails at startup until it
   configures it, sets `LOOM_ENV=development`, or silences `loom.rest.E001`.
-- `create_app(authenticator=...)` requires `app.rest.auth.custom: true`.
+- Installers own custom authenticator registration and resource checks. The same
+  entry point starts JWT and custom configurations.
 - Flow YAML `environments` keys must be environment names; `prod`, `dev` and
   `local` must be renamed.
 - An unknown key under a single-reader section, a malformed `observability`

@@ -64,8 +64,8 @@ A `trigger` takes the keys of its `source` only:
 An HTTP function serves only the interfaces it lists, a Python `RestInterface`
 by its class name and a YAML one by its `app.rest.interfaces` key; other routes
 return 404. Its `auth` uses the `app.rest.auth` schema and replaces that
-section for the function; an authenticator passed in code needs `custom: true`
-there, as it does in `app.rest.auth`. In staging and production,
+section for the function. In either section, `custom: true` selects the
+`Authenticator` an installer binds. In staging and production,
 `LOOM__APP__ENTRY=admin_api` can select a function without changing the YAML.
 An interface can belong to only one function. Startup refuses unknown or
 ambiguous names and warns about discovered interfaces assigned to none.
@@ -211,12 +211,11 @@ parameter.
 `compose` needs the runtime: its recipe decides what is composed (pool
 profile, discovery, backend), even though no transport is mounted.
 
-The transport-specific factories stay, with the same signatures, as
-shortcuts over the composition:
+The transport-specific factories are shortcuts over the composition.
 
 | Shortcut | Equivalent to |
 |---|---|
-| `loom.http.fastapi.app.create_app(..., metrics_registry=, authenticator=)` | `create_app(..., runtime=FastAPIRuntime(metrics_registry=, authenticator=))` |
+| `loom.http.fastapi.app.create_app(..., metrics_registry=)` | `create_app(..., runtime=FastAPIRuntime(metrics_registry=))` |
 | `loom.celery.auto.create_app(..., jobs=, execution_observer=)` | `create_app(..., runtime=CeleryRuntime(jobs=, execution_observer=))` |
 | `loom.celery.bootstrap.bootstrap_worker(...)` | the same composition; returns `WorkerBootstrapResult` |
 
@@ -249,13 +248,13 @@ The order is fixed; no runtime reorders it:
 10. Seal the container. A lenient recipe stops checking here; any other compiles
     every use case and job and verifies their dependencies (`UseCaseFactory.verify()`).
 11. Run the recipe's optional `after_seal` callback with the sealed container, lenient or not.
-    HTTP runtimes resolve authentication and validate any SQL endpoint exposure here.
+    HTTP runtimes resolve the selected authentication mechanism and validate any SQL endpoint
+    exposure here. `custom: true` selects an `Authenticator` bound by an installer.
 12. Gather application resources, including the resources declared by installers.
 13. Hand the application to the runtime: `runtime.mount(application)`.
 
-No step talks to a database. Building a backend creates its engine or client,
-not a connection; only `Application.check()` and `Application.running()`
-reach the outside.
+Building a backend creates its engine or client. Resources reach the outside
+when `Application.check()` or `Application.running()` runs.
 
 ## Recipes and runtimes
 

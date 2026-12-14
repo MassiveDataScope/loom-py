@@ -16,6 +16,7 @@ from loom.core.di.container import LoomContainer
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.authenticators import (
     ChangingChallengeAuthenticator,
     UncheckedChallengeAuthenticator,
@@ -247,7 +248,7 @@ class TestRestAuthComposition:
     ) -> None:
         composing = runtime()
         project = load_project(rest={"auth": _CUSTOM}, sections=sections)
-        with pytest.raises(ConfigError, match="received no 'authenticator'"):
+        with pytest.raises(ConfigError, match="no installer binds Authenticator.*app.packages"):
             project.compose(composing)
 
         with pytest.raises(CompositionStateError) as raised:
@@ -262,19 +263,25 @@ class TestRestAuthComposition:
         "sql", [None, _UNBOUND_ROLES], ids=["challenge-only", "before-unbound-sql-roles"]
     )
     def test_invalid_challenge_fails_without_mount(
-        self, load_project: ProjectLoader, sql: dict[str, Any] | None
+        self, load_project: ProjectLoader, sql: dict[str, Any] | None, auth_installer: AuthInstaller
     ) -> None:
-        runtime = FastAPIRuntime(authenticator=UncheckedChallengeAuthenticator(""))
+        project = scanning(
+            load_project(rest={"auth": _CUSTOM}, sql=sql),
+            auth_installer.package(UncheckedChallengeAuthenticator("")),
+        )
 
         with pytest.raises(ConfigError, match="www_authenticate"):
-            load_project(rest={"auth": _CUSTOM}, sql=sql).compose(runtime)
+            project.compose(FastAPIRuntime())
 
     def test_mount_uses_the_challenge_captured_at_compose(
-        self, load_project: ProjectLoader
+        self, load_project: ProjectLoader, auth_installer: AuthInstaller
     ) -> None:
         authenticator = ChangingChallengeAuthenticator()
-        runtime = FastAPIRuntime(authenticator=authenticator)
-        application = load_project(rest={**NO_DOCS, "auth": _CUSTOM}).compose(runtime)
+        runtime = FastAPIRuntime()
+        project = scanning(
+            load_project(rest={**NO_DOCS, "auth": _CUSTOM}), auth_installer.package(authenticator)
+        )
+        application = project.compose(runtime)
         reads_at_compose = authenticator.reads
         middleware = runtime.mount(application).user_middleware
 

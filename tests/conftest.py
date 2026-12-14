@@ -25,6 +25,7 @@ from loom.core.model.enums import StoreFill
 from loom.core.plugins.entrypoints import InstalledEntryPoints, list_entry_points
 from loom.testing.golden import GoldenHarness, _serialize_result, serialize_plan
 from loom.testing.jobs import JobTestData
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.aws import ACCOUNT, FAKE_KEY, REGION, drop_sdk_overrides, is_moto_answering
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.extras import BOTO3_ISLAND, without_extra
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
     from loom.core.stores.repository import CursorCodec
     from loom.stores.sqlalchemy.plugin import _Store
     from loom.stores.sqlalchemy.session_manager import SessionManager
+    from tests.helpers.package_writer import ScanPackage
     from tests.helpers.persistence import CheckStoreAt, SessionManagerAt
     from tests.unit.core.repository.contract._doubles import BackendCase
 
@@ -504,3 +506,9 @@ def restored_root_logger() -> Iterator[None]:
     with root_logger_kept() as root:
         root.setLevel(logging.INFO)
         yield
+
+
+@pytest.fixture
+def auth_installer(scanned_package: ScanPackage) -> AuthInstaller:
+    """Bind the authenticator a test uses without overriding the runtime."""
+    return AuthInstaller(scanned_package)

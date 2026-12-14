@@ -356,45 +356,94 @@ issuer shares its secret instead.
 
 ### A mechanism of your own
 
-Implement {class}`~loom.http.auth.abc.Authenticator` and hand it to `create_app`:
+Implement {class}`~loom.http.auth.abc.Authenticator` and bind it in an installer
+in a package listed in `app.packages`. This example gives one service account a
+shared API key and checks the configured credential before serving.
 
 ```python
+from contextlib import nullcontext
+from hmac import compare_digest
+from typing import cast
+
+from loom.core.di.container import LoomContainer
+from loom.core.di.installer import ConfiguredInstaller
 from loom.core.identity import Identity
+from loom.core.model import LoomFrozenStruct
+from loom.core.model.redaction import Secret
+from loom.core.resources import Resource
 from loom.http.auth.abc import Authenticator, InvalidCredentials, RequestCredentials
+
+
+class ApiKeySettings(LoomFrozenStruct):
+    api_key: Secret[str]
 
 
 class ApiKeyAuthenticator:
     name = "api-key"
-    provides_roles = True
+    provides_roles = False
     www_authenticate = 'ApiKey header="X-API-Key"'
 
-    def __init__(self, keys: KeyStore) -> None:
-        self._keys = keys
+    def __init__(self, settings: ApiKeySettings) -> None:
+        self._settings = settings
+
+    async def verify_credential(self) -> None:
+        if len(self._settings.api_key.reveal()) < 32:
+            raise ValueError("The configured API key must be at least 32 characters.")
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         key = credentials.header("x-api-key")
         if key is None:
-            return None  # nothing presented
-        owner = await self._keys.owner_of(key)
-        if owner is None:
-            raise InvalidCredentials()  # presented and refused, with no reason attached
-        return Identity(
-            subject=owner.id,
-            roles=owner.roles,
-            attributes={"email": owner.email},
-            mechanism=self.name,
-        )
+            return None
+        if not compare_digest(key.encode(), self._settings.api_key.reveal().encode()):
+            raise InvalidCredentials()
+        return Identity(subject="orders-client", mechanism=self.name)
 
 
-# config/app.yaml declares it: app.rest.auth.custom: true
-app = create_app("config/app.yaml", authenticator=ApiKeyAuthenticator(store))
+class ApiKeyInstaller(ConfiguredInstaller[ApiKeySettings]):
+    section = "acme.api_key"
+    settings_type = ApiKeySettings
+
+    def install(self, container: LoomContainer) -> None:
+        container.register_instance(Authenticator, ApiKeyAuthenticator(self.settings))
+
+    def resources(self, container: LoomContainer) -> tuple[Resource, ...]:
+        keys = cast(ApiKeyAuthenticator, container.resolve(Authenticator))
+        return (Resource(name="api-keys", manager=nullcontext, check=keys.verify_credential),)
 ```
 
-The configuration names the mechanism: `app.rest.auth.custom: true` says an
-authenticator is passed in code, so `loom check --deploy` sees authentication
-the way `create_app` builds it. `create_app` refuses an `authenticator`
-without `custom: true`, `custom: true` without an `authenticator`, and
-`custom: true` beside `app.rest.auth.jwt`.
+With the installer in `shop.auth`, merge the following into the application
+configuration. Add `shop.auth` alongside the packages that declare the routes.
+
+```yaml
+acme:
+  api_key:
+    api_key: "${secrets:/shop/api-key}"
+app:
+  packages: [shop.orders, shop.auth]
+  rest:
+    auth:
+      custom: true
+```
+
+Start the configured application with `create_app("config/app.yaml")`. A named
+Lambda HTTP function can select the same binding with `trigger.auth.custom: true`.
+
+- Use `register_instance` for a credential holder with a cheap, I/O-free
+  constructor. Sealing the container also builds unreferenced application-scoped factories.
+- Use the resource's `check=` for startup verification and raise on failure.
+  `readiness=` supplies a health probe. `loom deploy verify` composes the
+  application and checks the authenticator's contract without opening resources.
+- Every function that collects the installer resolves its settings and runs
+  its startup resource check. This includes functions that select JWT and
+  functions that run jobs.
+
+`loom check --deploy` validates the selectors and the installer's configuration
+as written, without resolving the key. After sealing the container, composition
+requires a binding when `custom: true` is selected, and requires its
+`authenticate` to be declared with `async def`. A synchronous function that
+returns an awaitable fails composition. JWT uses its own verifier regardless of
+the binding. With neither selector the application authenticates no caller.
+A single `auth` section can select at most one mechanism.
 
 - `RequestCredentials` exposes headers (case-insensitive), path and peer address —
   and deliberately not the body, which would have to be buffered before deciding
@@ -411,7 +460,7 @@ without `custom: true`, `custom: true` without an `authenticator`, and
   error codes.
 - `www_authenticate` supplies the mechanism's default challenge. Use a single ASCII
   [RFC 9110 §11.3 challenge](https://www.rfc-editor.org/rfc/rfc9110.html#section-11.3).
-  Loom captures and validates it at mount time. A missing or invalid value
+  Loom captures and validates it during composition. A missing or invalid value
   fails application startup. ASCII lets the same value pass through the ASGI
   response and Lambda's API Gateway adapter.
 - Raising {class}`~loom.http.auth.errors.AuthenticationUnavailable` means the credentials
@@ -433,8 +482,6 @@ without `custom: true`, `custom: true` without an `authenticator`, and
   ```
 - `provides_roles` is read by startup gates — a role-based SQL endpoint refuses to
   mount behind a mechanism that issues no role.
-- The authenticator argument is mutually exclusive with `app.rest.auth.jwt`: two
-  mechanisms would mean two sources of truth for the caller.
 
 Everything else — `requires_roles`, `Caller()`, SQL role resolution — works unchanged,
 because none of it knows what a token is.

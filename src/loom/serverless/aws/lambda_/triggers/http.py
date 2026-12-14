@@ -22,7 +22,6 @@ from starlette.applications import Starlette
 from loom.composition import Application, LoopHost, Project, Recipe
 from loom.core.logger import LogRuntime
 from loom.core.stores import LAMBDA_PROFILE
-from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.runtime import RestDeclaration
 from loom.serverless.aws.lambda_._refusals import COMPONENT, LambdaUnservedConfigError
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
@@ -54,7 +53,7 @@ class LambdaHTTPHandler:
 
     @classmethod
     def compose(
-        cls, project: Project, function: str | None, authenticator: Authenticator | None
+        cls, project: Project, function: str | None
     ) -> tuple[Recipe, Callable[[Application], LambdaHTTPHandler]]:
         """The FastAPI recipe with the Lambda pool profile, and how to bind its application.
 
@@ -69,8 +68,6 @@ class LambdaHTTPHandler:
             function: The ``http`` function of ``lambda.functions`` served: its
                 interfaces only, with its ``auth`` when it declares one; every
                 interface when ``None``.
-            authenticator: Custom authentication mechanism; requires
-                ``custom: true`` in the authentication in effect.
 
         Raises:
             LambdaUnservedConfigError: When the configuration mounts an SQL
@@ -89,7 +86,6 @@ class LambdaHTTPHandler:
         served = HttpFunction.from_config(project.config, function)
         recipe, declared = RestDeclaration.compose(
             project,
-            authenticator=authenticator,
             auth_section=served.auth_section,
             select_interfaces=served.select,
         )
