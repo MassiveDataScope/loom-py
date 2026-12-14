@@ -57,7 +57,9 @@ class TestA2ASurfaceMounted:
         config_path = ai_project({_AGENT: {}}, **_PUBLISHED)
 
         with TestClient(create_app(config_path)) as client:
-            body = client.post(_A2A_PATH, json=A2AMessage("message/send").body()).json()
+            body = client.post(
+                _A2A_PATH, json=make(A2AMessage, method="message/send").body()
+            ).json()
 
         task = body["result"]
         assert task["status"]["state"] == "completed"

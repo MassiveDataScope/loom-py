@@ -145,7 +145,7 @@ class A2ARunProjection:
             "final": final,
         }
 
-    def _step_message(self) -> Mapping[str, object]:
+    def _next_step_message(self) -> Mapping[str, object]:
         """Publish the next tool-call ordinal with its task-scoped message ID."""
         self._steps += 1
         return {
@@ -162,7 +162,7 @@ class A2ARunProjection:
         return (update,)
 
     def _project_tool_call(self, _: ToolCallEvent) -> tuple[Mapping[str, object], ...]:
-        status = {"state": TaskState.WORKING, "message": self._step_message()}
+        status = {"state": TaskState.WORKING, "message": self._next_step_message()}
         return (self._status_update(status, final=False),)
 
     def _project_tool_result(self, _: ToolResultEvent) -> tuple[Mapping[str, object], ...]:

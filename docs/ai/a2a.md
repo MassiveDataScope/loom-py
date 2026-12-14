@@ -7,16 +7,12 @@ published and no endpoint exists.
 | Direction | What it means | Status |
 |---|---|---|
 | **Outbound** | your agent delegates to a remote agent (`kind: a2a` capability) | wired end to end |
-| **Inbound** | other agents call *your* agent, and read its card | the surface exists; mounting it is a manual `A2AExposure(...).mount_on(app)` call |
+| **Inbound** | other agents call *your* agent, and read its card | configured with `ai.a2a.expose` |
 
-```{admonition} Inbound mounting is not automatic yet
-:class: warning
-`create_app` wires the HTTP surface (`/run`, `/stream`, `/health`) but does
-**not** yet mount `A2AExposure`. Publishing an agent over A2A today
-means calling it yourself against the app you built. This is tracked work,
-not a design decision — the projection, the card and the server are complete
-and tested; only the automatic wiring in `auto.py` is outstanding.
-```
+Set `ai.a2a.base_url` and list the agents to publish in `ai.a2a.expose`. The
+FastAPI `create_app` function mounts their cards and JSON-RPC endpoints
+automatically. See [Publishing your agent](#inbound--publishing-your-agent)
+for the configuration example.
 
 ## Outbound — delegating to a remote agent
 
@@ -284,14 +280,14 @@ The first applicable row determines the answer.
 |---|---|
 | Caller authentication | HTTP 401 or 503 before JSON-RPC. |
 | Body size | `-32602` with `id: null` for a body above the prompt byte limit plus 64 KiB, or a request-body transport refusal. |
-| UTF-8 and JSON grammar | `-32700` with `id: null` for invalid UTF-8 anywhere in the body or malformed JSON. |
+| UTF-8 and JSON grammar | `-32700` with `id: null` for invalid UTF-8 anywhere in the body, malformed JSON, or an escaped unpaired surrogate anywhere in the body. The JSON decoder rejects unpaired surrogates, including in unused fields. |
 | Object and readable ID | `-32600` with `id: null` for a non-object body or an unreadable ID. |
-| JSON-RPC envelope | `-32600` with the readable ID if `jsonrpc` is other than `"2.0"`, `method` is absent or fails the non-empty string check, or `id` is absent or null. A valid ID is a string or integer. |
-| Method name | `-32601` for unknown names, including `tasks/list` and `SendMessage`. Recognized methods the endpoint cannot serve return the error above without reading `params`. |
-| Message shape | `-32602` if the installed A2A 0.3 model rejects `params`. The message requires `role` (`user` or `agent`), `messageId`, and `parts`. The reason quotes the first invalid path, at most three levels below `params`, and omits the input value. |
+| JSON-RPC envelope | `-32600` with the readable ID if `jsonrpc` is other than `"2.0"`, `method` is absent or is not a string, or `id` is absent or null. A valid ID is a string or integer. |
+| Method name | `-32601` for unknown names, including ``, `tasks/list`, and `SendMessage`. Recognized methods the endpoint cannot serve return the error above without reading `params`. |
+| Message shape | `-32602` if the message is not admitted by the installed A2A 0.3 SDK model. The reason quotes the first invalid path, at most three levels below `params`, and omits the input value. |
 | Task | `-32001` for a non-empty `taskId`. |
 | Thread | `-32602` for a `contextId` longer than 128 characters. |
-| Part kind | `-32005` for any file or data part. Text parts may omit `kind` when the SDK admits them. |
+| Part kind | `-32005` for any file or data part. |
 | Content | `-32602` for an empty `parts` list. |
 | Prompt size | `-32602` if the concatenated text exceeds the prompt limit in UTF-8 bytes. |
 

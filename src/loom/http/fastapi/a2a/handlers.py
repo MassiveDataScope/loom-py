@@ -64,7 +64,13 @@ class IncomingMessage:
         try:
             return cls(MessageSendParams.model_validate_json(bytes(params)).message)
         except ValidationError as exc:
-            raise RpcFault.invalid_message(exc) from None
+            location = exc.errors(include_input=False, include_url=False, include_context=False)[0][
+                "loc"
+            ]
+            path = ".".join(("params", *map(str, location[:3])))
+            raise RpcFault.invalid_params(
+                f"'{path}' does not match the A2A 0.3 message schema"
+            ) from None
 
     def thread_id(self) -> str:
         """Read the context ID, minting one when absent or empty.
@@ -148,7 +154,7 @@ class A2AMethods:
             RpcFault: ``-32600`` for a malformed envelope, ``-32601`` for an unknown
                 method, or the A2A 0.3 error for a method the endpoint cannot serve.
         """
-        name = call.envelope.require_method()
+        name = call.envelope.require_call()
         try:
             method = A2AMethodName(name)
         except ValueError:

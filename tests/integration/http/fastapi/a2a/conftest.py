@@ -3,39 +3,46 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Mapping, Sequence
-from typing import Unpack
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
+from typing import NamedTuple
 
 import pytest
 from starlette.middleware import Middleware
 
-from loom.ai.config import A2AConfig, AiConfig
+from loom.ai.config import A2AConfig
 from loom.core.model.redaction import Dsn
+from loom.core.observability.observability import Observability
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
+from loom.testing import make
 from tests.helpers.agent_apps import (
     A2A_BASE_URL,
     A2ASurface,
     AgentAppFactory,
     AgentConfigFactory,
-    AgentConfigFields,
     AgentSurface,
+    ServedAgents,
 )
-from tests.helpers.agents import AGENT
+from tests.helpers.agents import (
+    AGENT,
+    RECORD_TURN_HOOK,
+    ConversationRecorder,
+    RecordingDepsFactory,
+    scripted_plan,
+)
+from tests.helpers.ai import ScriptedEngine
 from tests.helpers.authenticators import ROLES_HEADER, SUBJECT_HEADER, HeaderAuthenticator
+from tests.helpers.lifecycle import EventCollector
 
 
 @pytest.fixture
 def agent_config(agent_config: AgentConfigFactory) -> AgentConfigFactory:
     """The ``ai:`` section of a served host, publishing the one agent over A2A."""
 
-    def build(**fields: Unpack[AgentConfigFields]) -> AiConfig:
-        defaults: AgentConfigFields = {
-            "a2a": A2AConfig(base_url=Dsn(A2A_BASE_URL), expose=(AGENT,))
-        }
-        return agent_config(**(defaults | fields))
-
-    return build
+    return functools.partial(
+        agent_config, a2a=make(A2AConfig, base_url=Dsn(A2A_BASE_URL), expose=(AGENT,))
+    )
 
 
 @pytest.fixture
@@ -66,3 +73,32 @@ def caller_headers() -> Mapping[str, str]:
 def anonymous_app(agent_app: AgentAppFactory) -> AgentAppFactory:
     """Serve apps with no authentication mounted and no authenticator configured."""
     return functools.partial(agent_app, middleware=(), authenticator=None)
+
+
+class RefusalApp(NamedTuple):
+    """An app factory and the run side effects a refusal must leave empty."""
+
+    serve: Callable[[], AbstractAsyncContextManager[ServedAgents]]
+    recorder: ConversationRecorder
+    engine: ScriptedEngine
+    observer: EventCollector
+
+
+@pytest.fixture
+def refusal_app(
+    agent_app: AgentAppFactory,
+    conversation_deps: RecordingDepsFactory,
+    conversation_recorder: ConversationRecorder,
+) -> RefusalApp:
+    """Serve the agent with the refusal tests' prompt cap and run recorders."""
+    engine = ScriptedEngine()
+    observer = EventCollector()
+    serve = functools.partial(
+        agent_app,
+        deps=conversation_deps,
+        plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),),
+        engines={AGENT: engine},
+        observability=Observability([observer]),
+        max_prompt_bytes=1024,
+    )
+    return RefusalApp(serve, conversation_recorder, engine, observer)

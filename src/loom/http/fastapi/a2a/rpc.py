@@ -6,6 +6,7 @@ run exposes its stable code and fixed public detail.
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import Any, Final
 
 import msgspec
@@ -22,7 +23,6 @@ from fasta2a.schema import (
     TaskNotFoundError,
     UnsupportedOperationError,
 )
-from pydantic import ValidationError
 from starlette.responses import Response
 
 from loom.ai.errors import AgentRunErrorCode
@@ -34,7 +34,7 @@ _JSONRPC_VERSION: Final = "2.0"
 
 
 class RpcEnvelope(LoomFrozenStruct, kw_only=True):
-    """Decoded JSON-RPC fields, with the ID available before method validation."""
+    """A decoded request ID and raw JSON-RPC version, method, and parameters."""
 
     jsonrpc: msgspec.Raw = msgspec.Raw()
     id: int | str | None = None
@@ -46,8 +46,9 @@ class RpcEnvelope(LoomFrozenStruct, kw_only=True):
         """Read the request ID after checking the whole body as UTF-8 JSON.
 
         Raises:
-            RpcFault: ``-32700`` for invalid UTF-8 or JSON grammar, ``-32600`` for
-                a non-object body or an unreadable ID.
+            RpcFault: ``-32700`` for invalid UTF-8, JSON grammar, or Unicode
+                escapes rejected by the decoder. ``-32600`` for a non-object
+                body or an unreadable ID.
         """
         try:
             body.decode("utf-8")
@@ -59,25 +60,22 @@ class RpcEnvelope(LoomFrozenStruct, kw_only=True):
         except msgspec.ValidationError as exc:
             raise RpcFault.invalid_request(str(exc)) from exc
 
-    def require_method(self) -> str:
-        """Return the requested method, refusing anything that is not JSON-RPC 2.0.
-
-        Validated after the ID has been read, so the refusal still echoes it.
+    def require_call(self) -> str:
+        """Return the method of a JSON-RPC 2.0 call with a non-null request ID.
 
         Raises:
-            RpcFault: ``-32600`` when the envelope is not a JSON-RPC 2.0 request.
+            RpcFault: ``-32600`` for a wrong or missing version, a missing or
+                non-string method, or an absent or null request ID.
         """
-        try:
+        with suppress(msgspec.DecodeError):
             version = _STRING_DECODER.decode(self.jsonrpc)
             method = _STRING_DECODER.decode(self.method)
-        except msgspec.DecodeError:
-            pass
-        else:
-            if version == _JSONRPC_VERSION and method and self.id is not None:
+            if version == _JSONRPC_VERSION and self.id is not None:
                 return method
-        raise RpcFault.invalid_request(
-            "'jsonrpc' must be '2.0', 'method' a non-empty string and 'id' a string or an integer"
+        fault = RpcFault.invalid_request(
+            "'jsonrpc' must be '2.0', 'method' a string and 'id' a string or an integer"
         )
+        raise fault from None
 
     def result(self, result: object) -> JSONRPCResponse[Any, Any]:
         """Answer a successful call with its request ID."""
@@ -130,15 +128,6 @@ class RpcFault(Exception):
         return cls(
             InvalidParamsError(code=-32602, message="Invalid parameters", data={"reason": reason})
         )
-
-    @classmethod
-    def invalid_message(cls, error: ValidationError) -> RpcFault:
-        """Name the first invalid path in the A2A 0.3 message parameters."""
-        location = error.errors(include_input=False, include_url=False, include_context=False)[0][
-            "loc"
-        ]
-        path = ".".join(("params", *map(str, location[:3])))
-        return cls.invalid_params(f"'{path}' does not match the A2A 0.3 message schema")
 
     @classmethod
     def content_type_not_supported(cls) -> RpcFault:
