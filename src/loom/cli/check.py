@@ -16,15 +16,21 @@ the process does not run, as the worker and the runners do at startup.
 ``app.code_path`` (``src`` by default, relative to the first file) joins the
 import path as ``create_app`` adds it, so the modules of ``checks.modules``
 import here as they do at startup.
+
+``--format json`` writes one :class:`~loom.cli.report.CheckReportDocument`
+to stdout instead of the text report, with the same exit status; a usage
+error (status ``2``) writes none.
 """
 
 from __future__ import annotations
 
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
+from loom.cli.report import CheckReportDocument
 from loom.composition.project import Project
 from loom.core.checks import DeployReport
 from loom.core.config.errors import ConfigError
@@ -52,18 +58,41 @@ SkipOption = Annotated[
 ]
 
 
+class ReportFormat(StrEnum):
+    """How ``loom check`` writes its report."""
+
+    TEXT = "text"
+    JSON = "json"
+
+
+FormatOption = Annotated[
+    ReportFormat,
+    typer.Option(
+        "--format", case_sensitive=False, help="text for people, json for tools reading stdout."
+    ),
+]
+
+
 def check(
     config: ConfigArgument = None,
     deploy: Annotated[bool, typer.Option("--deploy", help="Run the deploy checks.")] = False,
     env: EnvOption = None,
     skip: SkipOption = None,
+    report_format: FormatOption = ReportFormat.TEXT,
 ) -> None:
     """Run the deploy checks against the configuration, for CI."""
     if not deploy:
         typer.echo("only deploy checks exist: run 'loom check --deploy [config]'.", err=True)
         raise typer.Exit(2)
+    paths, skipped = config or [], tuple(skip or ())
+    if report_format is ReportFormat.JSON:
+        document = _report_document(paths, env, skipped)
+        typer.echo(document.to_json())
+        if document.is_failure:
+            raise typer.Exit(1)
+        return
     try:
-        project, report = check_config(config or [], env, tuple(skip or ()))
+        project, report = check_config(paths, env, skipped)
         print_report(report, project.environment, err=False)
         check_triggers(project)
     except ConfigError as exc:
@@ -98,6 +127,25 @@ def check_config(
             param_hint="--skip",
         )
     return project, report
+
+
+def _report_document(
+    config: list[Path], env: str | None, skip: tuple[str, ...]
+) -> CheckReportDocument:
+    """Run the deploy checks and the trigger checks, and describe them in one document.
+
+    Raises:
+        typer.BadParameter: As :func:`check_config`.
+    """
+    try:
+        project, report = check_config(config, env, skip)
+    except ConfigError as exc:
+        return CheckReportDocument.from_config_error(exc)
+    try:
+        check_triggers(project)
+    except ConfigError as exc:
+        return CheckReportDocument.from_config_error(exc, project.environment, report)
+    return CheckReportDocument.from_report(report, project.environment)
 
 
 def print_report(report: DeployReport, environment: Environment, *, err: bool) -> None:

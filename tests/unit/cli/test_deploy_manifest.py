@@ -694,6 +694,19 @@ class TestDeployManifest:
         assert "silenced: loom.cursors.E001" in result.stderr
         assert "WARNING loom.rest.W001" in result.stderr
 
+    def test_the_findings_are_the_text_report_of_loom_check(self, project: Project) -> None:
+        result = _manifest(project(_set("app.rest.docs_url", "/docs")))
+
+        assert result.stderr == (
+            "environment: production\n"
+            "checked: app.rest, stores, stores.settings.cursors\n"
+            "skipped: app.entry_points (not declared), observability.log (not declared)\n"
+            "silenced: loom.cursors.E001\n"
+            "WARNING loom.rest.W001: the API publishes its schema through app.rest.docs_url. "
+            "Hint: set each of them to null in the deployed configuration.\n"
+            "0 error(s), 1 warning(s)\n"
+        )
+
     def test_the_manifest_scans_the_application_packages_once(
         self, project: Project, monkeypatch: pytest.MonkeyPatch
     ) -> None:

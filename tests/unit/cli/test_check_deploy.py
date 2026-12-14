@@ -8,6 +8,7 @@ an error remains.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -328,3 +329,225 @@ class TestCheckDeploy:
 
         assert result.exit_code == 1
         assert "app.code_path" in result.output
+
+
+_REST_E001 = (
+    "ERROR loom.rest.E001: the API authenticates no caller: neither jwt nor 'custom: true' "
+    "is set in app.rest.auth. Hint: in each section named, configure 'jwt', or set "
+    "'custom: true' and bind an Authenticator in an installer; list loom.rest.E001 under "
+    "checks.silenced only when a gateway in front authenticates every request of every API "
+    "named.\n"
+)
+_REST_W001 = (
+    "WARNING loom.rest.W001: the API publishes its schema through app.rest.docs_url. "
+    "Hint: set each of them to null in the deployed configuration.\n"
+)
+_TRIGGER_ERROR = "lambda.functions.events.trigger.job names 'Missing', which is no discovered Job"
+
+
+def _findings_of_every_kind(tmp_path: Path) -> Path:
+    """A configuration with an error, a warning, a silenced id, checked and skipped paths."""
+    rest = {**_UNAUTHENTICATED_APP["rest"], "docs_url": "/docs"}
+    document = {
+        "app": {**_UNAUTHENTICATED_APP, "rest": rest},
+        "observability": {"log": {"format": "json"}},
+        "checks": {"silenced": ["loom.cursors.E001"]},
+    }
+    return _write(tmp_path / "app.yaml", document)
+
+
+def _trigger_naming_no_job(tmp_path: Path) -> Path:
+    """A clean configuration whose event trigger names no job: ``check_triggers`` refuses it."""
+    trigger = {"source": "eventbridge", "job": "Missing", "identity": {"subject": "svc:x"}}
+    document = {"app": _SAFE_APP, "lambda": {"functions": {"events": {"trigger": trigger}}}}
+    return _write(tmp_path / "app.yaml", document)
+
+
+def _invalid_checks_section(tmp_path: Path) -> Path:
+    return _write(tmp_path / "app.yaml", {"app": _SAFE_APP, "checks": {"silence": []}})
+
+
+def _check(config: Path, *options: str) -> Any:
+    return runner.invoke(app, ["check", "--deploy", "--env", "production", *options, str(config)])
+
+
+class TestCheckDeployText:
+    def test_the_report_lists_every_kind_of_finding_in_order(self, tmp_path: Path) -> None:
+        result = _check(_findings_of_every_kind(tmp_path))
+
+        assert (result.exit_code, result.stderr) == (1, "")
+        assert result.stdout == (
+            "environment: production\n"
+            "checked: app.rest, observability.log\n"
+            "skipped: app.entry_points (not declared), stores (not declared), "
+            "stores.settings.cursors (not declared)\n"
+            "silenced: loom.cursors.E001\n" + _REST_E001 + _REST_W001 + "1 error(s), 1 warning(s)\n"
+        )
+
+    def test_a_refused_trigger_follows_the_printed_report_on_stderr(self, tmp_path: Path) -> None:
+        result = _check(_trigger_naming_no_job(tmp_path))
+
+        assert (result.exit_code, result.stderr) == (1, _TRIGGER_ERROR + "\n")
+        assert result.stdout == (
+            "environment: production\n"
+            "checked: app.rest\n"
+            "skipped: app.entry_points (not declared), observability.log (not declared), "
+            "stores (not declared), stores.settings.cursors (not declared)\n"
+            "0 error(s), 0 warning(s)\n"
+        )
+
+    def test_a_configuration_that_does_not_load_prints_only_its_error(self, tmp_path: Path) -> None:
+        result = _check(_invalid_checks_section(tmp_path))
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert result.stderr == (
+            "the checks section is invalid: Object contains unknown field `silence`\n"
+        )
+
+
+_GOLDEN_REPORT = """\
+{
+  "format_version": 1,
+  "environment": "production",
+  "checked": [
+    "app.rest",
+    "observability.log"
+  ],
+  "skipped": [
+    {
+      "path": "app.entry_points",
+      "reason": "not declared"
+    },
+    {
+      "path": "stores",
+      "reason": "not declared"
+    },
+    {
+      "path": "stores.settings.cursors",
+      "reason": "not declared"
+    }
+  ],
+  "silenced": [
+    "loom.cursors.E001"
+  ],
+  "results": [
+    {
+      "id": "loom.rest.E001",
+      "level": "error",
+      "message": "the API authenticates no caller: neither jwt nor 'custom: true' is set in app.rest.auth.",
+      "hint": "in each section named, configure 'jwt', or set 'custom: true' and bind an Authenticator in an installer; list loom.rest.E001 under checks.silenced only when a gateway in front authenticates every request of every API named."
+    },
+    {
+      "id": "loom.rest.W001",
+      "level": "warning",
+      "message": "the API publishes its schema through app.rest.docs_url.",
+      "hint": "set each of them to null in the deployed configuration."
+    }
+  ],
+  "errors": 1,
+  "warnings": 1,
+  "config_error": null
+}
+"""  # noqa: E501
+
+
+class TestCheckDeployJson:
+    def test_the_report_is_one_json_document_on_stdout(self, tmp_path: Path) -> None:
+        result = _check(_findings_of_every_kind(tmp_path), "--format", "json")
+
+        assert (result.exit_code, result.stderr) == (1, "")
+        assert result.stdout == _GOLDEN_REPORT
+
+    def test_a_report_without_errors_exits_zero(self, tmp_path: Path) -> None:
+        result = _check(_project(tmp_path), "--format", "json")
+
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["errors"] == 0
+
+    def test_a_refused_trigger_keeps_the_results_and_names_the_error(self, tmp_path: Path) -> None:
+        result = _check(_trigger_naming_no_job(tmp_path), "--format", "json")
+
+        document = json.loads(result.stdout)
+        assert (result.exit_code, result.stderr) == (1, "")
+        assert (document["environment"], document["checked"]) == ("production", ["app.rest"])
+        assert document["config_error"] == _TRIGGER_ERROR
+
+    def test_a_refused_trigger_keeps_the_findings_next_to_the_error(self, tmp_path: Path) -> None:
+        trigger = {"source": "eventbridge", "job": "Missing", "identity": {"subject": "svc:x"}}
+        config = _findings_of_every_kind(tmp_path)
+        document = {
+            **yaml.safe_load(config.read_text(encoding="utf-8")),
+            "lambda": {"functions": {"events": {"trigger": trigger}}},
+        }
+
+        result = _check(_write(config, document), "--format", "json")
+
+        report = json.loads(result.stdout)
+        assert result.exit_code == 1
+        assert [finding["id"] for finding in report["results"]] == [
+            "loom.rest.E001",
+            "loom.rest.W001",
+        ]
+        assert (report["errors"], report["warnings"]) == (1, 1)
+        assert report["config_error"] == _TRIGGER_ERROR
+
+    def test_the_format_name_ignores_case(self, tmp_path: Path) -> None:
+        result = _check(_findings_of_every_kind(tmp_path), "--format", "JSON")
+
+        assert result.stdout == _GOLDEN_REPORT
+
+    def test_a_configuration_that_does_not_load_is_a_document_with_its_error(
+        self, tmp_path: Path
+    ) -> None:
+        result = _check(_invalid_checks_section(tmp_path), "--format", "json")
+
+        assert (result.exit_code, result.stderr) == (1, "")
+        assert json.loads(result.stdout) == {
+            "format_version": 1,
+            "environment": None,
+            "checked": [],
+            "skipped": [],
+            "silenced": [],
+            "results": [],
+            "errors": 0,
+            "warnings": 0,
+            "config_error": "the checks section is invalid: "
+            "Object contains unknown field `silence`",
+        }
+
+    @pytest.mark.parametrize(
+        ("arguments", "refusal"),
+        [
+            (("check", "--format", "json"), "only deploy checks exist"),
+            (
+                ("check", "--deploy", "--format", "json", "--skip", "loom.rest"),
+                "matches no check set",
+            ),
+            (("check", "--deploy", "--format", "yaml"), "'yaml' is not one of"),
+        ],
+        ids=["without-deploy", "unknown-skip-path", "unknown-format"],
+    )
+    def test_a_usage_error_writes_no_json(
+        self, tmp_path: Path, arguments: tuple[str, ...], refusal: str
+    ) -> None:
+        config = _write(tmp_path / "app.yaml", {"app": _SAFE_APP})
+
+        result = runner.invoke(app, [*arguments, str(config)])
+
+        assert (result.exit_code, result.stdout) == (2, "")
+        assert refusal in result.stderr
+
+    def test_python_dash_m_runs_the_command(self, tmp_path: Path) -> None:
+        config = _findings_of_every_kind(tmp_path)
+
+        result = subprocess.run(
+            [sys.executable, "-m", "loom.cli", "check", "--deploy", "--format", "json"]
+            + ["--env", "production", str(config)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "PYTHONPATH": str(SRC)},
+        )
+
+        assert result.returncode == 1, result.stderr
+        assert result.stdout == _GOLDEN_REPORT

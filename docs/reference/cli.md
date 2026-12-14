@@ -53,3 +53,82 @@ worker or with metrics disabled.
 Any other server option (timeouts, TLS, proxy headers) is uvicorn's: run
 `uvicorn --lifespan on --factory loom.http.fastapi.app:create_app` with the same
 `LOOM_CONFIG_DIR` and `LOOM_ENV` variables.
+
+## `loom check`
+
+Runs the deploy checks of a configuration without starting the application, for
+CI; [Running the checks in CI](../getting-started/environments.md#running-the-checks-in-ci)
+explains what runs and when.
+
+```bash
+loom check --deploy --env production config/
+loom check --deploy --format json config/base.yaml config/production.yaml
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `CONFIG` (arguments) | `LOOM_CONFIG_DIR`, else `./config` | Files or directories, merged left to right. |
+| `--deploy` | off | Run the deploy checks; required, the only checks there are. |
+| `--env` | `LOOM_ENV` | Environment that picks the overlay. |
+| `--skip` | none | A configuration path whose checks to leave out, e.g. `app.rest`; repeatable. |
+| `--format` | `text` | `text` prints the report for people; `json` writes one document for tools. |
+
+The command exits with status `0` when no error remains, `1` when a check of
+level error fails or the configuration is refused, and `2` on a usage error:
+`--deploy` missing, an unknown `--env` or `--format`, or a `--skip` path that
+matches no check set and no declared key. Both formats exit with the same
+status.
+
+### `--format json`
+
+With `--format json`, stdout carries exactly one JSON object whenever the
+command exits with `0` or `1`; a usage error (status `2`) writes none, and an
+unexpected failure prints its traceback and no JSON. The object is:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `format_version` | int | `1`; it changes when the shape changes. |
+| `environment` | string or null | Environment of the loaded configuration; null when it did not load. |
+| `checked` | list of strings | Configuration paths whose checks ran. |
+| `skipped` | list of `{path, reason}` | Paths whose checks did not run; `reason` is `not declared` or `left out by the process`. |
+| `silenced` | list of strings | Ids listed under `checks.silenced`. |
+| `results` | list of `{id, level, message, hint}` | Every finding, in registration order of its check; `level` is `error` or `warning`. |
+| `errors` | int | How many results are errors. |
+| `warnings` | int | How many results are warnings. |
+| `config_error` | string or null | The configuration error that stopped the run, with the text the text format prints on stderr. |
+
+A configuration that does not load gives empty lists and its `config_error`.
+The event triggers of `lambda.functions` are checked after the deploy checks;
+when one is refused, the document keeps every result and adds the
+`config_error`.
+
+```json
+{
+  "format_version": 1,
+  "environment": "production",
+  "checked": ["app.rest"],
+  "skipped": [{"path": "stores", "reason": "not declared"}],
+  "silenced": [],
+  "results": [
+    {
+      "id": "loom.rest.W001",
+      "level": "warning",
+      "message": "the API publishes its schema through app.rest.docs_url.",
+      "hint": "set each of them to null in the deployed configuration."
+    }
+  ],
+  "errors": 0,
+  "warnings": 1,
+  "config_error": null
+}
+```
+
+## Running without the script
+
+`python -m loom.cli` runs the `loom` command, with the same arguments, where
+the `loom` script is not on the path:
+
+```bash
+python -m loom.cli check --deploy --format json config/
+```
+
