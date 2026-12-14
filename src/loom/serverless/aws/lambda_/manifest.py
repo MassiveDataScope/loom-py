@@ -15,6 +15,7 @@ import msgspec
 
 from loom.composition.project import Project
 from loom.core.config import ConfigError
+from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.config.resolver import fetched_name, referenced
@@ -34,7 +35,7 @@ from loom.serverless.aws.lambda_.functions import (
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
 from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
 
-MANIFEST_VERSION: Final = 3
+MANIFEST_VERSION: Final = 4
 """Version of the manifest's schema; a change a consumer must handle bumps it."""
 
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
@@ -204,7 +205,7 @@ class _ManifestBuilder:
         }
 
     def _http_event(self, name: str) -> dict[str, Any]:
-        """Publish the routes and authentication the HTTP function serves.
+        """Publish the routes and masked authentication the HTTP function serves.
 
         Each route says whether it is ``public``, as its declaration does, so a
         gateway authorizer can skip it.
@@ -221,7 +222,7 @@ class _ManifestBuilder:
                 }
                 for keyed in routes
             ],
-            "auth": self._project.config.raw(served.auth_section or "app.rest.auth"),
+            "auth": dump_config(served.written_auth(self._project.config)),
         }
 
     def _references(self, name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:

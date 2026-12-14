@@ -11,6 +11,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 
 from loom.core.config.errors import ConfigError
+from loom.core.config.keys import ConfigSection
 from loom.core.di.graph import KeyNode
 from loom.core.di.scope import Scope
 from loom.core.errors import InvalidValue
@@ -199,7 +200,7 @@ class ResolvedAuth:
                 without a validated ``aud`` any token signed by the same key
                 would be accepted as that verified caller.
         """
-        section = self.auth_section or "app.rest.auth"
+        section = self.auth_section or ConfigSection.APP_REST_AUTH
         if not self.authenticates:
             raise ConfigError(
                 f"{subject}: the endpoint requires a verified caller but '{section}' "

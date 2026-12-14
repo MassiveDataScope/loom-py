@@ -287,6 +287,26 @@ app:
         algorithms: [HS256]
 ```
 
+Use [detect-secrets](https://github.com/Yelp/detect-secrets) as a pre-commit
+hook to catch literal keys in YAML. `loom check` checks the configuration's
+shape. Startup verifies that the key resolves.
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: ["--baseline", ".secrets.baseline"]
+```
+
+Run `detect-secrets scan > .secrets.baseline` once, then review and commit the
+baseline. Placeholders such as `secret: ${oc.env:JWT_SECRET}` pass the scan.
+[Gitleaks](https://github.com/gitleaks/gitleaks) is an alternative that can
+also scan Git history. Both scanners miss a key written as a placeholder's
+fallback, so leave the fallback out of secret placeholders.
+
 ```yaml
       jwt:
         public_keys:                               # RS*, PS*, ES*, EdDSA

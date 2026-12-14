@@ -8,7 +8,9 @@ import warnings
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from loom.core.config import ConfigContext, ConfigError
+from loom.core.config import ConfigContext, ConfigError, ConfigSection
+from loom.core.config.loader import convert_section
+from loom.core.model.redaction import RedactedMap
 from loom.rest.discovery import RestRoutes
 from loom.serverless.aws.lambda_.functions import (
     HttpTrigger,
@@ -29,8 +31,24 @@ _SECTION = "lambda.functions"
 class HttpFunction:
     """What an HTTP function changes in the REST composition; nothing by default."""
 
-    auth_section: str | None = None
+    name: str | None = None
+    auth: RedactedMap | None = None
     select: InterfaceSelector | None = None
+
+    @property
+    def auth_section(self) -> str | None:
+        """Return the configuration path of the function's override, if declared."""
+        return None if self.auth is None else f"{_SECTION}.{self.name}.trigger.auth"
+
+    def written_auth(self, ctx: ConfigContext) -> RedactedMap | None:
+        """Return the effective auth as written, preserving an explicit empty override."""
+        if self.auth is not None:
+            return self.auth
+        section = ConfigSection.APP_REST_AUTH.value
+        written = ctx.raw(section)
+        if written is None:
+            return None
+        return convert_section(written, section, RedactedMap)
 
     @classmethod
     def from_config(
@@ -56,7 +74,8 @@ class HttpFunction:
                 f"{_SECTION}.{name} is a {source_of(trigger)} function, not an http one"
             )
         return cls(
-            auth_section=None if trigger.auth is None else f"{_SECTION}.{name}.trigger.auth",
+            name=name,
+            auth=trigger.auth,
             select=functools.partial(cls._served_by, functions, name),
         )
 

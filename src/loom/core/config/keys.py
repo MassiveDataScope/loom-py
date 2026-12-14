@@ -12,7 +12,7 @@ FASTAPI_ENTRY: Final = "fastapi"
 
 
 class ConfigSection(StrEnum):
-    """Top-level YAML section keys consumed by :func:`~loom.core.config.loader.section`.
+    """YAML section keys consumed by :func:`~loom.core.config.loader.section`.
 
     Using ``StrEnum`` keeps references typo-proof while remaining compatible
     with any API that expects plain ``str`` section identifiers.
@@ -24,6 +24,7 @@ class ConfigSection(StrEnum):
 
     APP = "app"
     APP_REST = "app.rest"
+    APP_REST_AUTH = "app.rest.auth"
     AI = "ai"
     AWS = "aws"
     CACHE = "cache"

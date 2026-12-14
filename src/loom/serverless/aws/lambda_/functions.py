@@ -11,7 +11,7 @@ declares for each event, invoked directly or through a ``queue``.
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
-from typing import Annotated, Any
+from typing import Annotated
 
 import msgspec
 
@@ -19,6 +19,8 @@ from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import convert_section
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX
+from loom.core.model import LoomFrozenStruct
+from loom.core.model.redaction import RedactedMap
 
 _SECTION = "lambda.functions"
 _RETRIES = ("maximum_retry_attempts", "maximum_event_age_s")
@@ -29,7 +31,7 @@ DEFAULT_MAXIMUM_EVENT_AGE_S = 21600
 
 
 class HttpTrigger(
-    msgspec.Struct,
+    LoomFrozenStruct,
     frozen=True,
     kw_only=True,
     forbid_unknown_fields=True,
@@ -42,7 +44,7 @@ class HttpTrigger(
     """
 
     interfaces: Annotated[tuple[str, ...], msgspec.Meta(min_length=1)]
-    auth: dict[str, Any] | None = None
+    auth: RedactedMap | None = None
 
 
 class QueueMapping(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):

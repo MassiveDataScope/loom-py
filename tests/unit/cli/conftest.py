@@ -4,13 +4,35 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 import uvicorn
+from omegaconf import OmegaConf
 
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
+
+
+@pytest.fixture
+def auth_canary() -> str:
+    """Return a literal that must stay inside the written auth configuration."""
+    return "manifest-auth-canary-6bdc290e4f1c"
+
+
+@pytest.fixture
+def literal_auth_config(project: Callable[[], Path], auth_section: str, auth_canary: str) -> Path:
+    """Write a deployment with a literal JWT key and every check enabled."""
+    path = project()
+    config = OmegaConf.load(path)
+    del config["checks"]
+    del config["stores"]["settings"]["cursors"]
+    jwt = OmegaConf.select(config, f"{auth_section}.jwt")
+    del jwt["secret_path"]
+    jwt["secret"] = auth_canary
+    OmegaConf.save(config, path)
+    return path
 
 
 class RecordingServer:

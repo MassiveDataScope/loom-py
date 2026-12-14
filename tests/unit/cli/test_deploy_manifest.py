@@ -6,18 +6,28 @@ import json
 import sys
 import uuid
 from collections.abc import Callable, Iterator
+from inspect import signature
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import msgspec
 import pytest
 import yaml
 from typer.testing import CliRunner
 
 from loom.cli.app import app
+from loom.composition.project import Project as LoomProject
 from loom.connections.aws.secrets import SecretsManagerResolver
 from loom.connections.aws.ssm import SsmResolver
+from loom.core.config import ConfigError
+from loom.core.config.convert import dump_config
 from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
+from loom.core.errors import InvalidType
+from loom.core.model.redaction import RedactedMap
+from loom.serverless.aws.lambda_.functions import HttpTrigger, declared_lambda
+from loom.serverless.aws.lambda_.interfaces import HttpFunction
+from loom.serverless.aws.lambda_.manifest import DeployManifest
 
 pytestmark = [
     pytest.mark.timeout(30),
@@ -228,7 +238,7 @@ def _expected() -> dict[str, Any]:
     app_auth = {
         "jwt": {
             "algorithms": ["HS256"],
-            "secret_path": "${secrets:/shop/jwt.path}",
+            "secret_path": "***",
             "audience": "shop-api",
             "issuer": "shop-idp",
         }
@@ -238,11 +248,11 @@ def _expected() -> dict[str, Any]:
             "algorithms": ["HS256"],
             "audience": "${ssm:/shop/admin-audience}",
             "issuer": "shop-idp",
-            "secret_path": "${secrets:/shop/admin-key}",
+            "secret_path": "***",
         }
     }
     return {
-        "manifest_version": 3,
+        "manifest_version": 4,
         "environment": "production",
         "handler": "entry.handler",
         "code_path": "src",
@@ -403,6 +413,13 @@ def _set(key: str, value: object) -> Edit:
 
 
 _JWT_SECRET = "app.rest.auth.jwt.secret_path"
+_APP_AUTH = "app.rest.auth"
+_TRIGGER_AUTH = "lambda.functions.admin.trigger.auth"
+_WRITTEN_AUTH_CASES = pytest.mark.parametrize(
+    ("auth_section", "function"),
+    [(_APP_AUTH, "public"), (_TRIGGER_AUTH, "admin")],
+    ids=["app", "function"],
+)
 _REST = "app.rest declarations"
 _WORKER_ONLY = ("--function", "worker")
 
@@ -413,6 +430,56 @@ class TestDeployManifest:
 
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout) == _expected()
+
+    @_WRITTEN_AUTH_CASES
+    def test_production_manifest_masks_literal_keys(
+        self, literal_auth_config: Path, function: str, auth_canary: str
+    ) -> None:
+        result = _manifest(literal_auth_config)
+
+        assert result.exit_code == 0, result.stderr
+        assert auth_canary not in result.output
+        assert "silenced:" not in result.stderr
+        assert (
+            json.loads(result.stdout)["functions"][function]["event"]["auth"]["jwt"]["secret"]
+            == "***"
+        )
+
+    @_WRITTEN_AUTH_CASES
+    def test_manifest_object_holds_masked_builtins(
+        self, literal_auth_config: Path, function: str
+    ) -> None:
+        manifest = DeployManifest.from_project(LoomProject.as_written(str(literal_auth_config)))
+        auth = manifest.functions[function].event["auth"]
+
+        assert type(auth) is dict
+        assert auth["jwt"]["secret"] == "***"
+
+    def test_empty_override_does_not_inherit_the_app_auth(self, project: Project) -> None:
+        path = project(_set(_TRIGGER_AUTH, {}))
+
+        manifest = DeployManifest.from_project(LoomProject.as_written(str(path)))
+
+        assert manifest.functions["admin"].event["auth"] == {}
+        assert manifest.functions["public"].event["auth"]["jwt"]["secret_path"] == "***"
+
+    def test_manifest_refuses_a_blank_app_key(self, project: Project) -> None:
+        result = _manifest(project(_set(f"{_APP_AUTH}.jwt.secret", "")))
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert _APP_AUTH in result.stderr
+        assert "a secret entry must not be empty" in result.stderr
+
+    def test_manifest_refuses_scalar_app_auth(self, project: Project, auth_canary: str) -> None:
+        path = project(_set(_APP_AUTH, auth_canary))
+        written = LoomProject.as_written(str(path))
+
+        with pytest.raises(
+            ConfigError, match=r"app\.rest\.auth.*Expected `object`, got `str`"
+        ) as error:
+            DeployManifest.from_project(written)
+
+        assert auth_canary not in str(error.value)
 
     def test_the_same_configuration_written_in_another_order_gives_the_same_bytes(
         self,
@@ -689,7 +756,7 @@ class TestDeployManifest:
         result = _manifest(project(_set("app.rest.docs_url", "/docs")))
 
         assert result.exit_code == 0, result.stderr
-        assert json.loads(result.stdout)["manifest_version"] == 3
+        assert json.loads(result.stdout)["manifest_version"] == 4
         assert "environment: production" in result.stderr
         assert "silenced: loom.cursors.E001" in result.stderr
         assert "WARNING loom.rest.W001" in result.stderr
@@ -710,6 +777,62 @@ class TestDeployManifest:
 
         assert result.exit_code == 0, result.stderr
         assert len(calls) == 1
+
+
+class TestWrittenLambdaAuth:
+    @pytest.mark.parametrize("auth_section", [_TRIGGER_AUTH], ids=["function"])
+    @pytest.mark.parametrize("display", [repr, str, dump_config], ids=["repr", "str", "dump"])
+    def test_lambda_config_displays_masked_keys(
+        self, literal_auth_config: Path, auth_canary: str, display: Callable[[object], object]
+    ) -> None:
+        config = declared_lambda(LoomProject.as_written(str(literal_auth_config)).config)
+
+        rendered = str(display(config))
+
+        assert auth_canary not in rendered
+        assert "***" in rendered
+
+    @pytest.mark.parametrize("auth_section", [_TRIGGER_AUTH], ids=["function"])
+    @pytest.mark.parametrize(
+        "encode", [msgspec.json.encode, msgspec.to_builtins], ids=["json", "builtins"]
+    )
+    def test_native_serialization_refuses_written_auth(
+        self, literal_auth_config: Path, auth_canary: str, encode: Callable[[object], object]
+    ) -> None:
+        config = declared_lambda(LoomProject.as_written(str(literal_auth_config)).config)
+
+        with pytest.raises(TypeError, match="RedactedMap") as error:
+            encode(config)
+
+        assert auth_canary not in str(error.value)
+
+    def test_config_decode_refuses_a_blank_trigger_key(
+        self, project: Project, auth_canary: str
+    ) -> None:
+        auth = {"jwt": {"secret": "", "secret_path": auth_canary}}
+        path = project(_set(_TRIGGER_AUTH, auth))
+
+        with pytest.raises(
+            ConfigError, match=r"a secret entry must not be empty.*trigger\.auth"
+        ) as error:
+            declared_lambda(LoomProject.as_written(str(path)).config)
+
+        assert auth_canary not in str(error.value)
+
+
+class TestHttpTrigger:
+    def test_direct_construction_refuses_an_unwrapped_auth_mapping(self, auth_canary: str) -> None:
+        raw_auth = {"jwt": {"secret": auth_canary}}
+
+        with pytest.raises(InvalidType, match="auth must be RedactedMap") as error:
+            HttpTrigger(interfaces=("OrdersInterface",), auth=cast(RedactedMap, raw_auth))
+
+        assert auth_canary not in str(error.value)
+
+
+class TestHttpFunction:
+    def test_auth_section_is_derived(self) -> None:
+        assert "auth_section" not in signature(HttpFunction).parameters
 
 
 class TestDefaultConfigDirectory:
