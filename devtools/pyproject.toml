@@ -1,0 +1,157 @@
+[project]
+name = "loom-devtools"
+dynamic = ["version", "dependencies"]
+description = "Development tools for coding agents that write code with loom-kernel: an MCP server and its index"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Source = "https://github.com/MassiveDataScope/loom-py"
+Documentation = "https://loom-py.readthedocs.io/en/latest/"
+Issues = "https://github.com/MassiveDataScope/loom-py/issues"
+
+[project.entry-points."loom.cli.commands"]
+devtools = "loom_devtools.cli:app"
+
+[build-system]
+requires = [
+    "hatchling>=1.24.0",
+    "hatch-vcs>=0.4.0",
+]
+build-backend = "hatchling.build"
+
+# The same version as loom-kernel, from the same tags: these two options are a
+# copy of the root pyproject's and change with it.
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.version.raw-options]
+root = ".."
+local_scheme = "no-local-version"
+git_describe_command = "git describe --dirty --tags --long --match v[0-9]*.[0-9]*.[0-9]*"
+
+# LoomPinHook writes the dependencies; IndexArtifactHook requires the index.
+[tool.hatch.metadata.hooks.custom]
+
+[tool.hatch.build.hooks.custom]
+
+[tool.hatch.build]
+# data/ ships the index and nothing else: an artifact is included even when
+# excluded, and a local index build can leave other databases next to it.
+exclude = ["src/loom_devtools/data/*"]
+artifacts = ["src/loom_devtools/data/loom-index.db"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/loom_devtools"]
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src",
+    "hatch_build.py",
+    "pyproject.toml",
+    "README.md",
+]
+
+# The license lives at the repository root. The sdist takes it from there; a
+# wheel built from the sdist finds it at its root, as a license file.
+[tool.hatch.build.targets.sdist.force-include]
+"../LICENSE" = "LICENSE"
+
+[tool.uv.sources]
+loom-kernel = { path = "..", editable = true }
+
+[dependency-groups]
+dev = [
+    "hatchling>=1.24.0",
+    "hatch-vcs>=0.4.0",
+    "mypy>=1.11.0,<2.0",
+    "poethepoet>=0.32,<1",
+    "pyright>=1.1.390,<2.0",
+    "pytest>=8.3.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.9.0,<1.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "."]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "I",
+    "UP",
+    "B",
+    "C4",
+    "SIM",
+    "TID251",
+]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"unittest.mock".msg = "Double a port of ours instead (clean-code testing.md §3)."
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+mypy_path = ["src"]
+files = ["src", "hatch_build.py"]
+
+[tool.pyright]
+pythonVersion = "3.11"
+venvPath = "."
+venv = ".venv"
+include = ["src", "hatch_build.py"]
+typeCheckingMode = "standard"
+
+# Its own options, so that pytest never reads the root's: those need
+# pytest-socket, pytest-timeout and pytest-env, which this environment lacks.
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = "-rfE"
+markers = [
+    "build: tests that build the distributions with uv; each takes seconds",
+]
+filterwarnings = [
+    "error::ResourceWarning",
+]
+
+[tool.coverage.run]
+source_pkgs = ["loom_devtools"]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+
+[tool.poe]
+verbosity = -1
+
+[tool.poe.tasks]
+lint = [
+    { cmd = "ruff check ." },
+    { cmd = "ruff format --check ." },
+]
+fmt = [
+    { cmd = "ruff format ." },
+    { cmd = "ruff check --fix ." },
+]
+test = "pytest -q -p no:cacheprovider --cov --cov-report=term-missing"
+
+[tool.poe.tasks.types]
+help = "mypy and pyright over src and the build hooks; any error fails"
+sequence = [
+    { cmd = "mypy --no-color-output" },
+    { cmd = "pyright" },
+]
