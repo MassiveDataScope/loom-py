@@ -1190,6 +1190,9 @@
 
 ## ✨ Features
 
+- **core:** A `ConfiguredInstaller` section that is absent or `null` decodes as an empty
+  mapping, so it may be left out when every field of `settings_type` has a default; a required
+  field still fails at start-up and in `loom check`, naming the field.
 - **http:** `loom.http.fastapi.app.create_app` takes `installed=`, the entry points
   plugins and discovery resolve from, as `loom.composition.create_app` does.
 - **rest:** an interface can be a template. A class that leaves the model as a
