@@ -1,0 +1,162 @@
+"""The documentation split into sections by heading, each with a stable slug."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from loom_devtools.index_build.docs_corpus import DocsCorpus, DocSection
+
+FIXTURE_DOCS = Path(__file__).resolve().parents[1] / "fixtures" / "docs"
+REPOSITORY_DOCS = Path(__file__).resolve().parents[3] / "docs"
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+@pytest.fixture(scope="module")
+def docs(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The fixture documentation committed to a fresh repository, next to pages git does not track.
+
+    ``guides/untracked.md`` is not added and ``guides/ignored.md`` is in ``.gitignore``.
+    """
+    repo = tmp_path_factory.mktemp("repo")
+    docs = repo / "docs"
+    shutil.copytree(FIXTURE_DOCS, docs)
+    (repo / ".gitignore").write_text("docs/guides/ignored.md\n", encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", "-A")
+    for name in ("untracked", "ignored"):
+        (docs / "guides" / f"{name}.md").write_text(f"# {name}\n\nNot versioned.\n", "utf-8")
+    return docs
+
+
+@pytest.fixture(scope="module")
+def corpus(docs: Path) -> DocsCorpus:
+    """The sections of the fixture documentation."""
+    return DocsCorpus.read(docs)
+
+
+def _section(corpus: DocsCorpus, slug: str) -> DocSection:
+    (section,) = (section for section in corpus.sections if section.slug == slug)
+    return section
+
+
+class TestDocsCorpusPages:
+    def test_reads_markdown_and_restructuredtext_pages(self, corpus: DocsCorpus) -> None:
+        assert {section.slug.split("#")[0] for section in corpus.sections} == {
+            "guides/fences.md",
+            "guides/jobs.md",
+            "guides/setup.md",
+            "reference/checks.rst",
+            "reference/generated.rst",
+        }
+
+    def test_skips_what_conf_py_excludes_and_underscore_directories(
+        self, corpus: DocsCorpus
+    ) -> None:
+        pages = {section.slug.split("#")[0] for section in corpus.sections}
+
+        assert pages.isdisjoint({"guides/old.md", "drafts/idea.md", "_static/note.md"})
+
+    def test_skips_pages_git_does_not_track(self, corpus: DocsCorpus) -> None:
+        pages = {section.slug.split("#")[0] for section in corpus.sections}
+
+        assert pages.isdisjoint({"guides/untracked.md", "guides/ignored.md"})
+
+
+class TestDocsCorpusMarkdown:
+    def test_splits_a_page_by_its_first_three_heading_levels(self, corpus: DocsCorpus) -> None:
+        sections = [s for s in corpus.sections if s.slug.startswith("guides/jobs.md")]
+
+        assert [(s.slug, s.level, s.heading) for s in sections] == [
+            ("guides/jobs.md#jobs", 1, "Jobs"),
+            ("guides/jobs.md#retry-policy", 2, "Retry policy"),
+            ("guides/jobs.md#retry-policy-1", 2, "Retry policy"),
+            (
+                "guides/jobs.md#back-off-backoffdelay--jitter",
+                3,
+                "Back-off: `Backoff.delay` & jitter",
+            ),
+        ]
+
+    def test_a_repeated_anchor_takes_the_first_free_suffix(self, corpus: DocsCorpus) -> None:
+        sections = [s for s in corpus.sections if s.slug.startswith("guides/setup.md")]
+
+        assert [s.slug.removeprefix("guides/setup.md#") for s in sections] == [
+            "setup-guide",
+            "setup",
+            "setup-1",
+            "setup-1-1",
+            "setup-2",
+        ]
+
+    def test_fences_open_and_close_as_in_commonmark(self, corpus: DocsCorpus) -> None:
+        sections = [s for s in corpus.sections if s.slug.startswith("guides/fences.md")]
+
+        assert [s.heading for s in sections] == [
+            "Fences",
+            "After the code block",
+            "After the tilde fence",
+        ]
+
+    def test_every_section_knows_its_page_title(self, corpus: DocsCorpus) -> None:
+        section = _section(corpus, "guides/jobs.md#back-off-backoffdelay--jitter")
+
+        assert section.page_title == "Jobs"
+
+    def test_a_fenced_comment_and_a_deeper_heading_stay_in_the_body(
+        self, corpus: DocsCorpus
+    ) -> None:
+        section = _section(corpus, "guides/jobs.md#retry-policy")
+
+        assert section.body == (
+            "A job retries three times.\n\n```bash\n# not a heading: a shell comment\n"
+            "loom jobs run\n```\n\n#### Deep detail\n\nStays in the retry policy section."
+        )
+
+
+class TestDocsCorpusRestructuredText:
+    def test_levels_follow_the_order_in_which_adornments_appear(self, corpus: DocsCorpus) -> None:
+        sections = [s for s in corpus.sections if s.slug.startswith("reference/checks.rst")]
+
+        assert [(s.slug, s.level, s.heading) for s in sections] == [
+            ("reference/checks.rst#checks", 1, "Checks"),
+            ("reference/checks.rst#loom-rest-e001", 2, "loom.rest.E001"),
+            ("reference/checks.rst#details", 3, "Details"),
+            ("reference/checks.rst#loom-config-w001", 2, "loom.config.W001"),
+        ]
+
+    def test_a_table_border_and_a_deeper_heading_stay_in_the_body(self, corpus: DocsCorpus) -> None:
+        section = _section(corpus, "reference/checks.rst#loom-rest-e001")
+
+        assert section.body == (
+            "The REST section is invalid.\n\n======  ======\nid      level\n"
+            "======  ======\nE001    error\n======  ======"
+        )
+
+    def test_an_indented_underline_is_not_a_heading(self, corpus: DocsCorpus) -> None:
+        section = _section(corpus, "reference/checks.rst#loom-config-w001")
+
+        assert section.body.endswith(".. code-block:: python\n\n   title\n   -----")
+
+    def test_a_byte_order_mark_does_not_hide_the_title(self, corpus: DocsCorpus) -> None:
+        section = _section(corpus, "reference/generated.rst#loom-ai-a2a")
+
+        assert section.heading == "loom.ai.a2a"
+
+
+class TestDocsCorpusOfTheRepository:
+    def test_slugs_are_unique(self) -> None:
+        slugs = [section.slug for section in DocsCorpus.read(REPOSITORY_DOCS).sections]
+
+        assert len(slugs) == len(set(slugs))
+
+    def test_leaves_out_the_excluded_architecture_directory(self) -> None:
+        sections = DocsCorpus.read(REPOSITORY_DOCS).sections
+
+        assert not [s.slug for s in sections if s.slug.startswith("architecture/")]
