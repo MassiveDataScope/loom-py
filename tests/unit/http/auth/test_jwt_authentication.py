@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 import jwt as pyjwt
 import msgspec
 import pytest
@@ -14,10 +15,10 @@ import pytest
 from loom.core.config import ConfigContext
 from loom.core.config.convert import dump_config
 from loom.core.config.errors import ConfigError
-from loom.core.model.redaction import Secret
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
 from loom.http.auth.jwt import JwtAuthenticator
-from loom.http.auth.keys import JwtAlgorithm
+from loom.http.auth.keys import JwtAlgorithm, Key
+from loom.testing import make
 from loom.testing.jwt_auth import TEST_AUDIENCE, JwtTestAuth
 from tests.helpers.extras import without_extra
 from tests.unit.http.auth.doubles import Bearer, JwtGet
@@ -50,31 +51,15 @@ class TestJwtConfigValidation:
         [("app.rest.auth", RestAuthConfig), ("app.rest.auth.jwt", JwtAuthConfig)],
         ids=["auth", "jwt"],
     )
-    def test_a_removed_exclude_paths_key_is_refused_at_startup(
+    def test_an_unknown_auth_setting_is_refused_at_startup(
         self,
         section: str,
         config_type: type[RestAuthConfig | JwtAuthConfig],
-        secret_file: SecretFile,
     ) -> None:
-        """An old YAML still naming ``exclude_paths`` fails rather than opening nothing."""
-        ctx = ConfigContext.from_dict(
-            {
-                "app": {
-                    "rest": {
-                        "auth": {
-                            "exclude_paths": ["/health"],
-                            "jwt": {
-                                "secret_path": secret_file(),
-                                "algorithms": ["HS256"],
-                                "exclude_paths": ["/health"],
-                            },
-                        }
-                    }
-                }
-            }
-        )
+        unknown = {"unexpected": True}
+        ctx = ConfigContext.from_dict({"app": {"rest": {"auth": {**unknown, "jwt": unknown}}}})
 
-        with pytest.raises(ConfigError, match="exclude_paths"):
+        with pytest.raises(ConfigError, match="unexpected"):
             ctx.section(section, config_type)
 
     @pytest.mark.parametrize(
@@ -130,12 +115,14 @@ class TestJwtConfigValidation:
 
 
 class TestJwtRequestAuthentication:
-    def test_valid_token_passes_and_publishes_the_identity(
-        self, hmac_config: HmacConfig, jwt_get: JwtGet, sign: SignToken
+    def test_valid_token_passes(self, authenticated_response: httpx.Response) -> None:
+        assert authenticated_response.status_code == 200
+
+    def test_valid_token_publishes_the_identity(
+        self, authenticated_response: httpx.Response
     ) -> None:
         """A valid HS256 token reaches the route as an identity, not as raw claims."""
-        response = jwt_get(hmac_config(), f"Bearer {sign()}")
-        assert (response.status_code, response.json()["subject"]) == (200, "user-1")
+        assert authenticated_response.json()["subject"] == "user-1"
 
     @pytest.mark.parametrize(
         ("verifying", "signing"),
@@ -230,34 +217,35 @@ class TestJwtConfigHidesTheSecret:
         """The released ``secret_path`` form keeps the value out of the struct entirely."""
         assert jwt_auth.secret not in shown(hmac_config())
 
-    def test_the_loaded_key_holds_the_secret_out_of_its_repr(
-        self, hmac_config: HmacConfig, jwt_auth: JwtTestAuth
+    def test_the_loaded_key_holds_the_secret(
+        self, loaded_hmac_key: Key | None, jwt_auth: JwtTestAuth
     ) -> None:
-        key = hmac_config().keyring().pick(None)
+        assert getattr(loaded_hmac_key, "material", None) == jwt_auth.secret
 
-        assert (getattr(key, "material", None), jwt_auth.secret in repr(key)) == (
-            jwt_auth.secret,
-            False,
-        )
+    def test_the_loaded_key_hides_the_secret_in_its_repr(
+        self, loaded_hmac_key: Key | None, jwt_auth: JwtTestAuth
+    ) -> None:
+        assert jwt_auth.secret not in repr(loaded_hmac_key)
 
     @pytest.mark.parametrize(
         "shown", [repr, lambda config: str(dump_config(config))], ids=["repr", "dump"]
     )
     def test_a_secret_in_the_config_is_masked(
-        self, shown: Callable[[JwtAuthConfig], str], jwt_auth: JwtTestAuth
+        self,
+        shown: Callable[[JwtAuthConfig], str],
+        inline_secret_config: JwtAuthConfig,
+        jwt_auth: JwtTestAuth,
     ) -> None:
-        config = JwtAuthConfig(secret=Secret(jwt_auth.secret), algorithms=(JwtAlgorithm.HS256,))
+        assert jwt_auth.secret not in shown(inline_secret_config)
 
-        assert jwt_auth.secret not in shown(config)
-
-    @pytest.mark.parametrize("encode", [msgspec.json.encode, msgspec.to_builtins])
+    @pytest.mark.parametrize(
+        "encode", [msgspec.json.encode, msgspec.to_builtins], ids=["json", "builtins"]
+    )
     def test_an_encoder_that_does_not_know_the_secret_refuses_it(
-        self, encode: Callable[[object], object], jwt_auth: JwtTestAuth
+        self, encode: Callable[[object], object], inline_secret_config: JwtAuthConfig
     ) -> None:
-        config = JwtAuthConfig(secret=Secret(jwt_auth.secret), algorithms=(JwtAlgorithm.HS256,))
-
         with pytest.raises(TypeError, match="type Secret is unsupported"):
-            encode(config)
+            encode(inline_secret_config)
 
     def test_a_secret_given_as_plain_text_is_refused(self, jwt_auth: JwtTestAuth) -> None:
         with pytest.raises(TypeError, match="secret must be Secret"):
@@ -265,8 +253,10 @@ class TestJwtConfigHidesTheSecret:
 
     def test_an_unreadable_secret_path_chains_no_os_error(self, tmp_path: Path) -> None:
         """``from None`` matters: an ``OSError`` in a chained traceback would print the path."""
-        config = JwtAuthConfig(
-            secret_path=str(tmp_path / "absent.key"), algorithms=(JwtAlgorithm.HS256,)
+        config = make(
+            JwtAuthConfig,
+            secret_path=str(tmp_path / "absent.key"),
+            algorithms=(JwtAlgorithm.HS256,),
         )
 
         with pytest.raises(ConfigError, match="FileNotFoundError") as caught:

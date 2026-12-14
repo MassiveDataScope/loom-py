@@ -354,7 +354,18 @@ class JwtKeyMaterial:
         no DER parser accepts, so it is never mistaken for one.
         """
         der = _base64_bytes("".join(self.text.split()))
-        return der is not None and any(_attempt(load, der) is not None for load in _der_loaders())
+        if der is None:
+            return False
+
+        from cryptography import x509  # noqa: PLC0415
+        from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
+
+        loaders = (
+            serialization.load_der_public_key,
+            _load_der_private,
+            x509.load_der_x509_certificate,
+        )
+        return any(_attempt(load, der) is not None for load in loaders)
 
 
 _ALGORITHM_KEY_KIND: Final[Mapping[str, str]] = {
@@ -427,17 +438,6 @@ def _base64_bytes(text: str) -> bytes | None:
     if not _URLSAFE_BASE64.fullmatch(padded):
         return None
     return base64.urlsafe_b64decode(padded)
-
-
-def _der_loaders() -> tuple[Any, ...]:
-    from cryptography import x509  # noqa: PLC0415
-    from cryptography.hazmat.primitives import serialization  # noqa: PLC0415
-
-    return (
-        serialization.load_der_public_key,
-        _load_der_private,
-        x509.load_der_x509_certificate,
-    )
 
 
 def _load_der_private(der: bytes) -> object:

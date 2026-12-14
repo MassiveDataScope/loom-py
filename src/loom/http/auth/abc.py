@@ -119,8 +119,9 @@ class Authenticator(AuthenticationMechanism, Protocol):
         ignored. A refusal can supply a different value
         through :class:`InvalidCredentials`.
 
-        RFC 9470 defines a Bearer challenge for asking an already authenticated
-        caller to step up, so that challenge is built independently.
+        Step-up challenges for already authenticated callers use OAuth Bearer
+        only (RFC 9470). Loom builds those challenges independently of this
+        property.
         """
         ...
 

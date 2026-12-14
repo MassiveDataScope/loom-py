@@ -183,16 +183,29 @@ class JwtAuthenticator:
     def _attributes(self, claims: Mapping[str, Any]) -> dict[str, str]:
         """Project the caller-describing claims onto identity attributes.
 
-        Only string-valued custom claims cross: structured claims would smuggle
-        unverifiable shapes into a domain value object, and the registered
-        claims and the roles claim describe the token rather than the caller.
+        Only string-valued custom claims cross. Namespaced claims take
+        precedence over plain claims, and neither can set Loom attributes.
         """
         crossing = {
             name: value
             for name, value in claims.items()
             if name not in self._excluded_claims and isinstance(value, str)
         }
-        return _unreserved(_unprefixed(crossing))
+        namespaced = {
+            name.removeprefix(ATTRIBUTE_CLAIM_PREFIX): value
+            for name, value in crossing.items()
+            if name.startswith(ATTRIBUTE_CLAIM_PREFIX)
+        }
+        plain = {
+            name: value
+            for name, value in crossing.items()
+            if not name.startswith(ATTRIBUTE_CLAIM_PREFIX)
+        }
+        return {
+            name: value
+            for name, value in {**plain, **namespaced}.items()
+            if not name.startswith(RESERVED_ATTRIBUTE_PREFIX)
+        }
 
     def _roles(self, claims: Mapping[str, Any]) -> tuple[str, ...]:
         """The roles the configured claim grants; none when no roles claim is configured."""
@@ -231,27 +244,3 @@ def _roles_from_claim(value: Any) -> tuple[str, ...]:
 def _is_role(item: Any) -> bool:
     """A non-empty string: the only shape a role takes."""
     return isinstance(item, str) and bool(item)
-
-
-def _unprefixed(crossing: Mapping[str, str]) -> dict[str, str]:
-    """Strip the attribute prefix, letting a namespaced claim win over a plain one."""
-    namespaced = {
-        name.removeprefix(ATTRIBUTE_CLAIM_PREFIX): value
-        for name, value in crossing.items()
-        if name.startswith(ATTRIBUTE_CLAIM_PREFIX)
-    }
-    plain = {
-        name: value
-        for name, value in crossing.items()
-        if not name.startswith(ATTRIBUTE_CLAIM_PREFIX)
-    }
-    return {**plain, **namespaced}
-
-
-def _unreserved(attributes: Mapping[str, str]) -> dict[str, str]:
-    """Drop loom's own attributes (a delegation, for one): a token never sets them."""
-    return {
-        name: value
-        for name, value in attributes.items()
-        if not name.startswith(RESERVED_ATTRIBUTE_PREFIX)
-    }
