@@ -283,7 +283,7 @@ The first applicable row determines the answer.
 | UTF-8 and JSON grammar | `-32700` with `id: null` for invalid UTF-8 anywhere in the body, malformed JSON, or an escaped unpaired surrogate anywhere in the body. The JSON decoder rejects unpaired surrogates, including in unused fields. |
 | Object and readable ID | `-32600` with `id: null` for a non-object body or an unreadable ID. |
 | JSON-RPC envelope | `-32600` with the readable ID if `jsonrpc` is other than `"2.0"`, `method` is absent or is not a string, or `id` is absent or null. A valid ID is a string or integer. |
-| Method name | `-32601` for unknown names, including ``, `tasks/list`, and `SendMessage`. Recognized methods the endpoint cannot serve return the error above without reading `params`. |
+| Method name | `-32601` for unknown names, including `""`, `tasks/list`, and `SendMessage`. Recognized methods the endpoint cannot serve return the error above without reading `params`. |
 | Message shape | `-32602` if the message is not admitted by the installed A2A 0.3 SDK model. The reason quotes the first invalid path, at most three levels below `params`, and omits the input value. |
 | Task | `-32001` for a non-empty `taskId`. |
 | Thread | `-32602` for a `contextId` longer than 128 characters. |
