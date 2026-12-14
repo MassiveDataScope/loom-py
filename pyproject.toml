@@ -594,6 +594,9 @@ markers = [
     "spark: tests that need the Spark session; set by tests/unit/etl/conftest.py, run in the Spark lane",
     "live: tests that call a real model provider; skipped without credentials",
 ]
+filterwarnings = [
+    "error::ResourceWarning",
+]
 
 [tool.pytest_env]
 POLARS_MAX_THREADS = "1"
