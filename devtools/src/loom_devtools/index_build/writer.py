@@ -186,13 +186,13 @@ class _IndexTables:
                 module,
                 definition.signature,
                 definition.docstring,
-                definition.requires_extra,
+                definition.definition_extra,
             ),
         )
         self._connection.executemany(
-            f"INSERT INTO {SYMBOL_NAMES_TABLE} (qualified_name, symbol_id, module) "
-            "VALUES (?, ?, ?)",
-            ((name.qualified_name, symbol_id, name.module) for name in names),
+            f"INSERT INTO {SYMBOL_NAMES_TABLE} (qualified_name, symbol_id, module, requires_extra) "
+            "VALUES (?, ?, ?, ?)",
+            ((name.qualified_name, symbol_id, name.module, name.requires_extra) for name in names),
         )
         self._connection.execute(
             f"INSERT INTO {SYMBOLS_FTS_TABLE} (rowid, names, signature, docstring) "

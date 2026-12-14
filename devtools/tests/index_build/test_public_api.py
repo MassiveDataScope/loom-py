@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import ast
+import sys
 import textwrap
 import tomllib
+from collections.abc import Iterator, Sequence
+from importlib.metadata import packages_distributions
 from pathlib import Path
 
 import pytest
@@ -17,7 +21,7 @@ from loom_devtools.index_build.public_api import (
     PublicSymbol,
     SymbolKind,
 )
-from loom_devtools.index_build.source import LoomSource
+from loom_devtools.index_build.source import LoomSource, SourceModule
 
 REPOSITORY = Path(__file__).resolve().parents[3]
 
@@ -43,6 +47,79 @@ def checkout(tmp_path: Path) -> _Checkout:
     checkout = _Checkout(tmp_path)
     checkout.write("loom/__init__.py")
     return checkout
+
+
+class _ThirdPartyImports:
+    """The third-party modules a loom module imports at run time, outside loom's core.
+
+    Core means a module that a distribution of ``[project] dependencies`` of the
+    root pyproject installs, as this environment's metadata maps it; a module no
+    installed distribution provides counts as third party. Only statements at
+    module level and in top-level ``if`` bodies are read, not ``if TYPE_CHECKING:``
+    ones, nor imports inside ``try`` blocks or functions.
+    """
+
+    def __init__(self, source: LoomSource) -> None:
+        pyproject = tomllib.loads((REPOSITORY / "pyproject.toml").read_text(encoding="utf-8"))
+        core = {
+            _distribution_key(requirement) for requirement in pyproject["project"]["dependencies"]
+        }
+        self._core_modules = {
+            module
+            for module, distributions in packages_distributions().items()
+            if any(_distribution_key(name) in core for name in distributions)
+        }
+        self._source = source
+
+    def reached_from(self, package: SourceModule) -> set[str]:
+        """What *package* imports, and what the loom modules it imports import: one level."""
+        found: set[str] = set()
+        for imported in self._runtime_imports(package):
+            if imported == "loom" or imported.startswith("loom."):
+                module = self._source.module(imported)
+                found |= set() if module is None else self._third_party(module)
+            elif self._is_third_party(imported):
+                found.add(imported.partition(".")[0])
+        return found
+
+    def _third_party(self, module: SourceModule) -> set[str]:
+        return {
+            imported.partition(".")[0]
+            for imported in self._runtime_imports(module)
+            if self._is_third_party(imported)
+        }
+
+    def _is_third_party(self, imported: str) -> bool:
+        top = imported.partition(".")[0]
+        loom_or_standard = top == "loom" or top in sys.stdlib_module_names
+        return not loom_or_standard and top not in self._core_modules
+
+    def _runtime_imports(self, module: SourceModule) -> Iterator[str]:
+        for statement in _runtime_statements(module.tree.body):
+            match statement:
+                case ast.Import(names=aliases):
+                    yield from (alias.name for alias in aliases)
+                case ast.ImportFrom(names=[first, *_] as aliases):
+                    imported, _name = module.imports[first.asname or first.name]
+                    yield imported
+                    yield from (f"{imported}.{alias.name}" for alias in aliases)
+
+
+def _runtime_statements(body: Sequence[ast.stmt]) -> Iterator[ast.stmt]:
+    for statement in body:
+        if not isinstance(statement, ast.If):
+            yield statement
+            continue
+        if "TYPE_CHECKING" not in ast.unparse(statement.test):
+            yield from _runtime_statements(statement.body)
+        yield from _runtime_statements(statement.orelse)
+
+
+def _distribution_key(requirement: str) -> str:
+    name = requirement.split(";")[0].split("[")[0]
+    for separator in "<>=!~ ":
+        name = name.split(separator)[0]
+    return name.strip().lower().replace("_", "-")
 
 
 @pytest.fixture(scope="module")
@@ -417,6 +494,30 @@ class TestPublicApiReexports:
 
         assert sorted(symbols) == ["loom.other.helper", "loom.pkg.Engine"]
 
+    def test_a_reexport_requires_the_extra_of_its_exporter(self, checkout: _Checkout) -> None:
+        checkout.write(
+            "loom/core/loader.py",
+            'def load() -> None:\n    import_optional("loom.island", extra="island-extra")\n',
+        )
+        checkout.write("loom/core/thing.py", "class Thing:\n    def use(self) -> None: ...\n")
+        checkout.write(
+            "loom/island/__init__.py",
+            'from loom.core.thing import Thing\n\n__all__ = ["Thing"]\n',
+        )
+
+        symbols = checkout.symbols()
+
+        assert {
+            name: (symbol.requires_extra, symbol.definition_extra)
+            for name, symbol in symbols.items()
+            if "Thing" in name
+        } == {
+            "loom.core.thing.Thing": (None, None),
+            "loom.core.thing.Thing.use": (None, None),
+            "loom.island.Thing": ("island-extra", None),
+            "loom.island.Thing.use": ("island-extra", None),
+        }
+
     def test_a_reexport_describes_its_definition(self, checkout: _Checkout) -> None:
         checkout.write(
             "loom/core/loader.py",
@@ -436,6 +537,7 @@ class TestPublicApiReexports:
             docstring="Runs.",
             requires_extra="island-extra",
             defined_in="loom.island._engine.Engine",
+            definition_extra="island-extra",
         )
 
 
@@ -498,7 +600,12 @@ class TestPublicApiOnThisRepository:
     ) -> None:
         descriptions: dict[str, set[tuple[object, ...]]] = {}
         for symbol in real_api.values():
-            description = (symbol.kind, symbol.signature, symbol.docstring, symbol.requires_extra)
+            description = (
+                symbol.kind,
+                symbol.signature,
+                symbol.docstring,
+                symbol.definition_extra,
+            )
             descriptions.setdefault(symbol.defined_in, set()).add(description)
 
         assert [name for name, found in descriptions.items() if len(found) > 1] == []
@@ -536,6 +643,12 @@ class TestPublicApiOnThisRepository:
             ("loom.ai.engines.pydantic_ai.extras.a2a.build_a2a_http_client", "ai-a2a"),
             ("loom.ai.engines.pydantic_ai.providers.bedrock.MODEL_CLASS", "ai-bedrock"),
             ("loom.ai.engines.pydantic_ai.extras.mcp.RequestHookAuth", None),
+            ("loom.etl.LineageConfig", "etl-polars"),
+            ("loom.etl.engines.spark.engine.SparkEtlEngine", "etl-spark"),
+            ("loom.etl.OtelConfig", "etl-polars"),
+            ("loom.core.config.observability.OtelConfig", None),
+            ("loom.ai.execution.McpSession", "ai-pydantic"),
+            ("loom.ai.abc.McpSession", None),
         ],
         ids=[
             "declared island",
@@ -545,9 +658,34 @@ class TestPublicApiOnThisRepository:
             "a2a",
             "provider",
             "mcp",
+            "etl root",
+            "spark",
+            "etl reexport",
+            "its core definition",
+            "ai execution reexport",
+            "its ai definition",
         ],
     )
     def test_requires_the_extra_of_its_island(
         self, real_api: dict[str, PublicSymbol], qualified_name: str, extra: str | None
     ) -> None:
         assert real_api[qualified_name].requires_extra == extra
+
+    def test_a_package_importing_a_non_core_distribution_requires_an_extra(self) -> None:
+        source = LoomSource.read(REPOSITORY)
+        extras = ExtraDeclarations.read(source)
+        imports = _ThirdPartyImports(source)
+        source_root = REPOSITORY / "src"
+        package_names = {
+            ".".join(path.parent.relative_to(source_root).parts)
+            for path in (source_root / "loom").rglob("__init__.py")
+        }
+        packages = [m for m in source.modules if m.is_public and m.name in package_names]
+
+        uncovered = {
+            package.name: sorted(imports.reached_from(package))
+            for package in packages
+            if extras.extra_of(package.name) is None and imports.reached_from(package)
+        }
+
+        assert uncovered == {}

@@ -32,6 +32,7 @@ VARIABLE_SIGNATURE_LIMIT: Final = 300
 FALLBACK_EXTRAS: Final[Mapping[str, str | None]] = MappingProxyType(
     {
         "loom.ai.engines.pydantic_ai": "ai-pydantic",
+        "loom.ai.execution": "ai-pydantic",
         "loom.ai.engines.pydantic_ai.extras.a2a": "ai-a2a",
         # Trap: loom loads this island with extra "mcp", which the root pyproject does
         # not define, so no extra installs it; ai-pydantic would be a false answer.
@@ -44,9 +45,8 @@ FALLBACK_EXTRAS: Final[Mapping[str, str | None]] = MappingProxyType(
         "loom.ai.engines.pydantic_ai.providers.typesafe": "ai-typesafe",
         "loom.celery": "celery",
         "loom.cli": "cli",
-        "loom.etl.engines.polars": "etl-polars",
+        "loom.etl": "etl-polars",
         "loom.etl.engines.spark": "etl-spark",
-        "loom.etl.testing": "etl-polars",
         "loom.http.fastapi": "rest",
         "loom.prefect": "prefect",
         "loom.pytest_isolation": "testing",
@@ -87,9 +87,12 @@ class PublicSymbol:
         module: Dotted name of the public module the path goes through.
         signature: The definition line, rebuilt from the source.
         docstring: The definition's docstring, cut at :data:`DOCSTRING_LIMIT`, or ``None``.
-        requires_extra: The loom extra the defining module needs, or ``None``.
+        requires_extra: The loom extra importing it by this path needs, or ``None``:
+            the exporting module's for a re-export when it has one, else the
+            defining module's.
         defined_in: Qualified name of the definition, private or not; equal to
             *qualified_name* for a definition, and the path CodeGraph knows.
+        definition_extra: The loom extra the defining module needs, or ``None``.
     """
 
     qualified_name: str
@@ -99,10 +102,20 @@ class PublicSymbol:
     docstring: str | None
     requires_extra: str | None
     defined_in: str
+    definition_extra: str | None
 
-    def with_public_name(self, qualified_name: str, module: str) -> PublicSymbol:
-        """This definition, re-exported as *qualified_name* by *module*."""
-        return replace(self, qualified_name=qualified_name, module=module)
+    def with_public_name(
+        self, qualified_name: str, module: str, module_extra: str | None
+    ) -> PublicSymbol:
+        """This definition, re-exported as *qualified_name* by *module*, which needs *module_extra*.
+
+        The re-export needs the exporter's extra when it has one: importing the
+        path imports the exporter. Otherwise the definition's.
+        """
+        requires_extra = self.definition_extra if module_extra is None else module_extra
+        return replace(
+            self, qualified_name=qualified_name, module=module, requires_extra=requires_extra
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,7 +167,8 @@ class PublicApi:
     definition's own name is private.
 
     Every symbol sharing a ``defined_in`` carries the same definition (kind,
-    signature, docstring, extra), so a writer can store it once.
+    signature, docstring), so a writer can store it once; ``requires_extra``
+    belongs to the path and may differ between them.
     """
 
     symbols: tuple[PublicSymbol, ...]
@@ -179,7 +193,10 @@ class PublicApi:
                 symbols.setdefault(symbol.qualified_name, symbol)
         for module in public_modules:
             for public_name, defining, defined_name in source.exports_of(module):
-                for symbol in definitions[defining].reexported(defined_name, module, public_name):
+                exported = definitions[defining].reexported(
+                    defined_name, module, public_name, extras.extra_of(module.name)
+                )
+                for symbol in exported:
                     symbols.setdefault(symbol.qualified_name, symbol)
         return cls(tuple(symbols[name] for name in sorted(symbols)))
 
@@ -213,6 +230,7 @@ class _ModuleDefinitions:
                     docstring=None if docstring is None else docstring[:DOCSTRING_LIMIT],
                     requires_extra=requires_extra,
                     defined_in=qualified_name,
+                    definition_extra=requires_extra,
                 )
             )
         return cls(module, {name: tuple(group) for name, group in groups.items()})
@@ -224,14 +242,17 @@ class _ModuleDefinitions:
                 yield from group
 
     def reexported(
-        self, name: str, exporter: SourceModule, public_name: str
+        self, name: str, exporter: SourceModule, public_name: str, exporter_extra: str | None
     ) -> Iterator[PublicSymbol]:
-        """The definition *name* and its members, as *exporter* exposes it: *public_name*."""
+        """The definition *name* and its members, as *exporter* exposes it: *public_name*.
+
+        *exporter_extra* is the extra *exporter* needs, or ``None``.
+        """
         defined = f"{self.module.name}.{name}"
         public = f"{exporter.name}.{public_name}"
         for symbol in self.by_name.get(name, ()):
             qualified_name = public + symbol.qualified_name[len(defined) :]
-            yield symbol.with_public_name(qualified_name, exporter.name)
+            yield symbol.with_public_name(qualified_name, exporter.name, exporter_extra)
 
 
 _Definition = tuple[str, SymbolKind, ast.stmt, str | None]

@@ -80,7 +80,7 @@ SELECT kind, name, total FROM related WHERE position <= :per_kind ORDER BY kind,
 
 
 _SEARCH_SYMBOLS: Final = f"""SELECT principal.qualified_name, symbol.kind, principal.module,
-    symbol.signature, symbol.docstring, symbol.requires_extra
+    symbol.signature, symbol.docstring, principal.requires_extra
 FROM {SYMBOLS_FTS_TABLE}
 JOIN {SYMBOLS_TABLE} AS symbol ON symbol.id = {SYMBOLS_FTS_TABLE}.rowid
 JOIN {_principal_name_join("symbol.id")}
@@ -136,7 +136,7 @@ class SymbolMatch:
         module: The public module *name* goes through.
         signature: Its signature as written.
         summary: The first line of its docstring, if it has one.
-        requires_extra: The loom-kernel extra its module needs, if any.
+        requires_extra: The loom-kernel extra importing it by *name* needs, if any.
     """
 
     name: str
@@ -174,7 +174,8 @@ class SymbolDefinition:
         module: The public module *name* goes through.
         signature: Its signature as written.
         docstring: Its docstring, if it has one.
-        requires_extra: The loom-kernel extra its module needs, if any.
+        requires_extra: The loom-kernel extra importing it needs, if any: by the
+            public name asked for, else by *name*.
         outgoing: What it extends, instantiates and calls, by kind.
         incoming: What extends, instantiates and calls it, by kind.
     """
@@ -330,34 +331,39 @@ class DevtoolsIndex:
         )
 
     def symbol(self, qualified_name: str) -> SymbolDefinition | None:
-        """The definition *qualified_name*, a public name or where it is defined, or ``None``."""
+        """The definition *qualified_name*, a public name or where it is defined, or ``None``.
+
+        Its ``requires_extra`` is that of *qualified_name* when it is a public
+        name, else that of the principal name.
+        """
         with _IndexFile.connect(self.path) as index_file:
             found = index_file.first(
-                f"SELECT id, defined_in, kind, signature, docstring, requires_extra "
+                f"SELECT id, defined_in, kind, signature, docstring "
                 f"FROM {SYMBOLS_TABLE} WHERE defined_in = :name OR id = ("
                 f"SELECT symbol_id FROM {SYMBOL_NAMES_TABLE} WHERE qualified_name = :name)",
                 {"name": qualified_name},
             )
             if found is None:
                 return None
-            symbol_id, defined_in, kind, signature, docstring, requires_extra = found
+            symbol_id, defined_in, kind, signature, docstring = found
             names = index_file.rows(
-                f"SELECT qualified_name, module FROM {SYMBOL_NAMES_TABLE} "
+                f"SELECT qualified_name, module, requires_extra FROM {SYMBOL_NAMES_TABLE} "
                 f"WHERE symbol_id = ? ORDER BY {_NAME_ORDER}",
                 (symbol_id,),
             )
             outgoing = index_file.related(_OUTGOING, symbol_id)
             incoming = index_file.related(_INCOMING, symbol_id)
-        (name, module), *_ = names
+        (name, module, principal_extra), *_ = names
+        extra_by_name = {each: extra for each, _, extra in names}
         return SymbolDefinition(
             name=name,
-            names=tuple(each for each, _ in names),
+            names=tuple(each for each, _, _ in names),
             defined_in=defined_in,
             kind=kind,
             module=module,
             signature=signature,
             docstring=docstring,
-            requires_extra=requires_extra,
+            requires_extra=extra_by_name.get(qualified_name, principal_extra),
             outgoing=outgoing,
             incoming=incoming,
         )

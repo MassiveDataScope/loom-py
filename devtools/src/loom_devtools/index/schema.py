@@ -51,7 +51,8 @@ TABLES_DDL: Final = (
     f"""CREATE TABLE {SYMBOL_NAMES_TABLE} (
         qualified_name TEXT PRIMARY KEY,
         symbol_id INTEGER NOT NULL REFERENCES {SYMBOLS_TABLE} (id),
-        module TEXT NOT NULL
+        module TEXT NOT NULL,
+        requires_extra TEXT
     ) WITHOUT ROWID""",
     f"CREATE INDEX symbol_names_by_symbol ON {SYMBOL_NAMES_TABLE} (symbol_id)",
     f"CREATE VIRTUAL TABLE {SYMBOLS_FTS_TABLE} USING fts5(names, signature, docstring, content='')",
@@ -98,9 +99,11 @@ TABLES_DDL: Final = (
 """Every table of the index, in creation order.
 
 - ``symbols``: one row per definition, public or a private one that a public
-  path re-exports. ``module`` is the module that defines it.
+  path re-exports. ``module`` is the module that defines it, and
+  ``requires_extra`` the extra that module needs.
 - ``symbol_names``: every public path, pointing to its definition; ``module``
-  is the public module the path goes through.
+  is the public module the path goes through, and ``requires_extra`` the extra
+  importing by that path needs: the exporter's for a re-export when it has one.
 - ``symbols_fts``: one row per definition (``rowid`` = ``symbols.id``), with
   its public names, separated by spaces, its signature and its docstring.
   Contentless: it matches and ranks, but its columns read as ``NULL``.

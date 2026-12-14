@@ -71,6 +71,14 @@ def _small_index() -> SmallIndex:
         kind="variable",
         docstring="The create_app factory: create_app, create_app and create_app again.",
     )
+    index.add_symbol(
+        "loom.core.config.observability.OtelConfig",
+        ["loom.core.config.observability.OtelConfig", "loom.etl.OtelConfig"],
+        kind="class",
+        signature="class OtelConfig",
+        docstring="Where traces go.",
+        name_extras={"loom.etl.OtelConfig": "etl-polars"},
+    )
     for twin in ("loom.b.twin", "loom.a.twin"):
         index.add_symbol(twin, [twin], docstring="A twin.")
     index.add_relation(into_history, target, "extends")
@@ -249,6 +257,11 @@ class TestSearchSymbols:
             requires_extra="etl",
         )
 
+    def test_a_match_needs_the_extra_of_its_principal_name(self, index: DevtoolsIndex) -> None:
+        match = index.search_symbols("OtelConfig", limit=1)[0]
+
+        assert (match.name, match.requires_extra) == ("loom.etl.OtelConfig", "etl-polars")
+
     def test_ties_are_ordered_by_name(self, index: DevtoolsIndex) -> None:
         matches = index.search_symbols("twin")
 
@@ -313,6 +326,22 @@ class TestSymbol:
 
         assert definition is not None
         assert (definition.docstring, definition.requires_extra) == (_INTO_HISTORY_DOC, "etl")
+
+    @pytest.mark.parametrize(
+        ("asked", "extra"),
+        [
+            ("loom.core.config.observability.OtelConfig", None),
+            ("loom.etl.OtelConfig", "etl-polars"),
+        ],
+        ids=["core path", "etl path"],
+    )
+    def test_it_needs_the_extra_of_the_name_asked_for(
+        self, index: DevtoolsIndex, asked: str, extra: str | None
+    ) -> None:
+        definition = index.symbol(asked)
+
+        assert definition is not None
+        assert definition.requires_extra == extra
 
     def test_relations_name_the_other_end_by_its_public_name(self, index: DevtoolsIndex) -> None:
         definition = index.symbol("loom.etl.IntoHistory")

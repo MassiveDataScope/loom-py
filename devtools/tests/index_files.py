@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,8 +62,12 @@ class SmallIndex:
         signature: str = "",
         docstring: str | None = None,
         requires_extra: str | None = None,
+        name_extras: Mapping[str, str | None] | None = None,
     ) -> int:
-        """Add a definition with its public *names*; returns its id."""
+        """Add a definition with its public *names*; returns its id.
+
+        Each name needs *requires_extra*, the definition's, unless *name_extras* gives its own.
+        """
         self._symbol_count += 1
         symbol_id = self._symbol_count
         module = defined_in.rpartition(".")[0]
@@ -79,10 +83,11 @@ class SmallIndex:
         )
         for name in names:
             self._add(
-                f"INSERT INTO {SYMBOL_NAMES_TABLE} VALUES (?, ?, ?)",
+                f"INSERT INTO {SYMBOL_NAMES_TABLE} VALUES (?, ?, ?, ?)",
                 name,
                 symbol_id,
                 name.rpartition(".")[0],
+                (name_extras or {}).get(name, requires_extra),
             )
         self._add(
             f"INSERT INTO {SYMBOLS_FTS_TABLE} (rowid, names, signature, docstring) "

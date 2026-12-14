@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -258,3 +259,39 @@ class TestIndexWriterFile:
 
         assert [each.name for each in tmp_path.iterdir()] == ["loom-index.db"]
         assert path.read_text(encoding="utf-8") == "previous"
+
+
+class TestIndexWriterExtras:
+    def test_a_public_name_keeps_its_own_extra_and_the_definition_its_own(
+        self, tmp_path: Path
+    ) -> None:
+        checkout = tmp_path / "checkout"
+        for relative, text in {
+            "loom/__init__.py": "",
+            "loom/core/loader.py": (
+                'def load() -> None:\n    import_optional("loom.island", extra="island-extra")\n'
+            ),
+            "loom/core/thing.py": "class Thing: ...\n",
+            "loom/island/__init__.py": 'from loom.core.thing import Thing\n\n__all__ = ["Thing"]\n',
+        }.items():
+            path = checkout / "src" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        source = LoomSource.read(checkout)
+        contents = replace(
+            _contents(), source=source, api=PublicApi.read(checkout, source), relations=()
+        )
+        path = tmp_path / "loom-index.db"
+
+        IndexWriter(path).write(contents)
+
+        assert _rows(
+            path,
+            "SELECT symbol_names.qualified_name, symbol_names.requires_extra, "
+            "symbols.requires_extra FROM symbol_names "
+            "JOIN symbols ON symbols.id = symbol_names.symbol_id "
+            "WHERE symbols.defined_in = 'loom.core.thing.Thing' ORDER BY 1",
+        ) == [
+            ("loom.core.thing.Thing", None, None),
+            ("loom.island.Thing", "island-extra", None),
+        ]
