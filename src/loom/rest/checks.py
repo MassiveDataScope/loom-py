@@ -18,6 +18,12 @@ Each ``auth`` that ``E001`` reads is judged.
 
 ``loom.rest.E004``: an ``auth`` section selects both mechanisms.
 
+``loom.rest.W002``: a served route answers without credentials and changes
+state. It reads the routes the REST declarations serve: at ``loom check``,
+every served API the configuration deploys, read as start-up reads them, so a
+declaration start-up would refuse fails the check; at start-up, the routes the
+process selected.
+
 All read the keys as written and resolve no placeholder, so
 ``loom check --deploy`` runs them in CI without the application's secrets. A
 value given by a placeholder is judged as written: ``jwt`` must be a literal
@@ -29,17 +35,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Self
 
-from loom.core.checks import CheckSet, Finding
-from loom.core.config.keys import ConfigSection
+from loom.core.checks import CheckRun, CheckScope, CheckSet, Finding
+from loom.core.config.keys import FASTAPI_ENTRY, ConfigSection
 from loom.http.auth.config import RestAuthConfig
+from loom.rest.discovery import RestRoutes
+from loom.rest.selection import RouteSelection, UncomposableDeclaration
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
-
-CHECKS: Final = CheckSet()
-"""Checks of ``app.rest``, run when the process serves HTTP or declares that section."""
+    from loom.rest.discovery import InterfaceSelector
 
 _AREA: Final = "loom.rest"
 
@@ -58,8 +64,82 @@ ISSUER_CHECK: Final = f"{_AREA}.E003"
 SELECTOR_CONFLICT_CHECK: Final = f"{_AREA}.E004"
 """Id of the check refusing two mechanisms selected in the same auth section."""
 
+PUBLIC_WRITE_CHECK: Final = f"{_AREA}.W002"
+"""Id of the check warning that a served route changes state without credentials."""
+
 _AUTH_KEY = "app.rest.auth"
 _SCHEMA_KEYS = ("docs_url", "redoc_url", "openapi_url")
+_FUNCTIONS_KEY = f"{ConfigSection.LAMBDA}.functions"
+
+
+@dataclass(frozen=True, slots=True)
+class _ServedApi:
+    """One HTTP composition the configuration deploys, as written: where, and what it serves.
+
+    Attributes:
+        where: ``app.rest``, or the ``lambda.functions`` entry of an http function.
+        interfaces: The interface names the function lists; ``None`` serves every one.
+    """
+
+    where: str
+    interfaces: tuple[str, ...] | None
+
+    @classmethod
+    def written_in(cls, config: ConfigContext) -> tuple[Self, ...]:
+        """Every API the configuration serves, as written.
+
+        One serves every interface when ``app.entry`` is ``fastapi`` or no http
+        function is declared; then one per http function of ``lambda.functions``.
+        """
+        http = tuple(
+            cls(f"{_FUNCTIONS_KEY}.{name}", cls._listed(trigger.get("interfaces")))
+            for name, trigger in CheckScope.http_triggers(config).items()
+        )
+        if config.raw(f"{ConfigSection.APP}.entry") == FASTAPI_ENTRY or not http:
+            return (cls(ConfigSection.APP_REST, None), *http)
+        return http
+
+    @staticmethod
+    def _listed(written: object) -> tuple[str, ...]:
+        names = written if isinstance(written, list) else ()
+        return tuple(name for name in names if isinstance(name, str))
+
+    @property
+    def select(self) -> InterfaceSelector | None:
+        """Narrows the discovered interfaces to the listed ones; ``None`` serves every one.
+
+        The selector raises ConfigError when a listed name refers to no
+        interface, or to more than one.
+        """
+        if self.interfaces is None:
+            return None
+        listed = self.interfaces
+        where = f"{self.where}.trigger.interfaces"
+        return lambda named: tuple(
+            RestRoutes.named_interface(named, where, name) for name in listed
+        )
+
+    @classmethod
+    def selections(cls, run: CheckRun) -> tuple[object, ...]:
+        """The routes of every served API, read as start-up reads them.
+
+        Raises:
+            UncomposableDeclaration: A declaration or a selection start-up would refuse.
+            ConfigError: A package cannot be scanned, an http function names an
+                unknown or ambiguous interface, or a YAML interface or a disabled
+                route is malformed.
+        """
+        with UncomposableDeclaration.at(f"{ConfigSection.APP_REST} declarations"):
+            routes = RestRoutes(run)
+        selected: list[RouteSelection] = []
+        for served in cls.written_in(run.config):
+            with UncomposableDeclaration.at(served.where):
+                selected.append(routes.selection(served.select))
+        return tuple(selected)
+
+
+CHECKS: Final = CheckSet(prepare=_ServedApi.selections)
+"""Checks of ``app.rest``, run when the process serves HTTP or declares that section."""
 
 
 @CHECKS.register(AUTHENTICATION_CHECK)
@@ -108,10 +188,10 @@ class _AuthSection:
         function name holding a dot is judged like any other; its dotted key
         only names the section in findings.
         """
-        functions = config.raw(f"{ConfigSection.LAMBDA}.functions", {})
+        functions = config.raw(_FUNCTIONS_KEY, {})
         declared = functions.items() if isinstance(functions, dict) else ()
         written = [
-            (f"{ConfigSection.LAMBDA}.functions.{name}.trigger.auth", cls._trigger_auth(function))
+            (f"{_FUNCTIONS_KEY}.{name}.trigger.auth", cls._trigger_auth(function))
             for name, function in declared
         ]
         return [
@@ -187,4 +267,26 @@ def _auth_selectors_exclusive(config: ConfigContext) -> Finding | None:
     return Finding(
         message=f"{', '.join(conflicting)}: {RestAuthConfig.SELECTOR_CONFLICT}",
         hint=RestAuthConfig.SELECTOR_HINT,
+    )
+
+
+@CHECKS.register_run_check(PUBLIC_WRITE_CHECK)
+def _public_writes(run: CheckRun) -> Finding | None:
+    selections = run.prepared_for(CHECKS)
+    keys = sorted(
+        {
+            key
+            for selection in selections
+            if isinstance(selection, RouteSelection)
+            for key in selection.public_writes
+        }
+    )
+    if not keys:
+        return None
+    return Finding(
+        message=f"the API answers without credentials on {', '.join(k.label for k in keys)}.",
+        hint=(
+            f"remove 'public' from each route that changes state, or list {PUBLIC_WRITE_CHECK} "
+            "under checks.silenced when every one is meant to be public."
+        ),
     )

@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.symbols import qualified_name
+from loom.rest.discovery import RestRoutes
 from loom.serverless.aws.lambda_.functions import (
     HttpTrigger,
     LambdaFunction,
@@ -72,10 +72,15 @@ class HttpFunction:
             for owner, function in functions.items()
             if isinstance(function.trigger, HttpTrigger)
         }
-        for owner, interfaces in listed.items():
-            for interface in interfaces:
-                where = f"{_SECTION}.{owner}.trigger.interfaces"
-                cls._check_reference(where, interface, named.get(interface, ()))
+        served = {
+            owner: tuple(
+                RestRoutes.named_interface(
+                    named, f"{_SECTION}.{owner}.trigger.interfaces", interface
+                )
+                for interface in interfaces
+            )
+            for owner, interfaces in listed.items()
+        }
         unserved = sorted(
             set(named) - {interface for found in listed.values() for interface in found}
         )
@@ -83,17 +88,4 @@ class HttpFunction:
             warnings.warn(
                 f"No function of {_SECTION} serves {', '.join(unserved)}", UserWarning, stacklevel=2
             )
-        return tuple(named[interface][0] for interface in listed[name])
-
-    @staticmethod
-    def _check_reference(
-        where: str, interface: str, found: tuple[type[RestInterface[Any]], ...]
-    ) -> None:
-        if not found:
-            raise ConfigError(
-                f"{where} names {interface!r}: no discovered RestInterface "
-                "and no app.rest.interfaces key is called so"
-            )
-        if len(found) > 1:
-            origins = ", ".join(sorted(qualified_name(cls) for cls in found))
-            raise ConfigError(f"{where} names {interface!r}, which is ambiguous: {origins}")
+        return served[name]

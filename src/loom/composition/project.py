@@ -192,8 +192,8 @@ class Project:
 
     @functools.cached_property
     def checks(self) -> CheckRun:
-        """The deploy-check run of this composition."""
-        return CheckRun(self.config, self.installed, self.environment)
+        """The deploy-check run of this composition; its check sets read :attr:`discovered`."""
+        return CheckRun(self.config, self.installed, self.environment, scan=lambda: self.discovered)
 
     @functools.cached_property
     def discovered(self) -> AppComponents:

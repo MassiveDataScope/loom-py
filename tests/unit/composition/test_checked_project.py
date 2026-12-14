@@ -10,11 +10,12 @@ import yaml
 
 from loom.composition.checked import CheckedProject
 from loom.core.config import ConfigError
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from tests.helpers.composition import NO_DOCS
 from tests.helpers.deploy_checks import ONLY_BILLING
 
-_UNAUTHENTICATED = {
-    "app": {"name": "acme", "rest": {"docs_url": None, "redoc_url": None, "openapi_url": None}}
-}
+_UNAUTHENTICATED = {"app": {"name": "acme", "rest": NO_DOCS}}
+_UNSCANNABLE = {"name": "acme", "packages": ["acme_unscannable_pkg"], "rest": NO_DOCS}
 
 
 def _write(path: Path, document: Mapping[str, object]) -> str:
@@ -89,3 +90,37 @@ class TestProjectCheck:
 
         with pytest.raises(ConfigError, match=r"app\.code_path"):
             CheckedProject.load(config, environment="test")
+
+
+class TestCheckPrecedence:
+    @pytest.mark.parametrize(
+        ("sections", "match"),
+        [
+            pytest.param(
+                {"checks": {"silence": []}},
+                "the checks section is invalid",
+                id="checks-section",
+            ),
+            pytest.param(
+                {"app": {**_UNSCANNABLE, "version": 5}, "checks": {"silence": []}},
+                r"failed validation as 'AppConfig'.*\$\.version",
+                id="app-section-before-checks-section",
+            ),
+            pytest.param(
+                {},
+                "Cannot import discovered module 'acme_unscannable_pkg'",
+                id="finding-then-scan",
+            ),
+        ],
+    )
+    def test_the_first_refused_section_is_reported(
+        self,
+        tmp_path: Path,
+        installed: InstalledEntryPoints,
+        sections: Mapping[str, object],
+        match: str,
+    ) -> None:
+        config = _write(tmp_path / "app.yaml", {"app": _UNSCANNABLE, **sections})
+
+        with pytest.raises(ConfigError, match=match):
+            CheckedProject.load(config, environment="test", installed=installed)

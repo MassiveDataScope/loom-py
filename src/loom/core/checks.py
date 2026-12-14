@@ -29,7 +29,10 @@ The application factories call :meth:`CheckRun.enforce`, which runs the
 checks only in production and staging. ``loom check --deploy`` calls
 :meth:`CheckRun.run` through ``CheckedProject.load`` in any environment.
 A check that needs the installed entry points registers with
-:meth:`CheckSet.register_run_check` and receives the run.
+:meth:`CheckSet.register_run_check` and receives the run. A set whose checks
+read something once, such as the routes the REST declarations serve, names a
+preparer (``CheckSet(prepare=...)``); a process that already read it hands it
+over on its :class:`CheckScope`, so it is not read twice.
 An id listed under ``checks.silenced`` in the configuration does not run, and
 enforcing logs a warning naming every silenced id. This module's logger has
 its own WARNING level, so a quieter parent does not hide these warnings.
@@ -40,13 +43,13 @@ from __future__ import annotations
 import importlib
 import logging
 import re
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cached_property
 from itertools import groupby
 from operator import attrgetter
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import msgspec
 
@@ -55,12 +58,14 @@ from loom.core.config.errors import ConfigError
 from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION, ConfigSection
 from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.log_names import LogEvent, LogField, LogKey, ValueKind
 from loom.core.plugins.entrypoints import InstalledEntryPoints, MissingDependency
 
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
+
+    from loom.core.discovery.base import AppComponents
 
 _logger = logging.getLogger(__name__)
 _logger.setLevel(logging.WARNING)
@@ -147,6 +152,15 @@ DeployCheck = Callable[["ConfigContext"], Finding | None]
 RunCheck = Callable[["CheckRun"], Finding | None]
 """A check of the run, returning a :class:`Finding` or ``None``."""
 
+Prepare = Callable[["CheckRun"], tuple[object, ...]]
+"""What a check set reads once for its checks; it raises ConfigError when that does not compose."""
+
+
+class Scan(Protocol):
+    """Reads what the scan of ``app.packages`` found; it raises ConfigError when a package fails."""
+
+    def __call__(self) -> AppComponents: ...
+
 
 class SkipReason(StrEnum):
     """Why the deploy checks of a configuration path did not run."""
@@ -180,10 +194,13 @@ class CheckScope:
         required: Paths the process uses even when the configuration does not
             declare them: a FastAPI process serves ``app.rest`` with its defaults.
         excluded: Paths the process never uses: a worker serves no ``app.rest``.
+        prepared: By check set, what the process already read for that set's
+            checks, so its preparer does not read it again; empty for ``loom check``.
     """
 
     required: frozenset[str] = frozenset()
     excluded: frozenset[str] = frozenset()
+    prepared: Mapping[CheckSet, tuple[object, ...]] = field(default_factory=dict, compare=False)
 
     @classmethod
     def without_rest(cls) -> CheckScope:
@@ -202,19 +219,25 @@ class CheckScope:
             config: The configuration, read as written.
             excluded: Paths the caller leaves out.
         """
-        functions = config.raw(f"{ConfigSection.LAMBDA}.functions", {})
-        declared = functions.values() if isinstance(functions, dict) else ()
-        http_function = any(
-            isinstance(function, dict)
-            and isinstance(function.get("trigger"), dict)
-            and function["trigger"].get("source") == _HTTP_SOURCE
-            for function in declared
-        )
+        http_function = bool(cls.http_triggers(config))
         serves = config.raw(f"{ConfigSection.APP}.entry") == FASTAPI_ENTRY or http_function
         return cls(
             required=frozenset({ConfigSection.APP_REST}) if serves else frozenset(),
             excluded=frozenset(excluded),
         )
+
+    @staticmethod
+    def http_triggers(config: ConfigContext) -> dict[str, Mapping[str, Any]]:
+        """The trigger of each http function ``lambda.functions`` writes, by function name."""
+        functions = config.raw(f"{ConfigSection.LAMBDA}.functions", {})
+        declared = functions.items() if isinstance(functions, dict) else ()
+        return {
+            name: function["trigger"]
+            for name, function in declared
+            if isinstance(function, dict)
+            and isinstance(function.get("trigger"), dict)
+            and function["trigger"].get("source") == _HTTP_SOURCE
+        }
 
     def skip_reason(self, path: str, config: ConfigContext) -> SkipReason | None:
         """Say why the checks of *path* do not run.
@@ -238,10 +261,17 @@ UNSCOPED: Final = CheckScope()
 
 
 class CheckSet:
-    """Deploy checks by id, in registration order."""
+    """Deploy checks by id, in registration order.
 
-    def __init__(self) -> None:
+    Args:
+        prepare: Reads, once per run, what the checks of the set ask the run
+            for with :meth:`CheckRun.prepared_for`; it runs whether or not they
+            are silenced. ``None`` when the checks read nothing beforehand.
+    """
+
+    def __init__(self, *, prepare: Prepare | None = None) -> None:
         self._checks: dict[str, RunCheck] = {}
+        self.prepare = prepare
 
     def register_run_check(self, check_id: str) -> Callable[[RunCheck], RunCheck]:
         """Return a decorator registering a check that receives the run.
@@ -375,9 +405,10 @@ class DeployReport:
 
 @dataclass(frozen=True)
 class _Selection:
-    """The checks a run executes and the paths it checks or skips."""
+    """The checks a run executes, the sets they come from, and the paths it checks or skips."""
 
     checks: dict[str, RunCheck]
+    sets: tuple[CheckSet, ...]
     checked: tuple[str, ...]
     skipped: tuple[SkippedCheck, ...]
 
@@ -391,6 +422,7 @@ class _Selection:
             InvalidValue: When two sets register one check id.
         """
         checks: dict[str, RunCheck] = {}
+        used: list[CheckSet] = []
         checked: list[str] = []
         skipped: list[SkippedCheck] = []
         entries = (InstalledChecks(entry) for entry in run.installed.in_group(DEPLOY_CHECKS_GROUP))
@@ -402,9 +434,30 @@ class _Selection:
                 continue
             checked.append(path)
             for entry in sets:
-                entry.load().add_to(checks)
+                loaded = entry.load()
+                loaded.add_to(checks)
+                used.append(loaded)
         run.application.add_to(checks)
-        return cls(checks=checks, checked=tuple(checked), skipped=tuple(skipped))
+        used.append(run.application)
+        return cls(
+            checks=checks,
+            sets=tuple(dict.fromkeys(used)),
+            checked=tuple(checked),
+            skipped=tuple(skipped),
+        )
+
+    def prepared(self, run: CheckRun, scope: CheckScope) -> dict[CheckSet, tuple[object, ...]]:
+        """What each used set read: the scope's, else its preparer's.
+
+        Raises:
+            ConfigError: When a preparation is refused.
+        """
+        read = {
+            checks: checks.prepare(run)
+            for checks in self.sets
+            if checks.prepare is not None and checks not in scope.prepared
+        }
+        return {**read, **scope.prepared}
 
 
 class DeployCheckError(ConfigError):
@@ -489,12 +542,34 @@ class CheckRun:
         installed: The entry points supplying check sets. A hand-built set is the whole set.
         environment: The process environment, read by :meth:`enforce` and :meth:`enforces`.
         application: The application's own set, which always runs.
+        scan: Reads what the root's scan of ``app.packages`` found; ``None`` in
+            a root that scans none.
+        prepared: By check set, what was read for that set's checks; :meth:`run`
+            fills it before any check is called.
     """
 
     config: ConfigContext
     installed: InstalledEntryPoints
     environment: Environment
     application: CheckSet = DEPLOY_CHECKS
+    scan: Scan | None = field(default=None, compare=False)
+    prepared: Mapping[CheckSet, tuple[object, ...]] = field(default_factory=dict, compare=False)
+
+    @property
+    def discovered(self) -> AppComponents:
+        """What the root's scan found.
+
+        Raises:
+            InvalidUse: When the run belongs to a root that scans no package.
+            ConfigError: When a package cannot be scanned.
+        """
+        if self.scan is None:
+            raise InvalidUse("this deploy-check run belongs to a root that scans no package")
+        return self.scan()
+
+    def prepared_for(self, checks: CheckSet) -> tuple[object, ...]:
+        """What was read for *checks*; nothing when the set prepares nothing."""
+        return self.prepared.get(checks, ())
 
     @cached_property
     def _written(self) -> ChecksConfig:
@@ -515,18 +590,20 @@ class CheckRun:
 
         Raises:
             ConfigError: When the checks section, its modules or silenced ids are
-                invalid, or a used set needs a missing third-party module.
+                invalid, a used set needs a missing third-party module, or a
+                set's preparation is refused before any check is called.
             ModuleNotFoundError: When a used set misses a module of loom itself.
             InvalidValue: When two sets register one check id.
         """
         self._written.import_modules()
         silenced = self.silenced
         selection = _Selection.choose(self, scope)
+        judged = replace(self, prepared=selection.prepared(self, scope))
         results = tuple(
             CheckResult(id=check_id, message=finding.message, hint=finding.hint)
             for check_id, check in selection.checks.items()
             if check_id not in silenced
-            if (finding := check(self)) is not None
+            if (finding := check(judged)) is not None
         )
         return DeployReport(
             results=results,
@@ -591,7 +668,9 @@ __all__ = [
     "DeployReport",
     "Finding",
     "InstalledChecks",
+    "Prepare",
     "RunCheck",
+    "Scan",
     "SkipReason",
     "SkippedCheck",
     "deploy_check",

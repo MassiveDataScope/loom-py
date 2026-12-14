@@ -487,16 +487,18 @@ class TestPathParameters:
 
         assert str(raised.value) == refusal
 
-    def test_manifest_reports_the_same_declaration_fault(
-        self, refused_converter: tuple[str, str]
+    @pytest.mark.parametrize(
+        "command", [("deploy", "manifest"), ("check", "--deploy")], ids=["manifest", "check"]
+    )
+    def test_the_cli_reports_the_same_declaration_fault(
+        self, refused_converter: tuple[str, str], command: tuple[str, ...]
     ) -> None:
         config, refusal = refused_converter
 
-        result = CliRunner().invoke(app, ["deploy", "manifest", config])
+        result = CliRunner().invoke(app, [*command, config])
 
-        assert result.exit_code == 1
-        assert "app.rest declarations cannot be composed" in result.stderr
-        assert refusal in result.stderr
+        assert (result.exit_code, type(result.exception)) == (1, SystemExit)
+        assert f"app.rest declarations cannot be composed: {refusal}" in result.stderr
 
     @pytest.mark.parametrize(
         ("path", "url", "names"),

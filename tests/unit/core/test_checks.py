@@ -8,6 +8,7 @@ accepted on purpose, and the startup log says which ones they are.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass, replace
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
@@ -28,8 +29,9 @@ from loom.core.checks import (
 )
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
+from loom.core.discovery.base import AppComponents
 from loom.core.environment import Environment
-from loom.core.errors import InvalidValue
+from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.testing import make
 from tests.helpers.deploy_checks import (
@@ -39,6 +41,7 @@ from tests.helpers.deploy_checks import (
     REST_WITHOUT_ITS_MODULE,
     SHIPPING,
     UNLOADABLE_BILLING,
+    CheckCalls,
     DeployReportFactory,
     write_failing_check_module,
 )
@@ -46,8 +49,16 @@ from tests.helpers.installed import LoadedEntryPoint
 from tests.helpers.loggers import CapturedLog, CapturingHandler
 
 _ERROR_ID = "loom.sample.E001"
+_ORDERS_CHECK = "orders.W001"
+_ORDERS_UNREADABLE = ConfigError("the orders cannot be read")
 _WARNING_ID = "loom.sample.W001"
 _LOGGER = "loom.core.checks"
+
+
+@dataclass
+class _UnhashableScan:
+    def __call__(self) -> AppComponents:
+        return AppComponents.from_classes(())
 
 
 def _registry(*, error: bool = True, warning: bool = True) -> CheckSet:
@@ -434,6 +445,102 @@ class TestRunCheck:
         )
 
         assert report.results == ()
+
+
+class TestPreparedSets:
+    def test_a_set_prepares_though_its_checks_are_silenced_and_they_never_run(
+        self, deploy_report: DeployReportFactory, check_calls: CheckCalls
+    ) -> None:
+        orders = CheckSet(prepare=check_calls.preparer("prepare"))
+        orders.register_run_check(_ORDERS_CHECK)(check_calls.check("check"))
+        entry = LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, orders)
+
+        deploy_report(
+            _config(orders={}, checks={"silenced": [_ORDERS_CHECK]}),
+            installed=make(InstalledEntryPoints, entries=[entry]),
+        )
+
+        assert check_calls.calls == ["prepare"]
+
+    def test_what_the_scope_holds_for_a_set_is_not_read_again_and_its_neighbour_reads(
+        self, deploy_report: DeployReportFactory, check_calls: CheckCalls
+    ) -> None:
+        held = CheckSet(prepare=check_calls.preparer("held"))
+        read = CheckSet(prepare=check_calls.preparer("read"))
+        held.register_run_check("orders.W001")(
+            lambda run: Finding(message=repr(run.prepared_for(held)), hint="-")
+        )
+        read.register_run_check("orders.W002")(
+            lambda run: Finding(message=repr(run.prepared_for(read)), hint="-")
+        )
+        installed = make(
+            InstalledEntryPoints,
+            entries=[
+                LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, held),
+                LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, read),
+            ],
+        )
+
+        report = deploy_report(
+            _config(orders={}),
+            installed=installed,
+            scope=make(CheckScope, prepared={held: ("from the process",)}),
+        )
+
+        assert ([r.message for r in report.results], check_calls.calls) == (
+            ["('from the process',)", "('read',)"],
+            ["read"],
+        )
+
+    def test_a_refused_preparation_is_raised_before_any_check_is_called(
+        self, deploy_report: DeployReportFactory, check_calls: CheckCalls
+    ) -> None:
+        orders = CheckSet(prepare=check_calls.preparer("prepare", refusal=_ORDERS_UNREADABLE))
+        orders.register_run_check(_ORDERS_CHECK)(check_calls.check("orders"))
+        application = CheckSet()
+        application.register_run_check("acme.W001")(check_calls.check("application"))
+        entry = LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, orders)
+
+        with pytest.raises(ConfigError, match=str(_ORDERS_UNREADABLE)):
+            deploy_report(
+                _config(orders={}),
+                installed=make(InstalledEntryPoints, entries=[entry]),
+                application=application,
+            )
+
+        assert check_calls.calls == ["prepare"]
+
+    def test_a_run_without_a_scan_refuses_to_say_what_was_discovered(self) -> None:
+        run = make(CheckRun, config=_config(), installed=ONLY_BILLING, scan=None)
+
+        with pytest.raises(InvalidUse, match="scans no package"):
+            _ = run.discovered
+
+    @pytest.mark.parametrize(
+        "held",
+        [{"prepared": {CheckSet(): ("read",)}}, {"scan": _UnhashableScan()}],
+        ids=["prepared", "unhashable-scan"],
+    )
+    def test_a_run_is_hashable_whatever_was_prepared(self, held: dict[str, Any]) -> None:
+        run = make(CheckRun, config=_config(), installed=ONLY_BILLING)
+
+        assert (replace(run, **held), hash(replace(run, **held))) == (run, hash(run))
+
+    def test_a_set_used_under_two_paths_prepares_once(
+        self, deploy_report: DeployReportFactory, check_calls: CheckCalls
+    ) -> None:
+        orders = CheckSet(prepare=check_calls.preparer("prepare"))
+        installed = make(
+            InstalledEntryPoints,
+            entries=[
+                LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, orders),
+                LoadedEntryPoint("shipping", DEPLOY_CHECKS_GROUP, orders),
+            ],
+        )
+
+        deploy_report(_config(orders={}, shipping={}), installed=installed)
+
+        assert check_calls.calls == ["prepare"]
 
 
 class TestApplicationCheckModules:

@@ -27,7 +27,7 @@ from loom.core.concurrency import run_to_completion
 from loom.core.model import LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository.registry import repository_for
-from tests.helpers.deploy_checks import BILLING_WITHOUT_ITS_GATEWAY
+from tests.helpers.deploy_checks import BILLING_WITHOUT_ITS_GATEWAY, CheckCalls
 from tests.helpers.persistence import SessionManagerAt
 from tests.helpers.store_plugins import AUDIT_WITHOUT_ITS_DRIVER
 from tests.unit.core._doubles import RepositoryRegistrationFactory
@@ -84,6 +84,12 @@ class EntryOfADistribution(Protocol):
     """The ``entry_of_a_distribution`` fixture."""
 
     def __call__(self, entry: EntryPoint, *, name: str, requires: Sequence[str]) -> EntryPoint: ...
+
+
+@pytest.fixture
+def check_calls() -> CheckCalls:
+    """Checks and preparers that record when they run."""
+    return CheckCalls()
 
 
 @pytest.fixture

@@ -21,6 +21,7 @@ from loom.core.checks import ChecksEvent, DeployCheckError
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.config.overrides import load_application_config
+from loom.core.discovery.base import AppComponents
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.http.fastapi.app import create_app
@@ -29,6 +30,7 @@ from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import NO_DOCS, rest_check_ids, signed_cursors, write_project
 from tests.helpers.deploy_checks import DeployReportFactory, write_failing_check_module
 from tests.helpers.loggers import CapturedLog
+from tests.unit.rest.doubles import GET_USER, RestInterfaceFactory
 
 _CUSTOM_AUTH: dict[str, Any] = {**NO_DOCS, "auth": {"custom": True}}
 _PRODUCTION = "production"
@@ -97,21 +99,30 @@ class TestRestChecks:
         "auth", [{}, {"jwt": None}, {"custom": False}], ids=["empty", "null-jwt", "custom-false"]
     )
     def test_a_function_auth_replacing_the_api_one_with_none_fails_e001(
-        self, deploy_report: DeployReportFactory, auth: dict[str, Any]
+        self,
+        deploy_report: DeployReportFactory,
+        rest_interface: RestInterfaceFactory,
+        auth: dict[str, Any],
     ) -> None:
         functions = {
             "public": {"trigger": {"source": "http", "interfaces": ["Orders"]}},
             "admin": {"trigger": {"source": "http", "interfaces": ["Admin"], "auth": auth}},
         }
         document = {"app": {"rest": _CUSTOM_AUTH}, "lambda": {"functions": functions}}
+        served = (
+            rest_interface(GET_USER, prefix="/orders", name="Orders"),
+            rest_interface(GET_USER, prefix="/admin", name="Admin"),
+        )
 
-        report = deploy_report(ConfigContext.from_dict(document))
+        report = deploy_report(
+            ConfigContext.from_dict(document), scan=lambda: AppComponents.from_classes(served)
+        )
 
         (result,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
         assert result.message.endswith("is set in lambda.functions.admin.trigger.auth.")
 
     def test_a_function_auth_naming_a_mechanism_passes_e001(
-        self, deploy_report: DeployReportFactory
+        self, deploy_report: DeployReportFactory, rest_interface: RestInterfaceFactory
     ) -> None:
         trigger = {
             "source": "http",
@@ -120,8 +131,11 @@ class TestRestChecks:
         }
         functions = {"admin": {"trigger": trigger}}
         document = {"app": {"rest": _CUSTOM_AUTH}, "lambda": {"functions": functions}}
+        admin = rest_interface(GET_USER, prefix="/admin", name="Admin")
 
-        report = deploy_report(ConfigContext.from_dict(document))
+        report = deploy_report(
+            ConfigContext.from_dict(document), scan=lambda: AppComponents.from_classes((admin,))
+        )
 
         assert AUTHENTICATION_CHECK not in [r.id for r in report.results]
 
@@ -459,7 +473,9 @@ class TestAudienceAndIssuerChecks:
             == []
         )
 
-    def test_a_lambda_function_jwt_is_judged_too(self, deploy_report: DeployReportFactory) -> None:
+    def test_a_lambda_function_jwt_is_judged_too(
+        self, deploy_report: DeployReportFactory, rest_interface: RestInterfaceFactory
+    ) -> None:
         jwt = {"secret_path": "/k", "audience": "api", "issuer": "gw"}
         function = {
             "trigger": {
@@ -468,11 +484,11 @@ class TestAudienceAndIssuerChecks:
                 "auth": {"jwt": {"secret_path": "/k"}},
             }
         }
+        served = rest_interface(GET_USER, name="a")
 
-        ids = rest_check_ids(
+        assert rest_check_ids(
             deploy_report,
             {"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
+            scan=lambda: AppComponents.from_classes((served,)),
             **{"lambda": {"functions": {"f": function}}},
-        )
-
-        assert ids == [AUDIENCE_CHECK, ISSUER_CHECK]
+        ) == [AUDIENCE_CHECK, ISSUER_CHECK]

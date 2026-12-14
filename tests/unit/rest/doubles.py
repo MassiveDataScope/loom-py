@@ -7,7 +7,7 @@ from typing import Any, Protocol, TypedDict, Unpack
 
 from httpx2 import Response
 
-from loom.composition import Application
+from loom.composition import Application, Project
 from loom.core.identity import Identity
 from loom.core.model import JSON, BaseModel, Cardinality, ColumnField, RelationField
 from loom.core.use_case.use_case import UseCase
@@ -16,6 +16,7 @@ from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
 from loom.rest.config import RestInterfaceConfig
 from loom.rest.discovery import RestRoutes
 from loom.rest.model import DeclaredFields, PaginationMode, RestInterface, RestRoute
+from loom.testing import make
 
 
 class PaginationOptions(TypedDict, total=False):
@@ -134,6 +135,10 @@ class GetUserUseCase(UseCase[Any, str]):
         return "ok"
 
 
+GET_USER = make(RestRoute, use_case=GetUserUseCase, method="GET", path="")
+"""A route reading a user at the interface's prefix."""
+
+
 class ListUsersUseCase(UseCase[Any, str]):
     async def execute(self, **kwargs: Any) -> str:
         return "ok"
@@ -166,3 +171,15 @@ class ComposeRest(Protocol):
 
 RestrictedRecord = Callable[[str], tuple[type[BaseModel], type[RestInterface[Any]]]]
 """A model and its interface restricted to one capability."""
+
+
+class ServedProject(Protocol):
+    """The project of the ``served_apis`` application, its ``app`` and ``app.rest`` overridden."""
+
+    def __call__(
+        self,
+        *,
+        app: Mapping[str, Any] = ...,
+        rest: Mapping[str, Any] = ...,
+        **sections: Any,
+    ) -> Project: ...

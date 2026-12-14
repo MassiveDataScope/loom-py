@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Collection, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import msgspec
 
 from loom.composition import Project
+from loom.core.config.errors import ConfigError
 from loom.core.config.loader import convert_section
 from loom.core.discovery.base import AppComponents
 from loom.core.errors import InvalidUse
+from loom.core.symbols import qualified_name
 from loom.rest.config import (
     DisableRouteConfig,
     RestInterfaceConfig,
@@ -20,6 +22,9 @@ from loom.rest.config import (
 )
 from loom.rest.model import RestInterface
 from loom.rest.selection import RouteSelection, RouteSources
+
+if TYPE_CHECKING:
+    from loom.core.checks import CheckRun
 
 _INTERFACES_KEY = "app.rest.interfaces"
 _DISABLE_ROUTES_KEY = "app.rest.disable_routes"
@@ -59,8 +64,12 @@ class RestRoutes:
             YAML route brings also adds its persistible main model.
     """
 
-    def __init__(self, project: Project) -> None:
+    def __init__(self, source: Project | CheckRun) -> None:
         """Read every declared interface once, the Python and the YAML ones.
+
+        Args:
+            source: The project a composition starts from, or the deploy-check
+                run of ``loom check``; both give the configuration and the scan.
 
         Raises:
             RestInterfaceConfigError: A YAML interface is malformed.
@@ -72,11 +81,11 @@ class RestRoutes:
                 did not find, or as
                 :meth:`~loom.rest.model.RestInterface.refuse_faulty_definition`.
         """
-        self._project = project
+        self._config = source.config
         configured = {
             name: cfg.build_interface(name) for name, cfg in self._interface_config().items()
         }
-        discovered = project.discovered
+        discovered = source.discovered
         python = self._discover_interfaces(discovered)
         self._sources = RouteSources.from_interfaces(python=python, config=configured.values())
         self._by_name = self._interfaces_by_name(python, configured)
@@ -86,26 +95,59 @@ class RestRoutes:
         self._reject_autocrud_without_model()
 
     def select_routes(self, select_interfaces: InterfaceSelector | None = None) -> RouteSelection:
-        """Select the routes one composition exposes; ``app.rest.disable_routes`` hides some.
-
-        Args:
-            select_interfaces: Narrows the served interfaces; every one when ``None``.
+        """As :meth:`selection`, for a composition that starts.
 
         Raises:
             InvalidUse: Nothing is discovered.
-            RestInterfaceConfigError: A disabled route is malformed.
-            InterfaceCompilationError: As
-                :meth:`~loom.rest.selection.RouteSources.select_routes`.
+            RestInterfaceConfigError: As :meth:`selection`.
+            InterfaceCompilationError: As :meth:`selection`.
         """
         if not self.components.use_cases and not self.components.agent_specs:
             raise InvalidUse(
                 "Nothing discovered: no UseCase, no RestInterface and no agents. "
                 "Set app.packages or app.agents."
             )
+        return self.selection(select_interfaces)
+
+    def selection(self, select_interfaces: InterfaceSelector | None = None) -> RouteSelection:
+        """Select the routes one composition exposes, whatever was discovered.
+
+        ``app.rest.disable_routes`` hides some.
+
+        Args:
+            select_interfaces: Narrows the served interfaces; every one when ``None``.
+
+        Raises:
+            RestInterfaceConfigError: A disabled route is malformed.
+            InterfaceCompilationError: As
+                :meth:`~loom.rest.selection.RouteSources.select_routes`.
+        """
         served = None
         if select_interfaces is not None:
             served = frozenset(select_interfaces(self._by_name))
         return self._sources.select_routes(served, self._disabled_routes)
+
+    @staticmethod
+    def named_interface(
+        named: Mapping[str, tuple[type[RestInterface[Any]], ...]], where: str, name: str
+    ) -> type[RestInterface[Any]]:
+        """The interface *name* refers to.
+
+        Raises:
+            ConfigError: No interface, or more than one, is called *name*; the
+                message names *where*.
+        """
+        match named.get(name, ()):
+            case (interface,):
+                return interface
+            case ():
+                raise ConfigError(
+                    f"{where} names {name!r}: no discovered RestInterface "
+                    "and no app.rest.interfaces key is called so"
+                )
+            case found:
+                origins = ", ".join(sorted(qualified_name(cls) for cls in found))
+                raise ConfigError(f"{where} names {name!r}, which is ambiguous: {origins}")
 
     @staticmethod
     def _discover_interfaces(discovered: AppComponents) -> tuple[type[RestInterface[Any]], ...]:
@@ -122,7 +164,7 @@ class RestRoutes:
     def _interface_config(self) -> dict[str, RestInterfaceConfig]:
         """Validate and decode ``app.rest.interfaces`` without resolving REST auth."""
         raw = convert_section(
-            self._project.config.raw(_INTERFACES_KEY, {}), _INTERFACES_KEY, _RawInterfaces
+            self._config.raw(_INTERFACES_KEY, {}), _INTERFACES_KEY, _RawInterfaces
         )
         validate_interfaces_config(raw)
         return convert_section(raw, _INTERFACES_KEY, dict[str, RestInterfaceConfig])
@@ -131,7 +173,7 @@ class RestRoutes:
     def _disabled_routes(self) -> tuple[tuple[str, str], ...]:
         """Validate and decode ``app.rest.disable_routes`` once, as ``(method, path)`` pairs."""
         raw = convert_section(
-            self._project.config.raw(_DISABLE_ROUTES_KEY, ()),
+            self._config.raw(_DISABLE_ROUTES_KEY, ()),
             _DISABLE_ROUTES_KEY,
             _RawDisabledRoutes,
         )

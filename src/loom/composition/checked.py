@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,7 +10,7 @@ from typing import TextIO
 from loom.composition import phases
 from loom.composition.project import Project
 from loom.connections.resolvers import with_built_in_resolvers
-from loom.core.checks import CheckRun, CheckScope, DeployReport
+from loom.core.checks import CheckScope, DeployReport
 from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
 from loom.core.config.keys import INTERPOLATION
@@ -39,6 +38,8 @@ class CheckedProject:
         code_path: Application code directory, already on ``sys.path``.
         installed: The entry points the check sets were read from, shared by
             :attr:`project` and :meth:`startup_project`.
+        project: The :class:`Project` of the configuration as written, nothing
+            resolved and nothing observed; the deploy checks ran on it.
     """
 
     config: ConfigContext
@@ -47,6 +48,7 @@ class CheckedProject:
     config_root: Path
     code_path: Path
     installed: InstalledEntryPoints = field(compare=False, repr=False)
+    project: Project = field(compare=False, repr=False)
 
     @classmethod
     def load(
@@ -62,8 +64,9 @@ class CheckedProject:
         Composes nothing, connects to nothing, builds no observability and
         resolves no placeholder; loom's checks read keys as written. It applies
         the structural rules start-up applies: the ``app`` rules of
-        :meth:`AppConfig.reject_misdeclared` and the installed backend of every
-        declared store. ``app.code_path`` joins ``sys.path`` and ``checks.modules``
+        :meth:`AppConfig.reject_misdeclared`, the installed backend of every
+        declared store and, through the ``app.rest`` checks, the REST
+        declarations. ``app.code_path`` joins ``sys.path`` and ``checks.modules``
         import from it. The check packages installed under the
         ``loom.deploy_checks`` entry-point group run for the paths the
         configuration declares; ``app.rest`` always runs when ``app.entry`` is ``fastapi``.
@@ -87,8 +90,10 @@ class CheckedProject:
         Raises:
             ConfigError: When the configuration does not load, breaks an ``app``
                 rule, declares a store whose backend is unknown or not
-                installed, ``app.code_path`` is not a literal path, the
-                ``checks`` section or ``jobs.shutdown`` is invalid, an entry of
+                installed, ``app.code_path`` is not a literal path, the ``app``
+                section does not convert, the ``checks`` section or
+                ``jobs.shutdown`` is invalid, a REST declaration start-up would
+                refuse, an entry of
                 ``observability.execution_observers`` is not an execution observer, or the
                 section of a discovered ``ConfiguredInstaller`` is missing or invalid, as at
                 start-up.
@@ -110,15 +115,24 @@ class CheckedProject:
         if installed is None:
             installed = InstalledEntryPoints.read()
         StoreCatalog.from_config(ctx, installed=installed).require_installed()
+        project = Project(
+            config=ctx,
+            environment=loaded.environment,
+            code_path=code_path,
+            config_root=loaded.config_root,
+            app=convert_section(ctx.raw(ConfigSection.APP), ConfigSection.APP, AppConfig),
+            observability=Observability.noop(),
+            observability_config=ObservabilityConfig(),
+            installed=installed,
+        )
         checked = cls(
             config=ctx,
             environment=loaded.environment,
-            report=CheckRun(ctx, installed, loaded.environment).run(
-                CheckScope.declared_by(ctx, excluded=excluded)
-            ),
+            report=project.checks.run(CheckScope.declared_by(ctx, excluded=excluded)),
             config_root=loaded.config_root,
             code_path=code_path,
             installed=installed,
+            project=project,
         )
         phases.check_installers(ctx, checked.discovered.installers)
         JobShutdown.check_written(ctx)
@@ -129,24 +143,6 @@ class CheckedProject:
         """Return the *paths* no installed check set and no declared configuration key matches."""
         known = {*self.report.checked, *(skipped.path for skipped in self.report.skipped)}
         return tuple(p for p in paths if p not in known and self.config.raw(p) is None)
-
-    @functools.cached_property
-    def project(self) -> Project:
-        """The :class:`Project` of the configuration as written: nothing resolved, nothing observed.
-
-        Raises:
-            ConfigError: When the ``app`` section does not convert.
-        """
-        return Project(
-            config=self.config,
-            environment=self.environment,
-            code_path=self.code_path,
-            config_root=self.config_root,
-            app=convert_section(self.config.raw(ConfigSection.APP), ConfigSection.APP, AppConfig),
-            observability=Observability.noop(),
-            observability_config=ObservabilityConfig(),
-            installed=self.installed,
-        )
 
     def startup_project(self, *, log_stream: TextIO | None = None) -> Project:
         """The :class:`Project` start-up composes from this configuration, observability included.

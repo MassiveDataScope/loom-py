@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Unpack
 
 import pytest
@@ -19,6 +20,7 @@ from httpx2 import Response as ClientResponse
 from loom.composition import Application, Project
 from loom.composition._sql import SqlWiring
 from loom.core.command import Command
+from loom.core.config import ConfigContext
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
@@ -49,6 +51,7 @@ from tests.helpers.composition import (
     store_context,
     write_project,
 )
+from tests.unit.rest import served_apis
 from tests.unit.rest.doubles import (
     BUILDS,
     Book,
@@ -66,8 +69,10 @@ from tests.unit.rest.doubles import (
     RestInterfaceFactory,
     RestInterfaceOptions,
     RestrictedRecord,
+    ServedProject,
     TicketConfig,
 )
+from tests.unit.rest.served_apis import SERVED_REST
 
 if TYPE_CHECKING:
     from tests.unit.rest.test_fastapi_auto_persistence import _RecordingBackend
@@ -380,3 +385,25 @@ def sql_wiring() -> SqlWiring:
         config=config,
         service=FakeSqlExecutor().query_service(config),
     )
+
+
+@pytest.fixture
+def served_project() -> ServedProject:
+    """The project of the ``served_apis`` application, its ``app`` and ``app.rest`` overridden."""
+
+    def build(
+        *,
+        app: Mapping[str, Any] = MappingProxyType({}),
+        rest: Mapping[str, Any] = MappingProxyType({}),
+        **sections: Any,
+    ) -> Project:
+        written = {
+            "name": "acme",
+            "packages": [served_apis.__name__],
+            "rest": {**SERVED_REST, **rest},
+            **app,
+        }
+        config = ConfigContext.from_dict({"app": written, **sections})
+        return composition_project(config)
+
+    return build

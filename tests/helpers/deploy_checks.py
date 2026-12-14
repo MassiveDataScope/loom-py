@@ -8,6 +8,8 @@ one error check under an area unique to the test directory, so the global
 registry never holds two checks with one id. The check fails only when the
 configuration sets its trigger key, so it stays inert for every other test
 in the process.
+
+:class:`CheckCalls` hands out checks and preparers that record when they run.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from functools import partial
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Protocol, TypedDict, Unpack
@@ -22,12 +25,17 @@ from typing import Protocol, TypedDict, Unpack
 from loom.core.checks import (
     DEPLOY_CHECKS_GROUP,
     UNSCOPED,
+    CheckRun,
     CheckScope,
     CheckSet,
     DeployReport,
     Finding,
+    Prepare,
+    RunCheck,
+    Scan,
 )
-from loom.core.config import ConfigContext
+from loom.core.config import ConfigContext, ConfigError
+from loom.core.discovery.base import AppComponents
 from loom.core.environment import Environment
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.testing import make
@@ -67,6 +75,9 @@ REST_WITHOUT_ITS_MODULE = EntryPoint("app.rest", "loom.x:CHECKS", DEPLOY_CHECKS_
 
 ONLY_BILLING = make(InstalledEntryPoints, entries=[BILLING])
 
+EMPTY_SCAN: Scan = partial(AppComponents.from_classes, ())
+"""A scan of ``app.packages`` that finds no component."""
+
 APP_WITH_AN_UNKNOWN_GROUP = {"name": "acme", "entry_points": ["acme.unknown"]}
 """An ``app`` section declaring one required entry-point group nothing provides."""
 UNKNOWN_GROUP_MESSAGE = "app.entry_points group 'acme.unknown' has no installed entry point."
@@ -84,6 +95,7 @@ class DeployRunOverrides(TypedDict, total=False):
     installed: InstalledEntryPoints
     environment: Environment
     application: CheckSet
+    scan: Scan
 
 
 class DeployReportFactory(Protocol):
@@ -135,3 +147,34 @@ def write_failing_check_module(tmp_path: Path) -> FailingCheckModule:
         _SOURCE.format(check_id=check.check_id, trigger=check.trigger), encoding="utf-8"
     )
     return check
+
+
+class CheckCalls:
+    """Checks and preparers that record their name, in call order, when they run.
+
+    Attributes:
+        calls: The names, one per call.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def check(self, name: str) -> RunCheck:
+        """A check recording *name* that finds nothing."""
+
+        def run_check(run: CheckRun) -> Finding | None:
+            self.calls.append(name)
+            return None
+
+        return run_check
+
+    def preparer(self, name: str, *, refusal: ConfigError | None = None) -> Prepare:
+        """A preparer recording *name* that reads ``(name,)``, or raises *refusal* when given."""
+
+        def prepare(run: CheckRun) -> tuple[object, ...]:
+            self.calls.append(name)
+            if refusal is not None:
+                raise refusal
+            return (name,)
+
+        return prepare
