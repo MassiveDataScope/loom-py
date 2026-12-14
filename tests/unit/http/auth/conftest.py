@@ -17,12 +17,12 @@ from loom.http.auth.config import JwtAuthConfig, JwtIssuerConfig, JwtPublicKey
 from loom.http.auth.errors import AuthenticationUnavailable, InvalidCredentials
 from loom.http.auth.issuer import JwtIssuer
 from loom.http.auth.jwt import JwtAuthenticator
-from loom.http.auth.keys import JwtAlgorithm
+from loom.http.auth.keys import JwtAlgorithm, Key
 from loom.http.auth.middleware import AuthenticationMiddleware, RequestCaller
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.testing import make
-from loom.testing.jwt_auth import TEST_AUDIENCE, TEST_ISSUER
+from loom.testing.jwt_auth import TEST_AUDIENCE, TEST_ISSUER, JwtTestAuth
 from tests.helpers.asgi import http_scope
 from tests.helpers.authenticators import (
     SUBJECT_HEADER,
@@ -48,7 +48,7 @@ from tests.unit.http.auth.doubles import (
     LockedRouteApp,
     Verifier,
 )
-from tests.unit.http.doubles import ROLES_CLAIM, AsgiClient
+from tests.unit.http.doubles import ROLES_CLAIM, AsgiClient, HmacConfig, SignToken
 
 
 @pytest.fixture
@@ -171,6 +171,12 @@ def issuer_config() -> IssuerConfig:
 
 
 @pytest.fixture
+def inline_secret_config(jwt_auth: JwtTestAuth) -> JwtAuthConfig:
+    """Return a verifier config that holds a secret directly."""
+    return make(JwtAuthConfig, secret=Secret(jwt_auth.secret), algorithms=(JwtAlgorithm.HS256,))
+
+
+@pytest.fixture
 def jwt_get(identity_app: IdentityApp) -> JwtGet:
     def get(
         config: JwtAuthConfig, authorization: str | None = None, path: str = LOCKED_PATH
@@ -182,6 +188,22 @@ def jwt_get(identity_app: IdentityApp) -> JwtGet:
             return client.get(path, headers=headers)
 
     return get
+
+
+@pytest.fixture
+def authenticated_response(
+    hmac_config: HmacConfig, jwt_get: JwtGet, sign: SignToken
+) -> httpx.Response:
+    """Return the locked route's response to a valid bearer token."""
+    return jwt_get(hmac_config(), f"Bearer {sign()}")
+
+
+@pytest.fixture
+def loaded_hmac_key(hmac_config: HmacConfig) -> Key:
+    """Return the key selected by the secret-path verifier."""
+    key = hmac_config().keyring().pick(None)
+    assert key is not None
+    return key
 
 
 @pytest.fixture

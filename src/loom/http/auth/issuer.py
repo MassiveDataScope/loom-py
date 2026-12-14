@@ -175,45 +175,31 @@ class JwtIssuer:
             "jti": jti,
             roles_claim: list(identity.roles),
         }
-        claims.update(_attribute_claims(identity.attributes))
+        claims.update(self._attribute_claims(identity.attributes))
         return claims
 
+    @staticmethod
+    def _attribute_claims(attributes: Mapping[str, Any]) -> dict[str, str]:
+        """Project identity attributes onto namespaced custom claims.
 
-def _attribute_claims(attributes: Mapping[str, Any]) -> dict[str, str]:
-    """Project identity attributes onto namespaced custom claims.
+        The namespace keeps attributes out of bare claim names a verifier
+        might read as its roles claim.
 
-    Every attribute travels under :data:`ATTRIBUTE_CLAIM_PREFIX`, so none of them
-    can occupy a bare claim name a verifier might read as its roles claim.
+        Raises:
+            InvalidValue: A name already carries the namespace or a value is
+                not a string.
+        """
+        prefixed = sorted(name for name in attributes if name.startswith(ATTRIBUTE_CLAIM_PREFIX))
+        if prefixed:
+            raise InvalidValue(
+                f"identity attributes already carry the {ATTRIBUTE_CLAIM_PREFIX!r} namespace: "
+                "the issuer adds it"
+            )
 
-    Args:
-        attributes: Identity attributes. Typed as ``Any`` values because
-            :class:`Identity` does not validate them and a non-string would be
-            encoded and then silently dropped by the reader.
-
-    Returns:
-        The prefixed claims.
-
-    Raises:
-        ValueError: If a name already carries the namespace, or a value is not
-            a string.
-    """
-    _require_unnamespaced(attributes)
-    _require_string_values(attributes)
-    return {f"{ATTRIBUTE_CLAIM_PREFIX}{name}": value for name, value in attributes.items()}
-
-
-def _require_unnamespaced(attributes: Mapping[str, Any]) -> None:
-    """Refuse an attribute name that already carries the namespace the issuer adds."""
-    prefixed = sorted(name for name in attributes if name.startswith(ATTRIBUTE_CLAIM_PREFIX))
-    if prefixed:
-        raise InvalidValue(
-            f"identity attributes already carry the {ATTRIBUTE_CLAIM_PREFIX!r} namespace: "
-            "the issuer adds it"
+        non_string = sorted(
+            name for name, value in attributes.items() if not isinstance(value, str)
         )
+        if non_string:
+            raise InvalidValue("identity attributes must hold string values")
 
-
-def _require_string_values(attributes: Mapping[str, Any]) -> None:
-    """Refuse a non-string value: it would be encoded, then dropped by the reader."""
-    unstringly = sorted(name for name, value in attributes.items() if not isinstance(value, str))
-    if unstringly:
-        raise InvalidValue("identity attributes must hold string values")
+        return {f"{ATTRIBUTE_CLAIM_PREFIX}{name}": value for name, value in attributes.items()}
