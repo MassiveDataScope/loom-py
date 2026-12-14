@@ -1,4 +1,4 @@
-"""Config-driven auth gate tests for the SQL endpoint in ``create_app`` (spec §4/§7.11).
+"""Config-driven auth gate tests for the SQL endpoint (spec §4/§7.11).
 
 These tests drive :func:`loom.http.fastapi.app.create_app` over a fixture
 project. ``create_app`` must not open any network connection: the ClickHouse
@@ -19,14 +19,19 @@ from typing import Any
 import msgspec
 import pytest
 
+from loom.composition import Project
 from loom.core.config.errors import ConfigError
+from loom.core.di.container import LoomContainer
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.app import create_app
 from loom.http.fastapi.auth.wiring import ResolvedAuth
+from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
 from loom.http.fastapi.sql.exposure import SqlExposure
+from loom.serverless.aws.lambda_.interfaces import HttpFunction
 from loom.testing import make
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.openapi import AppSurface
 from tests.helpers.sql import DEFAULT_ROLES, make_sql_config
@@ -85,11 +90,15 @@ class TestSqlEndpointMounting:
         authenticator: Authenticator | None,
         fixture_project: ProjectFactory,
         sql_section: SqlSection,
+        auth_installer: AuthInstaller,
     ) -> None:
         """``auth: external``, or any mechanism able to guard ``auth: identity``, mounts it."""
-        config_path = fixture_project(sql=sql_section(endpoint, **connection), rest=rest)
+        packages = (auth_installer.package(authenticator),) if authenticator is not None else ()
+        path = fixture_project(
+            sql=sql_section(endpoint, **connection), rest=rest, packages=packages
+        )
 
-        app = create_app(config_path, authenticator=authenticator)
+        app = create_app(path)
 
         assert SQL_PATH in AppSurface(app).paths()
 
@@ -162,6 +171,49 @@ class TestSqlEndpointAuthWarnings:
 
 class TestSqlEndpointAuthStartupFailures:
     @pytest.mark.parametrize(
+        ("uses_jwt", "remediation"),
+        [
+            (
+                False,
+                "'lambda.functions.orders_api.trigger.auth' selects no authentication "
+                "mechanism. Add the 'lambda.functions.orders_api.trigger.auth.jwt' section or set "
+                "'lambda.functions.orders_api.trigger.auth.custom: true'",
+            ),
+            (True, "'lambda.functions.orders_api.trigger.auth.jwt.audience' is not set."),
+        ],
+        ids=["no-mechanism", "jwt-without-audience"],
+    )
+    def test_a_named_functions_verified_caller_refusal_names_its_own_auth(
+        self,
+        fixture_project: ProjectFactory,
+        jwt_section: JwtSection,
+        sql_section: SqlSection,
+        uses_jwt: bool,
+        remediation: str,
+    ) -> None:
+        jwt = jwt_section()
+        trigger = {
+            "source": "http",
+            "interfaces": ["ConfigPingInterface"],
+            "auth": {"jwt": {**jwt, "audience": None}} if uses_jwt else {},
+        }
+        path = fixture_project(
+            sql=sql_section(IDENTITY_SETTING),
+            rest={"auth": {"jwt": jwt}},
+            sections={"lambda": {"functions": {"orders_api": {"trigger": trigger}}}},
+        )
+        project = Project.load(path)
+        function = HttpFunction.from_config(project.config, "orders_api")
+        _, declared = RestDeclaration.compose(
+            project, auth_section=function.auth_section, select_interfaces=function.select
+        )
+        container = LoomContainer()
+        container.seal()
+
+        with pytest.raises(ConfigError, match=re.escape(remediation)):
+            declared.resolve_auth(container)
+
+    @pytest.mark.parametrize(
         "connection",
         [{}, {"allowed_roles": list(DEFAULT_ROLES)}],
         ids=["single-role", "multi-role"],
@@ -172,7 +224,9 @@ class TestSqlEndpointAuthStartupFailures:
         """``auth: identity`` demands authentication; its absence is refused before the roles."""
         config_path = fixture_project(sql=sql_section(IDENTITY_SETTING, **connection))
 
-        with pytest.raises(ConfigError, match="the application configures no authentication"):
+        with pytest.raises(
+            ConfigError, match="'app.rest.auth' selects no authentication mechanism"
+        ):
             create_app(config_path)
 
     def test_two_authentication_mechanisms_at_once_fail_at_startup(
@@ -185,7 +239,7 @@ class TestSqlEndpointAuthStartupFailures:
         )
 
         with pytest.raises(ConfigError, match="Exactly one authentication mechanism"):
-            create_app(config_path, authenticator=ROLE_BINDING)
+            create_app(config_path)
 
     def test_a_jwt_without_an_audience_fails_at_startup(
         self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
@@ -207,20 +261,23 @@ class TestSqlEndpointAuthStartupFailures:
 
 
 class TestUnboundMultiRoleRefusal:
-    def test_create_app_refuses_with_the_one_template(
+    def test_compose_refuses_with_the_one_template(
         self,
         fixture_project: ProjectFactory,
         roleless_mechanism: RolelessMechanism,
         sql_section: SqlSection,
+        auth_installer: AuthInstaller,
     ) -> None:
         """A mechanism that binds no role cannot guard a multi-role endpoint at startup."""
-        config_path = fixture_project(
+        authenticator = roleless_mechanism.authenticator
+        packages = (auth_installer.package(authenticator),) if authenticator is not None else ()
+        path = fixture_project(
             sql=sql_section(IDENTITY_SETTING, allowed_roles=list(DEFAULT_ROLES)),
             rest={"auth": roleless_mechanism.rest_auth},
+            packages=packages,
         )
-
         with pytest.raises(ConfigError) as refused:
-            create_app(config_path, authenticator=roleless_mechanism.authenticator)
+            Project.load(path).compose(FastAPIRuntime())
 
         assert str(refused.value) == _UNBOUND_REFUSAL.format(reason=roleless_mechanism.reason)
 
@@ -232,9 +289,10 @@ class TestSqlExposureRefusals:
             SqlExposure(_IDENTITY_CONFIG, ResolvedAuth.unauthenticated())
 
         assert str(refused.value) == (
-            "SQL connection 'analytics': the endpoint requires a verified caller but the "
-            "application configures no authentication. Add the 'app.rest.auth.jwt' section "
-            "or pass create_app(authenticator=...)."
+            "SQL connection 'analytics': the endpoint requires a verified caller but "
+            "'app.rest.auth' selects no authentication mechanism. Add the 'app.rest.auth.jwt' "
+            "section "
+            "or set 'app.rest.auth.custom: true' and bind an Authenticator in an installer."
         )
 
     def test_building_an_unbound_multi_role_endpoint_is_refused_with_the_one_template(

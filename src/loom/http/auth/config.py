@@ -18,7 +18,6 @@ from loom.core.config.file import read_file
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
-from loom.http.auth.abc import Authenticator
 from loom.http.auth.keys import (
     SUPPORTED_ALGORITHMS,
     FixedKey,
@@ -417,7 +416,7 @@ class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
 
     Attributes:
         jwt: The built-in JWT verifier's settings.
-        custom: Whether the authenticator is supplied in code, to ``create_app``.
+        custom: Whether to use the Authenticator bound by an installer.
     """
 
     SELECTOR_CONFLICT: ClassVar[str] = "'custom: true' and 'jwt' are both configured."
@@ -432,31 +431,6 @@ class RestAuthConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown
         """Refuse a section that selects both authentication mechanisms."""
         if self.custom and self.jwt is not None:
             raise InvalidValue(f"{self.SELECTOR_CONFLICT} {self.SELECTOR_HINT}")
-
-    def require_declared_mechanism(self, authenticator: Authenticator | None) -> None:
-        """Refuse a supplied mechanism that disagrees with the section.
-
-        The section names the mechanism, so ``loom check --deploy`` sees what
-        ``create_app`` builds: ``jwt`` for the built-in one, ``custom: true``
-        for *authenticator*.
-
-        Args:
-            authenticator: Mechanism supplied by the composition root, if any.
-
-        Raises:
-            ConfigError: When *authenticator* and ``custom: true`` do not come together.
-        """
-        if authenticator is not None and not self.custom:
-            raise ConfigError(
-                "create_app received an 'authenticator' but 'app.rest.auth.custom' is not "
-                "true. Set 'app.rest.auth.custom: true' so the configuration says "
-                "authentication is supplied in code, and drop any 'app.rest.auth.jwt'."
-            )
-        if self.custom and authenticator is None:
-            raise ConfigError(
-                "'app.rest.auth.custom' is true but create_app received no 'authenticator': "
-                "pass create_app(authenticator=...) or drop 'custom: true'."
-            )
 
 
 __all__ = [

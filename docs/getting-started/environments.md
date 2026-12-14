@@ -448,33 +448,27 @@ directory, or the mapping `StreamingRunner.from_dict` takes) runs them;
 `ETLRunner.from_dict` and `from_spark`, which receive only the storage and
 observability sections, run none.
 
-### Authentication supplied in code
+### Authentication bound by an installer
 
-The configuration always names the authentication mechanism. For the built-in
-JWT one, configure `app.rest.auth.jwt`. For an authenticator passed in code,
-declare it:
+Configure `app.rest.auth.jwt` to use the built-in JWT verifier. For a custom
+mechanism, list the package with your installer in `app.packages` and select
+`app.rest.auth.custom: true`. The [custom authenticator example](../rest/identity.md#a-mechanism-of-your-own)
+shows the installer and its startup resource check.
 
 ```yaml
 app:
+  packages: [shop.orders, shop.auth]
   rest:
     auth:
       custom: true
 ```
 
-```python
-# main.py
-from loom.http.fastapi.app import create_app
-
-app = create_app(authenticator=MyMtlsAuthenticator())
-```
-
-Start it with `uvicorn main:app`. This is the only case that needs a module:
-the authenticator will move to configuration, and then the plain
-`uvicorn --factory` command will start this application too.
-
-`create_app` refuses an `authenticator` without `custom: true`, `custom: true`
-without an `authenticator`, and `custom: true` beside `jwt`. `loom check
---deploy` therefore reads the same answer from the same file.
+Start either configuration with the normal factory, for example
+`uvicorn --factory loom.http.fastapi.app:create_app`. A Lambda HTTP function
+can select its own mechanism with `trigger.auth`. Each section allows one
+selector. `loom check --deploy` checks the written selectors and installer
+settings without resolving placeholders. Composition resolves a selected custom
+binding after sealing the container.
 
 ### Accepting a finding on purpose
 

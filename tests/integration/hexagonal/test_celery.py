@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -18,36 +17,17 @@ from celery.signals import worker_init, worker_shutdown
 from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.identity import Identity
 from loom.core.identity.wire import Delegation
-from loom.core.job.envelope import JobEnvelope
-from tests.helpers.celery import WorkerDouble, isolated_signals
+from tests.helpers.celery import isolated_signals
+from tests.integration.hexagonal.adapters import ANA, BO
 from tests.integration.hexagonal.conftest import (
-    ANA,
     BAD_IDENTITIES,
-    BO,
     CALLERS,
-    PARAMS,
     RENDEZVOUS_SECONDS,
     SHIPMENT,
-    Compose,
     Seen,
-    acted_as,
 )
-from tests.integration.hexagonal.shipping import TrackShipmentJob
 
 _isolated_signals = isolated_signals(worker_init, worker_shutdown)
-
-
-@pytest.fixture
-def task(compose: Compose) -> Iterator[Any]:
-    """The ``TrackShipmentJob`` task of the acme worker, started for the test, run eagerly."""
-    _, celery_app = compose("celery")
-    worker_init.send(sender=WorkerDouble())
-    yield celery_app.tasks[JobEnvelope.wire_name_for(TrackShipmentJob)]
-    worker_shutdown.send(sender=None)
-
-
-def _enqueued_with(identity: object) -> dict[str, Any]:
-    return {"params": PARAMS, "identity": identity}
 
 
 class TestTrackShipmentJobOnCelery:
@@ -55,15 +35,15 @@ class TestTrackShipmentJobOnCelery:
     def test_runs_through_adapters_acting_as_the_enqueuer(
         self, task: Any, seen: Seen, caller: Identity
     ) -> None:
-        result = task.apply(kwargs=_enqueued_with(Delegation(caller, None).encoded()))
+        result = task.apply(kwargs=SHIPMENT.enqueued_with(Delegation(caller, None).encoded()))
 
         assert result.get() == SHIPMENT.notice_for(caller)
-        assert seen.calls == acted_as(caller)
+        assert seen.calls == SHIPMENT.acted_as(caller)
 
     def test_a_task_without_a_caller_fails_closed_before_reaching_an_adapter(
         self, task: Any, seen: Seen
     ) -> None:
-        result = task.apply(kwargs=_enqueued_with(None))
+        result = task.apply(kwargs=SHIPMENT.enqueued_with(None))
 
         assert type(result.result) is Unauthenticated
         assert seen.calls == []
@@ -81,7 +61,7 @@ class TestTrackShipmentJobOnCelery:
     def test_a_task_naming_no_valid_caller_fails_closed_before_reaching_an_adapter(
         self, task: Any, seen: Seen, bad: str, refusal: type[Exception]
     ) -> None:
-        result = task.apply(kwargs=_enqueued_with(BAD_IDENTITIES[bad]))
+        result = task.apply(kwargs=SHIPMENT.enqueued_with(BAD_IDENTITIES[bad]))
 
         assert (result.state, type(result.result)) == ("FAILURE", refusal)
         assert seen.calls == []
@@ -95,7 +75,7 @@ class TestTasksAppliedFromTwoThreads:
 
         def apply_as(caller: Identity) -> None:
             start.wait()
-            result = task.apply(kwargs=_enqueued_with(Delegation(caller, None).encoded()))
+            result = task.apply(kwargs=SHIPMENT.enqueued_with(Delegation(caller, None).encoded()))
             notices[caller.subject] = result.get()
 
         threads = [threading.Thread(target=apply_as, args=(caller,)) for caller in (ANA, BO)]
@@ -108,4 +88,4 @@ class TestTasksAppliedFromTwoThreads:
             ANA.subject: SHIPMENT.notice_for(ANA),
             BO.subject: SHIPMENT.notice_for(BO),
         }
-        assert sorted(seen.calls, key=repr) == sorted(acted_as(ANA, BO), key=repr)
+        assert sorted(seen.calls, key=repr) == sorted(SHIPMENT.acted_as(ANA, BO), key=repr)

@@ -166,8 +166,12 @@ class NamedProject:
         """Build a function declaration with an HTTP trigger."""
         return {"trigger": {"source": "http", "interfaces": list(interfaces), **options}}
 
-    def save(self) -> str:
-        self.path.write_text(yaml.safe_dump(self.config), encoding="utf-8")
+    def save(self, *, packages: tuple[str, ...] = ()) -> str:
+        config = {
+            **self.config,
+            "app": {**self.config["app"], "packages": [*self.config["app"]["packages"], *packages]},
+        }
+        self.path.write_text(yaml.safe_dump(config), encoding="utf-8")
         return str(self.path)
 
     def silence_cursor_check(self) -> Self:

@@ -18,6 +18,7 @@ from loom.rest.selection import InterfaceCompilationError
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.serverless.aws.lambda_.triggers.sqs import SQSBatch
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import AMBIGUOUS_INTERFACE, UNKNOWN_INTERFACE
@@ -104,8 +105,8 @@ class TestNamedFunctions:
         ids=[
             "application-jwt-applies",
             "function-without-authentication",
-            "code-authenticates",
-            "code-refuses",
+            "installer-authenticates",
+            "installer-refuses",
         ],
     )
     def test_a_function_auth_replaces_the_application_auth(
@@ -116,9 +117,12 @@ class TestNamedFunctions:
         authenticator: Authenticator | None,
         headers: dict[str, str],
         status: int,
+        auth_installer: AuthInstaller,
     ) -> None:
-        path = project("public_api", {"public_api": function}).save()
-        adapter = LambdaRuntime(function="public_api", authenticator=authenticator)
+        named = project("public_api", {"public_api": function})
+        packages = (auth_installer.package(authenticator),) if authenticator is not None else ()
+        path = named.save(packages=packages)
+        adapter = LambdaRuntime(function="public_api")
 
         reply = lambda_client(cast(LambdaHTTPHandler, serve(path, runtime=adapter)))(
             "GET", "/items/12", headers=headers
@@ -126,13 +130,35 @@ class TestNamedFunctions:
 
         assert reply.status == status
 
+    def test_jwt_serves_alongside_custom_auth_without_consulting_the_binding(
+        self, project: OpenNamedProject, serve: Serve, auth_installer: AuthInstaller
+    ) -> None:
+        binding = HeaderAuthenticator()
+        functions = PUBLIC_AND_ADMIN | {"public_api": _CUSTOM_AUTH_ITEM}
+        path = project("public_api", functions).save(packages=(auth_installer.package(binding),))
+        custom = lambda_client(cast(LambdaHTTPHandler, serve(path)))
+        jwt = lambda_client(
+            cast(LambdaHTTPHandler, serve(path, runtime=LambdaRuntime(function="admin_api")))
+        )
+
+        custom_status = custom("GET", "/items/12", headers=OK_HEADERS).status
+        jwt_status = jwt("GET", "/ops/admin", headers=bearer("alice", "admin")).status
+
+        assert (custom_status, jwt_status, len(binding.seen)) == (200, 200, 1)
+
     def test_the_entry_selects_the_function_of_a_runtime_built_in_code(
-        self, project: OpenNamedProject, serve: Serve, monkeypatch: pytest.MonkeyPatch
+        self,
+        project: OpenNamedProject,
+        serve: Serve,
+        monkeypatch: pytest.MonkeyPatch,
+        auth_installer: AuthInstaller,
     ) -> None:
         functions = PUBLIC_AND_ADMIN | {"public_api": _CUSTOM_AUTH_ITEM}
-        path = project("admin_api", functions).save()
         monkeypatch.setenv("LOOM__APP__ENTRY", "public_api")
-        adapter = LambdaRuntime(authenticator=HeaderAuthenticator())
+        path = project("admin_api", functions).save(
+            packages=(auth_installer.package(HeaderAuthenticator()),)
+        )
+        adapter = LambdaRuntime()
 
         call = lambda_client(cast(LambdaHTTPHandler, serve(path, runtime=adapter)))
 

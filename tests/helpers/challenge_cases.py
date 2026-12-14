@@ -6,13 +6,13 @@ from types import MappingProxyType
 from typing import Literal
 
 from loom.http.auth.abc import Authenticator
-from loom.http.auth.jwt import INVALID_TOKEN_CHALLENGE, JwtAuthenticator
+from loom.http.auth.jwt import JwtAuthenticator
 from loom.testing import make
 from loom.testing.jwt_auth import jwt_test_auth
 from tests.helpers.authenticators import SUBJECT_HEADER, HeaderAuthenticator
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, eq=False)
 class ChallengeCase:
     """One mechanism and the requests and challenges it serves on either transport."""
 
@@ -33,12 +33,13 @@ class ChallengeCase:
     def jwt(cls) -> "ChallengeCase":
         """Mint one good token and provide a malformed token for refusals."""
         jwt = jwt_test_auth()
+        token = jwt.token("reader", ttl_seconds=3600)
         return make(
             cls,
             authenticator=JwtAuthenticator(jwt.config),
-            valid=MappingProxyType({"Authorization": f"Bearer {jwt.token('reader')}"}),
+            valid=MappingProxyType({"Authorization": f"Bearer {token}"}),
             refused=MappingProxyType({"Authorization": "Bearer malformed"}),
-            refusal_challenge=INVALID_TOKEN_CHALLENGE,
+            refusal_challenge='Bearer error="invalid_token"',
         )
 
     @classmethod

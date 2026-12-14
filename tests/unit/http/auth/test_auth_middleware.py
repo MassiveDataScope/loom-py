@@ -25,6 +25,7 @@ from loom.http.event import HttpEvent
 from loom.http.fastapi.app import create_app
 from loom.testing import make
 from tests.helpers.asgi import TRACE_ID, AsgiRecorder, RecordingApp, http_scope
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.authenticators import (
     ROLES_HEADER,
     SUBJECT_HEADER,
@@ -266,12 +267,13 @@ class TestAuthenticatorOutage:
         }
 
     def test_create_app_answers_an_outage_with_503_and_the_trace_id(
-        self, fixture_project: ProjectFactory
+        self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
     ) -> None:
         """Through the real middleware stack the 503 still carries the request's trace."""
         rest = {**NO_DOCS, "auth": {"custom": True}}
         authenticator = FailingAuthenticator(AuthenticationUnavailable(OUTAGE))
-        app = create_app(fixture_project(rest=rest), authenticator=authenticator)
+        path = fixture_project(rest=rest, packages=(auth_installer.package(authenticator),))
+        app = create_app(path)
 
         with TestClient(app) as client:
             response = client.get("/ping/", headers={"x-request-id": TRACE_ID})

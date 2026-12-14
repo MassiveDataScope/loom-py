@@ -19,6 +19,7 @@ from loom.core.use_case.factory import UseCaseFactory
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import LambdaTestClient
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.composition import WithOverrides, write_project
 
 from .doubles import (
@@ -85,12 +86,17 @@ def executor(compiler: UseCaseCompiler) -> UseCaseExecutor:
 
 @pytest.fixture
 def lambda_route_client(
-    tmp_path: Path, caller: Identity | None, installed: InstalledEntryPoints
+    tmp_path: Path,
+    caller: Identity | None,
+    installed: InstalledEntryPoints,
+    auth_installer: AuthInstaller,
 ) -> Iterator[LambdaTestClient]:
     auth = AcmeAuthenticator(caller) if caller is not None else None
     route = {"use_case": f"{AcmeRouted.__module__}:AcmeRouted", "method": "GET", "path": "/"}
+    packages = (auth_installer.package(auth),) if auth is not None else ()
     config = write_project(
         tmp_path,
+        packages=packages,
         rest={
             "auth": {"custom": auth is not None},
             "interfaces": {"routes": {"prefix": "/acme", "routes": [route]}},
@@ -100,7 +106,7 @@ def lambda_route_client(
     def register(container: LoomContainer) -> None:
         container.register(AcmeSession, AcmeSession, scope=Scope.REQUEST)
 
-    runtime = WithOverrides(LambdaRuntime(authenticator=auth), register)
+    runtime = WithOverrides(LambdaRuntime(), register)
     handler = create_app(config, runtime=runtime, environment="test", installed=installed)
     assert isinstance(handler, LambdaHTTPHandler)
     try:

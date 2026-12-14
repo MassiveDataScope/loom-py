@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
+from functools import cache
 
 import pytest
 from fastapi import HTTPException
@@ -27,8 +28,10 @@ from tests.helpers.agents import (
     RecordingDepsFactory,
     RecordTurn,
 )
+from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.challenge_cases import ChallengeCase
 from tests.helpers.composition import write_project
+from tests.helpers.package_writer import ScanPackage
 from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
 
 
@@ -69,52 +72,35 @@ class ChallengeRoutes(RestInterface[str]):
 """
 
 
-@pytest.fixture(scope="class")
-def challenge_cases() -> dict[str, ChallengeCase]:
-    """Build fresh mechanisms and credentials for the requests of this class."""
-    return {
-        "jwt": ChallengeCase.jwt(),
-        "header": ChallengeCase.header(),
-        "explicit-refusal": ChallengeCase.header('ApiKey error="invalid_key"'),
-        "none": make(ChallengeCase, authenticator=None, valid={}, refused={}),
-    }
-
-
-@pytest.fixture(scope="class")
-def challenge_project(tmp_path_factory: pytest.TempPathFactory) -> Callable[[ChallengeCase], str]:
-    """Write one project with the challenge routes and REST settings."""
-
-    def write(case: ChallengeCase) -> str:
-        directory = tmp_path_factory.mktemp("challenge")
-        authenticates = case.authenticator is not None
-        path = write_project(
-            directory, rest={"auth": {"custom": authenticates}, "health_public": not authenticates}
-        )
-        [source] = directory.glob("*/__init__.py")
-        with source.open("a", encoding="utf-8") as file:
-            file.write(_CHALLENGE_ROUTES)
-        return path
-
-    return write
-
-
-@pytest.fixture(scope="class")
+@pytest.fixture(scope="module")
 def challenge_clients(
-    challenge_cases: dict[str, ChallengeCase],
-    challenge_project: Callable[[ChallengeCase], str],
+    tmp_path_factory: pytest.TempPathFactory,
     installed: InstalledEntryPoints,
-) -> Iterator[dict[tuple[str, str], TestClient | LambdaTestClient]]:
-    """One app per mechanism and transport, including the unconfigured fallback."""
+    module_scanned_package: ScanPackage,
+) -> Iterator[Callable[[str, ChallengeCase], TestClient | LambdaTestClient]]:
+    """Reuse the mounted client for each transport and parametrized mechanism."""
     with ExitStack() as stack:
-        clients = {}
-        for name, case in challenge_cases.items():
-            path = challenge_project(case)
-            app = compose_app(
-                path,
-                runtime=FastAPIRuntime(authenticator=case.authenticator),
-                installed=installed,
-                environment="test",
+        installer = AuthInstaller(module_scanned_package)
+
+        @cache
+        def client(transport: str, case: ChallengeCase) -> TestClient | LambdaTestClient:
+            directory = tmp_path_factory.mktemp("challenge")
+            authenticates = case.authenticator is not None
+            packages = (installer.package(case.authenticator),) if authenticates else ()
+            path = write_project(
+                directory,
+                rest={"auth": {"custom": authenticates}, "health_public": not authenticates},
+                packages=packages,
             )
+            [source] = directory.glob("*/__init__.py")
+            with source.open("a", encoding="utf-8") as file:
+                file.write(_CHALLENGE_ROUTES)
+            if transport == "lambda":
+                handler = compose_app(path, runtime=LambdaRuntime(), installed=installed)
+                stack.enter_context(closing(handler))
+                return stack.enter_context(LambdaTestClient(handler))
+
+            app = compose_app(path, runtime=FastAPIRuntime(), installed=installed)
             connection = make_connection_config(
                 sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="external"),
                 allowed_roles=(),
@@ -130,16 +116,18 @@ def challenge_clients(
                 auth=make(ResolvedAuth, authenticator=case.authenticator, jwt_config=None),
             ).mount_on(app)
             app.add_api_route("/raw/{surface}/{status}", _raw_challenge, methods=["GET"])
-            clients["fastapi", name] = stack.enter_context(TestClient(app))
-            handler = compose_app(
-                path,
-                runtime=LambdaRuntime(authenticator=case.authenticator),
-                installed=installed,
-                environment="test",
-            )
-            stack.callback(handler.close)
-            clients["lambda", name] = stack.enter_context(LambdaTestClient(handler))
-        yield clients
+            return stack.enter_context(TestClient(app))
+
+        yield client
+
+
+@pytest.fixture
+def challenge_client(
+    transport: str,
+    challenge_case: ChallengeCase,
+    challenge_clients: Callable[[str, ChallengeCase], TestClient | LambdaTestClient],
+) -> TestClient | LambdaTestClient:
+    return challenge_clients(transport, challenge_case)
 
 
 async def _raw_challenge(surface: str, status: int, header: str = "") -> None:

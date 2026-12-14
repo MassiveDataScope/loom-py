@@ -21,7 +21,6 @@ from loom.core.introspection import (
     IntrospectionError,
 )
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.runtime import FastAPIRuntime
 
 if TYPE_CHECKING:
@@ -34,7 +33,6 @@ def create_app(
     environment: Environment | str | None = None,
     code_path: str | None = None,
     metrics_registry: CollectorRegistry | None = None,
-    authenticator: Authenticator | None = None,
     resolvers: Sequence[ConfigResolver] = (),
     installed: InstalledEntryPoints | None = None,
 ) -> FastAPI:
@@ -70,8 +68,8 @@ def create_app(
 
     Authentication is mechanism-agnostic: configure ``app.rest.auth.jwt`` for
     the built-in stateless JWT mechanism, or set ``app.rest.auth.custom:
-    true`` and pass *authenticator* for any other.  Exactly one of the two
-    may be active, and the configuration always names it.
+    true`` to select the ``Authenticator`` bound by an installer in a package
+    listed in ``app.packages``. At most one selector may be set.
 
     The optional ``sql:`` section wires the SQL subsystem: its connections
     open inside the app lifespan and two collaborators are registered in the
@@ -101,8 +99,6 @@ def create_app(
             avoid ``ValueError: Duplicated timeseries`` when multiple apps with
             ``observability.prometheus.enabled: true`` are created in the same
             process.
-        authenticator: Custom authentication mechanism.  Requires
-            ``app.rest.auth.custom: true`` and excludes ``app.rest.auth.jwt``.
         resolvers: Resolvers for ``${name:key}`` placeholders, registered
             before the built-in ``secrets`` and ``ssm`` defaults.  A resolver
             named like a default replaces it.
@@ -116,9 +112,10 @@ def create_app(
         Configured :class:`fastapi.FastAPI` application, ready to serve.
 
     Raises:
-        ConfigError: When neither or both of *config_paths* and *config_dir*
-            are given, when the environment is unknown, or when *authenticator*
-            and ``app.rest.auth.custom: true`` do not come together.
+        ConfigError: When both *config_paths* and *config_dir* are given, when
+            the default directory cannot be loaded with neither argument given,
+            when the environment is unknown, or when ``app.rest.auth.custom: true``
+            has no usable installer binding.
         DeployCheckError: When a deploy check of level error fails in
             production or staging.
         ReservedBindingError: When an installer binds a framework-owned key.
@@ -134,7 +131,11 @@ def create_app(
 
     Example — a mechanism of your own (``app.rest.auth.custom: true``)::
 
-        app = create_app("config/app.yaml", authenticator=MyMtlsAuthenticator())
+        class MtlsInstaller(Installer):
+            def install(self, container: LoomContainer) -> None:
+                container.register_instance(Authenticator, MyMtlsAuthenticator())
+
+        app = create_app("config/app.yaml")
 
     Example — bind a port a use case injects::
 
@@ -160,7 +161,7 @@ def create_app(
     """
     return compose(
         *config_paths,
-        runtime=FastAPIRuntime(metrics_registry=metrics_registry, authenticator=authenticator),
+        runtime=FastAPIRuntime(metrics_registry=metrics_registry),
         config_dir=config_dir,
         environment=environment,
         code_path=code_path,

@@ -26,6 +26,7 @@ from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
 from loom.http.fastapi.app import create_app
 from loom.rest.checks import AUDIENCE_CHECK, AUTHENTICATION_CHECK, ISSUER_CHECK, SCHEMA_CHECK
+from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import NO_DOCS, rest_check_ids, signed_cursors, write_project
 from tests.helpers.deploy_checks import DeployReportFactory, write_failing_check_module
@@ -121,6 +122,28 @@ class TestRestChecks:
         (result,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
         assert result.message.endswith("is set in lambda.functions.admin.trigger.auth.")
 
+    def test_the_authentication_hint_addresses_only_the_failing_function(
+        self, deploy_report: DeployReportFactory, rest_interface: RestInterfaceFactory
+    ) -> None:
+        admin = rest_interface(GET_USER, prefix="/admin", name="Admin")
+        jwt = {"secret_path": "/k", **_TOKEN_SCOPE}
+        trigger = {"source": "http", "interfaces": ["Admin"], "auth": {}}
+        document = {
+            "app": {"rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
+            "lambda": {"functions": {"admin": {"trigger": trigger}}},
+        }
+
+        report = deploy_report(
+            ConfigContext.from_dict(document), scan=lambda: AppComponents.from_classes((admin,))
+        )
+
+        (finding,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
+        assert (
+            finding.message.endswith("is set in lambda.functions.admin.trigger.auth."),
+            "app.rest.auth" in finding.message,
+            "app.rest.auth" in finding.hint,
+        ) == (True, False, False)
+
     def test_a_function_auth_naming_a_mechanism_passes_e001(
         self, deploy_report: DeployReportFactory, rest_interface: RestInterfaceFactory
     ) -> None:
@@ -176,22 +199,32 @@ class TestCreateAppInADeployedEnvironment:
 
         assert app.title == "Loom API"
 
-    def test_an_authenticator_declared_as_custom_starts_in_production(self, tmp_path: Path) -> None:
-        config = write_project(tmp_path, rest=_CUSTOM_AUTH, settings=signed_cursors(tmp_path))
+    def test_an_authenticator_declared_as_custom_starts_in_production(
+        self, tmp_path: Path, auth_installer: AuthInstaller
+    ) -> None:
+        path = write_project(
+            tmp_path,
+            rest=_CUSTOM_AUTH,
+            settings=signed_cursors(tmp_path),
+            packages=(auth_installer.package(HeaderAuthenticator()),),
+        )
 
-        app = create_app(config, environment=_PRODUCTION, authenticator=HeaderAuthenticator())
+        app = create_app(path, environment=_PRODUCTION)
 
         assert app.title == "Loom API"
 
     def test_a_warning_is_logged_and_the_app_starts(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, auth_installer: AuthInstaller
     ) -> None:
-        config = write_project(
-            tmp_path, rest={"auth": {"custom": True}}, settings=signed_cursors(tmp_path)
+        path = write_project(
+            tmp_path,
+            rest={"auth": CUSTOM_AUTH},
+            settings=signed_cursors(tmp_path),
+            packages=(auth_installer.package(HeaderAuthenticator()),),
         )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
-            create_app(config, environment="staging", authenticator=HeaderAuthenticator())
+            create_app(path, environment="staging")
 
         assert any(SCHEMA_CHECK in text for text in CapturedLog(caplog).rendered())
 
@@ -216,51 +249,32 @@ class TestCursorSigningCheck:
     """``loom.cursors.E001`` at startup: the fixture app opts out with ``signing: ephemeral``."""
 
     def test_a_deployed_app_with_ephemeral_cursors_fails_naming_the_check(
-        self, tmp_path: Path
+        self, tmp_path: Path, auth_installer: AuthInstaller
     ) -> None:
-        config = write_project(tmp_path, rest=_CUSTOM_AUTH)
+        path = write_project(
+            tmp_path, rest=_CUSTOM_AUTH, packages=(auth_installer.package(HeaderAuthenticator()),)
+        )
 
         with pytest.raises(DeployCheckError) as caught:
-            create_app(config, environment=_PRODUCTION, authenticator=HeaderAuthenticator())
+            create_app(path, environment=_PRODUCTION)
 
         assert [result.id for result in caught.value.results] == [CURSOR_SIGNING_CHECK]
 
     def test_silencing_the_check_lets_the_app_start_and_is_logged(
-        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture, auth_installer: AuthInstaller
     ) -> None:
-        config = write_project(
-            tmp_path, rest=_CUSTOM_AUTH, sections={"checks": {"silenced": [CURSOR_SIGNING_CHECK]}}
+        path = write_project(
+            tmp_path,
+            rest=_CUSTOM_AUTH,
+            sections={"checks": {"silenced": [CURSOR_SIGNING_CHECK]}},
+            packages=(auth_installer.package(HeaderAuthenticator()),),
         )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
-            create_app(config, environment=_PRODUCTION, authenticator=HeaderAuthenticator())
+            create_app(path, environment=_PRODUCTION)
 
         silenced = CapturedLog(caplog).rendered(ChecksEvent.DEPLOY_SILENCED)
         assert any(CURSOR_SIGNING_CHECK in text for text in silenced)
-
-
-class TestAuthenticationSuppliedInCode:
-    def test_an_authenticator_without_custom_true_is_refused(self, tmp_path: Path) -> None:
-        config = write_project(tmp_path, rest=NO_DOCS)
-        authenticator = HeaderAuthenticator()
-
-        with pytest.raises(ConfigError, match=r"app\.rest\.auth\.custom"):
-            create_app(config, environment="development", authenticator=authenticator)
-
-    def test_custom_true_without_an_authenticator_is_refused(self, tmp_path: Path) -> None:
-        config = write_project(tmp_path, rest=_CUSTOM_AUTH)
-
-        with pytest.raises(ConfigError, match="authenticator"):
-            create_app(config, environment="development")
-
-    def test_custom_true_beside_a_jwt_section_is_refused(self, tmp_path: Path) -> None:
-        jwt = {"secret_path": "/k", "algorithms": ["HS256"], "audience": "demo"}
-        rest = {**NO_DOCS, "auth": {"custom": True, "jwt": jwt}}
-        config = write_project(tmp_path, rest=rest)
-        authenticator = HeaderAuthenticator()
-
-        with pytest.raises(ConfigError, match="Exactly one"):
-            create_app(config, environment="development", authenticator=authenticator)
 
 
 class TestOverridesFromVariables:

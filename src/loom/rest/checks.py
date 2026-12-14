@@ -2,8 +2,8 @@
 
 ``loom.rest.E001``: the API authenticates no caller. The configuration names
 the mechanism: ``app.rest.auth.jwt`` for the built-in one, or
-``app.rest.auth.custom: true`` for an ``authenticator`` the composition root
-passes in code (``create_app`` refuses either without the other). The
+``app.rest.auth.custom: true`` for an ``Authenticator`` an installer
+binds in the container. The
 ``auth`` of an http function of ``lambda.functions``, under its ``trigger``,
 replaces ``app.rest.auth`` for that function, so it must name a mechanism too.
 
@@ -155,9 +155,9 @@ def _authentication_configured(config: ConfigContext) -> Finding | None:
             f"{', '.join(unauthenticated)}."
         ),
         hint=(
-            f"configure {_AUTH_KEY}.jwt, or set '{_AUTH_KEY}.custom: true' and pass "
-            f"create_app(authenticator=...); list {AUTHENTICATION_CHECK} under "
-            "checks.silenced only when a gateway in front authenticates every request."
+            "in each section named, configure 'jwt', or set 'custom: true' and bind an "
+            f"Authenticator in an installer; list {AUTHENTICATION_CHECK} under checks.silenced "
+            "only when a gateway in front authenticates every request of every API named."
         ),
     )
 

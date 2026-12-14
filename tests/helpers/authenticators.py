@@ -15,18 +15,6 @@ ROLES_HEADER = "x-roles"
 """The header :class:`HeaderAuthenticator` reads the caller's comma-separated roles from."""
 
 
-class RefusingAuthenticator:
-    """Authenticator that reads nothing and so accepts no one, to prove preflights bypass it."""
-
-    name = "never"
-    provides_roles = False
-    www_authenticate = "Bearer"
-
-    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
-        del credentials
-        return None
-
-
 class HeaderAuthenticator:
     """Authenticates the subject and roles plain headers name: deliberately not a JWT.
 
@@ -35,12 +23,12 @@ class HeaderAuthenticator:
     credential it is asked about is kept in :attr:`seen`.
     """
 
-    name = "test-header"
     provides_roles = True
 
     www_authenticate = 'ApiKey header="X-Subject"'
 
     def __init__(self, *, refusal_challenge: str | None = None) -> None:
+        self.name = "test-header"
         self._refusal_challenge = refusal_challenge
         self.seen: list[RequestCredentials] = []
 
@@ -116,6 +104,13 @@ class LegacyAuthenticator:
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         return None
+
+
+class RefusingAuthenticator(LegacyAuthenticator):
+    """Authenticator that reads nothing and so accepts no one, to prove preflights bypass it."""
+
+    name = "never"
+    www_authenticate = "Bearer"
 
 
 class UncheckedChallengeAuthenticator(LegacyAuthenticator):

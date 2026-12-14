@@ -12,8 +12,9 @@ import pytest
 from loom.composition import AppConfig, Application, Project
 from loom.core.config import ConfigContext
 from loom.core.errors import PostCommitError, StoresNotCommittedError
-from loom.core.identity import current_identity
+from loom.core.identity import Identity, current_identity
 from loom.core.job.job import Job
+from loom.core.observability.observability import Observability
 from loom.core.resources import Resource, ResourceKind
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import InvocationOutcome, Uncertain
@@ -21,7 +22,9 @@ from loom.core.tracing import get_trace_id
 from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
 from loom.serverless.aws.lambda_.functions import EventTrigger
 from loom.serverless.aws.lambda_.handler import _EventReader
-from loom.testing import make
+from loom.testing import LambdaEvent, make
+from loom.testing.serverless import QueueableEvent
+from tests.helpers.aws import ACCOUNT
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
 from tests.helpers.loops import event_loops
@@ -31,8 +34,18 @@ from tests.unit.serverless.aws.lambda_._probe import Probe
 from tests.unit.serverless.aws.lambda_._records import (
     WORKER,
     RecordFactory,
+    consumed_queues,
     make_record,
     with_worker,
+)
+from tests.unit.serverless.aws.lambda_._trigger_doubles import (
+    _RAN,
+    EVENT_FUNCTION,
+    EVENTS_ARN,
+    EventObserver,
+    ImportInvoice,
+    ImportObject,
+    Serve,
 )
 
 __all__ = ["event_loops"]
@@ -108,7 +121,7 @@ def project(
         document["sqs"]["queues"]["jobs"]["url"] = f"{queue_url('jobs')}.fifo"
     return composition_project(
         ConfigContext.from_dict(document),
-        app=AppConfig(name="lambda-sqs", entry=WORKER, packages=[scanned_package(probe[0])]),
+        app=make(AppConfig, name="lambda-sqs", entry=WORKER, packages=[scanned_package(probe[0])]),
         code_path=tmp_path,
         config_root=tmp_path,
     )
@@ -130,7 +143,7 @@ def built(
     application = project.compose(adapter)
     application.resources = (
         *application.resources,
-        Resource(kind=ResourceKind.STORE, name="probe", manager=opened),
+        make(Resource, kind=ResourceKind.STORE, name="probe", manager=opened),
     )
     return adapter, application, lifecycle
 
@@ -159,3 +172,82 @@ def event_attributes() -> Callable[[EventTrigger, dict[str, Any]], dict[str, str
         return dict(envelope.identity.get("attributes") or {})
 
     return read
+
+
+@pytest.fixture
+def ran() -> Iterator[list[tuple[Any, Identity]]]:
+    _RAN.clear()
+    yield _RAN
+    _RAN.clear()
+
+
+_EVENT_SOURCES = frozenset({"eventbridge", "s3", "sns", "schedule"})
+_SYSTEM = {"subject": "svc:importer"}
+
+
+@pytest.fixture
+def trigger_sqs() -> FakeSqs:
+    policy = {
+        "deadLetterTargetArn": f"arn:aws:sqs:eu-west-1:{ACCOUNT}:events-dlq",
+        "maxReceiveCount": 4,
+    }
+    return FakeSqs({queue_url("events"): policy})
+
+
+@pytest.fixture
+def serve(
+    tmp_path: Path,
+    trigger_sqs: FakeSqs,
+    monkeypatch: pytest.MonkeyPatch,
+    scanned_package: ScanPackage,
+) -> Iterator[Serve]:
+    """Compose the function *name* of the given *trigger* and bind its handler."""
+    FakeAwsIsland(client=trigger_sqs).install(monkeypatch)
+    adapters: list[LambdaRuntime] = []
+
+    def compose(
+        trigger: dict[str, Any],
+        *,
+        name: str = EVENT_FUNCTION,
+        observer: EventObserver | None = None,
+        written: dict[str, Any] | None = None,
+        abandoned: str = "discard",
+        **options: Any,
+    ) -> Any:
+        if trigger.get("source") in _EVENT_SOURCES:
+            trigger = {"identity": _SYSTEM, **trigger}
+        function = {"trigger": trigger} if written is None else written
+        document = consumed_queues("events") | {"lambda": {"functions": {name: function}}}
+        document["sqs"]["queues"]["events"]["abandoned"] = abandoned
+        project = composition_project(
+            ConfigContext.from_dict(document),
+            app=make(
+                AppConfig,
+                name="events",
+                job_service="inline",
+                entry=name,
+                packages=[scanned_package(ImportInvoice, ImportObject)],
+            ),
+            code_path=tmp_path,
+            config_root=tmp_path,
+        )
+        adapter = LambdaRuntime(jobs=[ImportInvoice, ImportObject], **options)
+        application = project.compose(adapter)
+        if observer is not None:
+            application.observability = Observability([observer])
+        adapters.append(adapter)
+        return adapter.mount(application)
+
+    yield compose
+    for adapter in adapters:
+        adapter.close()
+
+
+@pytest.fixture
+def queued() -> Callable[[QueueableEvent, str], LambdaEvent]:
+    """Delivers an event as the one SQS record of the ``events`` queue its function consumes."""
+
+    def deliver(event: QueueableEvent, message_id: str) -> LambdaEvent:
+        return event.via_sqs(message_id=message_id, queue_arn=EVENTS_ARN)
+
+    return deliver

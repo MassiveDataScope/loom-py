@@ -4,6 +4,21 @@
 
 ## 💥 Breaking
 
+- **http:** Remove `authenticator=` from `create_app`, `FastAPIRuntime`,
+  `RestDeclaration.compose`, `LambdaRuntime`, and `LambdaHTTPHandler.compose`.
+  Remove the `authenticator` field and constructor argument from `RestDeclaration`.
+  `custom: true` selects the `Authenticator` an installer in `app.packages` binds.
+  JWT and unauthenticated configurations ignore that binding. A custom selector
+  without a binding fails at composition. Jobs functions can collect the same
+  installer, including its settings and startup resource checks. The `loom.rest.E001`
+  hint refers to the failing sections and explains when silencing applies. The
+  verified-caller configuration error directs users to the installer binding.
+- **http:** `ResolvedAuth.from_config` takes the sealed container.
+  `RestAuthConfig.require_declared_mechanism` is removed. A custom binding must
+  be application-scoped and implement the `Authenticator` protocol, including
+  `async def authenticate`. Composition refuses per-execution bindings before
+  constructing them and reports malformed bindings with the required members.
+
 - **rest:** every command that loads the checked project (`loom check`, `loom deploy manifest`,
   `loom deploy verify`) reads the REST declarations as start-up reads them, for `app.rest` and
   for each http function of `lambda.functions`, whenever the process uses `app.rest`. A
@@ -41,8 +56,12 @@
   unimportable check module is reported before malformed silenced IDs.
 - **http:** An invalid or missing `WWW-Authenticate` challenge is now reported before an SQL
   endpoint error: an application with both faults, such as a multi-role SQL connection no
-  mechanism binds, fails on the challenge. Constructing `ResolvedAuth` directly validates the
-  mechanism's challenge immediately and raises `ConfigError`, rather than when it is mounted.
+  mechanism binds, fails on the challenge. Installer composition raises `ConfigError` when its
+  binding lacks the challenge. Direct `ResolvedAuth` construction requires a conforming
+  `Authenticator` and propagates `AttributeError` for a missing `www_authenticate`. An invalid
+  challenge value raises `ConfigError`.
+- **rest:** Verified-caller refusals name the effective authentication section when a selector
+  or JWT audience is missing, including `lambda.functions.<name>.trigger.auth` for an override.
 - **rest:** Reject simultaneous JWT and custom selectors during configuration decode, before
   stores build. `loom check --deploy` reports `loom.rest.E004` for conflicting REST or Lambda
   trigger selectors without resolving their secrets.

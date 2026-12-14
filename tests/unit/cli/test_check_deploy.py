@@ -109,7 +109,7 @@ class TestCheckDeploy:
 
         assert result.exit_code == 1
         assert "loom.rest.E001" in result.output
-        assert "app.rest.auth.jwt" in result.output
+        assert "in each section named, configure 'jwt'" in result.output
 
     def test_warnings_alone_pass(self, tmp_path: Path) -> None:
         document = {"app": {**_SAFE_APP, "rest": {**_SAFE_APP["rest"], "docs_url": "/docs"}}}

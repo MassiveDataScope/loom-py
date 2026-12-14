@@ -8,9 +8,13 @@ import pytest
 from fastapi import FastAPI
 
 from loom.core.config.errors import ConfigError
+from loom.core.di.container import LoomContainer
+from loom.http.auth.abc import Authenticator
+from loom.http.auth.config import RestAuthConfig
 from loom.http.fastapi.app import create_app
 from loom.http.fastapi.auth.wiring import ResolvedAuth
-from tests.helpers.authenticators import RefusingAuthenticator
+from loom.testing import make
+from tests.helpers.authenticators import HeaderAuthenticator, RefusingAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.unit.http.doubles import HmacConfig, JwtSection
 from tests.unit.http.fastapi.auth.doubles import UnresolvedClaimsProject
@@ -106,10 +110,30 @@ class TestDeployedClaims:
         assert isinstance(app, FastAPI)
 
 
+class TestBoundAuthenticator:
+    def test_a_per_execution_binding_is_refused_without_construction(self) -> None:
+        constructed: list[HeaderAuthenticator] = []
+
+        def construct() -> HeaderAuthenticator:
+            binding = HeaderAuthenticator()
+            constructed.append(binding)
+            return binding
+
+        container = LoomContainer()
+        container.register(Authenticator, construct)
+        container.seal()
+        auth = make(RestAuthConfig, custom=True)
+
+        with pytest.raises(ConfigError, match="bound per execution"):
+            ResolvedAuth.from_config(auth, container)
+
+        assert constructed == []
+
+
 class TestGuard:
     def test_a_private_path_that_names_no_route_is_refused(self) -> None:
         """A path left unlocked would serve without credentials, so start-up fails."""
-        auth = ResolvedAuth(RefusingAuthenticator(), jwt_config=None)
+        auth = make(ResolvedAuth, authenticator=RefusingAuthenticator(), jwt_config=None)
 
         with pytest.raises(ConfigError, match=re.escape("No route to lock at /missing.")):
             auth.lock_paths(FastAPI(), ("/missing",), is_public=False)

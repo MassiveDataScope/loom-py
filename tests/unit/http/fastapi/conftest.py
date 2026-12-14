@@ -13,7 +13,6 @@ from fastapi.testclient import TestClient
 from loom.composition import Project, create_app
 from loom.core.bootstrap import Kernel, create_kernel
 from loom.core.use_case.use_case import UseCase
-from loom.http.auth.abc import Authenticator
 from loom.http.fastapi import health as health_module
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
@@ -125,23 +124,17 @@ def clock_app_config(fixture_project: ProjectFactory) -> str:
     return fixture_project(source=_CLOCK_APP_SOURCE)
 
 
-_RUNTIME_CLIENTS: dict[
-    str, Callable[[str, ExitStack, Authenticator | None], TestClient | LambdaTestClient]
-] = {
-    "fastapi": lambda config, stack, authenticator: stack.enter_context(
-        TestClient(
-            create_app(
-                config, runtime=FastAPIRuntime(authenticator=authenticator), environment="test"
-            )
-        )
+_RUNTIME_CLIENTS: dict[str, Callable[[str, ExitStack], TestClient | LambdaTestClient]] = {
+    "fastapi": lambda config, stack: stack.enter_context(
+        TestClient(create_app(config, runtime=FastAPIRuntime(), environment="test"))
     ),
-    "lambda": lambda config, stack, authenticator: stack.enter_context(
+    "lambda": lambda config, stack: stack.enter_context(
         LambdaTestClient(
             stack.enter_context(
                 closing(
                     create_app(
                         config,
-                        runtime=LambdaRuntime(authenticator=authenticator),
+                        runtime=LambdaRuntime(),
                         environment="test",
                     )
                 )
@@ -157,10 +150,8 @@ def serve_config(request: pytest.FixtureRequest) -> Iterator[ServeConfig]:
     client_of = _RUNTIME_CLIENTS[request.param]
     with ExitStack() as stack:
 
-        def open_client(
-            path: str, authenticator: Authenticator | None = None
-        ) -> TestClient | LambdaTestClient:
-            return client_of(path, stack, authenticator)
+        def open_client(path: str) -> TestClient | LambdaTestClient:
+            return client_of(path, stack)
 
         yield open_client
 

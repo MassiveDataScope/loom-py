@@ -16,6 +16,7 @@ from loom.core.di.container import LoomContainer
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import (
     ChangingChallengeAuthenticator,
     UncheckedChallengeAuthenticator,
@@ -25,7 +26,6 @@ from tests.unit.http.doubles import CountingResolver, HookRuntime, ProjectLoader
 
 RuntimeFactory = Callable[[], Runtime[object]]
 
-_CUSTOM = {"custom": True}
 _TRIGGER = {"source": "http", "interfaces": ["ConfigPingInterface"]}
 _LAMBDA = {"lambda": {"functions": {"api": {"trigger": _TRIGGER}}}}
 _NAMED_LAMBDA: RuntimeFactory = partial(LambdaRuntime, function="api")
@@ -100,7 +100,7 @@ class TestRestAuthComposition:
                 {"auth": {}},
                 {"connections": {"analytics": _SQL_ENDPOINT}},
                 {},
-                "the application configures no authentication",
+                "'app.rest.auth' selects no authentication mechanism",
                 ["build"],
             ),
             (
@@ -130,7 +130,7 @@ class TestRestAuthComposition:
             ),
             (
                 FastAPIRuntime,
-                {"auth": _CUSTOM},
+                {"auth": CUSTOM_AUTH},
                 {"connections": {"analytics": {"pool_size": 2}}},
                 {},
                 "pool_size was removed",
@@ -171,19 +171,19 @@ class TestRestAuthComposition:
         [
             (_UNRESOLVED_CONFLICT, {}, "app.rest.auth", {"loom.rest.E004"}),
             (
-                _CUSTOM,
+                CUSTOM_AUTH,
                 {"api": {"trigger": {**_TRIGGER, "auth": _UNRESOLVED_CONFLICT}}},
                 "lambda.functions.api.trigger.auth",
                 {"loom.rest.E004"},
             ),
             (
-                _CUSTOM,
+                CUSTOM_AUTH,
                 {"api.v1": {"trigger": {**_TRIGGER, "auth": _UNRESOLVED_CONFLICT}}},
                 "lambda.functions.api.v1.trigger.auth",
                 {"loom.rest.E004"},
             ),
             (
-                _CUSTOM,
+                CUSTOM_AUTH,
                 {"api.v1": {"trigger": {**_TRIGGER, "auth": {"jwt": {"secret": "${secrets:x}"}}}}},
                 "lambda.functions.api.v1.trigger.auth",
                 {"loom.rest.E002", "loom.rest.E003"},
@@ -232,7 +232,7 @@ class TestRestAuthComposition:
     def test_missing_installer_section_wins_over_missing_authenticator(
         self, load_project: ProjectLoader, installer_package: str
     ) -> None:
-        project = scanning(load_project(rest={"auth": _CUSTOM}), installer_package)
+        project = scanning(load_project(rest={"auth": CUSTOM_AUTH}), installer_package)
 
         with pytest.raises(ConfigError, match="RequiredInstaller.*required_settings"):
             project.compose(FastAPIRuntime())
@@ -246,8 +246,8 @@ class TestRestAuthComposition:
         sections: dict[str, Any],
     ) -> None:
         composing = runtime()
-        project = load_project(rest={"auth": _CUSTOM}, sections=sections)
-        with pytest.raises(ConfigError, match="received no 'authenticator'"):
+        project = load_project(rest={"auth": CUSTOM_AUTH}, sections=sections)
+        with pytest.raises(ConfigError, match="no installer binds Authenticator.*app.packages"):
             project.compose(composing)
 
         with pytest.raises(CompositionStateError) as raised:
@@ -262,19 +262,26 @@ class TestRestAuthComposition:
         "sql", [None, _UNBOUND_ROLES], ids=["challenge-only", "before-unbound-sql-roles"]
     )
     def test_invalid_challenge_fails_without_mount(
-        self, load_project: ProjectLoader, sql: dict[str, Any] | None
+        self, load_project: ProjectLoader, sql: dict[str, Any] | None, auth_installer: AuthInstaller
     ) -> None:
-        runtime = FastAPIRuntime(authenticator=UncheckedChallengeAuthenticator(""))
+        project = scanning(
+            load_project(rest={"auth": CUSTOM_AUTH}, sql=sql),
+            auth_installer.package(UncheckedChallengeAuthenticator("")),
+        )
 
         with pytest.raises(ConfigError, match="www_authenticate"):
-            load_project(rest={"auth": _CUSTOM}, sql=sql).compose(runtime)
+            project.compose(FastAPIRuntime())
 
     def test_mount_uses_the_challenge_captured_at_compose(
-        self, load_project: ProjectLoader
+        self, load_project: ProjectLoader, auth_installer: AuthInstaller
     ) -> None:
         authenticator = ChangingChallengeAuthenticator()
-        runtime = FastAPIRuntime(authenticator=authenticator)
-        application = load_project(rest={**NO_DOCS, "auth": _CUSTOM}).compose(runtime)
+        runtime = FastAPIRuntime()
+        project = scanning(
+            load_project(rest={**NO_DOCS, "auth": CUSTOM_AUTH}),
+            auth_installer.package(authenticator),
+        )
+        application = project.compose(runtime)
         reads_at_compose = authenticator.reads
         middleware = runtime.mount(application).user_middleware
 
