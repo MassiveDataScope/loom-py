@@ -114,3 +114,50 @@ so the anchored `devtools/src/loom_devtools/data/*.db` keeps databases out of
 git but not out of a build: the `exclude` above is what does. The packaging
 tests build with the root `.gitignore` and `LICENSE` copied as they are, and
 leave two other databases in `data/`.
+
+## CodeGraph
+
+The relations between public symbols in the index (extends, instantiates,
+calls) come from [CodeGraph](https://www.npmjs.com/package/@colbymchenry/codegraph)
+0.9.3. `devtools/codegraph/package.json` pins it exactly, and
+`package-lock.json` records the `integrity` hash of the main package and of
+its six platform packages.
+
+```bash
+cd devtools/codegraph
+npm ci --ignore-scripts
+cd ..
+scripts/build-index.sh /tmp/codegraph.db     # CodeGraph SQLite of ../src
+```
+
+`npm ci --ignore-scripts` is enough on every platform: no package in the lock
+has an install script (`hasInstallScript` appears nowhere). The main package
+is a launcher in JavaScript; the CLI, with its own Node runtime, ships in an
+optional dependency per platform, and npm picks the one that matches `os` and
+`cpu`. Checked with npm 11 on darwin-arm64 (local) and with npm 10 in
+`node:22-bookworm` on linux-x64 (the CI platform), where it installs
+`@colbymchenry/codegraph-linux-x64` and `codegraph --version` prints `0.9.3`.
+The fixture package gives the same public relations on both.
+
+`scripts/build-index.sh <out> [<repo>]` copies the files git sees under
+`<repo>/src` (tracked or untracked, never ignored ones such as `__pycache__`)
+into a `mktemp -d` directory, runs `codegraph init` and `codegraph index`
+there with `HOME` pointing inside it, and writes the SQLite to `<out>` as one
+file (`VACUUM INTO`, `journal_mode=DELETE`). It never opens a `.codegraph/`
+of the checkout. It needs `git`, `node` and `python3`.
+
+CodeGraph 0.9.3 reads no configuration file: it indexes what `git ls-files`
+lists or, outside a repository, every source file not matched by a
+`.gitignore`. Copying `src/` alone is what leaves out `tests/`, `benchmarks/`
+and `docs/`.
+
+`PublicGraph` (`loom_devtools.index_build.public_graph`) reads `nodes(id,
+kind, qualified_name, file_path)` and `edges(source, target, kind)` and
+fails with `CodeGraphSchemaError` when one is missing. Its test runs on
+`tests/fixtures/codegraph/codegraph.db`, real CodeGraph output over the
+miniature package next to it. After changing that package, or the pinned
+CodeGraph, regenerate it from `devtools/`:
+
+```bash
+scripts/build-index.sh tests/fixtures/codegraph/codegraph.db tests/fixtures/codegraph/minipkg
+```
