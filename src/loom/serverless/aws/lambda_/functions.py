@@ -211,6 +211,14 @@ class LambdaConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
     handler: str | None = None
     functions: dict[str, LambdaFunction] = msgspec.field(default_factory=dict)
 
+    @property
+    def has_job_triggers(self) -> bool:
+        """Whether a declared function runs or consumes a discovered job."""
+        return any(
+            isinstance(function.trigger, (EventTrigger, JobsTrigger))
+            for function in self.functions.values()
+        )
+
     def deployed_functions(self, function: str | None = None) -> dict[str, LambdaFunction]:
         """The functions a deployment takes, by name: every one, sorted, or *function* alone.
 

@@ -402,6 +402,20 @@ class DeployReport:
         """The findings that are logged."""
         return tuple(r for r in self.results if r.level is CheckLevel.WARNING)
 
+    def lines(self, environment: Environment) -> tuple[str, ...]:
+        """The report as printed lines: environment, scope, each finding, then the totals."""
+        scope = (
+            (f"checked: {', '.join(self.checked)}" if self.checked else None),
+            (f"skipped: {', '.join(s.describe() for s in self.skipped)}" if self.skipped else None),
+            (f"silenced: {', '.join(self.silenced)}" if self.silenced else None),
+        )
+        return (
+            f"environment: {environment}",
+            *(line for line in scope if line is not None),
+            *(f"{result.level.upper()} {result.describe()}" for result in self.results),
+            f"{len(self.errors)} error(s), {len(self.warnings)} warning(s)",
+        )
+
 
 @dataclass(frozen=True)
 class _Selection:

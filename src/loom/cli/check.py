@@ -29,7 +29,8 @@ from loom.composition.project import Project
 from loom.core.checks import DeployReport
 from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
-from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
+from loom.serverless.aws.lambda_.functions import LambdaConfig
+from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
 
 ConfigArgument = Annotated[
     list[Path] | None,
@@ -64,8 +65,11 @@ def check(
         raise typer.Exit(2)
     try:
         project, report = check_config(config or [], env, tuple(skip or ()))
-        print_report(report, project.environment, err=False)
-        check_triggers(project)
+        for line in report.lines(project.environment):
+            typer.echo(line)
+        declared = LambdaConfig.declared_in(project.config)
+        if declared.has_job_triggers:
+            TriggerJobs.from_jobs(project.discovered.jobs).check(declared)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
@@ -98,17 +102,3 @@ def check_config(
             param_hint="--skip",
         )
     return project, report
-
-
-def print_report(report: DeployReport, environment: Environment, *, err: bool) -> None:
-    """Print the findings of a completed *report*, to stderr when *err*."""
-    typer.echo(f"environment: {environment}", err=err)
-    if report.checked:
-        typer.echo(f"checked: {', '.join(report.checked)}", err=err)
-    if report.skipped:
-        typer.echo(f"skipped: {', '.join(s.describe() for s in report.skipped)}", err=err)
-    if report.silenced:
-        typer.echo(f"silenced: {', '.join(report.silenced)}", err=err)
-    for result in report.results:
-        typer.echo(f"{result.level.upper()} {result.describe()}", err=err)
-    typer.echo(f"{len(report.errors)} error(s), {len(report.warnings)} warning(s)", err=err)
