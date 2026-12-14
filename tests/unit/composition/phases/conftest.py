@@ -42,14 +42,16 @@ class ListingRepository(Listable[AcmeRecord]):
 class CapturedContainer:
     """Keep the container passed to the override and its bindings at analysis."""
 
-    container: LoomContainer
-    bindings: dict[BindingKey, object]
+    def __init__(self) -> None:
+        self.containers: list[LoomContainer] = []
+        self.bindings: dict[BindingKey, object] = {}
 
     def install(self, container: LoomContainer) -> None:
-        self.container = container
+        self.containers.append(container)
 
     def snapshot(self) -> None:
-        self.bindings = dict(self.container.bindings())
+        if self.containers:
+            self.bindings = dict(self.containers[-1].bindings())
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -108,18 +110,13 @@ class Binding:
         self._key = key
         self._provider = provider
 
-    def install(self, container: LoomContainer) -> None:
+    def __call__(self, container: LoomContainer) -> None:
         container.register(self._key, self._provider)
 
 
-class Bindings:
-    def __call__(self, key: type, provider: type) -> Module:
-        return Binding(key, provider).install
-
-
 @pytest.fixture
-def binds() -> Bindings:
-    return Bindings()
+def binds() -> type[Binding]:
+    return Binding
 
 
 @pytest.fixture
@@ -242,18 +239,10 @@ class RecordingStoreElevation:
 
     def scoped_tables(self) -> ScopedTables:
         column = make(ScopeColumn, scope="editor", column="editor", on="write", elevable=True)
-        return make(
-            ScopedTables,
-            tables=(
-                make(
-                    ScopedTable,
-                    name="records",
-                    schema=None,
-                    scopes=(column,),
-                    privileges=READ_WRITE,
-                ),
-            ),
+        table = make(
+            ScopedTable, name="records", schema=None, scopes=(column,), privileges=READ_WRITE
         )
+        return make(ScopedTables, tables=(table,))
 
     def in_transaction(self) -> bool:
         return True

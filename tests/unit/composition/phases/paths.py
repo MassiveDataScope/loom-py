@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
-from importlib import import_module
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, cast
 
@@ -38,6 +38,18 @@ from tests.unit.composition.phases.components import (
     AcmePing,
     AcmeRecord,
 )
+
+if find_spec("fastapi") is not None:
+    from loom.http.fastapi import runtime as fastapi_runtime
+    from loom.testing import http_harness
+else:
+    fastapi_runtime = None
+    http_harness = None
+
+if find_spec("celery") is not None:
+    from loom.celery import runtime as celery_runtime
+else:
+    celery_runtime = None
 
 SQLITE = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///:memory:"}
 _WORKER = "worker"
@@ -73,8 +85,9 @@ class Composition:
     wrap_runtime: tuple[Callable[[Runtime[object]], Runtime[object]], ...] = ()
 
     def fastapi(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
-        pytest.importorskip("fastapi")
-        runtime = import_module("loom.http.fastapi.runtime").FastAPIRuntime()
+        if fastapi_runtime is None:
+            pytest.skip("FastAPI is required")
+        runtime = fastapi_runtime.FastAPIRuntime()
         return self._composed({}, None, runtime, tmp_path, monkeypatch)
 
     def lambda_http(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
@@ -91,16 +104,18 @@ class Composition:
         return self._composed(document, _EVENTS, LambdaRuntime(), tmp_path, monkeypatch)
 
     def celery(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
-        pytest.importorskip("celery")
-        runtime = import_module("loom.celery.runtime").CeleryRuntime()
+        if celery_runtime is None:
+            pytest.skip("Celery is required")
+        runtime = celery_runtime.CeleryRuntime()
         document = {"app": {"job_service": "celery"}, "celery": BROKER}
         return self._composed(document, None, runtime, tmp_path, monkeypatch)
 
     def harness(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
         """Serve the composition's interfaces over a fake repository."""
         del tmp_path, monkeypatch
-        pytest.importorskip("fastapi")
-        built = import_module("loom.testing.http_harness").HttpTestHarness()
+        if http_harness is None:
+            pytest.skip("FastAPI is required")
+        built = http_harness.HttpTestHarness()
         built.inject_repo(AcmeRecord, InMemoryRepository(AcmeRecord))
         with CallCounter(Project.compose.__code__) as calls:
             built.build_app(

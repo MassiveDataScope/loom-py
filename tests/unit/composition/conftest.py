@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import importlib
 import sys
-import types
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from importlib.metadata import EntryPoint
+from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
-from typing import Any, NamedTuple, Protocol
+from typing import Any, NamedTuple
 
 import pytest
 import pytest_asyncio
@@ -31,6 +31,7 @@ from tests.helpers.composition import (
     composition_project,
 )
 from tests.helpers.deploy_checks import BILLING
+from tests.helpers.jobs import BROKER
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
 from tests.helpers.package_writer import PackageWriter, ScanPackage
@@ -52,19 +53,27 @@ from tests.unit.composition.doubles import (
     StoreAccount,
 )
 
+if find_spec("clickhouse_connect") is not None:
+    from loom.stores.clickhouse import registry as clickhouse_registry
+else:
+    clickhouse_registry = None
+
 __all__ = ["event_loops"]
+
+
+class ConfigFile:
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    def __call__(self, document: Mapping[str, object]) -> str:
+        self._path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        return str(self._path)
 
 
 @pytest.fixture
 def write_config(tmp_path: Path) -> WriteConfig:
     """Write a configuration document as ``app.yaml`` under ``tmp_path``."""
-
-    def write(document: Mapping[str, object]) -> str:
-        path = tmp_path / "app.yaml"
-        path.write_text(yaml.safe_dump(document), encoding="utf-8")
-        return str(path)
-
-    return write
+    return ConfigFile(tmp_path / "app.yaml")
 
 
 @pytest.fixture
@@ -84,56 +93,54 @@ def boundary_http_config(fixture_project: ProjectFactory) -> Path:
     return config
 
 
+class LoopErrors(list[dict[str, object]]):
+    def record(self, loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+        del loop
+        self.append(context)
+
+
 @pytest_asyncio.fixture
 async def loop_errors() -> AsyncIterator[list[dict[str, object]]]:
     """Capture loop exception reports and restore the previous handler."""
     loop = asyncio.get_running_loop()
     handler = loop.get_exception_handler()
-    reported: list[dict[str, object]] = []
-    loop.set_exception_handler(lambda _, context: reported.append(context))
+    reported = LoopErrors()
+    loop.set_exception_handler(reported.record)
     try:
         yield reported
     finally:
         loop.set_exception_handler(handler)
 
 
-@pytest.fixture
-def generated_catalog_project(
-    monkeypatch: pytest.MonkeyPatch,
-) -> Callable[[Mapping[str, object]], Project]:
-    """Discover an auto interface whose model belongs to the archive store."""
+class ArchivedRecord(BaseModel):
+    __tablename__ = "archived_records"
+    __store__ = "archive"
 
-    class ArchivedRecord(BaseModel):
-        __tablename__ = "archived_records"
-        __store__ = "archive"
+    id: int = ColumnField(primary_key=True)
 
-        id: int = ColumnField(primary_key=True)
 
-    class Archive(RestInterface[ArchivedRecord]):
-        prefix = "/archive"
-        auto = True
+class Archive(RestInterface[ArchivedRecord]):
+    prefix = "/archive"
+    auto = True
 
-    package = "_generated_catalog_scan"
-    module = types.ModuleType(__name__)
-    module.ArchivedRecord = ArchivedRecord
-    module.Archive = Archive
-    monkeypatch.setitem(sys.modules, package, module)
 
-    def project(archive: Mapping[str, object]) -> Project:
+class ArchiveProject:
+    def __init__(self, package: str) -> None:
+        self._app = {"name": "archive", "packages": [package]}
+
+    def __call__(self, archive: Mapping[str, object]) -> Project:
         stores = {"archive": dict(archive)} if archive else {}
         return composition_project(
             ConfigContext.from_dict(
-                {
-                    "app": {"name": "archive", "packages": [package]},
-                    "stores": {
-                        "default": {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"},
-                        **stores,
-                    },
-                }
+                {"app": self._app, "stores": {"default": SQLITE_STORE, **stores}}
             )
         )
 
-    return project
+
+@pytest.fixture
+def generated_catalog_project(scanned_package: ScanPackage) -> ArchiveProject:
+    """Discover an auto interface whose model belongs to the archive store."""
+    return ArchiveProject(scanned_package(ArchivedRecord, Archive))
 
 
 _CATALOGUE_SOURCE = """\
@@ -248,43 +255,40 @@ class ArchiveOrders(UseCase[object, int]):
 """
 
 
+class CatalogueClients:
+    def __init__(self, config: str, installed: InstalledEntryPoints) -> None:
+        self._config = config
+        self._installed = installed
+        self._clients: list[LambdaTestClient] = []
+
+    def mount(self, function: str) -> LambdaTestClient:
+        client = LambdaTestClient(
+            self._config, function=function, environment="test", installed=self._installed
+        )
+        self._clients.append(client)
+        return client
+
+    def close(self) -> None:
+        for client in self._clients:
+            client.close()
+
+
 @pytest.fixture
 def mount_function(
     catalogue_config: str, installed: InstalledEntryPoints
 ) -> Iterator[Callable[[str], LambdaTestClient]]:
     """Serve one HTTP function of the catalogue through its client; close each after the test."""
-    clients: list[LambdaTestClient] = []
-
-    def mount(function: str) -> LambdaTestClient:
-        clients.append(
-            LambdaTestClient(
-                catalogue_config, function=function, environment="test", installed=installed
-            )
-        )
-        return clients[-1]
-
-    yield mount
-    for client in clients:
-        client.close()
+    clients = CatalogueClients(catalogue_config, installed)
+    yield clients.mount
+    clients.close()
 
 
-class RegisterInCodePath(Protocol):
-    """The ``register_in_code_path`` fixture."""
+class CodePathRegistration:
+    def __init__(self, config: str) -> None:
+        self._config = config
 
-    def __call__(self, config: str, entry: EntryPoint) -> str: ...
-
-
-@pytest.fixture
-def register_in_code_path(monkeypatch: pytest.MonkeyPatch) -> RegisterInCodePath:
-    """Register *entry* in the code directory of the project of *config*, and return *config*.
-
-    The code directory holds the ``.dist-info`` that registers the entry. Loading
-    the project puts that directory on ``sys.path``, which is restored after the test.
-    """
-    monkeypatch.setattr(sys, "path", list(sys.path))
-
-    def register(config: str, entry: EntryPoint) -> str:
-        dist_info = Path(config).parent / f"acme_{entry.name}-0.1.0.dist-info"
+    def install(self, entry: EntryPoint) -> str:
+        dist_info = Path(self._config).parent / f"acme_{entry.name}-0.1.0.dist-info"
         dist_info.mkdir()
         (dist_info / "METADATA").write_text(
             f"Metadata-Version: 2.1\nName: acme-{entry.name}\nVersion: 0.1.0\n"
@@ -292,27 +296,32 @@ def register_in_code_path(monkeypatch: pytest.MonkeyPatch) -> RegisterInCodePath
         (dist_info / "entry_points.txt").write_text(
             f"[{entry.group}]\n{entry.name} = {entry.value}\n"
         )
-        return config
+        return self._config
 
-    return register
+
+@pytest.fixture
+def register_in_code_path(monkeypatch: pytest.MonkeyPatch) -> type[CodePathRegistration]:
+    """Register an entry in the project's code directory and restore its import path."""
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    return CodePathRegistration
 
 
 @pytest.fixture
 def billing_in_the_code_path(
-    fixture_project: ProjectFactory, register_in_code_path: RegisterInCodePath
+    fixture_project: ProjectFactory, register_in_code_path: type[CodePathRegistration]
 ) -> str:
     """The configuration of a project declaring ``billing``, whose code registers its check set."""
     config = fixture_project(sections={"billing": {"gateway": "sandbox"}})
-    return register_in_code_path(config, BILLING)
+    return register_in_code_path(config).install(BILLING)
 
 
 @pytest.fixture
 def ledger_in_the_code_path(
-    fixture_project: ProjectFactory, register_in_code_path: RegisterInCodePath
+    fixture_project: ProjectFactory, register_in_code_path: type[CodePathRegistration]
 ) -> str:
     """The configuration of a project whose code registers the plugin of its ``ledger`` store."""
     stores = {"default": SQLITE_STORE, "ledger": {"backend": "fake"}}
-    return register_in_code_path(fixture_project(sections={"stores": stores}), FAKE)
+    return register_in_code_path(fixture_project(sections={"stores": stores})).install(FAKE)
 
 
 @pytest.fixture
@@ -420,52 +429,51 @@ class ClickHouseProbe(NamedTuple):
     driver: RecordingClientFactory
 
 
-class ClickHouseProbeFactory(Protocol):
-    def __call__(self, *clients: FakeClickHouseClient) -> ClickHouseProbe: ...
+class ClickHouseProbeFactory:
+    def __init__(self, directory: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._directory = directory
+        self._monkeypatch = monkeypatch
+
+    def __call__(self, *clients: FakeClickHouseClient) -> ClickHouseProbe:
+        driver = RecordingClientFactory(*clients)
+        self._monkeypatch.setattr(clickhouse_registry, "create_driver_client", driver)
+        connection = {
+            "backend": "clickhouse",
+            "url": DEFAULT_URL,
+            "allowed_roles": list(DEFAULT_ROLES),
+            "default_role": DEFAULT_ROLES[0],
+        }
+        project = composition_project(
+            ConfigContext.from_dict(
+                {"app": {"name": "sql"}, "sql": {"connections": {"analytics": connection}}}
+            ),
+            code_path=self._directory,
+            config_root=self._directory,
+        )
+        return ClickHouseProbe(project.compose(AcmeProbeAdapter()), driver)
 
 
 @pytest.fixture
 def probe_application(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ClickHouseProbeFactory:
     """Install a recording ClickHouse driver serving *clients*, then compose the application."""
-    from loom.stores.clickhouse import registry as clickhouse_registry
+    if clickhouse_registry is None:
+        pytest.skip("ClickHouse driver is required")
+    return ClickHouseProbeFactory(tmp_path, monkeypatch)
 
-    connection = {
-        "backend": "clickhouse",
-        "url": DEFAULT_URL,
-        "allowed_roles": list(DEFAULT_ROLES),
-        "default_role": DEFAULT_ROLES[0],
-    }
 
-    def build(*clients: FakeClickHouseClient) -> ClickHouseProbe:
-        driver = RecordingClientFactory(*clients)
-        monkeypatch.setattr(clickhouse_registry, "create_driver_client", driver)
-        project = composition_project(
-            ConfigContext.from_dict(
-                {"app": {"name": "sql"}, "sql": {"connections": {"analytics": connection}}}
-            ),
-            code_path=tmp_path,
-            config_root=tmp_path,
+class StoreWorkerProject:
+    def __init__(self, app: AppConfig) -> None:
+        self._app = app
+
+    def __call__(self, stores: dict[str, Any]) -> Project:
+        return composition_project(
+            ConfigContext.from_dict({"stores": stores, "celery": BROKER}), app=self._app
         )
-        return ClickHouseProbe(project.compose(AcmeProbeAdapter()), driver)
-
-    return build
-
-
-class StoreWorkerProject(Protocol):
-    def __call__(self, stores: dict[str, Any]) -> Project: ...
 
 
 @pytest.fixture
 def store_worker_project() -> StoreWorkerProject:
-    from tests.helpers.jobs import BROKER
-
-    def build(stores: dict[str, Any]) -> Project:
-        return composition_project(
-            ConfigContext.from_dict({"stores": stores, "celery": BROKER}),
-            app=make(AppConfig, name="worker"),
-        )
-
-    return build
+    return StoreWorkerProject(make(AppConfig, name="worker"))
 
 
 class RecordingStores(NamedTuple):
@@ -534,3 +542,16 @@ class RestStoreProject:
 @pytest.fixture
 def rest_store_project(scanned_package: ScanPackage) -> RestStoreProject:
     return RestStoreProject(scanned_package(AcmeLedgerStoreEntry, LedgerEntries))
+
+
+@pytest.fixture
+def audit_project(tmp_path: Path) -> Project:
+    stores = {
+        "default": {"backend": "none"},
+        "audit": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{tmp_path / 'audit.db'}"},
+        "ledger": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{tmp_path / 'ledger.db'}"},
+        "settings": {"cursors": {"signing": "ephemeral"}},
+    }
+    return composition_project(
+        ConfigContext.from_dict({"stores": stores}), app=make(AppConfig, name="audit")
+    )

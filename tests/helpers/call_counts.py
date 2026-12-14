@@ -8,7 +8,7 @@ from typing import Self
 
 
 class CallCounter:
-    """Record one named argument of each call to an exact code object."""
+    """Record a named argument per call, forwarding events to any outer Python profiler."""
 
     def __init__(self, code: CodeType, *, argument: str = "self") -> None:
         self.code = code
@@ -26,3 +26,5 @@ class CallCounter:
     def _observe(self, frame: FrameType, event: str, arg: object) -> None:
         if event == "call" and frame.f_code is self.code:
             self.receivers.append(frame.f_locals.get(self._argument))
+        if callable(self._previous):
+            self._previous(frame, event, arg)

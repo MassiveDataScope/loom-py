@@ -10,9 +10,9 @@ from typing import Any, Protocol
 
 import pytest
 
-from loom.composition import AppConfig, Application
+from loom.composition import Application, Project
 from loom.core.bootstrap.bootstrap import BootstrapError
-from loom.core.config import ConfigContext, ConfigError
+from loom.core.config import ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.job.job import Job
@@ -32,7 +32,7 @@ from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
-from tests.helpers.composition import Serving, composition_project
+from tests.helpers.composition import Serving
 from tests.unit.composition.conftest import PerStoreProject, RecordingStores, RestStoreProject
 from tests.unit.composition.doubles import (
     LEDGER,
@@ -136,21 +136,11 @@ class _AuditBesideModel(UseCase[_AuditRow, int]):
         return 0
 
 
-def _compose_audit(tmp_path: Path, component: type[object]) -> Application:
-    stores = {
-        "default": {"backend": "none"},
-        "audit": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{tmp_path / 'audit.db'}"},
-        "ledger": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{tmp_path / 'ledger.db'}"},
-    }
-    ctx = ConfigContext.from_dict(
-        {
-            "stores": {**stores, "settings": {"cursors": {"signing": "ephemeral"}}},
-        }
-    )
-    project = composition_project(ctx, app=make(AppConfig, name="audit"))
-    jobs = (component,) if issubclass(component, Job) else ()
-    use_cases = () if jobs else (component,)
-    return project.compose(Serving(_AuditRow, AcmeLedgerStoreEntry, use_cases=use_cases, jobs=jobs))
+class _AuditRuntime(Serving):
+    def __init__(self, component: type[object]) -> None:
+        jobs = (component,) if issubclass(component, Job) else ()
+        use_cases = () if jobs else (component,)
+        super().__init__(_AuditRow, AcmeLedgerStoreEntry, use_cases=use_cases, jobs=jobs)
 
 
 class TestPerStoreWiring:
@@ -317,9 +307,9 @@ class TestPerStoreWiring:
             project.compose(adapter)
 
     async def test_a_job_without_a_main_model_writes_to_the_store_it_declares(
-        self, tmp_path: Path
+        self, audit_project: Project, tmp_path: Path
     ) -> None:
-        application = _compose_audit(tmp_path, _RecordAudit)
+        application = audit_project.compose(_AuditRuntime(_RecordAudit))
         kernel = application.kernel
 
         async with application.running():
@@ -328,9 +318,9 @@ class TestPerStoreWiring:
         assert self._rows(tmp_path / "audit.db") == {"per_store_audit_rows": 1}
 
     async def test_a_job_declaring_another_store_may_still_not_write_to_audit(
-        self, tmp_path: Path
+        self, audit_project: Project, tmp_path: Path
     ) -> None:
-        application = _compose_audit(tmp_path, _RecordAuditUndeclared)
+        application = audit_project.compose(_AuditRuntime(_RecordAuditUndeclared))
         kernel = application.kernel
 
         async with application.running():
@@ -350,7 +340,7 @@ class TestPerStoreWiring:
         ids=["no-store", "undeclared-store", "beside-a-main-model"],
     )
     def test_a_store_a_component_declares_is_checked_at_composition(
-        self, tmp_path: Path, component: type[object], error: type[Exception], match: str
+        self, audit_project: Project, component: type[object], error: type[Exception], match: str
     ) -> None:
         with pytest.raises(error, match=match):
-            _compose_audit(tmp_path, component)
+            audit_project.compose(_AuditRuntime(component))

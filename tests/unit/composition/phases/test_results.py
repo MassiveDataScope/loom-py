@@ -51,7 +51,8 @@ class TestRegistrationResults:
 
         container = paths.COMPOSED[name](composition, tmp_path, monkeypatch)
 
-        assert container is captured_container.container
+        (registered,) = captured_container.containers
+        assert container is registered
         bound = captured_container.bindings
         after = container.bindings()
         assert after.keys() == bound.keys()

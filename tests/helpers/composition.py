@@ -6,7 +6,7 @@ import asyncio
 import base64
 import re
 import secrets
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -34,6 +34,7 @@ from loom.core.stores import SERVER_PROFILE
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.abc import UnitOfWorkFactory
 from loom.testing.jobs import RecordingJobTransport
+from tests.helpers.call_counts import CallCounter
 from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory
 from tests.helpers.installed import environment_entry_points
 
@@ -439,17 +440,10 @@ def sealed_container() -> LoomContainer:
 
 
 @pytest.fixture
-def executors(monkeypatch: pytest.MonkeyPatch) -> list[UseCaseExecutor]:
+def executors() -> Iterator[list[object]]:
     """Every ``UseCaseExecutor`` constructed during the test, in order."""
-    built: list[UseCaseExecutor] = []
-    construct = UseCaseExecutor.__init__
-
-    def counted(self: UseCaseExecutor, *args: Any, **kwargs: Any) -> None:
-        built.append(self)
-        construct(self, *args, **kwargs)
-
-    monkeypatch.setattr(UseCaseExecutor, "__init__", counted)
-    return built
+    with CallCounter(UseCaseExecutor.__init__.__code__) as calls:
+        yield calls.receivers
 
 
 @pytest.fixture

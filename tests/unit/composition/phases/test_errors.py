@@ -114,5 +114,6 @@ class TestStartupErrors:
             overridden(binds_unbuildable, captured_container.install)
 
         assert isinstance(caught.value.__cause__, ResolutionError)
+        (registered,) = captured_container.containers
         with pytest.raises(ContainerSealed):
-            captured_container.container.register(AcmeRecord, AcmeRecord)
+            registered.register(AcmeRecord, AcmeRecord)

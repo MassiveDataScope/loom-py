@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import partial
 from importlib.metadata import EntryPoint
-from typing import cast
+from typing import Self, cast
 
 from loom.composition import Application, Project, Recipe
 from loom.core.command import Command
 from loom.core.config import ConfigContext
-from loom.core.di.container import LoomContainer
+from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.discovery.base import AppComponents
 from loom.core.job.job import Job
@@ -118,6 +119,10 @@ class _Service:
     def __init__(self, session_manager: SessionManager) -> None:
         self.session_manager = session_manager
 
+    @classmethod
+    def from_container(cls, container: LoomContainer, key: BindingKey) -> Self:
+        return cls(container.resolve(key))
+
     @transactional
     async def joined(self) -> bool:
         return self.session_manager.active_session is not None
@@ -160,12 +165,12 @@ class PerStoreRuntime(Serving):
     def _services(container: LoomContainer) -> None:
         container.register(
             _LedgerService,
-            lambda: _LedgerService(container.resolve((SessionManager, LEDGER))),
+            partial(_LedgerService.from_container, container, (SessionManager, LEDGER)),
             scope=Scope.APPLICATION,
         )
         container.register(
             _DefaultService,
-            lambda: _DefaultService(container.resolve(SessionManager)),
+            partial(_DefaultService.from_container, container, SessionManager),
             scope=Scope.APPLICATION,
         )
 

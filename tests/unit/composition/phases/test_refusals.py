@@ -277,8 +277,8 @@ class TestStartupRefusals:
     def test_a_job_discovered_from_modules_reaches_the_api_as_before(
         self, fixture_project: Callable[..., str], tmp_path: Path
     ) -> None:
-        pytest.importorskip("fastapi")
-        from loom.http.fastapi.runtime import FastAPIRuntime
+        if paths.fastapi_runtime is None:
+            pytest.skip("FastAPI is required")
 
         config_path = Path(fixture_project("pipeline_modules_job"))
         config: dict[str, Any] = yaml.safe_load(config_path.read_text(encoding="utf-8"))
@@ -289,7 +289,9 @@ class TestStartupRefusals:
         config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
 
         with pytest.raises(BootstrapError) as caught:
-            Project.load(str(config_path), environment="test").compose(FastAPIRuntime())
+            Project.load(str(config_path), environment="test").compose(
+                paths.fastapi_runtime.FastAPIRuntime()
+            )
 
         recorded = describe_refusal(caught.value, tmp_path=tmp_path)
         matches_snapshot("refusals/job-compilation", recorded)
