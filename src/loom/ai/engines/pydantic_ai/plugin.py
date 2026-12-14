@@ -23,7 +23,7 @@ from pydantic_ai.models import Model
 
 from loom.ai.abc import AgentEngine, DepsFactory, OutputCheck
 from loom.ai.compiler import AgentPlan, CompiledMcpCapability
-from loom.ai.engines.pydantic_ai._a2a import create_a2a_client
+from loom.ai.engines.pydantic_ai._a2a import RemoteSender, create_a2a_client, send_to_remote_agent
 from loom.ai.engines.pydantic_ai._capabilities import (
     SUPPORTED_KINDS,
     build_capabilities,
@@ -66,6 +66,7 @@ class PydanticAIEnginePlugin:
             one to inject a preconfigured vendor client, and the shared engine
             contract suite supplies one to exercise this adapter with no
             network and no credentials.
+        remote_sender: Test seam for sending an A2A prompt. Defaults to the SDK adapter.
 
     Every MCP toolset this provider builds starts at
     :data:`~loom.ai.engines.pydantic_ai._mcp.DEFAULT_MCP_CONNECT_TIMEOUT_SECONDS`
@@ -96,9 +97,15 @@ class PydanticAIEnginePlugin:
     """Client factory for ``a2a`` grants, read off the provider by the
     composition root so it never imports this engine."""
 
-    def __init__(self, *, model_resolver: ModelResolver | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        model_resolver: ModelResolver | None = None,
+        remote_sender: RemoteSender | None = None,
+    ) -> None:
         self._resolve_model: ModelResolver = model_resolver or resolve_model
         self._mcp = SharedMcpToolsets()
+        self._remote_sender = send_to_remote_agent if remote_sender is None else remote_sender
 
     def configure_mcp_connect_timeout(self, seconds: float) -> None:
         """Replace the MCP handshake deadline every toolset built from now on waits for.
@@ -165,7 +172,7 @@ class PydanticAIEnginePlugin:
             raise InvalidType(f"expected an AgentPlan, got {type(plan).__name__}")
         ensure_templating_available(plan)
         model = _with_price(self._resolve_model(plan.inference), plan)
-        toolsets = build_toolsets(plan, container, mcp=self._mcp)
+        toolsets = build_toolsets(plan, container, mcp=self._mcp, remote_sender=self._remote_sender)
         capabilities = build_capabilities(plan)
         if not plan.inference.streaming and any(
             capability.has_wrap_run_event_stream for capability in capabilities

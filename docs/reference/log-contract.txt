@@ -26,6 +26,7 @@ event loom.ai.step_failed
 event loom.ai.step_failed_after_consumer_left
 event loom.ai.stream_failed
 event loom.ai.tool_failed
+event loom.ai.tool_remote_agent_reply_unusable
 event loom.ai.tool_remote_agent_unreachable
 event loom.bootstrap.container_build_started
 event loom.bootstrap.container_validated

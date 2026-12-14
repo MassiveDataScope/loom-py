@@ -10,14 +10,17 @@ from typing import NamedTuple
 import pytest
 from starlette.middleware import Middleware
 
+from loom.ai.compiler import CompiledA2ACapability
 from loom.ai.config import A2AConfig
-from loom.core.model.redaction import Dsn
+from loom.core.model.redaction import Dsn, Secret
 from loom.core.observability.observability import Observability
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.testing import make
+from tests.helpers.a2a import a2a_capability
 from tests.helpers.agent_apps import (
     A2A_BASE_URL,
+    A2A_PREFIX,
     A2ASurface,
     AgentAppFactory,
     AgentConfigFactory,
@@ -102,3 +105,12 @@ def refusal_app(
         max_prompt_bytes=1024,
     )
     return RefusalApp(serve, conversation_recorder, engine, observer)
+
+
+@pytest.fixture
+def served_grant(caller_headers: Mapping[str, str]) -> CompiledA2ACapability:
+    """Grant the served agent with the subject header as its credential."""
+    return a2a_capability(
+        url=f"{A2A_BASE_URL}{A2A_PREFIX}/{AGENT}",
+        headers_ref=Secret(f"{SUBJECT_HEADER}={caller_headers[SUBJECT_HEADER]}"),
+    )

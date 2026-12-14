@@ -34,6 +34,7 @@ class AiEvent(LogEvent):
     HISTORY_INVALID = "loom.ai.history_invalid"
     HISTORY_TOO_LARGE = "loom.ai.history_too_large"
     TOOL_FAILED = "loom.ai.tool_failed"
+    TOOL_REMOTE_AGENT_REPLY_UNUSABLE = "loom.ai.tool_remote_agent_reply_unusable"
     TOOL_REMOTE_AGENT_UNREACHABLE = "loom.ai.tool_remote_agent_unreachable"
     MCP_SESSION_CLOSE_FAILED = "loom.ai.mcp_session_close_failed"
     MCP_POOL_CLOSE_FAILED = "loom.ai.mcp_pool_close_failed"

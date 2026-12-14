@@ -39,6 +39,7 @@ from pydantic_ai.usage import RunUsage  # noqa: E402
 from loom.ai.abc import McpHandle
 from loom.ai.compiler import CompiledPythonCapability
 from loom.ai.engines.pydantic_ai import _capabilities, _mcp, _transport
+from loom.ai.engines.pydantic_ai._a2a import send_to_remote_agent
 from loom.ai.engines.pydantic_ai._guards import BuildContext
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets, _SessionToolset, _ToolsetSession
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
@@ -109,6 +110,7 @@ class _World:
             timeout_s=self.timeout_s,
             mcp=self.shared,
             mcp_grants=(self.server.capability,),
+            remote_sender=send_to_remote_agent,
         )
 
     def toolset(self) -> AbstractToolset[Any]:

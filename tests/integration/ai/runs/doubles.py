@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
 from loom.ai.abc import AgentEngine, AgentEvent
 from loom.ai.execution import AgentHost
-from loom.core.execution import current_execution, execution_identity
+from loom.core.execution import ExecutionScope, current_execution, execution_identity
 from loom.core.identity import Identity
 from loom.testing import make
 from tests.helpers.agents import scripted_plan
@@ -83,3 +83,10 @@ class AcmeNativeEngine(ScriptedEngine):
     ) -> AcmeNativeAccess:
         del identity, state
         return AcmeNativeAccess(guard=guard)
+
+
+@asynccontextmanager
+async def alice_guard() -> AsyncIterator[None]:
+    """The guard the host hands over: the run's body is an execution acting as Alice."""
+    with ExecutionScope(ALICE):
+        yield

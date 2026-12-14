@@ -55,12 +55,12 @@ from tests.helpers.agents import (
     TEST_POLICIES,
     CapabilityDepsFactory,
     MarkerExecutor,
-    ScriptedToolModel,
     StubClients,
     make_mcp_servers,
     scripted_plan,
 )
 from tests.helpers.ai import ScriptedEngine, make_ai_config
+from tests.helpers.pydantic_ai_engine import ScriptedToolModel
 
 
 class _CloseGate(asyncio.Event):

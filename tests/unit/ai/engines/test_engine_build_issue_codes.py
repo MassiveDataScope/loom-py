@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from loom.ai.compiler import CompiledMcpCapability, CompiledUsecaseCapability
+from loom.ai.engines.pydantic_ai._a2a import send_to_remote_agent
 from loom.ai.engines.pydantic_ai._capabilities import build_toolsets
 from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
 from loom.ai.engines.pydantic_ai._schemas import reject_unusable_names
@@ -67,7 +68,7 @@ class TestEngineBuildIssueCodes:
         mcp = SharedMcpToolsets()
 
         with pytest.raises(AgentCompilationError) as failure:
-            build_toolsets(plan, container, mcp=mcp)
+            build_toolsets(plan, container, mcp=mcp, remote_sender=send_to_remote_agent)
 
         assert _only_issue(failure) == (
             AgentErrorCode.USECASE_NOT_COMPILED,

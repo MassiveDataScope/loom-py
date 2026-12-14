@@ -46,8 +46,20 @@
   7. Tool-call status messages carry `messageId` in the form `<taskId>-step-<n>`.
      Both send modes put object output directly in the data part and wrap
      other output as `{"result": <value>}`.
-  8. Loom-to-loom delegation reaches the remote agent. The outbound reply
-     reader returns empty text for data parts pending a follow-up change.
+
+- **ai:** A2A delegation reports `TOOL_CALL_FAILED` (HTTP 500) for an
+  unusable reply, including a non-completed task, a blank answer, or a reply
+  containing a file or contentless part. Transport and protocol failures
+  still use `TOOL_UNAVAILABLE`, and the deadline uses `TOOL_TIMEOUT`.
+  `loom.ai.tool_remote_agent_reply_unusable` records a fixed `loom.reason`.
+  `loom.ai.tool_remote_agent_unreachable` records the failure type and any
+  HTTP response status without attaching the SDK exception. The engine
+  preserves the exception chain of already-coded run errors, leaving remote
+  refusals and transport failures detached from the underlying exception. A
+  response without a message or task is refused as carrying no content.
+  `RemoteAgent.http_client()` replaces `build_a2a_http_client`, and an optional
+  `remote_sender=` on `PydanticAIEnginePlugin` flows explicitly through
+  `build_toolsets` and `BuildContext`.
 
 - **http:** `app.rest.middleware` now selects scanned `RequestMiddleware`
   installers by name and in list order. Replace `module:Class` references
@@ -1501,6 +1513,11 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- **ai:** An A2A delegation returns the remote answer from message parts or
+  completed task artifacts, including both text and data in order. A data
+  object with only a `result` key yields that value. Strings are returned
+  directly and other data is compact JSON with SDK numbers, such as `7.0`.
 
 - **discovery:** `app.packages` entries compiled into a module (Nuitka `--mode=module`)
   are scanned: when their `__path__` holds no directory, the package loader's `iter_modules`

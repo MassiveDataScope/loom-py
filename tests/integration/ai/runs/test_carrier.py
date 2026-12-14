@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
 
-from loom.ai.compiler import CompiledMcpCapability, CompiledUsecaseCapability
-from loom.ai.engines.pydantic_ai import NativeAgent, _capabilities
-from loom.ai.engines.pydantic_ai._mcp import SharedMcpToolsets
+from loom.ai.compiler import CompiledUsecaseCapability
+from loom.ai.engines.pydantic_ai import NativeAgent
 from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.core.di import LoomContainer
 from loom.core.errors import Unauthenticated
@@ -26,74 +24,20 @@ from loom.core.use_case import Caller, UseCase
 from loom.core.use_case.factory import main_repository
 from tests.helpers.agents import RecordingDepsFactory
 from tests.helpers.lifecycle import EventCollector
+from tests.helpers.pydantic_ai_engine import ScriptedToolModel
 from tests.integration.ai.test_capabilities import (
     ALLOWED_ROLE,
     ANALYST,
     ROLELESS,
     SQL_TOOL,
-    CapabilityDepsFactory,
     RecordingSqlQueryService,
-    ScriptedToolModel,
-    build_engine,
     canary_result,
-    python_capability,
     sql_capability,
-    stub_mcp_server,
 )
-from tests.unit.ai.engines.test_a2a_capability import REMOTE_TOOL, a2a_capability
 
-from .doubles import ALICE
+from .doubles import ALICE, alice_guard
 
 BOB = Identity(subject="acme-bob", roles=("analyst",), mechanism="test")
-
-
-def _python(calls: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
-    del monkeypatch
-    return python_capability(calls), "ping"
-
-
-def _mcp(calls: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
-    monkeypatch.setattr(SharedMcpToolsets, "for_build", stub_mcp_server(calls))
-    return CompiledMcpCapability(server="tools", url="https://tools.internal/mcp"), "remote_ping"
-
-
-def _a2a(calls: list[str], monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str]:
-    async def transport(capability: object, prompt: str) -> str:
-        del capability
-        calls.append(prompt)
-        return "42"
-
-    monkeypatch.setattr(_capabilities, "send_to_remote_agent", transport)
-    return a2a_capability(), REMOTE_TOOL
-
-
-_GRANTS = {"python": _python, "mcp": _mcp, "a2a": _a2a}
-
-
-@asynccontextmanager
-async def _alice_guard() -> AsyncIterator[None]:
-    """The guard the host hands over: the run's body is an execution acting as Alice."""
-    with ExecutionScope(ALICE):
-        yield
-
-
-@pytest.fixture(params=list(_GRANTS), ids=list(_GRANTS))
-def carrier(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Any:
-    """Build Alice's carrier over one granted toolset, with the backend's calls and tool spans."""
-    calls: list[str] = []
-    recorder = EventCollector()
-    container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    container.register_instance(Observability, Observability([recorder]))
-    capability, tool = _GRANTS[request.param](calls, monkeypatch)
-    model = ScriptedToolModel(calls=((tool, {"prompt": "p"} if tool == REMOTE_TOOL else {}),))
-    engine: Any = build_engine(
-        capabilities=(capability,),
-        model=model,
-        container=container,
-        deps=CapabilityDepsFactory(),
-    )
-    access = engine.native(identity=ALICE, guard=_alice_guard)
-    return access.native, access.guard, calls, recorder
 
 
 def _drive(native: NativeAgent) -> Any:
@@ -198,13 +142,12 @@ class Governed:
             call: tuple[str, dict[str, Any]] = ("usecase_acme_probe", {})
         else:
             capability, call = sql_capability(), (SQL_TOOL, {"sql": "SELECT 1"})
-        engine: Any = build_engine(
+        engine: Any = ScriptedToolModel(calls=(call,)).engine(
             capabilities=(capability,),
-            model=ScriptedToolModel(calls=(call,)),
             container=container,
             deps=self.deps,
         )
-        return engine.native(identity=identity, guard=_alice_guard).native
+        return engine.native(identity=identity, guard=alice_guard).native
 
     @property
     def reached(self) -> list[object]:

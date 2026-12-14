@@ -30,9 +30,10 @@ import pytest
 
 from loom.ai.compiler import CompiledA2ACapability, CompiledRemoteAuth
 from loom.ai.engines.pydantic_ai import create_a2a_client
-from loom.ai.engines.pydantic_ai.extras.a2a import build_a2a_http_client
+from loom.ai.engines.pydantic_ai.extras.a2a import RemoteAgent
 from loom.ai.remote_auth import shared_a2a_auth
 from loom.core.model.redaction import Secret
+from loom.testing import make
 
 from ...helpers.remote_auth_plugin import third_party_strategy
 
@@ -210,8 +211,8 @@ class TestOneCredentialPerRemoteAgent:
         )
 
         async with (
-            build_a2a_http_client(capability) as first,
-            build_a2a_http_client(other) as second,
+            make(RemoteAgent, capability=capability).http_client() as first,
+            make(RemoteAgent, capability=other).http_client() as second,
         ):
             presented = (first.auth, second.auth)
 

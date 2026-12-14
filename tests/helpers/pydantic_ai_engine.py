@@ -9,7 +9,7 @@ exactly this purpose.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -24,21 +24,33 @@ from pydantic_ai.messages import (
     ModelResponseStreamEvent,
     TextPart,
     ToolCallPart,
+    ToolReturnPart,
 )
 from pydantic_ai.models import Model, ModelRequestParameters, StreamedResponse
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.settings import ModelSettings
+from pydantic_ai.toolsets import AbstractToolset, FunctionToolset
 from pydantic_ai.usage import RequestUsage
 
-from loom.ai.abc import AgentEngine, DepsFactory, OutputCheck, StateShape
-from loom.ai.compiler import AgentPlan, CompiledInstruction, CompiledOutput
+from loom.ai.abc import AgentEngine, DepsFactory, OutputCheck, StateShape, ToolsetContext
+from loom.ai.compiler import (
+    AgentPlan,
+    CompiledCapability,
+    CompiledInstruction,
+    CompiledMcpCapability,
+    CompiledOutput,
+    CompiledPythonCapability,
+)
 from loom.ai.compiler.phases import compile_output
 from loom.ai.compiler.phases._instructions import compile_instructions
 from loom.ai.declarative import JsonSchemaOutput, PolicySpec, TypeRefOutput
 from loom.ai.engines.pydantic_ai import PydanticAIEnginePlugin
+from loom.ai.engines.pydantic_ai._a2a import RemoteSender
 from loom.ai.inference import InferenceTarget
 from loom.core.di import LoomContainer
 from loom.core.identity import Identity
+from loom.testing import make
+from tests.helpers.agents import TEST_POLICIES, scripted_plan
 
 OPEN_OBJECT_SCHEMA: Mapping[str, Any] = {"type": "object"}
 """Schema of an object with no declared properties: decodes to a ``dict``."""
@@ -418,7 +430,140 @@ class ScriptedUsageModel(Model):
         )
 
 
-def build_engine(plan: AgentPlan, model: Model, *, deps: DepsFactory | None = None) -> AgentEngine:
+class ToolCalls:
+    """Record dispatch through a Python grant or an MCP toolset double."""
+
+    def __init__(self, calls: list[str]) -> None:
+        self.calls = calls
+
+    def python_grant(self) -> CompiledPythonCapability:
+        return make(
+            CompiledPythonCapability,
+            factory_ref="tests.helpers.pydantic_ai_engine:ToolCalls.python_tools",
+            factory=self.python_tools,
+        )
+
+    def python_tools(self, context: ToolsetContext) -> AbstractToolset[Any]:
+        return FunctionToolset([self.ping])
+
+    def mcp_tools(self, capability: CompiledMcpCapability, agent: str) -> AbstractToolset[Any]:
+        return FunctionToolset([self.remote_ping])
+
+    def ping(self) -> str:
+        self.calls.append("ping")
+        return "pong"
+
+    def remote_ping(self) -> str:
+        self.calls.append("remote_ping")
+        return "pong"
+
+
+class ScriptedToolModel:
+    """A model that issues a fixed sequence of tool calls, then answers.
+
+    It records the tool surface it was offered and every tool return part it
+    was handed, which is how a test observes containment, what a refusal
+    actually shows the model, and which event the stream would carry.
+
+    Args:
+        calls: ``(tool name, arguments)`` pairs to issue, in order.
+        answer: Structured answer emitted once the script is exhausted.
+    """
+
+    def __init__(
+        self,
+        *,
+        calls: Sequence[tuple[str, Mapping[str, Any]]] = (),
+        answer: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.calls = tuple(calls)
+        self.offered_tools: tuple[str, ...] = ()
+        self.tool_returns: list[str] = []
+        self.tool_parts: list[ToolReturnPart] = []
+        self._answer = msgspec.json.encode(dict(answer or {"answer": "done"})).decode()
+        self._step = 0
+        self._seen: set[str] = set()
+
+    def as_model(self) -> Model:
+        """Return the ``FunctionModel`` the engine will drive."""
+        return FunctionModel(self._respond, stream_function=self._stream)
+
+    def _respond(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        self.offered_tools = tuple(tool.name for tool in info.function_tools)
+        self._collect(messages)
+        if self._step < len(self.calls):
+            name, arguments = self.calls[self._step]
+            self._step += 1
+            call_id = f"call-{self._step}"
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name=name, args=dict(arguments), tool_call_id=call_id)]
+            )
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name=info.output_tools[0].name, args=self._answer)]
+        )
+
+    async def _stream(
+        self, messages: list[ModelMessage], info: AgentInfo
+    ) -> AsyncIterator[DeltaToolCalls]:
+        self.offered_tools = tuple(tool.name for tool in info.function_tools)
+        self._collect(messages)
+        if self._step < len(self.calls):
+            name, arguments = self.calls[self._step]
+            self._step += 1
+            yield {
+                0: DeltaToolCall(
+                    name=name,
+                    json_args=msgspec.json.encode(dict(arguments)).decode(),
+                    tool_call_id=f"call-{self._step}",
+                )
+            }
+            return
+        yield {
+            0: DeltaToolCall(
+                name=info.output_tools[0].name, json_args=self._answer, tool_call_id="final"
+            )
+        }
+
+    def _collect(self, messages: Sequence[ModelMessage]) -> None:
+        for message in messages:
+            for part in getattr(message, "parts", ()):
+                if isinstance(part, ToolReturnPart) and part.tool_call_id not in self._seen:
+                    self._seen.add(part.tool_call_id)
+                    self.tool_returns.append(str(part.content))
+                    self.tool_parts.append(part)
+
+    @property
+    def shown(self) -> str:
+        """Everything the model was ever shown as a tool result, concatenated."""
+        return "\n".join(self.tool_returns)
+
+    def engine(
+        self,
+        *,
+        capabilities: Sequence[CompiledCapability],
+        container: LoomContainer | None = None,
+        deps: DepsFactory | None = None,
+        policies: PolicySpec = TEST_POLICIES,
+        remote_sender: RemoteSender | None = None,
+    ) -> AgentEngine:
+        """Build the real adapter with the capabilities offered to this model."""
+        return build_engine(
+            scripted_plan(capabilities=capabilities, policies=policies),
+            self.as_model(),
+            deps=deps,
+            container=container,
+            remote_sender=remote_sender,
+        )
+
+
+def build_engine(
+    plan: AgentPlan,
+    model: Model,
+    *,
+    deps: DepsFactory | None = None,
+    container: LoomContainer | None = None,
+    remote_sender: RemoteSender | None = None,
+) -> AgentEngine:
     """Build the real adapter over a scripted model.
 
     Args:
@@ -427,10 +572,16 @@ def build_engine(plan: AgentPlan, model: Model, *, deps: DepsFactory | None = No
         deps: Dependency factory the engine builds its bundle from; defaults
             to :class:`NullDeps` — no service, no state — matching every
             caller that does not care what the bundle carries.
+        container: Application container. Defaults to an empty container.
+        remote_sender: Optional double for outbound delegation.
     """
-    provider = PydanticAIEnginePlugin(model_resolver=lambda target: model)
+    provider = PydanticAIEnginePlugin(
+        model_resolver=lambda target: model, remote_sender=remote_sender
+    )
     return provider.create_engine(
-        plan, deps=deps if deps is not None else NullDeps(), container=LoomContainer()
+        plan,
+        deps=deps if deps is not None else NullDeps(),
+        container=container if container is not None else LoomContainer(),
     )
 
 
