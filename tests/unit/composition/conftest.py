@@ -33,7 +33,7 @@ from tests.helpers.composition import (
 from tests.helpers.deploy_checks import BILLING
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
-from tests.helpers.package_writer import PackageWriter
+from tests.helpers.package_writer import PackageWriter, ScanPackage
 from tests.helpers.sql import (
     DEFAULT_ROLES,
     DEFAULT_URL,
@@ -45,7 +45,9 @@ from tests.unit.composition.doubles import (
     LEDGER,
     RECORDING_STORE_ENTRIES,
     STORE_CONTEXTS,
+    AcmeLedgerStoreEntry,
     AcmeProbeAdapter,
+    LedgerEntries,
     PerStoreRuntime,
     StoreAccount,
 )
@@ -516,3 +518,19 @@ def per_store_project(tmp_path: Path) -> PerStoreProject:
 @pytest.fixture
 def application(per_store_project: PerStoreProject) -> Application:
     return per_store_project().compose(PerStoreRuntime())
+
+
+class RestStoreProject:
+    def __init__(self, package: str) -> None:
+        self._app = make(AppConfig, name="ledger", packages=[package])
+
+    def __call__(self, stores: dict[str, Any]) -> Project:
+        ctx = ConfigContext.from_dict(
+            {"stores": {**stores, "settings": {"cursors": {"signing": "ephemeral"}}}}
+        )
+        return composition_project(ctx, app=self._app)
+
+
+@pytest.fixture
+def rest_store_project(scanned_package: ScanPackage) -> RestStoreProject:
+    return RestStoreProject(scanned_package(AcmeLedgerStoreEntry, LedgerEntries))

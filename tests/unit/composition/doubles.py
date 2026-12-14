@@ -20,6 +20,7 @@ from loom.core.stores.none import NullStorePlugin
 from loom.core.stores.profile import WORKER_PROFILE
 from loom.core.stores.repository import RepoFor
 from loom.core.use_case import Input, UseCase
+from loom.rest.model import RestInterface
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
@@ -167,3 +168,8 @@ class PerStoreRuntime(Serving):
             lambda: _DefaultService(container.resolve(SessionManager)),
             scope=Scope.APPLICATION,
         )
+
+
+class LedgerEntries(RestInterface[AcmeLedgerStoreEntry]):
+    prefix = "/entries"
+    auto = True

@@ -159,7 +159,7 @@ class TestRefusalPrecedence:
     ) -> None:
         spec = _SCENARIOS[scenario]
         caught = {
-            path: paths.refusal(paths.COMPOSED, path, spec.composition, tmp_path)
+            path: spec.composition.refusal(paths.COMPOSED, path, tmp_path)
             for path in paths.COMPOSED
         }
 
@@ -185,7 +185,7 @@ class TestRefusalPrecedence:
             refusal.composition, overrides=(*refusal.composition.overrides, binds_unbuildable)
         )
         caught = {
-            path: paths.refusal(paths.COMPOSED, path, composition, tmp_path, refusal.hidden_modules)
+            path: composition.refusal(paths.COMPOSED, path, tmp_path, refusal.hidden_modules)
             for path in _representatives(family)
         }
 

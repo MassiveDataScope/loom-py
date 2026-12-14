@@ -9,17 +9,17 @@ a job compiles there too, right after the use cases.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from loom.composition import AppConfig, Application
+from loom.composition import AppConfig, Project
 from loom.core.cache.calls import CachedCalls
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.environment import Environment
 from loom.core.job.service import JobService
@@ -29,6 +29,10 @@ from loom.core.stores.repository.capabilities import Creatable
 from loom.core.stores.repository.registry import RepositoryToken
 from loom.core.stores.sql import SqlQueryService
 from loom.core.use_case.factory import UseCaseFactory
+from loom.testing import make
+from tests.helpers.call_counts import CallCounter
+from tests.helpers.composition import Serving
+from tests.helpers.jobs import RecordingExecutionObserver
 from tests.unit.composition.phases import paths
 from tests.unit.composition.phases.components import (
     FAKE_JOBS,
@@ -38,12 +42,20 @@ from tests.unit.composition.phases.components import (
     AcmeRecord,
     overrides_repository_and_jobs,
 )
+from tests.unit.composition.phases.conftest import RecordingRuntime
 
 Event = tuple[str, object]
 
 
 class AcmeModuleService:
     """Bound by the caller's module."""
+
+    @classmethod
+    def install(cls, container: LoomContainer) -> None:
+        container.register(cls, cls, scope=Scope.APPLICATION)
+
+
+_REPOSITORY = make(RepositoryToken, model=AcmeRecord)
 
 
 _STEPS: dict[Event, str] = {
@@ -52,64 +64,63 @@ _STEPS: dict[Event, str] = {
     ("bind", Observability): "seed",
     ("bind", StoreCatalog): "seed",
     ("bind", AcmeModuleService): "module",
-    ("bind", RepositoryToken(AcmeRecord)): "override",
+    ("bind", _REPOSITORY): "override",
     ("bind", Creatable[AcmeRecord]): "repositories",
     ("bind", CachedCalls): "framework",
-    ("compile", AcmePing): "compile",
+    ("compile", AcmePing.__qualname__): "compile",
     ("bind", UseCaseFactory): "framework",
     ("bind", UseCaseExecutor): "framework",
     ("bind", SqlQueryService): "framework",
-    ("compile", AcmeJob): "jobs",
+    ("compile", AcmeJob.__qualname__): "jobs",
 }
 
 
-def _binds_module_service(container: LoomContainer) -> None:
-    container.register(AcmeModuleService, AcmeModuleService, scope=Scope.APPLICATION)
+class RegistrationOrder:
+    """Observe override bindings and the order of compilation among container binds."""
 
+    def __init__(self) -> None:
+        self.binds = CallCounter(LoomContainer._bind.__code__, argument="interface")  # noqa: SLF001
+        self.compilations: list[tuple[int, ExecutionEvent]] = []
+        self.before: dict[BindingKey, object] = {}
+        self.after: dict[BindingKey, object] = {}
 
-def _steps(recorded: list[Event]) -> list[str]:
-    """The step ``_STEPS`` names for each recorded event, consecutive repeats collapsed."""
-    steps: list[str] = []
-    for event in recorded:
-        step = _STEPS.get(event)
-        if step is not None and (not steps or steps[-1] != step):
-            steps.append(step)
-    return steps
+    def install(self, container: LoomContainer) -> None:
+        self.before = dict(container.bindings())
+        overrides_repository_and_jobs(container)
+        self.after = dict(container.bindings())
+
+    def on_event(self, event: ExecutionEvent) -> None:
+        self.compilations.append((len(self.binds.receivers) - 1, event))
+
+    def steps(self) -> list[str]:
+        binds = [(index, ("bind", key)) for index, key in enumerate(self.binds.receivers)]
+        compiles = [
+            (index, ("compile", event.use_case_name))
+            for index, event in self.compilations
+            if event.kind is EventKind.COMPILE_START
+        ]
+        ordered = sorted([*binds, *compiles], key=itemgetter(0))
+        return [
+            step for step, _ in groupby(_STEPS[event] for _, event in ordered if event in _STEPS)
+        ]
 
 
 class TestRegistrationOrder:
-    @pytest.fixture
-    def events(self, monkeypatch: pytest.MonkeyPatch) -> list[Event]:
-        """Each binding a container makes and each compilation, in order."""
-        recorded: list[Event] = []
-        bind = LoomContainer._bind  # noqa: SLF001 - every register* binds through it
-        build_plan = UseCaseCompiler._build_plan  # noqa: SLF001
+    def test_registration_binds_in_the_fixed_order(self, project: Project) -> None:
+        order = RegistrationOrder()
+        serving = Serving(
+            AcmeRecord,
+            use_cases=(AcmePing,),
+            jobs=(AcmeJob,),
+            overrides=(AcmeModuleService.install, order.install),
+        )
 
-        def binding(
-            self: LoomContainer,
-            interface: BindingKey,
-            provider: Callable[[], Any] | type[Any],
-            scope: Scope,
-        ) -> None:
-            recorded.append(("bind", interface))
-            bind(self, interface, provider, scope)
+        with order.binds:
+            container = project.compose(
+                RecordingRuntime(serving, [], observers=(order,))
+            ).kernel.container
 
-        def compiling(self: UseCaseCompiler, use_case_type: type[Any]) -> Any:
-            recorded.append(("compile", use_case_type))
-            return build_plan(self, use_case_type)
-
-        monkeypatch.setattr(LoomContainer, "_bind", binding)
-        monkeypatch.setattr(UseCaseCompiler, "_build_plan", compiling)
-        return recorded
-
-    def test_registration_binds_in_the_fixed_order(
-        self, overridden: Callable[..., Application], events: list[Event]
-    ) -> None:
-        container = overridden(
-            overrides_repository_and_jobs, modules=(_binds_module_service,)
-        ).kernel.container
-
-        assert _steps(events) == [
+        assert order.steps() == [
             "seed",
             "module",
             "override",
@@ -119,18 +130,26 @@ class TestRegistrationOrder:
             "jobs",
             "framework",
         ]
-        # Neither the repository module nor the job service default replaced the override.
+        assert order.before.keys().isdisjoint((_REPOSITORY, JobService))
+        assert container.bindings()[_REPOSITORY] is order.after[_REPOSITORY]
+        assert container.bindings()[JobService] is order.after[JobService]
         assert container.resolve_repo(AcmeRecord) is FAKE_RECORDS
         assert container.resolve(JobService) is FAKE_JOBS
-        assert events.count(("bind", RepositoryToken(AcmeRecord))) == 1
-        assert events.count(("bind", JobService)) == 1
+        assert order.binds.receivers.count(_REPOSITORY) == 1
+        assert order.binds.receivers.count(JobService) == 1
 
-    @pytest.mark.parametrize("name", list(paths.COMPOSED))
+    @pytest.mark.parametrize("name", list(paths.COMPOSED), ids=list(paths.COMPOSED))
     def test_each_use_case_and_job_compiles_once(
-        self, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, events: list[Event]
+        self, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        paths.COMPOSED[name](paths.Composition(), tmp_path, monkeypatch)
+        observer = RecordingExecutionObserver()
 
-        compiled = Counter(subject for kind, subject in events if kind == "compile")
-        assert compiled[AcmePing] == 1
+        paths.COMPOSED[name](make(paths.Composition, observers=(observer,)), tmp_path, monkeypatch)
+
+        compiled = Counter(
+            event.use_case_name
+            for event in observer.events
+            if event.kind is EventKind.COMPILE_START
+        )
+        assert compiled["AcmePing"] == 1
         assert set(compiled.values()) == {1}

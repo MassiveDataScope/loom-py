@@ -245,7 +245,7 @@ class TestStartupRefusals:
     def test_each_refusal_reaches_the_caller_as_before(self, refusal: str, tmp_path: Path) -> None:
         spec = REFUSALS[refusal]
         caught = {
-            path: paths.refusal(_PATHS, path, spec.composition, tmp_path, spec.hidden_modules)
+            path: spec.composition.refusal(_PATHS, path, tmp_path, spec.hidden_modules)
             for path in spec.paths
         }
 
@@ -264,7 +264,7 @@ class TestStartupRefusals:
     def test_an_unbound_dependency_is_accepted_by_the_harness_without_verification(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        container = paths.harness(_NEEDS_SERVICE, tmp_path, monkeypatch)
+        container = _NEEDS_SERVICE.harness(tmp_path, monkeypatch)
 
         matches_snapshot("accepted/unbound-dependency/harness", describe_container(container))
 
@@ -272,7 +272,7 @@ class TestStartupRefusals:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         with pytest.raises(BootstrapError, match="AcmePing injects main_repo"):
-            paths.standalone_kernel(_NEEDS_SERVICE, tmp_path, monkeypatch)
+            _NEEDS_SERVICE.standalone_kernel(tmp_path, monkeypatch)
 
     def test_a_job_discovered_from_modules_reaches_the_api_as_before(
         self, fixture_project: Callable[..., str], tmp_path: Path

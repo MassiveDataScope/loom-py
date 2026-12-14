@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
+from functools import partial
 from typing import Any
 
 import pytest
@@ -11,11 +11,13 @@ import pytest
 from loom.composition._ai import DeclarationWalk
 from loom.core.bootstrap import create_kernel
 from loom.core.di.container import LoomContainer
-from loom.core.di.graph import ClassNode, Node
+from loom.core.di.graph import ClassNode, DependencyGraph
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.execution import Kind
 from loom.core.identity import ANONYMOUS
 from loom.core.use_case.kinds import AGENT, MCP
+from loom.testing import make
+from tests.helpers.call_counts import CallCounter
 from tests.unit.composition.agents.doubles import (
     AcmeDelegating,
     AcmeGatewayQueries,
@@ -61,29 +63,30 @@ class TestReachedDeclarations:
     ) -> None:
         container.register(AcmeQueries, AcmeGatewayQueries)
 
-        walked = DeclarationWalk(container.graph, compiler).reached([ClassNode(root)])
+        node = ClassNode(root)
+        walk = make(DeclarationWalk, graph=container.graph, compiler=compiler)
 
-        assert [(r.binding.kind, r.where) for r in walked[ClassNode(root)]] == declared
+        assert [(r.binding.kind, r.where) for r in walk.reached([node])[node]] == declared
 
 
 class TestReachedAtStartupOnly:
-    def test_an_execution_reads_no_edge_while_the_startup_walk_does(
-        self, edge_reads: Counter[Node]
-    ) -> None:
-        kernel = create_kernel(
-            config=object(),
-            use_cases=[AcmeQuiet],
-            modules=[lambda container: container.register(AcmeQueries, AcmeGatewayQueries)],
-            mcp_resolver=AcmeMcpResolver(),
-        )
+    def test_an_execution_reads_no_edge_while_the_startup_walk_does(self) -> None:
         root = ClassNode(AcmeQuiet)
-        walked = DeclarationWalk(kernel.container.graph, kernel.compiler).reached([root])
-        reads_at_startup = sum(edge_reads.values())
-        edge_reads.clear()
+        bind = partial(LoomContainer.register, interface=AcmeQueries, provider=AcmeGatewayQueries)
+        with CallCounter(DependencyGraph.edges.__code__) as startup:
+            kernel = create_kernel(
+                config=object(),
+                use_cases=[AcmeQuiet],
+                modules=[bind],
+                mcp_resolver=AcmeMcpResolver(),
+            )
+            walk = make(DeclarationWalk, graph=kernel.container.graph, compiler=kernel.compiler)
+            walked = walk.reached([root])
 
-        result = asyncio.run(kernel.executor.run(AcmeQuiet, identity=ANONYMOUS))
+        with CallCounter(DependencyGraph.edges.__code__) as execution:
+            result = asyncio.run(kernel.executor.run(AcmeQuiet, identity=ANONYMOUS))
 
         assert result == "quiet"
         assert [r.binding.name for r in walked[root]] == ["gateway"]
-        assert reads_at_startup > 0
-        assert sum(edge_reads.values()) == 0
+        assert startup.receivers
+        assert execution.receivers == []

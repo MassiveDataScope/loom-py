@@ -12,25 +12,18 @@ below.
 
 from __future__ import annotations
 
-from dataclasses import replace
 from typing import Any
 
 import pytest
 
-from loom.composition import phases
 from loom.composition.errors import ReservedBindingError
 from loom.composition.project import Project
 from loom.core.bootstrap import BootstrapError
 from loom.core.di import ContainerSealed
 from loom.core.di.container import ResolutionError
 from tests.helpers.composition import Serving
-from tests.unit.composition.phases.components import (
-    MODULE_FAILURE,
-    AcmeJob,
-    AcmePing,
-    AcmeRecord,
-    binds_unbuildable,
-)
+from tests.unit.composition.phases.components import MODULE_FAILURE, AcmeRecord, binds_unbuildable
+from tests.unit.composition.phases.conftest import CapturedContainer, Overridden
 from tests.unit.composition.phases.snapshot import SNAPSHOTS, path_recordings
 from tests.unit.composition.phases.test_refusals import REFUSALS
 
@@ -68,24 +61,22 @@ _RAW = {
 """Refusals raised as is on every path, with their type."""
 
 
-def _recorded(refusal: str) -> list[tuple[str, dict[str, Any]]]:
-    """What each path of *refusal* records, by path."""
-    spec = REFUSALS[refusal]
-    return path_recordings(f"refusals/{refusal}", spec.paths, spec.variants)
-
-
 def _type(qualified: str) -> str:
     return qualified.rsplit(".", 1)[1]
 
 
 class TestStartupErrors:
+    def _recorded(self, refusal: str) -> list[tuple[str, dict[str, Any]]]:
+        spec = REFUSALS[refusal]
+        return path_recordings(f"refusals/{refusal}", spec.paths, spec.variants)
+
     def test_the_recordings_cover_every_refusal(self) -> None:
         recorded = {path.name.split(".")[0] for path in (SNAPSHOTS / "refusals").iterdir()}
         assert recorded == {*_WRAPPED, *_RAW}
 
     @pytest.mark.parametrize("refusal", list(_WRAPPED))
     def test_a_wrapped_refusal_chains_its_cause(self, refusal: str) -> None:
-        for path, recorded in _recorded(refusal):
+        for path, recorded in self._recorded(refusal):
             cause = recorded["cause"]
             assert recorded["wrapped"], path
             assert _type(cause["type"]) == _WRAPPED[refusal], path
@@ -95,13 +86,13 @@ class TestStartupErrors:
 
     @pytest.mark.parametrize("refusal", list(_RAW))
     def test_a_raw_refusal_keeps_its_type(self, refusal: str) -> None:
-        for path, recorded in _recorded(refusal):
+        for path, recorded in self._recorded(refusal):
             assert not recorded["wrapped"], path
             assert _type(recorded["type"]) == _RAW[refusal], path
 
     def test_a_bootstrap_error_subclass_passes_through_unwrapped(self) -> None:
         assert issubclass(ReservedBindingError, BootstrapError)
-        assert all(recorded["cause"] is None for _, recorded in _recorded("reserved-binding"))
+        assert all(recorded["cause"] is None for _, recorded in self._recorded("reserved-binding"))
 
     def test_a_failing_registration_module_is_wrapped(
         self, registration_failure: tuple[Project, Serving, str]
@@ -116,19 +107,12 @@ class TestStartupErrors:
         assert isinstance(caught.value.__cause__, RuntimeError)
         assert str(caught.value.__cause__) == MODULE_FAILURE
 
-    def test_seal_validates_the_container_it_seals(self, project: Project) -> None:
-        adapter = Serving(AcmeRecord, use_cases=(AcmePing,), jobs=(AcmeJob,))
-        recipe = replace(phases.plan(project, adapter), overrides=(binds_unbuildable,))
-        stores = phases.build_stores(project, recipe)
-        installers = phases.build_installers(project.config, recipe.discovered.installers)
-        kernel, _sql, _jobs = phases.register(project, recipe, stores, installers)
-        analysis = recipe.analysed(kernel.factory.graph)
-
+    def test_seal_validates_the_container_it_seals(
+        self, overridden: Overridden, captured_container: CapturedContainer
+    ) -> None:
         with pytest.raises(BootstrapError, match="AcmeUnbuildable") as caught:
-            phases.seal(
-                kernel, analysis, recipe, catalog=project.catalog, factories=stores.factories
-            )
+            overridden(binds_unbuildable, captured_container.install)
 
         assert isinstance(caught.value.__cause__, ResolutionError)
         with pytest.raises(ContainerSealed):
-            kernel.container.register(AcmeRecord, AcmeRecord)
+            captured_container.container.register(AcmeRecord, AcmeRecord)

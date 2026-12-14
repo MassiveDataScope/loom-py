@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-import pytest
-
-from loom.composition import Application
+from loom.composition import Project
 from loom.core.authz.elevation import ElevationSink
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
-from loom.core.stores.elevation import ScopedElevationSink
-from tests.unit.core.authz._elevation_doubles import FakeSink, elevations_through
+from tests.helpers.composition import Serving
+from tests.unit.composition.phases.components import AcmeRecord
+from tests.unit.composition.phases.conftest import RecordingStoreElevation
+from tests.unit.core.authz._elevation_doubles import ElevatesEditor
 
 
 class AcmeSinkUser:
@@ -20,34 +18,28 @@ class AcmeSinkUser:
     def __init__(self, sink: ElevationSink) -> None:
         self.sink = sink
 
-
-def _binds_sink_user(container: LoomContainer) -> None:
-    container.register(
-        AcmeSinkUser,
-        lambda: AcmeSinkUser(container.resolve(ElevationSink)),
-        scope=Scope.APPLICATION,
-    )
+    @classmethod
+    def install(cls, container: LoomContainer) -> None:
+        container.register(cls, cls, scope=Scope.APPLICATION)
 
 
 class TestElevationSink:
-    @pytest.fixture
-    def sink(self, monkeypatch: pytest.MonkeyPatch) -> FakeSink:
-        """The sink the composition builds from its stores."""
-        built = FakeSink()
-        monkeypatch.setattr(ScopedElevationSink, "from_wirings", lambda wirings: built)
-        return built
-
-    async def test_the_executors_sink_is_the_one_bound(
-        self, overridden: Callable[..., Application], sink: FakeSink
+    async def test_the_executor_elevates_through_the_store(
+        self, elevation_project: Project, store_elevation: RecordingStoreElevation
     ) -> None:
-        kernel = overridden().kernel
+        kernel = elevation_project.compose(Serving(AcmeRecord)).kernel
 
-        assert kernel.container.resolve(ElevationSink) is sink
-        assert await elevations_through(kernel.executor, sink) == ["editor"]
+        await kernel.executor.execute(ElevatesEditor())
+
+        assert store_elevation.flags == ["editor"]
 
     def test_the_sink_is_bound_before_the_application_services_are_built(
-        self, overridden: Callable[..., Application], sink: FakeSink
+        self, elevation_project: Project
     ) -> None:
-        kernel = overridden(modules=(_binds_sink_user,)).kernel
+        kernel = elevation_project.compose(
+            Serving(AcmeRecord, overrides=(AcmeSinkUser.install,))
+        ).kernel
 
-        assert kernel.container.resolve(AcmeSinkUser).sink is sink
+        assert kernel.container.resolve(AcmeSinkUser).sink is kernel.container.resolve(
+            ElevationSink
+        )
