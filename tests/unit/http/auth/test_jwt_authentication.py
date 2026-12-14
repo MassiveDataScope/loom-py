@@ -47,17 +47,20 @@ class TestJwtConfigValidation:
         assert config.leeway_seconds == 0
 
     @pytest.mark.parametrize(
-        ("section", "config_type"),
-        [("app.rest.auth", RestAuthConfig), ("app.rest.auth.jwt", JwtAuthConfig)],
+        ("auth", "section", "config_type"),
+        [
+            ({"unexpected": True}, "app.rest.auth", RestAuthConfig),
+            ({"jwt": {"unexpected": True}}, "app.rest.auth.jwt", JwtAuthConfig),
+        ],
         ids=["auth", "jwt"],
     )
     def test_an_unknown_auth_setting_is_refused_at_startup(
         self,
+        auth: dict[str, object],
         section: str,
         config_type: type[RestAuthConfig | JwtAuthConfig],
     ) -> None:
-        unknown = {"unexpected": True}
-        ctx = ConfigContext.from_dict({"app": {"rest": {"auth": {**unknown, "jwt": unknown}}}})
+        ctx = ConfigContext.from_dict({"app": {"rest": {"auth": auth}}})
 
         with pytest.raises(ConfigError, match="unexpected"):
             ctx.section(section, config_type)
@@ -218,12 +221,12 @@ class TestJwtConfigHidesTheSecret:
         assert jwt_auth.secret not in shown(hmac_config())
 
     def test_the_loaded_key_holds_the_secret(
-        self, loaded_hmac_key: Key | None, jwt_auth: JwtTestAuth
+        self, loaded_hmac_key: Key, jwt_auth: JwtTestAuth
     ) -> None:
-        assert getattr(loaded_hmac_key, "material", None) == jwt_auth.secret
+        assert loaded_hmac_key.material == jwt_auth.secret
 
     def test_the_loaded_key_hides_the_secret_in_its_repr(
-        self, loaded_hmac_key: Key | None, jwt_auth: JwtTestAuth
+        self, loaded_hmac_key: Key, jwt_auth: JwtTestAuth
     ) -> None:
         assert jwt_auth.secret not in repr(loaded_hmac_key)
 

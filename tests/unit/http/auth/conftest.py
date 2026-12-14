@@ -199,9 +199,11 @@ def authenticated_response(
 
 
 @pytest.fixture
-def loaded_hmac_key(hmac_config: HmacConfig) -> Key | None:
+def loaded_hmac_key(hmac_config: HmacConfig) -> Key:
     """Return the key selected by the secret-path verifier."""
-    return hmac_config().keyring().pick(None)
+    key = hmac_config().keyring().pick(None)
+    assert key is not None
+    return key
 
 
 @pytest.fixture
