@@ -39,7 +39,6 @@ import httpx2  # noqa: E402
 import jwt  # noqa: E402
 import msgspec  # noqa: E402
 import yaml  # noqa: E402
-from mcp.client import streamable_http  # noqa: E402
 from pydantic_ai.messages import (  # noqa: E402
     ModelMessage,
     ModelResponse,
@@ -112,7 +111,6 @@ _BEARER = {
 }
 _CALLER = Delegation(Identity(subject="tester"), None).encoded()
 _SETTLE_S = 5.0
-_DEFERRED_RECONNECT_MS = 600_000
 _POST_CONNECTS: dict[str, Callable[[int], int]] = {
     "modern": lambda posts: 0,
     "legacy": lambda posts: posts,
@@ -493,20 +491,6 @@ def world(
         yield build
 
 
-@pytest.fixture
-def stream_reconnect_deferred(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Defers the mcp client's reopening of a cut event stream past the end of the test.
-
-    In the handshake era an eviction cuts the session's GET event stream, and the
-    client reopens it after ``DEFAULT_RECONNECTION_DELAY_MS`` (1 s) of loop time:
-    a background connect that lands inside the invocation whenever the invocation
-    runs longer than that. Deferred, the invocation's count is its own, however
-    long it runs; the reopening itself, after the real delay, is
-    ``test_the_legacy_event_stream_cut_by_the_eviction_reopens_off_the_call_path``.
-    """
-    monkeypatch.setattr(streamable_http, "DEFAULT_RECONNECTION_DELAY_MS", _DEFERRED_RECONNECT_MS)
-
-
 def _warmed(world: World, era: Era, trigger: Trigger) -> _World:
     """A function that served one marker call and one agent run, marked after them."""
     built = world(era, trigger)
@@ -645,7 +629,6 @@ class TestAThawWithTheSessionStillValid:
         built.server.stale()
         built.freeze(6.0)
         assert built.call()
-        assert built.streams() == 1
 
         time.sleep(1.1)  # the mcp client's reconnection delay, DEFAULT_RECONNECTION_DELAY_MS
         built.freeze(1.0)

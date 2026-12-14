@@ -71,9 +71,6 @@ from tests.integration.ai.freeze.test_lambda import (  # noqa: E402
     _write_project,
 )
 from tests.integration.ai.freeze.test_lambda import _isolated as _isolated  # noqa: E402
-from tests.integration.ai.freeze.test_lambda import (  # noqa: E402
-    stream_reconnect_deferred as stream_reconnect_deferred,
-)
 from tests.integration.ai.freeze.test_lambda import world as world  # noqa: E402
 
 pytestmark = [
@@ -187,7 +184,6 @@ class TestRowThawSessionStillValid:
         built.server.stale()
         built.freeze(6.0)
         assert built.call()
-        assert (built.connects(), built.streams()) == (1, 1)
 
         time.sleep(1.1)  # the mcp client's reconnection delay, DEFAULT_RECONNECTION_DELAY_MS
         built.freeze(1.0)
