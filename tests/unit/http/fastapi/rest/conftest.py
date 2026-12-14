@@ -38,6 +38,7 @@ from loom.rest.model import RestApiDefaults, RestInterface, RestRoute
 from loom.testing import LambdaTestClient, make
 from loom.testing.jwt_auth import TEST_AUDIENCE
 from tests.helpers.asgi import HeaderIdentityMiddleware
+from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import RecordingAuthenticator
 from tests.helpers.compiled_routes import MountedApp, SelectRoutes
 from tests.helpers.composition import NO_DOCS, ProjectFactory
@@ -358,13 +359,17 @@ def public_client(serve_config: ServeConfig, public_project: str) -> TestClient 
 
 @pytest.fixture
 def custom_public_client(
-    serve_config: ServeConfig, fixture_project: ProjectFactory
+    serve_config: ServeConfig, fixture_project: ProjectFactory, auth_installer: AuthInstaller
 ) -> CustomClient:
     """A client of :data:`PUBLIC_APP_SOURCE` authenticated by a mechanism of the test's own."""
-    path = fixture_project(source=PUBLIC_APP_SOURCE, rest={**NO_DOCS, "auth": {"custom": True}})
 
     def client(authenticator: Authenticator) -> TestClient | LambdaTestClient:
-        return serve_config(path, authenticator)
+        path = fixture_project(
+            source=PUBLIC_APP_SOURCE,
+            rest={**NO_DOCS, "auth": CUSTOM_AUTH},
+            packages=(auth_installer.package(authenticator),),
+        )
+        return serve_config(path)
 
     return client
 

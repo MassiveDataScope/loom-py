@@ -220,6 +220,7 @@ def write_project(
     with_cached_model: bool = False,
     source: str | None = None,
     sections: Mapping[str, Any] | None = None,
+    packages: tuple[str, ...] = (),
 ) -> str:
     """Write the fixture module plus a YAML config and return the config path.
 
@@ -244,6 +245,7 @@ def write_project(
             with auto-CRUD routes under ``CACHED_RECORDS_PREFIX``.
         source: The module source to write instead of the generated fixture app.
         sections: Further top-level sections, such as ``checks`` or ``celery``.
+        packages: Additional packages to scan.
 
     Returns:
         Path of the written YAML config file.
@@ -262,7 +264,7 @@ def write_project(
         "app": {
             "name": "config-demo",
             "code_path": ".",
-            "packages": [module],
+            "packages": [module, *packages],
         },
     }
     config["stores"] = {"settings": {"cursors": {"signing": "ephemeral"}, **(settings or {})}}
@@ -308,6 +310,7 @@ class ProjectFactory(Protocol):
         with_cached_model: bool = ...,
         source: str | None = ...,
         sections: Mapping[str, Any] | None = ...,
+        packages: tuple[str, ...] = ...,
     ) -> str: ...
 
 

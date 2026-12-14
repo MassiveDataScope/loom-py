@@ -10,6 +10,7 @@ staging, and hands the environment to the use cases through the container.
 from __future__ import annotations
 
 import logging
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -122,6 +123,28 @@ class TestRestChecks:
         (result,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
         assert result.message.endswith("is set in lambda.functions.admin.trigger.auth.")
 
+    def test_the_authentication_hint_addresses_only_the_failing_function(
+        self, deploy_report: DeployReportFactory, rest_interface: RestInterfaceFactory
+    ) -> None:
+        admin = rest_interface(GET_USER, prefix="/admin", name="Admin")
+        jwt = {"secret_path": "/k", **_TOKEN_SCOPE}
+        trigger = {"source": "http", "interfaces": ["Admin"], "auth": {}}
+        document = {
+            "app": {"rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
+            "lambda": {"functions": {"admin": {"trigger": trigger}}},
+        }
+
+        report = deploy_report(
+            ConfigContext.from_dict(document), scan=lambda: AppComponents.from_classes((admin,))
+        )
+
+        (finding,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
+        assert (
+            finding.message.endswith("is set in lambda.functions.admin.trigger.auth."),
+            "app.rest.auth" in finding.message,
+            "app.rest.auth" in finding.hint,
+        ) == (True, False, False)
+
     def test_a_function_auth_naming_a_mechanism_passes_e001(
         self, deploy_report: DeployReportFactory, rest_interface: RestInterfaceFactory
     ) -> None:
@@ -180,10 +203,12 @@ class TestCreateAppInADeployedEnvironment:
     def test_an_authenticator_declared_as_custom_starts_in_production(
         self, tmp_path: Path, auth_installer: AuthInstaller
     ) -> None:
-        config = write_project(tmp_path, rest=_CUSTOM_AUTH, settings=signed_cursors(tmp_path))
+        write = partial(
+            write_project, tmp_path, rest=_CUSTOM_AUTH, settings=signed_cursors(tmp_path)
+        )
 
         app = create_app(
-            auth_installer.in_config(config, HeaderAuthenticator()), environment=_PRODUCTION
+            auth_installer.in_config(write, HeaderAuthenticator()), environment=_PRODUCTION
         )
 
         assert app.title == "Loom API"
@@ -191,13 +216,16 @@ class TestCreateAppInADeployedEnvironment:
     def test_a_warning_is_logged_and_the_app_starts(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, auth_installer: AuthInstaller
     ) -> None:
-        config = write_project(
-            tmp_path, rest={"auth": {"custom": True}}, settings=signed_cursors(tmp_path)
+        write = partial(
+            write_project,
+            tmp_path,
+            rest={"auth": {"custom": True}},
+            settings=signed_cursors(tmp_path),
         )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
             create_app(
-                auth_installer.in_config(config, HeaderAuthenticator()), environment="staging"
+                auth_installer.in_config(write, HeaderAuthenticator()), environment="staging"
             )
 
         assert any(SCHEMA_CHECK in text for text in CapturedLog(caplog).rendered())
@@ -225,11 +253,11 @@ class TestCursorSigningCheck:
     def test_a_deployed_app_with_ephemeral_cursors_fails_naming_the_check(
         self, tmp_path: Path, auth_installer: AuthInstaller
     ) -> None:
-        config = write_project(tmp_path, rest=_CUSTOM_AUTH)
+        write = partial(write_project, tmp_path, rest=_CUSTOM_AUTH)
 
         with pytest.raises(DeployCheckError) as caught:
             create_app(
-                auth_installer.in_config(config, HeaderAuthenticator()), environment=_PRODUCTION
+                auth_installer.in_config(write, HeaderAuthenticator()), environment=_PRODUCTION
             )
 
         assert [result.id for result in caught.value.results] == [CURSOR_SIGNING_CHECK]
@@ -237,13 +265,16 @@ class TestCursorSigningCheck:
     def test_silencing_the_check_lets_the_app_start_and_is_logged(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture, auth_installer: AuthInstaller
     ) -> None:
-        config = write_project(
-            tmp_path, rest=_CUSTOM_AUTH, sections={"checks": {"silenced": [CURSOR_SIGNING_CHECK]}}
+        write = partial(
+            write_project,
+            tmp_path,
+            rest=_CUSTOM_AUTH,
+            sections={"checks": {"silenced": [CURSOR_SIGNING_CHECK]}},
         )
 
         with caplog.at_level(logging.WARNING, logger=_CHECKS_LOGGER):
             create_app(
-                auth_installer.in_config(config, HeaderAuthenticator()), environment=_PRODUCTION
+                auth_installer.in_config(write, HeaderAuthenticator()), environment=_PRODUCTION
             )
 
         silenced = CapturedLog(caplog).rendered(ChecksEvent.DEPLOY_SILENCED)

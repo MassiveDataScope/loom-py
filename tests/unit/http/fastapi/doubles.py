@@ -19,7 +19,6 @@ from loom.core.stores import NullStorePlugin, StoreWiring
 from loom.core.stores.catalog import NO_CAPABILITIES, StoreCapabilities, StoreSpec
 from loom.core.stores.profile import StorePluginContext
 from loom.core.use_case.use_case import UseCase
-from loom.http.auth.abc import Authenticator
 from loom.testing import LambdaTestClient
 from tests.helpers.asgi import StreamingClient
 
@@ -84,14 +83,9 @@ class ServeSource(Protocol):
 
 
 class ServeConfig(Protocol):
-    """A client of the app the configuration at *path* declares, for the runtime under test.
+    """A client of the app the configuration at *path* declares, for the runtime under test."""
 
-    *authenticator* is the mechanism of an ``auth: {custom: true}`` configuration.
-    """
-
-    def __call__(
-        self, path: str, authenticator: Authenticator | None = ...
-    ) -> TestClient | LambdaTestClient: ...
+    def __call__(self, path: str) -> TestClient | LambdaTestClient: ...
 
 
 class GetHealth(Protocol):

@@ -8,9 +8,13 @@ import pytest
 from fastapi import FastAPI
 
 from loom.core.config.errors import ConfigError
+from loom.core.di.container import LoomContainer
+from loom.http.auth.abc import Authenticator
+from loom.http.auth.config import RestAuthConfig
 from loom.http.fastapi.app import create_app
 from loom.http.fastapi.auth.wiring import ResolvedAuth
-from tests.helpers.authenticators import RefusingAuthenticator
+from loom.testing import make
+from tests.helpers.authenticators import HeaderAuthenticator, RefusingAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.unit.http.doubles import HmacConfig, JwtSection
 from tests.unit.http.fastapi.auth.doubles import UnresolvedClaimsProject
@@ -104,6 +108,26 @@ class TestDeployedClaims:
         app = create_app(config, environment=environment)
 
         assert isinstance(app, FastAPI)
+
+
+class TestBoundAuthenticator:
+    def test_a_per_execution_binding_is_refused_without_construction(self) -> None:
+        constructed: list[str] = []
+
+        class CountingAuthenticator(HeaderAuthenticator):
+            def __init__(self) -> None:
+                super().__init__()
+                constructed.append(self.name)
+
+        container = LoomContainer()
+        container.register(Authenticator, CountingAuthenticator)
+        container.seal()
+        auth = make(RestAuthConfig, custom=True)
+
+        with pytest.raises(ConfigError, match="bound per execution"):
+            ResolvedAuth.from_config(auth, container)
+
+        assert constructed == []
 
 
 class TestGuard:

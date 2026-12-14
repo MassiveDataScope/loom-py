@@ -365,6 +365,8 @@ from contextlib import nullcontext
 from hmac import compare_digest
 from typing import cast
 
+import httpx
+
 from loom.core.di.container import LoomContainer
 from loom.core.di.installer import ConfiguredInstaller
 from loom.core.identity import Identity
@@ -376,6 +378,11 @@ from loom.http.auth.abc import Authenticator, InvalidCredentials, RequestCredent
 
 class ApiKeySettings(LoomFrozenStruct):
     api_key: Secret[str]
+    verification_url: str
+
+    def __post_init__(self) -> None:
+        if len(self.api_key.reveal()) < 32:
+            raise ValueError("The configured API key must be at least 32 characters.")
 
 
 class ApiKeyAuthenticator:
@@ -387,8 +394,12 @@ class ApiKeyAuthenticator:
         self._settings = settings
 
     async def verify_credential(self) -> None:
-        if len(self._settings.api_key.reveal()) < 32:
-            raise ValueError("The configured API key must be at least 32 characters.")
+        async with httpx.AsyncClient(timeout=5) as client:
+            response = await client.get(
+                self._settings.verification_url,
+                headers={"X-API-Key": self._settings.api_key.reveal()},
+            )
+            response.raise_for_status()
 
     async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
         key = credentials.header("x-api-key")
@@ -411,6 +422,9 @@ class ApiKeyInstaller(ConfiguredInstaller[ApiKeySettings]):
         return (Resource(name="api-keys", manager=nullcontext, check=keys.verify_credential),)
 ```
 
+One installer binds `Authenticator`; a later registration of the same key
+replaces the earlier one, as for any container key.
+
 With the installer in `shop.auth`, merge the following into the application
 configuration. Add `shop.auth` alongside the packages that declare the routes.
 
@@ -418,6 +432,7 @@ configuration. Add `shop.auth` alongside the packages that declare the routes.
 acme:
   api_key:
     api_key: "${secrets:/shop/api-key}"
+    verification_url: "https://keys.example.com/verify"
 app:
   packages: [shop.orders, shop.auth]
   rest:
@@ -429,7 +444,7 @@ Start the configured application with `create_app("config/app.yaml")`. A named
 Lambda HTTP function can select the same binding with `trigger.auth.custom: true`.
 
 - Use `register_instance` for a credential holder with a cheap, I/O-free
-  constructor. Sealing the container also builds unreferenced application-scoped factories.
+  constructor. A factory binding must use `scope=Scope.APPLICATION`.
 - Use the resource's `check=` for startup verification and raise on failure.
   `readiness=` supplies a health probe. `loom deploy verify` composes the
   application and checks the authenticator's contract without opening resources.
@@ -438,9 +453,11 @@ Lambda HTTP function can select the same binding with `trigger.auth.custom: true
   functions that run jobs.
 
 `loom check --deploy` validates the selectors and the installer's configuration
-as written, without resolving the key. After sealing the container, composition
-requires a binding when `custom: true` is selected, and requires its
-`authenticate` to be declared with `async def`. A synchronous function that
+as written, without resolving the key. The settings struct validates the key
+length when the key is available. The startup resource check contacts the
+verification endpoint with the resolved credential. After sealing the
+container, composition requires an application-scoped binding when
+`custom: true` is selected. Its `authenticate` must be declared with `async def`. A synchronous function that
 returns an awaitable fails composition. JWT uses its own verifier regardless of
 the binding. With neither selector the application authenticates no caller.
 A single `auth` section can select at most one mechanism.

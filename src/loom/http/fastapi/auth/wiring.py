@@ -11,6 +11,8 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 
 from loom.core.config.errors import ConfigError
+from loom.core.di.graph import KeyNode
+from loom.core.di.scope import Scope
 from loom.core.errors import InvalidValue
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.config import JwtAuthConfig, RestAuthConfig
@@ -33,8 +35,7 @@ class ResolvedAuth:
         jwt_config: JWT settings when the built-in mechanism is the one in use.
 
     Raises:
-        ConfigError: When the mechanism's ``www_authenticate`` challenge is
-            missing or invalid; checked on construction.
+        ConfigError: When the mechanism's ``www_authenticate`` challenge is invalid.
     """
 
     authenticator: Authenticator | None
@@ -48,10 +49,6 @@ class ResolvedAuth:
             return
         try:
             challenge = AuthenticationMiddleware.checked_challenge(authenticator.www_authenticate)
-        except AttributeError as exc:
-            raise ConfigError(
-                f"Authenticator {authenticator.name!r}: www_authenticate is absent"
-            ) from exc
         except InvalidValue as exc:
             raise ConfigError(str(exc)) from exc
         object.__setattr__(self, "www_authenticate", challenge)
@@ -63,7 +60,16 @@ class ResolvedAuth:
 
     @classmethod
     def from_config(cls, auth_cfg: RestAuthConfig, container: LoomContainer) -> ResolvedAuth:
-        """Pick JWT, the bound Authenticator, or no mechanism as configured."""
+        """Pick JWT, the bound Authenticator, or no mechanism as configured.
+
+        Args:
+            auth_cfg: The selectors declared for the HTTP application.
+            container: The sealed container holding installer bindings.
+
+        Raises:
+            ConfigError: A custom binding is absent, is scoped per execution,
+                or fails the Authenticator contract, including its challenge.
+        """
         jwt_cfg = auth_cfg.jwt
         if jwt_cfg is not None:
             return cls(authenticator=JwtAuthenticator(jwt_cfg), jwt_config=jwt_cfg)
@@ -74,16 +80,25 @@ class ResolvedAuth:
     @staticmethod
     def _bound_in(container: LoomContainer) -> Authenticator:
         """Resolve the installed mechanism and require an asynchronous authenticate method."""
-        bound: Authenticator | None = container.resolve_or_none(Authenticator)
-        if bound is None:
+        scope = container.graph.scope(KeyNode(Authenticator))
+        if scope is None:
             raise ConfigError(
                 "'auth.custom' is true but no installer binds Authenticator: bind it in an "
                 "installer of a package listed in app.packages, or drop 'custom: true'."
             )
-        if not inspect.iscoroutinefunction(getattr(bound, "authenticate", None)):
+        if scope is not Scope.APPLICATION:
             raise ConfigError(
-                f"the bound Authenticator, a {type(bound).__qualname__}, "
-                "needs 'async def authenticate'."
+                "Authenticator is bound per execution, but one instance serves the whole "
+                "application: bind it with register_instance, or "
+                "register(..., scope=Scope.APPLICATION)."
+            )
+        bound = container.resolve(Authenticator)
+        if not (
+            isinstance(bound, Authenticator) and inspect.iscoroutinefunction(bound.authenticate)
+        ):
+            raise ConfigError(
+                f"the bound Authenticator, a {type(bound).__qualname__}, needs name, "
+                "provides_roles, www_authenticate and 'async def authenticate'."
             )
         return bound
 

@@ -155,9 +155,9 @@ def _authentication_configured(config: ConfigContext) -> Finding | None:
             f"{', '.join(unauthenticated)}."
         ),
         hint=(
-            f"configure {_AUTH_KEY}.jwt, or set '{_AUTH_KEY}.custom: true' and bind an "
-            f"Authenticator in an installer; list {AUTHENTICATION_CHECK} under "
-            "checks.silenced only when a gateway in front authenticates every request."
+            "in each section named, configure 'jwt', or set 'custom: true' and bind an "
+            f"Authenticator in an installer; list {AUTHENTICATION_CHECK} under checks.silenced "
+            "only when a gateway in front authenticates every request of every API named."
         ),
     )
 

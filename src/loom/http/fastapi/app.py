@@ -112,9 +112,10 @@ def create_app(
         Configured :class:`fastapi.FastAPI` application, ready to serve.
 
     Raises:
-        ConfigError: When neither or both of *config_paths* and *config_dir*
-            are given, when the environment is unknown, or when
-            ``app.rest.auth.custom: true`` has no usable installer binding.
+        ConfigError: When both *config_paths* and *config_dir* are given, when
+            the default directory cannot be loaded with neither argument given,
+            when the environment is unknown, or when ``app.rest.auth.custom: true``
+            has no usable installer binding.
         DeployCheckError: When a deploy check of level error fails in
             production or staging.
         ReservedBindingError: When an installer binds a framework-owned key.

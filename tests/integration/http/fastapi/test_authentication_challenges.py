@@ -23,7 +23,6 @@ _ERRORS = (
     ("lambda", "GET", "/challenge/use-case", "lambda"),
 )
 _RAW = ("fastapi", "starlette")
-Clients = dict[tuple[str, str], TestClient | LambdaTestClient]
 
 
 class TestAuthenticationChallenge:
@@ -37,18 +36,15 @@ class TestAuthenticationChallenge:
     )
     def test_locked_routes_challenge_missing_and_refused_credentials(
         self,
-        challenge_clients: Clients,
-        challenge_cases: dict[str, ChallengeCase],
-        transport: str,
+        challenge_client: TestClient | LambdaTestClient,
+        challenge_case: ChallengeCase,
         method: str,
         path: str,
-        mechanism: str,
         kind: Literal["missing", "refused"],
     ) -> None:
-        case = challenge_cases[mechanism]
-        headers, expected = case.attempt(kind)
+        headers, expected = challenge_case.attempt(kind)
 
-        reply = challenge_clients[transport, mechanism].request(method, path, headers=headers)
+        reply = challenge_client.request(method, path, headers=headers)
 
         assert (reply.status_code, reply.headers.get("www-authenticate")) == (401, expected)
 
@@ -78,54 +74,45 @@ class TestAuthenticationChallenge:
     )
     def test_route_errors_use_the_default_challenge(
         self,
-        challenge_clients: Clients,
-        challenge_cases: dict[str, ChallengeCase],
-        transport: str,
+        challenge_client: TestClient | LambdaTestClient,
+        challenge_case: ChallengeCase,
         method: str,
         path: str,
-        mechanism: str,
         message: str,
     ) -> None:
-        case = challenge_cases[mechanism]
 
-        reply = challenge_clients[transport, mechanism].request(
-            method, path, headers=case.valid, json={"sql": "SELECT 1"}
+        reply = challenge_client.request(
+            method, path, headers=challenge_case.valid, json={"sql": "SELECT 1"}
         )
 
         assert (
             reply.status_code,
             reply.headers.get("www-authenticate"),
             reply.json()["detail"]["message"],
-        ) == (401, case.default_challenge, message)
+        ) == (401, challenge_case.default_challenge, message)
 
     @pytest.mark.parametrize("surface", _RAW, ids=_RAW)
     @pytest.mark.parametrize("mechanism", _MECHANISMS, ids=_MECHANISMS)
     def test_raw_401_errors_use_the_default_challenge(
         self,
-        challenge_clients: Clients,
-        challenge_cases: dict[str, ChallengeCase],
+        challenge_client: TestClient | LambdaTestClient,
+        challenge_case: ChallengeCase,
         surface: str,
-        mechanism: str,
     ) -> None:
-        case = challenge_cases[mechanism]
 
-        reply = challenge_clients["fastapi", mechanism].get(
-            f"/raw/{surface}/401", headers=case.valid
-        )
+        reply = challenge_client.get(f"/raw/{surface}/401", headers=challenge_case.valid)
 
         assert (reply.status_code, reply.headers.get("www-authenticate")) == (
             401,
-            case.default_challenge,
+            challenge_case.default_challenge,
         )
 
     def test_step_up_keeps_the_bearer_challenge(
         self,
-        challenge_clients: Clients,
-        challenge_cases: dict[str, ChallengeCase],
+        challenge_client: TestClient | LambdaTestClient,
+        challenge_case: ChallengeCase,
     ) -> None:
-        reply = challenge_clients["fastapi", "header"].get(
-            "/challenge/step-up", headers=challenge_cases["header"].valid
-        )
+        reply = challenge_client.get("/challenge/step-up", headers=challenge_case.valid)
 
         assert (reply.status_code, reply.headers.get("www-authenticate")) == (
             401,
@@ -145,15 +132,13 @@ class TestAuthenticationChallenge:
     )
     def test_raw_errors_keep_only_the_explicit_challenge(
         self,
-        challenge_clients: Clients,
+        challenge_client: TestClient | LambdaTestClient,
         surface: str,
         status: int,
         header: str,
         expected: list[str],
     ) -> None:
-        reply = challenge_clients["fastapi", "header"].get(
-            f"/raw/{surface}/{status}", params={"header": header}
-        )
+        reply = challenge_client.get(f"/raw/{surface}/{status}", params={"header": header})
 
         assert (reply.status_code, reply.headers.get_list("www-authenticate")) == (
             status,

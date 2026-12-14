@@ -1,7 +1,6 @@
 """Authentication challenge validation and mounting."""
 
 from collections.abc import Callable
-from typing import cast
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -9,7 +8,6 @@ from fastapi.testclient import TestClient
 
 from loom.core.config.errors import ConfigError
 from loom.core.errors import InvalidValue
-from loom.http.auth.abc import Authenticator
 from loom.http.auth.errors import InvalidCredentials
 from loom.http.auth.jwt import INVALID_TOKEN_CHALLENGE
 from loom.http.fastapi.auth.wiring import ResolvedAuth
@@ -18,7 +16,6 @@ from loom.testing import make
 from tests.helpers.authenticators import (
     ChangingChallengeAuthenticator,
     HeaderAuthenticator,
-    LegacyAuthenticator,
 )
 
 _ENTRY_POINTS = {"resolution": ConfigError, "middleware": InvalidValue, "refusal": InvalidValue}
@@ -63,14 +60,6 @@ class TestChallengeValidation:
     ) -> None:
         with pytest.raises(error, match="www_authenticate"):
             challenge_checks[entry_point](value)
-
-    def test_resolution_names_the_mechanism_when_the_challenge_is_absent(self) -> None:
-        with pytest.raises(ConfigError, match="legacy.*www_authenticate.*absent"):
-            make(
-                ResolvedAuth,
-                authenticator=cast(Authenticator, LegacyAuthenticator()),
-                jwt_config=None,
-            )
 
     @pytest.mark.parametrize(
         "entry_point", ("resolution", "middleware"), ids=("resolution", "middleware")

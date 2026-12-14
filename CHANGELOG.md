@@ -6,17 +6,18 @@
 
 - **http:** Remove `authenticator=` from `create_app`, `FastAPIRuntime`,
   `RestDeclaration.compose`, `LambdaRuntime`, and `LambdaHTTPHandler.compose`.
+  Remove the `authenticator` field and constructor argument from `RestDeclaration`.
   `custom: true` selects the `Authenticator` an installer in `app.packages` binds.
   JWT and unauthenticated configurations ignore that binding. A custom selector
   without a binding fails at composition. Jobs functions can collect the same
-  installer, including its settings and startup resource checks.
+  installer, including its settings and startup resource checks. The `loom.rest.E001`
+  hint refers to the failing sections and explains when silencing applies. The
+  verified-caller configuration error directs users to the installer binding.
 - **http:** `ResolvedAuth.from_config` takes the sealed container.
-  `RestAuthConfig.require_declared_mechanism` is removed. A bound custom
-  authenticator must declare `async def authenticate`. Composition refuses a
-  synchronous method even if it returns an awaitable.
-- **rest:** The `loom.rest.E001` hint and verified-caller configuration error
-  direct users to select custom authentication and bind an authenticator in an
-  installer.
+  `RestAuthConfig.require_declared_mechanism` is removed. A custom binding must
+  be application-scoped and implement the `Authenticator` protocol, including
+  `async def authenticate`. Composition refuses per-execution bindings before
+  constructing them and reports malformed bindings with the required members.
 
 - **rest:** every command that loads the checked project (`loom check`, `loom deploy manifest`,
   `loom deploy verify`) reads the REST declarations as start-up reads them, for `app.rest` and

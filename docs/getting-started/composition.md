@@ -253,7 +253,7 @@ The order is fixed; no runtime reorders it:
 12. Gather application resources, including the resources declared by installers.
 13. Hand the application to the runtime: `runtime.mount(application)`.
 
-Building a backend creates its engine or client. Resources reach the outside
+No step talks to a database. Building a backend creates its engine or client. Resources reach the outside
 when `Application.check()` or `Application.running()` runs.
 
 ## Recipes and runtimes

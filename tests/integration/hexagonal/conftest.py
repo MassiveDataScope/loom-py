@@ -32,7 +32,7 @@ from loom.http.auth.abc import InvalidCredentials, RequestCredentials
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import make
-from tests.helpers.auth_installer import AuthInstaller
+from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.composition import Serving, WithOverrides, composition_project, scanning
 from tests.integration.hexagonal.adapters import gateway_root
 from tests.integration.hexagonal.shipping import TrackShipment, TrackShipmentJob
@@ -41,9 +41,13 @@ SHIPPING = "tests.integration.hexagonal.shipping"
 API_FUNCTION = "acme-api"
 WORKER_FUNCTION = "acme-worker"
 KEY_HEADER = "x-acme-key"
-ANA = Identity(subject="acme-ana", mechanism="acme-key")
-BO = Identity(
-    subject="acme-bo", roles=("dispatcher",), attributes={"depot": "north"}, mechanism="acme-key"
+ANA = make(Identity, subject="acme-ana", mechanism="acme-key")
+BO = make(
+    Identity,
+    subject="acme-bo",
+    roles=("dispatcher",),
+    attributes={"depot": "north"},
+    mechanism="acme-key",
 )
 KEYS = {"key-ana": ANA, "key-bo": BO, "key-guest": ANONYMOUS}
 STATUS = "in transit"
@@ -164,8 +168,8 @@ class WriterHandle:
 
     async def run(self, prompt: str) -> AgentAnswer[str]:
         caller = self._seen.record("agent")
-        usage = AgentUsage(input_tokens=0, output_tokens=0, requests=1, duration_ms=0)
-        return AgentAnswer(output=f"{caller.subject}: {prompt}", usage=usage)
+        usage = make(AgentUsage, input_tokens=0, output_tokens=0, requests=1, duration_ms=0)
+        return make(AgentAnswer, output=f"{caller.subject}: {prompt}", usage=usage)
 
 
 class StubResolver:
@@ -216,7 +220,7 @@ class Stubbed:
 def acme_config() -> dict[str, Any]:
     """One route, an HTTP and a jobs Lambda function, an eager worker, no database."""
     route = {"use_case": f"{SHIPPING}:TrackShipment", "method": "GET", "path": "/{shipment_id}"}
-    api = {"source": "http", "interfaces": ["shipments"], "auth": {"custom": True}}
+    api = {"source": "http", "interfaces": ["shipments"], "auth": CUSTOM_AUTH}
     return {
         "app": {
             "name": "acme-shipping",
@@ -226,7 +230,7 @@ def acme_config() -> dict[str, Any]:
                 "docs_url": None,
                 "redoc_url": None,
                 "openapi_url": None,
-                "auth": {"custom": True},
+                "auth": CUSTOM_AUTH,
                 "interfaces": {"shipments": {"prefix": "/shipments", "routes": [route]}},
             },
         },
@@ -276,13 +280,15 @@ def project(auth_installer: AuthInstaller) -> Project:
 @pytest.fixture
 def seen() -> Seen:
     """Who the stub handles acted as."""
-    return Seen()
+    return make(Seen)
 
 
 @pytest.fixture
 def stubs(seen: Seen) -> Stubs:
     """The stub agent and MCP resolvers."""
-    return Stubs(agent=StubResolver(WriterHandle(seen)), mcp=StubResolver(TrackingHandle(seen)))
+    return make(
+        Stubs, agent=StubResolver(WriterHandle(seen)), mcp=StubResolver(TrackingHandle(seen))
+    )
 
 
 Compose = Callable[..., tuple[Application, Any]]

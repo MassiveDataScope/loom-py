@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import closing
+from functools import partial
+from pathlib import Path
 
 import pytest
 from fastapi import HTTPException
@@ -71,77 +73,83 @@ class ChallengeRoutes(RestInterface[str]):
 
 
 @pytest.fixture
-def challenge_cases() -> dict[str, ChallengeCase]:
-    """Build fresh mechanisms and credentials for the requests of this class."""
-    return {
-        "jwt": ChallengeCase.jwt(),
-        "header": ChallengeCase.header(),
-        "explicit-refusal": ChallengeCase.header('ApiKey error="invalid_key"'),
-        "none": make(ChallengeCase, authenticator=None, valid={}, refused={}),
-    }
-
-
-@pytest.fixture(scope="class")
-def challenge_project(tmp_path_factory: pytest.TempPathFactory) -> Callable[[ChallengeCase], str]:
-    """Write one project with the challenge routes and REST settings."""
-
-    def write(case: ChallengeCase) -> str:
-        directory = tmp_path_factory.mktemp("challenge")
-        authenticates = case.authenticator is not None
-        path = write_project(
-            directory, rest={"auth": {"custom": authenticates}, "health_public": not authenticates}
-        )
-        [source] = directory.glob("*/__init__.py")
-        with source.open("a", encoding="utf-8") as file:
-            file.write(_CHALLENGE_ROUTES)
-        return path
-
-    return write
+def mechanism() -> str:
+    """The default for tests that exercise only the header authenticator."""
+    return "header"
 
 
 @pytest.fixture
-def challenge_clients(
-    challenge_cases: dict[str, ChallengeCase],
-    challenge_project: Callable[[ChallengeCase], str],
+def transport() -> str:
+    """The default transport for raw HTTP errors and step-up responses."""
+    return "fastapi"
+
+
+@pytest.fixture
+def challenge_case(mechanism: str) -> ChallengeCase:
+    """Build the mechanism and credentials requested by this case."""
+    if mechanism == "none":
+        return make(ChallengeCase, authenticator=None, valid={}, refused={})
+    return {
+        "jwt": ChallengeCase.jwt,
+        "header": ChallengeCase.header,
+        "explicit-refusal": partial(ChallengeCase.header, 'ApiKey error="invalid_key"'),
+    }[mechanism]()
+
+
+@pytest.fixture
+def challenge_project(
+    tmp_path: Path, challenge_case: ChallengeCase, auth_installer: AuthInstaller
+) -> str:
+    """Write one project with the challenge routes and REST settings."""
+    authenticator = challenge_case.authenticator
+    authenticates = authenticator is not None
+    write = partial(
+        write_project,
+        tmp_path,
+        rest={"auth": {"custom": authenticates}, "health_public": not authenticates},
+    )
+    path = auth_installer.in_config(write, authenticator)
+    [source] = tmp_path.glob("*/__init__.py")
+    with source.open("a", encoding="utf-8") as file:
+        file.write(_CHALLENGE_ROUTES)
+    return path
+
+
+@pytest.fixture
+def challenge_client(
+    transport: str,
+    challenge_case: ChallengeCase,
+    challenge_project: str,
     installed: InstalledEntryPoints,
-    auth_installer: AuthInstaller,
-) -> Iterator[dict[tuple[str, str], TestClient | LambdaTestClient]]:
-    """One app per mechanism and transport, including the unconfigured fallback."""
-    with ExitStack() as stack:
-        clients = {}
-        for name, case in challenge_cases.items():
-            path = auth_installer.in_config(challenge_project(case), case.authenticator)
-            app = compose_app(
-                path,
-                runtime=FastAPIRuntime(),
-                installed=installed,
-                environment="test",
-            )
-            connection = make_connection_config(
-                sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="external"),
-                allowed_roles=(),
-            )
-            executor = FakeSqlExecutor(error=Unauthenticated())
-            make(
-                SqlEndpoint,
-                name="analytics",
-                connection=connection,
-                service=executor.query_service(make_sql_config(analytics=connection)),
-                observability=Observability.noop(),
-                bound_mechanism=None,
-                auth=make(ResolvedAuth, authenticator=case.authenticator, jwt_config=None),
-            ).mount_on(app)
-            app.add_api_route("/raw/{surface}/{status}", _raw_challenge, methods=["GET"])
-            clients["fastapi", name] = stack.enter_context(TestClient(app))
-            handler = compose_app(
-                path,
-                runtime=LambdaRuntime(),
-                installed=installed,
-                environment="test",
-            )
-            stack.callback(handler.close)
-            clients["lambda", name] = stack.enter_context(LambdaTestClient(handler))
-        yield clients
+) -> Iterator[TestClient | LambdaTestClient]:
+    """Compose the requested mechanism on the requested transport."""
+    compose = partial(compose_app, challenge_project, installed=installed, environment="test")
+    if transport == "lambda":
+        with (
+            closing(compose(runtime=LambdaRuntime())) as handler,
+            LambdaTestClient(handler) as client,
+        ):
+            yield client
+        return
+
+    app = compose(runtime=FastAPIRuntime())
+    connection = make_connection_config(
+        sql_endpoint=make(SqlEndpointConfig, enabled=True, auth="external"),
+        allowed_roles=(),
+    )
+    executor = FakeSqlExecutor(error=Unauthenticated())
+    make(
+        SqlEndpoint,
+        name="analytics",
+        connection=connection,
+        service=executor.query_service(make_sql_config(analytics=connection)),
+        observability=Observability.noop(),
+        bound_mechanism=None,
+        auth=make(ResolvedAuth, authenticator=challenge_case.authenticator, jwt_config=None),
+    ).mount_on(app)
+    app.add_api_route("/raw/{surface}/{status}", _raw_challenge, methods=["GET"])
+    with TestClient(app) as client:
+        yield client
 
 
 async def _raw_challenge(surface: str, status: int, header: str = "") -> None:

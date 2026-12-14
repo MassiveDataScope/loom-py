@@ -137,3 +137,29 @@ class ChangingChallengeAuthenticator(LegacyAuthenticator):
         if self.reads > 1:
             raise RuntimeError("challenge read twice")
         return HeaderAuthenticator.www_authenticate
+
+
+class NonCallableAuthenticator:
+    name = "non-callable"
+    provides_roles = False
+    www_authenticate = "Bearer"
+    authenticate = 42
+
+
+class SynchronousAuthenticator:
+    name = "synchronous"
+    provides_roles = False
+    www_authenticate = "Bearer"
+
+    def authenticate(self, credentials: object) -> None:
+        return None
+
+
+class NamelessAuthenticator:
+    """An otherwise asynchronous binding that lacks the mechanism name."""
+
+    provides_roles = False
+    www_authenticate = "Bearer"
+
+    async def authenticate(self, credentials: RequestCredentials) -> Identity | None:
+        return None

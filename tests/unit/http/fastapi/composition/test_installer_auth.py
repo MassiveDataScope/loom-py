@@ -3,7 +3,6 @@
 import json
 from collections.abc import Callable
 from functools import partial
-from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,32 +14,25 @@ from loom.core.config.convert import dump_config
 from loom.core.config.errors import ConfigError
 from loom.core.resources import Resource
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
-from tests.helpers.auth_installer import AuthInstaller, AuthSettings
-from tests.helpers.authenticators import HeaderAuthenticator
+from tests.helpers.auth_installer import (
+    AUTH_SENTINEL,
+    CUSTOM_AUTH,
+    CUSTOM_LAMBDA,
+    AuthInstaller,
+    AuthSettings,
+)
+from tests.helpers.authenticators import (
+    HeaderAuthenticator,
+    LegacyAuthenticator,
+    NamelessAuthenticator,
+    NonCallableAuthenticator,
+    SynchronousAuthenticator,
+)
 from tests.helpers.composition import NO_DOCS, ProjectFactory
-from tests.unit.http.doubles import JwtSection
-from tests.unit.http.fastapi.composition.conftest import AUTH_SENTINEL, CUSTOM_AUTH, CUSTOM_LAMBDA
 
 _HEADER = {"x-subject": "alice"}
-
-
-class NonCallableAuthenticator:
-    name = "non-callable"
-    provides_roles = False
-    www_authenticate = "Bearer"
-    authenticate = 42
-
-
-class SynchronousAuthenticator:
-    name = "synchronous"
-    provides_roles = False
-    www_authenticate = "Bearer"
-
-    def authenticate(self, credentials: object) -> None:
-        return None
 
 
 class TestInstallerAuthentication:
@@ -56,73 +48,79 @@ class TestInstallerAuthentication:
         self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
     ) -> None:
         binding = HeaderAuthenticator()
-        path = auth_installer.in_config(fixture_project(rest={"auth": CUSTOM_AUTH}), binding)
+        path = auth_installer.in_config(
+            partial(fixture_project, rest={"auth": CUSTOM_AUTH}), binding
+        )
         with TestClient(create_app(path)) as client:
             response = client.get("/ping/", headers=_HEADER)
         assert (response.status_code, len(binding.seen)) == (200, 1)
 
-    def test_an_unused_binding_does_not_authenticate_and_e001_reports_no_selector(
+    def test_two_prepared_projects_keep_their_own_binding(
+        self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
+    ) -> None:
+        first, second = HeaderAuthenticator(), HeaderAuthenticator()
+        first_path = auth_installer.in_config(
+            partial(fixture_project, "first", rest={"auth": CUSTOM_AUTH}), first
+        )
+        second_path = auth_installer.in_config(
+            partial(fixture_project, "second", rest={"auth": CUSTOM_AUTH}), second
+        )
+
+        with TestClient(create_app(first_path)) as client:
+            client.get("/ping/", headers=_HEADER)
+        with TestClient(create_app(second_path)) as client:
+            client.get("/ping/", headers={"x-subject": "bob"})
+
+        assert (
+            [c.header("x-subject") for c in first.seen],
+            [c.header("x-subject") for c in second.seen],
+        ) == (["alice"], ["bob"])
+
+    def test_an_unused_binding_does_not_authenticate(
         self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
     ) -> None:
         binding = HeaderAuthenticator()
-        path = auth_installer.in_config(fixture_project(rest=NO_DOCS), binding)
-        result = CliRunner().invoke(app, ["check", "--deploy", path])
+        path = auth_installer.in_config(partial(fixture_project, rest=NO_DOCS), binding)
+
         with TestClient(create_app(path)) as client:
             response = client.get("/ping/", headers=_HEADER)
-        assert (
-            response.status_code,
-            binding.seen,
-            "loom.rest.E001" in result.output,
-            "bind an Authenticator in an installer" in result.output,
-        ) == (200, [], True, True)
+
+        assert (response.status_code, binding.seen) == (200, [])
 
     @pytest.mark.parametrize(
         ("binding", "type_name"),
         [
             (NonCallableAuthenticator(), "NonCallableAuthenticator"),
             (SynchronousAuthenticator(), "SynchronousAuthenticator"),
+            (LegacyAuthenticator(), "LegacyAuthenticator"),
+            (NamelessAuthenticator(), "NamelessAuthenticator"),
         ],
-        ids=["non-callable", "synchronous"],
+        ids=["non-callable", "synchronous", "missing-challenge", "missing-name"],
     )
-    def test_compose_requires_a_coroutine_method(
+    def test_compose_requires_the_authenticator_contract(
         self,
         fixture_project: ProjectFactory,
         auth_installer: AuthInstaller,
         binding: object,
         type_name: str,
     ) -> None:
-        path = auth_installer.in_config(fixture_project(rest={"auth": CUSTOM_AUTH}), binding)
+        path = fixture_project(
+            rest={"auth": CUSTOM_AUTH}, packages=(auth_installer.package(binding),)
+        )
 
         with pytest.raises(ConfigError, match=rf"{type_name}.*async def authenticate"):
             Project.load(path).compose(FastAPIRuntime())
 
     @pytest.mark.parametrize(
-        "entry",
-        [
-            create_app,
-            FastAPIRuntime,
-            RestDeclaration.compose,
-            LambdaRuntime,
-            LambdaHTTPHandler.compose,
-        ],
-        ids=["create-app", "fastapi", "rest-declaration", "lambda", "lambda-handler"],
+        "auth_entry",
+        ["create-app", "fastapi", "rest-declaration", "lambda", "lambda-handler"],
+        indirect=True,
     )
     def test_the_composition_entry_points_refuse_the_authenticator_keyword(
-        self, entry: Any, fixture_project: ProjectFactory
+        self, auth_entry: Callable[..., object]
     ) -> None:
-        path = fixture_project(rest=NO_DOCS)
-        project = Project.load(path)
-        entries = {
-            create_app: partial(create_app, path),
-            FastAPIRuntime: FastAPIRuntime,
-            RestDeclaration.compose: partial(RestDeclaration.compose, project),
-            LambdaRuntime: LambdaRuntime,
-            LambdaHTTPHandler.compose: partial(LambdaHTTPHandler.compose, project, None),
-        }
-
-        call = cast(Callable[..., object], entries[entry])
         with pytest.raises(TypeError, match="unexpected keyword argument 'authenticator'"):
-            call(authenticator=None)
+            auth_entry(authenticator=None)
 
     @pytest.mark.parametrize(
         ("runtime", "selector"),
@@ -134,13 +132,15 @@ class TestInstallerAuthentication:
         fixture_project: ProjectFactory,
         auth_installer: AuthInstaller,
         refused_credential: Resource,
-        jwt_section: JwtSection,
+        request: pytest.FixtureRequest,
         runtime: type[FastAPIRuntime] | type[LambdaRuntime],
         selector: str,
     ) -> None:
-        auth = {"custom": CUSTOM_AUTH, "jwt": {"jwt": jwt_section()}}[selector]
+        auth = (
+            {"jwt": request.getfixturevalue("jwt_section")()} if selector == "jwt" else CUSTOM_AUTH
+        )
         path = auth_installer.in_config(
-            fixture_project(rest={"auth": auth}), HeaderAuthenticator(), refused_credential
+            partial(fixture_project, rest={"auth": auth}), HeaderAuthenticator(), refused_credential
         )
         application = Project.load(path).compose(runtime())
 
@@ -150,11 +150,26 @@ class TestInstallerAuthentication:
 
 
 class TestInstallerAuthDeployment:
+    def test_e001_reports_no_selector_even_with_a_binding(
+        self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
+    ) -> None:
+        path = auth_installer.in_config(
+            partial(fixture_project, rest=NO_DOCS), HeaderAuthenticator()
+        )
+
+        result = CliRunner().invoke(app, ["check", "--deploy", path])
+
+        assert (
+            "loom.rest.E001" in result.output,
+            "bind an Authenticator in an installer" in result.output,
+        ) == (True, True)
+
     def test_check_refuses_an_invalid_installer_section_without_resolving_its_secret(
         self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
     ) -> None:
         path = auth_installer.in_config(
-            fixture_project(
+            partial(
+                fixture_project,
                 rest={**NO_DOCS, "auth": CUSTOM_AUTH},
                 sections={
                     "acme": {"api_key": {"api_key": "${secrets:missing}", "unknown": True}},
@@ -166,12 +181,12 @@ class TestInstallerAuthDeployment:
 
         result = CliRunner().invoke(app, ["check", "--deploy", path])
 
-        assert (
-            result.exit_code,
-            "acme.api_key" in result.output,
-            "unknown" in result.output,
-            auth_installer.installs,
-        ) == (1, True, True, []), result.output
+        assert (result.exit_code, result.output.strip(), auth_installer.stages) == (
+            1,
+            "AuthInstaller.package.<locals>.DiscoveredAuthInstaller.0 reads the 'acme.api_key' "
+            "section: acme.api_key: unknown keys ['unknown'], missing required keys []",
+            ["shape"],
+        ), result.output
 
     def test_secret_values_stay_in_the_installer_settings(
         self, deployable_auth: str, caplog: pytest.LogCaptureFixture
@@ -188,14 +203,14 @@ class TestInstallerAuthDeployment:
             repr(application),
             repr(dump_config(settings)),
             caplog.text,
-            verify.stderr,
-            manifest.stdout,
+            verify.output,
+            manifest.output,
         )
         assert (
             verify.exit_code,
             manifest.exit_code,
             any(AUTH_SENTINEL in item for item in outputs),
-        ) == (0, 0, False), (verify.stderr, manifest.stderr)
+        ) == (0, 0, False), (verify.output, manifest.output)
 
     def test_manifest_keeps_the_custom_auth_selector_and_version(
         self, deployable_auth: str
@@ -206,5 +221,5 @@ class TestInstallerAuthDeployment:
 
         assert (document["manifest_version"], document["functions"]["api"]["event"]["auth"]) == (
             3,
-            {"custom": True},
+            CUSTOM_AUTH,
         )

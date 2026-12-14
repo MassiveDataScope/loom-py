@@ -13,12 +13,10 @@ from fastapi.testclient import TestClient
 from loom.composition import Project, create_app
 from loom.core.bootstrap import Kernel, create_kernel
 from loom.core.use_case.use_case import UseCase
-from loom.http.auth.abc import Authenticator
 from loom.http.fastapi import health as health_module
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.testing import LambdaTestClient
-from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.composition import (
     ProjectFactory,
     composition_project,
@@ -147,17 +145,13 @@ _RUNTIME_CLIENTS: dict[str, Callable[[str, ExitStack], TestClient | LambdaTestCl
 
 
 @pytest.fixture(params=list(_RUNTIME_CLIENTS))
-def serve_config(
-    request: pytest.FixtureRequest, auth_installer: AuthInstaller
-) -> Iterator[ServeConfig]:
+def serve_config(request: pytest.FixtureRequest) -> Iterator[ServeConfig]:
     """Serve a configuration through each runtime; close every client and app at the end."""
     client_of = _RUNTIME_CLIENTS[request.param]
     with ExitStack() as stack:
 
-        def open_client(
-            path: str, authenticator: Authenticator | None = None
-        ) -> TestClient | LambdaTestClient:
-            return client_of(auth_installer.in_config(path, authenticator), stack)
+        def open_client(path: str) -> TestClient | LambdaTestClient:
+            return client_of(path, stack)
 
         yield open_client
 

@@ -1,6 +1,8 @@
 """Projects and probes for the REST composition boundary."""
 
+from collections.abc import Callable
 from contextlib import nullcontext
+from functools import partial
 from typing import Any
 
 import pytest
@@ -12,29 +14,18 @@ from loom.core.di.installer import ConfiguredInstaller
 from loom.core.model import LoomFrozenStruct
 from loom.core.resources import Resource
 from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP
+from loom.http.fastapi.app import create_app
+from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
+from loom.serverless.aws.lambda_ import LambdaRuntime
+from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.testing import make
-from tests.helpers.auth_installer import AuthInstaller
+from tests.helpers.auth_installer import AUTH_SENTINEL, CUSTOM_LAMBDA, AuthInstaller
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.helpers.installed import LoadedEntryPoint, environment_entry_points
 from tests.helpers.package_writer import ScanPackage
-from tests.unit.http.doubles import CountingResolver, ProjectLoader
-
-CUSTOM_AUTH = {"custom": True}
-CUSTOM_LAMBDA = {
-    "handler": "entry.handler",
-    "functions": {
-        "api": {
-            "trigger": {
-                "source": "http",
-                "interfaces": ["ConfigPingInterface"],
-                "auth": CUSTOM_AUTH,
-            }
-        }
-    },
-}
-AUTH_SENTINEL = "secret-that-must-stay-in-the-installer"
+from tests.unit.http.doubles import CountingResolver, JwtSection, ProjectLoader
 
 
 @pytest.fixture
@@ -83,11 +74,14 @@ def installer_package(scanned_package: ScanPackage) -> str:
 
 
 @pytest.fixture
-def deployable_auth(fixture_project: ProjectFactory, auth_installer: AuthInstaller) -> str:
+def deployable_auth(
+    fixture_project: ProjectFactory, auth_installer: AuthInstaller, jwt_section: JwtSection
+) -> str:
     """A named HTTP Lambda whose authentication settings carry a typed secret."""
     return auth_installer.in_config(
-        fixture_project(
-            rest={**NO_DOCS, "auth": CUSTOM_AUTH},
+        partial(
+            fixture_project,
+            rest={**NO_DOCS, "auth": {"jwt": jwt_section(audience="api", issuer="idp")}},
             sections={
                 "acme": {"api_key": {"api_key": AUTH_SENTINEL}},
                 "lambda": CUSTOM_LAMBDA,
@@ -96,6 +90,26 @@ def deployable_auth(fixture_project: ProjectFactory, auth_installer: AuthInstall
         ),
         HeaderAuthenticator(),
     )
+
+
+@pytest.fixture
+def auth_entry(
+    request: pytest.FixtureRequest, fixture_project: ProjectFactory
+) -> Callable[..., object]:
+    """Bind the required arguments of the requested entry point."""
+    entry = request.param
+    if entry == "fastapi":
+        return FastAPIRuntime
+    if entry == "lambda":
+        return LambdaRuntime
+    path = fixture_project(rest=NO_DOCS)
+    if entry == "create-app":
+        return partial(create_app, path)
+    project = Project.load(path)
+    return {
+        "rest-declaration": partial(RestDeclaration.compose, project),
+        "lambda-handler": partial(LambdaHTTPHandler.compose, project, None),
+    }[entry]
 
 
 @pytest.fixture

@@ -3,80 +3,40 @@
 from __future__ import annotations
 
 import socket
-from collections.abc import Callable, Iterator
-from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
-from loom.composition import AppConfig
-from loom.core.command import Command
-from loom.core.config import ConfigContext, ConfigError
+from loom.core.config import ConfigError
 from loom.core.engine.events import EventKind as RuntimeEventKind
 from loom.core.engine.events import ExecutionEvent
-from loom.core.errors import BoundaryValidationError, CodedError, MalformedJobMessage
-from loom.core.identity import Identity, current_identity
-from loom.core.job.job import Job
+from loom.core.errors import BoundaryValidationError, MalformedJobMessage
+from loom.core.identity import Identity
 from loom.core.job.outcome import JobPostponement
-from loom.core.observability.event import EventKind, LifecycleEvent, Scope
-from loom.core.observability.observability import Observability
-from loom.core.use_case import Input
+from loom.core.observability.event import EventKind, Scope
 from loom.jobs.aws.queue import ABANDONMENT_REASON_ATTRIBUTE
-from loom.serverless.aws.lambda_ import LambdaRuntime, S3Object
+from loom.serverless.aws.lambda_ import S3Object
 from loom.serverless.aws.lambda_.triggers import eventbridge, s3, schedule, sns
 from loom.serverless.event import ServerlessEvent
-from loom.testing import LambdaEvent
+from loom.testing import LambdaEvent, make
 from loom.testing.serverless import QueueableEvent
-from tests.helpers.aws import ACCOUNT
-from tests.helpers.aws_island import FakeAwsIsland
-from tests.helpers.composition import composition_project
-from tests.helpers.package_writer import ScanPackage
 from tests.helpers.sqs import FakeSqs, queue_url
-from tests.unit.serverless.aws.lambda_._records import consumed_queues
+from tests.unit.serverless.aws.lambda_._trigger_doubles import (
+    EVENT_FUNCTION,
+    EVENTS_ARN,
+    EventObserver,
+    FinalJobError,
+    ImportInvoice,
+    Invoice,
+    Serve,
+)
 
 pytestmark = pytest.mark.timeout(30)
 
-_FUNCTION = "invoices_in"
 _SENTINEL = "payload-sentinel-4f2a"
 _SEVEN = {"number": "7"}
 _IDENTITY = {"subject": "svc:invoices", "roles": ["invoice_importer"], "attributes": {"t": "acme"}}
-
-
-class Invoice(Command, frozen=True, kw_only=True):
-    number: str
-    note: str = ""
-
-
-class _Final(CodedError):
-    is_retryable = False
-
-
-_RAN: list[tuple[Any, Identity]] = []
-
-
-class ImportInvoice(Job[None]):
-    def execute(self, invoice: Invoice = Input()) -> None:
-        _RAN.append((invoice, current_identity()))
-        if invoice.number == "fail":
-            raise ValueError("job failed")
-        if invoice.number == "wait":
-            raise JobPostponement("tenant warming up", 30)
-        if invoice.number == "final":
-            raise _Final("job failed finally", code="final")
-
-
-class ImportObject(Job[None]):
-    def execute(self, found: S3Object = Input()) -> None:
-        _RAN.append((found, current_identity()))
-        if found.key.startswith("fail"):
-            raise ValueError("job failed")
-
-
-@pytest.fixture
-def ran() -> Iterator[list[tuple[Any, Identity]]]:
-    _RAN.clear()
-    yield _RAN
-    _RAN.clear()
 
 
 class _RecordingExecutionObserver:
@@ -86,72 +46,6 @@ class _RecordingExecutionObserver:
     def on_event(self, event: ExecutionEvent) -> None:
         if event.kind.name.startswith("JOB_"):
             self.kinds.append(event.kind)
-
-
-class _Observer:
-    def __init__(self) -> None:
-        self.events: list[LifecycleEvent] = []
-
-    def on_event(self, event: LifecycleEvent) -> None:
-        self.events.append(event)
-
-
-Serve = Callable[..., Any]
-
-
-_EVENT_SOURCES = frozenset({"eventbridge", "s3", "sns", "schedule"})
-_SYSTEM = {"subject": "svc:importer"}
-
-
-@pytest.fixture
-def sqs() -> FakeSqs:
-    policy = {
-        "deadLetterTargetArn": f"arn:aws:sqs:eu-west-1:{ACCOUNT}:events-dlq",
-        "maxReceiveCount": 4,
-    }
-    return FakeSqs({queue_url("events"): policy})
-
-
-@pytest.fixture
-def serve(tmp_path: Path, island: FakeAwsIsland, scanned_package: ScanPackage) -> Iterator[Serve]:
-    """Compose the function *name* of the given *trigger* and bind its handler."""
-    adapters: list[LambdaRuntime] = []
-
-    def compose(
-        trigger: dict[str, Any],
-        *,
-        name: str = _FUNCTION,
-        observer: _Observer | None = None,
-        written: dict[str, Any] | None = None,
-        abandoned: str = "discard",
-        **options: Any,
-    ) -> Any:
-        if trigger.get("source") in _EVENT_SOURCES:
-            trigger = {"identity": _SYSTEM, **trigger}
-        function = {"trigger": trigger} if written is None else written
-        document = consumed_queues("events") | {"lambda": {"functions": {name: function}}}
-        document["sqs"]["queues"]["events"]["abandoned"] = abandoned
-        project = composition_project(
-            ConfigContext.from_dict(document),
-            app=AppConfig(
-                name="events",
-                job_service="inline",
-                entry=name,
-                packages=[scanned_package(ImportInvoice, ImportObject)],
-            ),
-            code_path=tmp_path,
-            config_root=tmp_path,
-        )
-        adapter = LambdaRuntime(jobs=[ImportInvoice, ImportObject], **options)
-        application = project.compose(adapter)
-        if observer is not None:
-            application.observability = Observability([observer])
-        adapters.append(adapter)
-        return adapter.mount(application)
-
-    yield compose
-    for adapter in adapters:
-        adapter.close()
 
 
 _QUEUE = {"name": "events"}
@@ -237,13 +131,13 @@ class TestDirectTrigger:
         assert handler(event, None) is None
 
         ((invoice, caller),) = ran
-        assert invoice == Invoice(number="7")
+        assert invoice == make(Invoice, number="7")
         assert (caller.subject, caller.roles, caller.attributes) == (
             "svc:invoices",
             ("invoice_importer",),
             {"t": "acme"},
         )
-        assert caller.mechanism == f"lambda:{_FUNCTION}:eventbridge"
+        assert caller.mechanism == f"lambda:{EVENT_FUNCTION}:eventbridge"
 
     def test_without_an_identity_the_trigger_is_refused(self, serve: Serve) -> None:
         trigger = _events()
@@ -259,11 +153,11 @@ class TestDirectTrigger:
         ((_, caller),) = ran
         assert (caller.subject, caller.mechanism) == (
             "svc:importer",
-            f"lambda:{_FUNCTION}:eventbridge",
+            f"lambda:{EVENT_FUNCTION}:eventbridge",
         )
 
     def test_the_span_id_is_the_event_id(self, serve: Serve) -> None:
-        observer = _Observer()
+        observer = EventObserver()
         handler = serve(_events(), observer=observer)
 
         handler(LambdaEvent.eventbridge({"number": "7"}, event_id="evt-9"), None)
@@ -275,7 +169,7 @@ class TestDirectTrigger:
         ("payload", "error"),
         [
             ({"number": "fail"}, ValueError),
-            ({"number": "final"}, _Final),
+            ({"number": "final"}, FinalJobError),
             ({"number": 5}, BoundaryValidationError),
             ({"note": "no number"}, BoundaryValidationError),
         ],
@@ -313,7 +207,7 @@ class TestDirectTrigger:
         assert observer.kinds == [RuntimeEventKind.JOB_STARTED, RuntimeEventKind.JOB_FAILED]
 
     def test_a_malformed_event_fails_the_invocation_in_a_failed_span(self, serve: Serve) -> None:
-        observer = _Observer()
+        observer = EventObserver()
         handler = serve(_events(), observer=observer)
 
         with pytest.raises(MalformedJobMessage):
@@ -360,7 +254,7 @@ class TestDirectTrigger:
     def test_an_s3_record_without_its_event_name_or_time_fails_in_a_failed_span(
         self, serve: Serve, ran: list[tuple[Any, Identity]], missing: str
     ) -> None:
-        observer = _Observer()
+        observer = EventObserver()
         handler = serve({"source": "s3", "job": "ImportObject"}, observer=observer)
         event = LambdaEvent.s3(["in/a.csv"])
         del event["Records"][0][missing]
@@ -409,21 +303,10 @@ class TestDirectTrigger:
 
         handler(event, None)
 
-        assert [invoice for invoice, _ in ran] == [Invoice(number="7")]
+        assert [invoice for invoice, _ in ran] == [make(Invoice, number="7")]
 
 
-_EVENTS_ARN = f"arn:aws:sqs:eu-west-1:{ACCOUNT}:events"
 _DEAD = queue_url("events-dlq")
-
-
-@pytest.fixture
-def queued() -> Callable[[QueueableEvent, str], LambdaEvent]:
-    """Delivers an event as the one SQS record of the ``events`` queue its function consumes."""
-
-    def deliver(event: QueueableEvent, message_id: str) -> LambdaEvent:
-        return event.via_sqs(message_id=message_id, queue_arn=_EVENTS_ARN)
-
-    return deliver
 
 
 class TestQueued:
@@ -443,13 +326,13 @@ class TestQueued:
 
         assert result == {"batchItemFailures": [{"itemIdentifier": "m2"}]}
         assert [invoice.number for invoice, _ in ran] == ["1", "fail"]
-        assert {caller.mechanism for _, caller in ran} == {f"lambda:{_FUNCTION}:eventbridge"}
+        assert {caller.mechanism for _, caller in ran} == {f"lambda:{EVENT_FUNCTION}:eventbridge"}
 
     def test_a_final_failure_is_abandoned_to_the_dead_letter_queue_not_reported(
         self,
         serve: Serve,
         ran: list[tuple[Any, Identity]],
-        sqs: FakeSqs,
+        trigger_sqs: FakeSqs,
         queued: Callable[[QueueableEvent, str], LambdaEvent],
     ) -> None:
         handler = serve(_events(queue=_QUEUE), abandoned="dead_letter")
@@ -457,18 +340,21 @@ class TestQueued:
 
         result = handler(event, None)
 
-        (abandoned,) = sqs.entries("send_message_batch", _DEAD)
+        (abandoned,) = trigger_sqs.entries("send_message_batch", _DEAD)
         reason = abandoned["MessageAttributes"][ABANDONMENT_REASON_ATTRIBUTE]["StringValue"]
-        assert (result, reason) == ({"batchItemFailures": []}, "_Final")
+        assert (result, reason) == ({"batchItemFailures": []}, "FinalJobError")
         assert [invoice.number for invoice, _ in ran] == ["final"]
 
     def test_a_final_failure_on_a_discard_queue_is_dropped_not_reported(
-        self, serve: Serve, sqs: FakeSqs, queued: Callable[[QueueableEvent, str], LambdaEvent]
+        self,
+        serve: Serve,
+        trigger_sqs: FakeSqs,
+        queued: Callable[[QueueableEvent, str], LambdaEvent],
     ) -> None:
         handler = serve(_events(queue=_QUEUE))
         event = queued(LambdaEvent.eventbridge({"number": "final"}), "m1")
 
-        assert (handler(event, None), sqs.batches) == ({"batchItemFailures": []}, [])
+        assert (handler(event, None), trigger_sqs.batches) == ({"batchItemFailures": []}, [])
 
     def test_an_sns_message_runs_from_its_envelope(
         self,
@@ -482,7 +368,7 @@ class TestQueued:
 
         assert (result, [invoice for invoice, _ in ran]) == (
             {"batchItemFailures": []},
-            [Invoice(number="7")],
+            [make(Invoice, number="7")],
         )
 
     @pytest.mark.parametrize(("abandoned", "dead_lettered"), [("discard", 0), ("dead_letter", 1)])
@@ -490,7 +376,7 @@ class TestQueued:
         self,
         serve: Serve,
         ran: list[tuple[Any, Identity]],
-        sqs: FakeSqs,
+        trigger_sqs: FakeSqs,
         abandoned: str,
         dead_lettered: int,
     ) -> None:
@@ -498,12 +384,12 @@ class TestQueued:
             {"source": "sns", "queue": _QUEUE, "job": "ImportInvoice"}, abandoned=abandoned
         )
 
-        event = LambdaEvent.sqs_record('{"number": "7"}', message_id="r", queue_arn=_EVENTS_ARN)
+        event = LambdaEvent.sqs_record('{"number": "7"}', message_id="r", queue_arn=EVENTS_ARN)
 
         result = handler(event, None)
 
         assert (result, ran) == ({"batchItemFailures": []}, [])
-        assert len(sqs.entries("send_message_batch", _DEAD)) == dead_lettered
+        assert len(trigger_sqs.entries("send_message_batch", _DEAD)) == dead_lettered
 
 
 class TestTriggerBoundaries:
@@ -518,7 +404,7 @@ class TestTriggerBoundaries:
         serve(_events())(LambdaEvent.eventbridge(payload), None)
 
         (from_queue, _), (from_event, _) = ran
-        assert from_queue == from_event == Invoice(number="7", note="parity")
+        assert from_queue == from_event == make(Invoice, number="7", note="parity")
 
     def test_startup_refuses_a_trigger_job_it_cannot_run(self, serve: Serve) -> None:
         document = _events("Missing")

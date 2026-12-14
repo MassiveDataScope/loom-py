@@ -119,8 +119,8 @@ class TestNamedFunctions:
         status: int,
         auth_installer: AuthInstaller,
     ) -> None:
-        path = project("public_api", {"public_api": function}).save()
-        path = auth_installer.in_config(path, authenticator)
+        named = project("public_api", {"public_api": function})
+        path = auth_installer.in_config(named.save, authenticator)
         adapter = LambdaRuntime(function="public_api")
 
         reply = lambda_client(cast(LambdaHTTPHandler, serve(path, runtime=adapter)))(
@@ -134,7 +134,7 @@ class TestNamedFunctions:
     ) -> None:
         binding = HeaderAuthenticator()
         functions = PUBLIC_AND_ADMIN | {"public_api": _CUSTOM_AUTH_ITEM}
-        path = auth_installer.in_config(project("public_api", functions).save(), binding)
+        path = auth_installer.in_config(project("public_api", functions).save, binding)
         custom = lambda_client(cast(LambdaHTTPHandler, serve(path)))
         jwt = lambda_client(
             cast(LambdaHTTPHandler, serve(path, runtime=LambdaRuntime(function="admin_api")))
@@ -153,9 +153,9 @@ class TestNamedFunctions:
         auth_installer: AuthInstaller,
     ) -> None:
         functions = PUBLIC_AND_ADMIN | {"public_api": _CUSTOM_AUTH_ITEM}
-        path = project("admin_api", functions).save()
+        write = project("admin_api", functions).save
         monkeypatch.setenv("LOOM__APP__ENTRY", "public_api")
-        path = auth_installer.in_config(path, HeaderAuthenticator())
+        path = auth_installer.in_config(write, HeaderAuthenticator())
         adapter = LambdaRuntime()
 
         call = lambda_client(cast(LambdaHTTPHandler, serve(path, runtime=adapter)))
