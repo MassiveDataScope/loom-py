@@ -8,6 +8,7 @@ the MCP SDK and the server load inside the command that serves them.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Annotated
 
 import typer
 
@@ -31,11 +32,35 @@ def serve_mcp() -> None:
 
 
 @app.command("install")
-def install() -> None:
-    """Print the .mcp.json entry and the AGENTS.md block that set up loom-devtools."""
-    _refuse_until_implemented("install")
+def install(
+    write: Annotated[
+        bool, typer.Option("--write", help="Write the files instead of printing them.")
+    ] = False,
+    with_skill: Annotated[
+        bool,
+        typer.Option("--with-skill", help="Also copy the skill to .claude/skills/loom-kernel/."),
+    ] = False,
+    project_dir: Annotated[
+        Path | None,
+        typer.Option(
+            exists=True,
+            file_okay=False,
+            help="Project to set up. Defaults to the working directory.",
+        ),
+    ] = None,
+) -> None:
+    """Print, or write with --write, the .mcp.json entry and the AGENTS.md block."""
+    from loom_devtools.agent_setup import AgentSetup, AgentSetupError
 
-
-def _refuse_until_implemented(command: str) -> None:
-    typer.echo(f"loom devtools {command} is not implemented yet", err=True)
-    raise typer.Exit(1)
+    setup = AgentSetup.from_package(project_dir or Path.cwd())
+    if not write:
+        typer.echo(setup.preview(with_skill=with_skill))
+        typer.echo("Nothing written: run again with --write to write these files.")
+        return
+    try:
+        written = setup.write(with_skill=with_skill)
+    except AgentSetupError as exc:
+        typer.echo(f"loom devtools install: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    for file in written:
+        typer.echo(f"Wrote {file.path} -> {file.target}" if file.is_link else f"Wrote {file.path}")

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from loom_devtools.agent_setup import AgentSetup
 from loom_devtools.cli import app
 from loom_devtools.index.reader import IndexSchemaError
 
@@ -28,14 +29,6 @@ class TestDevtoolsCommand:
         assert result.returncode == 0, result.stderr
         assert "mcp" in result.stdout
         assert "install" in result.stdout
-
-    def test_a_command_still_to_come_says_so_and_fails(self) -> None:
-        result = runner.invoke(app, ["install"])
-
-        assert (result.exit_code, result.stderr) == (
-            1,
-            "loom devtools install is not implemented yet\n",
-        )
 
     def test_mcp_without_a_readable_index_says_why_and_fails(
         self, monkeypatch: pytest.MonkeyPatch
@@ -65,3 +58,66 @@ class TestDevtoolsCommand:
         result = _run("-c", "import mcp")
 
         assert result.returncode == 0, result.stderr
+
+
+class TestInstallCommand:
+    def test_without_write_prints_the_preview_and_writes_nothing(self, tmp_path: Path) -> None:
+        result = runner.invoke(app, ["install", "--with-skill", "--project-dir", str(tmp_path)])
+
+        assert (result.exit_code, result.stdout, list(tmp_path.iterdir())) == (
+            0,
+            AgentSetup.from_package(tmp_path).preview(with_skill=True)
+            + "\nNothing written: run again with --write to write these files.\n",
+            [],
+        )
+
+    def test_with_write_lists_the_files_it_wrote(self, tmp_path: Path) -> None:
+        result = runner.invoke(
+            app, ["install", "--write", "--with-skill", "--project-dir", str(tmp_path)]
+        )
+
+        assert (result.exit_code, result.stdout) == (
+            0,
+            f"Wrote {tmp_path / '.mcp.json'}\n"
+            f"Wrote {tmp_path / 'AGENTS.md'}\n"
+            f"Wrote {tmp_path / '.claude/skills/loom-kernel/SKILL.md'}\n",
+        )
+
+    def test_defaults_to_the_working_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(app, ["install", "--write"])
+
+        assert (result.exit_code, sorted(path.name for path in tmp_path.iterdir())) == (
+            0,
+            [".mcp.json", "AGENTS.md"],
+        )
+
+    def test_a_file_it_cannot_update_says_why_and_fails(self, tmp_path: Path) -> None:
+        (tmp_path / ".mcp.json").write_text("[]", encoding="utf-8")
+
+        result = runner.invoke(app, ["install", "--write", "--project-dir", str(tmp_path)])
+
+        assert (result.exit_code, result.stderr) == (
+            1,
+            f"loom devtools install: {tmp_path / '.mcp.json'} is not a JSON object\n",
+        )
+
+    def test_refuses_a_project_directory_that_does_not_exist(self, tmp_path: Path) -> None:
+        result = runner.invoke(
+            app, ["install", "--write", "--project-dir", str(tmp_path / "missing")]
+        )
+
+        assert (result.exit_code, (tmp_path / "missing").exists()) == (2, False)
+
+    def test_says_where_a_link_points_when_it_writes_through_it(self, tmp_path: Path) -> None:
+        (tmp_path / "CLAUDE.md").write_text("", encoding="utf-8")
+        (tmp_path / "AGENTS.md").symlink_to("CLAUDE.md")
+
+        result = runner.invoke(app, ["install", "--write", "--project-dir", str(tmp_path)])
+
+        assert f"Wrote {tmp_path / 'AGENTS.md'} -> {(tmp_path / 'CLAUDE.md').resolve()}\n" in (
+            result.stdout
+        )

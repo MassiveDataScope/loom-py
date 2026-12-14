@@ -31,6 +31,7 @@ LEFTOVERS = ("loom_devtools/data/codegraph.db", "loom_devtools/data/old-index.db
 LICENSE = (REPOSITORY / "LICENSE").read_bytes()
 SDIST_ROOT = f"loom_devtools-{VERSION}"
 SHIPPED = ("src", "hatch_build.py", "pyproject.toml", "README.md")
+SKILL_FILES = ("loom_devtools/skill/SKILL.md", "loom_devtools/skill/agents_block.md")
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -221,6 +222,14 @@ class TestBuild:
     def test_the_sdist_holds_only_what_builds_the_package(self, built: _Built) -> None:
         """Hatchling adds the repository's .gitignore and the license; the index ships."""
         assert built.sdist.top_level == {*SHIPPED, "PKG-INFO", ".gitignore", "LICENSE"}
+
+    def test_ships_the_skill_in_the_wheel_and_in_the_sdist(self, built: _Built) -> None:
+        shipped = [
+            [name in built.wheel.names for name in SKILL_FILES],
+            [f"src/{name}" in built.sdist.names for name in SKILL_FILES],
+        ]
+
+        assert shipped == [[True, True], [True, True]]
 
     def test_ships_no_database_but_the_index(self, built: _Built) -> None:
         databases = [

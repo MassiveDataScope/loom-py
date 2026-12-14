@@ -13,6 +13,40 @@ loom devtools --help
 loom-devtools is released with loom-kernel, under the same version, and depends
 on `loom-kernel[cli]` of exactly that version.
 
+## Setting up a project for coding agents
+
+```bash
+loom devtools install                          # print what it would write
+loom devtools install --write                  # write it
+loom devtools install --write --with-skill     # and copy the skill
+```
+
+`--project-dir DIR` sets up another directory than the working one. Without
+`--write` nothing is read or written. With it:
+
+- `.mcp.json` gets the entry `mcpServers.loom`,
+  `{"command": "uv", "args": ["run", "loom", "devtools", "mcp"]}`, which starts
+  the server inside the project's environment. Other entries and keys stay;
+  the file is written back with an indent of 2 and a final newline.
+- `AGENTS.md` gets the block between `<!-- loom-devtools:start -->` and
+  `<!-- loom-devtools:end -->`, appended after a blank line when it is not
+  there yet. The rest of the file keeps its bytes.
+- `--with-skill` copies the `loom-kernel` skill to
+  `.claude/skills/loom-kernel/SKILL.md`, and touches no other file there.
+
+Running it again leaves the same bytes. The block takes the line ending most
+lines of `AGENTS.md` use (`\r\n` or `\n`). A file that is a symbolic link stays
+one: the file it points to is written, and the output says which (`Wrote
+<link> -> <target>`); a link to nothing is an error.
+
+Every file is read and checked before the first one is written, so nothing is
+written when `.mcp.json` is not a JSON object (or holds `NaN`, `Infinity` or a
+number out of range), when `AGENTS.md` holds the markers other than once each,
+in order, or when a file is not UTF-8 or cannot be read. Each file is then
+replaced in one step, through a temporary file next to it that never stays
+behind. An input/output error half way leaves the files written before it
+updated, and the error names them.
+
 ## Development
 
 devtools/ is its own uv project, with its own lock and environment. It does not
