@@ -245,6 +245,7 @@ only where developers need it:
 |---|---|---|
 | `audience` declared (`loom.rest.E002`) | staging and production | without it a token minted for another service on the same identity provider is accepted |
 | `issuer` declared (`loom.rest.E003`) | staging and production | without it a token from any issuer holding the key is accepted |
+| One mechanism selected per `auth` section (`loom.rest.E004`) | staging and production; the configuration decode refuses it always | `jwt` and `custom: true` together leave unclear which mechanism verifies callers |
 | `leeway_seconds` at most 300 | always | a larger leeway silently extends every token's lifetime |
 | HS secret of at least the hash size (32, 48 or 64 bytes for HS256, HS384, HS512), one algorithm per secret | always, verifier and issuer | RFC 7518 §3.2 and RFC 8725 §3.1; the check is on length, not strength, so generate the secret randomly, and a hex or base64 secret needs twice or a third more characters for the same strength |
 | RSA key of at least 2048 bits, signing and published keys | always, verifier and issuer | RFC 7518 §3.3 |
@@ -255,7 +256,7 @@ only where developers need it:
 | The resolved audience and issuer are checked against the environment the app is composed for | staging and production, at startup | the static check sees only the written value |
 | `accepted_types` | opt-in | an RFC 9068 provider marks access tokens `at+jwt`; declaring it stops an ID token being used as an access token |
 
-The two deployment checks follow `LOOM_ENV`: they do not run in `development` or `test`,
+The deployment checks follow `LOOM_ENV`: they do not run in `development` or `test`,
 and an unset `LOOM_ENV` counts as production. Silencing one is explicit
 (`checks.silenced: [loom.rest.E002]`) and logged. The same rule is applied again at
 startup to the resolved values, so a placeholder that resolves to nothing is refused

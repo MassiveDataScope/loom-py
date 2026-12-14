@@ -72,6 +72,7 @@ class Recipe:
             the key its store would bind it. Test-only, set by the testing
             harness: production dependencies and their settings belong in an
             ``Installer`` (see ``ConfiguredInstaller``), which the scan finds.
+        after_seal: Called once with the sealed container, before gathering resources.
         lenient: Skip the checks a test double cannot pass: the deploy
             checks, the use-case factory's verification, the refusal of a
             store a component cannot write to, and the refusal of an agent
@@ -93,6 +94,7 @@ class Recipe:
     aws: AwsClients = field(default_factory=AwsClients)
     overrides: tuple[Callable[[LoomContainer], None], ...] = ()
     lenient: bool = False
+    after_seal: Callable[[LoomContainer], None] | None = None
 
     def analysed(self, graph: DependencyGraph) -> GraphAnalysis:
         """*graph* analysed from the classes loom builds: use cases, jobs, then callbacks.

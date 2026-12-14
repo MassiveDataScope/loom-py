@@ -10,7 +10,6 @@ wrapped cause, so a recording never holds an unrelated failure.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -88,12 +87,8 @@ class _Refusal:
     composition: paths.Composition
     refused: type[BaseException]
     paths: tuple[str, ...] = _COMPOSED
-    prepare: Callable[[pytest.MonkeyPatch], None] | None = None
+    hidden_modules: tuple[str, ...] = ()
     variants: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
-
-
-def _without_celery_extra(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setitem(sys.modules, "loom.celery.config", None)
 
 
 _NEEDS_SERVICE = paths.Composition(
@@ -165,7 +160,7 @@ REFUSALS: dict[str, _Refusal] = {  # test_precedence pins families of these too
         # The worker adapter module itself imports loom.celery.config, so the worker path cannot
         # run without the extra; stubbing the module only yields a test-side NameError.
         tuple(path for path in _COMPOSED if path != "celery"),
-        prepare=_without_celery_extra,
+        hidden_modules=("loom.celery.config",),
     ),
     "job-transport-celery-section": _Refusal(
         paths.Composition(
@@ -218,8 +213,6 @@ REFUSALS: dict[str, _Refusal] = {  # test_precedence pins families of these too
             config={"sql": {"connections": {"main": {"url": _CLICKHOUSE, "pool_size": 2}}}}
         ),
         ConfigError,
-        # Lambda HTTP validates the section first and reports the unknown field, not the rename.
-        variants={"lambda_http": ("lambda_http",)},
     ),
     "sql-invalid-section": _Refusal(
         paths.Composition(
@@ -252,7 +245,7 @@ class TestStartupRefusals:
     def test_each_refusal_reaches_the_caller_as_before(self, refusal: str, tmp_path: Path) -> None:
         spec = REFUSALS[refusal]
         caught = {
-            path: paths.refusal(_PATHS, path, spec.composition, tmp_path, spec.prepare)
+            path: paths.refusal(_PATHS, path, spec.composition, tmp_path, spec.hidden_modules)
             for path in spec.paths
         }
 

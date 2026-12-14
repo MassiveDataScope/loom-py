@@ -70,6 +70,10 @@ class CompositionErrorCode(IssueCode):
         "RUNTIME_RECIPE_MISSING",
         Template("{component}.mount needs the recipe it declared; call recipe first"),
     )
+    RESOLVED_AFTER_SEAL = (
+        "RESOLVED_AFTER_SEAL",
+        Template("{component} is resolved after the container is sealed; compose it first"),
+    )
     HOST_ALREADY_STARTED = (
         "HOST_ALREADY_STARTED",
         Template(

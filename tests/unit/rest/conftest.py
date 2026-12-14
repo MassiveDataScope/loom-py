@@ -17,9 +17,8 @@ from fastapi.testclient import TestClient
 from httpx2 import Response as ClientResponse
 
 from loom.composition import Application, Project
-from loom.composition._sql import SqlWiring, resolve_sql
+from loom.composition._sql import SqlWiring
 from loom.core.command import Command
-from loom.core.config import ConfigContext
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
@@ -377,7 +376,7 @@ def sql_wiring() -> SqlWiring:
 
     config = make_sql_config(analytics=make_connection_config())
     return replace(
-        resolve_sql(ConfigContext.from_dict({})),
+        SqlWiring.from_config(None),
         config=config,
         service=FakeSqlExecutor().query_service(config),
     )

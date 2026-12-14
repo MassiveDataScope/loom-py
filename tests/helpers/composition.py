@@ -413,6 +413,14 @@ def fixture_project(tmp_path: Path) -> ProjectFactory:
 
 
 @pytest.fixture
+def sealed_container() -> LoomContainer:
+    """An empty container, sealed as composition hands it to after-seal work."""
+    container = LoomContainer()
+    container.seal()
+    return container
+
+
+@pytest.fixture
 def executors(monkeypatch: pytest.MonkeyPatch) -> list[UseCaseExecutor]:
     """Every ``UseCaseExecutor`` constructed during the test, in order."""
     built: list[UseCaseExecutor] = []

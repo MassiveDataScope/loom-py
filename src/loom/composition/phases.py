@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, TypeVar
 from loom.composition._ai import AiWiring, MarkerDeclarations
 from loom.composition._jobs import configure_job_service
 from loom.composition._reserved import reserved_keys
-from loom.composition._sql import SqlWiring, register_sql_collaborators, resolve_sql
+from loom.composition._sql import SqlWiring
 from loom.composition.errors import ReservedBindingError
 from loom.composition.recipe import Recipe, Runtime
 from loom.connections.aws import AwsClients
@@ -297,8 +297,8 @@ def register(
         aws=recipe.aws,
         can_wait_in_process=recipe.profile.can_wait_in_process,
     )
-    sql = resolve_sql(ctx)
-    register_sql_collaborators(kernel.container, sql, observability)
+    sql = SqlWiring.from_config(project.sql_config)
+    sql.register(kernel.container, observability)
     return kernel, sql, job_resources
 
 

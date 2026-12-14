@@ -24,6 +24,7 @@ from loom.core.discovery.base import AppComponents
 from loom.core.environment import Environment
 from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.composition import composition_project
+from tests.helpers.extras import without_extra
 from tests.helpers.jobs import BROKER
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.unit.composition.phases.components import (
@@ -246,14 +247,16 @@ def refusal(
     path: str,
     composition: Composition,
     tmp_path: Path,
-    prepare: Callable[[pytest.MonkeyPatch], None] | None = None,
+    hidden_modules: tuple[str, ...] = (),
 ) -> BaseException:
-    """What *path* raises composing *composition*, in ``tmp_path / path`` and its own patches."""
+    """What *path* raises composing *composition*, in ``tmp_path / path`` and its own patches.
+
+    Each of *hidden_modules* is unimportable while *path* composes, as without its extra.
+    """
     directory = tmp_path / path
     directory.mkdir()
     with pytest.MonkeyPatch.context() as monkeypatch:
-        if prepare is not None:
-            prepare(monkeypatch)
+        without_extra(monkeypatch, hidden_modules, ())
         try:
             paths[path](composition, directory, monkeypatch)
         except Exception as error:  # noqa: BLE001 - the refusal is what the caller records

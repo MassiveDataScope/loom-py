@@ -27,6 +27,7 @@ from loom.core.observability.observability import Observability
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.resources import Resource, ResourceKind, closing
 from loom.core.stores.catalog import StoreCatalog
+from loom.core.stores.sql import SqlConfig
 
 if TYPE_CHECKING:
     from loom.composition.recipe import Runtime
@@ -206,6 +207,15 @@ class Project:
         ).discover(agents=self.app.agents)
 
     @functools.cached_property
+    def sql_config(self) -> SqlConfig | None:
+        """The ``sql:`` section, decoded once for every reader; ``None`` when absent.
+
+        Raises:
+            ConfigError: When the section is invalid or holds a retired key.
+        """
+        return SqlConfig.declared_in(self.config)
+
+    @functools.cached_property
     def catalog(self) -> StoreCatalog:
         """The stores ``stores`` declares, loaded once for the whole composition.
 
@@ -257,6 +267,8 @@ class Project:
         analysis = clock.lap("analysed", recipe.analysed(kernel.factory.graph))
         ai = clock.lap("wire_ai", phases.wire_ai(self, recipe, kernel, analysis, sql))
         phases.seal(kernel, analysis, recipe, catalog=self.catalog, factories=stores.factories)
+        if recipe.after_seal is not None:
+            recipe.after_seal(kernel.container)
         clock.lap("seal", None)
         gateways = kernel.container.resolve_or_none(CacheGateways)
         cache = () if gateways is None else gateways.named()

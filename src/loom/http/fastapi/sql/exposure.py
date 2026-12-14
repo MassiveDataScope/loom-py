@@ -7,10 +7,8 @@ from dataclasses import dataclass
 
 from fastapi import FastAPI
 
-from loom.core.config import ConfigContext, ConfigSection
 from loom.core.observability.observability import Observability
 from loom.core.stores.sql import SqlConfig
-from loom.core.stores.sql.config import reject_retired_sql_keys
 from loom.core.stores.sql.service import SqlQueryService
 from loom.http.fastapi.auth.wiring import ResolvedAuth
 from loom.http.fastapi.sql.endpoints import SqlEndpoint
@@ -52,23 +50,6 @@ class SqlExposure:
                 subject = f"SQL connection {name!r}"
                 authenticator = self.auth.require_verified_callers(subject)
             connection.require_identity_binding(name, authenticator)
-
-    @classmethod
-    def from_config(cls, ctx: ConfigContext, auth: ResolvedAuth) -> SqlExposure | None:
-        """Read the ``sql:`` section and build its exposure.
-
-        Returns:
-            ``None`` when the application declares no ``sql:`` section.
-
-        Raises:
-            ConfigError: When the section holds a retired key, or for any
-                reason the constructor refuses it.
-        """
-        reject_retired_sql_keys(ctx.raw(ConfigSection.SQL))
-        config = ctx.section_optional(ConfigSection.SQL, SqlConfig)
-        if config is None:
-            return None
-        return cls(config, auth)
 
     def mount_on(
         self, app: FastAPI, service: SqlQueryService, observability: Observability

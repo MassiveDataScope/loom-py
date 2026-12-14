@@ -16,6 +16,8 @@ no ``audience`` or no ``issuer``. Without them a token the same key signed for
 another service is accepted here (RFC 8725 §3.8-3.9; ISO/IEC 27001:2022 A.8.5).
 Each ``auth`` that ``E001`` reads is judged.
 
+``loom.rest.E004``: an ``auth`` section selects both mechanisms.
+
 All read the keys as written and resolve no placeholder, so
 ``loom check --deploy`` runs them in CI without the application's secrets. A
 value given by a placeholder is judged as written: ``jwt`` must be a literal
@@ -31,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from loom.core.checks import CheckSet, Finding
 from loom.core.config.keys import ConfigSection
+from loom.http.auth.config import RestAuthConfig
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
@@ -52,13 +55,18 @@ AUDIENCE_CHECK: Final = f"{_AREA}.E002"
 ISSUER_CHECK: Final = f"{_AREA}.E003"
 """Id of the check refusing a deployed jwt section that names no issuer."""
 
+SELECTOR_CONFLICT_CHECK: Final = f"{_AREA}.E004"
+"""Id of the check refusing two mechanisms selected in the same auth section."""
+
 _AUTH_KEY = "app.rest.auth"
 _SCHEMA_KEYS = ("docs_url", "redoc_url", "openapi_url")
 
 
 @CHECKS.register(AUTHENTICATION_CHECK)
 def _authentication_configured(config: ConfigContext) -> Finding | None:
-    unauthenticated = [auth.key for auth in _auth_sections(config) if not auth.authenticates]
+    unauthenticated = [
+        auth.key for auth in _AuthSection.declared_in(config) if not auth.authenticates
+    ]
     if not unauthenticated:
         return None
     return Finding(
@@ -92,6 +100,35 @@ class _AuthSection:
     def authenticates(self) -> bool:
         return self.jwt is not None or self.custom
 
+    @classmethod
+    def declared_in(cls, config: ConfigContext) -> list[_AuthSection]:
+        """Read the app and function auth sections without resolving placeholders.
+
+        Each function's ``trigger.auth`` is read from its own mapping, so a
+        function name holding a dot is judged like any other; its dotted key
+        only names the section in findings.
+        """
+        functions = config.raw(f"{ConfigSection.LAMBDA}.functions", {})
+        declared = functions.items() if isinstance(functions, dict) else ()
+        written = [
+            (f"{ConfigSection.LAMBDA}.functions.{name}.trigger.auth", cls._trigger_auth(function))
+            for name, function in declared
+        ]
+        return [
+            cls.read(_AUTH_KEY, config.raw(_AUTH_KEY)),
+            *(cls.read(key, auth) for key, auth in written if auth is not None),
+        ]
+
+    @staticmethod
+    def _trigger_auth(function: object) -> object:
+        trigger = function.get("trigger") if isinstance(function, dict) else None
+        return trigger.get("auth") if isinstance(trigger, dict) else None
+
+    @property
+    def selects_both(self) -> bool:
+        """Whether the written section selects JWT and a custom authenticator."""
+        return self.jwt is not None and self.custom
+
     def names(self, setting: str) -> bool:
         """Whether the built-in ``jwt`` section names *setting*; true without one."""
         if self.jwt is None:
@@ -99,26 +136,24 @@ class _AuthSection:
         value = self.jwt.get(setting)
         return isinstance(value, str) and bool(value.strip())
 
+    @classmethod
+    def missing_claim(cls, config: ConfigContext, setting: str, claim: str) -> Finding | None:
+        """Refuse each built-in ``jwt`` section that does not name *setting*.
 
-def _auth_sections(config: ConfigContext) -> list[_AuthSection]:
-    """``app.rest.auth`` and the trigger ``auth`` of each function of ``lambda.functions``."""
-    keys = [_AUTH_KEY, *_trigger_auth_keys(config.raw(f"{ConfigSection.LAMBDA}.functions", {}))]
-    return [_AuthSection.read(key, config.raw(key)) for key in keys]
-
-
-def _trigger_auth_keys(functions: object) -> list[str]:
-    """The ``trigger.auth`` key of each function that declares one."""
-    declared = functions.items() if isinstance(functions, dict) else ()
-    return [
-        f"{ConfigSection.LAMBDA}.functions.{name}.trigger.auth"
-        for name, function in declared
-        if _trigger_of(function).get("auth") is not None
-    ]
-
-
-def _trigger_of(function: object) -> dict[str, Any]:
-    trigger = function.get("trigger") if isinstance(function, dict) else None
-    return trigger if isinstance(trigger, dict) else {}
+        A placeholder counts as named: the check runs in CI without the secrets.
+        """
+        unnamed = [f"{auth.key}.jwt" for auth in cls.declared_in(config) if not auth.names(setting)]
+        if not unnamed:
+            return None
+        return Finding(
+            message=(
+                f"the API accepts a token minted for any {claim}: {', '.join(unnamed)} "
+                f"{'names' if len(unnamed) == 1 else 'name'} no '{setting}'."
+            ),
+            hint=(
+                f"set '{setting}' to the value the identity provider writes in the '{claim}' claim."
+            ),
+        )
 
 
 @CHECKS.register(SCHEMA_CHECK)
@@ -136,26 +171,20 @@ def _schema_published(config: ConfigContext) -> Finding | None:
 
 @CHECKS.register(AUDIENCE_CHECK)
 def _jwt_audience_named(config: ConfigContext) -> Finding | None:
-    return _jwt_claim_named(config, "audience", "aud")
+    return _AuthSection.missing_claim(config, "audience", "aud")
 
 
 @CHECKS.register(ISSUER_CHECK)
 def _jwt_issuer_named(config: ConfigContext) -> Finding | None:
-    return _jwt_claim_named(config, "issuer", "iss")
+    return _AuthSection.missing_claim(config, "issuer", "iss")
 
 
-def _jwt_claim_named(config: ConfigContext, setting: str, claim: str) -> Finding | None:
-    """Refuse each built-in ``jwt`` section that does not name *setting*.
-
-    A placeholder counts as named: the check runs in CI without the secrets.
-    """
-    unnamed = [f"{auth.key}.jwt" for auth in _auth_sections(config) if not auth.names(setting)]
-    if not unnamed:
+@CHECKS.register(SELECTOR_CONFLICT_CHECK)
+def _auth_selectors_exclusive(config: ConfigContext) -> Finding | None:
+    conflicting = [auth.key for auth in _AuthSection.declared_in(config) if auth.selects_both]
+    if not conflicting:
         return None
     return Finding(
-        message=(
-            f"the API accepts a token minted for any {claim}: {', '.join(unnamed)} "
-            f"{'names' if len(unnamed) == 1 else 'name'} no '{setting}'."
-        ),
-        hint=f"set '{setting}' to the value the identity provider writes in the '{claim}' claim.",
+        message=f"{', '.join(conflicting)}: {RestAuthConfig.SELECTOR_CONFLICT}",
+        hint=RestAuthConfig.SELECTOR_HINT,
     )
