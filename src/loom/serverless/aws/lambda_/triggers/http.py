@@ -110,7 +110,8 @@ class LambdaHTTPHandler:
             docs_url=None,
             redoc_url=None,
         )
-        declared.mount_request_stack(app)
+        declared.mount_request_stack(app, application.kernel.container)
+        app.middleware_stack = app.build_middleware_stack()
         return cls(app, application)
 
     def __call__(self, event: dict[str, Any], context: Any) -> dict[str, Any]:

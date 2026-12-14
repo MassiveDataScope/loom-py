@@ -4,6 +4,22 @@
 
 ## 💥 Breaking
 
+- **http:** `app.rest.middleware` now selects scanned `RequestMiddleware`
+  installers by name and in list order. Replace `module:Class` references
+  with names declared in an installer from `app.packages`. An unknown or
+  ambiguous name or a provider without a string name fails at start-up. The
+  `loom check --deploy` command reports `loom.rest.E005` for invalid literal
+  selections or providers without string names. `RestConfig.resolve_middleware` is
+  removed, and `RestDeclaration.middleware` now holds a tuple of provider types
+  instead of resolved middleware factories.
+- **http:** Lambda HTTP builds and validates the middleware stack during
+  mount. FastAPI builds and validates it during ASGI lifespan start-up.
+  `loom serve` enables Uvicorn's strict lifespan mode, so a startup failure
+  stops the worker before it accepts requests. Pass `--lifespan on` when
+  launching Uvicorn directly. With lifespan off, FastAPI builds its stack
+  on the first request.
+  `RestDeclaration.mount_request_stack` now takes the sealed container.
+
 - **http:** Remove `authenticator=` from `create_app`, `FastAPIRuntime`,
   `RestDeclaration.compose`, `LambdaRuntime`, and `LambdaHTTPHandler.compose`.
   Remove the `authenticator` field and constructor argument from `RestDeclaration`.

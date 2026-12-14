@@ -1,8 +1,8 @@
 """``loom serve``: start the HTTP application of a configuration directory.
 
 The command owns six options. Every other server option belongs to uvicorn
-itself: run ``uvicorn --factory loom.http.fastapi.app:create_app`` to set
-them.
+itself: run ``uvicorn --lifespan on --factory loom.http.fastapi.app:create_app``
+to set them.
 """
 
 from __future__ import annotations
@@ -86,6 +86,7 @@ def serve(
             uvicorn.run(
                 APPLICATION_FACTORY,
                 factory=True,
+                lifespan="on",
                 host=host,
                 port=port,
                 workers=workers,

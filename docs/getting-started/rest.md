@@ -72,7 +72,7 @@ Start it. There is no `main.py`: the factory reads `./config` (or the
 directory `LOOM_CONFIG_DIR` names) by itself.
 
 ```bash
-LOOM_ENV=development uvicorn --factory loom.http.fastapi.app:create_app
+LOOM_ENV=development uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
 ```
 
 Run it with `LOOM_ENV=development`. Without the variable loom starts in
@@ -419,7 +419,7 @@ observability:
 Start it with no `main.py`:
 
 ```bash
-LOOM_ENV=development uvicorn --factory loom.http.fastapi.app:create_app
+LOOM_ENV=development uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
 ```
 
 The factory reads `base.yaml`, then `<LOOM_ENV>.yaml`, from `./config` or
@@ -571,7 +571,7 @@ app = create_app(resolvers=[VaultResolver()])
 ```
 
 Resolvers are code, so this page keeps a module here. Start it with
-`uvicorn main:app`. A resolver you pass with the same name as a built-in wins; a built-in default
+`uvicorn --lifespan on main:app`. A resolver you pass with the same name as a built-in wins; a built-in default
 never replaces a resolver already registered earlier in the process, so
 calling the factory more than once is safe. `load_config` registers no
 defaults, and resolvers passed to it explicitly replace an earlier registration

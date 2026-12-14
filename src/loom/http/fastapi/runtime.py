@@ -5,17 +5,15 @@ from __future__ import annotations
 import dataclasses
 import logging
 import warnings
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
-from inspect import signature
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import msgspec
 from fastapi import FastAPI
 from starlette.applications import Starlette
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import Response
-from starlette.types import ASGIApp
 
 from loom.composition import (
     AiWiring,
@@ -29,7 +27,6 @@ from loom.core.bootstrap.kernel import Kernel
 from loom.core.checks import CheckRun, CheckScope
 from loom.core.config import (
     ConfigContext,
-    ConfigError,
     ConfigSection,
 )
 from loom.core.di.container import LoomContainer
@@ -53,7 +50,6 @@ from loom.core.stores.repository import CursorCodec
 from loom.core.stores.repository.cursor import CURSORS_SECTION
 from loom.core.stores.repository.query import PaginationMode
 from loom.core.stores.sql import SqlConfig
-from loom.core.symbols import import_symbol
 from loom.core.use_case.factory import UseCaseFactory
 from loom.http.asgi import DEFAULT_MAX_BODY_BYTES, BodySizeLimitMiddleware, TraceIdMiddleware
 from loom.http.auth.config import RestAuthConfig
@@ -63,6 +59,7 @@ from loom.http.fastapi.error_handlers import register_error_handlers
 from loom.http.fastapi.health import HEALTH_PATH, HealthEndpoint
 from loom.http.fastapi.rest.router import FastAPIRouter
 from loom.http.fastapi.sql.exposure import SqlExposure
+from loom.http.middleware import RequestMiddleware
 from loom.rest import discovery
 from loom.rest.checks import CHECKS
 from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
@@ -113,32 +110,6 @@ class RestConfig(discovery.RawRestRouteConfig, kw_only=True, forbid_unknown_fiel
             ConfigError: If the section does not decode.
         """
         return ctx.section_or_default(_REST_SECTION, cls, cls())
-
-    def resolve_middleware(self) -> tuple[Callable[[ASGIApp], ASGIApp], ...]:
-        """Resolve the configured ASGI classes in order without constructing them.
-
-        Raises:
-            ConfigError: If a reference does not resolve to a class that
-                accepts the wrapped ASGI application as its sole argument.
-        """
-        classes: list[Callable[[ASGIApp], ASGIApp]] = []
-        app_sentinel = object()
-        for index, reference in enumerate(self.middleware):
-            entry = f"{_REST_SECTION}.middleware[{index}] {reference!r}"
-            try:
-                middleware = import_symbol(reference)
-            except (InvalidValue, ImportError, AttributeError) as exc:
-                raise ConfigError(f"{entry}: {exc}") from exc
-            if not isinstance(middleware, type):
-                raise ConfigError(f"{entry}: expected an ASGI middleware class")
-            try:
-                signature(middleware).bind(app_sentinel)
-            except (TypeError, ValueError) as exc:
-                raise ConfigError(
-                    f"{entry}: constructor must accept one positional ASGI app: {exc}"
-                ) from exc
-            classes.append(cast(Callable[[ASGIApp], ASGIApp], middleware))
-        return tuple(classes)
 
     @property
     def documentation_paths(self) -> tuple[str, ...]:
@@ -367,7 +338,7 @@ class RestDeclaration:
     metrics: PrometheusMetrics
     routes: RouteSelection
     sql_config: SqlConfig | None
-    middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
+    middleware: tuple[type[RequestMiddleware], ...] = ()
     auth_section: str | None = dataclasses.field(default=None, kw_only=True)
     _resolved: tuple[ResolvedAuth, SqlExposure | None] | None = dataclasses.field(
         default=None, init=False, repr=False
@@ -454,6 +425,7 @@ class RestDeclaration:
     def mount_request_stack(
         self,
         app: Starlette,
+        container: LoomContainer,
         *,
         scrape_app: FastAPI | None = None,
     ) -> None:
@@ -469,10 +441,11 @@ class RestDeclaration:
 
         Args:
             app: Application to mutate.
+            container: Sealed container holding the installed providers.
             scrape_app: The FastAPI application serving the Prometheus endpoint.
         """
-        for middleware in reversed(self.middleware):
-            app.add_middleware(middleware)
+        for provider in reversed(self.middleware):
+            app.add_middleware(container.resolve(provider).built_around)
         self.auth.mount(app)
         app.add_middleware(BodySizeLimitMiddleware, max_bytes=self.rest.max_body_bytes)
         app.add_middleware(TraceIdMiddleware)
@@ -531,7 +504,11 @@ class RestDeclaration:
         """
         ctx = project.config
         rest_cfg = RestConfig.from_context(ctx)
-        middleware = rest_cfg.resolve_middleware()
+        middleware: tuple[type[RequestMiddleware], ...] = ()
+        if rest_cfg.middleware:
+            middleware = RequestMiddleware.named(
+                enumerate(rest_cfg.middleware), project.discovered.installers
+            )
         metrics = PrometheusMetrics(project.observability_config.prometheus, metrics_registry)
         auth_cfg = (
             rest_cfg.auth if auth_section is None else ctx.section(auth_section, RestAuthConfig)
@@ -644,7 +621,7 @@ class FastAPIRuntime:
             lifespan=lifespan,
         )
         rest_cfg.lock_documentation(app, auth)
-        declared.mount_request_stack(app, scrape_app=app)
+        declared.mount_request_stack(app, application.kernel.container, scrape_app=app)
         health = HealthEndpoint(application.readiness_probes())
         health.mount_on(app)
         auth.lock_paths(app, (HEALTH_PATH,), is_public=rest_cfg.health_public)

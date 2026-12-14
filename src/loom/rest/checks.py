@@ -18,6 +18,8 @@ Each ``auth`` that ``E001`` reads is judged.
 
 ``loom.rest.E004``: an ``auth`` section selects both mechanisms.
 
+``loom.rest.E005``: a literal request middleware name has no unique scanned provider.
+
 ``loom.rest.W002``: a served route answers without credentials and changes
 state. It reads the routes the REST declarations serve: at ``loom check``,
 every served API the configuration deploys, read as start-up reads them, so a
@@ -38,8 +40,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Self
 
 from loom.core.checks import CheckRun, CheckScope, CheckSet, Finding
-from loom.core.config.keys import FASTAPI_ENTRY, ConfigSection
+from loom.core.config import ConfigError
+from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION, ConfigSection
 from loom.http.auth.config import RestAuthConfig
+from loom.http.middleware import MIDDLEWARE_KEY, RequestMiddleware
 from loom.rest.discovery import RestRoutes
 from loom.rest.selection import RouteSelection, UncomposableDeclaration
 
@@ -63,6 +67,9 @@ ISSUER_CHECK: Final = f"{_AREA}.E003"
 
 SELECTOR_CONFLICT_CHECK: Final = f"{_AREA}.E004"
 """Id of the check refusing two mechanisms selected in the same auth section."""
+
+MIDDLEWARE_NAME_CHECK: Final = f"{_AREA}.E005"
+"""Id of the check refusing a name with no unique scanned request middleware provider."""
 
 PUBLIC_WRITE_CHECK: Final = f"{_AREA}.W002"
 """Id of the check warning that a served route changes state without credentials."""
@@ -290,3 +297,23 @@ def _public_writes(run: CheckRun) -> Finding | None:
             "under checks.silenced when every one is meant to be public."
         ),
     )
+
+
+@CHECKS.register_run_check(MIDDLEWARE_NAME_CHECK)
+def _middleware_named(run: CheckRun) -> Finding | None:
+    written = run.config.raw(MIDDLEWARE_KEY, ())
+    if run.scan is None or not isinstance(written, (list, tuple)):
+        return None
+    names = [
+        (index, name)
+        for index, name in enumerate(written)
+        if isinstance(name, str) and INTERPOLATION not in name
+    ]
+    try:
+        RequestMiddleware.named(names, run.scan().installers)
+    except ConfigError as refused:
+        return Finding(
+            message=str(refused),
+            hint="add the installer's package to app.packages, or fix the name.",
+        )
+    return None

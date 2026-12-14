@@ -14,7 +14,7 @@ from tests.unit.cli.conftest import RecordingServer
 
 runner = CliRunner(env={"COLUMNS": "400"})
 
-FACTORY_CALL: dict[str, Any] = {"factory": True, "log_config": None}
+FACTORY_CALL: dict[str, Any] = {"factory": True, "lifespan": "on", "log_config": None}
 
 
 METRICS_ENABLED = "observability: {prometheus: {enabled: true}}\n"
