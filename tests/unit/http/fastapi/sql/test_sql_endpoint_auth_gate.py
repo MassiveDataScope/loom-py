@@ -21,13 +21,15 @@ import pytest
 
 from loom.composition import Project
 from loom.core.config.errors import ConfigError
+from loom.core.di.container import LoomContainer
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.http.auth.abc import Authenticator
 from loom.http.auth.middleware import AuthenticationMiddleware
 from loom.http.fastapi.app import create_app
 from loom.http.fastapi.auth.wiring import ResolvedAuth
-from loom.http.fastapi.runtime import FastAPIRuntime
+from loom.http.fastapi.runtime import FastAPIRuntime, RestDeclaration
 from loom.http.fastapi.sql.exposure import SqlExposure
+from loom.serverless.aws.lambda_.interfaces import HttpFunction
 from loom.testing import make
 from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.composition import ProjectFactory
@@ -168,6 +170,48 @@ class TestSqlEndpointAuthWarnings:
 
 
 class TestSqlEndpointAuthStartupFailures:
+    @pytest.mark.parametrize(
+        ("uses_jwt", "remediation"),
+        [
+            (
+                False,
+                "Add the 'lambda.functions.orders_api.trigger.auth.jwt' section or set "
+                "'lambda.functions.orders_api.trigger.auth.custom: true'",
+            ),
+            (True, "'lambda.functions.orders_api.trigger.auth.jwt.audience' is not set."),
+        ],
+        ids=["no-mechanism", "jwt-without-audience"],
+    )
+    def test_a_named_functions_verified_caller_refusal_names_its_own_auth(
+        self,
+        fixture_project: ProjectFactory,
+        jwt_section: JwtSection,
+        sql_section: SqlSection,
+        uses_jwt: bool,
+        remediation: str,
+    ) -> None:
+        jwt = jwt_section()
+        trigger = {
+            "source": "http",
+            "interfaces": ["ConfigPingInterface"],
+            "auth": {"jwt": {**jwt, "audience": None}} if uses_jwt else {},
+        }
+        path = fixture_project(
+            sql=sql_section(IDENTITY_SETTING),
+            rest={"auth": {"jwt": jwt}},
+            sections={"lambda": {"functions": {"orders_api": {"trigger": trigger}}}},
+        )
+        project = Project.load(path)
+        function = HttpFunction.from_config(project.config, "orders_api")
+        _, declared = RestDeclaration.compose(
+            project, auth_section=function.auth_section, select_interfaces=function.select
+        )
+        container = LoomContainer()
+        container.seal()
+
+        with pytest.raises(ConfigError, match=re.escape(remediation)):
+            declared.resolve_auth(container)
+
     @pytest.mark.parametrize(
         "connection",
         [{}, {"allowed_roles": list(DEFAULT_ROLES)}],

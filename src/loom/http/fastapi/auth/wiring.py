@@ -30,9 +30,10 @@ class ResolvedAuth:
     """Authentication resolved once for one HTTP application.
 
     Args:
-        authenticator: Mechanism authenticating callers, or ``None`` when the
-            application configures none.
+        authenticator: A conforming mechanism authenticating callers, or ``None``
+            when the application configures none.
         jwt_config: JWT settings when the built-in mechanism is the one in use.
+        auth_section: Configuration path for a function's override, when present.
 
     Raises:
         ConfigError: When the mechanism's ``www_authenticate`` challenge is invalid.
@@ -40,6 +41,7 @@ class ResolvedAuth:
 
     authenticator: Authenticator | None
     jwt_config: JwtAuthConfig | None
+    auth_section: str | None = field(default=None, kw_only=True)
     www_authenticate: str | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
@@ -59,12 +61,15 @@ class ResolvedAuth:
         return cls(authenticator=None, jwt_config=None)
 
     @classmethod
-    def from_config(cls, auth_cfg: RestAuthConfig, container: LoomContainer) -> ResolvedAuth:
+    def from_config(
+        cls, auth_cfg: RestAuthConfig, container: LoomContainer, *, auth_section: str | None = None
+    ) -> ResolvedAuth:
         """Pick JWT, the bound Authenticator, or no mechanism as configured.
 
         Args:
             auth_cfg: The selectors declared for the HTTP application.
             container: The sealed container holding installer bindings.
+            auth_section: Configuration path for a function's override, when present.
 
         Raises:
             ConfigError: A custom binding is absent, is scoped per execution,
@@ -72,10 +77,12 @@ class ResolvedAuth:
         """
         jwt_cfg = auth_cfg.jwt
         if jwt_cfg is not None:
-            return cls(authenticator=JwtAuthenticator(jwt_cfg), jwt_config=jwt_cfg)
-        if auth_cfg.custom:
-            return cls(authenticator=cls._bound_in(container), jwt_config=None)
-        return cls.unauthenticated()
+            authenticator: Authenticator | None = JwtAuthenticator(jwt_cfg)
+        elif auth_cfg.custom:
+            authenticator = cls._bound_in(container)
+        else:
+            authenticator = None
+        return cls(authenticator=authenticator, jwt_config=jwt_cfg, auth_section=auth_section)
 
     @staticmethod
     def _bound_in(container: LoomContainer) -> Authenticator:
@@ -190,16 +197,17 @@ class ResolvedAuth:
                 without a validated ``aud`` any token signed by the same key
                 would be accepted as that verified caller.
         """
+        section = self.auth_section or "app.rest.auth"
         if not self.authenticates:
             raise ConfigError(
                 f"{subject}: the endpoint requires a verified caller but the "
-                "application configures no authentication. Add the 'app.rest.auth.jwt' section "
-                "or set 'app.rest.auth.custom: true' and bind an Authenticator in an installer."
+                f"application configures no authentication. Add the '{section}.jwt' section "
+                f"or set '{section}.custom: true' and bind an Authenticator in an installer."
             )
         if self.jwt_config is not None and self.jwt_config.audience is None:
             raise ConfigError(
                 f"{subject}: the endpoint requires a verified caller but "
-                "'app.rest.auth.jwt.audience' is not set. Without a validated 'aud' any "
+                f"'{section}.jwt.audience' is not set. Without a validated 'aud' any "
                 "token signed by the same key — including tokens minted for another "
                 "service — would be accepted as that verified caller, with whatever "
                 "claims it carries."

@@ -106,6 +106,10 @@ class TestInstallerAuthentication:
         with pytest.raises(ConfigError, match=rf"{name}.*async def authenticate"):
             ResolvedAuth.from_config(make(RestAuthConfig, custom=True), container)
 
+    def test_direct_construction_requires_the_challenge_attribute(self) -> None:
+        with pytest.raises(AttributeError, match="www_authenticate"):
+            ResolvedAuth(authenticator=cast(Authenticator, LegacyAuthenticator()), jwt_config=None)
+
     def test_fastapi_compose_refuses_an_invalid_installer_binding(
         self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
     ) -> None:
@@ -135,26 +139,20 @@ class TestInstallerAuthentication:
         assert "authenticator" not in inspect.signature(auth_entry).parameters
 
     @pytest.mark.parametrize(
-        ("runtime", "selector"),
-        [(FastAPIRuntime, "custom"), (LambdaRuntime, "custom"), (LambdaRuntime, "jwt")],
-        ids=["fastapi-custom", "lambda-custom", "lambda-jwt"],
+        "runtime", [FastAPIRuntime, LambdaRuntime], ids=["fastapi-custom", "lambda-custom"]
     )
     async def test_resource_check_stops_startup(
         self,
         fixture_project: ProjectFactory,
         auth_installer: AuthInstaller,
         refusing_resource: Callable[[str, str], Resource],
-        request: pytest.FixtureRequest,
         runtime: type[FastAPIRuntime] | type[LambdaRuntime],
-        selector: str,
     ) -> None:
-        auth = (
-            {"jwt": request.getfixturevalue("jwt_section")()} if selector == "jwt" else CUSTOM_AUTH
-        )
         refusal = "the installed credential is invalid"
         resource = refusing_resource("api-key", refusal)
         path = fixture_project(
-            rest={"auth": auth}, packages=(auth_installer.package(HeaderAuthenticator(), resource),)
+            rest={"auth": CUSTOM_AUTH},
+            packages=(auth_installer.package(HeaderAuthenticator(), resource),),
         )
         application = Project.load(path).compose(runtime())
 

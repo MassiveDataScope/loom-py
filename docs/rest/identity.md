@@ -363,7 +363,6 @@ shared API key and checks the configured credential before serving.
 ```python
 from contextlib import nullcontext
 from hmac import compare_digest
-from typing import cast
 
 import httpx
 
@@ -414,12 +413,15 @@ class ApiKeyInstaller(ConfiguredInstaller[ApiKeySettings]):
     section = "acme.api_key"
     settings_type = ApiKeySettings
 
+    def __init__(self, settings: ApiKeySettings) -> None:
+        super().__init__(settings)
+        self._keys = ApiKeyAuthenticator(settings)
+
     def install(self, container: LoomContainer) -> None:
-        container.register_instance(Authenticator, ApiKeyAuthenticator(self.settings))
+        container.register_instance(Authenticator, self._keys)
 
     def resources(self, container: LoomContainer) -> tuple[Resource, ...]:
-        keys = cast(ApiKeyAuthenticator, container.resolve(Authenticator))
-        return (Resource(name="api-keys", manager=nullcontext, check=keys.verify_credential),)
+        return (Resource(name="api-keys", manager=nullcontext, check=self._keys.verify_credential),)
 ```
 
 One installer binds `Authenticator`; a later registration of the same key

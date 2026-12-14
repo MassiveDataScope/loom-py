@@ -368,13 +368,14 @@ class RestDeclaration:
     routes: RouteSelection
     sql_config: SqlConfig | None
     middleware: tuple[Callable[[ASGIApp], ASGIApp], ...] = ()
+    auth_section: str | None = dataclasses.field(default=None, kw_only=True)
     _resolved: tuple[ResolvedAuth, SqlExposure | None] | None = dataclasses.field(
         default=None, init=False, repr=False
     )
 
     def resolve_auth(self, container: LoomContainer) -> None:
         """Resolve authentication and validate any SQL exposure after seal."""
-        auth = ResolvedAuth.from_config(self.auth_config, container)
+        auth = ResolvedAuth.from_config(self.auth_config, container, auth_section=self.auth_section)
         auth.require_deployed_claims(self.checks)
         sql = None if self.sql_config is None else SqlExposure(self.sql_config, auth)
         self._resolved = (auth, sql)
@@ -541,6 +542,7 @@ class RestDeclaration:
             name=project.app.name,
             rest=rest_cfg,
             auth_config=auth_cfg,
+            auth_section=auth_section,
             checks=project.check_run,
             metrics=metrics,
             routes=routes.select_routes(select_interfaces),

@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from loom.http.fastapi import health as health_module
 from loom.http.fastapi.app import create_app
 from loom.rest.selection import InterfaceCompilationError
-from tests.helpers.auth_installer import AuthInstaller
+from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
 from tests.helpers.authenticators import RefusingAuthenticator
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.unit.http.doubles import JwtSection
@@ -60,25 +60,19 @@ class TestHealthResponse:
 
 
 class TestHealthAuthentication:
-    def test_health_is_served_without_credentials_under_jwt(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+    @pytest.mark.parametrize("custom", [False, True], ids=["jwt", "custom"])
+    def test_health_is_served_without_credentials(
+        self,
+        fixture_project: ProjectFactory,
+        jwt_section: JwtSection,
+        auth_installer: AuthInstaller,
+        custom: bool,
     ) -> None:
-        app = create_app(fixture_project(rest={**NO_DOCS, "auth": {"jwt": jwt_section()}}))
+        auth = CUSTOM_AUTH if custom else {"jwt": jwt_section()}
+        packages = (auth_installer.package(RefusingAuthenticator()),) if custom else ()
+        path = fixture_project(rest={**NO_DOCS, "auth": auth}, packages=packages)
 
-        with TestClient(app) as client:
-            assert client.get(HEALTH_PATH).status_code == 200
-            assert client.get(_PING).status_code == 401
-
-    def test_health_is_served_without_credentials_under_a_custom_authenticator(
-        self, fixture_project: ProjectFactory, auth_installer: AuthInstaller
-    ) -> None:
-        rest = {**NO_DOCS, "auth": {"custom": True}}
-        path = fixture_project(
-            rest=rest, packages=(auth_installer.package(RefusingAuthenticator()),)
-        )
-        app = create_app(path)
-
-        with TestClient(app) as client:
+        with TestClient(create_app(path)) as client:
             assert client.get(HEALTH_PATH).status_code == 200
             assert client.get(_PING).status_code == 401
 

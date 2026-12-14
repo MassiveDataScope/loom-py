@@ -6,7 +6,7 @@ from typing import Literal
 import pytest
 from fastapi.testclient import TestClient
 
-from loom.testing import LambdaTestClient
+from loom.testing import LambdaTestClient, make
 from tests.helpers.challenge_cases import ChallengeCase
 
 _JWT = ChallengeCase.jwt()
@@ -16,7 +16,10 @@ _AUTHENTICATED = {
     "header": _HEADER,
     "explicit-refusal": ChallengeCase.header('ApiKey error="invalid_key"'),
 }
-_MECHANISMS = {**_AUTHENTICATED, "none": ChallengeCase.none()}
+_MECHANISMS = {
+    **_AUTHENTICATED,
+    "none": make(ChallengeCase, authenticator=None, valid={}, refused={}),
+}
 _FASTAPI_HEADER = pytest.mark.parametrize(
     ("transport", "challenge_case"), [pytest.param("fastapi", _HEADER)]
 )
@@ -60,29 +63,12 @@ class TestAuthenticationChallenge:
         assert (reply.status_code, reply.headers.get("www-authenticate")) == (401, expected)
 
     @pytest.mark.parametrize(
-        ("transport", "method", "path", "challenge_case", "message"),
+        ("transport", "method", "path", "challenge_case"),
         [
-            pytest.param(
-                transport,
-                method,
-                path,
-                case,
-                "Authentication required",
-                id=f"{surface}-{mechanism}",
-            )
+            pytest.param(transport, method, path, case, id=f"{surface}-{mechanism}")
             for (transport, method, path, surface), (mechanism, case) in product(
                 _ERRORS, _MECHANISMS.items()
             )
-        ]
-        + [
-            pytest.param(
-                "fastapi",
-                "GET",
-                "/challenge/credentials",
-                _JWT,
-                "The credentials presented were refused.",
-                id="bare-invalid-credentials-jwt",
-            ),
         ],
     )
     def test_route_errors_use_the_default_challenge(
@@ -91,7 +77,6 @@ class TestAuthenticationChallenge:
         challenge_case: ChallengeCase,
         method: str,
         path: str,
-        message: str,
     ) -> None:
         reply = challenge_client.request(
             method, path, headers=challenge_case.valid, json={"sql": "SELECT 1"}
@@ -101,7 +86,21 @@ class TestAuthenticationChallenge:
             reply.status_code,
             reply.headers.get("www-authenticate"),
             reply.json()["detail"]["message"],
-        ) == (401, challenge_case.default_challenge, message)
+        ) == (401, challenge_case.default_challenge, "Authentication required")
+
+    @pytest.mark.parametrize(
+        ("transport", "challenge_case"), [pytest.param("fastapi", _JWT, id="jwt")]
+    )
+    def test_bare_invalid_credentials_use_the_default_challenge(
+        self, challenge_client: TestClient | LambdaTestClient
+    ) -> None:
+        reply = challenge_client.get("/challenge/credentials", headers=_JWT.valid)
+
+        assert (
+            reply.status_code,
+            reply.headers.get("www-authenticate"),
+            reply.json()["detail"]["message"],
+        ) == (401, "Bearer", "The credentials presented were refused.")
 
     @pytest.mark.parametrize("surface", _RAW, ids=_RAW)
     @pytest.mark.parametrize(
