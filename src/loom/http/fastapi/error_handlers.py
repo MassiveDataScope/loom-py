@@ -40,7 +40,6 @@ _FALLBACK_CODE = "http_error"
 _BODY_LOCATION = "body"
 
 _logger = logging.getLogger(__name__)
-_error_mapper = HttpErrorMapper()
 
 
 def register_error_handlers(app: Starlette) -> None:
@@ -55,73 +54,85 @@ def register_error_handlers(app: Starlette) -> None:
     Args:
         app: Application whose exception handlers are being configured.
     """
-    app.add_exception_handler(RequestValidationError, _handle_validation_error)
-    app.add_exception_handler(HTTPException, _handle_http_exception)
-    app.add_exception_handler(StarletteHTTPException, _handle_starlette_exception)
-    app.add_exception_handler(Unauthenticated, _handle_refused_caller)
-    app.add_exception_handler(AuthenticationUnavailable, _handle_refused_caller)
+    handlers = _ErrorHandlers()
+    app.add_exception_handler(RequestValidationError, handlers.validation_error)
+    app.add_exception_handler(HTTPException, handlers.http_exception)
+    app.add_exception_handler(StarletteHTTPException, handlers.starlette_exception)
+    app.add_exception_handler(Unauthenticated, handlers.refused_caller)
+    app.add_exception_handler(AuthenticationUnavailable, handlers.refused_caller)
 
 
-async def _handle_refused_caller(request: Request, exc: Exception) -> Response:
-    """Answer a refused or unverifiable caller with the mapped error and its challenge."""
-    refusal = _error_mapper.response_for(cast(CodedError, exc)).to_exception(HTTPException)
-    return await _handle_http_exception(request, refusal)
+class _ErrorHandlers:
+    """Map request exceptions to responses and preserve the caller challenge."""
 
+    def __init__(self) -> None:
+        self._mapper = HttpErrorMapper()
 
-async def _handle_validation_error(request: Request, exc: Exception) -> Response:
-    """Answer a request-validation failure with the framework error body."""
-    del request
-    violations = _violations(exc) if isinstance(exc, RequestValidationError) else ()
-    return MsgspecJSONResponse(
-        status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
-        content={
-            "detail": {
+    async def refused_caller(self, request: Request, exc: Exception) -> Response:
+        """Answer a refused or unverifiable caller with the mapped error and its challenge."""
+        refusal = self._mapper.response_for(cast(CodedError, exc)).to_exception(HTTPException)
+        return await self.http_exception(request, refusal)
+
+    async def validation_error(self, request: Request, exc: Exception) -> Response:
+        """Answer a request-validation failure with the framework error body."""
+        del request
+        violations = _violations(exc) if isinstance(exc, RequestValidationError) else ()
+        return self._response(
+            HTTPStatus.UNPROCESSABLE_ENTITY,
+            {
                 ErrorField.CODE: ErrorCode.RULE_VIOLATIONS.value,
                 ErrorField.MESSAGE: _VALIDATION_MESSAGE,
                 ErrorField.TRACE_ID: get_trace_id(),
                 ErrorField.VIOLATIONS: list(violations),
+            },
+        )
+
+    async def http_exception(self, request: Request, exc: Exception) -> Response:
+        """Answer an ``HTTPException`` with the framework error body."""
+        if not isinstance(exc, HTTPException):  # pragma: no cover
+            raise exc
+        status_code = exc.status_code
+        raw_detail = exc.detail
+        detail: dict[str, Any]
+        if isinstance(raw_detail, dict) and ErrorField.CODE in raw_detail:
+            detail = {ErrorField.TRACE_ID: get_trace_id(), **raw_detail}
+        else:
+            message = raw_detail if isinstance(raw_detail, str) else str(raw_detail)
+            if exc.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
+                _logger.error(
+                    HttpEvent.HTTP_ERROR_SERVED,
+                    extra={LogField.HTTP_RESPONSE_STATUS_CODE: exc.status_code},
+                    exc_info=exc,
+                )
+            detail = {
+                ErrorField.CODE: _code_for(exc.status_code),
+                ErrorField.MESSAGE: self._mapper.public_message(exc.status_code, message),
+                ErrorField.TRACE_ID: get_trace_id(),
             }
-        },
-    )
+        response = self._response(status_code, detail, dict(exc.headers) if exc.headers else None)
+        return self._with_challenge(request, response)
 
+    async def starlette_exception(self, request: Request, exc: Exception) -> Response:
+        """Keep Starlette's error body and fill any missing 401 challenge."""
+        response = await http_exception_handler(request, cast(StarletteHTTPException, exc))
+        return self._with_challenge(request, response)
 
-async def _handle_http_exception(request: Request, exc: Exception) -> Response:
-    """Answer an ``HTTPException`` with the framework error body."""
-    if not isinstance(exc, HTTPException):  # pragma: no cover
-        raise exc
-    status_code = exc.status_code
-    raw_detail = exc.detail
-    if isinstance(raw_detail, dict) and ErrorField.CODE in raw_detail:
-        detail: dict[str, Any] = {ErrorField.TRACE_ID: get_trace_id(), **raw_detail}
-    else:
-        message = raw_detail if isinstance(raw_detail, str) else str(raw_detail)
-        if exc.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
-            _logger.error(
-                HttpEvent.HTTP_ERROR_SERVED,
-                extra={LogField.HTTP_RESPONSE_STATUS_CODE: exc.status_code},
-                exc_info=exc,
-            )
-        detail = {
-            ErrorField.CODE: _code_for(exc.status_code),
-            ErrorField.MESSAGE: HttpErrorMapper.public_message(exc.status_code, message),
-            ErrorField.TRACE_ID: get_trace_id(),
-        }
-    response = MsgspecJSONResponse(
-        status_code=status_code,
-        content={"detail": detail},
-        headers=dict(exc.headers) if exc.headers else None,
-    )
-    RequestCaller.from_scope(request.scope).add_challenge(status_code, response.raw_headers)
-    return response
+    @staticmethod
+    def _response(
+        status_code: int, detail: dict[str, Any], headers: dict[str, str] | None = None
+    ) -> MsgspecJSONResponse:
+        """Encode the standard detail envelope."""
+        return MsgspecJSONResponse(
+            status_code=status_code, content={"detail": detail}, headers=headers
+        )
 
-
-async def _handle_starlette_exception(request: Request, exc: Exception) -> Response:
-    """Keep Starlette's error body and fill any missing 401 challenge."""
-    response = await http_exception_handler(request, cast(StarletteHTTPException, exc))
-    RequestCaller.from_scope(request.scope).add_challenge(
-        response.status_code, response.raw_headers
-    )
-    return response
+    @staticmethod
+    def _with_challenge(request: Request, response: Response) -> Response:
+        """Supply the mounted mechanism's challenge when the response needs one."""
+        RequestCaller.from_scope(request.scope).add_challenge(
+            response.status_code, response.raw_headers
+        )
+        return response
 
 
 def _code_for(status: int) -> str:

@@ -333,33 +333,36 @@ def _declared_fields(value: tuple[str, ...] | Literal["all"] | None) -> Declared
     return ALL if isinstance(value, str) else value
 
 
-def _known_field_names(struct_type: type[msgspec.Struct]) -> frozenset[str]:
-    return frozenset(field.name for field in msgspec.structs.fields(struct_type))
+class _ConfigEntryKeys:
+    """The keys accepted by one configuration entry's msgspec struct."""
 
+    def __init__(self, struct_type: type[msgspec.Struct]) -> None:
+        self._names = frozenset(field.name for field in msgspec.structs.fields(struct_type))
 
-_INTERFACE_FIELDS = _known_field_names(RestInterfaceConfig)
-_ROUTE_FIELDS = _known_field_names(RestRouteConfig)
-_DISABLE_ROUTE_FIELDS = _known_field_names(DisableRouteConfig)
+    def reject_unknown(self, target: str, entry: Any) -> None:
+        """Reject an unknown key in *entry*, after rejecting a non-mapping *entry* itself.
 
-
-def _reject_unknown_keys(target: str, entry: Any, valid: frozenset[str]) -> None:
-    """Reject an unknown key in *entry*, after rejecting a non-mapping *entry* itself.
-
-    The type guard matters here specifically: without it, a scalar entry
-    (e.g. a route list mistakenly written as a string) iterates its
-    characters instead of its keys, and the error names a stray character
-    as an "unknown key" — a diagnostic that hides the real mistake in a
-    module whose entire purpose is the quality of its diagnostics.
-    """
-    if not isinstance(entry, Mapping):
-        raise RestInterfaceConfigError(
-            f"{target} must be a mapping, got {type(entry).__name__}: {entry!r}."
-        )
-    for key in entry:
-        if key not in valid:
+        The type guard matters here specifically: without it, a scalar entry
+        (e.g. a route list mistakenly written as a string) iterates its
+        characters instead of its keys, and the error names a stray character
+        as an "unknown key" — a diagnostic that hides the real mistake in a
+        module whose entire purpose is the quality of its diagnostics.
+        """
+        if not isinstance(entry, Mapping):
             raise RestInterfaceConfigError(
-                f"{target}: unknown key {key!r}. Valid keys are: {', '.join(sorted(valid))}."
+                f"{target} must be a mapping, got {type(entry).__name__}: {entry!r}."
             )
+        for key in entry:
+            if key not in self._names:
+                raise RestInterfaceConfigError(
+                    f"{target}: unknown key {key!r}. "
+                    f"Valid keys are: {', '.join(sorted(self._names))}."
+                )
+
+
+_INTERFACE_FIELDS = _ConfigEntryKeys(RestInterfaceConfig)
+_ROUTE_FIELDS = _ConfigEntryKeys(RestRouteConfig)
+_DISABLE_ROUTE_FIELDS = _ConfigEntryKeys(DisableRouteConfig)
 
 
 def validate_interfaces_config(raw: Mapping[str, Any]) -> None:
@@ -374,7 +377,7 @@ def validate_interfaces_config(raw: Mapping[str, Any]) -> None:
 
     Each entry is read as ``Any``, not ``Mapping[str, Any]``: the caller
     decodes the section that way on purpose (see
-    :meth:`~loom.rest.discovery.RestRoutes._route_config`) so a malformed
+    :meth:`~loom.rest.discovery.RestRoutes._interface_config`) so a malformed
     entry — a string where a mapping belongs — reaches the type guard below
     instead of failing earlier inside ``msgspec`` with a diagnostic that
     does not name the interface.
@@ -389,7 +392,7 @@ def validate_interfaces_config(raw: Mapping[str, Any]) -> None:
             or ``routes`` is not a list of route entries.
     """
     for name, entry in raw.items():
-        _reject_unknown_keys(f"app.rest.interfaces.{name}", entry, _INTERFACE_FIELDS)
+        _INTERFACE_FIELDS.reject_unknown(f"app.rest.interfaces.{name}", entry)
         routes = entry.get("routes", ())
         if not isinstance(routes, list | tuple):
             raise RestInterfaceConfigError(
@@ -397,7 +400,7 @@ def validate_interfaces_config(raw: Mapping[str, Any]) -> None:
                 f"got {type(routes).__name__}: {routes!r}."
             )
         for route in routes:
-            _reject_unknown_keys(f"app.rest.interfaces.{name}: route", route, _ROUTE_FIELDS)
+            _ROUTE_FIELDS.reject_unknown(f"app.rest.interfaces.{name}: route", route)
 
 
 def validate_disable_routes_config(raw: Sequence[Any]) -> None:
@@ -416,4 +419,4 @@ def validate_disable_routes_config(raw: Sequence[Any]) -> None:
             mapping.
     """
     for entry in raw:
-        _reject_unknown_keys("app.rest.disable_routes", entry, _DISABLE_ROUTE_FIELDS)
+        _DISABLE_ROUTE_FIELDS.reject_unknown("app.rest.disable_routes", entry)
