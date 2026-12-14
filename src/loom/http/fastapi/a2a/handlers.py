@@ -6,9 +6,12 @@ import logging
 from collections.abc import AsyncGenerator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Final
+from typing import Final
 from uuid import uuid4
 
+import msgspec
+from a2a.compat.v0_3.types import Message, MessageSendParams, TextPart
+from pydantic import ValidationError
 from starlette.responses import Response
 
 from loom.ai.a2a.events import A2ARunProjection
@@ -35,68 +38,66 @@ _FRAME_SUFFIX: Final[bytes] = b"\n\n"
 
 
 class A2AMethodName(StrEnum):
-    """The JSON-RPC method names recognized by the A2A endpoint."""
+    """The JSON-RPC method names of A2A 0.3."""
 
     SEND = "message/send"
     STREAM = "message/stream"
     GET_TASK = "tasks/get"
-    LIST_TASKS = "tasks/list"
     CANCEL_TASK = "tasks/cancel"
     RESUBSCRIBE = "tasks/resubscribe"
     SET_PUSH_CONFIG = "tasks/pushNotificationConfig/set"
     GET_PUSH_CONFIG = "tasks/pushNotificationConfig/get"
     LIST_PUSH_CONFIG = "tasks/pushNotificationConfig/list"
     DELETE_PUSH_CONFIG = "tasks/pushNotificationConfig/delete"
+    EXTENDED_CARD = "agent/getAuthenticatedExtendedCard"
 
 
 @dataclass(frozen=True, slots=True)
 class IncomingMessage:
-    """Raw message fields with validation performed in the order they are read."""
+    """One message admitted by the A2A 0.3 schema."""
 
-    fields: Mapping[str, Any]
+    message: Message
 
     @classmethod
-    def from_params(cls, params: Mapping[str, Any] | None) -> IncomingMessage:
-        """Read the message object, treating a missing or malformed object as empty.
-
-        Every reader then refuses on the field it reads.
-        """
-        message = params.get("message") if params is not None else None
-        return cls(message if isinstance(message, Mapping) else {})
+    def from_params(cls, params: msgspec.Raw) -> IncomingMessage:
+        """Read the message or refuse parameters outside the A2A 0.3 schema."""
+        try:
+            return cls(MessageSendParams.model_validate_json(bytes(params)).message)
+        except ValidationError as exc:
+            raise RpcFault.invalid_message(exc) from None
 
     def thread_id(self) -> str:
         """Read the context ID, minting one when absent or empty.
 
         Raises:
             RpcFault: ``-32001`` for a non-empty task ID, checked first.
-                ``-32602`` for a malformed task ID or context ID.
+                ``-32602`` for a context ID longer than the conversation limit.
         """
-        if self._string("taskId") is not None:
+        if self.message.task_id:
             raise RpcFault.task_not_found("no task is retained; omit 'params.message.taskId'")
-        value = self._string("contextId")
-        if value is None:
+        context_id = self.message.context_id
+        if not context_id:
             return uuid4().hex
-        if len(value) > CONVERSATION_ID_MAX_LENGTH:
+        if len(context_id) > CONVERSATION_ID_MAX_LENGTH:
             raise RpcFault.invalid_params(
                 "'params.message.contextId' must be a string of at most "
                 f"{CONVERSATION_ID_MAX_LENGTH} characters"
             )
-        return value
+        return context_id
 
     def prompt(self, *, max_bytes: int) -> str:
         """Join text parts and apply the prompt's UTF-8 byte limit.
 
         Raises:
-            RpcFault: ``-32602`` when no text part is present or the prompt exceeds the limit.
-            TypeError: When a truthy ``parts`` value is not iterable, answered as ``-32603``.
+            RpcFault: ``-32005`` for any non-text part, ``-32602`` for an empty
+                parts list or a prompt that exceeds the limit.
         """
-        texts = [
-            text
-            for part in self.fields.get("parts") or ()
-            if isinstance(part, Mapping)
-            and part.get("kind") == "text"
-            and isinstance(text := part.get("text"), str)
-        ]
+        texts: list[str] = []
+        for part in self.message.parts:
+            content = part.root
+            if not isinstance(content, TextPart):
+                raise RpcFault.content_type_not_supported()
+            texts.append(content.text)
         if not texts:
             raise RpcFault.invalid_params("'params.message.parts' must carry a text part")
         prompt = "".join(texts)
@@ -105,14 +106,6 @@ class IncomingMessage:
                 f"the prompt exceeds the maximum accepted size ({max_bytes} bytes)"
             )
         return prompt
-
-    def _string(self, key: str) -> str | None:
-        value = self.fields.get(key)
-        if value is None or value == "":
-            return None
-        if not isinstance(value, str):
-            raise RpcFault.invalid_params(f"'params.message.{key}' must be a string")
-        return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,7 +146,7 @@ class A2AMethods:
 
         Raises:
             RpcFault: ``-32600`` for a malformed envelope, ``-32601`` for an unknown
-                method, ``-32004`` for a method loom does not serve.
+                method, or the A2A 0.3 error for a method the endpoint cannot serve.
         """
         name = call.envelope.require_method()
         try:
@@ -165,8 +158,17 @@ class A2AMethods:
                 return await self._send_message(call)
             case A2AMethodName.STREAM:
                 return await self._stream_message(call)
-            case _:
+            case A2AMethodName.GET_TASK | A2AMethodName.CANCEL_TASK | A2AMethodName.RESUBSCRIBE:
+                raise RpcFault.task_not_found("no task is retained")
+            case A2AMethodName.EXTENDED_CARD:
                 raise RpcFault.unsupported(method.value)
+            case (
+                A2AMethodName.SET_PUSH_CONFIG
+                | A2AMethodName.GET_PUSH_CONFIG
+                | A2AMethodName.LIST_PUSH_CONFIG
+                | A2AMethodName.DELETE_PUSH_CONFIG
+            ):
+                raise RpcFault.push_not_supported()
 
     def _read_message(self, call: Call) -> tuple[str, str]:
         """Return the prompt and thread ID before any span opens.

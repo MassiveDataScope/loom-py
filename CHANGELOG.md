@@ -4,6 +4,40 @@
 
 ## 💥 Breaking
 
+- **a2a:** the inbound endpoint serves A2A 0.3.
+
+  1. Agent cards advertise `protocolVersion: "0.3.0"`. A2A SDK 1.x clients select the 0.3 transport.
+  2. `tasks/list` returns `-32601`.
+  3. `tasks/get`, `tasks/cancel`, and `tasks/resubscribe` return `-32001` with
+     `data.reason`. The four push configuration methods return `-32003` without
+     `data`. `agent/getAuthenticatedExtendedCard` returns `-32004` with
+     `data.method` and `data.reason`.
+  4. Requests with absent or null IDs return `-32600`.
+  5. Non-object `params` reach method dispatch. Unknown methods return `-32601`,
+     the send methods return `-32602`, and recognized methods the endpoint
+     cannot serve return their method-specific error. Each response echoes the ID.
+  6. The installed A2A 0.3 model admits messages. It requires `role` (`user` or
+     `agent`) and `messageId`, validates each part and checks configuration and
+     metadata. A text part can omit `kind` when admitted by the model.
+  7. A scalar `parts` field returns `-32602` without a server-fault log.
+  8. Any valid non-text part returns `-32005` before the prompt size check.
+  9. A malformed message returns `-32602` before checking its `taskId`.
+  10. Shape errors quote the first invalid path, at most three levels below
+      `params`, followed by `does not match the A2A 0.3 message schema`. Empty
+      parts still return `'params.message.parts' must carry a text part`.
+  11. Envelope errors for absent or invalid fields use the reason
+      `'jsonrpc' must be '2.0', 'method' a non-empty string and 'id' a string or an integer`.
+  12. Invalid JSON returns `-32700` before envelope validation. A numeric
+      `jsonrpc` or non-string `method` returns `-32600` with a readable ID.
+  13. Tool-call status messages carry `messageId` in the form `<taskId>-step-<n>`.
+  14. Loom-to-loom delegation now reaches the remote agent. The outbound reply
+      reader returns empty text for data parts until the separate F1 change.
+  15. Non-object output becomes `{"result": <value>}` in the data part in both
+      send modes. Object output is placed directly in the data part.
+  16. Invalid UTF-8 anywhere in the body returns `-32700` with `id: null`.
+  17. All non-string `method` and `jsonrpc` values, including out-of-range
+      numbers, return `-32600` with a readable ID.
+
 - **http:** `app.rest.middleware` now selects scanned `RequestMiddleware`
   installers by name and in list order. Replace `module:Class` references
   with names declared in an installer from `app.packages`. An unknown or

@@ -24,8 +24,12 @@ from typing import Any, cast
 
 import msgspec
 import pytest
+from a2a.client import A2ACardResolver, ClientConfig, ClientFactory
 from a2a.compat.v0_3.types import AgentCard
+from a2a.helpers import new_text_message
+from a2a.types.a2a_pb2 import Role, SendMessageRequest
 from fastapi import FastAPI
+from google.protobuf.json_format import MessageToDict
 from starlette.middleware import Middleware
 from starlette.types import ASGIApp
 
@@ -41,6 +45,7 @@ from loom.ai.abc import (
     ToolCallEvent,
     ToolResultEvent,
 )
+from loom.ai.compiler import AgentPlan
 from loom.ai.config import A2AConfig
 from loom.ai.errors import (
     AgentCompilationError,
@@ -52,7 +57,6 @@ from loom.ai.event import AiEvent, AiKey
 from loom.core.config.errors import ConfigError
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.log_names import LogField
-from loom.core.model import loom_type
 from loom.core.model.redaction import Dsn
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
@@ -79,8 +83,9 @@ from tests.helpers.agents import (
     AGENT,
     LOAD_HISTORY,
     OPEN_STATE_SHAPE,
-    OUTPUT_TWINS,
     RECORD_TURN_HOOK,
+    AppraisalModel,
+    AppraisalStruct,
     ConversationRecorder,
     RecordingDepsFactory,
     RecordingScriptedEngine,
@@ -115,13 +120,23 @@ _RUN_CANARY = "tool 'usecase_pricing.recalculate' exceeded tool_timeout_ms (5000
 _FAILING_SCRIPT = (make(ErrorEvent, code=_FAILING_CODE, message=_RUN_CANARY),)
 """A run that fails with the timeout code, its message carrying the canary."""
 _TOOL_SCRIPT = (
-    TextDeltaEvent(text="Demand rose "),
-    ToolCallEvent(tool=_SECRET_TOOL, call_id="call-1", arguments={"query": _SECRET_ARGUMENT}),
-    ToolResultEvent(call_id="call-1", ok=True, summary=_SECRET_SUMMARY),
-    FinalEvent(output=DEFAULT_OUTPUT, usage=DEFAULT_USAGE),
+    make(TextDeltaEvent, text="Demand rose "),
+    make(ToolCallEvent, tool=_SECRET_TOOL, call_id="call-1", arguments={"query": _SECRET_ARGUMENT}),
+    make(ToolResultEvent, call_id="call-1", ok=True, summary=_SECRET_SUMMARY),
+    make(FinalEvent, output=DEFAULT_OUTPUT, usage=DEFAULT_USAGE),
 )
 """A run exercising every member of the event union."""
 _CATCH_ALL_CANARY = "/srv/loom/secrets.yaml: clickhouse://root:hunter2@analytics.internal"
+
+_RPC = b'{"jsonrpc":"2.0","id":7,'
+_BAD_ENVELOPE = (
+    "'jsonrpc' must be '2.0', 'method' a non-empty string and 'id' a string or an integer"
+)
+_SCHEMA_MISMATCH = "does not match the A2A 0.3 message schema"
+_TEXT = {"kind": "text", "text": "hello"}
+_DATA = {"kind": "data", "data": {"a": 1}}
+_FILE = {"kind": "file", "file": {"uri": "https://example.com/note", "mimeType": "text/plain"}}
+_CANARY = "private-role-value"
 
 
 class ExplodingEngine:
@@ -189,6 +204,7 @@ class TestCard:
             response = await served.client.get(card_path(AGENT, prefix=A2A_PREFIX))
 
         card = AgentCard.model_validate(response.json())
+        assert card.protocol_version == "0.3.0"
         assert card.name == AGENT
         assert card.url == f"{A2A_BASE_URL}{A2A_PREFIX}/{AGENT}"
         assert card.capabilities.streaming is True
@@ -281,116 +297,169 @@ class TestStateSurfaceRefusal:
         assert f"{A2A_PREFIX}/{AGENT}" in paths
 
 
+_NO_TASK = {"code": -32001, "message": "Task not found", "data": {"reason": "no task is retained"}}
+_NO_PUSH = {"code": -32003, "message": "Push notification not supported"}
+_NO_EXTENDED_CARD = {
+    "code": -32004,
+    "message": "This operation is not supported",
+    "data": {
+        "method": "agent/getAuthenticatedExtendedCard",
+        "reason": "the agent card does not advertise this operation",
+    },
+}
+
+
 class TestMethods:
-    """``message/send`` runs the agent; every other method answers explicitly."""
+    """``message/send`` runs the agent; every other method answers the error of its cause."""
 
     @pytest.mark.parametrize(
-        "request_body",
+        ("request_id", "message_fields"),
         [
-            pytest.param(
-                msgspec.json.encode(make(A2AMessage, method="message/send").body()),
-                id="loom-message",
-            ),
-            pytest.param(
-                b'{"id":7,"jsonrpc":"2.0","method":"message/send","params":{"message":'
-                b'{"kind":"message","messageId":"m-1","parts":[{"kind":"text","text":"hello"},'
-                b'{"data":{"a":1},"kind":"data"}],"role":"user"}}}',
-                id="sdk-0.3.0-mixed-parts",
-            ),
+            pytest.param(7, {}, id="loom-message"),
+            pytest.param(0, {}, id="zero-id"),
+            pytest.param(7, {"role": "agent"}, id="agent-role"),
+            pytest.param(7, {"parts": [{"text": "hello"}]}, id="kindless-text"),
+            pytest.param(7, {"taskId": ""}, id="empty-task"),
         ],
     )
     async def test_returns_a_terminal_task_when_it_sends_a_message(
-        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str], request_body: bytes
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        request_id: int,
+        message_fields: Mapping[str, object],
     ) -> None:
-        """A text message, including the serialized SDK request, completes the task."""
-        async with agent_app() as served:
+        """A message the A2A 0.3 model admits completes the task in one run."""
+        engine = ScriptedEngine()
+        request = make(A2AMessage, method="message/send", request_id=request_id).body()
+        request["params"]["message"].update(message_fields)
+        async with agent_app(engines={AGENT: engine}) as served:
             response = await served.client.post(
-                f"{A2A_PREFIX}/{AGENT}", content=request_body, headers=caller_headers
+                f"{A2A_PREFIX}/{AGENT}", json=request, headers=caller_headers
             )
 
         body = response.json()
-        assert body["id"] == 7
-        assert body["result"]["status"]["state"] == "completed"
+        assert body["id"] == request_id
+        assert body["result"]["status"] == {"state": "completed"}
         assert body["result"]["artifacts"][0]["parts"][0]["data"] == DEFAULT_OUTPUT
+        assert engine.stream_count == 1
 
     @pytest.mark.parametrize(
-        "method",
+        ("method", "error"),
         [
-            "tasks/get",
-            "tasks/list",
-            "tasks/cancel",
-            "tasks/resubscribe",
-            "tasks/pushNotificationConfig/set",
-            "tasks/pushNotificationConfig/get",
-            "tasks/pushNotificationConfig/list",
-            "tasks/pushNotificationConfig/delete",
+            ("tasks/get", _NO_TASK),
+            ("tasks/cancel", _NO_TASK),
+            ("tasks/resubscribe", _NO_TASK),
+            ("tasks/pushNotificationConfig/set", _NO_PUSH),
+            ("tasks/pushNotificationConfig/get", _NO_PUSH),
+            ("tasks/pushNotificationConfig/list", _NO_PUSH),
+            ("tasks/pushNotificationConfig/delete", _NO_PUSH),
+            ("agent/getAuthenticatedExtendedCard", _NO_EXTENDED_CARD),
         ],
         ids=str,
     )
-    async def test_responds_an_explicit_error_when_the_method_is_unsupported(
-        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str], method: str
+    async def test_refuses_a_method_it_does_not_serve_with_the_error_of_its_cause(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        method: str,
+        error: Mapping[str, object],
     ) -> None:
-        """Unsupported methods are HTTP 200 with a ``-32004`` naming the method."""
+        """A method loom does not serve is HTTP 200 with the A2A 0.3 error of its cause."""
+        request = make(A2AMessage, method=method).body() | {"params": {"id": "missing"}}
         async with agent_app() as served:
             response = await served.client.post(
-                f"{A2A_PREFIX}/{AGENT}", json=A2AMessage(method).body(), headers=caller_headers
+                f"{A2A_PREFIX}/{AGENT}", json=request, headers=caller_headers
             )
 
-        body = response.json()
-        assert response.status_code == 200
-        assert body["error"]["code"] == -32004
-        assert body["error"]["data"]["method"] == method
-        assert body["id"] == 7
-
-
-@pytest.mark.parametrize(("library", "cls", "answer"), OUTPUT_TWINS)
-class TestOutputProjection:
-    """Both A2A paths carry the answer as builtins (SC-001)."""
-
-    async def test_send_message_body_carries_the_hook_payload(
-        self,
-        agent_app: AgentAppFactory,
-        caller_headers: Mapping[str, str],
-        library: str,
-        cls: type[Any],
-        answer: object,
-    ) -> None:
-        """``message/send``'s data part is a JSON object equal to the hook payload."""
-        del library
-        plan = plan_with_output(cls, name=AGENT)
-        engines = {AGENT: ScriptedEngine(script=(FinalEvent(output=answer, usage=DEFAULT_USAGE),))}
-        async with agent_app(plans=(plan,), engines=engines) as served:
-            response = await served.client.post(
-                f"{A2A_PREFIX}/{AGENT}",
-                json=A2AMessage("message/send").body(),
-                headers=caller_headers,
-            )
-
-        body = response.json()
-        assert body["result"]["artifacts"][0]["parts"][0]["data"] == loom_type(cls).to_builtins(
-            answer
+        assert (response.status_code, response.json()["id"], response.json()["error"]) == (
+            200,
+            7,
+            error,
         )
 
-    async def test_stream_output_artifact_carries_the_hook_payload(
+
+_TWIN_DATA = {"issuer": "Acme", "total": 42.5}
+
+
+@pytest.mark.parametrize(
+    ("plan", "output", "data"),
+    [
+        pytest.param(
+            plan_with_output(AppraisalStruct),
+            make(AppraisalStruct, **_TWIN_DATA),
+            _TWIN_DATA,
+            id="msgspec",
+        ),
+        pytest.param(
+            plan_with_output(AppraisalModel),
+            AppraisalModel(**_TWIN_DATA),
+            _TWIN_DATA,
+            id="pydantic",
+        ),
+        pytest.param(scripted_plan(AGENT), "hello", {"result": "hello"}, id="string"),
+        pytest.param(scripted_plan(AGENT), [1, 2], {"result": [1, 2]}, id="array"),
+    ],
+)
+class TestSdkClient:
+    """The SDK client chooses its A2A 0.3 transport from the card."""
+
+    async def _read_frames(
         self,
         agent_app: AgentAppFactory,
         caller_headers: Mapping[str, str],
-        library: str,
-        cls: type[Any],
-        answer: object,
-    ) -> None:
-        """``message/stream``'s output artifact is a JSON object equal to the hook payload."""
-        del library
-        plan = plan_with_output(cls, name=AGENT)
-        engines = {AGENT: ScriptedEngine(script=(FinalEvent(output=answer, usage=DEFAULT_USAGE),))}
-        async with agent_app(plans=(plan,), engines=engines) as served:
-            response = await served.client.post(
-                f"{A2A_PREFIX}/{AGENT}",
-                json=A2AMessage("message/stream").body(),
-                headers=caller_headers,
-            )
+        plan: AgentPlan,
+        output: object,
+        *,
+        streaming: bool,
+    ) -> list[dict[str, Any]]:
+        script = (
+            *_TOOL_SCRIPT[:3],
+            make(ToolCallEvent, tool=_SECRET_TOOL, call_id="call-2"),
+            make(ToolResultEvent, call_id="call-2", ok=True),
+            make(FinalEvent, output=output, usage=DEFAULT_USAGE),
+        )
+        async with agent_app(
+            plans=(plan,), engines={AGENT: ScriptedEngine(script=script)}
+        ) as served:
+            served.client.headers.update(caller_headers)
+            url = f"{A2A_BASE_URL}{A2A_PREFIX}/{AGENT}"
+            card = await A2ACardResolver(served.client, url).get_agent_card()
+            config = ClientConfig(streaming=streaming, httpx_client=served.client)
+            request = SendMessageRequest(message=new_text_message("hello", role=Role.ROLE_USER))
+            async with ClientFactory(config).create(card) as client:
+                return [MessageToDict(frame) async for frame in client.send_message(request)]
 
-        assert SseBody(response.text).output_artifact() == loom_type(cls).to_builtins(answer)
+    async def test_reads_the_terminal_task(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        plan: AgentPlan,
+        output: object,
+        data: object,
+    ) -> None:
+        frames = await self._read_frames(agent_app, caller_headers, plan, output, streaming=False)
+
+        (terminal,) = frames
+        assert terminal["task"]["artifacts"][0]["parts"][0]["data"] == data
+
+    async def test_reads_the_stream_with_two_tool_calls(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        plan: AgentPlan,
+        output: object,
+        data: object,
+    ) -> None:
+        frames = await self._read_frames(agent_app, caller_headers, plan, output, streaming=True)
+
+        task, _, first, _, second, _, output_frame, _ = frames
+        task_id = task["task"]["id"]
+        assert [
+            first["statusUpdate"]["status"]["message"]["messageId"],
+            second["statusUpdate"]["status"]["message"]["messageId"],
+        ] == [f"{task_id}-step-1", f"{task_id}-step-2"]
+        assert output_frame["artifactUpdate"]["artifact"]["parts"][0]["data"] == data
 
 
 class TestStreaming:
@@ -696,35 +765,170 @@ class TestConversations:
 
     @pytest.mark.parametrize("method", ["message/send", "message/stream"], ids=["send", "stream"])
     @pytest.mark.parametrize(
-        ("message_fields", "code", "reason_field"),
+        ("message_fields", "code", "reason"),
         [
-            pytest.param({"contextId": "x" * 129}, -32602, "contextId", id="long-context"),
-            pytest.param({"contextId": 7}, -32602, "contextId", id="non-string-context"),
-            pytest.param({"taskId": 7}, -32602, "taskId", id="non-string-task"),
-            pytest.param({"taskId": "t-1"}, -32001, "taskId", id="missing-task"),
-            pytest.param({"taskId": "t-1", "parts": []}, -32001, "taskId", id="empty-parts"),
             pytest.param(
-                {"taskId": "t-1", "contextId": 9}, -32001, "taskId", id="malformed-context"
+                {"contextId": "x" * 129}, -32602, "'params.message.contextId'", id="long-context"
             ),
-            pytest.param({"taskId": "t-1", "parts": [5]}, -32001, "taskId", id="non-object-part"),
+            pytest.param(
+                {"contextId": 7},
+                -32602,
+                f"'params.message.contextId' {_SCHEMA_MISMATCH}",
+                id="non-string-context",
+            ),
+            pytest.param(
+                {"taskId": 7},
+                -32602,
+                f"'params.message.taskId' {_SCHEMA_MISMATCH}",
+                id="non-string-task",
+            ),
+            pytest.param({"parts": 3}, -32602, "'params.message.parts'", id="scalar-parts"),
+            pytest.param(
+                {"parts": [{"kind": "text", "text": None}, _TEXT]},
+                -32602,
+                "'params.message.parts.0'",
+                id="null-text",
+            ),
+            pytest.param({"role": None}, -32602, "'params.message.role'", id="no-role"),
+            pytest.param({"role": _CANARY}, -32602, "'params.message.role'", id="unknown-role"),
+            pytest.param(
+                {"messageId": None}, -32602, "'params.message.messageId'", id="no-message-id"
+            ),
+            pytest.param(
+                {"metadata": 5}, -32602, "'params.message.metadata'", id="scalar-metadata"
+            ),
+            pytest.param(
+                {"taskId": "t-1", "contextId": 9},
+                -32602,
+                "'params.message.contextId'",
+                id="malformed-context",
+            ),
+            pytest.param(
+                {"taskId": "t-1", "parts": [5]},
+                -32602,
+                "'params.message.parts.0'",
+                id="non-object-part",
+            ),
+            pytest.param({"taskId": "t-1"}, -32001, "'params.message.taskId'", id="missing-task"),
+            pytest.param(
+                {"taskId": "t-1", "parts": []},
+                -32001,
+                "'params.message.taskId'",
+                id="task-before-parts",
+            ),
+            pytest.param(
+                {"taskId": "t-1", "contextId": "x" * 129},
+                -32001,
+                "'params.message.taskId'",
+                id="task-before-thread",
+            ),
+            pytest.param(
+                {"contextId": "x" * 129, "parts": [_DATA]},
+                -32602,
+                "'params.message.contextId'",
+                id="thread-before-kind",
+            ),
+            pytest.param({"parts": [_DATA]}, -32005, "'params.message.parts'", id="data-part"),
+            pytest.param(
+                {"parts": [_TEXT, _FILE]}, -32005, "'params.message.parts'", id="text-and-file"
+            ),
+            pytest.param(
+                {"parts": [{"kind": "text", "text": "x" * 2048}, _DATA]},
+                -32005,
+                "'params.message.parts'",
+                id="kind-before-size",
+            ),
+            pytest.param({"parts": []}, -32602, "text part", id="empty-parts"),
+            pytest.param(
+                {"parts": [{"kind": "text", "text": "x" * 2048}]},
+                -32602,
+                "1024 bytes",
+                id="long-prompt",
+            ),
+            pytest.param(
+                {"parts": [{"kind": "text", "text": "é" * 513}]},
+                -32602,
+                "1024 bytes",
+                id="long-prompt-in-bytes",
+            ),
         ],
     )
-    async def test_refuses_invalid_context_or_task_before_starting_a_run(
+    async def test_refuses_a_message_before_starting_a_run(
         self,
         agent_app: AgentAppFactory,
         caller_headers: Mapping[str, str],
         conversation_deps: RecordingDepsFactory,
         conversation_recorder: ConversationRecorder,
+        caplog: pytest.LogCaptureFixture,
         method: str,
         message_fields: Mapping[str, object],
         code: int,
-        reason_field: str,
+        reason: str,
     ) -> None:
-        """AC4, AC5, AC9: a malformed contextId or taskId answers -32602, a non-empty taskId -32001.
+        body = make(A2AMessage, method=method).body()
+        message = body["params"]["message"] | message_fields
+        body["params"]["message"] = {
+            key: value for key, value in message.items() if value is not None
+        }
+        await self._assert_refusal(
+            agent_app,
+            caller_headers,
+            conversation_deps,
+            conversation_recorder,
+            caplog,
+            body,
+            code,
+            reason,
+        )
 
-        The taskId refusal comes ahead of the context and the parts.
-        No run, no span, nothing echoed.
-        """
+    @pytest.mark.parametrize("method", ["message/send", "message/stream"], ids=["send", "stream"])
+    @pytest.mark.parametrize(
+        ("params", "path"),
+        [
+            pytest.param([], "'params'", id="params-not-an-object"),
+            pytest.param(
+                make(A2AMessage, method="message/send").body()["params"]
+                | {"configuration": {"blocking": "maybe"}},
+                "'params.configuration.blocking'",
+                id="malformed-configuration",
+            ),
+        ],
+    )
+    async def test_refuses_a_malformed_params_object(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        conversation_deps: RecordingDepsFactory,
+        conversation_recorder: ConversationRecorder,
+        caplog: pytest.LogCaptureFixture,
+        method: str,
+        params: list[object] | dict[str, object],
+        path: str,
+    ) -> None:
+        body = make(A2AMessage, method=method).body()
+        body["params"] = params
+        await self._assert_refusal(
+            agent_app,
+            caller_headers,
+            conversation_deps,
+            conversation_recorder,
+            caplog,
+            body,
+            -32602,
+            path,
+        )
+
+    async def _assert_refusal(
+        self,
+        agent_app: AgentAppFactory,
+        caller_headers: Mapping[str, str],
+        conversation_deps: RecordingDepsFactory,
+        conversation_recorder: ConversationRecorder,
+        caplog: pytest.LogCaptureFixture,
+        body: dict[str, Any],
+        code: int,
+        reason: str,
+    ) -> None:
         engine = ScriptedEngine()
         observer = EventCollector()
         async with agent_app(
@@ -732,35 +936,22 @@ class TestConversations:
             plans=(scripted_plan(AGENT, on_output=RECORD_TURN_HOOK),),
             engines={AGENT: engine},
             observability=Observability([observer]),
+            max_prompt_bytes=1024,
         ) as served:
-            body = make(A2AMessage, method=method).body()
-            body["params"]["message"].update(message_fields)
             response = await served.client.post(
                 f"{A2A_PREFIX}/{AGENT}", json=body, headers=caller_headers
             )
 
         error = response.json()["error"]
+        assert (response.headers["content-type"], response.json()["id"]) == ("application/json", 7)
         assert error["code"] == code
-        assert reason_field in error["data"]["reason"]
+        assert reason in error["data"]["reason"]
         assert "x" * 129 not in response.text
+        assert _CANARY not in response.text
         assert conversation_recorder.commands == []
         assert engine.stream_count == 0
         assert observer.scoped(Scope.AGENT) == []
-
-    async def test_ignores_the_task_id_when_it_is_empty(
-        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
-    ) -> None:
-        """AC5: an empty ``taskId`` counts as absent and the run proceeds."""
-        engine = ScriptedEngine()
-        async with agent_app(engines={AGENT: engine}) as served:
-            response = await served.client.post(
-                f"{A2A_PREFIX}/{AGENT}",
-                json=A2AMessage("message/send", task_id="").body(),
-                headers=caller_headers,
-            )
-
-        assert response.json()["result"]["status"] == {"state": "completed"}
-        assert engine.stream_count == 1
+        assert CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED) == []
 
 
 class TestAnonymousOptOut:
@@ -859,18 +1050,6 @@ class TestPublicationAnnouncement:
 
 class TestBodyLimit:
     """The prompt cap applies to the JSON-RPC route too (FR-033a)."""
-
-    async def test_refuses_the_prompt_when_it_exceeds_the_maximum(
-        self, agent_app: AgentAppFactory, caller_headers: Mapping[str, str]
-    ) -> None:
-        """A prompt over ``ai.max_prompt_bytes`` is ``-32602``, never a run."""
-        request = A2AMessage("message/send", prompt="x" * 2048).body()
-        async with agent_app(max_prompt_bytes=1024) as served:
-            response = await served.client.post(
-                f"{A2A_PREFIX}/{AGENT}", json=request, headers=caller_headers
-            )
-
-        assert response.json()["error"]["code"] == -32602
 
     @pytest.mark.parametrize(
         ("wrapper", "options", "expected"),
@@ -996,58 +1175,68 @@ class TestResponseProtocol:
         assert engine.identities == identities
 
     @pytest.mark.parametrize(
-        ("body", "expected_code", "expected_id"),
+        ("body", "expected_code", "expected_id", "reason"),
         [
-            pytest.param(b"not json at all", -32700, None, id="non-json-body"),
-            pytest.param(b'{"jsonrpc":"2.0","id":3}', -32600, 3, id="no-method"),
+            pytest.param(b"not json at all", -32700, None, "", id="non-json-body"),
+            pytest.param(b'{"method":3, !!!', -32700, None, "", id="type-then-syntax"),
+            pytest.param(b"[] trailing", -32700, None, "", id="array-then-syntax"),
             pytest.param(
-                b'{"jsonrpc":"2.0","id":7,"method":"message/send","params":[]}',
+                _RPC + b'"method":"message/send","params":"\xff"}', -32700, None, "", id="not-utf-8"
+            ),
+            pytest.param(
+                _RPC + b'"method":"tasks/get","extra":1e400}', -32001, 7, "", id="unread-number"
+            ),
+            pytest.param(
+                _RPC + b'"method":1e400}', -32600, 7, _BAD_ENVELOPE, id="method-out-of-range"
+            ),
+            pytest.param(
+                b'{"jsonrpc":2.0,"id":7,"method":"message/send"}',
+                -32600,
+                7,
+                _BAD_ENVELOPE,
+                id="numeric-version",
+            ),
+            pytest.param(
+                b'{"jsonrpc":"1.0","id":7,"method":"message/send"}',
+                -32600,
+                7,
+                _BAD_ENVELOPE,
+                id="wrong-version",
+            ),
+            pytest.param(b'{"jsonrpc":"2.0","id":3}', -32600, 3, _BAD_ENVELOPE, id="no-method"),
+            pytest.param(
+                b'{"jsonrpc":"2.0","method":"message/send"}',
                 -32600,
                 None,
-                id="params-not-an-object",
+                _BAD_ENVELOPE,
+                id="no-id",
             ),
             pytest.param(
-                b'{"jsonrpc":"2.0","id":7,"method":"message/send"}',
-                -32602,
-                7,
-                id="params-omitted",
+                b'{"jsonrpc":"2.0","id":null,"method":"message/send"}',
+                -32600,
+                None,
+                _BAD_ENVELOPE,
+                id="null-id",
             ),
             pytest.param(
-                b'{"jsonrpc":"2.0","id":7,"method":"message/send","params":null}',
-                -32602,
-                7,
-                id="params-null",
-            ),
-            pytest.param(
-                b'{"jsonrpc":"2.0","id":7,"method":"message/send","params":{"message":{"parts":3}}}',
-                -32603,
-                7,
-                id="parts-not-a-list",
-            ),
-            pytest.param(
-                b'{"jsonrpc":"2.0","id":7,"method":"message/unknown","params":{}}',
+                _RPC + b'"method":"message/unknown","params":[]}',
                 -32601,
                 7,
+                "",
                 id="unknown-method",
             ),
             pytest.param(
-                b'{"jsonrpc":"2.0","id":7,"method":"message/send","params":{}}',
-                -32602,
-                7,
-                id="no-params-message",
+                _RPC + b'"method":"tasks/list","params":{}}', -32601, 7, "", id="not-a-0.3-method"
             ),
             pytest.param(
-                b'{"jsonrpc":"2.0","id":7,"method":"message/send","params":{"message":'
-                b'{"role":"user","kind":"message","messageId":"m-1",'
-                b'"parts":[{"kind":"data","data":{"a":1}}]}}}',
-                -32602,
-                7,
-                id="data-part-only",
+                _RPC + b'"method":"tasks/get","params":5}', -32001, 7, "", id="params-not-read"
             ),
+            pytest.param(_RPC + b'"method":"message/send"}', -32602, 7, "", id="params-omitted"),
             pytest.param(
-                b'{"jsonrpc":"2.0","id":7,"method":"message/send","padding":"' + b"x" * 200_000,
+                _RPC + b'"method":"message/send","padding":"' + b"x" * 200_000,
                 -32602,
                 None,
+                "",
                 id="oversized-body",
             ),
         ],
@@ -1056,11 +1245,13 @@ class TestResponseProtocol:
         self,
         agent_app: AgentAppFactory,
         caller_headers: Mapping[str, str],
+        caplog: pytest.LogCaptureFixture,
         body: bytes,
         expected_code: int,
         expected_id: int | None,
+        reason: str,
     ) -> None:
-        """Malformed input keeps its current RPC code and ID; scalar parts are an internal error."""
+        """Malformed input answers with the first applicable JSON-RPC refusal."""
         async with agent_app(max_prompt_bytes=1024) as served:
             response = await served.client.post(
                 f"{A2A_PREFIX}/{AGENT}", content=body, headers=caller_headers
@@ -1073,4 +1264,6 @@ class TestResponseProtocol:
             payload["error"]["code"],
             payload["id"],
         ) == (200, "2.0", expected_code, expected_id)
+        assert reason in payload["error"].get("data", {}).get("reason", "")
         assert "code" not in payload
+        assert CapturedLog(caplog).named(AiEvent.ENDPOINT_FAILED) == []

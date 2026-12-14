@@ -58,8 +58,8 @@ class A2AExposure:
 
     Each published agent gets one anonymous card route and one JSON-RPC route,
     private unless the agent declares ``allow_anonymous``, serving
-    ``message/send`` and ``message/stream``; every other A2A method answers a
-    named JSON-RPC error, as its card says.
+    ``message/send`` and ``message/stream``. Every other A2A 0.3 method answers
+    with the JSON-RPC error for its cause.
 
     Args:
         host: Entered host serving the agents.

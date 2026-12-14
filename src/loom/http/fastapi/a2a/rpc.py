@@ -10,6 +10,7 @@ from typing import Any, Final
 
 import msgspec
 from fasta2a.schema import (
+    ContentTypeNotSupportedError,
     InternalError,
     InvalidParamsError,
     InvalidRequestError,
@@ -17,9 +18,11 @@ from fasta2a.schema import (
     JSONRPCError,
     JSONRPCResponse,
     MethodNotFoundError,
+    PushNotificationNotSupportedError,
     TaskNotFoundError,
     UnsupportedOperationError,
 )
+from pydantic import ValidationError
 from starlette.responses import Response
 
 from loom.ai.errors import AgentRunErrorCode
@@ -33,25 +36,28 @@ _JSONRPC_VERSION: Final = "2.0"
 class RpcEnvelope(LoomFrozenStruct, kw_only=True):
     """Decoded JSON-RPC fields, with the ID available before method validation."""
 
-    jsonrpc: str | None = None
+    jsonrpc: msgspec.Raw = msgspec.Raw()
     id: int | str | None = None
-    method: str | None = None
-    params: dict[str, Any] | None = None
+    method: msgspec.Raw = msgspec.Raw()
+    params: msgspec.Raw = msgspec.Raw()
 
     @classmethod
     def decode(cls, body: bytes) -> RpcEnvelope:
-        """Decode the JSON-RPC envelope.
+        """Read the request ID after checking the whole body as UTF-8 JSON.
 
         Raises:
-            RpcFault: ``-32700`` when the body is not JSON, ``-32600`` when it is
-                JSON of an unusable shape.
+            RpcFault: ``-32700`` for invalid UTF-8 or JSON grammar, ``-32600`` for
+                a non-object body or an unreadable ID.
         """
+        try:
+            body.decode("utf-8")
+            _SYNTAX_DECODER.decode(body)
+        except (UnicodeDecodeError, msgspec.DecodeError) as exc:
+            raise RpcFault.parse_error() from exc
         try:
             return _ENVELOPE_DECODER.decode(body)
         except msgspec.ValidationError as exc:
             raise RpcFault.invalid_request(str(exc)) from exc
-        except msgspec.DecodeError as exc:
-            raise RpcFault.parse_error() from exc
 
     def require_method(self) -> str:
         """Return the requested method, refusing anything that is not JSON-RPC 2.0.
@@ -61,16 +67,26 @@ class RpcEnvelope(LoomFrozenStruct, kw_only=True):
         Raises:
             RpcFault: ``-32600`` when the envelope is not a JSON-RPC 2.0 request.
         """
-        if self.jsonrpc != _JSONRPC_VERSION or not self.method:
-            raise RpcFault.invalid_request("'jsonrpc' must be '2.0' and 'method' is required")
-        return self.method
+        try:
+            version = _STRING_DECODER.decode(self.jsonrpc)
+            method = _STRING_DECODER.decode(self.method)
+        except msgspec.DecodeError:
+            pass
+        else:
+            if version == _JSONRPC_VERSION and method and self.id is not None:
+                return method
+        raise RpcFault.invalid_request(
+            "'jsonrpc' must be '2.0', 'method' a non-empty string and 'id' a string or an integer"
+        )
 
     def result(self, result: object) -> JSONRPCResponse[Any, Any]:
         """Answer a successful call with its request ID."""
         return JSONRPCResponse(jsonrpc=_JSONRPC_VERSION, id=self.id, result=result)
 
 
+_SYNTAX_DECODER = msgspec.json.Decoder(msgspec.Raw)
 _ENVELOPE_DECODER = msgspec.json.Decoder(RpcEnvelope)
+_STRING_DECODER = msgspec.json.Decoder(str)
 
 
 class RpcFault(Exception):
@@ -96,7 +112,7 @@ class RpcFault(Exception):
                 message="This operation is not supported",
                 data={
                     "method": method,
-                    "reason": "no task state is persisted, as the agent card advertises",
+                    "reason": "the agent card does not advertise this operation",
                 },
             )
         )
@@ -113,6 +129,35 @@ class RpcFault(Exception):
         """Refuse invalid parameters on a decoded call."""
         return cls(
             InvalidParamsError(code=-32602, message="Invalid parameters", data={"reason": reason})
+        )
+
+    @classmethod
+    def invalid_message(cls, error: ValidationError) -> RpcFault:
+        """Name the first invalid path in the A2A 0.3 message parameters."""
+        location = error.errors(include_input=False, include_url=False, include_context=False)[0][
+            "loc"
+        ]
+        path = ".".join(("params", *map(str, location[:3])))
+        return cls.invalid_params(f"'{path}' does not match the A2A 0.3 message schema")
+
+    @classmethod
+    def content_type_not_supported(cls) -> RpcFault:
+        """Refuse a message containing a part of a kind the agent cannot read."""
+        return cls(
+            ContentTypeNotSupportedError(
+                code=-32005,
+                message="Incompatible content types",
+                data={"reason": "'params.message.parts' accepts parts of kind 'text' only"},
+            )
+        )
+
+    @classmethod
+    def push_not_supported(cls) -> RpcFault:
+        """Refuse push configuration for an agent without push notifications."""
+        return cls(
+            PushNotificationNotSupportedError(
+                code=-32003, message="Push notification not supported"
+            )
         )
 
     @classmethod

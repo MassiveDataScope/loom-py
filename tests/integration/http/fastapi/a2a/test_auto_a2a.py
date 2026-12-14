@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 
 from loom.ai.a2a.card import card_path
 from loom.http.fastapi.app import create_app
+from loom.testing import make
 from tests.helpers.agent_apps import A2AMessage
 from tests.helpers.agent_entry_points import AiProjectWriter
 from tests.helpers.ai import DEFAULT_OUTPUT
@@ -62,16 +63,14 @@ class TestA2ASurfaceMounted:
         assert task["status"]["state"] == "completed"
         assert task["artifacts"][0]["parts"][0]["data"] == dict(DEFAULT_OUTPUT)
 
-    def test_responds_a_json_rpc_error_to_an_unsupported_method(
-        self, ai_project: AiProjectWriter
-    ) -> None:
-        """An advertised-absent method answers ``-32004``, never an HTTP 500."""
+    def test_responds_task_not_found_to_tasks_get(self, ai_project: AiProjectWriter) -> None:
+        """A published agent reports that the requested task is unavailable."""
         config_path = ai_project({_AGENT: {}}, **_PUBLISHED)
 
         with TestClient(create_app(config_path)) as client:
-            body = client.post(_A2A_PATH, json=A2AMessage("tasks/get").body()).json()
+            body = client.post(_A2A_PATH, json=make(A2AMessage, method="tasks/get").body()).json()
 
-        assert body["error"]["code"] == -32004
+        assert body["error"]["code"] == -32001
 
 
 class TestNoA2ASection:
