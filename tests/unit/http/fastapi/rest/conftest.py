@@ -46,8 +46,10 @@ from tests.unit.http.doubles import AsgiClient, HmacConfig, JwtSection
 from tests.unit.http.fastapi.doubles import ServeConfig
 from tests.unit.http.fastapi.rest.doubles import (
     INTERNAL_TOKEN,
+    NOT_A_NAME,
     PUBLIC_APP_SOURCE,
     AnonymousWalk,
+    AnyPath,
     CustomClient,
     EntryClient,
     InterfaceFor,
@@ -140,33 +142,61 @@ def path_interface(interface_for: InterfaceFor) -> PathInterface:
     return declare
 
 
-@pytest.fixture
-def refused_path_config(fixture_project: ProjectFactory) -> str:
-    return fixture_project(
-        source="""from typing import Any
+_CONVERTER_PATH = "/{item_id:int}"
+
+_PATH_ITEM_SOURCE = f"""from typing import Any
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 
 class PathItem(UseCase[Any, str]):
-    async def execute(self, item_id: list[int]) -> str:
+    async def execute(self, item_id: int) -> str:
         return ""
 
 class PathItemInterface(RestInterface[str]):
     prefix = "/items"
-    routes = (make(RestRoute, use_case=PathItem, method="GET", path="/{item_id}"),)
-""",
-        rest=NO_DOCS,
+    routes = (make(RestRoute, use_case=PathItem, method="GET", path="{_CONVERTER_PATH}"),)
+"""
+
+_SHELF_ROUTE = {
+    "use_case": f"{AnyPath.__module__}:AnyPath",
+    "method": "GET",
+    "path": _CONVERTER_PATH,
+}
+
+
+@pytest.fixture(
+    params=[
+        pytest.param((_PATH_ITEM_SOURCE, {}, "PathItemInterface"), id="python"),
+        pytest.param(
+            (
+                None,
+                {"shelves": {"prefix": "/shelves", "routes": [_SHELF_ROUTE]}},
+                "shelvesRestInterface",
+            ),
+            id="yaml",
+        ),
+    ]
+)
+def refused_converter(
+    request: pytest.FixtureRequest, fixture_project: ProjectFactory
+) -> tuple[str, str]:
+    source, interfaces, served = request.param
+    config = fixture_project(
+        source=source,
+        rest={**NO_DOCS, "interfaces": interfaces},
         sections={
             "checks": {"silenced": ["loom.cursors.E001", "loom.rest.E001"]},
             "lambda": {
                 "handler": "entry.handler",
-                "functions": {
-                    "api": {"trigger": {"source": "http", "interfaces": ["PathItemInterface"]}}
-                },
+                "functions": {"api": {"trigger": {"source": "http", "interfaces": [served]}}},
             },
         },
     )
+    refusal = f"{served}: route (GET, {_CONVERTER_PATH!r}): " + NOT_A_NAME.format(
+        _CONVERTER_PATH.removeprefix("/"), repr(_CONVERTER_PATH)
+    )
+    return config, refusal
 
 
 @pytest.fixture

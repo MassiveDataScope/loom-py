@@ -50,6 +50,19 @@
   `ExecuteSignature.path_param_annotation` has been removed. The
   `CompiledRoute.path_params` property has been replaced by the required
   `CompiledRoute.path_parameters` constructor field.
+- **rest:** A route path is literal text and `{name}` placeholders, and any other
+  path raises `InterfaceCompilationError` when the declaration is read, for Python
+  and YAML routes alike. A name is an ASCII identifier that is not a Python
+  keyword and not `profile`, written once. Converters (`/{id:int}`), stray braces
+  (`/{id`, `/id}`), empty placeholders (`/{}`) and spaced names (`/{a b}`) answered
+  requests before and are now refused. Doubled braces (`/{{id}}`) and non-ASCII
+  names (`/{café}`) mounted but could not be reached as written (a 422, or no match
+  for an ASCII URL) and are now refused. `/{profile}` answered with the selected
+  profile in place of the segment and is now refused. Repeated names, keywords and
+  names starting with a digit already failed at mount.
+- **http:** `RouteHandler.__call__(request, path_values)` takes the path values as one
+  mapping instead of keyword arguments, so a placeholder named `request` reaches
+  `execute`. The served endpoint takes its arguments by keyword only.
 
 - **http:** A custom authenticator supplies the `WWW-Authenticate` challenge on its 401 responses, with a refusal-specific override through `InvalidCredentials(www_authenticate=...)`.
 - **http:** Resolving a mechanism with a missing or invalid `www_authenticate` fails at startup. Supply one ASCII RFC 9110 challenge with case-insensitively unique parameter names, such as `ApiKey header="X-API-Key"`. A missing attribute is reported by mechanism name during resolution and raises `InvalidValue` in directly constructed middleware.

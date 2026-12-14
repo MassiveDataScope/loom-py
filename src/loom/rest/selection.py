@@ -10,7 +10,9 @@ mount refuse the same input.
 from __future__ import annotations
 
 import inspect
+import keyword
 import re
+from collections import Counter
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum, StrEnum
@@ -23,10 +25,12 @@ from loom.core.model import msgspec_type
 from loom.core.model._json_schema import DEFS, definition, is_scalar
 from loom.core.model.inference import Annotation
 from loom.core.use_case.use_case import UseCase
+from loom.rest.constants import QueryParam
 from loom.rest.model import RestInterface, RestRoute
 
 _MAX_LISTED_CANDIDATES = 20
-_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+_BRACED = re.compile(r"\{([^{}]*)\}")
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 class InterfaceCompilationError(Exception):
@@ -88,9 +92,41 @@ class PathParameter:
     def declared_by(cls, route: RestRoute, signature: ExecuteSignature) -> tuple[Self, ...]:
         """Resolve the route's placeholders against its use case's annotations."""
         declared = {parameter.name: parameter.annotation for parameter in signature.parameters}
-        return tuple(
-            cls.typed(name, declared.get(name, str)) for name in _PLACEHOLDER.findall(route.path)
-        )
+        return tuple(cls.typed(name, declared.get(name, str)) for name in cls.names_in(route.path))
+
+    @staticmethod
+    def names_in(path: str) -> tuple[str, ...]:
+        """Return the placeholder names of *path*, in the order written.
+
+        A path is literal text and ``{name}`` placeholders. A name is an ASCII
+        identifier that is not a Python keyword, so ``execute`` can declare it,
+        and a path writes it once.
+
+        Raises:
+            InvalidValue: A brace outside a placeholder; a placeholder that is
+                not a name ``execute`` can declare, or the name ``profile``, which
+                carries the selected profile; or a name written twice.
+        """
+        names = tuple(_BRACED.findall(path))
+        if set("{}") & set(_BRACED.sub("", path)):
+            raise InvalidValue(
+                f"path {path!r} has a brace outside a placeholder; write '{{name}}'."
+            )
+        for name in names:
+            if _NAME.fullmatch(name) is None or keyword.iskeyword(name):
+                raise InvalidValue(
+                    f"placeholder '{{{name}}}' of path {path!r} is not a parameter name: "
+                    "write an ASCII identifier that is not a Python keyword, without a converter."
+                )
+            if name == QueryParam.PROFILE:
+                raise InvalidValue(
+                    f"placeholder '{{{name}}}' of path {path!r} has the name loom passes the "
+                    "selected profile under; rename the placeholder."
+                )
+        repeated = sorted(name for name, seen in Counter(names).items() if seen > 1)
+        if repeated:
+            raise InvalidValue(f"path {path!r} writes {', '.join(repeated)} more than once.")
+        return names
 
     @classmethod
     def typed(cls, name: str, annotation: Any) -> Self:
@@ -144,7 +180,9 @@ class KeyedRoute:
             InterfaceCompilationError: The route declares no method; it declares
                 status ``201`` while its use case returns ``Created``; or it is
                 public while it or its interface requires roles, or while its
-                use case declares ``Caller()``; or a path annotation is unsupported.
+                use case declares ``Caller()``; or its path is not literal text and
+                ``{name}`` placeholders (:meth:`PathParameter.names_in`), or a path
+                annotation is unsupported.
             CompilationError: The use case's signature cannot be read (see
                 :class:`~loom.core.engine.signature.ExecuteSignature`).
         """

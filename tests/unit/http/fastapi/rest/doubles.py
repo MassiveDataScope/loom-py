@@ -110,6 +110,23 @@ class PathInterface(Protocol):
     def __call__(self, annotation: object, *, name: str = ...) -> type[RestInterface[Any]]: ...
 
 
+class AnyPath(UseCase[Any, str]):
+    """Declare no parameter, so its route may write any path."""
+
+    async def execute(self) -> str:
+        return ""
+
+
+STRAY_BRACE = "path {} has a brace outside a placeholder; write '{{name}}'."
+"""Refusal of a path, formatted with its repr, with a brace outside a placeholder."""
+
+NOT_A_NAME = (
+    "placeholder '{}' of path {} is not a parameter name: write an ASCII identifier "
+    "that is not a Python keyword, without a converter."
+)
+"""Refusal of a placeholder, then its path repr, that ``execute`` cannot declare."""
+
+
 class EntryClient(Protocol):
     """A client of the entries route served by *use_case*, answering failures as responses."""
 

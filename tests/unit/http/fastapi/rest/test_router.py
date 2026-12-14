@@ -8,7 +8,7 @@ from dataclasses import dataclass, make_dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum, IntEnum, StrEnum
-from inspect import Parameter, iscoroutinefunction
+from inspect import Parameter, iscoroutinefunction, signature
 from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Annotated, Any, Literal, NewType, TypeVar
@@ -46,8 +46,11 @@ from tests.helpers.openapi import InterfaceDocument
 from tests.helpers.spans import build_recorder
 from tests.unit.http.fastapi.doubles import ServeConfig
 from tests.unit.http.fastapi.rest.doubles import (
+    NOT_A_NAME,
     QUERY_VALIDATION,
+    STRAY_BRACE,
     UNSUPPORTED_QUERY,
+    AnyPath,
     EntryClient,
     InterfaceFor,
     MountedEndpoints,
@@ -376,6 +379,11 @@ _OpaquePath = type("OpaquePath", (), {})
 _REFUSED_PATH = "PathItemInterface: route (GET, '/{item_id}'): path parameter 'item_id'"
 
 
+class RequestNamedUseCase(UseCase[Any, dict[str, Any]]):
+    async def execute(self, request: str, _request: str) -> dict[str, Any]:
+        return {"request": request, "_request": _request}
+
+
 class TestPathParameters:
     @pytest.mark.parametrize(
         ("annotations", "segment", "bound"),
@@ -469,18 +477,100 @@ class TestPathParameters:
             "integers, booleans or None. The annotation may be optional."
         )
 
-    def test_startup_refuses(self, serve_config: ServeConfig, refused_path_config: str) -> None:
+    def test_startup_refuses(
+        self, serve_config: ServeConfig, refused_converter: tuple[str, str]
+    ) -> None:
+        config, refusal = refused_converter
+
         with pytest.raises(InterfaceCompilationError) as raised:
-            serve_config(refused_path_config)
+            serve_config(config)
 
-        assert str(raised.value).startswith(f"{_REFUSED_PATH} is annotated list[int]")
+        assert str(raised.value) == refusal
 
-    def test_manifest_reports_the_same_declaration_fault(self, refused_path_config: str) -> None:
-        result = CliRunner().invoke(app, ["deploy", "manifest", refused_path_config])
+    def test_manifest_reports_the_same_declaration_fault(
+        self, refused_converter: tuple[str, str]
+    ) -> None:
+        config, refusal = refused_converter
+
+        result = CliRunner().invoke(app, ["deploy", "manifest", config])
 
         assert result.exit_code == 1
         assert "app.rest declarations cannot be composed" in result.stderr
-        assert f"{_REFUSED_PATH} is annotated list[int]" in result.stderr
+        assert refusal in result.stderr
+
+    @pytest.mark.parametrize(
+        ("path", "url", "names"),
+        [
+            pytest.param("", "/items", (), id="empty"),
+            pytest.param("/", "/items/", (), id="root"),
+            pytest.param("/{id}", "/items/7", ("id",), id="one"),
+            pytest.param("/{a}/x/{b}", "/items/1/x/2", ("a", "b"), id="two"),
+            pytest.param("/{match}", "/items/m", ("match",), id="soft-keyword"),
+            pytest.param("/{_x1}", "/items/q", ("_x1",), id="underscored"),
+        ],
+    )
+    def test_a_well_formed_path_is_served_with_its_placeholders(
+        self,
+        rest_client: RestClient,
+        interface_for: InterfaceFor,
+        path: str,
+        url: str,
+        names: tuple[str, ...],
+    ) -> None:
+        interface = interface_for(AnyPath, path=path)
+
+        response = rest_client(interface).get(url, follow_redirects=False)
+
+        declared = DeclaredInterface.from_interface(interface).routes[0].path_parameters
+        assert (response.status_code, tuple(p.name for p in declared)) == (200, names)
+
+    @pytest.mark.parametrize(
+        ("path", "rule"),
+        [
+            pytest.param("/{id}/{id}", "path '/{id}/{id}' writes id more than once.", id="twice"),
+            pytest.param("/{id:int}", NOT_A_NAME.format("{id:int}", "'/{id:int}'"), id="converter"),
+            pytest.param("/{id", STRAY_BRACE.format("'/{id'"), id="unclosed"),
+            pytest.param("/id}", STRAY_BRACE.format("'/id}'"), id="unopened"),
+            pytest.param("/{}", NOT_A_NAME.format("{}", "'/{}'"), id="empty"),
+            pytest.param("/{{id}}", STRAY_BRACE.format("'/{{id}}'"), id="doubled"),
+            pytest.param("/{class}", NOT_A_NAME.format("{class}", "'/{class}'"), id="keyword"),
+            pytest.param("/{café}", NOT_A_NAME.format("{café}", "'/{café}'"), id="non-ascii"),
+            pytest.param("/{1x}", NOT_A_NAME.format("{1x}", "'/{1x}'"), id="digit-first"),
+            pytest.param("/{a b}", NOT_A_NAME.format("{a b}", "'/{a b}'"), id="space"),
+            pytest.param(
+                "/{profile}",
+                "placeholder '{profile}' of path '/{profile}' has the name loom passes the "
+                "selected profile under; rename the placeholder.",
+                id="profile",
+            ),
+        ],
+    )
+    def test_a_malformed_path_is_refused_when_declared(
+        self, interface_for: InterfaceFor, path: str, rule: str
+    ) -> None:
+        interface = interface_for(AnyPath, path=path)
+
+        with pytest.raises(InterfaceCompilationError) as raised:
+            DeclaredInterface.from_interface(interface)
+
+        assert str(raised.value) == f"AnyPathInterface: route (GET, {path!r}): {rule}"
+
+    def test_placeholders_named_like_the_request_reach_execute(
+        self, rest_client: RestClient, interface_for: InterfaceFor
+    ) -> None:
+        interface = interface_for(RequestNamedUseCase, path="/{request}/{_request}")
+
+        client = rest_client(interface)
+        response = client.get("/items/a/b")
+        route = next(r for r in client.app.routes if r.path == "/items/{request}/{_request}")
+        published = [(p.name, p.kind) for p in signature(route.endpoint).parameters.values()]
+
+        assert (response.status_code, response.json()) == (200, {"request": "a", "_request": "b"})
+        assert published == [
+            ("__request", Parameter.KEYWORD_ONLY),
+            ("request", Parameter.KEYWORD_ONLY),
+            ("_request", Parameter.KEYWORD_ONLY),
+        ]
 
 
 class TestMountInterfacesRequestBody:
