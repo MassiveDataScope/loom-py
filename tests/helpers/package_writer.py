@@ -10,7 +10,9 @@ import importlib
 import itertools
 import sys
 import types
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from importlib.abc import Loader, MetaPathFinder
+from importlib.machinery import ModuleSpec
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any, Protocol
@@ -22,6 +24,52 @@ from loom.core.discovery.scanner import PackageScanner
 
 PackageWriter = Callable[[str, dict[str, str]], Path]
 """Writes the package named by the first argument with the files of the second; returns its root."""
+
+
+CompiledPackageInstaller = Callable[[Mapping[str, str]], None]
+"""Makes the modules of the mapping, module name to source, importable as a compiler ships them."""
+
+
+class CompiledPackageLoader(MetaPathFinder, Loader):
+    """Import in-memory modules the way a compiled package does, as Nuitka's loader does.
+
+    - Every package's ``__path__`` names a directory that does not exist, so
+      ``pkgutil.walk_packages`` finds nothing under it.
+    - ``iter_modules`` lists the direct submodules of the module this loader
+      imported, which is how such a loader exposes its contents.
+    """
+
+    def __init__(self, sources: Mapping[str, str], module_name: str = "") -> None:
+        self._sources = sources
+        self._module_name = module_name
+
+    def find_spec(
+        self,
+        fullname: str,
+        path: Sequence[str] | None = None,
+        target: types.ModuleType | None = None,
+    ) -> ModuleSpec | None:
+        if fullname not in self._sources:
+            return None
+        is_package = self._is_package(fullname)
+        spec = ModuleSpec(
+            fullname, CompiledPackageLoader(self._sources, fullname), is_package=is_package
+        )
+        if is_package:
+            spec.submodule_search_locations = [f"/not_existing/{fullname.replace('.', '/')}"]
+        return spec
+
+    def exec_module(self, module: types.ModuleType) -> None:
+        exec(self._sources[module.__name__], module.__dict__)  # noqa: S102
+
+    def iter_modules(self, prefix: str = "") -> Iterator[tuple[str, bool]]:
+        for name in self._sources:
+            parent, _, child = name.rpartition(".")
+            if parent == self._module_name:
+                yield f"{prefix}{child}", self._is_package(name)
+
+    def _is_package(self, name: str) -> bool:
+        return any(other.startswith(f"{name}.") for other in self._sources)
 
 
 class GroupsConfigWriter(Protocol):
@@ -96,6 +144,20 @@ def write_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[P
     for name in tuple(sys.modules):
         if name.split(".")[0] in written:
             sys.modules.pop(name)
+
+
+@pytest.fixture
+def compiled_package(monkeypatch: pytest.MonkeyPatch) -> Iterator[CompiledPackageInstaller]:
+    """Make modules importable through a compiled-package loader until the test ends."""
+    installed: list[str] = []
+
+    def install(sources: Mapping[str, str]) -> None:
+        installed.extend(sources)
+        monkeypatch.setattr(sys, "meta_path", [CompiledPackageLoader(sources), *sys.meta_path])
+
+    yield install
+    for name in installed:
+        sys.modules.pop(name, None)
 
 
 @pytest.fixture

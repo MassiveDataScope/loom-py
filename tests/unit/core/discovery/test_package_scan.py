@@ -14,7 +14,7 @@ from loom.core.discovery.scanner import PackageScanner
 from loom.core.stores import SERVER_PROFILE
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from tests.helpers.package_writer import PackageWriter, ScannerFactory
+from tests.helpers.package_writer import CompiledPackageInstaller, PackageWriter, ScannerFactory
 
 _MODEL = (
     "from loom.core.model import BaseModel\n"
@@ -191,6 +191,41 @@ class TestPackageScan:
         write_package("acme_assets", {"static/readme.txt": "x"})
 
         assert build_scanner("acme_assets").discover().models == ()
+
+    def test_finds_the_models_of_a_compiled_package_through_its_loader(
+        self, compiled_package: CompiledPackageInstaller, build_scanner: ScannerFactory
+    ) -> None:
+        compiled_package(
+            {
+                "acme_compiled": "",
+                "acme_compiled.models": _MODEL.format(name="Top", table="compiled_top"),
+                "acme_compiled.nested": "",
+                "acme_compiled.nested.deeper": "",
+                "acme_compiled.nested.deeper.models": _MODEL.format(
+                    name="Deep", table="compiled_deep"
+                ),
+            }
+        )
+
+        result = build_scanner("acme_compiled").discover()
+
+        assert [model.__name__ for model in result.models] == ["Top", "Deep"]
+
+    def test_a_compiled_module_that_fails_to_import_is_named(
+        self, compiled_package: CompiledPackageInstaller, build_scanner: ScannerFactory
+    ) -> None:
+        compiled_package(
+            {
+                "acme_compiled_broken": "",
+                "acme_compiled_broken.nested": "",
+                "acme_compiled_broken.nested.broken": "raise RuntimeError('boom')\n",
+            }
+        )
+
+        with pytest.raises(ConfigError, match="acme_compiled_broken.nested.broken") as error:
+            build_scanner("acme_compiled_broken").discover()
+
+        assert isinstance(error.value.__cause__, RuntimeError)
 
     def test_orders_installers_by_module_and_qualname(
         self, write_package: PackageWriter, build_scanner: ScannerFactory
