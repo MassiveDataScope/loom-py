@@ -2,10 +2,6 @@
 
 import pytest
 
-pytest.importorskip("mcp", reason="mcp is not installed: uv sync --group mcp-tests")
-
-from mcp.client import streamable_http  # noqa: E402
-
 _DEFERRED_RECONNECT_MS = 600_000
 
 
@@ -20,4 +16,6 @@ def stream_reconnect_deferred(monkeypatch: pytest.MonkeyPatch) -> None:
     long it runs; the reopening itself, after the real delay, is
     ``test_the_legacy_event_stream_cut_by_the_eviction_reopens_off_the_call_path``.
     """
+    from mcp.client import streamable_http
+
     monkeypatch.setattr(streamable_http, "DEFAULT_RECONNECTION_DELAY_MS", _DEFERRED_RECONNECT_MS)
