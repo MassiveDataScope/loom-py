@@ -100,7 +100,7 @@ class TestRestAuthComposition:
                 {"auth": {}},
                 {"connections": {"analytics": _SQL_ENDPOINT}},
                 {},
-                "the application configures no authentication",
+                "'app.rest.auth' selects no authentication mechanism",
                 ["build"],
             ),
             (

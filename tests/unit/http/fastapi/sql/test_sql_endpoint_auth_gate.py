@@ -175,7 +175,8 @@ class TestSqlEndpointAuthStartupFailures:
         [
             (
                 False,
-                "Add the 'lambda.functions.orders_api.trigger.auth.jwt' section or set "
+                "'lambda.functions.orders_api.trigger.auth' selects no authentication "
+                "mechanism. Add the 'lambda.functions.orders_api.trigger.auth.jwt' section or set "
                 "'lambda.functions.orders_api.trigger.auth.custom: true'",
             ),
             (True, "'lambda.functions.orders_api.trigger.auth.jwt.audience' is not set."),
@@ -223,7 +224,9 @@ class TestSqlEndpointAuthStartupFailures:
         """``auth: identity`` demands authentication; its absence is refused before the roles."""
         config_path = fixture_project(sql=sql_section(IDENTITY_SETTING, **connection))
 
-        with pytest.raises(ConfigError, match="the application configures no authentication"):
+        with pytest.raises(
+            ConfigError, match="'app.rest.auth' selects no authentication mechanism"
+        ):
             create_app(config_path)
 
     def test_two_authentication_mechanisms_at_once_fail_at_startup(
@@ -286,8 +289,9 @@ class TestSqlExposureRefusals:
             SqlExposure(_IDENTITY_CONFIG, ResolvedAuth.unauthenticated())
 
         assert str(refused.value) == (
-            "SQL connection 'analytics': the endpoint requires a verified caller but the "
-            "application configures no authentication. Add the 'app.rest.auth.jwt' section "
+            "SQL connection 'analytics': the endpoint requires a verified caller but "
+            "'app.rest.auth' selects no authentication mechanism. Add the 'app.rest.auth.jwt' "
+            "section "
             "or set 'app.rest.auth.custom: true' and bind an Authenticator in an installer."
         )
 

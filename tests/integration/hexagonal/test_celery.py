@@ -12,10 +12,12 @@ import threading
 from typing import Any
 
 import pytest
+from celery.signals import worker_init, worker_shutdown
 
 from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.identity import Identity
 from loom.core.identity.wire import Delegation
+from tests.helpers.celery import isolated_signals
 from tests.integration.hexagonal.adapters import ANA, BO
 from tests.integration.hexagonal.conftest import (
     BAD_IDENTITIES,
@@ -24,6 +26,8 @@ from tests.integration.hexagonal.conftest import (
     SHIPMENT,
     Seen,
 )
+
+_isolated_signals = isolated_signals(worker_init, worker_shutdown)
 
 
 class TestTrackShipmentJobOnCelery:

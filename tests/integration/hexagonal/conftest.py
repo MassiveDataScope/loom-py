@@ -42,7 +42,7 @@ from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
 from loom.testing import LambdaEvent, LambdaTestClient, make
 from tests.helpers.auth_installer import CUSTOM_AUTH
 from tests.helpers.aws_island import FakeAwsIsland
-from tests.helpers.celery import WorkerDouble, isolated_signals
+from tests.helpers.celery import WorkerDouble
 from tests.helpers.composition import Serving, WithOverrides, composition_project
 from tests.integration.hexagonal.adapters import ANA, BO, gateway_root
 from tests.integration.hexagonal.shipping import TrackShipment, TrackShipmentJob
@@ -344,9 +344,6 @@ def compose_strictly(project: Project) -> Callable[..., Application]:
         return project.compose(WithOverrides(TRANSPORTS[transport](), root))
 
     return build
-
-
-_isolated_signals = isolated_signals(worker_init, worker_shutdown)
 
 
 @pytest.fixture

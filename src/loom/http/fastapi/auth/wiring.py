@@ -192,7 +192,7 @@ class ResolvedAuth:
                 example ``"SQL connection 'analytics'"`` or ``"Agent 'analyst'"``.
 
         Raises:
-            ConfigError: When the application configures no authentication,
+            ConfigError: When the effective auth section selects no mechanism,
                 or when the JWT mechanism is in use and sets no audience:
                 without a validated ``aud`` any token signed by the same key
                 would be accepted as that verified caller.
@@ -200,8 +200,8 @@ class ResolvedAuth:
         section = self.auth_section or "app.rest.auth"
         if not self.authenticates:
             raise ConfigError(
-                f"{subject}: the endpoint requires a verified caller but the "
-                f"application configures no authentication. Add the '{section}.jwt' section "
+                f"{subject}: the endpoint requires a verified caller but '{section}' "
+                f"selects no authentication mechanism. Add the '{section}.jwt' section "
                 f"or set '{section}.custom: true' and bind an Authenticator in an installer."
             )
         if self.jwt_config is not None and self.jwt_config.audience is None:
