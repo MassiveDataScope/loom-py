@@ -6,12 +6,19 @@
 
 - **core:** Configuration parse errors omit parser messages, file text, and
   malformed placeholder keys. Marked YAML errors report line and column.
-  The parse error and cloud UTF-8 decode error are omitted from the
-  `ConfigError` exception chain. `loom schema init` reports unreadable or
+  Decoded cloud YAML is absent from traceback locals on parse failure.
+  Local read failures in `load_config` report the exception type
+  (`PermissionError`, for example) in place of OS error text such as
+  `[Errno 13] ...`. Invalid document shapes and failures while resolving
+  the `includes` list raise `ConfigError` with a safe detail for the file.
+  These errors omit the underlying exception from the chain.
+  `loom schema init` reports unreadable or
   unparseable files as `could not read the config file: <detail>` and exits
   with status 1. Failures such as `PermissionError`, `IsADirectoryError`,
   and invalid `!!bool` or `!!timestamp` values produce a type name in
-  place of a traceback or a path-specific permission error.
+  place of a traceback or a path-specific permission error. YAML serialization
+  failures report `could not serialize the config file: <type>` and exit with
+  status 1.
 
 - **serverless:** Lambda deploy manifests use schema v4. HTTP `event.auth` masks
   only non-null values under secret-named keys such as `secret` and

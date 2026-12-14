@@ -14,6 +14,7 @@ from typer.testing import CliRunner
 from loom.cli.app import app
 from loom.cli.schema import init
 from loom.core.config.errors import ConfigError
+from tests.helpers.config_parse_cases import TAGGED_SCALARS
 
 runner = CliRunner()
 SRC = Path(__file__).resolve().parents[3] / "src"
@@ -30,10 +31,7 @@ PARSE_FAILURES = (
         b"a:\n  secret: YAMLCANARY: x: y\n", "invalid YAML at line 2, column 21", id="syntax"
     ),
     pytest.param(b"a:\n  secret: !CANARYTAG x\n", "invalid YAML at line 2, column 11", id="tag"),
-    pytest.param(b"a:\n  secret: !!int PROBECANARY\n", "ValueError", id="int"),
-    pytest.param(b"a:\n  secret: !!float PROBECANARY\n", "ValueError", id="float"),
-    pytest.param(b"a:\n  secret: !!bool PROBECANARY\n", "KeyError", id="bool"),
-    pytest.param(b"a:\n  secret: !!timestamp PROBECANARY\n", "AttributeError", id="timestamp"),
+    *TAGGED_SCALARS,
     pytest.param(b"secret: \xffPROBECANARY\n", "UnicodeDecodeError", id="non-utf8"),
 )
 
@@ -50,27 +48,23 @@ def _run(script: str) -> subprocess.CompletedProcess[str]:
 
 class TestSchemaInit:
     @pytest.mark.parametrize(
-        ("unparseable_config", "detail"), PARSE_FAILURES, indirect=["unparseable_config"]
+        ("config_document", "detail"), PARSE_FAILURES, indirect=["config_document"]
     )
-    def test_init_reports_only_safe_parse_details(
-        self, unparseable_config: Path, detail: str
-    ) -> None:
-        result = runner.invoke(
-            app, ["schema", "init", "notes", "--config", str(unparseable_config)]
-        )
+    def test_init_reports_only_safe_parse_details(self, config_document: Path, detail: str) -> None:
+        result = runner.invoke(app, ["schema", "init", "notes", "--config", str(config_document)])
 
         assert result.exit_code == 1
         assert result.stderr == f"could not read the config file: {detail}\n"
         assert "canary" not in (result.stdout + result.stderr).casefold()
 
     @pytest.mark.parametrize(
-        ("unparseable_config", "detail"), PARSE_FAILURES, indirect=["unparseable_config"]
+        ("config_document", "detail"), PARSE_FAILURES, indirect=["config_document"]
     )
     def test_init_exit_chain_contains_only_the_config_error(
-        self, unparseable_config: Path, detail: str
+        self, config_document: Path, detail: str
     ) -> None:
         with pytest.raises(typer.Exit) as caught:
-            init("notes", config=unparseable_config)
+            init("notes", config=config_document)
 
         error = caught.value.__cause__
         assert caught.value.exit_code == 1
@@ -78,6 +72,12 @@ class TestSchemaInit:
         assert str(error) == f"could not read the config file: {detail}"
         assert error.__cause__ is error.__context__ is None
         assert "canary" not in "".join(traceback.format_exception(caught.value)).casefold()
+
+    def test_init_reports_only_the_yaml_dump_error_type(self, undumpable_config: Path) -> None:
+        result = runner.invoke(app, ["schema", "init", "notes", "--config", str(undumpable_config)])
+
+        assert result.exit_code == 1
+        assert result.stderr == "could not serialize the config file: ValueError\n"
 
     @pytest.mark.skipif(
         os.name != "posix" or os.geteuid() == 0,

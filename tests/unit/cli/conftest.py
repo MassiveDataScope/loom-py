@@ -20,25 +20,15 @@ from tests.helpers.aws_island import FakeAwsIsland
 
 
 @pytest.fixture
-def unparseable_config(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+def undumpable_config(tmp_path: Path) -> Iterator[Path]:
     config = tmp_path / "input.yaml"
-    config.write_bytes(request.param)
-    return config
-
-
-@pytest.fixture(params=("file", "parent"), ids=("unreadable-file", "unsearchable-parent"))
-def unreadable_config(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Path]:
-    parent = tmp_path / "permissioncanary"
-    parent.mkdir()
-    config = parent / "input.yaml"
-    config.touch()
-    locked = {"file": config, "parent": parent}[request.param]
-    original_mode = locked.stat().st_mode
-    locked.chmod(0)
+    config.write_text("secret: 0x" + "f" * 800 + "\n", encoding="utf-8")
+    original_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
     try:
         yield config
     finally:
-        locked.chmod(original_mode)
+        sys.set_int_max_str_digits(original_limit)
 
 
 _API_SOURCE = """\

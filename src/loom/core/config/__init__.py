@@ -12,7 +12,7 @@ Example::
     cache = section(cfg, "cache", CacheConfig)
 """
 
-from loom.core.config._includes import expand_config_glob, is_cloud_uri
+from loom.core.config._includes import expand_config_glob, is_cloud_uri, parse_failure_detail
 from loom.core.config.binder import StructBinder
 from loom.core.config.configurable import ConfigBinding, Configurable
 from loom.core.config.context import ConfigContext
@@ -44,6 +44,7 @@ __all__ = [
     "is_cloud_uri",
     "load_config",
     "merge_resolvers",
+    "parse_failure_detail",
     "reject_retired_keys",
     "reject_retired_sections",
     "section",

@@ -10,8 +10,7 @@ from typing import TYPE_CHECKING, Annotated, Any, NoReturn, TypeVar
 import typer
 import yaml
 
-from loom.core.config._includes import parse_failure_detail
-from loom.core.config.errors import ConfigError
+from loom.core.config import ConfigError, parse_failure_detail
 from loom.core.config.keys import ConfigSection
 from loom.core.environment import loom_variable
 from loom.core.environment_variables import (
@@ -72,20 +71,15 @@ def init(
     """
     try:
         block = _block(name, SchemaNames.derived(name))
-        if config is None:
-            document = {
-                _STORES: {DEFAULT_STORE: {BACKEND_KEY: SQLALCHEMY_BACKEND, "schema": block}}
-            }
-            typer.echo(yaml.safe_dump(document, sort_keys=False), nl=False)
-            return
         _write(config, block)
     except (ConfigError, InvalidValue) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
 
 
-def _write(config: Path, block: dict[str, Any]) -> None:
-    document = _load(config)
+def _write(config: Path | None, block: dict[str, Any]) -> None:
+    """Merge and serialize the derived names, then write the file or print the YAML."""
+    document = {} if config is None else _load(config)
     store = _section(_section(document, _STORES, _STORES), DEFAULT_STORE, _STORE_PATH)
     backend = store.setdefault(BACKEND_KEY, SQLALCHEMY_BACKEND)
     if backend != SQLALCHEMY_BACKEND:
@@ -98,7 +92,17 @@ def _write(config: Path, block: dict[str, Any]) -> None:
         raise ConfigError(
             "these names differ from the derived ones and were kept: " + ", ".join(conflicts)
         )
-    config.write_text(yaml.safe_dump(document, sort_keys=False))
+    try:
+        rendered = yaml.safe_dump(document, sort_keys=False)
+    except Exception as exc:
+        failure = type(exc).__name__
+    else:
+        if config is None:
+            typer.echo(rendered, nl=False)
+        else:
+            config.write_text(rendered)
+        return
+    raise ConfigError(f"could not serialize the config file: {failure}")
 
 
 def _load(config: Path) -> dict[str, Any]:

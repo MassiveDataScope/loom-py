@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -22,3 +23,15 @@ def malformed_placeholder_config(tmp_path: Path) -> Path:
     config = tmp_path / "malformed.yaml"
     config.write_text("secret: head-${TAILCANARY\n", encoding="utf-8")
     return config
+
+
+@pytest.fixture
+def cloud_malformed_placeholder_config(malformed_placeholder_config: Path, memfs: Any) -> str:
+    memfs.pipe("malformed.yaml", malformed_placeholder_config.read_bytes())
+    return "memory://malformed.yaml"
+
+
+@pytest.fixture
+def cloud_invalid_utf8_config(memfs: Any) -> str:
+    memfs.pipe("invalid.yaml", b"secret: \xffCLOUDCANARY\n")
+    return "memory://invalid.yaml"
