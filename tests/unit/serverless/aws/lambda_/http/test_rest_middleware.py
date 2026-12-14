@@ -170,7 +170,7 @@ class TestRestMiddleware:
             pytest.param(
                 "a",
                 (NamelessMiddlewareProvider,),
-                f"{_PROVIDER_MODULE}.NamelessMiddlewareProvider declares no name",
+                f"{_PROVIDER_MODULE}.NamelessMiddlewareProvider must declare its name as a string",
                 id="nameless-provider",
             ),
             pytest.param(
