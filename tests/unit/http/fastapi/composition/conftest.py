@@ -49,7 +49,7 @@ def load_project(
 @pytest.fixture
 def installer_package(scanned_package: ScanPackage) -> str:
     class Settings(LoomFrozenStruct):
-        pass
+        name: str
 
     class RequiredInstaller(ConfiguredInstaller[Settings]):
         section = "required_settings"

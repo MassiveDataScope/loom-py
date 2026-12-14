@@ -83,7 +83,9 @@ class ConfiguredInstaller(Installer, Generic[SettingsT]):
     """An installer with its own section of the application configuration.
 
     Declare where the section lives and what it decodes into; composition and
-    ``loom check`` decode it the same way and hand it to ``__init__``::
+    ``loom check`` decode it the same way and hand it to ``__init__``. A
+    section that is absent or ``null`` decodes as an empty mapping, so it may
+    be left out when every field of ``settings_type`` has a default::
 
         class StoresInstaller(ConfiguredInstaller[StoresSettings]):
             section = "trachinus.stores"
@@ -111,8 +113,9 @@ class ConfiguredInstaller(Installer, Generic[SettingsT]):
         own store plugins do.
 
         Raises:
-            ConfigError: When the section is missing or fails validation; the
-                message names the section and the installer.
+            ConfigError: When the section fails validation, or is absent and
+                ``settings_type`` has a required field; the message names the
+                section and the installer.
         """
         return cls(cls._decode(config))
 
@@ -135,7 +138,10 @@ class ConfiguredInstaller(Installer, Generic[SettingsT]):
         Raises:
             ConfigError: As :meth:`from_config`, naming the section and the installer.
         """
-        written = cls._inheriting(AwsInheritance.as_written(config), config.raw(cls.section))
+        as_written = config.raw(cls.section)
+        written = cls._inheriting(
+            AwsInheritance.as_written(config), {} if as_written is None else as_written
+        )
         if _holds_placeholder(written):
             cls._check_written(cls.settings_type, written, cls.section)
         else:
@@ -145,7 +151,7 @@ class ConfiguredInstaller(Installer, Generic[SettingsT]):
     def _decode(cls, config: ConfigContext) -> SettingsT:
         try:
             written = AwsInheritance.resolved(config).apply(
-                cls.settings_type, config.section(cls.section, object), cls.section
+                cls.settings_type, config.section_or_default(cls.section, object, {}), cls.section
             )
         except ConfigError as error:
             raise cls._error(str(error)) from error

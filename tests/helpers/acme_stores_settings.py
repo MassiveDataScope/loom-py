@@ -21,6 +21,13 @@ class AcmeStoresSettings(msgspec.Struct, kw_only=True):
         self.decoded.append(self.bucket)
 
 
+class AcmeDefaultedStoresSettings(msgspec.Struct, kw_only=True):
+    """The ``acme.stores`` section with a default for every field."""
+
+    bucket: str = "acme-default"
+    backend: str = "s3"
+
+
 @dataclass(frozen=True)
 class AcmeBucket:
     """What the configured installer binds from its settings."""

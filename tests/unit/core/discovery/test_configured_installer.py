@@ -58,6 +58,20 @@ class AcmeSessionsInstaller(ConfiguredInstaller[AcmeSessionsSettings]):
             AcmeSessions, AcmeSessions(self.settings.table, dynamodb.region, dynamodb.url)
         )
 """
+_DEFAULTED = """\
+from loom.core.di.installer import ConfiguredInstaller
+from tests.helpers.acme_stores_settings import AcmeBucket, AcmeDefaultedStoresSettings
+
+
+class AcmeDefaultedStoresInstaller(ConfiguredInstaller[AcmeDefaultedStoresSettings]):
+    section = "acme.stores"
+    settings_type = AcmeDefaultedStoresSettings
+
+    def install(self, container):
+        container.register_instance(
+            AcmeBucket, AcmeBucket(self.settings.bucket, self.settings.backend)
+        )
+"""
 _APP = "app:\n  name: acme\n  job_service: inline\n  packages: [acme_installers_pkg]\n"
 _RUNTIME = (
     "stores:\n  default:\n    backend: sqlalchemy\n    url: sqlite+aiosqlite:///\n"
@@ -207,6 +221,29 @@ def _context(tmp_path: Path, section: str, resolver: ConfigResolver) -> ConfigCo
     path = tmp_path / "vault.yaml"
     path.write_text(f"acme:\n  vault:\n{section}")
     return ConfigContext.from_yaml(str(path), resolvers=[resolver])
+
+
+class TestInstallerAbsentSection:
+    _ABSENT = {"left-out": "", "null": "acme:\n  stores: ~\n"}
+
+    @pytest.mark.parametrize("sections", _ABSENT.values(), ids=_ABSENT)
+    def test_an_absent_section_decodes_to_the_settings_defaults(
+        self, project_config: Callable[[str, str], str], sections: str
+    ) -> None:
+        config = project_config(_DEFAULTED, sections)
+
+        checked = CheckedProject.load(config, environment="test", excluded=("app.rest",))
+
+        assert not checked.report.errors
+        assert _bucket(config) == AcmeBucket("acme-default", "s3")
+
+    def test_an_absent_section_with_a_required_field_names_the_field(
+        self, project_config: Callable[[str, str], str]
+    ) -> None:
+        config = project_config(_CONFIGURED, "")
+
+        with pytest.raises(ConfigError, match=r"AcmeStoresInstaller.*bucket"):
+            _bucket(config)
 
 
 class TestInstallerSectionWithPlaceholders:
