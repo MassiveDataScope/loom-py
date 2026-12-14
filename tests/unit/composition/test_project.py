@@ -12,7 +12,6 @@ from typing import Any, assert_type
 import pytest
 
 from loom.composition import Application, Project, Recipe, create_app
-from loom.composition.checked import CheckedProject
 from loom.core.authz.elevation import ElevationSink
 from loom.core.checks import DeployCheckError
 from loom.core.command import Command
@@ -255,19 +254,20 @@ class TestInstalledEntryPoints:
         self, billing_in_the_code_path: str
     ) -> None:
         started = Project.load(billing_in_the_code_path, environment="production")
-        checked = CheckedProject.load(billing_in_the_code_path, environment="production")
+        report = Project.as_written(billing_in_the_code_path, environment="production").check()
 
         assert "billing" in started.installed.names("loom.deploy_checks")
-        assert "billing" in checked.report.checked
+        assert "billing" in report.checked
 
     def test_check_and_start_up_both_resolve_a_store_plugin_the_code_path_registers(
         self, ledger_in_the_code_path: str
     ) -> None:
-        checked = CheckedProject.load(ledger_in_the_code_path, environment="test")
+        written = Project.as_written(ledger_in_the_code_path, environment="test")
+        written.check()
         started = Project.load(ledger_in_the_code_path, environment="test")
 
         ledger = StoreKey("ledger")
-        checked_plugin = checked.project.catalog.resolve_plugin(ledger, default="none")
+        checked_plugin = written.catalog.resolve_plugin(ledger, default="none")
         started_plugin = started.catalog.resolve_plugin(ledger, default="none")
 
         assert isinstance(checked_plugin, FakePlugin)

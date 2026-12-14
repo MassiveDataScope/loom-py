@@ -543,6 +543,15 @@ class TestPreparedSets:
         assert check_calls.calls == ["prepare"]
 
 
+class TestUnknownPaths:
+    def test_only_a_path_neither_installed_nor_declared_is_unknown_in_input_order(self) -> None:
+        run = make(CheckRun, config=_config(orders={"region": "eu"}), installed=ONLY_BILLING)
+
+        unknown = run.unknown_paths(["zeta.nothing", "orders.region", "billing", "alpha.nothing"])
+
+        assert unknown == ("zeta.nothing", "alpha.nothing")
+
+
 class TestApplicationCheckModules:
     def test_a_listed_module_is_imported_and_its_checks_run(
         self, deploy_report: DeployReportFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

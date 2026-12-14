@@ -19,7 +19,17 @@
   invalid `checks` section, a check set that does not import and one id in two sets are still
   reported first. `loom check` converts the `app` section before running the checks, so an
   invalid `app` section is reported before an invalid `checks` section.
-- **composition:** `CheckedProject` takes its `Project` as a required `project` field.
+- **composition:** `CheckedProject` and `loom.composition.checked` are removed.
+  `CheckedProject.load(*paths, config_dir=, environment=, excluded=, installed=)` is
+  `project = Project.as_written(*paths, config_dir=, environment=, installed=)` then
+  `report = project.check(excluded=)`. `checked.project` is the project, `checked.report` the
+  returned `DeployReport`, `checked.unknown_paths(paths)` is
+  `project.check_run.unknown_paths(paths)`, `checked.startup_project(log_stream=)` is
+  `project.for_startup(log_stream=)`.
+- **composition:** `Project.checks` is `Project.check_run`.
+- **serverless:** `check_triggers` takes a `Project` only.
+- **cli (Python API):** `check_config(config, env, skip)` returns `(project, report)`;
+  `print_report(report, environment, err=)` takes the report.
 - **rest:** `RestRoutes(source)` names its argument `source` (a `Project` or a `CheckRun`)
   instead of `project`.
 

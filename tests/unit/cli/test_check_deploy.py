@@ -223,6 +223,16 @@ class TestCheckDeploy:
         assert result.exit_code == 2
         assert "loom.rest matches no check set" in result.output
 
+    def test_an_invalid_checks_section_is_refused_before_an_unknown_skip_path(
+        self, tmp_path: Path
+    ) -> None:
+        config = _write(tmp_path / "app.yaml", {"app": _SAFE_APP, "checks": {"silence": []}})
+
+        result = runner.invoke(app, ["check", "--deploy", "--skip", "loom.rest", str(config)])
+
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert "the checks section is invalid" in result.stderr
+
     def test_the_report_lists_the_paths_it_checked(self, tmp_path: Path) -> None:
         observability = {"log": {"format": "xml"}}
         config = _write(tmp_path / "app.yaml", {"app": _SAFE_APP, "observability": observability})

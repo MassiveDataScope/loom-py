@@ -9,7 +9,6 @@ import msgspec
 import pytest
 
 from loom.celery.runtime import CeleryRuntime
-from loom.composition.checked import CheckedProject
 from loom.composition.project import Project
 from loom.core.config import ConfigContext, ConfigError, ConfigResolver
 from loom.core.di.installer import ConfiguredInstaller
@@ -145,7 +144,7 @@ class TestInstallerSectionValidation:
         with pytest.raises(ConfigError) as at_startup:
             _bucket(config)
         with pytest.raises(ConfigError) as in_check:
-            CheckedProject.load(config, environment="test", excluded=("app.rest",))
+            Project.as_written(config, environment="test").check(excluded=("app.rest",))
 
         assert str(in_check.value) == str(at_startup.value)
         assert "AcmeStoresInstaller" in str(in_check.value)
@@ -156,7 +155,7 @@ class TestInstallerSectionValidation:
     ) -> None:
         config = project_config(_CONFIGURED, _STORES_SECTION)
 
-        CheckedProject.load(config, environment="test", excluded=("app.rest",))
+        Project.as_written(config, environment="test").check(excluded=("app.rest",))
 
         assert decoded == ["acme-data"]
 
@@ -165,9 +164,9 @@ class TestInstallerSectionValidation:
     ) -> None:
         config = project_config(_PLAIN, "")
 
-        checked = CheckedProject.load(config, environment="test", excluded=("app.rest",))
+        report = Project.as_written(config, environment="test").check(excluded=("app.rest",))
 
-        assert not checked.report.errors
+        assert not report.errors
 
 
 class _Settings(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
@@ -232,9 +231,9 @@ class TestInstallerAbsentSection:
     ) -> None:
         config = project_config(_DEFAULTED, sections)
 
-        checked = CheckedProject.load(config, environment="test", excluded=("app.rest",))
+        report = Project.as_written(config, environment="test").check(excluded=("app.rest",))
 
-        assert not checked.report.errors
+        assert not report.errors
         assert _bucket(config) == AcmeBucket("acme-default", "s3")
 
     def test_an_absent_section_with_a_required_field_names_the_field(
@@ -347,9 +346,9 @@ class TestInstallerSectionWithPlaceholders:
             _CONFIGURED, "acme:\n  stores:\n    bucket: ${secrets:/acme/bucket}\n"
         )
 
-        checked = CheckedProject.load(config, environment="test", excluded=("app.rest",))
+        report = Project.as_written(config, environment="test").check(excluded=("app.rest",))
 
-        assert not checked.report.errors
+        assert not report.errors
 
 
 class TestJobShutdownCheck:
@@ -368,7 +367,7 @@ class TestJobShutdownCheck:
         config = project_config(_PLAIN, f"jobs:\n  shutdown:\n    {shutdown}\n")
 
         with pytest.raises(ConfigError, match="jobs.shutdown"):
-            CheckedProject.load(config, environment="test", excluded=("app.rest",))
+            Project.as_written(config, environment="test").check(excluded=("app.rest",))
 
     def test_check_leaves_a_placeholder_to_start_up(
         self, project_config: Callable[[str, str], str]
@@ -377,9 +376,9 @@ class TestJobShutdownCheck:
             _PLAIN, "jobs:\n  shutdown:\n    mode: wait\n    timeout_s: ${secrets:/jobs/timeout}\n"
         )
 
-        checked = CheckedProject.load(config, environment="test", excluded=("app.rest",))
+        report = Project.as_written(config, environment="test").check(excluded=("app.rest",))
 
-        assert not checked.report.errors
+        assert not report.errors
 
 
 class TestInstallerInheritsAwsSection:
@@ -418,4 +417,4 @@ class TestInstallerInheritsAwsSection:
         )
 
         with pytest.raises(ConfigError, match=r"AcmeSessionsInstaller.*max_attempts"):
-            CheckedProject.load(config, environment="test", excluded=("app.rest",))
+            Project.as_written(config, environment="test").check(excluded=("app.rest",))

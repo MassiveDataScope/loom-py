@@ -284,6 +284,10 @@ def write_project(
     return str(config_path)
 
 
+WriteConfig = Callable[[Mapping[str, object]], str]
+"""The ``write_config`` fixture: write a configuration document, return its path."""
+
+
 class ProjectFactory(Protocol):
     """Write a fixture project in its own directory *name*; see :func:`write_project`."""
 

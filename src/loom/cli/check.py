@@ -25,7 +25,8 @@ from typing import Annotated
 
 import typer
 
-from loom.composition.checked import CheckedProject
+from loom.composition.project import Project
+from loom.core.checks import DeployReport
 from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
 from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
@@ -62,40 +63,46 @@ def check(
         typer.echo("only deploy checks exist: run 'loom check --deploy [config]'.", err=True)
         raise typer.Exit(2)
     try:
-        checked = check_config(config or [], env, tuple(skip or ()))
-        print_report(checked, err=False)
-        check_triggers(checked)
+        project, report = check_config(config or [], env, tuple(skip or ()))
+        print_report(report, project.environment, err=False)
+        check_triggers(project)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
-    if checked.report.errors:
+    if report.errors:
         raise typer.Exit(1)
 
 
-def check_config(config: list[Path], env: str | None, skip: tuple[str, ...]) -> CheckedProject:
-    """Run the deploy checks on *config*: files or directories, merged left to right.
+def check_config(
+    config: list[Path], env: str | None, skip: tuple[str, ...]
+) -> tuple[Project, DeployReport]:
+    """Load *config* as written and run its deploy checks.
 
-    An empty *config* checks the default config directory.
+    *config* holds files or directories, merged left to right; an empty one
+    checks the default config directory.
+
+    Returns:
+        The project as written, and the report of its deploy checks.
 
     Raises:
         ConfigError: When the configuration does not load.
         typer.BadParameter: When a *skip* path matches no check set and no
             declared configuration key.
     """
-    checked = CheckedProject.load(*(str(path) for path in config), environment=env, excluded=skip)
-    unknown = checked.unknown_paths(skip)
+    project = Project.as_written(*(str(path) for path in config), environment=env)
+    report = project.check(excluded=skip)
+    unknown = project.check_run.unknown_paths(skip)
     if unknown:
         raise typer.BadParameter(
             f"{', '.join(unknown)} matches no check set and no declared configuration path",
             param_hint="--skip",
         )
-    return checked
+    return project, report
 
 
-def print_report(checked: CheckedProject, *, err: bool) -> None:
-    """Print the findings of *checked*, to stderr when *err*."""
-    report = checked.report
-    typer.echo(f"environment: {checked.environment}", err=err)
+def print_report(report: DeployReport, environment: Environment, *, err: bool) -> None:
+    """Print the findings of a completed *report*, to stderr when *err*."""
+    typer.echo(f"environment: {environment}", err=err)
     if report.checked:
         typer.echo(f"checked: {', '.join(report.checked)}", err=err)
     if report.skipped:

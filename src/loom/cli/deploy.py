@@ -17,7 +17,7 @@ import msgspec
 import typer
 
 from loom.cli.check import ConfigArgument, EnvOption, SkipOption, check_config, print_report
-from loom.composition.checked import CheckedProject
+from loom.composition.project import Project
 from loom.core.config.errors import ConfigError
 from loom.serverless.aws.lambda_.functions import declared_lambda
 from loom.serverless.aws.lambda_.handler import LambdaRuntime
@@ -39,8 +39,8 @@ def manifest(
 ) -> None:
     """Print the deploy manifest of lambda.functions once the deploy checks pass."""
     try:
-        checked = _passing_deploy_checks(config, env, skip)
-        document = DeployManifest.from_project(checked.project, function)
+        project = _passing_deploy_checks(config, env, skip)
+        document = DeployManifest.from_project(project, function)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
@@ -65,9 +65,9 @@ def verify(
     *function* is refused before anything resolves.
     """
     try:
-        checked = _passing_deploy_checks(config, env, skip)
-        names = list(declared_lambda(checked.config).deployed_functions(function))
-        project = checked.startup_project(log_stream=sys.stderr)
+        written = _passing_deploy_checks(config, env, skip)
+        names = list(declared_lambda(written.config).deployed_functions(function))
+        project = written.for_startup(log_stream=sys.stderr)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
@@ -82,8 +82,8 @@ def verify(
 
 def _passing_deploy_checks(
     config: list[Path] | None, env: str | None, skip: list[str] | None
-) -> CheckedProject:
-    """Run the deploy checks on *config* and print their findings to stderr.
+) -> Project:
+    """Run the deploy checks on *config*, print their findings to stderr, return the project.
 
     Raises:
         typer.Exit: With code 1 when a check of level error fails.
@@ -91,8 +91,8 @@ def _passing_deploy_checks(
             declared configuration key.
         ConfigError: When the configuration does not load.
     """
-    checked = check_config(config or [], env, tuple(skip or ()))
-    print_report(checked, err=True)
-    if checked.report.errors:
+    project, report = check_config(config or [], env, tuple(skip or ()))
+    print_report(report, project.environment, err=True)
+    if report.errors:
         raise typer.Exit(1)
-    return checked
+    return project

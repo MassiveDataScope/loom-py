@@ -45,7 +45,9 @@ class TestRequestObservabilityStack:
             RestDeclaration,
             rest=make(RestConfig, cors=cors),
             auth_config=make(RestAuthConfig),
-            checks=composition_project(ConfigContext.from_dict({"app": {"name": "stack"}})).checks,
+            checks=composition_project(
+                ConfigContext.from_dict({"app": {"name": "stack"}})
+            ).check_run,
             metrics=PrometheusMetrics(
                 make(PrometheusObservabilityConfig, enabled=True), CollectorRegistry()
             ),

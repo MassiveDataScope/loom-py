@@ -305,7 +305,7 @@ class TestPublicWrites:
     ) -> None:
         project = served_project(**document)
 
-        report = project.checks.run(CheckScope.declared_by(project.config))
+        report = project.check_run.run(CheckScope.declared_by(project.config))
 
         assert self._warned(report) == [f"the API answers without credentials on {listed}."]
 
@@ -315,7 +315,7 @@ class TestPublicWrites:
         project = served_project(**{"lambda": _LAMBDA_ORDERS_AND_REFUNDS})
         recipe = LambdaRuntime(function="refunds").recipe(project)
 
-        report = project.checks.run(recipe.check_scope)
+        report = project.check_run.run(recipe.check_scope)
 
         assert report.results == (
             CheckResult(

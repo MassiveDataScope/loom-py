@@ -12,7 +12,6 @@ from loom.rest.selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.functions import EventTrigger, JobsTrigger, declared_lambda
 
 if TYPE_CHECKING:
-    from loom.composition.checked import CheckedProject
     from loom.composition.project import Project
     from loom.core.job.job import Job
 
@@ -44,11 +43,11 @@ def trigger_job(
     return job_type
 
 
-def check_triggers(project: Project | CheckedProject) -> None:
+def check_triggers(project: Project) -> None:
     """Refuse, as startup would, a misdeclared ``lambda`` section or an event trigger's job.
 
     Args:
-        project: The loaded project, or the configuration ``loom check`` loaded as written.
+        project: The loaded project, or the one ``loom check`` loaded as written.
 
     Raises:
         ConfigError: When ``lambda.functions`` is misdeclared, the jobs

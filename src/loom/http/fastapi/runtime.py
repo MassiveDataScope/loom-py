@@ -546,7 +546,7 @@ class RestDeclaration:
             name=project.app.name,
             rest=rest_cfg,
             auth_config=auth_cfg,
-            checks=project.checks,
+            checks=project.check_run,
             metrics=metrics,
             routes=routes.select_routes(select_interfaces),
             sql_config=sql_config,
