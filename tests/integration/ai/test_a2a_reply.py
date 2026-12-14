@@ -163,18 +163,50 @@ class TestRemoteTransportError:
 
 
 class TestRemoteAgent:
-    async def test_rejects_a_card_without_the_granted_skill(self) -> None:
+    @pytest.mark.parametrize(
+        ("include", "exclude", "skills", "message"),
+        [
+            pytest.param(
+                ("forecast",),
+                (),
+                (CANARY,),
+                "the card advertises nothing matching the granted skills: forecast",
+                id="include-unmatched",
+            ),
+            pytest.param(
+                (),
+                ("*",),
+                ("pricing", "forecast"),
+                "the card advertises no skill matching the granted filter",
+                id="exclude-all",
+            ),
+        ],
+    )
+    async def test_rejects_a_card_without_a_granted_skill(
+        self,
+        include: tuple[str, ...],
+        exclude: tuple[str, ...],
+        skills: tuple[str, ...],
+        message: str,
+    ) -> None:
         agent = make(
             RemoteAgent,
-            capability=a2a_capability(include=("forecast",)),
-            transport=A2AStub(skills=(CANARY,)).transport(),
+            capability=a2a_capability(include=include, exclude=exclude),
+            transport=A2AStub(skills=skills).transport(),
         )
 
         with pytest.raises(ConfigError) as failure:
             async with agent.session():
                 pass
 
-        assert (
-            str(failure.value)
-            == "the card advertises nothing matching the granted skills: forecast"
+        assert str(failure.value) == message
+
+    async def test_accepts_a_card_when_a_granted_glob_selects_a_subset(self) -> None:
+        agent = make(
+            RemoteAgent,
+            capability=a2a_capability(include=("forecast_*",)),
+            transport=A2AStub(skills=("forecast_eu", "pricing")).transport(),
         )
+
+        async with agent.session() as session:
+            assert session is not None

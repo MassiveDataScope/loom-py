@@ -88,11 +88,17 @@ def a2a_capability(
     agent: str = REMOTE_AGENT,
     url: str = REMOTE_URL,
     include: tuple[str, ...] = (),
+    exclude: tuple[str, ...] = (),
     headers_ref: Secret | None = None,
 ) -> CompiledA2ACapability:
     """Compile-equivalent grant of one registered remote agent."""
     return make(
-        CompiledA2ACapability, agent=agent, url=url, include=include, headers_ref=headers_ref
+        CompiledA2ACapability,
+        agent=agent,
+        url=url,
+        include=include,
+        exclude=exclude,
+        headers_ref=headers_ref,
     )
 
 
