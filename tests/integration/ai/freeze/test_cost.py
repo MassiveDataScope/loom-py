@@ -71,6 +71,9 @@ from tests.integration.ai.freeze.test_lambda import (  # noqa: E402
     _write_project,
 )
 from tests.integration.ai.freeze.test_lambda import _isolated as _isolated  # noqa: E402
+from tests.integration.ai.freeze.test_lambda import (  # noqa: E402
+    stream_reconnect_deferred as stream_reconnect_deferred,
+)
 from tests.integration.ai.freeze.test_lambda import world as world  # noqa: E402
 
 pytestmark = [
@@ -155,6 +158,7 @@ class TestRowWarmInvocation:
 class TestRowThawSessionStillValid:
     """First call after a thaw (gap > 5 s), session valid: only the call; 1 TCP (eviction)."""
 
+    @pytest.mark.usefixtures("stream_reconnect_deferred")
     @_PATHS
     @_TRIGGERS
     @_ERAS
