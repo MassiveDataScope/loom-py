@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
 from loom_devtools.cli import app
+from loom_devtools.index.reader import IndexSchemaError
 
 runner = CliRunner()
 
@@ -27,13 +29,27 @@ class TestDevtoolsCommand:
         assert "mcp" in result.stdout
         assert "install" in result.stdout
 
-    @pytest.mark.parametrize("command", ["mcp", "install"])
-    def test_a_command_still_to_come_says_so_and_fails(self, command: str) -> None:
-        result = runner.invoke(app, [command])
+    def test_a_command_still_to_come_says_so_and_fails(self) -> None:
+        result = runner.invoke(app, ["install"])
 
         assert (result.exit_code, result.stderr) == (
             1,
-            f"loom devtools {command} is not implemented yet\n",
+            "loom devtools install is not implemented yet\n",
+        )
+
+    def test_mcp_without_a_readable_index_says_why_and_fails(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def serve_without_index(workdir: Path) -> None:
+            raise IndexSchemaError("the index has schema version 0")
+
+        monkeypatch.setattr("loom_devtools.server.serve", serve_without_index)
+
+        result = runner.invoke(app, ["mcp"])
+
+        assert (result.exit_code, result.stderr) == (
+            1,
+            "loom devtools mcp: the index has schema version 0\n",
         )
 
     def test_importing_the_commands_does_not_import_mcp(self) -> None:

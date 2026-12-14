@@ -54,9 +54,15 @@ anything. So the first option of the plan stands, and the second one
 (`uv pip install -e devtools` plus a hashed `requirements-dev.txt`) is not
 needed.
 
-One consequence: for the same reason, the version an editable install reports
-can lag a few commits behind `git describe`. Run `uv sync --reinstall-package
-loom-kernel --reinstall-package loom-devtools` when it matters.
+The metadata of loom-devtools is dynamic: its version comes from `git
+describe` and its dependencies from `hatch_build.py`. So `[tool.uv]
+cache-keys` lists `pyproject.toml`, `hatch_build.py` and the git commit and
+tags, and uv rebuilds it when any of them changes. After an empty commit,
+`uv sync` reinstalls loom-devtools with the new `.devN` by itself.
+
+The root project sets no such keys, so the version the editable loom-kernel
+reports can lag a few commits behind `git describe`. Run `uv sync
+--reinstall-package loom-kernel` when it matters.
 
 ## Packaging
 

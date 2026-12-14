@@ -65,6 +65,8 @@ class TestLoomPinHook:
             "mcp>=2.3,<3",
             "pydantic>=2",
             "packaging",
+            "anyio>=4.9,<5",
+            "msgspec>=0.18,<1.0",
         ]
 
 

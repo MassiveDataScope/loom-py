@@ -67,6 +67,15 @@ only-include = [
 [tool.hatch.build.targets.sdist.force-include]
 "../LICENSE" = "LICENSE"
 
+# The version comes from git describe and the dependencies from hatch_build.py:
+# uv rebuilds the metadata when either changes, not only pyproject.toml.
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "hatch_build.py" },
+    { git = { commit = true, tags = true } },
+]
+
 [tool.uv.sources]
 loom-kernel = { path = "..", editable = true }
 

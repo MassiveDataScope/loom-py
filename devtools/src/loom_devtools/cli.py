@@ -7,6 +7,8 @@ the MCP SDK and the server load inside the command that serves them.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import typer
 
 app = typer.Typer(
@@ -17,8 +19,15 @@ app = typer.Typer(
 
 @app.command("mcp")
 def serve_mcp() -> None:
-    """Serve the loom-devtools MCP server over stdio."""
-    _refuse_until_implemented("mcp")
+    """Serve the loom-devtools MCP server over stdio, for the project in this directory."""
+    from loom_devtools.index.reader import DevtoolsIndexError
+    from loom_devtools.server import serve
+
+    try:
+        serve(Path.cwd())
+    except DevtoolsIndexError as exc:
+        typer.echo(f"loom devtools mcp: {exc}", err=True)
+        raise typer.Exit(1) from exc
 
 
 @app.command("install")

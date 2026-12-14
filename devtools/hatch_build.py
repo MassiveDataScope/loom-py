@@ -19,7 +19,13 @@ from hatchling.metadata.plugin.interface import MetadataHookInterface
 
 INDEX: Final = Path("src/loom_devtools/data/loom-index.db")
 SCHEMA: Final = Path("src/loom_devtools/index/schema.py")
-RUNTIME_DEPENDENCIES: Final = ("mcp>=2.3,<3", "pydantic>=2", "packaging")
+RUNTIME_DEPENDENCIES: Final = (
+    "mcp>=2.3,<3",
+    "pydantic>=2",
+    "packaging",
+    "anyio>=4.9,<5",
+    "msgspec>=0.18,<1.0",
+)
 
 
 class IndexArtifactError(Exception):
