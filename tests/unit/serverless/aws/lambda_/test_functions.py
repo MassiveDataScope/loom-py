@@ -13,9 +13,9 @@ from loom.serverless.aws.lambda_ import S3Object
 from loom.serverless.aws.lambda_.functions import (
     EventTrigger,
     JobsTrigger,
+    LambdaConfig,
     LambdaFunction,
     TriggerIdentity,
-    declared_lambda,
 )
 from loom.serverless.aws.lambda_.trigger_jobs import trigger_job
 
@@ -23,15 +23,6 @@ pytestmark = pytest.mark.timeout(5)
 
 
 _SYSTEM = TriggerIdentity(subject="svc:test")
-
-
-def _declared(trigger: dict[str, Any]) -> LambdaFunction:
-    config = ConfigContext.from_dict({"lambda": {"functions": {"worker": {"trigger": trigger}}}})
-    return declared_lambda(config).functions["worker"]
-
-
-def _jobs(**knobs: Any) -> dict[str, Any]:
-    return {"source": "jobs", "queue": {"name": "orders", **knobs}}
 
 
 class _Arrived(S3Object, frozen=True, kw_only=True):
@@ -54,13 +45,24 @@ class _Required(Job[None]):
 
 
 class TestFunctionDeclarations:
+    @staticmethod
+    def _declared(trigger: dict[str, Any]) -> LambdaFunction:
+        config = ConfigContext.from_dict(
+            {"lambda": {"functions": {"worker": {"trigger": trigger}}}}
+        )
+        return LambdaConfig.declared_in(config).functions["worker"]
+
+    @staticmethod
+    def _jobs(**knobs: Any) -> dict[str, Any]:
+        return {"source": "jobs", "queue": {"name": "orders", **knobs}}
+
     def test_a_jobs_function_declares_its_event_source_mapping(self) -> None:
         knobs = {
             "batch_size": 10000,
             "batching_window_s": 300,
             "max_concurrency": 1000,
         }
-        function = _declared(_jobs(**knobs))
+        function = self._declared(self._jobs(**knobs))
 
         assert isinstance(function.trigger, JobsTrigger)
         assert function.trigger.queue is not None
@@ -69,22 +71,22 @@ class TestFunctionDeclarations:
 
     @pytest.mark.parametrize("value", [True, False])
     def test_batch_item_failures_are_not_a_setting_of_the_mapping(self, value: bool) -> None:
-        document = _jobs(batching_window_s=1, report_batch_item_failures=value)
+        document = self._jobs(batching_window_s=1, report_batch_item_failures=value)
 
         with pytest.raises(ConfigError, match="unknown field `report_batch_item_failures`"):
-            _declared(document)
+            self._declared(document)
 
     def test_a_jobs_function_without_a_queue_block_is_refused_naming_the_function(self) -> None:
         with pytest.raises(
             ConfigError, match=r"lambda\.functions\.worker\.trigger: a jobs function must declare"
         ):
-            _declared({"source": "jobs"})
+            self._declared({"source": "jobs"})
 
     def test_a_queue_block_without_a_name_is_refused(self) -> None:
         with pytest.raises(
             ConfigError, match=r"missing required field `name` - at `.*trigger\.queue`"
         ):
-            _declared({"source": "jobs", "queue": {"batch_size": 5}})
+            self._declared({"source": "jobs", "queue": {"batch_size": 5}})
 
     @pytest.mark.parametrize(
         ("knob", "value"),
@@ -98,10 +100,10 @@ class TestFunctionDeclarations:
         ],
     )
     def test_an_out_of_range_setting_is_refused(self, knob: str, value: object) -> None:
-        document = _jobs(**{"batching_window_s": 1, knob: value})
+        document = self._jobs(**{"batching_window_s": 1, knob: value})
 
         with pytest.raises(ConfigError, match=knob):
-            _declared(document)
+            self._declared(document)
 
     @pytest.mark.parametrize(
         ("knob", "value"),
@@ -117,18 +119,18 @@ class TestFunctionDeclarations:
     ) -> None:
         trigger = {"source": "http", "interfaces": ["ItemInterface"], knob: value}
         with pytest.raises(ConfigError, match=f"unknown field `{knob}`"):
-            _declared(trigger)
+            self._declared(trigger)
 
     @pytest.mark.parametrize(("window", "refused"), [(None, True), (0, True), (1, False)])
     def test_a_batch_over_ten_needs_a_batching_window(
         self, window: int | None, refused: bool
     ) -> None:
-        trigger = _jobs(batch_size=11, batching_window_s=window)
+        trigger = self._jobs(batch_size=11, batching_window_s=window)
         if refused:
             with pytest.raises(ConfigError, match="needs batching_window_s >= 1"):
-                _declared(trigger)
+                self._declared(trigger)
         else:
-            declared = _declared(trigger).trigger
+            declared = self._declared(trigger).trigger
             assert isinstance(declared, JobsTrigger)
             assert declared.queue is not None
             assert declared.queue.batch_size == 11
@@ -141,7 +143,7 @@ class TestFunctionDeclarations:
             "attributes": {"tenant": "acme"},
         }
 
-        trigger = _declared(
+        trigger = self._declared(
             {"source": source, "job": "ImportInvoice", "identity": identity}
         ).trigger
 
@@ -157,7 +159,7 @@ class TestFunctionDeclarations:
         with pytest.raises(
             ConfigError, match=r"unknown field `sqs` - at `\$\.functions\[\.\.\.\]`"
         ):
-            declared_lambda(config)
+            LambdaConfig.declared_in(config)
 
     def test_two_functions_consuming_one_queue_are_refused(self) -> None:
         functions = {
@@ -176,7 +178,7 @@ class TestFunctionDeclarations:
         with pytest.raises(
             ConfigError, match=r"queue 'jobs' is served by both .*worker and .*alerts"
         ):
-            declared_lambda(config)
+            LambdaConfig.declared_in(config)
 
     @pytest.mark.parametrize(
         ("trigger", "message"),
@@ -254,7 +256,7 @@ class TestFunctionDeclarations:
         self, trigger: dict[str, Any], message: str
     ) -> None:
         with pytest.raises(ConfigError, match=message):
-            _declared(trigger)
+            self._declared(trigger)
 
     @pytest.mark.parametrize(
         "trigger",
@@ -268,7 +270,9 @@ class TestFunctionDeclarations:
     )
     def test_a_trigger_job_and_identity_are_literal(self, trigger: dict[str, Any]) -> None:
         with pytest.raises(ConfigError, match="written as values, not placeholders"):
-            _declared({"source": "eventbridge", "identity": {"subject": "svc:test"}, **trigger})
+            self._declared(
+                {"source": "eventbridge", "identity": {"subject": "svc:test"}, **trigger}
+            )
 
     def test_a_trigger_job_with_an_input_and_no_required_parameter_is_accepted(self) -> None:
         jobs = {"_NoInput": _NoInput, "_Import": _Import}

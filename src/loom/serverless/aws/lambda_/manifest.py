@@ -15,6 +15,7 @@ import msgspec
 
 from loom.composition.project import Project
 from loom.core.config import ConfigError
+from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.config.resolver import fetched_name, referenced
@@ -26,15 +27,15 @@ from loom.serverless.aws.lambda_.functions import (
     EventTrigger,
     HttpTrigger,
     JobsTrigger,
+    LambdaConfig,
     LambdaFunction,
     SnsTrigger,
-    declared_lambda,
     source_of,
 )
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
 from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
 
-MANIFEST_VERSION: Final = 3
+MANIFEST_VERSION: Final = 4
 """Version of the manifest's schema; a change a consumer must handle bumps it."""
 
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
@@ -86,7 +87,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
                 selection is invalid (reported against its function).
         """
         ctx = project.config
-        declared = declared_lambda(ctx)
+        declared = LambdaConfig.declared_in(ctx)
         handler = _literal("lambda.handler", declared.handler)
         if not _HANDLER.fullmatch(handler):
             raise ConfigError(f"lambda.handler {handler!r} must be 'module.attribute'")
@@ -97,7 +98,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         for queue, config in queues.items():
             _literal(f"sqs.queues.{queue}.url", config.url)
         check_triggers(project)
-        builder = _ManifestBuilder(project, declared.functions, queues)
+        builder = _ManifestBuilder(project, declared, queues)
         return cls(
             manifest_version=MANIFEST_VERSION,
             environment=str(project.environment),
@@ -122,13 +123,13 @@ class _ManifestBuilder:
     def __init__(
         self,
         project: Project,
-        functions: Mapping[str, LambdaFunction],
+        declared: LambdaConfig,
         queues: Mapping[str, QueueConfig],
     ) -> None:
         from loom.rest.discovery import RestRoutes
 
         self._project = project
-        self._functions = functions
+        self._declared = declared
         self._document = project.config.document()
         self._queues = queues
         with UncomposableDeclaration.at("app.rest declarations"):
@@ -204,12 +205,12 @@ class _ManifestBuilder:
         }
 
     def _http_event(self, name: str) -> dict[str, Any]:
-        """Publish the routes and authentication the HTTP function serves.
+        """Publish the routes and masked authentication the HTTP function serves.
 
         Each route says whether it is ``public``, as its declaration does, so a
         gateway authorizer can skip it.
         """
-        served = HttpFunction.from_config(self._project.config, name, self._functions)
+        served = HttpFunction.from_config(self._project.config, name, self._declared)
         published = self._routes.select_routes(served.select).published_routes
         routes = sorted(published, key=lambda keyed: (keyed.key.full_path, keyed.key.method))
         return {
@@ -221,7 +222,7 @@ class _ManifestBuilder:
                 }
                 for keyed in routes
             ],
-            "auth": self._project.config.raw(served.auth_section or "app.rest.auth"),
+            "auth": dump_config(served.written_auth(self._project.config)),
         }
 
     def _references(self, name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:

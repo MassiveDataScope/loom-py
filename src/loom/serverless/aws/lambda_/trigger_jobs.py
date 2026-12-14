@@ -9,7 +9,7 @@ from loom.core.config import ConfigError
 from loom.core.engine.signature import ExecuteSignature
 from loom.core.use_case.markers import marks_input
 from loom.rest.selection import UncomposableDeclaration
-from loom.serverless.aws.lambda_.functions import EventTrigger, JobsTrigger, declared_lambda
+from loom.serverless.aws.lambda_.functions import EventTrigger, JobsTrigger, LambdaConfig
 
 if TYPE_CHECKING:
     from loom.composition.project import Project
@@ -54,7 +54,7 @@ def check_triggers(project: Project) -> None:
             cannot be discovered, or :func:`trigger_job` refuses one; an
             :class:`UncomposableDeclaration` when a job does not compile.
     """
-    functions = declared_lambda(project.config).functions
+    functions = LambdaConfig.declared_in(project.config).functions
     events = {
         name: function.trigger
         for name, function in functions.items()

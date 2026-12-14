@@ -8,13 +8,15 @@ import warnings
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
-from loom.core.config import ConfigContext, ConfigError
+from loom.core.config import ConfigContext, ConfigError, ConfigSection
+from loom.core.config.loader import convert_section
+from loom.core.errors import InvalidType, InvalidValue
+from loom.core.model.redaction import RedactedMap
 from loom.rest.discovery import RestRoutes
 from loom.serverless.aws.lambda_.functions import (
     HttpTrigger,
+    LambdaConfig,
     LambdaFunction,
-    declared_lambda,
-    named_function,
     source_of,
 )
 
@@ -25,22 +27,48 @@ if TYPE_CHECKING:
 _SECTION = "lambda.functions"
 
 
-@dataclasses.dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True, kw_only=True)
 class HttpFunction:
     """What an HTTP function changes in the REST composition; nothing by default."""
 
-    auth_section: str | None = None
+    name: str | None = None
+    auth: RedactedMap | None = None
     select: InterfaceSelector | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse an unwrapped auth value or an override without a function name."""
+        if self.auth is None:
+            return
+        if not isinstance(self.auth, RedactedMap):
+            raise InvalidType("auth must be RedactedMap")
+        if not self.name:
+            raise InvalidValue("auth override requires a function name")
+
+    @property
+    def auth_section(self) -> str | None:
+        """Return the configuration path of the function's override, if declared."""
+        return None if self.auth is None else f"{_SECTION}.{self.name}.trigger.auth"
+
+    def written_auth(self, ctx: ConfigContext) -> RedactedMap | None:
+        """Return the effective auth as written, preserving an explicit empty override."""
+        if self.auth is not None:
+            return self.auth
+        section = ConfigSection.APP_REST_AUTH.value
+        written = ctx.raw(section)
+        if written is None:
+            return None
+        return convert_section(written, section, RedactedMap)
 
     @classmethod
     def from_config(
         cls,
         ctx: ConfigContext,
         name: str | None,
-        functions: Mapping[str, LambdaFunction] | None = None,
+        declared: LambdaConfig | None = None,
     ) -> HttpFunction:
-        """The authentication and interfaces of the HTTP function *name*, of *functions* if decoded.
+        """The authentication and interfaces of the HTTP function *name*.
 
+        Reuse *declared* when it has already been decoded.
         Every interface, with ``app.rest.auth``, when *name* is ``None``.
 
         Raises:
@@ -49,15 +77,16 @@ class HttpFunction:
         """
         if name is None:
             return cls()
-        functions = declared_lambda(ctx).functions if functions is None else functions
-        trigger = named_function(functions, name).trigger
+        declared = LambdaConfig.declared_in(ctx) if declared is None else declared
+        trigger = declared.named_function(name).trigger
         if not isinstance(trigger, HttpTrigger):
             raise ConfigError(
                 f"{_SECTION}.{name} is a {source_of(trigger)} function, not an http one"
             )
         return cls(
-            auth_section=None if trigger.auth is None else f"{_SECTION}.{name}.trigger.auth",
-            select=functools.partial(cls._served_by, functions, name),
+            name=name,
+            auth=trigger.auth,
+            select=functools.partial(cls._served_by, declared.functions, name),
         )
 
     @classmethod

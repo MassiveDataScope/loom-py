@@ -19,7 +19,7 @@ import typer
 from loom.cli.check import ConfigArgument, EnvOption, SkipOption, check_config, print_report
 from loom.composition.project import Project
 from loom.core.config.errors import ConfigError
-from loom.serverless.aws.lambda_.functions import declared_lambda
+from loom.serverless.aws.lambda_.functions import LambdaConfig
 from loom.serverless.aws.lambda_.handler import LambdaRuntime
 from loom.serverless.aws.lambda_.manifest import DeployManifest
 
@@ -66,7 +66,7 @@ def verify(
     """
     try:
         written = _passing_deploy_checks(config, env, skip)
-        names = list(declared_lambda(written.config).deployed_functions(function))
+        names = list(LambdaConfig.declared_in(written.config).deployed_functions(function))
         project = written.for_startup(log_stream=sys.stderr)
     except ConfigError as exc:
         typer.echo(str(exc), err=True)

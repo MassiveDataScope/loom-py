@@ -4,6 +4,22 @@
 
 ## 💥 Breaking
 
+- **serverless:** Lambda deploy manifests use schema v4. HTTP `event.auth` masks
+  only non-null values under secret-named keys such as `secret` and
+  `secret_path`. All other entries are published as written. A literal
+  `secret_path` path or URI is masked. Only names from `${secrets:...}` and
+  `${ssm:...}` are listed in `secrets` and `ssm_parameters`.
+  Null auth is absent, non-null scalar auth is refused, and null secret
+  entries stay null. Remove a blank `secret` written beside `secret_path`.
+  A blank secret entry in any `trigger.auth` stops every function of the
+  deployment at start-up. Manifest generation also refuses blank inherited
+  `app.rest.auth` secret entries.
+  `HttpTrigger.auth` and `HttpFunction.auth` require a `RedactedMap` or `None`.
+  Use `dump_config` to serialize a `LambdaConfig` with trigger auth. Native
+  msgspec JSON and builtin encoders raise `TypeError`. `HttpFunction` takes
+  keyword arguments only, requires a function name for an auth override,
+  and derives `auth_section` from that name.
+
 - **a2a:** the inbound endpoint serves A2A 0.3.
 
   1. Agent cards advertise `protocolVersion: "0.3.0"`. A2A SDK 1.x clients select the 0.3 transport.

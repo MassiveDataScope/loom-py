@@ -54,11 +54,11 @@ The manifest refuses a configuration that does not declare these keys, a
 handler or queue URL given by a placeholder, a function whose key is not a
 Python identifier, and an event trigger whose job startup would refuse.
 
-## Schema (`manifest_version: 3`)
+## Schema (`manifest_version: 4`)
 
 ```json
 {
-  "manifest_version": 3,
+  "manifest_version": 4,
   "environment": "production",
   "handler": "entry.handler",
   "code_path": "src",
@@ -109,7 +109,7 @@ Python identifier, and an event trigger whose job startup would refuse.
           {"method": "POST", "path": "/orders/", "public": false},
           {"method": "GET", "path": "/orders/{order_id}", "public": true}
         ],
-        "auth": {"jwt": {"secret_path": "${secrets:/shop/jwt.path}"}}
+        "auth": {"jwt": {"secret_path": "***"}}
       },
       "secrets": ["/shop/jwt"],
       "ssm_parameters": ["/shop/db-url"]
@@ -140,7 +140,7 @@ Python identifier, and an event trigger whose job startup would refuse.
 | `queues` | `sqs.queues` as written, each as `{url, abandoned}` (`dead_letter` by default): the queues the application may send jobs to. A `dead_letter` queue needs a dead-letter queue, whose `RedrivePolicy` a consuming function reads at Init. |
 | `source`, `via` | The trigger's `source`, and `sqs` for an event trigger with a `queue:` block, else `null`. |
 | `event.routes` (http) | Each route of the function's interfaces, prefix included, as startup composes them: Python interfaces from `app.packages`, YAML ones from `app.rest.interfaces`, `app.rest.disable_routes` applied. `public` is whether the route is declared `public`, served without credentials; an authorizer in front of the function can skip it. A `disable_routes` entry that matches no route is refused, as at startup. Each function's routes are listed without checking the store's repository capabilities; composing the function checks them. |
-| `event.auth` (http) | The trigger's `auth`, or else `app.rest.auth`, as written. |
+| `event.auth` (http) | The trigger's `auth`, or else `app.rest.auth`. Only non-null values under secret-named keys such as `secret` and `secret_path` are masked as `***`. All other entries are published as written. An explicit `{}` stays empty. |
 | `event` (jobs, queued) | `queue` (the block's `name`) and the event source mapping settings of the trigger's `queue:` block. `report_batch_item_failures` is always `true`: the mapping must enable `ReportBatchItemFailures`. `dead_letter_required: true`: the queue needs a dead-letter queue, where messages that keep failing end. `app.packages` must list the package that holds the job. An event trigger adds its `job` and `identity`; an sns one `raw_message_delivery: false`, which its subscription must keep. |
 | `event` (direct) | The `job`, the system `identity` it runs as (required) and `on_failure`: the asynchronous invocation's `maximum_retry_attempts` and `maximum_event_age_s`, defaults applied. Its presence means the deployment must configure an on-failure destination, where a failed event goes. |
 | `secrets`, `ssm_parameters` | The secret and parameter names the function resolves: those of every `${secrets:...}` and `${ssm:...}` placeholder of the configuration, except the other functions' sections. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. A function running jobs lists those of `app.rest.auth` too: it resolves the whole `app` section. |
@@ -148,8 +148,16 @@ Python identifier, and an event trigger whose job startup would refuse.
 The deployment sets `LOOM_ENV` to `environment` and `LOOM__APP__ENTRY` to
 the function's key.
 
-The manifest never contains the value of a secret, a parameter or a
-variable: it reads the configuration as written and calls no resolver.
+The manifest reads the configuration as written and calls no resolver.
+A literal `secret_path` path or URI is masked in `event.auth`. The reference
+lists carry only names from `${secrets:...}` and `${ssm:...}` placeholders.
+
+Null auth means absent. A null trigger override inherits `app.rest.auth`,
+and the manifest emits `null` if both are absent. A non-null scalar auth
+section is refused. Null secret entries stay null. Remove a blank `secret`
+written beside `secret_path`. A blank secret entry in any `trigger.auth`
+stops every function of the deployment at start-up.
+
 Surrounding spaces and one pair of quotes are dropped from a key, as the
 resolver receives it. A placeholder nested inside a `secrets` or `ssm` key
 cannot be named, so the command refuses it, and so it refuses a name holding
@@ -161,6 +169,8 @@ A change that a consumer must handle increases `manifest_version`: a field
 removed or renamed, or a value that changes meaning. A new field does not.
 Version 2 replaced the event's `type` (`http`, `sqs`) with each function's
 `source` and `via`, and added the event triggers.
+Version 4 masks secret entries in `event.auth` and keeps reference names in
+`secrets` and `ssm_parameters`.
 
 ## How a deployment tool uses it
 

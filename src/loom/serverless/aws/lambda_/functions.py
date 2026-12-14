@@ -10,8 +10,8 @@ declares for each event, invoked directly or through a ``queue``.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
-from typing import Annotated, Any
+from collections.abc import Iterator
+from typing import Annotated
 
 import msgspec
 
@@ -19,6 +19,8 @@ from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import convert_section
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX
+from loom.core.model import LoomFrozenStruct
+from loom.core.model.redaction import RedactedMap
 
 _SECTION = "lambda.functions"
 _RETRIES = ("maximum_retry_attempts", "maximum_event_age_s")
@@ -29,7 +31,7 @@ DEFAULT_MAXIMUM_EVENT_AGE_S = 21600
 
 
 class HttpTrigger(
-    msgspec.Struct,
+    LoomFrozenStruct,
     frozen=True,
     kw_only=True,
     forbid_unknown_fields=True,
@@ -42,7 +44,11 @@ class HttpTrigger(
     """
 
     interfaces: Annotated[tuple[str, ...], msgspec.Meta(min_length=1)]
-    auth: dict[str, Any] | None = None
+    auth: RedactedMap | None = None
+
+    def served(self, _where: str) -> list[str]:
+        """The interfaces that only this trigger of the deployment may serve."""
+        return [repr(interface) for interface in self.interfaces]
 
 
 class QueueMapping(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -58,6 +64,15 @@ class QueueMapping(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
     batching_window_s: Annotated[int, msgspec.Meta(ge=0, le=300)] | None = None
     max_concurrency: Annotated[int, msgspec.Meta(ge=2, le=1000)] | None = None
 
+    def served(self, where: str) -> list[str]:
+        """The exclusive queue resource, after validating batching settings at *where*."""
+        self._check_batching(where)
+        return [f"queue {self.name!r}"]
+
+    def _check_batching(self, where: str) -> None:
+        if (self.batch_size or 0) > 10 and not self.batching_window_s:
+            raise ConfigError(f"{where}.queue.batch_size over 10 needs batching_window_s >= 1")
+
 
 class JobsTrigger(
     msgspec.Struct,
@@ -71,6 +86,15 @@ class JobsTrigger(
 
     queue: QueueMapping | None = None
     """The queue it consumes; ``None`` is refused when the configuration loads."""
+
+    def served(self, where: str) -> list[str]:
+        """The queue this trigger serves, required at *where*."""
+        if self.queue is None:
+            raise ConfigError(
+                f"{where}: a jobs function must declare trigger.queue, "
+                "the sqs.queues entry it consumes"
+            )
+        return self.queue.served(where)
 
 
 class TriggerIdentity(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -119,6 +143,42 @@ class EventTrigger(
             yield name
             yield value
 
+    def served(self, where: str) -> list[str]:
+        """The exclusive resources this trigger serves, after validation at *where*."""
+        self._check_event_trigger(where)
+        return [] if self.queue is None else self.queue.served(where)
+
+    def _check_event_trigger(self, where: str) -> None:
+        self._refuse_retries_when_queued(where)
+        self._refuse_placeholders(where)
+        self._refuse_reserved_attributes(where)
+
+    def _refuse_retries_when_queued(self, where: str) -> None:
+        """Lambda's retry settings belong to a direct trigger; SQS retries a queued one."""
+        if not self.is_queued:
+            return
+        for key in _RETRIES:
+            if getattr(self, key) is not None:
+                raise ConfigError(f"{where}.{key} applies to a direct trigger only")
+
+    def _refuse_placeholders(self, where: str) -> None:
+        """The job and the identity are fixed values, never resolved from the environment."""
+        if any(INTERPOLATION in value for value in self.written_values()):
+            raise ConfigError(
+                f"{where}: job and identity must be written as values, not placeholders"
+            )
+
+    def _refuse_reserved_attributes(self, where: str) -> None:
+        """Only loom writes an attribute under its reserved prefix, such as the delegated actor."""
+        reserved = sorted(
+            n for n in self.identity.attributes if n.startswith(RESERVED_ATTRIBUTE_PREFIX)
+        )
+        if reserved:
+            raise ConfigError(
+                f"{where}.identity.attributes: {', '.join(reserved)} is reserved to loom "
+                f"(the {RESERVED_ATTRIBUTE_PREFIX} prefix)"
+            )
+
 
 class EventBridgeTrigger(EventTrigger, frozen=True, kw_only=True, tag="eventbridge"):
     """An EventBridge rule's events: the job's payload is each event's ``detail``."""
@@ -160,128 +220,70 @@ class LambdaConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
         if not self.functions:
             raise ConfigError(f"{_SECTION} declares no function to deploy")
         if function is not None:
-            return {function: named_function(self.functions, function)}
+            return {function: self.named_function(function)}
         return {name: self.functions[name] for name in sorted(self.functions)}
+
+    @classmethod
+    def declared_in(cls, ctx: ConfigContext) -> LambdaConfig:
+        """Decode ``lambda`` as written and refuse a function or an interface declared twice over.
+
+        Raises:
+            ConfigError: When a function declares a key outside ``trigger`` or
+                one of another source, a queued trigger a retry key, a
+                placeholder in its ``job`` or ``identity``, a ``batch_size``
+                over 10 without a ``batching_window_s``, or an interface or a
+                queue another function serves.
+        """
+        config = cls._unresolved(ctx)
+        owners: dict[str, str] = {}
+        for name, function in config.functions.items():
+            for item in function.trigger.served(f"{_SECTION}.{name}.trigger"):
+                owner = owners.setdefault(item, name)
+                if owner != name:
+                    raise ConfigError(
+                        f"{item} is served by both {_SECTION}.{owner} and {_SECTION}.{name}"
+                    )
+        return config
+
+    @classmethod
+    def _unresolved(cls, ctx: ConfigContext) -> LambdaConfig:
+        """``lambda`` as written: another function's ``auth`` may name secrets this one cannot read.
+
+        Only the function served resolves its own ``auth``, through its section path.
+        """
+        raw = ctx.raw(ConfigSection.LAMBDA)
+        if raw is None:
+            return cls()
+        return convert_section(raw, ConfigSection.LAMBDA, cls)
+
+    def served_trigger(
+        self, function: str | None, entry: str | None
+    ) -> tuple[str | None, Trigger | None]:
+        """The function served and its trigger: *function*, else the one *entry* names.
+
+        ``(None, None)`` when neither names a declared function: HTTP, every interface.
+
+        Raises:
+            ConfigError: When *function* names no declared function.
+        """
+        name = function if function is not None or entry not in self.functions else entry
+        if name is None:
+            return None, None
+        return name, self.named_function(name).trigger
+
+    def named_function(self, name: str) -> LambdaFunction:
+        """The function *name* declared in this configuration.
+
+        Raises:
+            ConfigError: When no function is called *name*.
+        """
+        function = self.functions.get(name)
+        if function is None:
+            declared = ", ".join(self.functions) or "none"
+            raise ConfigError(f"{_SECTION} declares no function {name!r} (declared: {declared})")
+        return function
 
 
 def source_of(trigger: msgspec.Struct) -> str:
     """The ``source`` *trigger* declares: its tag in the union."""
     return str(type(trigger).__struct_config__.tag)
-
-
-def declared_lambda(ctx: ConfigContext) -> LambdaConfig:
-    """Decode ``lambda`` as written and refuse a function or an interface declared twice over.
-
-    Raises:
-        ConfigError: When a function declares a key outside ``trigger`` or
-            one of another source, a queued trigger a retry key, a
-            placeholder in its ``job`` or ``identity``, a ``batch_size``
-            over 10 without a ``batching_window_s``, or an interface or a
-            queue another function serves.
-    """
-    config = _unresolved(ctx)
-    owners: dict[str, str] = {}
-    for name, function in config.functions.items():
-        for item in _served(f"{_SECTION}.{name}.trigger", function.trigger):
-            owner = owners.setdefault(item, name)
-            if owner != name:
-                raise ConfigError(
-                    f"{item} is served by both {_SECTION}.{owner} and {_SECTION}.{name}"
-                )
-    return config
-
-
-def _served(where: str, trigger: Trigger) -> list[str]:
-    """What *trigger* serves, which no other function may: its interfaces or its queue."""
-    if isinstance(trigger, HttpTrigger):
-        return [repr(interface) for interface in trigger.interfaces]
-    if isinstance(trigger, EventTrigger):
-        _check_event_trigger(where, trigger)
-    elif trigger.queue is None:
-        raise ConfigError(
-            f"{where}: a jobs function must declare trigger.queue, the sqs.queues entry it consumes"
-        )
-    _check_batching(where, trigger.queue)
-    return [] if trigger.queue is None else [f"queue {trigger.queue.name!r}"]
-
-
-def _check_batching(where: str, queue: QueueMapping | None) -> None:
-    if queue is None:
-        return
-    if (queue.batch_size or 0) > 10 and not queue.batching_window_s:
-        raise ConfigError(f"{where}.queue.batch_size over 10 needs batching_window_s >= 1")
-
-
-def _check_event_trigger(where: str, trigger: EventTrigger) -> None:
-    _refuse_retries_when_queued(where, trigger)
-    _refuse_placeholders(where, trigger)
-    _refuse_reserved_attributes(where, trigger)
-
-
-def _refuse_retries_when_queued(where: str, trigger: EventTrigger) -> None:
-    """Lambda's retry settings belong to a direct trigger; SQS retries a queued one."""
-    if not trigger.is_queued:
-        return
-    for key in _RETRIES:
-        if getattr(trigger, key) is not None:
-            raise ConfigError(f"{where}.{key} applies to a direct trigger only")
-
-
-def _refuse_placeholders(where: str, trigger: EventTrigger) -> None:
-    """The job and the identity are fixed values, never resolved from the environment."""
-    if any(INTERPOLATION in value for value in trigger.written_values()):
-        raise ConfigError(f"{where}: job and identity must be written as values, not placeholders")
-
-
-def _refuse_reserved_attributes(where: str, trigger: EventTrigger) -> None:
-    """Only loom writes an attribute under its reserved prefix, such as the delegated actor."""
-    reserved = sorted(
-        n for n in trigger.identity.attributes if n.startswith(RESERVED_ATTRIBUTE_PREFIX)
-    )
-    if reserved:
-        raise ConfigError(
-            f"{where}.identity.attributes: {', '.join(reserved)} is reserved to loom "
-            f"(the {RESERVED_ATTRIBUTE_PREFIX} prefix)"
-        )
-
-
-def _unresolved(ctx: ConfigContext) -> LambdaConfig:
-    """``lambda`` as written: another function's ``auth`` may name secrets this one cannot read.
-
-    Only the function served resolves its own ``auth``, through its section path.
-    """
-    raw = ctx.raw(ConfigSection.LAMBDA)
-    if raw is None:
-        return LambdaConfig()
-    return convert_section(raw, ConfigSection.LAMBDA, LambdaConfig)
-
-
-def served_trigger(
-    ctx: ConfigContext, function: str | None, entry: str | None
-) -> tuple[str | None, Trigger | None]:
-    """The function served and its trigger: *function*, else the one *entry* names.
-
-    ``(None, None)`` when neither names a declared function: HTTP, every interface.
-
-    Raises:
-        ConfigError: When *function* names no declared function, or
-            ``lambda.functions`` is misdeclared.
-    """
-    functions = declared_lambda(ctx).functions
-    name = function if function is not None or entry not in functions else entry
-    if name is None:
-        return None, None
-    return name, named_function(functions, name).trigger
-
-
-def named_function(functions: Mapping[str, LambdaFunction], name: str) -> LambdaFunction:
-    """The function *name* of *functions*.
-
-    Raises:
-        ConfigError: When no function is called *name*.
-    """
-    function = functions.get(name)
-    if function is None:
-        declared = ", ".join(functions) or "none"
-        raise ConfigError(f"{_SECTION} declares no function {name!r} (declared: {declared})")
-    return function

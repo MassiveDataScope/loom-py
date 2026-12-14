@@ -31,3 +31,9 @@ def deploy_report(installed: InstalledEntryPoints) -> DeployReportFactory:
         return make(CheckRun, config=config, **inputs).run(scope)
 
     return run
+
+
+@pytest.fixture
+def auth_canary() -> str:
+    """Return a literal that must stay inside the written auth configuration."""
+    return "manifest-auth-canary-6bdc290e4f1c"

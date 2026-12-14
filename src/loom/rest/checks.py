@@ -74,7 +74,6 @@ MIDDLEWARE_NAME_CHECK: Final = f"{_AREA}.E005"
 PUBLIC_WRITE_CHECK: Final = f"{_AREA}.W002"
 """Id of the check warning that a served route changes state without credentials."""
 
-_AUTH_KEY = "app.rest.auth"
 _SCHEMA_KEYS = ("docs_url", "redoc_url", "openapi_url")
 _FUNCTIONS_KEY = f"{ConfigSection.LAMBDA}.functions"
 
@@ -202,7 +201,7 @@ class _AuthSection:
             for name, function in declared
         ]
         return [
-            cls.read(_AUTH_KEY, config.raw(_AUTH_KEY)),
+            cls.read(ConfigSection.APP_REST_AUTH, config.raw(ConfigSection.APP_REST_AUTH)),
             *(cls.read(key, auth) for key, auth in written if auth is not None),
         ]
 

@@ -14,7 +14,6 @@ from loom.serverless.aws.lambda_.functions import (
     EventBridgeTrigger,
     EventTrigger,
     S3Trigger,
-    _check_event_trigger,
 )
 
 PRINCIPAL = "AWS:AIDAEXAMPLE"
@@ -87,10 +86,12 @@ class TestDelegatedIdentity:
 
         assert ON_BEHALF_OF_ATTRIBUTE not in attributes
 
-    @pytest.mark.parametrize("name", [ON_BEHALF_OF_ATTRIBUTE, "loom:anything"])
+    @pytest.mark.parametrize(
+        "name", [ON_BEHALF_OF_ATTRIBUTE, "loom:anything"], ids=["on-behalf-of", "reserved-prefix"]
+    )
     def test_configuration_cannot_write_a_reserved_attribute(self, name: str) -> None:
         identity = {**IDENTITY, "attributes": {name: "ana"}}
         trigger = msgspec.convert({"job": "Import", "identity": identity}, S3Trigger)
 
         with pytest.raises(ConfigError, match="loom:"):
-            _check_event_trigger("lambda.functions.importer.trigger", trigger)
+            trigger.served("lambda.functions.importer.trigger")
