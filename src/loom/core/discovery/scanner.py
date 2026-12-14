@@ -96,13 +96,39 @@ class PackageScanner:
             package = self._import(package_name)
             modules[package.__name__] = package
             self._refuse_directories_without_init(package)
+            for name in self._submodule_names(package):
+                modules[name] = self._import(name)
+        return list(modules.values())
+
+    def _submodule_names(self, package: ModuleType) -> list[str]:
+        """Return the submodules of *package* at any depth, from disk or else from its loader."""
+        on_disk = [
+            found.name
             for found in pkgutil.walk_packages(
                 getattr(package, "__path__", ()),
                 f"{package.__name__}.",
                 onerror=self._raise_import_error,
-            ):
-                modules[found.name] = self._import(found.name)
-        return list(modules.values())
+            )
+        ]
+        if on_disk or not hasattr(package, "__path__"):
+            return on_disk
+        return self._submodule_names_from_loader(package)
+
+    def _submodule_names_from_loader(self, package: ModuleType) -> list[str]:
+        """Return the submodules the loader of *package* lists, subpackages walked.
+
+        A compiled package (Nuitka ``--mode=module``) has a ``__path__`` with no
+        real directory; only its loader's ``iter_modules`` knows its contents.
+        """
+        iter_modules = getattr(package.__loader__, "iter_modules", None)
+        if iter_modules is None:
+            return []
+        names: list[str] = []
+        for name, is_package in iter_modules(f"{package.__name__}."):
+            names.append(name)
+            if is_package:
+                names.extend(self._submodule_names_from_loader(self._import(name)))
+        return names
 
     def _refuse_directories_without_init(self, package: ModuleType) -> None:
         for root in getattr(package, "__path__", ()):

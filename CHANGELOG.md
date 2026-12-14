@@ -1376,6 +1376,9 @@
 
 ## 🐛 Fixes
 
+- **discovery:** `app.packages` entries compiled into a module (Nuitka `--mode=module`)
+  are scanned: when their `__path__` holds no directory, the package loader's `iter_modules`
+  lists their modules and subpackages.
 - **http:** After a five-second stalled SSE frame send, the server closes the
   connection as a client disconnect. Agent and A2A streams release their run
   slot and preserve the hook outcome.
