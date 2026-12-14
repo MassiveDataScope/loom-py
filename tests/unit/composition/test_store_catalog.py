@@ -19,6 +19,7 @@ from loom.composition import Project
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog
 from loom.http.fastapi.runtime import FastAPIRuntime
+from tests.helpers.call_counts import CallCounter
 from tests.helpers.composition import UUID4_ID_FIELD, ProjectFactory
 from tests.helpers.persistence import catalog_of
 from tests.unit.composition.conftest import StoreWorkerProject
@@ -46,28 +47,30 @@ class _CountingResolver:
 
 class TestStoreCatalog:
     def test_the_api_builds_its_catalog_once_and_binds_that_one(
-        self, fixture_project: ProjectFactory, catalogs: list[StoreCatalog]
+        self, fixture_project: ProjectFactory
     ) -> None:
-        application = Project.load(fixture_project("catalog_api"), environment="test").compose(
-            FastAPIRuntime()
-        )
+        with CallCounter(StoreCatalog.__init__.__code__) as constructions:
+            project = Project.load(fixture_project("catalog_api"), environment="test")
+            application = project.compose(FastAPIRuntime())
+            resolved = application.kernel.container.resolve(StoreCatalog)
+            catalog = project.catalog
 
-        assert len(catalogs) == 1
-        assert application.kernel.container.resolve(StoreCatalog) is catalogs[0]
+        assert len(constructions.receivers) == 1
+        assert resolved is catalog is constructions.receivers[0]
 
     def test_the_worker_builds_its_catalog_once_and_binds_that_one(
-        self,
-        catalogs: list[StoreCatalog],
-        store_worker_project: StoreWorkerProject,
+        self, store_worker_project: StoreWorkerProject
     ) -> None:
-        project = store_worker_project(
-            {DEFAULT_STORE: {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}}
-        )
+        with CallCounter(StoreCatalog.__init__.__code__) as constructions:
+            project = store_worker_project(
+                {DEFAULT_STORE: {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///"}}
+            )
+            application = project.compose(CeleryRuntime())
+            resolved = application.kernel.container.resolve(StoreCatalog)
+            catalog = project.catalog
 
-        application = project.compose(CeleryRuntime())
-
-        assert len(catalogs) == 1
-        assert application.kernel.container.resolve(StoreCatalog) is project.catalog is catalogs[0]
+        assert len(constructions.receivers) == 1
+        assert resolved is catalog is constructions.receivers[0]
 
     def test_a_connection_only_default_store_fails_the_composition(
         self, store_worker_project: StoreWorkerProject

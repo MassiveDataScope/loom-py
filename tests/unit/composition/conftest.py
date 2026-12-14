@@ -16,16 +16,17 @@ import pytest
 import pytest_asyncio
 import yaml
 
-from loom.composition import AppConfig, Application, Project
+from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.config import ConfigContext
 from loom.core.model import BaseModel, ColumnField
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.stores.catalog import StoreCatalog
+from loom.core.stores import StorePluginContext
 from loom.rest.model import RestInterface
 from loom.testing import LambdaTestClient, make
 from tests.helpers.composition import (
     SQLITE_STORE,
     ProjectFactory,
+    Serving,
     WriteConfig,
     composition_project,
 )
@@ -33,7 +34,6 @@ from tests.helpers.deploy_checks import BILLING
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
 from tests.helpers.package_writer import PackageWriter
-from tests.helpers.persistence import record_catalogs
 from tests.helpers.sql import (
     DEFAULT_ROLES,
     DEFAULT_URL,
@@ -41,7 +41,14 @@ from tests.helpers.sql import (
     RecordingClientFactory,
 )
 from tests.helpers.store_plugins import FAKE, WITHOUT_ITS_DRIVER
-from tests.unit.composition.doubles import AcmeProbeAdapter
+from tests.unit.composition.doubles import (
+    LEDGER,
+    RECORDING_STORE_ENTRIES,
+    STORE_CONTEXTS,
+    AcmeProbeAdapter,
+    PerStoreRuntime,
+    StoreAccount,
+)
 
 __all__ = ["event_loops"]
 
@@ -459,6 +466,53 @@ def store_worker_project() -> StoreWorkerProject:
     return build
 
 
+class RecordingStores(NamedTuple):
+    installed: InstalledEntryPoints
+    contexts: list[StorePluginContext]
+
+
 @pytest.fixture
-def catalogs(monkeypatch: pytest.MonkeyPatch) -> list[StoreCatalog]:
-    return record_catalogs(monkeypatch)
+def recording_stores(installed: InstalledEntryPoints) -> Iterator[RecordingStores]:
+    yield RecordingStores(installed.with_entries(*RECORDING_STORE_ENTRIES), STORE_CONTEXTS)
+    STORE_CONTEXTS.clear()
+
+
+@pytest.fixture
+def cursor_project(recording_stores: RecordingStores) -> Project:
+    return composition_project(
+        ConfigContext.from_dict({}),
+        app=make(AppConfig, name="notes"),
+        installed=recording_stores.installed,
+    )
+
+
+@pytest.fixture
+def cursor_recipe(cursor_project: Project) -> Recipe:
+    return Serving(StoreAccount).recipe(cursor_project)
+
+
+class PerStoreProject:
+    def __init__(self, directory: Path) -> None:
+        self.databases = directory / "default.db", directory / "ledger.db"
+
+    def __call__(
+        self, *, second: str = LEDGER, installed: InstalledEntryPoints | None = None
+    ) -> Project:
+        default, other = self.databases
+        stores = {
+            "default": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{default}"},
+            second: {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{other}"},
+            "settings": {"cursors": {"signing": "ephemeral"}},
+        }
+        ctx = ConfigContext.from_dict({"stores": stores})
+        return composition_project(ctx, app=make(AppConfig, name="ledger"), installed=installed)
+
+
+@pytest.fixture
+def per_store_project(tmp_path: Path) -> PerStoreProject:
+    return PerStoreProject(tmp_path)
+
+
+@pytest.fixture
+def application(per_store_project: PerStoreProject) -> Application:
+    return per_store_project().compose(PerStoreRuntime())

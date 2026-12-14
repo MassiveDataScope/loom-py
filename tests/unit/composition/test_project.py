@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from collections.abc import Sequence
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any, assert_type
@@ -15,24 +14,21 @@ from loom.composition import Application, Project, Recipe, create_app
 from loom.core.authz.elevation import ElevationSink
 from loom.core.checks import DeployCheckError
 from loom.core.command import Command
-from loom.core.config import ConfigContext, ConfigError
-from loom.core.model import BaseModel
+from loom.core.config import ConfigError
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.resources import ResourceKind
-from loom.core.stores import StoreWiring
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.profile import (
     SERVER_PROFILE,
     PoolDefaults,
     RuntimeProfile,
-    StorePluginContext,
 )
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from tests.helpers.composition import ProjectFactory, coordinator_of
 from tests.helpers.deploy_checks import BILLING, ONLY_BILLING
 from tests.helpers.store_plugins import NO_PLUGIN, FakePlugin
+from tests.unit.composition.conftest import RecordingStores
 
 
 class AcmeTransportFreeAdapter:
@@ -92,14 +88,18 @@ class _TinyAdapter:
 
 class TestTransportFreeComposition:
     async def test_a_runtime_of_its_own_gets_its_profile_its_use_case_and_its_type(
-        self, fixture_project: ProjectFactory, contexts: list[StorePluginContext]
+        self,
+        fixture_project: ProjectFactory,
+        recording_stores: RecordingStores,
     ) -> None:
         config = fixture_project()
 
-        handler = create_app(config, runtime=_TinyAdapter(), environment="test")
+        handler = create_app(
+            config, runtime=_TinyAdapter(), environment="test", installed=recording_stores.installed
+        )
 
         assert_type(handler, _Handler)
-        assert [context.profile for context in contexts] == [_TINY]
+        assert [context.profile for context in recording_stores.contexts] == [_TINY]
         async with handler.application.running():
             assert await handler() == 42
 
@@ -181,24 +181,6 @@ class TestTransportFreeComposition:
             ConfigError, match="stores.settings.rollback_timeout must be a finite number above zero"
         ):
             Project.load(project, environment="test").compose(adapter)
-
-    @pytest.fixture
-    def contexts(self, monkeypatch: pytest.MonkeyPatch) -> list[StorePluginContext]:
-        """Record the context the composition hands the SQLAlchemy backend."""
-        recorded: list[StorePluginContext] = []
-        build = SQLAlchemyStorePlugin.build
-
-        def recording(
-            self: SQLAlchemyStorePlugin,
-            ctx: ConfigContext,
-            models: Sequence[type[BaseModel]],
-            context: StorePluginContext,
-        ) -> StoreWiring:
-            recorded.append(context)
-            return build(self, ctx, models, context)
-
-        monkeypatch.setattr(SQLAlchemyStorePlugin, "build", recording)
-        return recorded
 
 
 class TestInstalledEntryPoints:
