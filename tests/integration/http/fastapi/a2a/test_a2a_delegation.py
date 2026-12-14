@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import traceback
 from collections.abc import Mapping
 from typing import Any
 
@@ -186,7 +187,7 @@ class TestDelegation:
         assert (
             failure.value.code,
             delegation.model.tool_returns,
-            (failure.value.__cause__, failure.value.__context__),
+            CANARY in "".join(traceback.format_exception(failure.value)),
             all(record.exc_info is None for record in warnings),
             self._fields(caplog, event),
             str(failure.value),
@@ -195,7 +196,7 @@ class TestDelegation:
         ) == (
             code,
             [],
-            (None, None),
+            False,
             True,
             fields,
             message,
