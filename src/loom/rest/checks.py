@@ -37,11 +37,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Self
 
-from loom.core.checks import CheckRun, CheckSet, Finding
+from loom.core.checks import CheckRun, CheckScope, CheckSet, Finding
 from loom.core.config.keys import FASTAPI_ENTRY, ConfigSection
 from loom.http.auth.config import RestAuthConfig
 from loom.rest.discovery import RestRoutes
-from loom.rest.selection import RestDeclarationRefused, RouteSelection
+from loom.rest.selection import RouteSelection, UncomposableDeclaration
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
@@ -70,7 +70,6 @@ PUBLIC_WRITE_CHECK: Final = f"{_AREA}.W002"
 _AUTH_KEY = "app.rest.auth"
 _SCHEMA_KEYS = ("docs_url", "redoc_url", "openapi_url")
 _FUNCTIONS_KEY = f"{ConfigSection.LAMBDA}.functions"
-_HTTP_SOURCE = "http"
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,49 +91,47 @@ class _ServedApi:
         One serves every interface when ``app.entry`` is ``fastapi`` or no http
         function is declared; then one per http function of ``lambda.functions``.
         """
-        functions = config.raw(_FUNCTIONS_KEY, {})
-        declared = functions.items() if isinstance(functions, dict) else ()
         http = tuple(
-            served
-            for name, function in declared
-            if (served := cls._http_function(name, function)) is not None
+            cls(f"{_FUNCTIONS_KEY}.{name}", cls._listed(trigger.get("interfaces")))
+            for name, trigger in CheckScope.http_triggers(config).items()
         )
         if config.raw(f"{ConfigSection.APP}.entry") == FASTAPI_ENTRY or not http:
             return (cls(ConfigSection.APP_REST, None), *http)
         return http
 
-    @classmethod
-    def _http_function(cls, name: str, function: object) -> Self | None:
-        trigger = function.get("trigger") if isinstance(function, dict) else None
-        if not isinstance(trigger, dict) or trigger.get("source") != _HTTP_SOURCE:
-            return None
-        listed = trigger.get("interfaces")
-        names = listed if isinstance(listed, list) else ()
-        return cls(f"{_FUNCTIONS_KEY}.{name}", tuple(n for n in names if isinstance(n, str)))
+    @staticmethod
+    def _listed(written: object) -> tuple[str, ...]:
+        names = written if isinstance(written, list) else ()
+        return tuple(name for name in names if isinstance(name, str))
 
     def select(
         self, named: Mapping[str, tuple[type[RestInterface[Any]], ...]]
     ) -> tuple[type[RestInterface[Any]], ...]:
-        """The interfaces this API serves; a name no interface has selects none."""
-        names = named if self.interfaces is None else self.interfaces
-        return tuple(interface for name in names for interface in named.get(name, ()))
+        """The interfaces this API serves, every one when it lists none.
+
+        Raises:
+            ConfigError: A listed name refers to no interface, or to more than one.
+        """
+        if self.interfaces is None:
+            return tuple(interface for found in named.values() for interface in found)
+        where = f"{self.where}.trigger.interfaces"
+        return tuple(RestRoutes.named_interface(named, where, name) for name in self.interfaces)
 
     @classmethod
     def selections(cls, run: CheckRun) -> tuple[object, ...]:
-        """The routes of every served API, read as start-up reads them; none without a scan.
+        """The routes of every served API, read as start-up reads them.
 
         Raises:
-            RestDeclarationRefused: A declaration or a selection start-up would refuse.
-            ConfigError: A package cannot be scanned, or a YAML interface or a
-                disabled route is malformed.
+            UncomposableDeclaration: A declaration or a selection start-up would refuse.
+            ConfigError: A package cannot be scanned, an http function names an
+                unknown or ambiguous interface, or a YAML interface or a disabled
+                route is malformed.
         """
-        if run.scan is None:
-            return ()
-        with RestDeclarationRefused.at(f"{ConfigSection.APP_REST} declarations"):
+        with UncomposableDeclaration.at(f"{ConfigSection.APP_REST} declarations"):
             routes = RestRoutes(run)
         selected: list[RouteSelection] = []
         for served in cls.written_in(run.config):
-            with RestDeclarationRefused.at(served.where):
+            with UncomposableDeclaration.at(served.where):
                 selected.append(routes.selection(served.select))
         return tuple(selected)
 
@@ -189,10 +186,10 @@ class _AuthSection:
         function name holding a dot is judged like any other; its dotted key
         only names the section in findings.
         """
-        functions = config.raw(f"{ConfigSection.LAMBDA}.functions", {})
+        functions = config.raw(_FUNCTIONS_KEY, {})
         declared = functions.items() if isinstance(functions, dict) else ()
         written = [
-            (f"{ConfigSection.LAMBDA}.functions.{name}.trigger.auth", cls._trigger_auth(function))
+            (f"{_FUNCTIONS_KEY}.{name}.trigger.auth", cls._trigger_auth(function))
             for name, function in declared
         ]
         return [

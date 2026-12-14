@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Collection, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import msgspec
 
 from loom.composition import Project
-from loom.core.checks import CheckRun
+from loom.core.config.errors import ConfigError
 from loom.core.config.loader import convert_section
 from loom.core.discovery.base import AppComponents
 from loom.core.errors import InvalidUse
+from loom.core.symbols import qualified_name
 from loom.rest.config import (
     DisableRouteConfig,
     RestInterfaceConfig,
@@ -21,6 +22,9 @@ from loom.rest.config import (
 )
 from loom.rest.model import RestInterface
 from loom.rest.selection import RouteSelection, RouteSources
+
+if TYPE_CHECKING:
+    from loom.core.checks import CheckRun
 
 _INTERFACES_KEY = "app.rest.interfaces"
 _DISABLE_ROUTES_KEY = "app.rest.disable_routes"
@@ -122,6 +126,28 @@ class RestRoutes:
         if select_interfaces is not None:
             served = frozenset(select_interfaces(self._by_name))
         return self._sources.select_routes(served, self._disabled_routes)
+
+    @staticmethod
+    def named_interface(
+        named: Mapping[str, tuple[type[RestInterface[Any]], ...]], where: str, name: str
+    ) -> type[RestInterface[Any]]:
+        """The interface *name* refers to.
+
+        Raises:
+            ConfigError: No interface, or more than one, is called *name*; the
+                message names *where*.
+        """
+        match named.get(name, ()):
+            case (interface,):
+                return interface
+            case ():
+                raise ConfigError(
+                    f"{where} names {name!r}: no discovered RestInterface "
+                    "and no app.rest.interfaces key is called so"
+                )
+            case found:
+                origins = ", ".join(sorted(qualified_name(cls) for cls in found))
+                raise ConfigError(f"{where} names {name!r}, which is ambiguous: {origins}")
 
     @staticmethod
     def _discover_interfaces(discovered: AppComponents) -> tuple[type[RestInterface[Any]], ...]:

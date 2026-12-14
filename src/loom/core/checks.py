@@ -43,13 +43,13 @@ from __future__ import annotations
 import importlib
 import logging
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import cached_property
 from itertools import groupby
 from operator import attrgetter
-from typing import TYPE_CHECKING, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import msgspec
 
@@ -219,19 +219,25 @@ class CheckScope:
             config: The configuration, read as written.
             excluded: Paths the caller leaves out.
         """
-        functions = config.raw(f"{ConfigSection.LAMBDA}.functions", {})
-        declared = functions.values() if isinstance(functions, dict) else ()
-        http_function = any(
-            isinstance(function, dict)
-            and isinstance(function.get("trigger"), dict)
-            and function["trigger"].get("source") == _HTTP_SOURCE
-            for function in declared
-        )
+        http_function = bool(cls.http_triggers(config))
         serves = config.raw(f"{ConfigSection.APP}.entry") == FASTAPI_ENTRY or http_function
         return cls(
             required=frozenset({ConfigSection.APP_REST}) if serves else frozenset(),
             excluded=frozenset(excluded),
         )
+
+    @staticmethod
+    def http_triggers(config: ConfigContext) -> dict[str, Mapping[str, Any]]:
+        """The trigger of each http function ``lambda.functions`` writes, by function name."""
+        functions = config.raw(f"{ConfigSection.LAMBDA}.functions", {})
+        declared = functions.items() if isinstance(functions, dict) else ()
+        return {
+            name: function["trigger"]
+            for name, function in declared
+            if isinstance(function, dict)
+            and isinstance(function.get("trigger"), dict)
+            and function["trigger"].get("source") == _HTTP_SOURCE
+        }
 
     def skip_reason(self, path: str, config: ConfigContext) -> SkipReason | None:
         """Say why the checks of *path* do not run.
@@ -321,24 +327,6 @@ class CheckSet:
                 raise InvalidValue("a deploy check id is registered by two check sets")
             checks[check_id] = check
 
-    def prepare_into(self, prepared: dict[CheckSet, tuple[object, ...]], run: CheckRun) -> None:
-        """Read what this set's checks need into *prepared*, unless it holds it already.
-
-        Raises:
-            ConfigError: When what the set reads does not compose.
-        """
-        if self.prepare is not None and self not in prepared:
-            prepared[self] = self.prepare(run)
-
-    def results(self, run: CheckRun, silenced: tuple[str, ...]) -> Iterator[CheckResult]:
-        """Call every check not *silenced*, in registration order, and yield each finding."""
-        for check_id, check in self._checks.items():
-            if check_id in silenced:
-                continue
-            finding = check(run)
-            if finding is not None:
-                yield CheckResult(id=check_id, message=finding.message, hint=finding.hint)
-
 
 DEPLOY_CHECKS: Final = CheckSet()
 """The application's checks, fed by ``checks.modules``; always run."""
@@ -417,8 +405,9 @@ class DeployReport:
 
 @dataclass(frozen=True)
 class _Selection:
-    """The sets a run executes, in run order, and the paths it checks or skips."""
+    """The checks a run executes, the sets they come from, and the paths it checks or skips."""
 
+    checks: dict[str, RunCheck]
     sets: tuple[CheckSet, ...]
     checked: tuple[str, ...]
     skipped: tuple[SkippedCheck, ...]
@@ -450,33 +439,20 @@ class _Selection:
                 used.append(loaded)
         run.application.add_to(checks)
         used.append(run.application)
-        return cls(sets=tuple(used), checked=tuple(checked), skipped=tuple(skipped))
+        return cls(checks=checks, sets=tuple(used), checked=tuple(checked), skipped=tuple(skipped))
 
-    def findings(
-        self, run: CheckRun, scope: CheckScope, silenced: tuple[str, ...]
-    ) -> tuple[CheckResult, ...]:
-        """Call the checks set by set, each set's preparer first, and keep a refused preparation.
-
-        A set whose preparation is refused still runs its checks, with nothing
-        prepared, so every check keeps its place; the first refusal is raised
-        after the last check.
+    def prepared(self, run: CheckRun, scope: CheckScope) -> dict[CheckSet, tuple[object, ...]]:
+        """What each used set read: the scope's, else its preparer's.
 
         Raises:
-            ConfigError: When a preparation is refused and no check raised first.
+            ConfigError: When a preparation is refused.
         """
-        prepared = {**run.prepared, **scope.prepared}
-        prepared_run = replace(run, prepared=prepared)
-        refusals: list[ConfigError] = []
-        results: list[CheckResult] = []
-        for checks in self.sets:
-            try:
-                checks.prepare_into(prepared, prepared_run)
-            except ConfigError as refusal:
-                refusals.append(refusal)
-            results.extend(checks.results(prepared_run, silenced))
-        if refusals:
-            raise refusals[0]
-        return tuple(results)
+        read = {
+            checks: checks.prepare(run)
+            for checks in self.sets
+            if checks.prepare is not None and checks not in scope.prepared
+        }
+        return {**read, **scope.prepared}
 
 
 class DeployCheckError(ConfigError):
@@ -564,7 +540,7 @@ class CheckRun:
         scan: Reads what the root's scan of ``app.packages`` found; ``None`` in
             a root that scans none.
         prepared: By check set, what was read for that set's checks; :meth:`run`
-            adds the scope's and what the preparers read.
+            fills it before any check is called.
     """
 
     config: ConfigContext
@@ -572,11 +548,11 @@ class CheckRun:
     environment: Environment
     application: CheckSet = DEPLOY_CHECKS
     scan: Scan | None = None
-    prepared: Mapping[CheckSet, tuple[object, ...]] = field(default_factory=dict)
+    prepared: Mapping[CheckSet, tuple[object, ...]] = field(default_factory=dict, compare=False)
 
     @property
     def discovered(self) -> AppComponents:
-        """What the root's scan found; a preparer asks whether :attr:`scan` is set first.
+        """What the root's scan found.
 
         Raises:
             InvalidUse: When the run belongs to a root that scans no package.
@@ -587,7 +563,7 @@ class CheckRun:
         return self.scan()
 
     def prepared_for(self, checks: CheckSet) -> tuple[object, ...]:
-        """What was read for *checks*; nothing when the set prepares nothing or was refused."""
+        """What was read for *checks*; nothing when the set prepares nothing."""
         return self.prepared.get(checks, ())
 
     @cached_property
@@ -610,15 +586,22 @@ class CheckRun:
         Raises:
             ConfigError: When the checks section, its modules or silenced ids are
                 invalid, a used set needs a missing third-party module, or a
-                set's preparation is refused.
+                set's preparation is refused before any check is called.
             ModuleNotFoundError: When a used set misses a module of loom itself.
             InvalidValue: When two sets register one check id.
         """
         self._written.import_modules()
         silenced = self.silenced
         selection = _Selection.choose(self, scope)
+        judged = replace(self, prepared=selection.prepared(self, scope))
+        results = tuple(
+            CheckResult(id=check_id, message=finding.message, hint=finding.hint)
+            for check_id, check in selection.checks.items()
+            if check_id not in silenced
+            if (finding := check(judged)) is not None
+        )
         return DeployReport(
-            results=selection.findings(self, scope, silenced),
+            results=results,
             silenced=silenced,
             checked=selection.checked,
             skipped=selection.skipped,

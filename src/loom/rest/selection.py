@@ -48,8 +48,8 @@ class InterfaceCompilationError(Exception):
     """
 
 
-class RestDeclarationRefused(ConfigError):
-    """A REST declaration start-up would refuse, reported against where it is written."""
+class UncomposableDeclaration(ConfigError):
+    """A declaration start-up would refuse to compose, reported against where it is written."""
 
     @classmethod
     @contextlib.contextmanager
@@ -57,8 +57,8 @@ class RestDeclarationRefused(ConfigError):
         """Report what start-up would refuse inside the block as this error, naming *where*.
 
         Raises:
-            RestDeclarationRefused: An interface, a route or a selection does not
-                compose; the fault is chained as the cause.
+            UncomposableDeclaration: A use case, job or REST declaration does
+                not compose; the fault is chained as the cause.
         """
         try:
             yield
@@ -565,9 +565,9 @@ __all__ = [
     "DeclaredInterface",
     "InterfaceCompilationError",
     "KeyedRoute",
-    "RestDeclarationRefused",
     "RouteKey",
     "RouteSelection",
     "RouteSources",
     "ServedInterface",
+    "UncomposableDeclaration",
 ]

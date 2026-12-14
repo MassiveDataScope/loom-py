@@ -39,6 +39,12 @@ from tests.helpers.installed import environment_entry_points
 NO_DOCS: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
 """An ``app.rest`` section publishing no schema and no docs, as a deployed API does."""
 
+UNKNOWN_INTERFACE = "'MissingInterface': no discovered RestInterface"
+"""What start-up says after ``<where> names `` of an http function listing ``MissingInterface``."""
+
+AMBIGUOUS_INTERFACE = "'ItemInterface', which is ambiguous"
+"""What start-up says after ``<where> names `` of an http function listing two ``ItemInterface``."""
+
 MEMORY_BACKEND: dict[str, Any] = {"cache": "aiocache.SimpleMemoryCache"}
 """aiocache entry for a raw memory alias: no serializer, native increment."""
 

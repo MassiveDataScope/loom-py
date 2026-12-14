@@ -4,15 +4,20 @@
 
 ## 💥 Breaking
 
-- **rest:** `loom check --deploy` reads the REST declarations as start-up reads them, for
-  `app.rest` and for each http function of `lambda.functions`, whenever the process uses
-  `app.rest`. A declaration start-up refuses now fails the check with
+- **rest:** every command that loads the checked project (`loom check`, `loom deploy manifest`,
+  `loom deploy verify`) reads the REST declarations as start-up reads them, for `app.rest` and
+  for each http function of `lambda.functions`, whenever the process uses `app.rest`. A
+  declaration start-up refuses now fails the command with
   `<where> cannot be composed: <start-up text>`, where `<where>` is `app.rest declarations`,
   `app.rest` or `lambda.functions.<name>`, whatever `checks.silenced` lists; `--skip app.rest`
-  leaves the declarations unread. A package of `app.packages` that cannot be scanned is
-  reported after every check has run, as before. `loom check` converts the `app` section
-  before running the checks, so an invalid `app` section is reported before an invalid
-  `checks` section.
+  leaves the declarations unread. An http function whose `trigger.interfaces` names no
+  interface, or a name two interfaces share, is refused with start-up's own text
+  (`lambda.functions.<name>.trigger.interfaces names ...`) instead of serving nothing. The REST
+  declarations and the scan are read before any check is called, so a refused declaration or an
+  unscannable package is reported instead of a check that raises; an invalid `checks` section,
+  a check set that does not import and one id in two sets are still reported first. `loom
+  check` converts the `app` section before running the checks, so an invalid `app` section is
+  reported before an invalid `checks` section.
 - **composition:** `CheckedProject` takes its `Project` as a required `project` field.
 - **rest:** `RestRoutes(source)` names its argument `source` (a `Project` or a `CheckRun`)
   instead of `project`.
@@ -1211,12 +1216,14 @@
   deployed start-up, the routes the starting process serves.
 - **checks:** A check set can name a preparer, `CheckSet(prepare=...)`, which reads once per
   run what its checks ask for with `CheckRun.prepared_for(set)`. A process that already read
-  it hands it over as `CheckScope(prepared={set: ...})`, so it is not read twice. A refused
-  preparation is raised after the last check. `CheckRun.scan` and `CheckRun.discovered` give
-  a preparer the root's scan of `app.packages`.
+  it hands it over as `CheckScope(prepared={set: ...})`, so it is not read twice. Every
+  preparation runs before any check is called, and a refused one is raised at once.
+  `CheckRun.scan` and `CheckRun.discovered` give a preparer the root's scan of `app.packages`;
+  `CheckScope.http_triggers(config)` gives the trigger of each http function as written.
 - **rest:** `RestRoutes.selection()` selects the served routes without refusing an application
   that discovers nothing; `RouteSelection.public_writes` lists the public routes that change
-  state; `RestDeclarationRefused` reports a REST declaration start-up would refuse.
+  state; `RestRoutes.named_interface()` resolves the interface an http function names.
+  `UncomposableDeclaration` moves to `loom.rest.selection`.
 
 - **http:** `loom.http.fastapi.app.create_app` takes `installed=`, the entry points
   plugins and discovery resolve from, as `loom.composition.create_app` does.

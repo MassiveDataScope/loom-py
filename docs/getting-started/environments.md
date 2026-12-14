@@ -558,11 +558,15 @@ REST checks without FastAPI) is a configuration error naming the path, the
 module and the extras, not a finding, so it cannot be silenced: install the
 extra, or pass `--skip <path>` for a process that does not use it.
 
-When `app.rest` is used, `loom check` also reads the REST declarations as
-startup reads them, once for `app.rest` and once per http function of
-`lambda.functions`. A declaration startup would refuse fails the command,
-silenced or not, as `<where> cannot be composed: <startup text>`; a package of
-`app.packages` that cannot be scanned is reported after the checks have run.
+When `app.rest` is used, every command that loads the checked project
+(`loom check`, `loom deploy manifest`, `loom deploy verify`) also reads the REST
+declarations as startup reads them, once for `app.rest` and once per http
+function of `lambda.functions`. A declaration startup would refuse fails the
+command, silenced or not, as `<where> cannot be composed: <startup text>`. The
+REST declarations and the scan are read before any check is called, so a
+refused declaration or a package of `app.packages` that cannot be scanned is
+reported instead of a check that raises; an invalid `checks` section, a check
+set that does not import and one id in two sets are still reported first.
 
 ## Tests
 

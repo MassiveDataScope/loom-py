@@ -20,6 +20,7 @@ from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.serverless.aws.lambda_.triggers.sqs import SQSBatch
 from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.aws_island import FakeAwsIsland
+from tests.helpers.composition import AMBIGUOUS_INTERFACE, UNKNOWN_INTERFACE
 from tests.helpers.lambda_jobs import jobs_trigger
 from tests.unit.serverless.aws.lambda_.http._clients import lambda_client
 from tests.unit.serverless.aws.lambda_.http._contract_app import bearer
@@ -200,7 +201,7 @@ class TestNamedFunctions:
             (
                 "public_api",
                 {"public_api": NamedProject.http("MissingInterface")},
-                "'MissingInterface': no discovered RestInterface",
+                UNKNOWN_INTERFACE,
             ),
             (
                 "public_api",
@@ -253,7 +254,7 @@ class TestNamedFunctions:
         self, project: OpenNamedProject, serve: Serve
     ) -> None:
         path = project("public_api", ITEM_ONLY).second_item_interface().save()
-        with pytest.raises(ConfigError, match="'ItemInterface', which is ambiguous"):
+        with pytest.raises(ConfigError, match=AMBIGUOUS_INTERFACE):
             serve(path)
 
     def test_an_explicit_undeclared_function_fails_at_startup(

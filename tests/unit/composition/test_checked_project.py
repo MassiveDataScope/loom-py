@@ -9,26 +9,13 @@ import pytest
 import yaml
 
 from loom.composition.checked import CheckedProject
-from loom.core.checks import DEPLOY_CHECKS_GROUP, CheckSet
 from loom.core.config import ConfigError
-from loom.core.errors import InvalidValue
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from tests.helpers.composition import NO_DOCS
-from tests.helpers.deploy_checks import (
-    BILLING,
-    BILLING_WITHOUT_ITS_GATEWAY,
-    ONLY_BILLING,
-    SHIPPING,
-    CheckCalls,
-)
-from tests.helpers.installed import LoadedEntryPoint
+from tests.helpers.deploy_checks import ONLY_BILLING
 
 _UNAUTHENTICATED = {"app": {"name": "acme", "rest": NO_DOCS}}
 _UNSCANNABLE = {"name": "acme", "packages": ["acme_unscannable_pkg"], "rest": NO_DOCS}
-_RAISING = CheckSet()
-_RAISING.register_run_check("acme.W001")(
-    CheckCalls().check("acme", raises=RuntimeError("the acme check raised"))
-)
 
 
 def _write(path: Path, document: Mapping[str, object]) -> str:
@@ -107,57 +94,33 @@ class TestProjectCheck:
 
 class TestCheckPrecedence:
     @pytest.mark.parametrize(
-        ("sections", "entries", "error", "match"),
+        ("sections", "match"),
         [
             pytest.param(
                 {"checks": {"silence": []}},
-                (),
-                ConfigError,
                 "the checks section is invalid",
                 id="checks-section",
             ),
             pytest.param(
-                {"billing": {}},
-                (BILLING_WITHOUT_ITS_GATEWAY,),
-                ConfigError,
-                "acme_gateway",
-                id="set-not-importing",
-            ),
-            pytest.param(
-                {"billing": {}, "shipping": {}},
-                (BILLING, SHIPPING),
-                InvalidValue,
-                "registered by two check sets",
-                id="one-id-twice",
-            ),
-            pytest.param(
-                {"acme": {}},
-                (LoadedEntryPoint("acme", DEPLOY_CHECKS_GROUP, _RAISING),),
-                RuntimeError,
-                "the acme check raised",
-                id="check-raising-before-app-rest",
+                {"app": {**_UNSCANNABLE, "version": 5}, "checks": {"silence": []}},
+                r"failed validation as 'AppConfig'.*\$\.version",
+                id="app-section-before-checks-section",
             ),
             pytest.param(
                 {},
-                (),
-                ConfigError,
                 "Cannot import discovered module 'acme_unscannable_pkg'",
                 id="finding-then-scan",
             ),
         ],
     )
-    def test_an_unscannable_package_is_reported_only_after_the_checks(
+    def test_the_first_refused_section_is_reported(
         self,
         tmp_path: Path,
         installed: InstalledEntryPoints,
         sections: Mapping[str, object],
-        entries: tuple[object, ...],
-        error: type[Exception],
         match: str,
     ) -> None:
         config = _write(tmp_path / "app.yaml", {"app": _UNSCANNABLE, **sections})
 
-        with pytest.raises(error, match=match):
-            CheckedProject.load(
-                config, environment="test", installed=installed.with_entries(*entries)
-            )
+        with pytest.raises(ConfigError, match=match):
+            CheckedProject.load(config, environment="test", installed=installed)

@@ -5,9 +5,9 @@ import, so a test builds the installed set it needs from them.
 
 Each call of :func:`write_failing_check_module` writes a module registering
 one error check under an area unique to the test directory, so the global
-registry never holds two checks with one id. The check fails, or raises, only
-when the configuration sets its trigger key, so it stays inert for every other
-test in the process.
+registry never holds two checks with one id. The check fails only when the
+configuration sets its trigger key, so it stays inert for every other test
+in the process.
 
 :class:`CheckCalls` hands out checks and preparers that record when they run.
 """
@@ -31,6 +31,7 @@ from loom.core.checks import (
     Finding,
     Prepare,
     RunCheck,
+    Scan,
 )
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.environment import Environment
@@ -46,10 +47,8 @@ from loom.core.checks import Finding, deploy_check
 def _triggered(config):
     if not config.has("{trigger}"):
         return None
-    {outcome}
+    return Finding(message="{trigger} is set", hint="unset {trigger}")
 """
-_FINDS = 'return Finding(message="{trigger} is set", hint="unset {trigger}")'
-_RAISES = 'raise RuntimeError("{check_id} raised")'
 
 BILLING_CHECK = "billing.gateway.E001"
 
@@ -91,6 +90,7 @@ class DeployRunOverrides(TypedDict, total=False):
     installed: InstalledEntryPoints
     environment: Environment
     application: CheckSet
+    scan: Scan
 
 
 class DeployReportFactory(Protocol):
@@ -126,8 +126,8 @@ class FailingCheckModule:
         return {"modules": [self.module]}
 
 
-def write_failing_check_module(tmp_path: Path, *, raising: bool = False) -> FailingCheckModule:
-    """Write the module into *tmp_path* and describe it; its check raises when *raising*."""
+def write_failing_check_module(tmp_path: Path) -> FailingCheckModule:
+    """Write the module into *tmp_path* and describe it."""
     unique = f"{tmp_path.parent.name}_{tmp_path.name}"
     area = f"apptest_{_NON_IDENTIFIER.sub('_', unique)}".lower()
     module = f"{area}_checks"
@@ -138,12 +138,8 @@ def write_failing_check_module(tmp_path: Path, *, raising: bool = False) -> Fail
         directory=tmp_path,
     )
     tmp_path.mkdir(parents=True, exist_ok=True)
-    outcome = (_RAISES if raising else _FINDS).format(
-        check_id=check.check_id, trigger=check.trigger
-    )
     (tmp_path / f"{module}.py").write_text(
-        _SOURCE.format(check_id=check.check_id, trigger=check.trigger, outcome=outcome),
-        encoding="utf-8",
+        _SOURCE.format(check_id=check.check_id, trigger=check.trigger), encoding="utf-8"
     )
     return check
 
@@ -158,13 +154,11 @@ class CheckCalls:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    def check(self, name: str, *, raises: Exception | None = None) -> RunCheck:
-        """A check recording *name* that finds nothing, or raises *raises* when given."""
+    def check(self, name: str) -> RunCheck:
+        """A check recording *name* that finds nothing."""
 
         def run_check(run: CheckRun) -> Finding | None:
             self.calls.append(name)
-            if raises is not None:
-                raise raises
             return None
 
         return run_check

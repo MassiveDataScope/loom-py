@@ -1,9 +1,10 @@
 """The package an application scans for the served-route checks: two APIs and an auto-CRUD one.
 
-``OrdersApi`` and ``RefundsApi`` each serve a public ``POST``; ``OrdersApi``
-also serves a public ``GET``. ``ParcelsApi`` generates CRUD over ``Parcel``
-and serves ``create`` without credentials. :data:`SERVED_REST` adds a YAML
-interface serving a public ``POST``.
+``OrdersApi`` serves a public ``POST``, a public ``GET`` and a ``DELETE``
+that needs credentials; ``RefundsApi`` serves a public ``DELETE``.
+``ParcelsApi`` generates CRUD over ``Parcel`` and serves ``create`` and
+``update`` without credentials. :data:`SERVED_REST` adds a YAML interface
+serving a public ``PUT``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
+from tests.helpers.composition import NO_DOCS
 
 
 class PlaceOrder(UseCase[Any, str]):
@@ -31,12 +33,13 @@ class OrdersApi(RestInterface[str]):
     routes = (
         make(RestRoute, use_case=PlaceOrder, method="POST", path="", public=True),
         make(RestRoute, use_case=ReadOrder, method="GET", path="/{order_id}", public=True),
+        make(RestRoute, use_case=ReadOrder, method="DELETE", path="/{order_id}"),
     )
 
 
 class RefundsApi(RestInterface[str]):
     prefix = "/refunds"
-    routes = (make(RestRoute, use_case=PlaceOrder, method="POST", path="", public=True),)
+    routes = (make(RestRoute, use_case=PlaceOrder, method="DELETE", path="", public=True),)
 
 
 class Parcel(BaseModel):
@@ -48,14 +51,12 @@ class Parcel(BaseModel):
 class ParcelsApi(RestInterface[Parcel]):
     prefix = "/parcels"
     auto = True
-    include = ("create", "get")
-    public = ("create",)
+    include = ("create", "update", "get")
+    public = ("create", "update")
 
 
 SERVED_REST = {
-    "docs_url": None,
-    "redoc_url": None,
-    "openapi_url": None,
+    **NO_DOCS,
     "auth": {
         "jwt": {
             "secret_path": "/acme/jwt",
@@ -68,7 +69,7 @@ SERVED_REST = {
         "yaml_orders": {
             "prefix": "/yaml-orders",
             "routes": [
-                {"use_case": f"{__name__}:PlaceOrder", "method": "POST", "path": "", "public": True}
+                {"use_case": f"{__name__}:PlaceOrder", "method": "PUT", "path": "", "public": True}
             ],
         }
     },

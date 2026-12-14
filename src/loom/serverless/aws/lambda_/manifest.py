@@ -19,6 +19,7 @@ from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.config.resolver import fetched_name, referenced
 from loom.jobs.aws.queue import QueueConfig
+from loom.rest.selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.functions import (
     DEFAULT_MAXIMUM_EVENT_AGE_S,
     DEFAULT_MAXIMUM_RETRY_ATTEMPTS,
@@ -31,7 +32,7 @@ from loom.serverless.aws.lambda_.functions import (
     source_of,
 )
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
-from loom.serverless.aws.lambda_.trigger_jobs import UncomposableDeclaration, check_triggers
+from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
 
 MANIFEST_VERSION: Final = 3
 """Version of the manifest's schema; a change a consumer must handle bumps it."""
