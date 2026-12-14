@@ -14,12 +14,11 @@ from typing import Any, Final
 import msgspec
 
 from loom.composition.project import Project
-from loom.core.config import ConfigContext, ConfigError
+from loom.core.config import ConfigError
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings, convert_section
 from loom.core.config.resolver import fetched_name, referenced
 from loom.jobs.aws.queue import QueueConfig
-from loom.rest.discovery import RestRoutes
 from loom.rest.selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.functions import (
     DEFAULT_MAXIMUM_EVENT_AGE_S,
@@ -98,10 +97,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         for queue, config in queues.items():
             _literal(f"sqs.queues.{queue}.url", config.url)
         check_triggers(project)
-        document = ctx.document()
-        with UncomposableDeclaration.at("app.rest declarations"):
-            routes = RestRoutes(project)
-        builder = _ManifestBuilder(ctx, document, declared.functions, queues, routes)
+        builder = _ManifestBuilder(project, declared.functions, queues)
         return cls(
             manifest_version=MANIFEST_VERSION,
             environment=str(project.environment),
@@ -113,21 +109,30 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
 
 
 class _ManifestBuilder:
-    """Describe functions from one validated project and its discovered routes."""
+    """Describe functions from one validated project and deployment configuration.
+
+    The application's REST declarations are read once, when the builder is
+    made, as every function reads them when it starts.
+
+    Raises:
+        ConfigError: A REST declaration is invalid, reported against
+            ``app.rest declarations``.
+    """
 
     def __init__(
         self,
-        config: ConfigContext,
-        document: dict[str, Any],
+        project: Project,
         functions: Mapping[str, LambdaFunction],
         queues: Mapping[str, QueueConfig],
-        routes: RestRoutes,
     ) -> None:
-        self._config = config
-        self._document = document
+        from loom.rest.discovery import RestRoutes
+
+        self._project = project
         self._functions = functions
+        self._document = project.config.document()
         self._queues = queues
-        self._routes = routes
+        with UncomposableDeclaration.at("app.rest declarations"):
+            self._routes = RestRoutes(project)
 
     def function(self, name: str, function: LambdaFunction) -> FunctionManifest:
         """Describe the function *name* and the resources its trigger uses."""
@@ -204,7 +209,7 @@ class _ManifestBuilder:
         Each route says whether it is ``public``, as its declaration does, so a
         gateway authorizer can skip it.
         """
-        served = HttpFunction.from_config(self._config, name, self._functions)
+        served = HttpFunction.from_config(self._project.config, name, self._functions)
         published = self._routes.select_routes(served.select).published_routes
         routes = sorted(published, key=lambda keyed: (keyed.key.full_path, keyed.key.method))
         return {
@@ -216,7 +221,7 @@ class _ManifestBuilder:
                 }
                 for keyed in routes
             ],
-            "auth": self._config.raw(served.auth_section or "app.rest.auth"),
+            "auth": self._project.config.raw(served.auth_section or "app.rest.auth"),
         }
 
     def _references(self, name: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -249,7 +254,6 @@ class _ManifestBuilder:
 
 
 def _literal(key: str, value: str | None) -> str:
-    """Require a deployment setting written without interpolation."""
     if value is None:
         raise ConfigError(f"{key} is missing: the manifest names it")
     if INTERPOLATION in value:
