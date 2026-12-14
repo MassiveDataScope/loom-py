@@ -4,6 +4,35 @@
 
 ## 💥 Breaking
 
+- **a2a:** the inbound endpoint serves A2A 0.3.
+
+  1. Agent cards advertise `protocolVersion: "0.3.0"`. A2A SDK 1.x clients select the 0.3 transport.
+  2. Invalid JSON, invalid UTF-8, and escaped unpaired surrogates anywhere in
+     the body return `-32700` with `id: null` before envelope validation.
+  3. Absent or null IDs, missing or incorrect versions, and missing or
+     non-string methods fail call validation with `-32600` and the reason
+     `'jsonrpc' must be '2.0', 'method' a string and 'id' a string or an integer`.
+     The response echoes a readable ID, including when a version or method is
+     an out-of-range number. An unreadable ID or a non-object body returns
+     `-32600` with `id: null` and the envelope decoder's reason.
+  4. Non-object `params` reach method dispatch. Unknown names, including
+     `""` and `tasks/list`, return `-32601`. Task get, cancel, and resubscribe
+     return `-32001` with `data.reason`. The four push configuration methods
+     return `-32003` without `data`. The authenticated extended card returns
+     `-32004` with `data.method` and `data.reason`. Each echoes the request ID.
+  5. A message is admitted by the installed A2A 0.3 SDK model. Malformed send
+     parameters, including scalar `parts`, return `-32602` before checking
+     `taskId`. The reason quotes the first invalid path, up to three levels
+     below `params`, followed by `does not match the A2A 0.3 message schema`.
+     These refusals produce no server-fault log.
+  6. A valid non-text part returns `-32005` before the prompt size check.
+     Empty parts still return `'params.message.parts' must carry a text part`.
+  7. Tool-call status messages carry `messageId` in the form `<taskId>-step-<n>`.
+     Both send modes put object output directly in the data part and wrap
+     other output as `{"result": <value>}`.
+  8. Loom-to-loom delegation reaches the remote agent. The outbound reply
+     reader returns empty text for data parts pending a follow-up change.
+
 - **http:** `app.rest.middleware` now selects scanned `RequestMiddleware`
   installers by name and in list order. Replace `module:Class` references
   with names declared in an installer from `app.packages`. An unknown or

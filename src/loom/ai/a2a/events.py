@@ -52,12 +52,9 @@ def _text_part(text: str) -> Mapping[str, object]:
     return {"kind": "text", "text": text}
 
 
-def _data_part(data: object) -> Mapping[str, object]:
+def _data_part(output: object) -> Mapping[str, object]:
+    data = output if isinstance(output, Mapping) else {"result": output}
     return {"kind": "data", "data": data}
-
-
-def _agent_message(parts: Sequence[Mapping[str, object]]) -> Mapping[str, object]:
-    return {"kind": "message", "role": "agent", "parts": list(parts)}
 
 
 class A2ARunProjection:
@@ -148,9 +145,15 @@ class A2ARunProjection:
             "final": final,
         }
 
-    def _next_ordinal(self) -> str:
+    def _next_step_message(self) -> Mapping[str, object]:
+        """Publish the next tool-call ordinal with its task-scoped message ID."""
         self._steps += 1
-        return f"step {self._steps}/{self._max_steps}"
+        return {
+            "kind": "message",
+            "role": "agent",
+            "messageId": f"{self._task_id}-step-{self._steps}",
+            "parts": [_text_part(f"step {self._steps}/{self._max_steps}")],
+        }
 
     def _project_text_delta(self, event: TextDeltaEvent) -> tuple[Mapping[str, object], ...]:
         update = self._artifact_update(
@@ -159,8 +162,8 @@ class A2ARunProjection:
         return (update,)
 
     def _project_tool_call(self, _: ToolCallEvent) -> tuple[Mapping[str, object], ...]:
-        message = _agent_message((_text_part(self._next_ordinal()),))
-        return (self._status_update({"state": TaskState.WORKING, "message": message}, final=False),)
+        status = {"state": TaskState.WORKING, "message": self._next_step_message()}
+        return (self._status_update(status, final=False),)
 
     def _project_tool_result(self, _: ToolResultEvent) -> tuple[Mapping[str, object], ...]:
         return (self._status_update({"state": TaskState.WORKING}, final=False),)

@@ -28,7 +28,7 @@ _TARGETS = frozenset(
 )
 
 _ALLOWED: dict[tuple[str, str], int] = {
-    ("http/fastapi/a2a/rpc.py", "msgspec.json.Decoder"): 1,
+    ("http/fastapi/a2a/rpc.py", "msgspec.json.Decoder"): 3,
     ("ai/abc.py", "msgspec.json.decode"): 1,
     ("ai/compiler/_fingerprint.py", "msgspec.json.encode"): 1,
     ("ai/declarative/_envelope.py", "msgspec.json.decode"): 1,
@@ -88,8 +88,7 @@ def _resolved_call_name(node: ast.Call, bindings: dict[str, str]) -> str | None:
     return ".".join([head, *parts[1:]])
 
 
-def _count_target_calls(path: Path) -> Counter[str]:
-    tree = parsed(path)
+def _count_target_calls(tree: ast.Module) -> Counter[str]:
     bindings = _import_bindings(tree)
     counts: Counter[str] = Counter()
     for node in ast.walk(tree):
@@ -99,16 +98,6 @@ def _count_target_calls(path: Path) -> Counter[str]:
         if name in _TARGETS:
             counts[name] += 1
     return counts
-
-
-def _observed_calls() -> dict[tuple[str, str], int]:
-    observed: dict[tuple[str, str], int] = {}
-    for package in _PACKAGES:
-        for path in sorted((_SRC / package).rglob("*.py")):
-            relative = path.relative_to(_SRC).as_posix()
-            for name, count in sorted(_count_target_calls(path).items()):
-                observed[(relative, name)] = count
-    return observed
 
 
 def _format_diff(observed: dict[tuple[str, str], int]) -> list[str]:
@@ -122,6 +111,15 @@ def _format_diff(observed: dict[tuple[str, str], int]) -> list[str]:
 
 
 class TestBoundaryCallsContainment:
+    def _observed_calls(self) -> dict[tuple[str, str], int]:
+        observed: dict[tuple[str, str], int] = {}
+        for package in _PACKAGES:
+            for path in sorted((_SRC / package).rglob("*.py")):
+                relative = path.relative_to(_SRC).as_posix()
+                for name, count in sorted(_count_target_calls(parsed(path)).items()):
+                    observed[(relative, name)] = count
+        return observed
+
     def test_boundary_conversion_calls_are_contained(self) -> None:
-        diff = _format_diff(_observed_calls())
+        diff = _format_diff(self._observed_calls())
         assert not diff, "\n".join(["boundary call allow-list is out of date:", *diff])

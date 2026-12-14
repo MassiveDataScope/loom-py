@@ -17,7 +17,7 @@ from typing import Final
 from loom.ai.compiler import AgentPlan
 from loom.ai.config import A2AConfig
 
-PROTOCOL_VERSION: Final[str] = "1.0.0"
+PROTOCOL_VERSION: Final[str] = "0.3.0"
 """A2A protocol version this projection implements."""
 
 DEFAULT_A2A_PREFIX: Final[str] = "/a2a"
