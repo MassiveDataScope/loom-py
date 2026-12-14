@@ -100,8 +100,10 @@ class ResolvedAuth:
                 "register(..., scope=Scope.APPLICATION)."
             )
         bound = container.resolve(Authenticator)
+        members = ("name", "provides_roles", "www_authenticate")
         if not (
-            isinstance(bound, Authenticator) and inspect.iscoroutinefunction(bound.authenticate)
+            all(inspect.getattr_static(bound, member, None) is not None for member in members)
+            and inspect.iscoroutinefunction(inspect.getattr_static(bound, "authenticate", None))
         ):
             raise ConfigError(
                 f"the bound Authenticator, a {type(bound).__qualname__}, needs name, "
