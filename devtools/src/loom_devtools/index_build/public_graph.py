@@ -1,9 +1,10 @@
-"""The relations between public symbols of src/loom, read from a CodeGraph SQLite.
+"""The relations between symbols of src/loom, read from a CodeGraph SQLite.
 
 CodeGraph 0.9.3 indexes every file it is given, private code included, and
 names a symbol by its path inside its file (``Engine::build``). PublicGraph
-keeps the extends, instantiates and calls edges whose two ends are public,
-under their dotted names (``loom.core.engine.Engine.build``). It only reads.
+keeps the extends, instantiates and calls edges between the definitions it is
+given, under their dotted names (``loom.core.engine.Engine.build``). Which
+definitions are public is PublicApi's rule, not this module's. It only reads.
 """
 
 from __future__ import annotations
@@ -16,6 +17,9 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Final
 
+CODEGRAPH_VERSION: Final = "0.9.3"
+"""The CodeGraph release whose SQLite PublicGraph reads, as devtools/codegraph pins it."""
+
 COLUMNS_READ: Final[Mapping[str, tuple[str, ...]]] = {
     "nodes": ("id", "kind", "qualified_name", "file_path"),
     "edges": ("source", "target", "kind"),
@@ -24,7 +28,7 @@ COLUMNS_READ: Final[Mapping[str, tuple[str, ...]]] = {
 
 _SOURCE_ROOT: Final = PurePosixPath("src")
 _PACKAGE: Final = "loom"
-_CONSTRUCTOR: Final = "__init__"
+_PACKAGE_FILE: Final = "__init__"
 
 
 class CodeGraphSchemaError(Exception):
@@ -41,7 +45,7 @@ class RelationKind(StrEnum):
 
 @dataclass(frozen=True, slots=True, order=True)
 class Relation:
-    """One edge between two public symbols, by their dotted names."""
+    """One edge between two definitions, by their dotted names."""
 
     source: str
     target: str
@@ -56,24 +60,18 @@ class CodeGraphSymbol:
     qualified_name: str
 
     @property
-    def public_name(self) -> str | None:
-        """The dotted name of the symbol, or ``None`` when it is not public.
+    def dotted_name(self) -> str | None:
+        """The dotted name of the symbol, or ``None`` outside the ``.py`` files of ``src/loom``.
 
-        Public means defined in a ``.py`` file under ``src/loom``, with no
-        package, module or name segment starting with ``_`` other than
-        ``__init__``: ``__init__.py`` stands for its package, and a
-        constructor is public.
+        ``__init__.py`` stands for its package.
         """
         path = PurePosixPath(self.file_path)
         if path.suffix != ".py" or not path.is_relative_to(_SOURCE_ROOT / _PACKAGE):
             return None
         modules = path.relative_to(_SOURCE_ROOT).with_suffix("").parts
-        if modules[-1] == "__init__":
+        if modules[-1] == _PACKAGE_FILE:
             modules = modules[:-1]
-        segments = (*modules, *self.qualified_name.split("::"))
-        if any(segment.startswith("_") and segment != _CONSTRUCTOR for segment in segments):
-            return None
-        return ".".join(segments)
+        return ".".join((*modules, *self.qualified_name.split("::")))
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,42 +82,44 @@ class CodeGraphEdge:
     source: CodeGraphSymbol
     target: CodeGraphSymbol
 
-    @property
-    def public_relation(self) -> Relation | None:
-        """The edge between public names, or ``None`` if an end is private.
+    def relation_among(self, definitions: Collection[str]) -> Relation | None:
+        """The edge by dotted names, or ``None`` unless both ends are in *definitions*.
 
         An edge from a symbol to itself is ``None`` too. CodeGraph resolves a
         call by name, so ``entry_point.load()`` inside ``load`` reads as
         recursion; a real recursive call tells an agent nothing either.
         """
-        source = self.source.public_name
-        target = self.target.public_name
+        source = self.source.dotted_name
+        target = self.target.dotted_name
         if source is None or target is None or source == target:
+            return None
+        if source not in definitions or target not in definitions:
             return None
         return Relation(source, target, self.kind)
 
 
 class PublicGraph:
-    """The public relations in one CodeGraph SQLite, opened read-only on each read."""
+    """The relations in one CodeGraph SQLite, opened read-only on each read."""
 
     def __init__(self, codegraph_db: Path) -> None:
         self._codegraph_db = codegraph_db
 
-    def relations(self, among: Collection[str] | None = None) -> tuple[Relation, ...]:
-        """The relations between public symbols, sorted and without duplicates.
+    def relations(self, among: Collection[str]) -> tuple[Relation, ...]:
+        """The relations with both ends in *among*, sorted and without duplicates.
 
         Args:
-            among: When given, keep only the relations with both ends in it.
+            among: Dotted names of the definitions to keep: those of
+                ``PublicSymbol.defined_in``, private ones re-exported included.
 
         Raises:
             CodeGraphSchemaError: The SQLite lacks a table or column read here.
         """
+        definitions = frozenset(among)
         found = {
-            relation for edge in self._edges() if (relation := edge.public_relation) is not None
+            relation
+            for edge in self._edges()
+            if (relation := edge.relation_among(definitions)) is not None
         }
-        if among is not None:
-            allowed = set(among)
-            found = {each for each in found if {each.source, each.target} <= allowed}
         return tuple(sorted(found))
 
     def _edges(self) -> list[CodeGraphEdge]:
@@ -128,7 +128,7 @@ class PublicGraph:
             missing = _missing_columns(connection)
             if missing:
                 raise CodeGraphSchemaError(
-                    f"{self._codegraph_db} is not a CodeGraph 0.9.3 SQLite: "
+                    f"{self._codegraph_db} is not a CodeGraph {CODEGRAPH_VERSION} SQLite: "
                     f"missing {', '.join(missing)}"
                 )
             rows = connection.execute(_KEPT_EDGES, tuple(RelationKind)).fetchall()

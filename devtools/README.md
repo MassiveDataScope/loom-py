@@ -127,7 +127,7 @@ its six platform packages.
 cd devtools/codegraph
 npm ci --ignore-scripts
 cd ..
-scripts/build-index.sh /tmp/codegraph.db     # CodeGraph SQLite of ../src
+scripts/build-index.sh codegraph /tmp/codegraph.db     # CodeGraph SQLite of ../src
 ```
 
 `npm ci --ignore-scripts` is enough on every platform: no package in the lock
@@ -139,12 +139,13 @@ optional dependency per platform, and npm picks the one that matches `os` and
 `@colbymchenry/codegraph-linux-x64` and `codegraph --version` prints `0.9.3`.
 The fixture package gives the same public relations on both.
 
-`scripts/build-index.sh <out> [<repo>]` copies the files git sees under
+`scripts/build-index.sh codegraph <out> [<repo>]` copies the files git sees under
 `<repo>/src` (tracked or untracked, never ignored ones such as `__pycache__`)
 into a `mktemp -d` directory, runs `codegraph init` and `codegraph index`
 there with `HOME` pointing inside it, and writes the SQLite to `<out>` as one
 file (`VACUUM INTO`, `journal_mode=DELETE`). It never opens a `.codegraph/`
-of the checkout. It needs `git`, `node` and `python3`.
+of the checkout. It needs `git`, `node` and `python3`, and fails with a clear
+message when `<repo>` is not inside a git checkout.
 
 CodeGraph 0.9.3 reads no configuration file: it indexes what `git ls-files`
 lists or, outside a repository, every source file not matched by a
@@ -153,11 +154,63 @@ and `docs/`.
 
 `PublicGraph` (`loom_devtools.index_build.public_graph`) reads `nodes(id,
 kind, qualified_name, file_path)` and `edges(source, target, kind)` and
-fails with `CodeGraphSchemaError` when one is missing. Its test runs on
+fails with `CodeGraphSchemaError` when one is missing. It keeps the edges
+whose two ends are among the definitions it is given: the `defined_in` of
+every symbol `PublicApi` reads, which is the one owner of what is public. A
+private definition that a public module re-exports keeps its relations. Its test runs on
 `tests/fixtures/codegraph/codegraph.db`, real CodeGraph output over the
 miniature package next to it. After changing that package, or the pinned
 CodeGraph, regenerate it from `devtools/`:
 
 ```bash
-scripts/build-index.sh tests/fixtures/codegraph/codegraph.db tests/fixtures/codegraph/minipkg
+scripts/build-index.sh codegraph tests/fixtures/codegraph/codegraph.db tests/fixtures/codegraph/minipkg
 ```
+
+## Building the index
+
+`src/loom_devtools/data/loom-index.db` is generated, ignored by git, and
+required by `uv build devtools`. From the repository root:
+
+```bash
+uv build --wheel --out-dir dist/kernel          # the loom-kernel wheel of this commit
+devtools/scripts/build-index.sh index           # CodeGraph, then the index
+uv build devtools
+```
+
+`build-index.sh index` takes the version from the name of the only
+`loom_kernel-<version>-py3-none-any.whl` in `dist/kernel` (`--kernel-dist
+<dir>` to change it), so the index carries the version `uv build devtools`
+gives the package and `IndexArtifactHook` accepts it. It fails when there is
+no such wheel or more than one. `--repo <checkout>` indexes another checkout,
+`--codegraph <db>` reuses a CodeGraph SQLite instead of generating one (no
+Node needed then), and `--out <db>` writes somewhere else. It runs:
+
+```bash
+uv run --project devtools --locked python -m loom_devtools.index_build \
+    --repo . --codegraph <codegraph.db> --version <version> --out <index.db>
+```
+
+which reads `src/loom`, `docs/`, `CHANGELOG.md` and the `vX.Y.Z` tags of the
+checkout (it needs the full history) and writes one SQLite file: built in a
+`.partial` file next to `--out`, vacuumed, in journal mode `DELETE`, then
+moved over `--out`. The tables are those of `loom_devtools.index.schema`
+(`SCHEMA_VERSION = 1`):
+
+| Table | One row per |
+|---|---|
+| `meta` | `loom_version`, `schema_version`, `codegraph_version`, `built_at` |
+| `symbols` | definition: public, or private and re-exported by a public module; its signature, docstring and extra, once |
+| `symbol_names` | public path, pointing to its definition; only here are names public |
+| `symbols_fts` | definition: its public names, signature and docstring (FTS5, contentless) |
+| `relations` | extends, instantiates or calls edge between two `symbols` rows |
+| `checks` | deploy check, with the documentation section that explains it |
+| `doc_sections`, `doc_sections_fts` | documentation section (FTS5 over it, Porter stemming) |
+| `changes` | breaking or behaviour change, with its version and its migrations as a JSON array |
+
+A check's `docs_slug` is a slug of `DocsCorpus`, the one owner of anchors:
+the first section citing the id, preferring `getting-started/`, `guides/` and
+`reference/`, in that order, then any other page, and the decision records of
+`architecture/adr/` last.
+
+Measured on this repository (`11.0.2.dev476`, 14-12-2026): 7.9 MB, 2.43 MB
+compressed inside the wheel, under the 3 MB limit.

@@ -152,6 +152,19 @@ class LoomSource:
         """The module called *name*, or ``None`` when the checkout has none."""
         return self._by_name.get(name)
 
+    def module_defining(self, defined_in: str) -> str:
+        """The name of the module whose code holds the definition *defined_in*.
+
+        Raises:
+            ValueError: No module of the checkout is a prefix of *defined_in*.
+        """
+        parts = defined_in.split(".")
+        for end in range(len(parts) - 1, 0, -1):
+            module = ".".join(parts[:end])
+            if module in self._by_name:
+                return module
+        raise ValueError(f"no module of src/loom defines {defined_in}")
+
     def origin_of(self, module: SourceModule, name: str) -> tuple[SourceModule, str] | None:
         """The module and name that define *name* as seen from *module*, across imports.
 

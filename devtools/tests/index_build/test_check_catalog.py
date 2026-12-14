@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from loom_devtools.index_build.check_catalog import CatalogedCheck, CheckCatalog, CheckLevel
+from loom_devtools.index_build.docs_corpus import DocsCorpus, DocSection
 from loom_devtools.index_build.source import LoomSource
 
 REPOSITORY = Path(__file__).resolve().parents[3]
@@ -42,8 +43,11 @@ CHECK_ID: Final = re.compile(r"[a-z][a-z0-9_]*(?:\\.[a-z][a-z0-9_]*)*\\.[EW]\\d{
 '''
 
 
+_NO_DOCS = DocsCorpus(())
+
+
 class _Checkout:
-    """A throwaway checkout: ``src/loom`` with ``core/checks.py``, and ``docs``."""
+    """A throwaway checkout: ``src/loom`` with ``core/checks.py``."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -56,8 +60,16 @@ class _Checkout:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(textwrap.dedent(text), encoding="utf-8")
 
-    def checks(self) -> dict[str, CatalogedCheck]:
-        return {check.id: check for check in CheckCatalog.read(self.root).checks}
+    def checks(self, docs: DocsCorpus = _NO_DOCS) -> dict[str, CatalogedCheck]:
+        catalog = CheckCatalog.read(LoomSource.read(self.root), docs)
+        return {check.id: check for check in catalog.checks}
+
+
+def _docs(*pages: tuple[str, str, str]) -> DocsCorpus:
+    """A corpus of one section per ``(slug, heading, body)``, in the order given."""
+    return DocsCorpus(
+        tuple(DocSection(slug, heading, heading, 2, body) for slug, heading, body in pages)
+    )
 
 
 @pytest.fixture
@@ -69,7 +81,8 @@ def checkout(tmp_path: Path) -> _Checkout:
 @pytest.fixture(scope="module")
 def real_checks() -> dict[str, CatalogedCheck]:
     """The checks of this repository."""
-    return {check.id: check for check in CheckCatalog.read(REPOSITORY).checks}
+    catalog = CheckCatalog.read(LoomSource.read(REPOSITORY), DocsCorpus.read(REPOSITORY / "docs"))
+    return {check.id: check for check in catalog.checks}
 
 
 class TestCheckCatalogIds:
@@ -199,49 +212,63 @@ class TestCheckCatalogSource:
         checkout.write("src/loom/core/checks.py", "CHECK_ID = build_pattern()\n")
 
         with pytest.raises(ValueError, match=r"loom\.core\.checks defines no static CHECK_ID"):
-            CheckCatalog.read(checkout.root)
-
-    def test_reads_the_checks_of_an_already_parsed_source(
-        self, checkout: _Checkout, tmp_path_factory: pytest.TempPathFactory
-    ) -> None:
-        checkout.write("src/loom/web/checks.py", 'A_CHECK = "loom.web.E001"\n')
-        elsewhere = _Checkout(tmp_path_factory.mktemp("elsewhere"))
-
-        catalog = CheckCatalog.read(elsewhere.root, LoomSource.read(checkout.root))
-
-        assert [check.id for check in catalog.checks] == ["loom.web.E001"]
+            checkout.checks()
 
 
 class TestCheckCatalogDocs:
-    def test_points_to_the_first_docs_section_citing_the_id(self, checkout: _Checkout) -> None:
+    def test_points_to_the_first_section_citing_the_id(self, checkout: _Checkout) -> None:
         checkout.write("src/loom/web/checks.py", 'A_CHECK = "loom.web.E001"\n')
-        checkout.write(
-            "docs/b-guide.md",
-            """
-            # Guide
-
-            ## Deploy checks: the `web` area
-
-            ```bash
-            # run them
-            loom check --deploy
-            ```
-
-            `loom.web.E001` refuses it.
-            """,
+        docs = _docs(
+            ("guides/a.md#unrelated", "Unrelated", "Nothing here."),
+            ("guides/b.md#deploy-checks", "Deploy checks", "`loom.web.E001` refuses it."),
+            ("guides/c.md#later", "Later", "loom.web.E001 again."),
         )
-        checkout.write("docs/c-later.md", "# Later\n\nloom.web.E001 again.\n")
-        checkout.write("docs/a-first.md", "# Unrelated\n\nNothing here.\n")
 
-        check = checkout.checks()["loom.web.E001"]
+        check = checkout.checks(docs)["loom.web.E001"]
 
-        assert check.docs_slug == "b-guide.md#deploy-checks-the-web-area"
+        assert check.docs_slug == "guides/b.md#deploy-checks"
+
+    def test_a_heading_naming_the_id_cites_it(self, checkout: _Checkout) -> None:
+        checkout.write("src/loom/web/checks.py", 'A_CHECK = "loom.web.E001"\n')
+        docs = _docs(("reference/checks.md#loomwebe001", "loom.web.E001", "Refuses it."))
+
+        check = checkout.checks(docs)["loom.web.E001"]
+
+        assert check.docs_slug == "reference/checks.md#loomwebe001"
+
+    @pytest.mark.parametrize(
+        ("preferred", "other"),
+        [
+            ("getting-started/rest.md", "guides/rest.md"),
+            ("guides/rest.md", "reference/cli.md"),
+            ("reference/cli.md", "rest/identity.md"),
+            ("rest/identity.md", "architecture/adr/0005-checks.md"),
+        ],
+        ids=[
+            "getting started before guides",
+            "guides before reference",
+            "reference before area pages",
+            "area pages before decision records",
+        ],
+    )
+    def test_prefers_a_kind_of_page_whatever_the_path_order(
+        self, checkout: _Checkout, preferred: str, other: str
+    ) -> None:
+        checkout.write("src/loom/web/checks.py", 'A_CHECK = "loom.web.E001"\n')
+        docs = _docs(
+            (f"{other}#checks", "Checks", "loom.web.E001"),
+            (f"{preferred}#checks", "Checks", "loom.web.E001"),
+        )
+
+        check = checkout.checks(docs)["loom.web.E001"]
+
+        assert check.docs_slug == f"{preferred}#checks"
 
     def test_has_no_docs_slug_when_no_section_cites_the_id(self, checkout: _Checkout) -> None:
         checkout.write("src/loom/web/checks.py", 'A_CHECK = "loom.web.E001"\n')
-        checkout.write("docs/guide.md", "# Guide\n\nloom.web.E0011 is another id.\n")
+        docs = _docs(("guides/guide.md#guide", "Guide", "loom.web.E0011 is another id."))
 
-        check = checkout.checks()["loom.web.E001"]
+        check = checkout.checks(docs)["loom.web.E001"]
 
         assert check.docs_slug is None
 
@@ -272,7 +299,17 @@ class TestCheckCatalogOnThisRepository:
             "Id of the check warning that a served route changes state without credentials.",
         )
 
-    def test_points_to_the_docs(self, real_checks: dict[str, CatalogedCheck]) -> None:
-        audience = real_checks["loom.rest.E002"]
+    @pytest.mark.parametrize(
+        ("check_id", "docs_slug"),
+        [
+            ("loom.rest.E002", "rest/identity.md#hardening-rules"),
+            ("loom.cursors.E001", "getting-started/composition.md#workers-without-models"),
+        ],
+        ids=["an area page", "a getting-started page before the decision record"],
+    )
+    def test_points_to_the_docs(
+        self, real_checks: dict[str, CatalogedCheck], check_id: str, docs_slug: str
+    ) -> None:
+        check = real_checks[check_id]
 
-        assert audience.docs_slug == "rest/identity.md#hardening-rules"
+        assert check.docs_slug == docs_slug

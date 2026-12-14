@@ -3,7 +3,8 @@
 A check is a module-level ``*_CHECK`` constant whose static value matches
 ``CHECK_ID`` of ``loom.core.checks`` in the same checkout. It belongs to the
 module that registers it with ``register*(…)`` or ``@deploy_check(…)``, which
-may import the constant from elsewhere.
+may import the constant from elsewhere. Its documentation is the section of
+:class:`DocsCorpus` that best cites its id.
 """
 
 from __future__ import annotations
@@ -13,9 +14,9 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from typing import Final
 
+from loom_devtools.index_build.docs_corpus import DocsCorpus
 from loom_devtools.index_build.source import LoomSource, SourceModule
 
 CHECKS_MODULE: Final = "loom.core.checks"
@@ -25,11 +26,12 @@ _CHECK_ID: Final = "CHECK_ID"
 _CHECK_SUFFIX: Final = "_CHECK"
 _REGISTER_PREFIX: Final = "register"
 _DEPLOY_CHECK: Final = "deploy_check"
-_DOCS: Final = "docs"
-_DOCS_SUFFIX: Final = ".md"
-_HEADING: Final = re.compile(r"(#{1,3})\s+(.+?)\s*#*\s*")
-_FENCE: Final = ("```", "~~~")
-_NOT_IN_ANCHOR: Final = re.compile(r"[^\w\- ]")
+
+PREFERRED_DOCS: Final = ("getting-started/", "guides/", "reference/")
+"""Where a check is best explained, best first; any other page comes after them."""
+
+LAST_RESORT_DOCS: Final = "architecture/adr/"
+"""Decision records: they cite a check to justify it, so they come after every other page."""
 
 
 class CheckLevel(StrEnum):
@@ -54,8 +56,8 @@ class CatalogedCheck:
         constant: Qualified name of the constant that holds the id.
         summary: The docstring of that constant, or ``None``.
         area_summary: The docstring of *module*, which describes its checks.
-        docs_slug: ``<path under docs>#<heading anchor>`` of the first
-            documentation section citing the id, or ``None``.
+        docs_slug: Slug of the documentation section citing the id, or ``None``;
+            see :meth:`CheckCatalog.read`.
     """
 
     id: str
@@ -75,14 +77,19 @@ class CheckCatalog:
     checks: tuple[CatalogedCheck, ...]
 
     @classmethod
-    def read(cls, checkout: Path, source: LoomSource | None = None) -> CheckCatalog:
-        """Read the checks of *checkout*, or of its parsed *source*, and the ``docs`` citing them.
+    def read(cls, source: LoomSource, docs: DocsCorpus) -> CheckCatalog:
+        """Read the checks of *source* and the section of *docs* each one points to.
+
+        A check points to the first section, heading or body, naming its id as
+        a whole word: on the pages of :data:`PREFERRED_DOCS` in that order,
+        then on the other pages, then on those of :data:`LAST_RESORT_DOCS`;
+        the order of *docs* breaks ties.
 
         Raises:
             ValueError: ``loom.core.checks`` has no static ``CHECK_ID`` pattern.
         """
-        check_source = _CheckSource(LoomSource.read(checkout) if source is None else source)
-        docs = _DocsSections.read(checkout / _DOCS)
+        check_source = _CheckSource(source)
+        check_docs = _CheckDocs(docs)
         checks = []
         for (defining, name), check_id in check_source.defined_ids().items():
             owner = check_source.registering_module(defining, name) or defining
@@ -96,7 +103,7 @@ class CheckCatalog:
                     constant=f"{defining.name}.{name}",
                     summary=defining.attribute_docstring(name),
                     area_summary=owner.docstring,
-                    docs_slug=docs.first_citing(check_id),
+                    docs_slug=check_docs.slug_citing(check_id),
                 )
             )
         return cls(tuple(sorted(checks, key=lambda check: check.id)))
@@ -154,43 +161,25 @@ class _CheckSource:
 
 
 @dataclass(frozen=True, slots=True)
-class _DocsSections:
-    """The Markdown sections of ``docs``, as ``(slug, text)`` in path order."""
+class _CheckDocs:
+    """The documentation, read as the place that explains each check."""
 
-    sections: tuple[tuple[str, str], ...]
+    docs: DocsCorpus
 
-    @classmethod
-    def read(cls, docs: Path) -> _DocsSections:
-        paths = sorted(docs.rglob(f"*{_DOCS_SUFFIX}")) if docs.is_dir() else []
-        return cls(
-            tuple(
-                section
-                for path in paths
-                if not any(part.startswith("_") for part in path.relative_to(docs).parts)
-                for section in _sections_of(path.relative_to(docs).as_posix(), path)
-            )
-        )
-
-    def first_citing(self, check_id: str) -> str | None:
-        """The slug of the first section whose text names *check_id* as a whole word."""
+    def slug_citing(self, check_id: str) -> str | None:
+        """The slug of the best section naming *check_id* as a whole word, or ``None``."""
         citation = re.compile(rf"(?<![\w.]){re.escape(check_id)}(?!\w)")
-        return next((slug for slug, text in self.sections if citation.search(text)), None)
+        citing = [
+            (_preference_of(section.slug), position, section.slug)
+            for position, section in enumerate(self.docs.sections)
+            if citation.search(section.heading) or citation.search(section.body)
+        ]
+        return min(citing)[2] if citing else None
 
 
-def _sections_of(relative: str, path: Path) -> Iterator[tuple[str, str]]:
-    slug, fenced = relative, False
-    lines: list[str] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.lstrip().startswith(_FENCE):
-            fenced = not fenced
-        heading = None if fenced else _HEADING.fullmatch(line)
-        if heading is None:
-            lines.append(line)
-            continue
-        yield slug, "\n".join(lines)
-        slug, lines = f"{relative}#{_anchor_of(heading.group(2))}", []
-    yield slug, "\n".join(lines)
-
-
-def _anchor_of(heading: str) -> str:
-    return _NOT_IN_ANCHOR.sub("", heading.lower()).replace(" ", "-")
+def _preference_of(slug: str) -> int:
+    """0 for the best kind of page; the other pages, then the decision records, after."""
+    if slug.startswith(LAST_RESORT_DOCS):
+        return len(PREFERRED_DOCS) + 1
+    preferred = (rank for rank, prefix in enumerate(PREFERRED_DOCS) if slug.startswith(prefix))
+    return next(preferred, len(PREFERRED_DOCS))
