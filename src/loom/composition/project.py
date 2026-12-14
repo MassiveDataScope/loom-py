@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, TypeVar
@@ -15,12 +15,16 @@ from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.cache.wiring import CacheGateways
-from loom.core.checks import CheckRun
-from loom.core.config import ConfigContext, ConfigResolver
+from loom.core.checks import CheckRun, CheckScope, DeployReport
+from loom.core.config import ConfigContext, ConfigError, ConfigResolver, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
+from loom.core.config.keys import INTERPOLATION
+from loom.core.config.loader import convert_section
 from loom.core.discovery.scanner import PackageScanner
+from loom.core.engine.declared_observers import check_written_execution_observers
 from loom.core.environment import Environment, select_config_sources
-from loom.core.locator import add_code_path
+from loom.core.job.config import JobShutdown
+from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
 from loom.core.log_names import LogField
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
@@ -190,8 +194,120 @@ class Project:
             installed=installed, log_stream=log_stream
         )
 
+    @classmethod
+    def as_written(
+        cls,
+        *config_paths: str,
+        config_dir: str | None = None,
+        environment: Environment | str | None = None,
+        installed: InstalledEntryPoints | None = None,
+    ) -> Project:
+        """Load the project of the configuration as written, for ``loom check``.
+
+        Builds no observability and decodes ``app`` without resolving a
+        placeholder; ``app.code_path`` must be a literal path, and it joins
+        ``sys.path`` so the modules of ``checks.modules`` import as they do at
+        start-up. Applies the rules start-up applies before composing: the
+        ``app`` rules of :meth:`AppConfig.reject_misdeclared` and the installed
+        backend of every declared store, whose ``backend`` key is the one read
+        that can resolve a placeholder.
+
+        Args:
+            *config_paths: See :func:`~loom.composition.create_app`.
+            config_dir: See :func:`~loom.composition.create_app`.
+            environment: See :func:`~loom.composition.create_app`.
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
+
+        Raises:
+            ConfigError: When the configuration does not load, breaks an ``app``
+                rule, ``app.code_path`` is not a literal path, a declared store's
+                backend is unknown or not installed, or the ``app`` section does
+                not convert.
+        """
+        loaded = LoadedConfig.from_sources(
+            *select_config_sources(config_paths, config_dir, caller="loom check"),
+            environment=environment,
+            resolvers=with_built_in_resolvers(),
+        )
+        ctx = loaded.config
+        AppConfig.reject_misdeclared(ctx)
+        raw_code_path = ctx.raw(f"{ConfigSection.APP}.code_path", DEFAULT_CODE_PATH)
+        if not isinstance(raw_code_path, str) or INTERPOLATION in raw_code_path:
+            raise ConfigError(
+                "app.code_path must be a literal path for loom check: a placeholder or a "
+                "non-string value cannot name the directory its check modules import from"
+            )
+        code_path = add_code_path(raw_code_path, loaded.config_root)
+        if installed is None:
+            installed = InstalledEntryPoints.read()
+        StoreCatalog.from_config(ctx, installed=installed).require_installed()
+        return cls(
+            config=ctx,
+            environment=loaded.environment,
+            code_path=code_path,
+            config_root=loaded.config_root,
+            app=convert_section(ctx.raw(ConfigSection.APP), ConfigSection.APP, AppConfig),
+            observability=Observability.noop(),
+            observability_config=ObservabilityConfig(),
+            installed=installed,
+        )
+
+    def check(self, *, excluded: Collection[str] = ()) -> DeployReport:
+        """Run every deploy check and written-configuration rule, whatever the environment.
+
+        Composes nothing and connects to nothing. On ``Project.as_written(...)``
+        the checks read the configuration as written; on another project they
+        judge what that project decoded. The check packages installed under the
+        ``loom.deploy_checks`` entry-point group run for the paths the
+        configuration declares; ``app.rest`` always runs when ``app.entry`` is
+        ``fastapi``. Under the same scope, the report warns about required
+        ``app.entry_points`` groups with no installed entry point.
+
+        Args:
+            excluded: Configuration paths whose checks the process does not
+                run, such as ``"app.rest"`` for a process serving no HTTP.
+
+        Returns:
+            The findings, and the paths checked and skipped.
+
+        Raises:
+            ConfigError: When the ``checks`` section or ``jobs.shutdown`` is
+                invalid, a REST declaration start-up would refuse, an entry of
+                ``observability.execution_observers`` is not an execution
+                observer, or the section of a discovered ``ConfiguredInstaller``
+                is missing or invalid, as at start-up.
+        """
+        report = self.check_run.run(CheckScope.declared_by(self.config, excluded=excluded))
+        phases.check_installers(self.config, self.discovered.installers)
+        JobShutdown.check_written(self.config)
+        check_written_execution_observers(self.config)
+        return report
+
+    def for_startup(self, *, log_stream: TextIO | None = None) -> Project:
+        """A new project start-up composes from this one's configuration, observability included.
+
+        Same configuration object, environment, entry points and code
+        directory; its own scan. Placeholders resolve as they are read, so
+        composing it needs the deployment's credentials.
+
+        Args:
+            log_stream: Where loom's log handler writes; stdout when omitted.
+
+        Raises:
+            ConfigError: When the configuration is incomplete or invalid.
+        """
+        loaded = LoadedConfig(
+            config=self.config, environment=self.environment, config_root=self.config_root
+        )
+        return Project.from_loaded(
+            loaded, installed=self.installed, code_path=str(self.code_path), log_stream=log_stream
+        )
+
     @functools.cached_property
-    def checks(self) -> CheckRun:
+    def check_run(self) -> CheckRun:
         """The deploy-check run of this composition; its check sets read :attr:`discovered`."""
         return CheckRun(self.config, self.installed, self.environment, scan=lambda: self.discovered)
 

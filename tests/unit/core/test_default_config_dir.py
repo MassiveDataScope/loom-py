@@ -117,9 +117,9 @@ class TestProjectAndCheckShareTheDefault:
         self, variable_config: Path
     ) -> None:
         loaded = Project.load()
-        checked = check_config([], None, ())
+        project, _ = check_config([], None, ())
 
-        assert loaded.config_root == checked.config_root == variable_config.resolve()
+        assert loaded.config_root == project.config_root == variable_config.resolve()
 
     def test_the_command_without_a_path_checks_the_default_directory(
         self, variable_config: Path

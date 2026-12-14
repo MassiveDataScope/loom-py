@@ -73,7 +73,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         Repository contracts are checked when the function starts.
 
         Args:
-            project: The configuration as written, from ``CheckedProject.project``;
+            project: The configuration as written, from ``Project.as_written``;
                 its scan of ``app.packages`` is the only one.
             function: The one function to describe; every function by default.
 

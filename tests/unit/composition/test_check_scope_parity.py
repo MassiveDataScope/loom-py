@@ -8,11 +8,12 @@ import pytest
 import yaml
 
 from loom.celery.runtime import CeleryRuntime
-from loom.composition.checked import CheckedProject
+from loom.composition.project import Project
 from loom.core.checks import (
     CheckRun,
     CheckScope,
     DeployCheckError,
+    DeployReport,
 )
 from loom.core.config import ConfigContext
 from loom.core.discovery.base import AppComponents
@@ -39,8 +40,8 @@ _USE_CASE = (
 )
 
 
-def _ids(report: object) -> list[str]:
-    return [result.id for result in report.results]  # type: ignore[attr-defined]
+def _ids(report: DeployReport) -> list[str]:
+    return [result.id for result in report.results]
 
 
 class TestStartUpAndCheckParity:
@@ -51,7 +52,7 @@ class TestStartUpAndCheckParity:
         path.write_text(yaml.safe_dump(_DOCUMENT), encoding="utf-8")
         scope = CheckScope(required=frozenset({"app.rest"}))
 
-        checked = CheckedProject.load(str(path), environment="test", installed=installed)
+        report = Project.as_written(str(path), environment="test", installed=installed).check()
         started = make(
             CheckRun,
             config=ConfigContext.from_dict(_DOCUMENT),
@@ -61,7 +62,7 @@ class TestStartUpAndCheckParity:
         ).enforce(scope)
 
         assert started is not None
-        assert _ids(checked.report) == _ids(started)
+        assert _ids(report) == _ids(started)
         assert "loom.audit.W001" in _ids(started)
 
 
@@ -85,14 +86,14 @@ class TestLambdaHttpParity:
         path = tmp_path / "app.yaml"
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
-        checked = CheckedProject.load(str(path), environment="test")
+        report = Project.as_written(str(path), environment="test").check()
         started = deploy_report(
             ConfigContext.from_dict(document),
             scope=CheckScope(required=frozenset({"app.rest"})),
             scan=lambda: AppComponents.from_classes((OrdersApi,)),
         )
 
-        assert _ids(checked.report) == _ids(started)
+        assert _ids(report) == _ids(started)
         assert "loom.rest.E001" in _ids(started)
 
     def test_a_lambda_without_an_http_function_does_not_require_app_rest(
@@ -101,9 +102,9 @@ class TestLambdaHttpParity:
         path = tmp_path / "app.yaml"
         path.write_text(yaml.safe_dump(_lambda_with({"trigger": jobs_trigger()})), encoding="utf-8")
 
-        checked = CheckedProject.load(str(path), environment="test")
+        report = Project.as_written(str(path), environment="test").check()
 
-        assert "app.rest (not declared)" in [s.describe() for s in checked.report.skipped]
+        assert "app.rest (not declared)" in [s.describe() for s in report.skipped]
 
 
 class TestRecipeScopes:

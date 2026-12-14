@@ -10,7 +10,6 @@ import pytest
 from typer.testing import CliRunner
 
 from loom.cli.app import app
-from loom.composition.checked import CheckedProject
 from loom.composition.project import Project
 from loom.core.checks import DEPLOY_CHECKS_GROUP
 from loom.core.config import ConfigContext, ConfigError
@@ -291,30 +290,30 @@ class TestEmptyGroupInLoomCheck:
     def test_loom_check_warns_with_the_stable_id_naming_the_group(
         self, unknown_group_config: str
     ) -> None:
-        checked = CheckedProject.load(unknown_group_config, environment="test")
+        report = Project.as_written(unknown_group_config, environment="test").check()
 
-        assert [result.describe() for result in checked.report.warnings] == [
+        assert [result.describe() for result in report.warnings] == [
             f"{_CHECK}: {UNKNOWN_GROUP_MESSAGE} Hint: {_HINT}"
         ]
-        assert checked.report.errors == ()
+        assert report.errors == ()
 
     def test_the_warning_can_be_silenced_for_a_required_group(
         self, write_groups_config: GroupsConfigWriter
     ) -> None:
         config = write_groups_config(["acme.unknown"], silenced=[_CHECK])
 
-        checked = CheckedProject.load(config, environment="test")
+        report = Project.as_written(config, environment="test").check()
 
-        assert checked.report.warnings == ()
+        assert report.warnings == ()
 
     def test_a_placeholder_group_is_not_judged(
         self, write_groups_config: GroupsConfigWriter
     ) -> None:
         config = write_groups_config(["${oc.env:ACME_GROUP,acme.unknown}"])
 
-        checked = CheckedProject.load(config, environment="test")
+        report = Project.as_written(config, environment="test").check()
 
-        assert checked.report.warnings == ()
+        assert report.warnings == ()
 
     def test_an_installed_group_passes(
         self,
@@ -325,11 +324,11 @@ class TestEmptyGroupInLoomCheck:
         write_package("acme_plugin_f", {})
         config = write_groups_config([_GROUP])
 
-        checked = CheckedProject.load(
+        report = Project.as_written(
             config, environment="test", installed=installed.with_entries(_PLUGIN_F)
-        )
+        ).check()
 
-        assert checked.report.warnings == ()
+        assert report.warnings == ()
 
     def test_the_module_of_an_installed_group_is_scanned_without_a_log_of_the_scanner(
         self,
@@ -340,30 +339,31 @@ class TestEmptyGroupInLoomCheck:
     ) -> None:
         write_package("acme_plugin_f", {"models.py": _MODEL.format(name="Found", table="found")})
         config = write_groups_config([_GROUP])
-        checked = CheckedProject.load(
+        written = Project.as_written(
             config, environment="test", installed=installed.with_entries(_PLUGIN_F)
         )
+        written.check()
 
-        found = [model.__name__ for model in checked.discovered.models]
+        found = [model.__name__ for model in written.discovered.models]
 
         assert (found, CapturedLog(caplog, "loom.core.discovery.scanner").events) == (["Found"], [])
 
     def test_a_hand_built_installed_set_does_not_add_w001(self, unknown_group_config: str) -> None:
-        checked = CheckedProject.load(
+        report = Project.as_written(
             unknown_group_config, installed=make(InstalledEntryPoints, entries=[])
-        )
+        ).check()
 
-        assert checked.report.results == ()
+        assert report.results == ()
 
     def test_replacing_the_app_entry_points_check_set_removes_w001(
         self, unknown_group_config: str, installed: InstalledEntryPoints
     ) -> None:
         replacement = EntryPoint("app.entry_points", BILLING.value, DEPLOY_CHECKS_GROUP)
-        checked = CheckedProject.load(
+        report = Project.as_written(
             unknown_group_config, installed=installed.with_entries(replacement)
-        )
+        ).check()
 
-        assert [result.id for result in checked.report.results] == ["billing.gateway.E001"]
+        assert [result.id for result in report.results] == ["billing.gateway.E001"]
 
     @pytest.mark.parametrize(
         ("order", "expected"),
@@ -380,9 +380,9 @@ class TestEmptyGroupInLoomCheck:
         entries = (extension, DISCOVERY)
         installed = make(InstalledEntryPoints, entries=(entries[index] for index in order))
 
-        checked = CheckedProject.load(unknown_group_config, installed=installed)
+        report = Project.as_written(unknown_group_config, installed=installed).check()
 
-        assert [result.id for result in checked.report.results] == expected
+        assert [result.id for result in report.results] == expected
 
     def test_loom_check_prints_and_counts_the_warning(self, unknown_group_config: str) -> None:
         result = CliRunner().invoke(
@@ -408,9 +408,9 @@ class TestEmptyGroupInLoomCheck:
         ) in result.output
 
     def test_the_path_of_the_groups_is_listed_as_checked(self, unknown_group_config: str) -> None:
-        checked = CheckedProject.load(unknown_group_config, environment="test")
+        report = Project.as_written(unknown_group_config, environment="test").check()
 
-        assert checked.report.checked == ("app.entry_points",)
+        assert report.checked == ("app.entry_points",)
 
 
 _OPTIONAL_UNKNOWN = {"group": "acme.unknown", "optional": True}
@@ -434,9 +434,9 @@ class TestOptionalGroup:
         entry_points: list[object],
         messages: list[str],
     ) -> None:
-        checked = CheckedProject.load(write_groups_config(entry_points), environment="test")
+        report = Project.as_written(write_groups_config(entry_points), environment="test").check()
 
-        assert [warning.message for warning in checked.report.warnings] == messages
+        assert [warning.message for warning in report.warnings] == messages
 
     def test_loom_check_does_not_warn_for_an_optional_group(
         self, write_groups_config: GroupsConfigWriter

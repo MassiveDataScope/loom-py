@@ -141,7 +141,7 @@ def plan(project: Project, runtime: Runtime[object]) -> Recipe:
     """
     recipe = runtime.recipe(project)
     if not recipe.lenient:
-        project.checks.enforce(recipe.check_scope)
+        project.check_run.enforce(recipe.check_scope)
     return recipe
 
 

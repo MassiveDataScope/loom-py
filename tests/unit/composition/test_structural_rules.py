@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from pathlib import Path
+from collections.abc import Mapping
 
 import pytest
-import yaml
 
 from loom.composition import Recipe
-from loom.composition.checked import CheckedProject
 from loom.composition.phases import build_stores
 from loom.composition.project import Project
 from loom.core.config import ConfigContext, ConfigError
@@ -17,29 +14,10 @@ from loom.core.discovery.base import AppComponents
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores import SERVER_PROFILE
 from loom.core.stores.catalog import StoreCatalog
+from tests.helpers.composition import WriteConfig
 from tests.helpers.store_plugins import NO_PLUGIN, WITHOUT_ITS_DRIVER
 
-WriteConfig = Callable[[Mapping[str, object]], str]
-
 _NO_REST: tuple[str, ...] = ("app.rest",)
-
-
-def _start_up(config: str) -> object:
-    return Project.load(config, environment="test").catalog
-
-
-def _check(config: str) -> object:
-    return CheckedProject.load(config, environment="test", excluded=_NO_REST)
-
-
-@pytest.fixture
-def write_config(tmp_path: Path) -> WriteConfig:
-    def write(document: Mapping[str, object]) -> str:
-        path = tmp_path / "app.yaml"
-        path.write_text(yaml.safe_dump(document), encoding="utf-8")
-        return str(path)
-
-    return write
 
 
 class TestSameRulesAtStartUpAndInLoomCheck:
@@ -68,9 +46,9 @@ class TestSameRulesAtStartUpAndInLoomCheck:
         config = write_config(document)
 
         with pytest.raises(ConfigError, match=message) as at_start_up:
-            _start_up(config)
+            _ = Project.load(config, environment="test").catalog
         with pytest.raises(ConfigError, match=message) as in_check:
-            _check(config)
+            Project.as_written(config, environment="test").check(excluded=_NO_REST)
 
         assert str(at_start_up.value) == str(in_check.value)
 
@@ -83,14 +61,14 @@ class TestSameRulesAtStartUpAndInLoomCheck:
         config = write_config({"app": {"name": "${oc.env:ACME_APP_NAME}"}})
 
         assert Project.load(config, environment="test").app.name == "acme"
-        assert CheckedProject.load(config, environment="test", excluded=_NO_REST).config is not None
+        assert Project.as_written(config, environment="test").check(excluded=_NO_REST) is not None
 
     def test_check_leaves_a_placeholder_application_name_unresolved(
         self, write_config: WriteConfig
     ) -> None:
         config = write_config({"app": {"name": "${oc.env:ACME_NAME_NEVER_SET}"}})
 
-        assert CheckedProject.load(config, environment="test", excluded=_NO_REST).config is not None
+        assert Project.as_written(config, environment="test").check(excluded=_NO_REST) is not None
 
 
 class TestPluginsLoadedPerStore:
@@ -114,18 +92,18 @@ class TestPluginsLoadedPerStore:
         without_it = installed.with_entries(WITHOUT_ITS_DRIVER[backend])
 
         with pytest.raises(ConfigError, match=f"store plugin '{backend}' needs 'acme_driver'"):
-            CheckedProject.load(config, environment="test", excluded=_NO_REST, installed=without_it)
+            Project.as_written(config, environment="test", installed=without_it).check(
+                excluded=_NO_REST
+            )
 
     def test_check_loads_no_plugin_for_a_connection_only_store(
         self, config: str, installed: InstalledEntryPoints
     ) -> None:
         without_it = installed.with_entries(WITHOUT_ITS_DRIVER["clickhouse"])
 
-        checked = CheckedProject.load(
-            config, environment="test", excluded=_NO_REST, installed=without_it
-        )
+        project = Project.as_written(config, environment="test", installed=without_it)
 
-        assert checked.config is not None
+        assert project.check(excluded=_NO_REST) is not None
 
     def test_start_up_loads_only_the_backends_of_stores_serving_models(
         self, config: str, without_drivers: InstalledEntryPoints
@@ -146,11 +124,9 @@ class TestPluginsLoadedPerStore:
     ) -> None:
         config = write_config({"app": {"name": "acme"}, "stores": {"main": {"backend": "none"}}})
 
-        checked = CheckedProject.load(
-            config, environment="test", excluded=_NO_REST, installed=without_drivers
-        )
+        project = Project.as_written(config, environment="test", installed=without_drivers)
 
-        assert checked.config is not None
+        assert project.check(excluded=_NO_REST) is not None
 
 
 class TestRequireInstalled:

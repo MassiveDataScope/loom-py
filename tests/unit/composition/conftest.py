@@ -26,6 +26,7 @@ from loom.testing import LambdaTestClient, make
 from tests.helpers.composition import (
     SQLITE_STORE,
     ProjectFactory,
+    WriteConfig,
     composition_project,
 )
 from tests.helpers.deploy_checks import BILLING
@@ -43,6 +44,18 @@ from tests.helpers.store_plugins import FAKE, WITHOUT_ITS_DRIVER
 from tests.unit.composition.doubles import AcmeProbeAdapter
 
 __all__ = ["event_loops"]
+
+
+@pytest.fixture
+def write_config(tmp_path: Path) -> WriteConfig:
+    """Write a configuration document as ``app.yaml`` under ``tmp_path``."""
+
+    def write(document: Mapping[str, object]) -> str:
+        path = tmp_path / "app.yaml"
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        return str(path)
+
+    return write
 
 
 @pytest.fixture

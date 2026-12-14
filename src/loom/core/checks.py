@@ -27,7 +27,7 @@ and in ``loom check --deploy``.
 
 The application factories call :meth:`CheckRun.enforce`, which runs the
 checks only in production and staging. ``loom check --deploy`` calls
-:meth:`CheckRun.run` through ``CheckedProject.load`` in any environment.
+:meth:`CheckRun.run` through ``Project.check`` in any environment.
 A check that needs the installed entry points registers with
 :meth:`CheckSet.register_run_check` and receives the run. A set whose checks
 read something once, such as the routes the REST declarations serve, names a
@@ -580,6 +580,13 @@ class CheckRun:
     def silenced(self) -> tuple[str, ...]:
         """The ids listed under ``checks.silenced``, validated once per run."""
         return self._written.silenced_ids()
+
+    def unknown_paths(self, paths: Iterable[str]) -> tuple[str, ...]:
+        """Return the *paths* no installed check set and no declared configuration key matches."""
+        installed = self.installed.names(DEPLOY_CHECKS_GROUP)
+        return tuple(
+            path for path in paths if path not in installed and self.config.raw(path) is None
+        )
 
     def enforces(self, check_id: str) -> bool:
         """Whether the environment is deployed and *check_id* is not silenced."""
