@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from copy import deepcopy
+from operator import itemgetter
 from pathlib import Path
 from typing import Unpack, cast
 
@@ -12,13 +13,21 @@ import pytest
 import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.types import ASGIApp, Receive, Scope, Send
+from typer.testing import CliRunner, Result
 
+from loom.cli.app import app as cli_app
 from loom.composition import Project, Recipe, create_app
+from loom.http.auth.abc import Authenticator
+from loom.http.middleware import RequestMiddleware
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import HttpTestHarness, make
+from tests.helpers.auth_installer import CUSTOM_AUTH, AuthInstaller
+from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.aws import REGION, build_moto_client
 from tests.helpers.dynamodb import MotoTable
+from tests.helpers.package_writer import ScanPackage
 from tests.unit.serverless.aws.lambda_.http._clients import (
     Client,
     LambdaProject,
@@ -32,7 +41,10 @@ from tests.unit.serverless.aws.lambda_.http.doubles import (
     ContractProject,
     DefaultsCase,
     MiddlewareA,
+    MiddlewareAProvider,
     MiddlewareB,
+    MiddlewareBProvider,
+    MiddlewareConfig,
     NamedProject,
     OpenLambda,
     OpenNamedProject,
@@ -243,29 +255,117 @@ def defaults_config(tmp_path: Path, request: pytest.FixtureRequest) -> str:
 def middleware_recording() -> type[RecordingMiddleware]:
     RecordingMiddleware.events.clear()
     RecordingMiddleware.constructed.clear()
+    RecordingMiddleware.installed.clear()
+    RecordingMiddleware.settings_seen.clear()
+    RecordingMiddleware.statuses.clear()
     return RecordingMiddleware
 
 
 @pytest.fixture
-def middleware_config(contract_project: ContractProject) -> Callable[[Sequence[str]], str]:
-    def write(references: Sequence[str]) -> str:
+def middleware_authenticator() -> HeaderAuthenticator:
+    return HeaderAuthenticator()
+
+
+@pytest.fixture
+def middleware_config(
+    contract_project: ContractProject,
+    scanned_package: ScanPackage,
+    auth_installer: AuthInstaller,
+    middleware_authenticator: HeaderAuthenticator,
+) -> MiddlewareConfig:
+    def write(
+        names: Sequence[str],
+        *,
+        providers: Sequence[type[RequestMiddleware]] = (),
+        option: object = "configured",
+        authenticator: Authenticator | None = None,
+    ) -> str:
         path = Path(contract_project())
         config = yaml.safe_load(path.read_text(encoding="utf-8"))
-        config["app"]["rest"]["middleware"] = list(references)
+        config["app"]["rest"]["middleware"] = list(names)
+        config["app"]["rest"]["auth"] = CUSTOM_AUTH
+        config["app"]["packages"].extend(
+            (
+                scanned_package(MiddlewareAProvider, MiddlewareBProvider),
+                auth_installer.package(authenticator or middleware_authenticator),
+                *(scanned_package(provider) for provider in providers),
+            )
+        )
+        config["orders"] = {"middleware": {"option": option}}
         path.write_text(yaml.safe_dump(config), encoding="utf-8")
         return str(path)
 
     return write
 
 
-@pytest.fixture(params=["fastapi", "lambda"])
+@pytest.fixture(params=["fastapi", "lambda"], ids=["fastapi", "lambda"])
 def middleware_served(
     request: pytest.FixtureRequest,
     open_http: Callable[[str, str], Client],
-    middleware_config: Callable[[Sequence[str]], str],
+    middleware_config: MiddlewareConfig,
+    middleware_recording: type[RecordingMiddleware],
 ) -> Client:
-    config = middleware_config((MiddlewareA.reference(), MiddlewareB.reference()))
+    config = middleware_config(("a", "b"))
     return open_http(request.param, config)
+
+
+@pytest.fixture
+def middleware_check() -> Callable[[str], Result]:
+    def check(path: str) -> Result:
+        return CliRunner(env={"COLUMNS": "400"}).invoke(
+            cli_app,
+            ["check", "--deploy", "--env", "test", "--skip", "stores.settings.cursors", path],
+        )
+
+    return check
+
+
+@pytest.fixture
+def middleware_with_result() -> Callable[[object], type[RequestMiddleware]]:
+    def provider(result: object) -> type[RequestMiddleware]:
+        class InvalidMiddlewareProvider(RequestMiddleware):
+            name = "result"
+
+            def wrap(self, app: ASGIApp) -> ASGIApp:
+                if isinstance(result, Exception):
+                    raise result
+                return cast(ASGIApp, result)
+
+        return InvalidMiddlewareProvider
+
+    return provider
+
+
+@pytest.fixture
+def built_middleware(request: pytest.FixtureRequest) -> object:
+    class VoidApp:
+        def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+            return None
+
+    results = {
+        "wrap-raises": RuntimeError("bad setting"),
+        "null": None,
+        "non-callable": "not callable",
+        "wrong-signature": lambda: None,
+        "itemgetter": itemgetter(0),
+        "no-signature": getattr,
+        "synchronous-asgi-signature": VoidApp(),
+    }
+    return results[request.param]
+
+
+@pytest.fixture
+def middleware_wrapping() -> Callable[[type[RecordingMiddleware]], type[RequestMiddleware]]:
+    def provider(middleware: type[RecordingMiddleware]) -> type[RequestMiddleware]:
+        class ProbeProvider(RequestMiddleware):
+            name = "probe"
+
+            def wrap(self, app: ASGIApp) -> ASGIApp:
+                return middleware(app)
+
+        return ProbeProvider
+
+    return provider
 
 
 @pytest.fixture

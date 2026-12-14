@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, cast
 
-import pytest
-from fastapi import HTTPException
+import starlette.exceptions
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from loom.core.config import ConfigContext
@@ -16,7 +16,7 @@ from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.runtime import RestDeclaration
 from loom.rest.model import RestInterface, RestRoute
-from loom.testing import HttpTestHarness
+from loom.testing import HttpTestHarness, make
 from loom.testing.in_memory import InMemoryRepository
 from tests.helpers.asgi import TRACE_ID, AsgiRecorder, HttpExceptionRecorder, http_scope
 from tests.helpers.composition import composition_project
@@ -39,7 +39,7 @@ class GetServedOrder(UseCase[ServedOrder, ServedOrder | None]):
 
 class ServedOrderInterface(RestInterface[ServedOrder]):
     prefix = "/orders"
-    routes = (RestRoute(use_case=GetServedOrder, method="GET", path="/{order_id}"),)
+    routes = (make(RestRoute, use_case=GetServedOrder, method="GET", path="/{order_id}"),)
 
 
 class ServedError:
@@ -53,6 +53,7 @@ class ServedError:
     def __init__(self, container: LoomContainer) -> None:
         config = ConfigContext.from_dict({"app": {"name": "served-error", "packages": [__name__]}})
         _, self._declaration = RestDeclaration.compose(composition_project(config))
+        self._container = container
         self._declaration.resolve_auth(container)
 
     def app_raising(self, error: CodedError) -> TestClient:
@@ -61,7 +62,7 @@ class ServedError:
         harness.inject_repo(ServedOrder, InMemoryRepository(ServedOrder))
         harness.force_error(ServedOrder, "get_by_id", error)
         client = harness.build_app(interfaces=[ServedOrderInterface])
-        self._declaration.mount_request_stack(client.app)  # type: ignore[arg-type]
+        self._declaration.mount_request_stack(cast(FastAPI, client.app), self._container)
         return client
 
     def get(self, error: CodedError) -> Any:
@@ -79,17 +80,11 @@ class ServedError:
         start, body = asyncio.run(AsgiRecorder(body=b"").call(self.app_raising(error).app, scope))
         return int(start["status"]), list(start["headers"]), body["body"]
 
-    def handled(self, error: CodedError) -> HTTPException:
+    def handled(self, error: CodedError) -> starlette.exceptions.HTTPException:
         """Return the ``HTTPException`` a user-registered handler receives for *error*."""
         recorder = HttpExceptionRecorder()
         client = self.app_raising(error)
-        client.app.add_exception_handler(HTTPException, recorder)  # type: ignore[attr-defined]
+        cast(FastAPI, client.app).add_exception_handler(HTTPException, recorder)
         client.get(_PATH, headers={"x-request-id": self.trace_id})
         [seen] = recorder.seen
         return seen
-
-
-@pytest.fixture
-def served_error(sealed_container: LoomContainer) -> ServedError:
-    """An application raising a given error, with its wire and handler observations."""
-    return ServedError(sealed_container)

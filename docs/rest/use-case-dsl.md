@@ -880,27 +880,69 @@ Direct Python construction skips value validation.
 
 ## Request middleware (`app.rest.middleware`)
 
-FastAPI and Lambda HTTP accept an ordered list of ASGI middleware classes:
+FastAPI and Lambda HTTP select request middleware by name from the installers
+discovered in `app.packages`. Requests enter the first selected middleware
+first, and responses unwind in reverse order.
 
 ```yaml
 app:
+  packages: [example]
   rest:
     middleware:
-      - example.http:AuditMiddleware
-      - example.http:TimingMiddleware
+      - gzip
+
+orders:
+  gzip:
+    minimum_size: 2048
 ```
 
-The first class wraps the second. Requests enter audit, then timing, and
-responses unwind in reverse order. Each class must accept the wrapped ASGI
-application as its single positional argument, with no other required
-arguments. Loom validates the references at startup.
+Define the provider in a scanned package. An installer with settings uses
+`ConfiguredInstaller` and reads its own typed configuration section.
 
-These layers run before the route lock: a private route verifies its caller
-after them, so a refused request passes through them too. A layer that needs
-the caller reads it with `await RequestCaller.from_scope(scope).identity()`,
-which verifies on demand and keeps the answer for the lock and the handler.
-Omitting the list or setting it to `[]` leaves the built-in request stack in
-place.
+```python
+import msgspec
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import ASGIApp
+
+from loom.core.di.installer import ConfiguredInstaller
+from loom.http.middleware import RequestMiddleware
+
+
+class GzipSettings(msgspec.Struct, frozen=True):
+    minimum_size: int = 1024
+
+
+class Gzip(ConfiguredInstaller[GzipSettings], RequestMiddleware):
+    name = "gzip"
+    section = "orders.gzip"
+    settings_type = GzipSettings
+
+    def wrap(self, app: ASGIApp) -> ASGIApp:
+        return GZipMiddleware(app, minimum_size=self.settings.minimum_size)
+```
+
+A provider without settings can inherit `RequestMiddleware` directly. Keep
+its inherited `install` registration when adding bindings of your own.
+`loom check --deploy` reports `loom.rest.E005` for literal names with no
+unique scanned provider and validates installer settings as written.
+Placeholders in the list are resolved and checked at startup. Startup
+constructs each selected layer and checks that its result accepts the three
+ASGI arguments. The resulting callable must be awaitable when invoked.
+The production stack is already built when mounting returns, so Starlette
+rejects subsequent calls to `add_middleware`.
+
+Authentication, the body cap, and CORS wrap these layers. The route lock
+runs inside them, so they can observe a private route's refusal. Layers
+that need the caller can read it with
+`await RequestCaller.from_scope(scope).identity()`. Verification is on
+demand and the route lock and handler reuse the result. A public route
+does not verify on its own, so use care when reading the caller in
+middleware shared by public and private routes.
+
+Installer settings stay out of REST and mounted middleware representations
+and Loom composition logs. The configuration document itself may contain
+the values you supplied. Omit the list or set it to `[]` to serve only the
+built-in request stack.
 
 ## Declaring routes in configuration (`app.rest.interfaces`)
 

@@ -4,6 +4,16 @@
 
 ## 💥 Breaking
 
+- **http:** `app.rest.middleware` now selects scanned `RequestMiddleware`
+  installers by name and in list order. Replace `module:Class` references
+  with names declared in an installer from `app.packages`. An unknown or
+  ambiguous name fails at recipe time and, for literal entries, at
+  `loom check --deploy` with `loom.rest.E005`.
+- **http:** FastAPI and Lambda HTTP build and validate the request middleware
+  stack during mount. Middleware construction and ASGI call-signature errors
+  fail startup. Starlette rejects `add_middleware` after the production mount.
+  `RestDeclaration.mount_request_stack` now takes the sealed container.
+
 - **http:** Remove `authenticator=` from `create_app`, `FastAPIRuntime`,
   `RestDeclaration.compose`, `LambdaRuntime`, and `LambdaHTTPHandler.compose`.
   Remove the `authenticator` field and constructor argument from `RestDeclaration`.

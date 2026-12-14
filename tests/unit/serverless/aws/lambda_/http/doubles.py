@@ -7,12 +7,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, Self, TypedDict, Unpack
 
+import msgspec
 import yaml
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from loom.composition import Runtime
 from loom.core.config import ConfigResolver
+from loom.core.di.container import LoomContainer
+from loom.core.di.installer import ConfiguredInstaller
+from loom.http.auth.abc import Authenticator
+from loom.http.auth.errors import AuthenticationUnavailable
 from loom.http.auth.middleware import RequestCaller
+from loom.http.middleware import RequestMiddleware
 from tests.helpers.authenticators import SUBJECT_HEADER
 from tests.helpers.lambda_jobs import jobs_queue as jobs_queue_section
 from tests.unit.serverless.aws.lambda_.http._clients import LambdaProject
@@ -102,6 +108,9 @@ class Serve(Protocol):
 class RecordingMiddleware:
     events: list[tuple[str, str]] = []
     constructed: list[str] = []
+    installed: list[str] = []
+    settings_seen: list[str] = []
+    statuses: list[tuple[str, int]] = []
     label: str
 
     def __init__(self, app: ASGIApp) -> None:
@@ -112,14 +121,23 @@ class RecordingMiddleware:
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
-        subject = (await RequestCaller.from_scope(scope).identity()).subject
+        subject = await self.subject(scope)
         self.events.append((f"{self.label} in", subject))
-        await self._app(scope, receive, send)
+
+        async def record_response(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                self.statuses.append((self.label, message["status"]))
+            await send(message)
+
+        await self._app(scope, receive, record_response)
         self.events.append((f"{self.label} out", subject))
 
+    async def subject(self, scope: Scope) -> str:
+        return (await RequestCaller.from_scope(scope).identity()).subject
+
     @classmethod
-    def reference(cls) -> str:
-        return f"{cls.__module__}:{cls.__name__}"
+    def record_handler(cls) -> None:
+        cls.events.append(("handler", ""))
 
 
 class MiddlewareA(RecordingMiddleware):
@@ -130,10 +148,72 @@ class MiddlewareB(RecordingMiddleware):
     label = "B"
 
 
-class MiddlewareWithOption(MiddlewareA):
+class MiddlewareWithOption(MiddlewareB):
     def __init__(self, app: ASGIApp, option: str) -> None:
-        self.label = option
         super().__init__(app)
+        self.settings_seen.append(option)
+
+
+class PassiveMiddleware(RecordingMiddleware):
+    label = "passive"
+
+    async def subject(self, scope: Scope) -> str:
+        return ""
+
+
+class ReplacingMiddleware(RecordingMiddleware):
+    label = "replace"
+
+    async def subject(self, scope: Scope) -> str:
+        scope["headers"] = [
+            (key, value) for key, value in scope["headers"] if key != SUBJECT_HEADER.encode()
+        ]
+        return await super().subject(scope)
+
+
+class OutageMiddleware(RecordingMiddleware):
+    label = "outage"
+
+    async def subject(self, scope: Scope) -> str:
+        try:
+            return await super().subject(scope)
+        except AuthenticationUnavailable:
+            return "unavailable"
+
+
+class MiddlewareSettings(msgspec.Struct, frozen=True):
+    option: str
+
+
+class MiddlewareAProvider(RequestMiddleware):
+    name = "a"
+
+    def install(self, container: LoomContainer) -> None:
+        RecordingMiddleware.installed.append(self.name)
+        super().install(container)
+
+    def wrap(self, app: ASGIApp) -> ASGIApp:
+        return MiddlewareA(app)
+
+
+class MiddlewareBProvider(ConfiguredInstaller[MiddlewareSettings], RequestMiddleware):
+    name = "b"
+    section = "orders.middleware"
+    settings_type = MiddlewareSettings
+
+    def wrap(self, app: ASGIApp) -> ASGIApp:
+        return MiddlewareWithOption(app, self.settings.option)
+
+
+class MiddlewareConfig(Protocol):
+    def __call__(
+        self,
+        names: Sequence[str],
+        *,
+        providers: Sequence[type[RequestMiddleware]] = (),
+        option: object = ...,
+        authenticator: Authenticator | None = None,
+    ) -> str: ...
 
 
 class FunctionSecrets:

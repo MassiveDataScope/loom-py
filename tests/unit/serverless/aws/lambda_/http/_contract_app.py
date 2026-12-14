@@ -37,6 +37,7 @@ from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
 from loom.http.auth.errors import AuthenticationUnavailable
 from loom.rest.model import RestInterface, RestRoute
+from loom.testing import make
 
 SEEN: list[tuple[asyncio.AbstractEventLoop, object]] = []
 
@@ -54,6 +55,9 @@ class NewItem(Command, frozen=True):
 
 class GetItem(UseCase[Item, dict[str, Any]]):
     async def execute(self, item_id: int) -> dict[str, Any]:
+        from tests.unit.serverless.aws.lambda_.http.doubles import RecordingMiddleware
+
+        RecordingMiddleware.record_handler()
         if item_id == 404:
             raise NotFound("Item", id=item_id)
         return {"id": item_id, "type": type(item_id).__name__}
@@ -98,35 +102,36 @@ class WhoAmI(UseCase[Item, dict[str, Any]]):
 class ItemInterface(RestInterface[Item]):
     prefix = "/items"
     routes = (
-        RestRoute(use_case=GetItem, method="GET", path="/{item_id}"),
-        RestRoute(use_case=CreateItem, method="POST", path="/"),
+        make(RestRoute, use_case=GetItem, method="GET", path="/{item_id}"),
+        make(RestRoute, use_case=CreateItem, method="POST", path="/"),
     )
 
 
 class OpsInterface(RestInterface[Item]):
     prefix = "/ops"
     routes = (
-        RestRoute(use_case=Explode, method="GET", path="/explode"),
-        RestRoute(use_case=Leak, method="GET", path="/leak"),
-        RestRoute(use_case=Unavailable, method="GET", path="/unavailable"),
-        RestRoute(use_case=AdminOnly, method="GET", path="/admin", requires_roles=("admin",)),
-        RestRoute(
+        make(RestRoute, use_case=Explode, method="GET", path="/explode"),
+        make(RestRoute, use_case=Leak, method="GET", path="/leak"),
+        make(RestRoute, use_case=Unavailable, method="GET", path="/unavailable"),
+        make(RestRoute, use_case=AdminOnly, method="GET", path="/admin", requires_roles=("admin",)),
+        make(
+            RestRoute,
             use_case=AdminLevel, method="GET", path="/admin/{level}", requires_roles=("admin",)
         ),
-        RestRoute(use_case=WhoAmI, method="POST", path="/whoami"),
+        make(RestRoute, use_case=WhoAmI, method="POST", path="/whoami"),
     )
 
 
 class PublicInterface(RestInterface[Item]):
     prefix = "/public"
-    routes = (RestRoute(use_case=WhoAmI, method="POST", path="/whoami", public=True),)
+    routes = (make(RestRoute, use_case=WhoAmI, method="POST", path="/whoami", public=True),)
 '''
 
 _HEALTH_ROUTE_SOURCE = """
 
 class HealthLikeInterface(RestInterface[Item]):
     prefix = "/health"
-    routes = (RestRoute(use_case=WhoAmI, method="POST", path=""),)
+    routes = (make(RestRoute, use_case=WhoAmI, method="POST", path=""),)
 """
 
 
