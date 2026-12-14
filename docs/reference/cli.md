@@ -26,6 +26,8 @@ The command exports the directory and the environment as `LOOM_CONFIG_DIR` and
 `LOOM_ENV`, which every worker reads, and starts
 `loom.http.fastapi.app:create_app` with no argument. A configuration error is
 printed as one line and the command exits with status `1`, as `loom check` does.
+Strict ASGI lifespan is enabled, so a lifespan startup error stops the worker
+before it accepts requests.
 
 With `--workers` above one, or with `--reload`, the supervising process logs
 nothing below `WARNING`, so the line with the bound address is not shown; the
@@ -49,5 +51,5 @@ uvicorn starts, and starts the workers anyway; it prints nothing with one
 worker or with metrics disabled.
 
 Any other server option (timeouts, TLS, proxy headers) is uvicorn's: run
-`uvicorn --factory loom.http.fastapi.app:create_app` with the same
+`uvicorn --lifespan on --factory loom.http.fastapi.app:create_app` with the same
 `LOOM_CONFIG_DIR` and `LOOM_ENV` variables.

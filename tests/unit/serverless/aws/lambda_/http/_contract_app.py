@@ -40,7 +40,7 @@ from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 
 SEEN: list[tuple[asyncio.AbstractEventLoop, object]] = []
-REQUEST_STEPS: list[tuple[str, str]] = []
+REQUEST_STEPS: list[tuple[str, str | int]] = []
 
 
 class Item(BaseModel):

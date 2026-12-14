@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+import uvicorn
 import yaml
 from typer.testing import CliRunner
 
@@ -24,6 +25,7 @@ from tests.unit.serverless.aws.lambda_.http.doubles import (
     REST_DEFAULTS,
     ContractProject,
     DefaultsCase,
+    LifespanStartup,
     MiddlewareA,
     MiddlewareB,
     MiddlewareCheck,
@@ -251,3 +253,10 @@ def lambda_recipe(contract_project: ContractProject) -> Recipe:
         caller="test",
     )
     return LambdaRuntime().recipe(project)
+
+
+@pytest.fixture
+def lifespan_startup(monkeypatch: pytest.MonkeyPatch) -> LifespanStartup:
+    startup = LifespanStartup()
+    monkeypatch.setattr(uvicorn, "run", startup)
+    return startup

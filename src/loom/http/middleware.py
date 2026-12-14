@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from loom.core.di.container import LoomContainer
 
 MIDDLEWARE_KEY: Final = f"{ConfigSection.APP_REST}.middleware"
+_MISSING_NAME: Final = object()
 
 
 class RequestMiddleware(Installer):
@@ -63,17 +64,21 @@ class RequestMiddleware(Installer):
         """Resolve providers in selection order, preserving each written index.
 
         Raises:
-            ConfigError: If a provider has no name or a selection has no unique provider.
+            ConfigError: If a provider has no string name or a selection has no unique provider.
         """
         providers: dict[str, list[type[Self]]] = {}
         for installer in installers:
             if not issubclass(installer, cls):
                 continue
-            declared_name = getattr(installer, "name", None)
-            if declared_name is None:
+            declared_name = getattr(installer, "name", _MISSING_NAME)
+            if not isinstance(declared_name, str):
+                reason = (
+                    "declares no name"
+                    if declared_name is _MISSING_NAME
+                    else "must declare its name as a string"
+                )
                 raise ConfigError(
-                    f"{MIDDLEWARE_KEY}: {installer.__module__}.{installer.__qualname__} "
-                    "declares no name."
+                    f"{MIDDLEWARE_KEY}: {installer.__module__}.{installer.__qualname__} {reason}."
                 )
             providers.setdefault(declared_name, []).append(installer)
 

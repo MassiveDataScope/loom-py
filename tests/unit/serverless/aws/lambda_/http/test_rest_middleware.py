@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
-from functools import partial
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException
+from typer.testing import CliRunner
 
+from loom.cli.app import app as cli_app
 from loom.composition import Project
 from loom.core.config import ConfigError
 from loom.http.auth.errors import AuthenticationUnavailable
@@ -21,28 +22,32 @@ from tests.unit.serverless.aws.lambda_.http._clients import TRACE_ID, Client
 from tests.unit.serverless.aws.lambda_.http._contract_app import ORIGIN, PUBLIC_PATH
 from tests.unit.serverless.aws.lambda_.http.doubles import (
     DuplicateMiddlewareProvider,
-    InvalidMiddlewareProvider,
+    LifespanStartup,
     MiddlewareCheck,
     MiddlewareConfig,
     NamelessMiddlewareProvider,
+    NonCallableResultProvider,
+    NonStringNameProvider,
     NotFoundHandler,
+    NullResultProvider,
     OpenHTTP,
     OpenNamedProject,
-    OutageMiddleware,
-    PassiveMiddleware,
-    ProbeProvider,
+    OutageMiddlewareProvider,
+    PassiveMiddlewareProvider,
     RaisingMiddlewareProvider,
     RecordingMiddleware,
-    ReplacingMiddleware,
-    VoidApp,
+    ReplacingMiddlewareProvider,
+    SynchronousMiddlewareProvider,
+    UninspectableResultProvider,
+    WrongArityResultProvider,
 )
 
 _PATH = "/items/7"
 _CALLER = {SUBJECT_HEADER: "alice"}
-_ORDER = ("A in", "B in", "handler", "B out", "A out")
-_AROUND = ("A in", "B in", "B out", "A out")
+_ORDER = ("A in", "B in", "handler", "B response", "A response", "B out", "A out")
+_AROUND = ("A in", "B in", "B response", "A response", "B out", "A out")
 _PLACEHOLDER = "${app.rest.middleware.0}"
-_INVALID_RESULT = r"request middleware 'result' \(InvalidMiddlewareProvider\.wrap\)"
+_INVALID_RESULT = r"request middleware 'result' \(\w+ResultProvider\.wrap\)"
 _PROVIDER_MODULE = RecordingMiddleware.__module__
 _UNDECLARED = "no scanned installer declares it"
 
@@ -66,11 +71,17 @@ class TestRestMiddleware:
     ) -> None:
         reply = middleware_served("POST", "/ops/whoami", headers=_CALLER)
 
-        assert (
-            reply.json(),
-            middleware_recording.events,
-            len(middleware_authenticator.seen),
-        ) == ({"subject": "alice"}, [(step, "alice") for step in _AROUND], 1)
+        caller_events = [
+            (step, subject)
+            for step, subject in middleware_recording.events
+            if isinstance(subject, str)
+        ]
+        expected = [("A in", "alice"), ("B in", "alice"), ("B out", "alice"), ("A out", "alice")]
+        assert (reply.json(), caller_events, len(middleware_authenticator.seen)) == (
+            {"subject": "alice"},
+            expected,
+            1,
+        )
 
     def test_a_refused_request_crosses_configured_middleware_as_anonymous(
         self,
@@ -85,7 +96,19 @@ class TestRestMiddleware:
             reply.headers["x-request-id"],
             middleware_recording.events,
             len(middleware_authenticator.seen),
-        ) == (401, TRACE_ID, [(step, "") for step in _AROUND], 1)
+        ) == (
+            401,
+            TRACE_ID,
+            [
+                ("A in", ""),
+                ("B in", ""),
+                ("B response", 401),
+                ("A response", 401),
+                ("B out", ""),
+                ("A out", ""),
+            ],
+            1,
+        )
 
     @pytest.mark.parametrize(
         ("method", "headers", "body", "status"),
@@ -150,6 +173,12 @@ class TestRestMiddleware:
                 f"{_PROVIDER_MODULE}.NamelessMiddlewareProvider declares no name",
                 id="nameless-provider",
             ),
+            pytest.param(
+                "a",
+                (NonStringNameProvider,),
+                f"{_PROVIDER_MODULE}.NonStringNameProvider must declare its name as a string",
+                id="non-string-provider-name",
+            ),
         ],
     )
     def test_unresolved_names_have_the_same_diagnostic_at_check_and_recipe(
@@ -212,30 +241,30 @@ class TestRestMiddleware:
         )
 
     @pytest.mark.parametrize(
-        ("builder", "expectation"),
+        ("provider", "expectation"),
         [
             pytest.param(
-                lambda: RaisingMiddlewareProvider,
+                RaisingMiddlewareProvider,
                 pytest.raises(RuntimeError, match="bad setting"),
                 id="wrap-raises",
             ),
             pytest.param(
-                partial(InvalidMiddlewareProvider.configured, None),
+                NullResultProvider,
                 pytest.raises(ConfigError, match=_INVALID_RESULT),
                 id="null",
             ),
             pytest.param(
-                partial(InvalidMiddlewareProvider.configured, "not callable"),
+                NonCallableResultProvider,
                 pytest.raises(ConfigError, match=_INVALID_RESULT),
                 id="non-callable",
             ),
             pytest.param(
-                partial(InvalidMiddlewareProvider.configured, list.append),
+                WrongArityResultProvider,
                 pytest.raises(ConfigError, match=_INVALID_RESULT),
                 id="wrong-signature",
             ),
             pytest.param(
-                partial(InvalidMiddlewareProvider.configured, getattr),
+                UninspectableResultProvider,
                 pytest.raises(ConfigError, match=_INVALID_RESULT),
                 id="no-signature",
             ),
@@ -244,25 +273,43 @@ class TestRestMiddleware:
     def test_startup_builds_and_checks_the_result_without_any_request(
         self,
         middleware_transport: str,
-        builder: Callable[[], type[RequestMiddleware]],
+        provider: type[RequestMiddleware],
         expectation: pytest.RaisesExc[Exception],
         middleware_config: MiddlewareConfig,
         middleware_recording: type[RecordingMiddleware],
         open_http: OpenHTTP,
     ) -> None:
-        path = middleware_config(("result",), providers=(builder(),))
+        path = middleware_config(("result",), providers=(provider,))
 
         with expectation:
             open_http(middleware_transport, path)
 
         assert middleware_recording.events == []
 
+    def test_loom_serve_refuses_middleware_failure_before_serving(
+        self,
+        middleware_config: MiddlewareConfig,
+        middleware_recording: type[RecordingMiddleware],
+        lifespan_startup: LifespanStartup,
+    ) -> None:
+        path = Path(middleware_config(("result",), providers=(RaisingMiddlewareProvider,)))
+        path.rename(path.with_name("base.yaml"))
+
+        result = CliRunner().invoke(cli_app, ["serve", str(path.parent), "--env", "test"])
+
+        assert (
+            result.exception,
+            lifespan_startup.should_exit,
+            middleware_recording.constructed,
+            middleware_recording.events,
+        ) == (None, True, ["result"], []), result.output
+
     def test_startup_accepts_a_synchronous_asgi_signature(
         self, middleware_transport: str, middleware_config: MiddlewareConfig, open_http: OpenHTTP
     ) -> None:
-        provider = ProbeProvider.configured(VoidApp)
+        path = middleware_config(("probe",), providers=(SynchronousMiddlewareProvider,))
 
-        assert open_http(middleware_transport, middleware_config(("probe",), providers=(provider,)))
+        assert open_http(middleware_transport, path)
 
     def test_settings_reach_the_provider_without_entering_reprs_or_logs(
         self,
@@ -313,16 +360,14 @@ class TestRestMiddleware:
         middleware_recording: type[RecordingMiddleware],
         middleware_authenticator: HeaderAuthenticator,
     ) -> None:
-        path = middleware_config(
-            ("probe",), providers=(ProbeProvider.configured(PassiveMiddleware),)
-        )
+        path = middleware_config(("probe",), providers=(PassiveMiddlewareProvider,))
         served = open_http("fastapi", path)
 
         reply = served("POST", PUBLIC_PATH, headers=_CALLER)
 
         assert (reply.status, middleware_recording.events, middleware_authenticator.seen) == (
             200,
-            [("passive in", ""), ("passive out", "")],
+            [("passive in", ""), ("passive response", 200), ("passive out", "")],
             [],
         )
 
@@ -332,16 +377,14 @@ class TestRestMiddleware:
         open_http: OpenHTTP,
         middleware_recording: type[RecordingMiddleware],
     ) -> None:
-        path = middleware_config(
-            ("probe",), providers=(ProbeProvider.configured(ReplacingMiddleware),)
-        )
+        path = middleware_config(("probe",), providers=(ReplacingMiddlewareProvider,))
         served = open_http("fastapi", path)
 
         reply = served("GET", _PATH, headers=_CALLER)
 
         assert (reply.status, middleware_recording.events) == (
             401,
-            [("replace in", ""), ("replace out", "")],
+            [("replace in", ""), ("replace response", 401), ("replace out", "")],
         )
 
     def test_passing_on_an_outage_preserves_the_route_response(
@@ -352,7 +395,7 @@ class TestRestMiddleware:
     ) -> None:
         path = middleware_config(
             ("probe",),
-            providers=(ProbeProvider.configured(OutageMiddleware),),
+            providers=(OutageMiddlewareProvider,),
             authenticator=FailingAuthenticator(AuthenticationUnavailable("service unavailable")),
         )
         served = open_http("fastapi", path)
@@ -361,7 +404,7 @@ class TestRestMiddleware:
 
         assert (reply.status, middleware_recording.events) == (
             503,
-            [("outage in", "unavailable"), ("outage out", "unavailable")],
+            [("outage in", "unavailable"), ("outage response", 503), ("outage out", "unavailable")],
         )
 
     def test_direct_factory_runs_first_middleware_outermost(

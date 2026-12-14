@@ -923,19 +923,21 @@ class Gzip(ConfiguredInstaller[GzipSettings], RequestMiddleware):
 ```
 
 A provider without settings can inherit `RequestMiddleware` directly. Each
-concrete provider must declare a `name`. A subclass of a concrete provider
+concrete provider must declare a string `name`. A subclass of a concrete provider
 inherits its name, so scanning both with the same name makes the selection
 ambiguous. Keep the inherited `install` registration when adding bindings of
 your own. Loom installs every scanned provider and validates its configuration
 section, even when the middleware list does not select it.
-`loom check --deploy` reports `loom.rest.E005` when a provider has no name or
-a literal selection has no unique provider. Placeholders resolve at startup.
+`loom check --deploy` reports `loom.rest.E005` when a provider lacks a string name
+or a literal selection has no unique provider. Placeholders resolve at startup.
 
 Lambda HTTP builds its request stack during mount. FastAPI builds it when
 the server enters the ASGI lifespan, or on the first request if the server
 runs with lifespan off. Building the stack calls each selected provider
 and checks that its result accepts the three ASGI arguments. The result
-must return an awaitable when called.
+must return an awaitable when called. `loom serve` requires ASGI lifespan
+so a startup error stops the server before it handles requests. When
+starting Uvicorn directly, pass `--lifespan on`.
 
 Authentication, the body cap, and CORS wrap these layers. The route lock
 runs inside them, so they can observe a private route's refusal. Layers

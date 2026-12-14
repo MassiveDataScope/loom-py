@@ -89,7 +89,7 @@ config/
 ```
 
 ```bash
-uvicorn --factory loom.http.fastapi.app:create_app
+uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
 ```
 
 The factory reads `./config`, or the directory `LOOM_CONFIG_DIR` names. It
@@ -464,7 +464,7 @@ app:
 ```
 
 Start either configuration with the normal factory, for example
-`uvicorn --factory loom.http.fastapi.app:create_app`. A Lambda HTTP function
+`uvicorn --lifespan on --factory loom.http.fastapi.app:create_app`. A Lambda HTTP function
 can select its own mechanism with `trigger.auth`. Each section allows one
 selector. `loom check --deploy` checks the written selectors and installer
 settings without resolving placeholders. Composition resolves a selected custom

@@ -57,6 +57,7 @@ pytest_plugins = [
     "tests.helpers.delegation",
     "tests.helpers.log_standard",
     "tests.helpers.package_writer",
+    "tests.helpers.served_error",
 ]
 
 settings.register_profile("default", derandomize=True, max_examples=25, database=None)

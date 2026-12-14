@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, cast
 
+import pytest
 import starlette.exceptions
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -88,3 +89,9 @@ class ServedError:
         client.get(_PATH, headers={"x-request-id": self.trace_id})
         [seen] = recorder.seen
         return seen
+
+
+@pytest.fixture
+def served_error(sealed_container: LoomContainer) -> ServedError:
+    """An application raising a given error, with its wire and handler observations."""
+    return ServedError(sealed_container)

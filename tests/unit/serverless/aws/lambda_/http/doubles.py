@@ -2,22 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Mapping, Sequence
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass
-from functools import partialmethod
+from functools import partial
 from pathlib import Path
-from typing import Any, Self, TypedDict, Unpack, cast
+from typing import Any, ClassVar, Self, TypedDict, Unpack, cast
 
 import msgspec
 import pytest
+import uvicorn
 import yaml
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from starlette.types import ASGIApp, Receive, Scope, Send
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from typer.testing import CliRunner, Result
 
 from loom.cli.app import app as cli_app
@@ -113,7 +115,7 @@ class ContractProject:
     def __call__(self, **options: Unpack[ContractOptions]) -> str:
         return write_contract_project(self._directories.mktemp("contract"), **options)
 
-    def steps(self, config_path: str) -> list[tuple[str, str]]:
+    def steps(self, config_path: str) -> list[tuple[str, str | int]]:
         config = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
         return sys.modules[config["app"]["packages"][0]].REQUEST_STEPS
 
@@ -167,7 +169,7 @@ class Serve:
 
 
 class RecordingMiddleware:
-    events: list[tuple[str, str]] = []
+    events: list[tuple[str, str | int]] = []
     constructed: list[str] = []
     installed: list[str] = []
     settings_seen: list[str] = []
@@ -184,8 +186,13 @@ class RecordingMiddleware:
         subject = await self.subject(scope)
         self.events.append((f"{self.label} in", subject))
 
-        await self._app(scope, receive, send)
+        await self._app(scope, receive, partial(self.record_response_start, send))
         self.events.append((f"{self.label} out", subject))
+
+    async def record_response_start(self, send: Send, message: Message) -> None:
+        if message["type"] == "http.response.start":
+            self.events.append((f"{self.label} response", message["status"]))
+        await send(message)
 
     async def subject(self, scope: Scope) -> str:
         return (await RequestCaller.from_scope(scope).identity()).subject
@@ -265,41 +272,39 @@ class NamelessMiddlewareProvider(RequestMiddleware):
         return app
 
 
-class ProbeProvider(RequestMiddleware):
-    name = "probe"
-
-    def __init__(self, wrapper: Callable[[ASGIApp], ASGIApp]) -> None:
-        self._wrapper = wrapper
-
-    def wrap(self, app: ASGIApp) -> ASGIApp:
-        return self._wrapper(app)
-
-    @classmethod
-    def configured(cls, argument: object) -> type[Self]:
-        return cast(
-            "type[Self]",
-            type(
-                cls.__name__,
-                (cls,),
-                {"__module__": cls.__module__, "__init__": partialmethod(cls.__init__, argument)},
-            ),
-        )
+class NonStringNameProvider(NamelessMiddlewareProvider):
+    name = cast(str, [])
 
 
-class InvalidMiddlewareProvider(ProbeProvider):
+class InvalidMiddlewareProvider(RequestMiddleware):
     name = "result"
-
-    def __init__(self, result: object) -> None:
-        self._result = result
+    result: object
 
     def wrap(self, app: ASGIApp) -> ASGIApp:
-        return cast(ASGIApp, self._result)
+        return cast(ASGIApp, self.result)
+
+
+class NullResultProvider(InvalidMiddlewareProvider):
+    result = None
+
+
+class NonCallableResultProvider(InvalidMiddlewareProvider):
+    result = "not callable"
+
+
+class WrongArityResultProvider(InvalidMiddlewareProvider):
+    result = staticmethod(list.append)
+
+
+class UninspectableResultProvider(InvalidMiddlewareProvider):
+    result = staticmethod(getattr)
 
 
 class RaisingMiddlewareProvider(RequestMiddleware):
     name = "result"
 
     def wrap(self, app: ASGIApp) -> ASGIApp:
+        RecordingMiddleware.constructed.append(self.name)
         raise RuntimeError("bad setting")
 
 
@@ -309,6 +314,43 @@ class VoidApp:
 
     def __call__(self, scope: Scope, receive: Receive, send: Send) -> Awaitable[None]:
         return self._app(scope, receive, send)
+
+
+class ProbeProvider(RequestMiddleware):
+    name = "probe"
+    wrapper: ClassVar[type[RecordingMiddleware] | type[VoidApp]]
+
+    def wrap(self, app: ASGIApp) -> ASGIApp:
+        return self.wrapper(app)
+
+
+class SynchronousMiddlewareProvider(ProbeProvider):
+    wrapper = VoidApp
+
+
+class PassiveMiddlewareProvider(ProbeProvider):
+    wrapper = PassiveMiddleware
+
+
+class ReplacingMiddlewareProvider(ProbeProvider):
+    wrapper = ReplacingMiddleware
+
+
+class OutageMiddlewareProvider(ProbeProvider):
+    wrapper = OutageMiddleware
+
+
+class LifespanStartup:
+    """Run Uvicorn's startup protocol without opening a listening socket."""
+
+    should_exit = False
+
+    def __call__(self, app: str, **options: Any) -> None:
+        config = uvicorn.Config(app, **options)
+        config.load()
+        lifespan = config.lifespan_class(config)
+        asyncio.run(lifespan.startup())
+        self.should_exit = lifespan.should_exit
 
 
 class NotFoundHandler:

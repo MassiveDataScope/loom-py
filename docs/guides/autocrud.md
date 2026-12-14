@@ -137,7 +137,7 @@ stores:
 Start it with no `main.py`. The factory reads `./config` by itself:
 
 ```bash
-LOOM_ENV=development uvicorn --factory loom.http.fastapi.app:create_app
+LOOM_ENV=development uvicorn --lifespan on --factory loom.http.fastapi.app:create_app
 ```
 
 Without `LOOM_ENV` loom starts as production, runs
