@@ -13,6 +13,7 @@ from loom.core.checks import (
     CheckRun,
     CheckScope,
     DeployCheckError,
+    DeployReport,
 )
 from loom.core.config import ConfigContext
 from loom.core.discovery.base import AppComponents
@@ -39,8 +40,8 @@ _USE_CASE = (
 )
 
 
-def _ids(report: object) -> list[str]:
-    return [result.id for result in report.results]  # type: ignore[attr-defined]
+def _ids(report: DeployReport) -> list[str]:
+    return [result.id for result in report.results]
 
 
 class TestStartUpAndCheckParity:

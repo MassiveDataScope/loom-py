@@ -10,7 +10,7 @@ import pytest
 from loom.composition.project import Project
 from loom.core.config import ConfigError
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from tests.helpers.composition import NO_DOCS, WriteConfig
+from tests.helpers.composition import NO_DOCS, SQLITE_STORE, WriteConfig
 from tests.helpers.deploy_checks import ONLY_BILLING
 
 _UNAUTHENTICATED = {"app": {"name": "acme", "rest": NO_DOCS}}
@@ -142,3 +142,13 @@ class TestCheckPrecedence:
 
         with pytest.raises(ConfigError, match=match):
             Project.as_written(config, environment="test", installed=installed).check()
+
+    def test_a_store_plugin_without_its_driver_is_reported_before_the_app_section(
+        self, write_config: WriteConfig, without_drivers: InstalledEntryPoints
+    ) -> None:
+        config = write_config(
+            {"app": {**_UNSCANNABLE, "version": 5}, "stores": {"default": SQLITE_STORE}}
+        )
+
+        with pytest.raises(ConfigError, match="store plugin 'sqlalchemy' needs"):
+            Project.as_written(config, environment="test", installed=without_drivers)
