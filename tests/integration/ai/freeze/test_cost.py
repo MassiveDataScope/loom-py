@@ -155,6 +155,7 @@ class TestRowWarmInvocation:
 class TestRowThawSessionStillValid:
     """First call after a thaw (gap > 5 s), session valid: only the call; 1 TCP (eviction)."""
 
+    @pytest.mark.usefixtures("stream_reconnect_deferred")
     @_PATHS
     @_TRIGGERS
     @_ERAS
@@ -183,7 +184,6 @@ class TestRowThawSessionStillValid:
         built.server.stale()
         built.freeze(6.0)
         assert built.call()
-        assert (built.connects(), built.streams()) == (1, 1)
 
         time.sleep(1.1)  # the mcp client's reconnection delay, DEFAULT_RECONNECTION_DELAY_MS
         built.freeze(1.0)

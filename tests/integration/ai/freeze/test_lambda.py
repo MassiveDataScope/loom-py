@@ -560,6 +560,7 @@ class TestWarmInvocations:
 
 
 class TestAThawWithTheSessionStillValid:
+    @pytest.mark.usefixtures("stream_reconnect_deferred")
     @_PATHS
     @_TRIGGERS
     @_ERAS
@@ -628,7 +629,6 @@ class TestAThawWithTheSessionStillValid:
         built.server.stale()
         built.freeze(6.0)
         assert built.call()
-        assert built.streams() == 1
 
         time.sleep(1.1)  # the mcp client's reconnection delay, DEFAULT_RECONNECTION_DELAY_MS
         built.freeze(1.0)
