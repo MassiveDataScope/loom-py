@@ -9,6 +9,7 @@ table of the process-wide metadata is created or inspected.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import time
 from pathlib import Path
 from typing import Any
@@ -68,7 +69,7 @@ def _registered(wiring: StoreWiring) -> LoomContainer:
 
 
 def _tables(path: Path) -> set[str]:
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection:
         rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         return {name for (name,) in rows}
 

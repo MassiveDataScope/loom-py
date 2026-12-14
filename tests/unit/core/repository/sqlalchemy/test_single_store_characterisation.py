@@ -18,6 +18,7 @@ import contextvars
 import dataclasses
 import sqlite3
 from collections.abc import AsyncIterator, Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -110,7 +111,7 @@ def _sqlite_url(path: Path) -> str:
 
 def _count_rows(path: Path, table: str) -> int:
     """Row count through a connection that is not the repository's."""
-    with sqlite3.connect(path) as connection:
+    with closing(sqlite3.connect(path)) as connection:
         row = connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()
     if row is None:
         raise RuntimeError(f"{table} returned no count")

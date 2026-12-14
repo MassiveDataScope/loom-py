@@ -8,6 +8,7 @@ the first one compiled nor make the first one create the second one's tables.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -82,7 +83,7 @@ def _compose(database: Path, *models: type[BaseModel]) -> Application:
 
 
 def _tables(database: Path) -> set[str]:
-    with sqlite3.connect(database) as connection:
+    with closing(sqlite3.connect(database)) as connection:
         rows = connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         return {name for (name,) in rows}
 
@@ -145,7 +146,7 @@ class TestStoreIsolation:
                 ):
                     await foreign.create(invoice)
 
-        with sqlite3.connect(invoices) as a, sqlite3.connect(shipments) as b:
+        with closing(sqlite3.connect(invoices)) as a, closing(sqlite3.connect(shipments)) as b:
             counts = [
                 db.execute("SELECT COUNT(*) FROM isolation_invoices").fetchone() for db in (a, b)
             ]
