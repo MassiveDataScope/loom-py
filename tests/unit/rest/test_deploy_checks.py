@@ -484,17 +484,11 @@ class TestAudienceAndIssuerChecks:
                 "auth": {"jwt": {"secret_path": "/k"}},
             }
         }
-        document = {
-            "app": {"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
-            "lambda": {"functions": {"f": function}},
-        }
         served = rest_interface(GET_USER, name="a")
 
-        report = deploy_report(
-            ConfigContext.from_dict(document), scan=lambda: AppComponents.from_classes((served,))
-        )
-
-        assert [r.id for r in report.results if r.id.startswith("loom.rest.")] == [
-            AUDIENCE_CHECK,
-            ISSUER_CHECK,
-        ]
+        assert rest_check_ids(
+            deploy_report,
+            {"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
+            scan=lambda: AppComponents.from_classes((served,)),
+            **{"lambda": {"functions": {"f": function}}},
+        ) == [AUDIENCE_CHECK, ISSUER_CHECK]

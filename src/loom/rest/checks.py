@@ -45,7 +45,7 @@ from loom.rest.selection import RouteSelection, UncomposableDeclaration
 
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
-    from loom.rest.model import RestInterface
+    from loom.rest.discovery import InterfaceSelector
 
 _AREA: Final = "loom.rest"
 
@@ -104,18 +104,20 @@ class _ServedApi:
         names = written if isinstance(written, list) else ()
         return tuple(name for name in names if isinstance(name, str))
 
-    def select(
-        self, named: Mapping[str, tuple[type[RestInterface[Any]], ...]]
-    ) -> tuple[type[RestInterface[Any]], ...]:
-        """The interfaces this API serves, every one when it lists none.
+    @property
+    def select(self) -> InterfaceSelector | None:
+        """Narrows the discovered interfaces to the listed ones; ``None`` serves every one.
 
-        Raises:
-            ConfigError: A listed name refers to no interface, or to more than one.
+        The selector raises ConfigError when a listed name refers to no
+        interface, or to more than one.
         """
         if self.interfaces is None:
-            return tuple(interface for found in named.values() for interface in found)
+            return None
+        listed = self.interfaces
         where = f"{self.where}.trigger.interfaces"
-        return tuple(RestRoutes.named_interface(named, where, name) for name in self.interfaces)
+        return lambda named: tuple(
+            RestRoutes.named_interface(named, where, name) for name in listed
+        )
 
     @classmethod
     def selections(cls, run: CheckRun) -> tuple[object, ...]:

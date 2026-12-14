@@ -439,7 +439,12 @@ class _Selection:
                 used.append(loaded)
         run.application.add_to(checks)
         used.append(run.application)
-        return cls(checks=checks, sets=tuple(used), checked=tuple(checked), skipped=tuple(skipped))
+        return cls(
+            checks=checks,
+            sets=tuple(dict.fromkeys(used)),
+            checked=tuple(checked),
+            skipped=tuple(skipped),
+        )
 
     def prepared(self, run: CheckRun, scope: CheckScope) -> dict[CheckSet, tuple[object, ...]]:
         """What each used set read: the scope's, else its preparer's.
@@ -547,7 +552,7 @@ class CheckRun:
     installed: InstalledEntryPoints
     environment: Environment
     application: CheckSet = DEPLOY_CHECKS
-    scan: Scan | None = None
+    scan: Scan | None = field(default=None, compare=False)
     prepared: Mapping[CheckSet, tuple[object, ...]] = field(default_factory=dict, compare=False)
 
     @property

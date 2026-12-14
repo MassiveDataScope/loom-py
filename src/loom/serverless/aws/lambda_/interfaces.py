@@ -72,10 +72,15 @@ class HttpFunction:
             for owner, function in functions.items()
             if isinstance(function.trigger, HttpTrigger)
         }
-        for owner, interfaces in listed.items():
-            for interface in interfaces:
-                where = f"{_SECTION}.{owner}.trigger.interfaces"
-                RestRoutes.named_interface(named, where, interface)
+        served = {
+            owner: tuple(
+                RestRoutes.named_interface(
+                    named, f"{_SECTION}.{owner}.trigger.interfaces", interface
+                )
+                for interface in interfaces
+            )
+            for owner, interfaces in listed.items()
+        }
         unserved = sorted(
             set(named) - {interface for found in listed.values() for interface in found}
         )
@@ -83,4 +88,4 @@ class HttpFunction:
             warnings.warn(
                 f"No function of {_SECTION} serves {', '.join(unserved)}", UserWarning, stacklevel=2
             )
-        return tuple(named[interface][0] for interface in listed[name])
+        return served[name]

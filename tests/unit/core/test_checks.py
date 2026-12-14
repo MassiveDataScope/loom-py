@@ -8,7 +8,7 @@ accepted on purpose, and the startup log says which ones they are.
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ from loom.core.checks import (
 )
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
+from loom.core.discovery.base import AppComponents
 from loom.core.environment import Environment
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -52,6 +53,12 @@ _ORDERS_CHECK = "orders.W001"
 _ORDERS_UNREADABLE = ConfigError("the orders cannot be read")
 _WARNING_ID = "loom.sample.W001"
 _LOGGER = "loom.core.checks"
+
+
+@dataclass
+class _UnhashableScan:
+    def __call__(self) -> AppComponents:
+        return AppComponents.from_classes(())
 
 
 def _registry(*, error: bool = True, warning: bool = True) -> CheckSet:
@@ -509,12 +516,31 @@ class TestPreparedSets:
         with pytest.raises(InvalidUse, match="scans no package"):
             _ = run.discovered
 
-    def test_a_run_is_hashable_whatever_was_prepared(self) -> None:
-        run = make(
-            CheckRun, config=_config(), installed=ONLY_BILLING, prepared={CheckSet(): ("read",)}
+    @pytest.mark.parametrize(
+        "held",
+        [{"prepared": {CheckSet(): ("read",)}}, {"scan": _UnhashableScan()}],
+        ids=["prepared", "unhashable-scan"],
+    )
+    def test_a_run_is_hashable_whatever_was_prepared(self, held: dict[str, Any]) -> None:
+        run = make(CheckRun, config=_config(), installed=ONLY_BILLING)
+
+        assert hash(replace(run, **held)) == hash(run)
+
+    def test_a_set_used_under_two_paths_prepares_once(
+        self, deploy_report: DeployReportFactory, check_calls: CheckCalls
+    ) -> None:
+        orders = CheckSet(prepare=check_calls.preparer("prepare"))
+        installed = make(
+            InstalledEntryPoints,
+            entries=[
+                LoadedEntryPoint("orders", DEPLOY_CHECKS_GROUP, orders),
+                LoadedEntryPoint("shipping", DEPLOY_CHECKS_GROUP, orders),
+            ],
         )
 
-        assert hash(run) == hash(replace(run, prepared={}))
+        deploy_report(_config(orders={}, shipping={}), installed=installed)
+
+        assert check_calls.calls == ["prepare"]
 
 
 class TestApplicationCheckModules:

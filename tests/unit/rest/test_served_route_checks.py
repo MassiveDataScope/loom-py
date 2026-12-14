@@ -78,6 +78,9 @@ class Unscanned(BaseModel):
 
 
 _NO_METHOD = make(RestRoute, use_case=GetUserUseCase, method="", path="")
+_PUBLIC_WITH_ROLES = make(
+    RestRoute, use_case=GetUserUseCase, method="GET", path="", public=True, requires_roles=("a",)
+)
 
 
 class UnscannedCrud(RestInterface[Unscanned]):
@@ -103,21 +106,7 @@ _FAULTY_INTERFACES = [
         "returns Created, which answers 201",
         id="201-created",
     ),
-    pytest.param(
-        (
-            make(
-                RestRoute,
-                use_case=GetUserUseCase,
-                method="GET",
-                path="",
-                public=True,
-                requires_roles=("a",),
-            ),
-        ),
-        {},
-        "is public and requires roles",
-        id="public-roles",
-    ),
+    pytest.param((_PUBLIC_WITH_ROLES,), {}, "is public and requires roles", id="public-roles"),
     pytest.param(
         (make(RestRoute, use_case=ReadMine, method="GET", path="", public=True),),
         {},
@@ -146,10 +135,8 @@ _REFUSED_SELECTIONS = [
     pytest.param(
         (Pings,),
         {
-            "app": {
-                **_APP,
-                "rest": {**NO_DOCS, "disable_routes": [{"method": "GET", "path": "/nope"}]},
-            }
+            "app": _APP
+            | {"rest": NO_DOCS | {"disable_routes": [{"method": "GET", "path": "/nope"}]}}
         },
         "app.rest",
         "app.rest.disable_routes names (GET, '/nope')",

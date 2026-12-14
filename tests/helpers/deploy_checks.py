@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from functools import partial
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Protocol, TypedDict, Unpack
@@ -34,6 +35,7 @@ from loom.core.checks import (
     Scan,
 )
 from loom.core.config import ConfigContext, ConfigError
+from loom.core.discovery.base import AppComponents
 from loom.core.environment import Environment
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.testing import make
@@ -72,6 +74,9 @@ REST_WITHOUT_ITS_MODULE = EntryPoint("app.rest", "loom.x:CHECKS", DEPLOY_CHECKS_
 """A check set in a module of loom that does not exist."""
 
 ONLY_BILLING = make(InstalledEntryPoints, entries=[BILLING])
+
+EMPTY_SCAN: Scan = partial(AppComponents.from_classes, ())
+"""A scan of ``app.packages`` that finds no component."""
 
 APP_WITH_AN_UNKNOWN_GROUP = {"name": "acme", "entry_points": ["acme.unknown"]}
 """An ``app`` section declaring one required entry-point group nothing provides."""

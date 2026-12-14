@@ -12,12 +12,13 @@
   `app.rest` or `lambda.functions.<name>`, whatever `checks.silenced` lists; `--skip app.rest`
   leaves the declarations unread. An http function whose `trigger.interfaces` names no
   interface, or a name two interfaces share, is refused with start-up's own text
-  (`lambda.functions.<name>.trigger.interfaces names ...`) instead of serving nothing. The REST
-  declarations and the scan are read before any check is called, so a refused declaration or an
-  unscannable package is reported instead of a check that raises; an invalid `checks` section,
-  a check set that does not import and one id in two sets are still reported first. `loom
-  check` converts the `app` section before running the checks, so an invalid `app` section is
-  reported before an invalid `checks` section.
+  (`lambda.functions.<name>.trigger.interfaces names ...`) instead of serving nothing; like any
+  configuration error raised while loading, it makes `loom check` exit before printing the
+  findings report. The REST declarations and the scan are read before any check is called, so a
+  refused declaration or an unscannable package is reported instead of a check that raises; an
+  invalid `checks` section, a check set that does not import and one id in two sets are still
+  reported first. `loom check` converts the `app` section before running the checks, so an
+  invalid `app` section is reported before an invalid `checks` section.
 - **composition:** `CheckedProject` takes its `Project` as a required `project` field.
 - **rest:** `RestRoutes(source)` names its argument `source` (a `Project` or a `CheckRun`)
   instead of `project`.
