@@ -97,10 +97,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         queues = convert_section(written, "sqs.queues", dict[str, QueueConfig])
         for queue, config in queues.items():
             _literal(f"sqs.queues.{queue}.url", config.url)
-        if any(
-            isinstance(item.trigger, (EventTrigger, JobsTrigger))
-            for item in declared.functions.values()
-        ):
+        if declared.has_job_triggers:
             TriggerJobs.from_jobs(project.discovered.jobs).check(declared)
         builder = _ManifestBuilder(project, declared, queues)
         return cls(

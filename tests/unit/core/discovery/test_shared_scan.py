@@ -224,12 +224,9 @@ class TestOneScanAcrossEntryPoints:
         written = Project.as_written(config, environment="test")
         written.check(excluded=("app.rest",))
 
-        TriggerJobs.from_jobs(written.discovered.jobs).check(
-            LambdaConfig.declared_in(written.config)
-        )
-        TriggerJobs.from_jobs(written.discovered.jobs).check(
-            LambdaConfig.declared_in(written.config)
-        )
+        declared = LambdaConfig.declared_in(written.config)
+        TriggerJobs.from_jobs(written.discovered.jobs).check(declared)
+        TriggerJobs.from_jobs(written.discovered.jobs).check(declared)
 
         assert [job.__name__ for job in written.discovered.jobs] == ["AcmeJob"]
         assert len(scans) == 1
@@ -248,9 +245,7 @@ class TestOneScanAcrossEntryPoints:
         assert written.discovered.jobs == project.discovered.jobs
 
     def test_an_event_trigger_naming_an_unscanned_job_is_refused(
-        self,
-        write_config: Callable[[str, str], str],
-        write_package: PackageWriter,
+        self, write_config: Callable[[str, str], str], write_package: PackageWriter
     ) -> None:
         write_package("acme_shared", {"models.py": _MODEL})
         config = write_config("[acme_shared]", _LAMBDA)

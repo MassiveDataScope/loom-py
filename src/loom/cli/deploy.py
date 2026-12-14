@@ -16,7 +16,7 @@ from typing import Annotated
 import msgspec
 import typer
 
-from loom.cli.check import ConfigArgument, EnvOption, SkipOption, check_config, print_report
+from loom.cli.check import ConfigArgument, EnvOption, SkipOption, check_config
 from loom.composition.project import Project
 from loom.core.config.errors import ConfigError
 from loom.serverless.aws.lambda_.functions import LambdaConfig
@@ -92,7 +92,8 @@ def _passing_deploy_checks(
         ConfigError: When the configuration does not load.
     """
     project, report = check_config(config or [], env, tuple(skip or ()))
-    print_report(report, project.environment, err=True)
+    for line in report.lines(project.environment):
+        typer.echo(line, err=True)
     if report.errors:
         raise typer.Exit(1)
     return project

@@ -120,7 +120,7 @@
   for a job mapping, or `TriggerJobs.from_jobs(project.discovered.jobs).check(declared)`
   with a decoded `LambdaConfig` to validate a declaration.
 - **cli (Python API):** `check_config(config, env, skip)` returns `(project, report)`;
-  `print_report(report, environment, err=)` takes the report.
+  `print_report` is gone: `DeployReport.lines(environment)` gives the printed lines.
 - **rest:** `RestRoutes(source)` names its argument `source` (a `Project` or a `CheckRun`)
   instead of `project`.
 
@@ -2123,8 +2123,8 @@
   `Project.check` instead of a `ConfigContext`, and reads the jobs from the
   scan that object holds, so `loom check --deploy` and the manifest scan
   `app.packages` once; `loom deploy manifest` now reports handler and function
-  errors before trigger errors. **Migration:** import them from the new path and pass
-  the project; nothing is re-exported.
+  errors before trigger errors. The functions are now `TriggerJobs` methods; see its
+  entry above for the migration.
 - **core:** `DeployCheckRegistry` is now `CheckSet`, and `DeployCheckRegistry.load_installed`,
   `REST_CHECKS`, `Recipe.skip_checks`, `CheckedProject.skipped` and the
   `skip=` parameters of `run_deploy_checks`, `enforce_deploy_checks` and
