@@ -29,7 +29,8 @@ from loom.composition.project import Project
 from loom.core.checks import DeployReport
 from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
-from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
+from loom.serverless.aws.lambda_.functions import LambdaConfig
+from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
 
 ConfigArgument = Annotated[
     list[Path] | None,
@@ -65,7 +66,9 @@ def check(
     try:
         project, report = check_config(config or [], env, tuple(skip or ()))
         print_report(report, project.environment, err=False)
-        check_triggers(project)
+        TriggerJobs.from_jobs(project.discovered.jobs).check(
+            LambdaConfig.declared_in(project.config)
+        )
     except ConfigError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc

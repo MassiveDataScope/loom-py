@@ -17,7 +17,8 @@ from loom.serverless.aws.lambda_.functions import (
     LambdaFunction,
     TriggerIdentity,
 )
-from loom.serverless.aws.lambda_.trigger_jobs import trigger_job
+from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
+from loom.testing import make
 
 pytestmark = pytest.mark.timeout(5)
 
@@ -275,8 +276,9 @@ class TestFunctionDeclarations:
             )
 
     def test_a_trigger_job_with_an_input_and_no_required_parameter_is_accepted(self) -> None:
-        jobs = {"_NoInput": _NoInput, "_Import": _Import}
-        assert trigger_job("worker", EventTrigger(job="_Import", identity=_SYSTEM), jobs) is _Import
+        jobs = make(TriggerJobs, by_name={"_NoInput": _NoInput, "_Import": _Import})
+        trigger = make(EventTrigger, job="_Import", identity=_SYSTEM)
+        assert jobs.job_of("worker", trigger) is _Import
 
     @pytest.mark.parametrize(
         ("job", "jobs", "message"),
@@ -290,8 +292,8 @@ class TestFunctionDeclarations:
     def test_a_trigger_job_an_event_cannot_run_is_refused(
         self, job: str, jobs: list[type[Job[Any]]], message: str
     ) -> None:
-        trigger = EventTrigger(job=job, identity=_SYSTEM)
-        discovered = {cls.__name__: cls for cls in jobs}
+        trigger = make(EventTrigger, job=job, identity=_SYSTEM)
+        discovered = make(TriggerJobs, by_name={cls.__name__: cls for cls in jobs})
 
         with pytest.raises(ConfigError, match=message):
-            trigger_job("worker", trigger, discovered)
+            discovered.job_of("worker", trigger)

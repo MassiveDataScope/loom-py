@@ -42,7 +42,7 @@ from loom.serverless.aws.lambda_.functions import (
     LambdaConfig,
     source_of,
 )
-from loom.serverless.aws.lambda_.trigger_jobs import trigger_job
+from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
 from loom.serverless.aws.lambda_.triggers import (
     Decoded,
     Decoder,
@@ -197,11 +197,11 @@ class LambdaRuntime:
             execution_observer=self._execution_observer,
             connection_only=not components.models,
         )
-        declared = {job_type.__qualname__: job_type for job_type in consumed}
+        jobs = TriggerJobs.from_jobs(consumed)
         if not isinstance(trigger, EventTrigger):
             assert trigger.queue is not None
-            return recipe, functools.partial(self._bind_jobs, declared, trigger.queue.name)
-        job_type = trigger_job(name, trigger, declared)
+            return recipe, functools.partial(self._bind_jobs, jobs.by_name, trigger.queue.name)
+        job_type = jobs.job_of(name, trigger)
         if trigger.is_queued:
             return recipe, functools.partial(self._bind_queued_events, name, trigger, job_type)
         return recipe, functools.partial(self._bind_direct_events, name, trigger, job_type)

@@ -16,7 +16,8 @@ from loom.core.job.job import Job
 from loom.core.stores.repository import RepositoryCatalog
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.serverless.aws.lambda_ import LambdaRuntime
-from loom.serverless.aws.lambda_.trigger_jobs import check_triggers
+from loom.serverless.aws.lambda_.functions import LambdaConfig
+from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
 from tests.helpers.package_writer import PackageWriter, ScanPackage
 
 _MODEL = (
@@ -201,7 +202,9 @@ class TestOneScanAcrossEntryPoints:
         applications: dict[str, Application] = {
             name: project.compose(adapter()) for name, adapter in adapters.items()
         }
-        check_triggers(project)
+        TriggerJobs.from_jobs(project.discovered.jobs).check(
+            LambdaConfig.declared_in(project.config)
+        )
 
         (expected,) = {app.discovered.models for app in applications.values()}
         assert [model.__name__ for model in expected] == ["AcmeProduct"]
@@ -221,8 +224,12 @@ class TestOneScanAcrossEntryPoints:
         written = Project.as_written(config, environment="test")
         written.check(excluded=("app.rest",))
 
-        check_triggers(written)
-        check_triggers(written)
+        TriggerJobs.from_jobs(written.discovered.jobs).check(
+            LambdaConfig.declared_in(written.config)
+        )
+        TriggerJobs.from_jobs(written.discovered.jobs).check(
+            LambdaConfig.declared_in(written.config)
+        )
 
         assert [job.__name__ for job in written.discovered.jobs] == ["AcmeJob"]
         assert len(scans) == 1
@@ -241,7 +248,9 @@ class TestOneScanAcrossEntryPoints:
         assert written.discovered.jobs == project.discovered.jobs
 
     def test_an_event_trigger_naming_an_unscanned_job_is_refused(
-        self, write_config: Callable[[str, str], str], write_package: PackageWriter
+        self,
+        write_config: Callable[[str, str], str],
+        write_package: PackageWriter,
     ) -> None:
         write_package("acme_shared", {"models.py": _MODEL})
         config = write_config("[acme_shared]", _LAMBDA)
@@ -249,4 +258,6 @@ class TestOneScanAcrossEntryPoints:
         written.check(excluded=("app.rest",))
 
         with pytest.raises(ConfigError, match="AcmeJob"):
-            check_triggers(written)
+            TriggerJobs.from_jobs(written.discovered.jobs).check(
+                LambdaConfig.declared_in(written.config)
+            )

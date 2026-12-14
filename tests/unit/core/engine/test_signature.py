@@ -18,7 +18,7 @@ from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from loom.rest.selection import RouteSources
 from loom.serverless.aws.lambda_.functions import EventTrigger, TriggerIdentity
-from loom.serverless.aws.lambda_.trigger_jobs import trigger_job
+from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
 from loom.testing import make
 
 if TYPE_CHECKING:
@@ -86,7 +86,9 @@ class TestExecuteSignature:
                 id="rest",
             ),
             pytest.param(
-                lambda: trigger_job("worker", _SETTLE_TRIGGER, {"SettleOrder": SettleOrder}),
+                lambda: make(TriggerJobs, by_name={"SettleOrder": SettleOrder}).job_of(
+                    "worker", _SETTLE_TRIGGER
+                ),
                 "SettleOrder",
                 NameError,
                 id="job-trigger",
