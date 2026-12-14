@@ -10,7 +10,8 @@
   Local read failures in `load_config` report the exception type
   (`PermissionError`, for example) in place of OS error text such as
   `[Errno 13] ...`. Invalid document shapes and failures while resolving
-  the `includes` list raise `ConfigError` with a safe detail for the file.
+  the `includes` list raise `ConfigError` with a safe detail for the file; an
+  `includes` written as a mapping, even an empty one, is refused.
   These errors omit the underlying exception from the chain.
   `loom schema init` reports unreadable or
   unparseable files as `could not read the config file: <detail>` and exits

@@ -18,6 +18,9 @@ from tests.helpers.config_parse_cases import TAGGED_SCALARS
 _PLACEHOLDER_DETAIL = "a value holds a malformed ${...} placeholder"
 
 
+_NOT_A_LIST = "includes must be a list of paths"
+
+
 class TestConfigParseFailure:
     def test_check_reports_a_malformed_placeholder(
         self, malformed_placeholder_config: Path
@@ -78,6 +81,14 @@ class TestConfigParseFailure:
 
         self._assert_safe_traceback_locals(caught.value)
 
+    def test_an_included_cloud_failure_omits_file_text_from_traceback_locals(
+        self, cloud_including_config: Path
+    ) -> None:
+        with pytest.raises(ConfigError) as caught:
+            load_config(str(cloud_including_config))
+
+        self._assert_safe_traceback_locals(caught.value)
+
     def test_load_discards_the_cloud_decode_exception(self, cloud_invalid_utf8_config: str) -> None:
         with pytest.raises(ConfigError) as caught:
             load_config(cloud_invalid_utf8_config)
@@ -108,7 +119,9 @@ class TestConfigParseFailure:
             ),
             pytest.param(b"- PROBECANARY\n", "ConfigTypeError", id="root-list"),
             pytest.param(b"includes: PROBECANARY\n", "ValueError", id="include-scalar"),
-            pytest.param(b"includes: {PROBECANARY: 1}\n", "ConfigKeyError", id="include-mapping"),
+            pytest.param(b"includes: {PROBECANARY: 1}\n", _NOT_A_LIST, id="include-mapping"),
+            pytest.param(b"includes: {}\n", _NOT_A_LIST, id="include-empty-mapping"),
+            pytest.param(b"includes: {0: PROBECANARY}\n", _NOT_A_LIST, id="include-index-mapping"),
         ],
         indirect=["config_document"],
     )
@@ -138,11 +151,16 @@ class TestConfigParseFailure:
         assert caught.value.__cause__ is caught.value.__context__ is None
 
     def _assert_safe_traceback_locals(self, error: ConfigError) -> None:
-        captured = traceback.TracebackException.from_exception(error, capture_locals=True)
-        loom_locals = [
-            frame.locals
-            for frame in captured.stack
-            if "/src/loom/" in Path(frame.filename).as_posix()
-        ]
+        captured: traceback.TracebackException | None = traceback.TracebackException.from_exception(
+            error, capture_locals=True
+        )
+        loom_locals = []
+        while captured is not None:
+            loom_locals += [
+                frame.locals
+                for frame in captured.stack
+                if "/src/loom/" in Path(frame.filename).as_posix()
+            ]
+            captured = captured.__cause__ or captured.__context__
         assert loom_locals
         assert "canary" not in repr(loom_locals).casefold()

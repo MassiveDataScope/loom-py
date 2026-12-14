@@ -32,6 +32,13 @@ def cloud_malformed_placeholder_config(malformed_placeholder_config: Path, memfs
 
 
 @pytest.fixture
+def cloud_including_config(cloud_malformed_placeholder_config: str, tmp_path: Path) -> Path:
+    parent = tmp_path / "parent.yaml"
+    parent.write_text(f"includes: ['{cloud_malformed_placeholder_config}']\n", encoding="utf-8")
+    return parent
+
+
+@pytest.fixture
 def cloud_invalid_utf8_config(memfs: Any) -> str:
     memfs.pipe("invalid.yaml", b"secret: \xffCLOUDCANARY\n")
     return "memory://invalid.yaml"

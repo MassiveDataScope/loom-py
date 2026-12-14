@@ -180,6 +180,9 @@ class _LoadState:
                 _include_entries(omega_conf.select(cfg, "includes", default=None), omega_conf),
                 omega_conf.masked_copy(cfg, [k for k in cfg if k != "includes"]),
             )
+        except ConfigError as exc:
+            failure = str(exc)
+            del cfg
         except Exception as exc:
             failure = parse_failure_detail(exc)
             del cfg
@@ -318,6 +321,8 @@ def _include_entries(raw_includes: Any, omega_conf: Any) -> list[tuple[str, str]
     if raw_includes is None:
         return []
     literals = omega_conf.to_container(raw_includes, resolve=False)
+    if not isinstance(literals, list):
+        raise ConfigError("includes must be a list of paths")
     return [(str(literal), str(raw_includes[index])) for index, literal in enumerate(literals)]
 
 
