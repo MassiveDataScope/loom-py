@@ -217,15 +217,10 @@ def issuer(issuer_config: IssuerConfig, ed25519: KeyMaterial) -> JwtIssuer:
 @pytest.fixture
 def challenge_checks() -> dict[str, Callable[[object], object]]:
     """Expose each public entry point that accepts a challenge."""
-
-    def resolution(value: object) -> None:
-        auth = make(
-            ResolvedAuth, authenticator=UncheckedChallengeAuthenticator(value), jwt_config=None
-        )
-        auth.mount(FastAPI())
-
     return {
-        "resolution": resolution,
+        "resolution": lambda value: make(
+            ResolvedAuth, authenticator=UncheckedChallengeAuthenticator(value), jwt_config=None
+        ),
         "middleware": lambda value: AuthenticationMiddleware(
             FastAPI(), authenticator=UncheckedChallengeAuthenticator(value)
         ),

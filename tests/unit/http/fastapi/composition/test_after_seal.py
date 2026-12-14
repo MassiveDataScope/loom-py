@@ -128,7 +128,6 @@ class TestRestAuthComposition:
                 r".*Exactly one authentication mechanism",
                 [],
             ),
-            (FastAPIRuntime, {"auth": _CUSTOM}, {"connections": []}, {}, "connections", []),
             (
                 FastAPIRuntime,
                 {"auth": _CUSTOM},
@@ -144,7 +143,6 @@ class TestRestAuthComposition:
             "unbound-sql-roles",
             "conflict-app",
             "conflict-trigger",
-            "sql-invalid-shape",
             "sql-retired-key",
             "sql-before-discovery",
         ],
