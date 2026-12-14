@@ -434,21 +434,19 @@ class RemoteDelegation:
         """
         try:
             return await self.send(self.capability, prompt)
-        except AgentRunError:
-            raise
-        except RemoteReplyError as refusal:
+        except (RemoteReplyError, RemoteTransportError) as known:
+            failure = known
+        except Exception as exc:
+            failure = RemoteTransportError(ErrorSummary.of(exc).type)
+        if isinstance(failure, RemoteReplyError):
             _logger.warning(
                 AiEvent.TOOL_REMOTE_AGENT_REPLY_UNUSABLE,
-                extra={AiKey.TOOL: self.name, LogField.REASON: str(refusal)},
+                extra={AiKey.TOOL: self.name, LogField.REASON: str(failure)},
             )
             raise AgentRunError(
                 AgentRunErrorCode.TOOL_CALL_FAILED,
                 f"tool '{self.name}': the remote agent returned no usable reply",
-            ) from refusal
-        except RemoteTransportError as known:
-            failure = known
-        except Exception as exc:
-            failure = RemoteTransportError(ErrorSummary.of(exc).type)
+            )
         _logger.warning(
             AiEvent.TOOL_REMOTE_AGENT_UNREACHABLE,
             extra={AiKey.TOOL: self.name, **failure.fields()},

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -55,12 +55,12 @@ from tests.helpers.agents import (
     TEST_POLICIES,
     CapabilityDepsFactory,
     MarkerExecutor,
-    ScriptedToolModel,
     StubClients,
     make_mcp_servers,
     scripted_plan,
 )
 from tests.helpers.ai import ScriptedEngine, make_ai_config
+from tests.helpers.pydantic_ai_engine import ScriptedToolModel
 
 
 class _CloseGate(asyncio.Event):
@@ -291,13 +291,3 @@ def start_issues(ai_project: AiProjectWriter) -> StartIssues:
         return failure.value.issues
 
     return start
-
-
-@pytest.fixture
-def remote_answer() -> Callable[[dict[str, Any]], Awaitable[str]]:
-    """Make one real SDK send to a stub 0.3 reply."""
-
-    pytest.importorskip("a2a.client")
-    from tests.helpers.a2a import A2AStub
-
-    return A2AStub.answer

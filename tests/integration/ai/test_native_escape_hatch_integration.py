@@ -32,8 +32,8 @@ from loom.core.stores.sql.service import NullSqlQueryService
 from loom.core.use_case import Agent
 from tests.helpers.agents import scripted_plan
 from tests.helpers.ai import make_ai_config
+from tests.helpers.pydantic_ai_engine import ScriptedToolModel
 from tests.integration.ai.test_capabilities import (
-    ScriptedToolModel,
     WhoAmIUseCase,
     whoami_capability,
 )

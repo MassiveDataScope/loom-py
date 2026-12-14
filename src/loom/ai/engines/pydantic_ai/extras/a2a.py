@@ -15,6 +15,7 @@ calling model or the caller is told about a failure.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncGenerator, Iterable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass
@@ -28,7 +29,6 @@ from a2a.types.a2a_pb2 import AgentCard, Part, Role, SendMessageRequest, StreamR
 from loom.ai._filters import matches, select_names
 from loom.ai.compiler import CompiledA2ACapability
 from loom.ai.engines.pydantic_ai._a2a import RemoteReplyError, RemoteTransportError
-from loom.ai.engines.pydantic_ai._returns import encode_tool_data
 from loom.ai.remote_auth import headers_from_ref, shared_a2a_auth
 from loom.core.config.errors import ConfigError
 from loom.core.errors.summary import ErrorSummary
@@ -37,6 +37,8 @@ __all__ = ["RemoteAgent", "RemoteReply", "create_a2a_client", "send_to_remote_ag
 
 _ACCEPTED_OUTPUT_MODES: Final[tuple[str, ...]] = ("text/plain", "application/json")
 """Output modes named explicitly: some servers refuse a request that omits them."""
+
+_NO_CONTENT = "the reply carries no content"
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,7 +187,7 @@ class RemoteReply:
         groups = ("\n".join(group) for group in self.groups)
         answer = "\n".join(group for group in groups if group)
         if not answer.strip():
-            raise RemoteReplyError("the reply carries no content")
+            raise RemoteReplyError(_NO_CONTENT)
         return answer
 
     @staticmethod
@@ -193,6 +195,8 @@ class RemoteReply:
         """Read the parts of a message or the artifacts of a completed task."""
         if response.HasField("message"):
             return (response.message.parts,)
+        if not response.HasField("task"):
+            raise RemoteReplyError(_NO_CONTENT)
         state = response.task.status.state
         if state != TaskState.TASK_STATE_COMPLETED:
             known = TaskState.DESCRIPTOR.values_by_number.get(state)
@@ -210,7 +214,9 @@ class RemoteReply:
                 (value,) = get_data_parts((part,))
                 if isinstance(value, dict) and value.keys() == {"result"}:
                     value = value["result"]
-                return value if isinstance(value, str) else encode_tool_data(value).decode()
+                if isinstance(value, str):
+                    return value
+                return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
             case _:
                 raise RemoteReplyError("a part is neither text nor data")
 

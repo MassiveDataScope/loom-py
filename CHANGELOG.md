@@ -55,8 +55,8 @@
   `loom.ai.tool_remote_agent_unreachable` records the failure type and any
   HTTP response status without attaching the SDK exception. The engine
   preserves the exception chain of already-coded run errors, leaving remote
-  transport errors detached from the underlying exception.
-  The outbound sender raises `RemoteReplyError` or `RemoteTransportError`.
+  refusals and transport failures detached from the underlying exception. A
+  response without a message or task is refused as carrying no content.
   `RemoteAgent.http_client()` replaces `build_a2a_http_client`, and an optional
   `remote_sender=` on `PydanticAIEnginePlugin` flows explicitly through
   `build_toolsets` and `BuildContext`.

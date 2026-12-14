@@ -66,7 +66,7 @@ class PydanticAIEnginePlugin:
             one to inject a preconfigured vendor client, and the shared engine
             contract suite supplies one to exercise this adapter with no
             network and no credentials.
-        remote_sender: Sends one prompt for an A2A grant. Defaults to the SDK adapter.
+        remote_sender: Test seam for sending an A2A prompt. Defaults to the SDK adapter.
 
     Every MCP toolset this provider builds starts at
     :data:`~loom.ai.engines.pydantic_ai._mcp.DEFAULT_MCP_CONNECT_TIMEOUT_SECONDS`

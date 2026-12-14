@@ -40,12 +40,12 @@ from loom.core.identity import Identity
 from tests.helpers.agents import (
     TEST_POLICIES,
     CapabilityDepsFactory,
-    ScriptedToolModel,
     make_mcp_capability,
     make_mcp_servers,
     scripted_plan,
 )
 from tests.helpers.ai import make_ai_config
+from tests.helpers.pydantic_ai_engine import ScriptedToolModel
 
 pytest.importorskip("fastmcp", reason="fastmcp is not installed: uv sync --group mcp-tests")
 

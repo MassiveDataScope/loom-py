@@ -16,7 +16,8 @@ from loom.ai.declarative import McpCapability
 from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.core.identity import Identity
 from tests.helpers.agent_apps import StdioHostFactory
-from tests.helpers.agents import CANARY, STDIO_AGENT, STDIO_SERVER_NAME, ScriptedToolModel
+from tests.helpers.agents import CANARY, STDIO_AGENT, STDIO_SERVER_NAME
+from tests.helpers.pydantic_ai_engine import ScriptedToolModel
 
 pytest.importorskip("fastmcp", reason="fastmcp is not installed: uv sync --group mcp-tests")
 

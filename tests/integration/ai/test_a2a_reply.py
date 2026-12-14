@@ -3,25 +3,36 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
 import pytest
 
 pytest.importorskip("a2a.client", reason="the A2A SDK is an optional extra")
 from a2a.helpers import new_text_part
 from a2a.types.a2a_pb2 import Artifact, StreamResponse, Task, TaskStatus
 
-from loom.ai.engines.pydantic_ai._a2a import RemoteReplyError
-from loom.ai.engines.pydantic_ai.extras.a2a import RemoteReply
-from tests.helpers.a2a import CANARY, FAILED_TASK, NO_CONTENT, UNSUPPORTED_PART, A2AWire
-
-RemoteAnswer = Callable[[dict[str, Any]], Awaitable[str]]
+from loom.ai.engines.pydantic_ai._a2a import RemoteReplyError, RemoteTransportError
+from loom.ai.engines.pydantic_ai.extras.a2a import RemoteAgent, RemoteReply
+from loom.core.config.errors import ConfigError
+from loom.testing import make
+from tests.helpers.a2a import (
+    CANARY,
+    CARD_UNAUTHORIZED,
+    CONNECTION_REFUSED,
+    FAILED_TASK,
+    HTTP_STATUS,
+    NO_CONTENT,
+    UNSUPPORTED_PART,
+    A2AWire,
+    a2a_capability,
+)
+from tests.helpers.a2a_sdk import A2AStub
 
 _A = A2AWire.text("a")
 _EMPTY = A2AWire.text("")
 _B = A2AWire.text("b")
-_DATA = A2AWire.data(answer="42")
+_DATA = A2AWire.data(answer="café")
 
 
 class TestRemoteReply:
@@ -30,9 +41,9 @@ class TestRemoteReply:
         [
             (A2AWire.message(_A), "a"),
             (A2AWire.message(_A, _EMPTY, _B), "a\n\nb"),
-            (A2AWire.message(_DATA), '{"answer":"42"}'),
-            (A2AWire.task([_A, _DATA]), 'a\n{"answer":"42"}'),
-            (A2AWire.task([_A], [_DATA]), 'a\n{"answer":"42"}'),
+            (A2AWire.message(_DATA), '{"answer":"café"}'),
+            (A2AWire.task([_A, _DATA]), 'a\n{"answer":"café"}'),
+            (A2AWire.task([_A], [_DATA]), 'a\n{"answer":"café"}'),
             (A2AWire.task([_A, _EMPTY, _B]), "a\n\nb"),
             (A2AWire.task([_A], [_EMPTY], [_B]), "a\nb"),
             (A2AWire.task([A2AWire.data(result="hello")]), "hello"),
@@ -53,9 +64,9 @@ class TestRemoteReply:
         ],
     )
     async def test_reads_text_and_data_in_reply_order(
-        self, remote_answer: RemoteAnswer, reply: dict[str, Any], expected: str
+        self, reply: dict[str, Any], expected: str
     ) -> None:
-        assert await remote_answer(reply) == expected
+        assert await A2AStub.answer(reply) == expected
 
     @pytest.mark.parametrize(
         ("data", "expected"),
@@ -66,9 +77,9 @@ class TestRemoteReply:
         ids=["result-with-another-key", "object-with-numbers"],
     )
     async def test_serializes_the_whole_object(
-        self, remote_answer: RemoteAnswer, data: dict[str, Any], expected: dict[str, Any]
+        self, data: dict[str, Any], expected: dict[str, Any]
     ) -> None:
-        answer = await remote_answer(A2AWire.task([data]))
+        answer = await A2AStub.answer(A2AWire.task([data]))
 
         assert json.loads(answer, parse_int=str) == expected
 
@@ -101,11 +112,9 @@ class TestRemoteReply:
             "text-and-bytes",
         ],
     )
-    async def test_refuses_unusable_wire_replies(
-        self, remote_answer: RemoteAnswer, reply: dict[str, Any], reason: str
-    ) -> None:
+    async def test_refuses_unusable_wire_replies(self, reply: dict[str, Any], reason: str) -> None:
         with pytest.raises(RemoteReplyError) as failure:
-            await remote_answer(reply)
+            await A2AStub.answer(reply)
 
         assert str(failure.value) == reason
 
@@ -120,3 +129,52 @@ class TestRemoteReply:
             RemoteReplyError, match="^the task is not completed: unknown task state$"
         ):
             RemoteReply.from_sdk([response])
+
+    def test_refuses_a_response_without_message_or_task(self) -> None:
+        with pytest.raises(RemoteReplyError) as failure:
+            RemoteReply.from_sdk([StreamResponse()]).text()
+
+        assert str(failure.value) == NO_CONTENT
+
+
+class TestRemoteTransportError:
+    @pytest.mark.parametrize(
+        ("stub", "expected"),
+        [
+            (A2AStub(card_status=401), CARD_UNAUTHORIZED),
+            (A2AStub(failure=httpx.ConnectError(CANARY)), CONNECTION_REFUSED),
+        ],
+        ids=["http-status", "connection-failure"],
+    )
+    async def test_fields_include_only_an_actual_integer_status(
+        self, stub: A2AStub, expected: dict[str, Any]
+    ) -> None:
+        agent = make(RemoteAgent, capability=a2a_capability(), transport=stub.transport())
+        with pytest.raises(RemoteTransportError) as failure:
+            await agent.answer("hello")
+
+        fields = failure.value.fields()
+        assert (
+            failure.value.__cause__,
+            failure.value.__context__,
+            fields,
+            type(fields.get(HTTP_STATUS)),
+        ) == (None, None, expected, type(expected.get(HTTP_STATUS)))
+
+
+class TestRemoteAgent:
+    async def test_rejects_a_card_without_the_granted_skill(self) -> None:
+        agent = make(
+            RemoteAgent,
+            capability=a2a_capability(include=("forecast",)),
+            transport=A2AStub(skills=(CANARY,)).transport(),
+        )
+
+        with pytest.raises(ConfigError) as failure:
+            async with agent.session():
+                pass
+
+        assert (
+            str(failure.value)
+            == "the card advertises nothing matching the granted skills: forecast"
+        )

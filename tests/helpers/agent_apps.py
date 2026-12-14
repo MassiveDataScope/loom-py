@@ -28,7 +28,8 @@ from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.a2a.server import A2AExposure
 from loom.http.fastapi.agents.endpoints import AgentExposure
 from loom.http.fastapi.auth.wiring import ResolvedAuth
-from tests.helpers.agents import ScriptedToolModel, StubClients
+from tests.helpers.agents import StubClients
+from tests.helpers.pydantic_ai_engine import ScriptedToolModel
 
 AGENTS_PREFIX = "/agents"
 """Prefix the HTTP agent surface is mounted under."""
