@@ -413,6 +413,7 @@ class RecordCreation(ABC, Generic[OutputT]):
     ``_enforces_business_key``, so ``IGNORE_BUSINESS_KEY`` can target it.
     """
 
+    backend_name: ClassVar[str]
     _writes: RecordWrites
     _enforces_business_key: ClassVar[bool] = False
 
@@ -463,11 +464,13 @@ class RecordCreation(ABC, Generic[OutputT]):
             raise UnsupportedQuery(
                 "create_many(on_conflict=IGNORE_BUSINESS_KEY) needs a store that "
                 "enforces the business key",
+                backend=self.backend_name,
                 model=model,
             )
         if ModelKeys.business_key(self._writes.schema.model) is None:
             raise UnsupportedQuery(
                 "create_many(on_conflict=IGNORE_BUSINESS_KEY) needs a __business_key__",
+                backend=self.backend_name,
                 model=model,
             )
 

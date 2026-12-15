@@ -437,9 +437,12 @@ class TestContractIgnoreBusinessKey:
         async with open_repository(AcmeContractListing) as listings:
             with pytest.raises(
                 UnsupportedQuery, match=r"AcmeContractListing: .*enforces the business key"
-            ):
+            ) as refused:
                 await listings.create_many(
                     [_NORTH_LISTING], on_conflict=OnConflict.IGNORE_BUSINESS_KEY
                 )
 
-            assert await listings.get_by_id(_DERIVED_ID) is None
+            assert (refused.value.backend, await listings.get_by_id(_DERIVED_ID)) == (
+                listings.backend_name,
+                None,
+            )

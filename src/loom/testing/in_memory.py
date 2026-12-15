@@ -117,6 +117,7 @@ class InMemoryRepository(
         ValueError: If *entity_type* declares no primary-key field.
     """
 
+    backend_name: ClassVar[str] = "in-memory"
     _enforces_business_key: ClassVar[bool] = True
 
     def __init__(
