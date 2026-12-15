@@ -619,7 +619,13 @@ operations one of its processes runs at once:
   SQLite reads these values back as naive datetimes. The SQL `NOW` fill emits
   a full timestamp on SQLite, which its `Date` and `Time` columns cannot read.
   SQLite also rejects `DEFAULT VALUES` with `ON CONFLICT`, so all-default
-  bulk rows with `IGNORE` require PostgreSQL.
+  bulk rows with `IGNORE` require PostgreSQL. The `loom_sqlite` pytest plugin
+  starts a transaction at the first statement so a released savepoint rolls
+  back with its outer transaction. In the driver's legacy transaction mode
+  (including outside pytest and with `-p no:loom_sqlite`), releasing a savepoint
+  opened before a real `BEGIN` commits its changes. A later rollback leaves
+  them in place. See SQLAlchemy's [Transactions with SQLite and the sqlite3
+  driver](https://docs.sqlalchemy.org/en/21/dialects/sqlite.html#transactions-with-sqlite-and-the-sqlite3-driver).
 - PostgreSQL converts the SQL `NOW` fill for `Date` and `Time` columns
   using the database session's time zone. Client-side fills derive their date
   or time from the repository clock, which defaults to UTC.
