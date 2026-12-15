@@ -66,7 +66,7 @@
       "scope": "APPLICATION"
     },
     "SessionManager": {
-      "provider": "register_session_manager.<locals>.<lambda>",
+      "provider": "LoomContainer.register_instance.<locals>.<lambda>",
       "resolved": "SessionManager",
       "scope": "APPLICATION"
     },

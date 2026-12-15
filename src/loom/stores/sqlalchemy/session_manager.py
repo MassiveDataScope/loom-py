@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import Pool, QueuePool
 
 from loom.core.concurrency import run_to_completion
+from loom.core.di.container import LoomContainer
 from loom.core.errors import InvalidValue
 from loom.core.identity import Acting
-from loom.core.stores.catalog import StoreKey
+from loom.core.stores.catalog import StoreKey, store_binding
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
 from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile
@@ -120,7 +121,7 @@ class SessionManager:
             sync_session_class=session_class,
         )
         if inject_trace_id:
-            _register_trace_id_listener(self._engine)
+            self._inject_trace_ids()
         _log.info(
             SqlalchemyEvent.SESSION_MANAGER_INITIALIZED,
             extra={
@@ -130,6 +131,32 @@ class SessionManager:
                 SqlalchemyKey.HAS_SESSION_SETTINGS: session_settings is not None,
             },
         )
+
+    def _inject_trace_ids(self) -> None:
+        """Prefix every statement with ``/* trace_id=<id> */`` while a trace is active.
+
+        The ``before_cursor_execute`` listener is attached to the underlying
+        sync engine so it fires for every SQL statement executed through the
+        async engine.
+        """
+
+        @event.listens_for(self._engine.sync_engine, "before_cursor_execute", retval=True)
+        def _inject(
+            conn: Any,
+            cursor: Any,
+            statement: str,
+            parameters: Any,
+            context: Any,
+            executemany: bool,
+        ) -> tuple[str, Any]:
+            tid = get_trace_id()
+            if tid:
+                statement = f"/* trace_id={tid} */ " + statement
+            return statement, parameters
+
+    def register(self, container: LoomContainer) -> None:
+        """Register this manager as the session manager of its store."""
+        container.register_instance(store_binding(SessionManager, self.store), self)
 
     @property
     def target(self) -> str:
@@ -404,34 +431,6 @@ def _default_pool_class(url: str) -> type[Pool]:
     parsed = make_url(url)
     dialect = cast("type[DefaultDialect]", parsed.get_dialect())
     return dialect.get_pool_class(parsed)
-
-
-def _register_trace_id_listener(async_engine: AsyncEngine) -> None:
-    """Register a ``before_cursor_execute`` listener that injects trace comments.
-
-    The listener is attached to the underlying sync engine so it fires for
-    every SQL statement executed through the async engine.  When a
-    trace-id is active in the current async context, the statement is
-    prefixed with ``/* trace_id=<id> */``.
-
-    Args:
-        async_engine: The :class:`~sqlalchemy.ext.asyncio.AsyncEngine` whose
-            sync engine will receive the listener.
-    """
-
-    @event.listens_for(async_engine.sync_engine, "before_cursor_execute", retval=True)
-    def _inject(
-        conn: Any,
-        cursor: Any,
-        statement: str,
-        parameters: Any,
-        context: Any,
-        executemany: bool,
-    ) -> tuple[str, Any]:
-        tid = get_trace_id()
-        if tid:
-            statement = f"/* trace_id={tid} */ " + statement
-        return statement, parameters
 
 
 def _refuse_an_expired_caller(_session: Session, transaction: Any, _connection: Any) -> None:

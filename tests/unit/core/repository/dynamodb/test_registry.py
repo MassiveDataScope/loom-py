@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.errors import InvalidType
+from loom.core.stores.catalog import store_binding
 from loom.core.stores.repository import Creatable, Readable, RepositoryBuilder
 from loom.stores.dynamodb.registry import DynamoDBRepositoryBuilder
 from loom.stores.dynamodb.repository import DynamoDBRepository
@@ -10,6 +11,7 @@ from loom.testing import make
 from tests.unit.core._doubles import RepositoryRegistrationFactory
 
 from .doubles import (
+    AUDIT,
     AcmeProductView,
     AcmeProductViewRepository,
     Product,
@@ -25,6 +27,14 @@ class TestDynamoDBRegistry:
         container = registry_container()
 
         builder = container.resolve(RepositoryBuilder)
+        assert isinstance(builder, DynamoDBRepositoryBuilder)
+
+    def test_module_registers_the_builder_under_its_store(
+        self, registry_container: RegistryContainer
+    ) -> None:
+        container = registry_container(store=AUDIT)
+
+        builder = container.resolve(store_binding(RepositoryBuilder, AUDIT))
         assert isinstance(builder, DynamoDBRepositoryBuilder)
 
     def test_store_builder_builds_the_registered_subclass(

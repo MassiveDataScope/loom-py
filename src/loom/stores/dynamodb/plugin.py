@@ -20,9 +20,7 @@ from loom.core.model.introspection import ModelKeys
 from loom.core.stores.catalog import MODELS_ONLY, StoreCapabilities, StoreSpec
 from loom.core.stores.plugin import StoreWiring
 from loom.core.stores.profile import StorePluginContext
-from loom.stores.dynamodb.registry import (
-    build_dynamodb_repository_registration_module,
-)
+from loom.stores.dynamodb.registry import DynamoDBRepositoryBuilder
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 
@@ -117,14 +115,9 @@ class DynamoDBStorePlugin:
         return StoreWiring(
             uow_factory=DynamoDBUnitOfWorkFactory(),
             prepare_models=self._prepare_models,
-            repo_registration_module=build_dynamodb_repository_registration_module(
-                client,
-                dynamo_cfg.table,
-                models,
-                store=spec.key,
-                repository_type=self.repository_type,
-                executor=executor,
-            ),
+            repo_registration_module=DynamoDBRepositoryBuilder(
+                dynamo_client=client, table_name=dynamo_cfg.table, executor=executor
+            ).registration_module(models, store=spec.key, repository_type=self.repository_type),
             lifespan_init=binding.lifespan,
             readiness=binding.readiness,
         )

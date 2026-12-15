@@ -63,6 +63,18 @@
   keyword arguments only, requires a function name for an auth override,
   and derives `auth_section` from that name.
 
+- **stores:** A store's repository builder builds its registration module; the
+  loose module builders are removed with no alias.
+  `build_sqlalchemy_repository_registration_module(session_manager, models, cursor_codec=..., repository_type=..., logical_models=...)`
+  becomes `SQLAlchemyRepositoryBuilder(session_manager=..., cursor_codec=...).registration_module(models, repository_type=..., logical_models=...)`.
+  `build_dynamodb_repository_registration_module(dynamo_client, table_name, models, store=..., repository_type=..., logical_models=..., executor=...)`
+  becomes `DynamoDBRepositoryBuilder(dynamo_client=..., table_name=..., executor=...).registration_module(models, store=..., repository_type=..., logical_models=...)`.
+  `build_mongo_repository_registration_module(database, models, collections=..., id_policy=..., session_provider=..., cursor_codec=..., store=..., repository_type=..., logical_models=...)`
+  becomes `MongoRepositoryBuilder(database=..., collections=..., id_policy=..., sessions=MongoSessions(client, store), cursor_codec=...).registration_module(models, repository_type=..., logical_models=...)`.
+  `loom.stores.sqlalchemy.registry.register_session_manager(container, session_manager)`
+  becomes `session_manager.register(container)`. `logical_models` takes
+  `LoomStruct` types.
+
 - **a2a:** the inbound endpoint serves A2A 0.3.
 
   1. Agent cards advertise `protocolVersion: "0.3.0"`. A2A SDK 1.x clients select the 0.3 transport.

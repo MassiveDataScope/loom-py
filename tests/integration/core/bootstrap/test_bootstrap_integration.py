@@ -11,7 +11,7 @@ external services:
 
 Infrastructure:
     - SQLite ``:memory:`` via ``aiosqlite``
-    - ``build_sqlalchemy_repository_registration_module``
+    - ``SQLAlchemyRepositoryBuilder.registration_module``
     - ``SQLAlchemyUnitOfWorkFactory`` for transaction lifecycle
     - ``create_kernel`` to wire everything as a production-equivalent runtime
 """
