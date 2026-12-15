@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+
+from tests.unit.core.config.doubles import YamlTree
 
 
 @pytest.fixture(autouse=True)
@@ -42,3 +45,17 @@ def cloud_including_config(cloud_malformed_placeholder_config: str, tmp_path: Pa
 def cloud_invalid_utf8_config(memfs: Any) -> str:
     memfs.pipe("invalid.yaml", b"secret: \xffCLOUDCANARY\n")
     return "memory://invalid.yaml"
+
+
+@pytest.fixture
+def yaml_tree(tmp_path: Path) -> YamlTree:
+    return YamlTree(tmp_path)
+
+
+@pytest.fixture
+def cloud_yaml_tree(memfs: Any) -> Callable[[dict[str, str]], None]:
+    def write(files: dict[str, str], /) -> None:
+        for name, content in files.items():
+            memfs.pipe(f"cfg/{name}", content.encode("utf-8"))
+
+    return write
