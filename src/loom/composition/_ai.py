@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections import deque
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, get_args
 
 from loom.composition.ai_loader import ai_island
 from loom.core.bootstrap import Kernel
-from loom.core.config import ConfigContext, ConfigSection
+from loom.core.config import ConfigSection
 from loom.core.config.errors import ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.di.graph import ClassNode, DependencyGraph, DependencyPath, GraphAnalysis, Node
@@ -24,13 +24,12 @@ from loom.core.use_case.kinds import AGENT, MCP
 from loom.core.use_case.registry import UseCaseRegistry
 
 if TYPE_CHECKING:
-    import pathlib
-
     from loom.ai.compiler import AgentPlan
     from loom.ai.config import AiConfig, McpServerConfig
     from loom.ai.errors import AgentCompilationIssue
     from loom.ai.execution import AgentHost, UseCaseMcpGrant
-    from loom.core.plugins.entrypoints import InstalledEntryPoints
+    from loom.composition.project import Project
+    from loom.composition.recipe import Recipe
 
 
 @dataclass(frozen=True)
@@ -113,35 +112,75 @@ class AiWiring:
     @classmethod
     def build(
         cls,
-        ctx: ConfigContext,
-        *,
+        project: Project,
+        recipe: Recipe,
         kernel: Kernel,
-        sql_cfg: SqlConfig | None,
-        code_path: pathlib.Path,
-        agent_specs: tuple[str, ...],
+        analysis: GraphAnalysis,
+        sql_config: SqlConfig | None,
+    ) -> AiWiring:
+        """Build the agent host when the entry point hosts it, else nothing.
+
+        Every ``Agent()`` and ``Mcp()`` declaration the analysed graph reaches
+        counts, in a use case's ``execute()`` or on an adapter it is built
+        with; the graph is walked once, here. An entry point that does not host
+        agents still refuses, at start-up, any such declaration. One that
+        serves no agent endpoints builds only the agents a declaration names. A
+        lenient recipe that hosts no agents refuses none and walks nothing.
+
+        Args:
+            project: What the application composes from.
+            recipe: What it composes.
+            kernel: The kernel whose executor resolves the markers.
+            analysis: The analysed dependency graph.
+            sql_config: The ``sql`` section the agent host reads, or ``None``.
+
+        Returns:
+            The wiring, :attr:`ABSENT` when no agent host is built.
+
+        Raises:
+            ConfigError: When ``app.agents`` is set and there is no
+                ``ai:`` section.
+            AgentCompilationError: When a declaration cannot be satisfied.
+        """
+        if not recipe.agents and recipe.lenient:
+            return cls.ABSENT
+        declared = MarkerDeclarations.from_analysis(analysis, kernel.compiler, kernel.registry)
+        if not recipe.agents:
+            declared.mcp_grants({})
+            declared.verify({})
+            return cls.ABSENT
+        ai = cls._from_config(project, recipe, kernel, declared, sql_config)
+        declared.verify({agent.name: agent for agent in ai.plans})
+        ai.bind_resolvers(kernel)
+        return ai
+
+    @classmethod
+    def _from_config(
+        cls,
+        project: Project,
+        recipe: Recipe,
+        kernel: Kernel,
         declared: MarkerDeclarations,
-        installed: InstalledEntryPoints,
-        names: Collection[str] | None = None,
+        sql_config: SqlConfig | None,
     ) -> AiWiring:
         """Build the agent host the ``ai:`` section configures, without opening a connection.
 
         Without the section the AI pillar is never imported. With it, every
         ``Mcp()`` declaration is checked against ``ai.mcp_servers`` and
-        granted, the engine is resolved and the artifacts are compiled
-        offline; the agent host's live clients open with the application.
+        granted, the engine ``ai.engine`` names is resolved from the project's
+        entry points, once, and the artifacts are compiled offline; the agent
+        host's live clients open with the application. A recipe that serves no
+        agent endpoints compiles only the agents an ``Agent()`` declaration
+        names: an agent left out is never entered, so its MCP servers are
+        never opened.
 
         Args:
-            ctx: The application's configuration.
+            project: What the application composes from; its code directory is
+                the root the ``app.agents`` globs are relative to.
+            recipe: What it composes.
             kernel: The kernel the agent host serves.
-            sql_cfg: The ``sql`` section, or ``None``.
-            code_path: Root the artifact globs are relative to.
-            agent_specs: Glob patterns from ``app.agents``.
             declared: Every ``Agent()`` and ``Mcp()`` declaration reached.
-            installed: The entry points of the root; the engine ``ai.engine``
-                names is resolved from them, once.
-            names: The agents to compile, those an ``Agent()`` declaration
-                names; ``None`` compiles every declared artifact. An agent left
-                out is never entered, so its MCP servers are never opened.
+            sql_config: The ``sql`` section, or ``None``.
 
         Returns:
             The wiring; :attr:`ABSENT` without the section.
@@ -153,6 +192,7 @@ class AiWiring:
                 unknown server, the artifact sources conflict or are missing,
                 or an artifact does not compile.
         """
+        ctx, agent_specs = project.config, recipe.discovered.agent_specs
         if not ctx.has(ConfigSection.AI):
             if agent_specs:
                 raise ConfigError(
@@ -165,17 +205,21 @@ class AiWiring:
         ai = ai_island()
         ai_cfg = ctx.section(ConfigSection.AI, ai.AiConfig)
         grants = declared.mcp_grants(ai_cfg.mcp_servers)
-        provider = ai_cfg.resolve_engine_plugin(installed=installed)
+        provider = ai_cfg.resolve_engine_plugin(installed=project.installed)
         agent_host = ai.build_agent_host(
             ai_cfg,
-            root=code_path,
-            names=names,
+            root=project.code_path,
+            names=(
+                None
+                if recipe.agent_endpoints
+                else frozenset(found.binding.declaration.name for _, found in declared.agents)
+            ),
             specs=ai_cfg.artifact_specs(agent_specs, mcp_declared=bool(declared.mcp)),
             engine_plugin=provider,
             registry=kernel.registry,
             container=kernel.container,
             deps=AgentDepsFactory(kernel.invoker),
-            sql=sql_cfg,
+            sql=sql_config,
             use_case_mcp=grants,
         )
         return cls.hosted(ai_cfg, agent_host)

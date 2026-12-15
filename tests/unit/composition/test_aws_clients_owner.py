@@ -84,7 +84,7 @@ class TestOneAwsClientsOwner:
             aws=aws,
         )
 
-        phases.build_stores(worker_project, recipe)
+        phases.Stores.build(worker_project, recipe)
 
         assert aws.requested == ["dynamodb"]
 

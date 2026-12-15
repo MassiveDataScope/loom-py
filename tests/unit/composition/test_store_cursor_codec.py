@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from loom.composition import Project, Recipe
-from loom.composition.phases import build_stores
+from loom.composition.phases import Stores
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.repository import CursorCodec
 from tests.helpers.composition import SQLITE_STORE
@@ -43,7 +43,7 @@ class TestStoreCursorCodec:
         recording_stores: RecordingStores,
     ) -> None:
         project = replace(cursor_project, config=ConfigContext.from_dict(raw))
-        build_stores(project, replace(cursor_recipe, connection_only=connection_only))
+        Stores.build(project, replace(cursor_recipe, connection_only=connection_only))
 
         (context,) = recording_stores.contexts
         codec = context.cursor_codec
@@ -56,7 +56,7 @@ class TestStoreCursorCodec:
             {"stores": {**_SQLITE, "settings": {"cursors": {"signing": "signed"}}}}
         )
         with pytest.raises(ConfigError, match=r"stores\.settings\.cursors\.current_key_id"):
-            build_stores(replace(cursor_project, config=ctx), cursor_recipe)
+            Stores.build(replace(cursor_project, config=ctx), cursor_recipe)
 
     def test_an_absent_section_builds_the_disabled_codec(self, cursor_recipe: Recipe) -> None:
         codec = cursor_recipe.build_cursor_codec(ConfigContext.from_dict({}))
