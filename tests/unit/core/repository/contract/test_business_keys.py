@@ -9,7 +9,7 @@ import msgspec
 import pytest
 
 from loom.core.config import ConfigError
-from loom.core.errors import Conflict, InvalidUse, InvalidValue
+from loom.core.errors import Conflict, InvalidUse, InvalidValue, UnsupportedQuery
 from loom.core.stores.repository import (
     BulkCreatable,
     Creatable,
@@ -21,9 +21,11 @@ from loom.core.stores.repository import (
 from loom.testing import make
 
 from ._doubles import (
+    AcmeContractLine,
     AcmeContractListing,
     AcmeContractSlot,
     BackendCase,
+    CreateLine,
     CreateListing,
     CreateSlot,
     PartialListing,
@@ -345,3 +347,102 @@ class TestContractUniqueBusinessKey:
         with pytest.raises(ConfigError, match="AcmeContractSlot declares a business key"):
             async with open_repository(AcmeContractSlot):
                 pass
+
+
+class TestContractIgnoreBusinessKey:
+    """``IGNORE_BUSINESS_KEY`` skips by business key where the store enforces one."""
+
+    async def test_skips_a_row_whose_business_key_is_stored(
+        self, case: BackendCase, open_repository: OpenRepository
+    ) -> None:
+        case.require(Readable)
+        case.require_unique_business_keys()
+
+        async with open_repository(AcmeContractSlot) as slots:
+            await slots.create(make(CreateSlot, id="first", portal="north", slot=1))
+
+            created = await slots.create_many(
+                [
+                    make(CreateSlot, id="second", portal="north", slot=1),
+                    make(CreateSlot, id="third", portal="north", slot=2),
+                ],
+                on_conflict=OnConflict.IGNORE_BUSINESS_KEY,
+            )
+
+            assert [row.id for row in created] == ["third"]
+            assert await slots.get_by_id("second") is None
+
+    async def test_keeps_the_first_row_of_a_business_key_repeated_in_the_batch(
+        self, case: BackendCase, open_repository: OpenRepository
+    ) -> None:
+        case.require_unique_business_keys()
+
+        async with open_repository(AcmeContractSlot) as slots:
+            created = await slots.create_many(
+                [
+                    make(CreateSlot, id="a", portal="north", slot=2),
+                    make(CreateSlot, id="b", portal="north", slot=1),
+                    make(CreateSlot, id="c", portal="north", slot=2),
+                    make(CreateSlot, id="d", portal="north", slot=3),
+                ],
+                on_conflict=OnConflict.IGNORE_BUSINESS_KEY,
+            )
+
+        assert [row.id for row in created] == ["a", "b", "d"]
+
+    async def test_a_stored_primary_key_under_another_business_key_conflicts(
+        self, case: BackendCase, open_repository: OpenRepository
+    ) -> None:
+        case.require(Readable)
+        case.require_unique_business_keys()
+
+        async with open_repository(AcmeContractSlot) as slots:
+            await slots.create(make(CreateSlot, id="first", portal="north", slot=1))
+
+            with pytest.raises(Conflict):
+                await slots.create_many(
+                    [
+                        make(CreateSlot, id="second", portal="north", slot=2),
+                        make(CreateSlot, id="first", portal="north", slot=3),
+                    ],
+                    on_conflict=OnConflict.IGNORE_BUSINESS_KEY,
+                )
+
+            assert await slots.get_by_id("second") is None
+
+    async def test_a_model_without_a_business_key_is_refused(
+        self, case: BackendCase, open_repository: OpenRepository
+    ) -> None:
+        case.require(Readable)
+        case.require_unique_business_keys()
+
+        async with open_repository(AcmeContractLine) as lines:
+            with pytest.raises(
+                UnsupportedQuery, match=r"AcmeContractLine: .*IGNORE_BUSINESS_KEY.*__business_key__"
+            ):
+                await lines.create_many(
+                    [make(CreateLine, order_id=1, line_no=1, quantity=2)],
+                    on_conflict=OnConflict.IGNORE_BUSINESS_KEY,
+                )
+
+            assert await lines.get_by_id((1, 1)) is None
+
+    async def test_a_store_that_does_not_enforce_the_key_refuses_it(
+        self, case: BackendCase, open_repository: OpenRepository
+    ) -> None:
+        case.require(BulkCreatable, Readable)
+        if case.enforces_unique:
+            pytest.skip(f"{case.name} enforces the business key")
+
+        async with open_repository(AcmeContractListing) as listings:
+            with pytest.raises(
+                UnsupportedQuery, match=r"AcmeContractListing: .*enforces the business key"
+            ) as refused:
+                await listings.create_many(
+                    [_NORTH_LISTING], on_conflict=OnConflict.IGNORE_BUSINESS_KEY
+                )
+
+            assert (refused.value.backend, await listings.get_by_id(_DERIVED_ID)) == (
+                listings.backend_name,
+                None,
+            )

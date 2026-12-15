@@ -12,10 +12,10 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.errors import InvalidUse, UnknownKey, UnsupportedQuery
+from loom.core.errors import InternalError, InvalidUse, UnknownKey, UnsupportedQuery
 from loom.core.model.convert import to_column_value, to_struct
 from loom.core.model.enums import StoreFill
-from loom.core.model.introspection import ModelDeclaration
+from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.model.keys import PrimaryKey
 from loom.core.stores.repository import (
     CursorCodec,
@@ -258,6 +258,8 @@ class SQLAlchemyWriteMixin(
 ):
     """Apply prepared record writes in a single SQLAlchemy session."""
 
+    _enforces_business_key: ClassVar[bool] = True
+
     async def _insert(
         self, writes: Sequence[RecordWrite], on_conflict: OnConflict
     ) -> tuple[OutputT, ...]:
@@ -278,9 +280,9 @@ class SQLAlchemyWriteMixin(
                             scoped_session, statement, list(group), on_conflict
                         )
                     )
-            elif on_conflict is OnConflict.IGNORE:
+            elif on_conflict is not OnConflict.ERROR:
                 raise UnsupportedQuery(
-                    "create_many(on_conflict=IGNORE) needs "
+                    f"create_many(on_conflict={on_conflict.name}) needs "
                     "INSERT ... ON CONFLICT DO NOTHING RETURNING",
                     backend=self.backend_name,
                     model=self.model.__qualname__,
@@ -303,10 +305,13 @@ class SQLAlchemyWriteMixin(
 
         dialect = session.get_bind().dialect
         has_keys = all(name in rows[0] for name in self._primary_key.names)
+        may_skip_rows = on_conflict is OnConflict.IGNORE_BUSINESS_KEY or (
+            on_conflict is OnConflict.IGNORE and has_keys
+        )
         if (
             dialect.use_insertmanyvalues
             and dialect.insert_executemany_returning_sort_by_parameter_order
-            and (on_conflict is OnConflict.ERROR or not has_keys)
+            and not may_skip_rows
         ):
             returning = statement.returning(model, sort_by_parameter_order=True)
             return list(
@@ -335,22 +340,43 @@ class SQLAlchemyWriteMixin(
     def _insert_statement(self, dialect_name: str, on_conflict: OnConflict) -> Any | None:
         """Return the INSERT statement, without values, *on_conflict* uses.
 
+        ``IGNORE`` targets the primary key and ``IGNORE_BUSINESS_KEY`` the
+        business key's unique constraint.
+
         Returns:
-            The statement, or ``None`` when *on_conflict* is ``IGNORE`` and the
-            dialect has no ``ON CONFLICT DO NOTHING``.
+            The statement, or ``None`` when *on_conflict* ignores conflicts and
+            the dialect has no ``ON CONFLICT DO NOTHING``.
         """
         sa_model = self._effective_sa_model
         ignoring: Any
         match on_conflict, dialect_name:
             case OnConflict.ERROR, _:
                 return insert(sa_model)
-            case OnConflict.IGNORE, "postgresql":
+            case _, "postgresql":
                 ignoring = postgresql.insert(sa_model)
-            case OnConflict.IGNORE, "sqlite":
+            case _, "sqlite":
                 ignoring = sqlite.insert(sa_model)
             case _:
                 return None
-        return ignoring.on_conflict_do_nothing(index_elements=self._id_columns())
+        return ignoring.on_conflict_do_nothing(index_elements=self._conflict_columns(on_conflict))
+
+    def _conflict_columns(self, on_conflict: OnConflict) -> tuple[Any, ...]:
+        """Return the columns whose existing value makes *on_conflict* skip a row.
+
+        Raises:
+            InternalError: If ``IGNORE_BUSINESS_KEY`` reaches a model without a
+                business key, which ``create_many`` refuses before any write.
+        """
+        if on_conflict is not OnConflict.IGNORE_BUSINESS_KEY:
+            return self._id_columns()
+        business_key = ModelKeys.business_key(self.model)
+        if business_key is None:
+            raise InternalError(
+                f"{self.model.__qualname__}: IGNORE_BUSINESS_KEY reached the insert "
+                "without a business key"
+            )
+        sa_model = self._effective_sa_model
+        return tuple(getattr(sa_model, name) for name in business_key.fields)
 
     async def _insert_and_reselect(
         self, session: AsyncSession, rows: list[dict[str, Any]]

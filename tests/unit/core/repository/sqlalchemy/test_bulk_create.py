@@ -10,7 +10,7 @@ from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
 
-from ._doubles import _Item
+from ._doubles import _Item, _Seat
 
 
 class _CreateItem(Command, frozen=True):
@@ -125,7 +125,7 @@ class TestCreateMany:
 
 
 class TestCreateManyOrder:
-    @pytest.mark.parametrize("on_conflict", list(OnConflict))
+    @pytest.mark.parametrize("on_conflict", [OnConflict.ERROR, OnConflict.IGNORE])
     async def test_generated_and_explicit_keys_keep_input_order(
         self, item_repository: SQLAlchemyRepository[_Item, int], on_conflict: OnConflict
     ) -> None:
@@ -199,6 +199,57 @@ class TestCreateManyIgnore:
         assert refused.value.backend == "sqlalchemy"
 
         assert await item_repository.count() == 0
+
+
+class TestCreateManyIgnoreBusinessKey:
+    async def test_generated_keys_keep_input_order_without_skipped_rows(
+        self, seat_repository: SQLAlchemyRepository[_Seat, int]
+    ) -> None:
+        await seat_repository.create({"venue": "north", "number": 1})
+
+        created = await seat_repository.create_many(
+            [
+                {"venue": "north", "number": 3},
+                {"venue": "north", "number": 1},
+                {"venue": "north", "number": 3},
+                {"venue": "north", "number": 2},
+            ],
+            on_conflict=OnConflict.IGNORE_BUSINESS_KEY,
+        )
+
+        assert ([seat.number for seat in created], await seat_repository.count()) == ([3, 2], 3)
+
+    async def test_generated_and_explicit_keys_keep_input_order(
+        self, seat_repository: SQLAlchemyRepository[_Seat, int]
+    ) -> None:
+        created = await seat_repository.create_many(
+            [
+                {"venue": "north", "number": 1},
+                {"venue": "north", "number": 2, "id": 100},
+                {"venue": "north", "number": 1, "id": 200},
+                {"venue": "north", "number": 3},
+            ],
+            on_conflict=OnConflict.IGNORE_BUSINESS_KEY,
+        )
+
+        assert ([seat.number for seat in created], created[1].id) == ([1, 2, 3], 100)
+
+    async def test_is_refused_by_a_dialect_without_on_conflict_do_nothing(
+        self,
+        seat_repository: SQLAlchemyRepository[_Seat, int],
+        seat_session_manager: SessionManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(seat_session_manager.engine.dialect, "name", "acmedb")
+
+        with pytest.raises(
+            UnsupportedQuery, match=r"on _Seat: create_many\(on_conflict=IGNORE_BUSINESS_KEY\)"
+        ):
+            await seat_repository.create_many(
+                [{"venue": "north", "number": 1}], on_conflict=OnConflict.IGNORE_BUSINESS_KEY
+            )
+
+        assert await seat_repository.count() == 0
 
 
 class TestCreateManyChunks:

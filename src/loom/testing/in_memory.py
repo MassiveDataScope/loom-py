@@ -22,10 +22,10 @@ Usage::
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import replace
 from itertools import count
-from typing import Any, Generic, TypeVar
+from typing import Any, ClassVar, Generic, TypeVar
 
 import msgspec
 
@@ -92,6 +92,8 @@ class InMemoryRepository(
     repeated or existing key raises ``Conflict`` and nothing is stored; with ``IGNORE``
     a row is skipped when its primary key is already stored or came earlier in the
     batch. A remaining business-key collision raises ``Conflict`` and stores nothing.
+    ``IGNORE_BUSINESS_KEY`` skips by business key instead, and a remaining
+    primary-key collision raises ``Conflict`` and stores nothing.
     The key is the primary key the model declares, single or composite; a
     composite key is an id tuple in key order, as in the SQLAlchemy adapter.
     It declares the key capabilities (``Readable``, ``Creatable``, ``BulkCreatable``,
@@ -114,6 +116,9 @@ class InMemoryRepository(
     Raises:
         ValueError: If *entity_type* declares no primary-key field.
     """
+
+    backend_name: ClassVar[str] = "in-memory"
+    _enforces_business_key: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -184,8 +189,8 @@ class InMemoryRepository(
         sequence = count(self._next_id)
         entities = [self._materialize_entity(write, sequence) for write in writes]
         self._next_id = next(sequence)
-        if on_conflict is OnConflict.IGNORE:
-            entities = self._without_known_targets(entities)
+        if on_conflict is not OnConflict.ERROR:
+            entities = self._without_known_targets(entities, on_conflict)
         self._refuse_collisions(entities)
         for entity in entities:
             self._put(entity)
@@ -283,12 +288,19 @@ class InMemoryRepository(
         self._store[key] = entity
         self._key_by_business_key[self._business_key_of(entity)] = key
 
-    def _without_known_targets(self, entities: list[T]) -> list[T]:
+    def _without_known_targets(self, entities: list[T], on_conflict: OnConflict) -> list[T]:
+        """Keep the first of *entities* for each key *on_conflict* targets that is not stored."""
+        by_business_key = on_conflict is OnConflict.IGNORE_BUSINESS_KEY
+        stored: Collection[tuple[Any, ...]] = (
+            self._key_by_business_key if by_business_key else self._store
+        )
         seen: set[tuple[Any, ...]] = set()
         fresh = []
         for entity in entities:
-            target = self._key.values_in(entity)
-            if target not in seen and target not in self._store:
+            target = (
+                self._business_key_of(entity) if by_business_key else self._key.values_in(entity)
+            )
+            if target not in seen and target not in stored:
                 seen.add(target)
                 fresh.append(entity)
         return fresh

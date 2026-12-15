@@ -9,12 +9,12 @@ from datetime import UTC, datetime
 from functools import partial
 from itertools import chain
 from types import MappingProxyType
-from typing import Annotated, Any, Generic, cast
+from typing import Annotated, Any, ClassVar, Generic, cast
 from uuid import uuid4
 
 import msgspec
 
-from loom.core.errors import BoundaryValidationError, InvalidUse, InvalidValue
+from loom.core.errors import BoundaryValidationError, InvalidUse, InvalidValue, UnsupportedQuery
 from loom.core.model.class_store import stored_on_class
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
@@ -407,9 +407,15 @@ class RecordWrites:
 
 
 class RecordCreation(ABC, Generic[OutputT]):
-    """Create records through a store's bulk insert step."""
+    """Create records through a store's bulk insert step.
 
+    A store that keeps ``__business_key__`` unique with a constraint sets
+    ``_enforces_business_key``, so ``IGNORE_BUSINESS_KEY`` can target it.
+    """
+
+    backend_name: ClassVar[str]
     _writes: RecordWrites
+    _enforces_business_key: ClassVar[bool] = False
 
     async def create(self, data: msgspec.Struct | Mapping[str, Any]) -> OutputT:
         """Store one record, raising Conflict if the key already exists."""
@@ -425,11 +431,14 @@ class RecordCreation(ABC, Generic[OutputT]):
         """Prepare the entire batch and return the inserted records in input order.
 
         With ERROR an existing key raises Conflict. IGNORE omits records whose
-        key is already stored.
+        key is already stored; IGNORE_BUSINESS_KEY, those whose business key is
+        stored or repeated in the batch.
         """
-        writes = [self._writes.materialize(self._writes.creation(item)) for item in data]
-        if not writes:
+        if not data:
             return ()
+        if on_conflict is OnConflict.IGNORE_BUSINESS_KEY:
+            self._require_business_key_target()
+        writes = [self._writes.materialize(self._writes.creation(item)) for item in data]
         created = await self._insert(writes, on_conflict)
         if created and (scope := current_scope()) is not None:
             scope.collect_mutation(
@@ -442,6 +451,28 @@ class RecordCreation(ABC, Generic[OutputT]):
         self, writes: Sequence[RecordWrite], on_conflict: OnConflict
     ) -> tuple[OutputT, ...]:
         """Encode a prepared batch before I/O, then insert and return its stored rows."""
+
+    def _require_business_key_target(self) -> None:
+        """Refuse ``IGNORE_BUSINESS_KEY`` when there is no enforced business key to target.
+
+        Raises:
+            UnsupportedQuery: If the store does not enforce a business key, or
+                the model declares none.
+        """
+        model = self._writes.schema.model.__qualname__
+        if not self._enforces_business_key:
+            raise UnsupportedQuery(
+                "create_many(on_conflict=IGNORE_BUSINESS_KEY) needs a store that "
+                "enforces the business key",
+                backend=self.backend_name,
+                model=model,
+            )
+        if ModelKeys.business_key(self._writes.schema.model) is None:
+            raise UnsupportedQuery(
+                "create_many(on_conflict=IGNORE_BUSINESS_KEY) needs a __business_key__",
+                backend=self.backend_name,
+                model=model,
+            )
 
 
 class RecordUpdate(ABC, Generic[OutputT]):
