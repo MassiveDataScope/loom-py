@@ -197,7 +197,7 @@ seal. The container `create_kernel` returns stays unsealed.
 ## The composition pipeline
 
 `Project.compose(runtime)` runs these phases in
-order, each named as in the `loom.composition.composed` event; it takes the
+order, each named as in the `loom.composition.application_composed` event; it takes the
 recipe itself and hands the rest to `loom.composition.phases.Composition`.
 `create_app` loads the project (`Project.load`) and calls
 `Project.serve`. Nothing registers after `register`.
@@ -219,7 +219,7 @@ recipe itself and hands the rest to `loom.composition.phases.Composition`.
    job is checked against the stores it writes to; the factory verifies the
    use cases.
 
-The application logs one `loom.composition.composed` event with the
+The application logs one `loom.composition.application_composed` event with the
 milliseconds of each phase (`phase_ms`).
 
 ## Call-time identity

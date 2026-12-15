@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, cast
@@ -197,6 +198,21 @@ class TestRegistrationAnalysis:
 
         with pytest.warns(DependencyUnresolvable, match="AcmeNamedTrail -> names"):
             project.compose(adapter)
+
+    def test_a_warning_filter_on_the_project_module_reaches_the_lenient_warning(
+        self,
+        project: Project,
+        binds: Callable[[type, type], Callable[[LoomContainer], None]],
+    ) -> None:
+        modules = (binds(AcmeNamedTrail, AcmeNamedTrail),)
+        adapter = _WithCallbacks(AcmeAuditNames, lenient=True, overrides=modules)
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "error", category=DependencyUnresolvable, module=r"loom\.composition\.project"
+            )
+            with pytest.raises(DependencyUnresolvable, match="AcmeNamedTrail -> names"):
+                project.compose(adapter)
 
 
 class TestMainRepositoryContract:

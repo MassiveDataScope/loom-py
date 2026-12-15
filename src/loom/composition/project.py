@@ -346,7 +346,7 @@ class Project:
 
         Opens nothing: building a backend creates its engine or client, not a
         connection. :meth:`Application.check` and :meth:`Application.running`
-        are what reach the outside. Logs one ``loom.composition.composed`` info
+        are what reach the outside. Logs one ``loom.composition.application_composed`` info
         event with the milliseconds of each phase.
 
         Args:

@@ -123,7 +123,7 @@ class Recipe:
         except DependencyGraphError as exc:
             raise BootstrapError(f"Bootstrap failed: {exc}") from exc
         for warning in analysis.warnings:
-            warnings.warn(warning, stacklevel=2)
+            warnings.warn(warning, stacklevel=3)
         return analysis
 
     def build_cursor_codec(self, ctx: ConfigContext) -> CursorCodec:
