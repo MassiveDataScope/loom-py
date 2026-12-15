@@ -20,6 +20,7 @@ from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.io.sources._mongo_batch import (
     BatchProcessorProtocol,
     MongoBatchProcessor,
+    _normalize_null_dtypes,
     align_to_schema,
     apply_declared_schema,
 )
@@ -196,21 +197,18 @@ class MongoSourceReader:
         request: ScanRequest,
     ) -> Iterator[pl.DataFrame]:
         schema_overrides = declared_schema or registered_schema or None
-        remaining = request.row_budget(spec.limit)
-        cursor = self._open_cursor(collection, filter_dict, projection, spec.batch_size, remaining)
+        budget = request.row_budget(spec.limit)
+        cursor = self._open_cursor(collection, filter_dict, projection, spec.batch_size, budget)
         batches_yielded = 0
         total_rows = 0
         started = time.perf_counter()
         serialization_failures_mark = _serialization_stats.failures
         try:
             documents = iter(cursor)
-            while remaining is None or remaining > 0:
-                batch_size = (
-                    spec.batch_size if remaining is None else min(spec.batch_size, remaining)
-                )
+            while True:
                 batch = [
                     normalize_bson_doc(doc, extended_json=spec.normalize_extended_json)
-                    for doc in islice(documents, batch_size)
+                    for doc in islice(documents, spec.batch_size)
                 ]
                 if not batch:
                     return
@@ -222,8 +220,6 @@ class MongoSourceReader:
                     )
                 else:
                     frame = align_to_schema(frame, registered_schema, table=spec.collection)
-                if remaining is not None:
-                    remaining -= rows
                 total_rows += rows
                 batches_yielded += 1
                 _log.log(
@@ -258,19 +254,6 @@ class MongoSourceReader:
                     LogField.DURATION_MS: elapsed_ms(started),
                 },
             )
-
-
-def _normalize_null_dtypes(schema: dict[str, pl.DataType]) -> dict[str, pl.DataType]:
-    """Promote Null → String and List(Null) → List(String) in schemaless inference."""
-    result: dict[str, pl.DataType] = {}
-    for name, dtype in schema.items():
-        if dtype == pl.Null:
-            result[name] = pl.String()
-        elif dtype == pl.List(pl.Null):
-            result[name] = pl.List(pl.String())
-        else:
-            result[name] = dtype
-    return result
 
 
 __all__ = ["FromMongo", "MongoSourceReader", "MongoSourceSpec", "SourceRef"]

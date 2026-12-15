@@ -123,9 +123,9 @@ class FromDynamoDB:
 
     def limit(self, n: int) -> FromDynamoDB:
         """Limit the number of items returned — for dev/CI only."""
-        if n < 1:
-            raise InvalidValue("limit must be >= 1")
-        return self._clone(_limit=n)
+        source = self._clone(_limit=n)
+        source._to_spec(self._table)
+        return source
 
     def consistent_read(self, enabled: bool = True) -> FromDynamoDB:  # noqa: FBT001, FBT002
         """Opt in to strongly consistent scan reads.

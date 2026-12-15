@@ -530,6 +530,19 @@ def _build_frame_fallback(
     return pl.DataFrame(series_list)
 
 
+def _normalize_null_dtypes(schema: dict[str, pl.DataType]) -> dict[str, pl.DataType]:
+    """Promote Null → String and List(Null) → List(String) in schemaless inference."""
+    result: dict[str, pl.DataType] = {}
+    for name, dtype in schema.items():
+        if dtype == pl.Null:
+            result[name] = pl.String()
+        elif dtype == pl.List(pl.Null):
+            result[name] = pl.List(pl.String())
+        else:
+            result[name] = dtype
+    return result
+
+
 def align_to_schema(
     df: pl.DataFrame,
     schema: dict[str, pl.DataType],

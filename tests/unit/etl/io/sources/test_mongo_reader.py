@@ -31,6 +31,7 @@ from loom.etl.io.sources._mongo_bson import normalize_bson_doc
 from loom.etl.schema import resolve_schema
 from loom.etl.schema._schema import ColumnSchema, ListType, LoomDtype, StructField, StructType
 from tests.helpers.loggers import CapturedLog
+from tests.unit.etl.io.sources._doubles import FakeMongoClient
 
 
 def _logged_columns(caplog: pytest.LogCaptureFixture, event: EtlEvent) -> list[str]:
@@ -44,84 +45,6 @@ def _drifted_columns(caplog: pytest.LogCaptureFixture, drift: SchemaDrift) -> li
         if fields[EtlKey.DRIFT] == drift
         for name in fields[EtlKey.COLUMNS]
     ]
-
-
-# ---------------------------------------------------------------------------
-# Fake pymongo client stack
-# ---------------------------------------------------------------------------
-
-
-class _FakeCursor:
-    def __init__(self, docs: list[dict]) -> None:
-        self._docs = list(docs)
-        self.filter_used: dict = {}
-        self.projection_used: dict | None = None
-        self.batch_size_used: int | None = None
-        self._limit: int | None = None
-
-    def limit(self, n: int) -> _FakeCursor:
-        self._limit = n
-        return self
-
-    def close(self) -> None:
-        # no real connection to close in the fake cursor
-        pass
-
-    def __iter__(self):
-        docs = self._docs if self._limit is None else self._docs[: self._limit]
-        return iter(docs)
-
-
-class _FakeCollection:
-    def __init__(
-        self, docs: list[dict], name: str = "fake", database: object | None = None
-    ) -> None:
-        self._docs = docs
-        self._cursor: _FakeCursor | None = None
-        self.name = name
-        self.database = database
-
-    def find(
-        self,
-        filter: dict | None = None,
-        projection: dict | None = None,
-        batch_size: int = 100,
-    ) -> _FakeCursor:
-        cursor = _FakeCursor(self._docs)
-        cursor.filter_used = filter or {}
-        cursor.projection_used = projection
-        cursor.batch_size_used = batch_size
-        self._cursor = cursor
-        return cursor
-
-
-class _FakeDatabase:
-    def __init__(self, collections: dict[str, list[dict]], name: str = "fakedb") -> None:
-        self._cols = collections
-        self.collections: dict[str, _FakeCollection] = {}
-        self.name = name
-
-    def __getitem__(self, name: str) -> _FakeCollection:
-        if name not in self.collections:
-            self.collections[name] = _FakeCollection(
-                self._cols.get(name, []), name=name, database=self
-            )
-        return self.collections[name]
-
-
-class _FakeClient:
-    def __init__(self, dbs: dict[str, dict[str, list[dict]]]) -> None:
-        self._dbs = dbs
-        self.databases: dict[str, _FakeDatabase] = {}
-        self.closed = False
-
-    def __getitem__(self, db_name: str) -> _FakeDatabase:
-        if db_name not in self.databases:
-            self.databases[db_name] = _FakeDatabase(self._dbs.get(db_name, {}))
-        return self.databases[db_name]
-
-    def close(self) -> None:
-        self.closed = True
 
 
 # ---------------------------------------------------------------------------
@@ -190,8 +113,8 @@ _ORDER_SCHEMA = (
 
 def _reader(
     docs: list[dict], *, db: str = "app", collection: str = "orders"
-) -> tuple[MongoSourceReader, _FakeClient]:
-    client = _FakeClient({db: {collection: docs}})
+) -> tuple[MongoSourceReader, FakeMongoClient]:
+    client = FakeMongoClient({db: {collection: docs}})
     return MongoSourceReader(client, db), client
 
 
@@ -245,35 +168,35 @@ class TestCallArgs:
     def test_no_filter_passes_empty_dict(self) -> None:
         reader, client = _reader(_ORDERS)
         reader.read(_spec(filter=None), None)
-        cursor = client["app"]["orders"]._cursor
+        cursor = client["app"]["orders"].cursor
         assert cursor is not None
         assert cursor.filter_used == {}
 
     def test_filter_forwarded(self) -> None:
         reader, client = _reader(_ORDERS)
         reader.read(_spec(filter=col("status") == "active"), None)
-        cursor = client["app"]["orders"]._cursor
+        cursor = client["app"]["orders"].cursor
         assert cursor is not None
         assert cursor.filter_used == {"status": "active"}
 
     def test_projection_forwarded(self) -> None:
         reader, client = _reader(_ORDERS)
         reader.read(_spec(projection=("order_id", "status")), None)
-        cursor = client["app"]["orders"]._cursor
+        cursor = client["app"]["orders"].cursor
         assert cursor is not None
         assert cursor.projection_used == {"order_id": 1, "status": 1}
 
     def test_no_projection_passes_none(self) -> None:
         reader, client = _reader(_ORDERS)
         reader.read(_spec(projection=None), None)
-        cursor = client["app"]["orders"]._cursor
+        cursor = client["app"]["orders"].cursor
         assert cursor is not None
         assert cursor.projection_used is None
 
     def test_batch_size_forwarded(self) -> None:
         reader, client = _reader(_ORDERS)
         reader.read(_spec(batch_size=50), None)
-        cursor = client["app"]["orders"]._cursor
+        cursor = client["app"]["orders"].cursor
         assert cursor is not None
         assert cursor.batch_size_used == 50
 

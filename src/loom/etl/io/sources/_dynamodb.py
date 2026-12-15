@@ -7,7 +7,7 @@ import logging
 import queue
 import threading
 import time
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any
 
@@ -25,6 +25,7 @@ from loom.etl.io.sources._dynamodb_predicate import predicate_to_dynamo
 from loom.etl.io.sources._mongo_batch import (
     BatchProcessorProtocol,
     MongoBatchProcessor,
+    _normalize_null_dtypes,
     align_to_schema,
     apply_declared_schema,
 )
@@ -177,7 +178,9 @@ class DynamoDBSourceReader:
     ) -> Generator[dict[str, Any], None, None] | _ParallelSegmentScanner:
         _log.info(EtlEvent.SOURCE_QUERY_STARTED, extra={EtlKey.TABLE: spec.table})
         if spec.total_segments is not None:
-            return _ParallelSegmentScanner(self._client, scan_kwargs, spec.total_segments)
+            return _ParallelSegmentScanner(
+                self._client, scan_kwargs, spec.total_segments, effective_limit
+            )
         return self._sequential_items(scan_kwargs, effective_limit)
 
     def _infer_schema_from_sample(
@@ -218,7 +221,6 @@ class DynamoDBSourceReader:
         declared_schema: dict[str, pl.DataType],
         registered_schema: dict[str, pl.DataType],
         request: ScanRequest,
-        remaining: int | None,
         tracker: _ScanTracker,
     ) -> Iterator[pl.DataFrame]:
         schema_overrides = declared_schema or registered_schema or None
@@ -239,16 +241,10 @@ class DynamoDBSourceReader:
             batch.append(item)
             if len(batch) < spec.batch_size:
                 continue
-            if remaining is not None:
-                batch = batch[:remaining]
-                remaining -= len(batch)
-            frame = _emit(batch)
+            yield _emit(batch)
             batch = []
-            yield frame
-            if remaining is not None and remaining <= 0:
-                return
         if batch:
-            yield _emit(batch if remaining is None else batch[:remaining])
+            yield _emit(batch)
 
     def _scan(
         self,
@@ -259,8 +255,8 @@ class DynamoDBSourceReader:
         registered_schema: dict[str, pl.DataType],
         request: ScanRequest,
     ) -> Iterator[pl.DataFrame]:
-        remaining = request.row_budget(spec.limit)
-        source = self._open_item_source(scan_kwargs, spec, remaining)
+        budget = request.row_budget(spec.limit)
+        source = self._open_item_source(scan_kwargs, spec, budget)
         tracker = _ScanTracker(spec.table)
         try:
             yield from self._frames_from_items(
@@ -270,7 +266,6 @@ class DynamoDBSourceReader:
                 declared_schema,
                 registered_schema,
                 request,
-                remaining,
                 tracker,
             )
         finally:
@@ -292,8 +287,17 @@ class _ParallelSegmentScanner:
     case when the consumer stopped early on a satisfied limit).
     """
 
-    def __init__(self, client: Any, scan_kwargs: dict[str, Any], total_segments: int) -> None:
+    def __init__(
+        self,
+        client: Any,
+        scan_kwargs: dict[str, Any],
+        total_segments: int,
+        budget: int | None = None,
+    ) -> None:
         self._total = total_segments
+        self._remaining = budget
+        self._reserved = 0
+        self._budget_changed = threading.Condition()
         self._queue: queue.Queue[list[dict[str, Any]] | None] = queue.Queue(
             maxsize=total_segments * 2
         )
@@ -311,18 +315,47 @@ class _ParallelSegmentScanner:
         kwargs = dict(scan_kwargs)
         kwargs["Segment"] = segment
         kwargs["TotalSegments"] = self._total
+        page_limit = scan_kwargs["Limit"]
         try:
             while not self._stop.is_set():
-                response = client.scan(**kwargs)
-                items = [normalize_dynamo_item(item) for item in response.get("Items", ())]
+                reservation = self._reserve_page(page_limit)
+                if reservation == 0:
+                    return
+                kwargs["Limit"] = reservation
+                items: Sequence[dict[str, Any]] = ()
+                try:
+                    response = client.scan(**kwargs)
+                    items = response.get("Items", ())
+                finally:
+                    self._finish_page(reservation, len(items))
                 if items:
-                    self._put(items)
+                    self._put([normalize_dynamo_item(item) for item in items])
                 last_key = response.get("LastEvaluatedKey")
                 if not last_key:
                     return
                 kwargs["ExclusiveStartKey"] = last_key
         finally:
             self._put(None)
+
+    def _reserve_page(self, page_limit: int) -> int:
+        """Wait for in-flight pages to settle when all capacity is reserved."""
+        if self._remaining is None:
+            return page_limit
+        with self._budget_changed:
+            while self._remaining == self._reserved and self._reserved and not self._stop.is_set():
+                self._budget_changed.wait()
+            if self._stop.is_set():
+                return 0
+            reservation = min(page_limit, self._remaining - self._reserved)
+            self._reserved += reservation
+            return reservation
+
+    def _finish_page(self, reservation: int, rows: int) -> None:
+        with self._budget_changed:
+            if self._remaining is not None:
+                self._remaining -= rows
+                self._reserved -= reservation
+                self._budget_changed.notify_all()
 
     def _put(self, chunk: list[dict[str, Any]] | None) -> None:
         """Bounded put that gives up when the consumer has closed the scan."""
@@ -438,19 +471,6 @@ class _ScanTracker:
                 LogField.DURATION_MS: elapsed_ms(self._started),
             },
         )
-
-
-def _normalize_null_dtypes(schema: dict[str, pl.DataType]) -> dict[str, pl.DataType]:
-    """Promote Null → String and List(Null) → List(String) in schemaless inference."""
-    result: dict[str, pl.DataType] = {}
-    for name, dtype in schema.items():
-        if dtype == pl.Null:
-            result[name] = pl.String()
-        elif dtype == pl.List(pl.Null):
-            result[name] = pl.List(pl.String())
-        else:
-            result[name] = dtype
-    return result
 
 
 __all__ = ["DynamoDBSourceReader", "DynamoDBSourceSpec", "FromDynamoDB"]

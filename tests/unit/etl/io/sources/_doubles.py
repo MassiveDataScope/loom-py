@@ -1,0 +1,106 @@
+"""In-memory database driver doubles for the source readers."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+
+class FakeDynamoDBClient:
+    """Fake low-level client — returns canned AttributeValue pages.
+
+    Honors ``Limit``, ``ExclusiveStartKey``, ``Segment``/``TotalSegments`` and
+    records every ``scan()`` kwargs.  It does not evaluate filter expressions.
+    """
+
+    def __init__(self, items: list[dict[str, Any]], page_delay_s: float = 0.0) -> None:
+        self._items = items
+        self._page_delay_s = page_delay_s
+        self.scan_calls: list[dict[str, Any]] = []
+
+    def scan(self, **kwargs: Any) -> dict[str, Any]:
+        self.scan_calls.append(dict(kwargs))
+        time.sleep(self._page_delay_s)
+        total = kwargs.get("TotalSegments")
+        items = self._items if total is None else self._items[kwargs["Segment"] :: total]
+        start_key = kwargs.get("ExclusiveStartKey")
+        start = start_key["__index__"] if start_key is not None else 0
+        limit = kwargs.get("Limit", len(items))
+        page = items[start : start + limit]
+        response: dict[str, Any] = {"Items": page}
+        if start + len(page) < len(items):
+            response["LastEvaluatedKey"] = {"__index__": start + len(page)}
+        return response
+
+
+class _FakeCursor:
+    def __init__(self, docs: list[dict]) -> None:
+        self._docs = list(docs)
+        self.filter_used: dict = {}
+        self.projection_used: dict | None = None
+        self.batch_size_used: int | None = None
+        self.limit_used: int | None = None
+
+    def limit(self, n: int) -> _FakeCursor:
+        self.limit_used = n
+        return self
+
+    def close(self) -> None:
+        # no real connection to close in the fake cursor
+        pass
+
+    def __iter__(self):
+        docs = self._docs if self.limit_used is None else self._docs[: self.limit_used]
+        return iter(docs)
+
+
+class _FakeCollection:
+    def __init__(
+        self, docs: list[dict], name: str = "fake", database: object | None = None
+    ) -> None:
+        self._docs = docs
+        self.cursor: _FakeCursor | None = None
+        self.name = name
+        self.database = database
+
+    def find(
+        self,
+        filter: dict | None = None,
+        projection: dict | None = None,
+        batch_size: int = 100,
+    ) -> _FakeCursor:
+        cursor = _FakeCursor(self._docs)
+        cursor.filter_used = filter or {}
+        cursor.projection_used = projection
+        cursor.batch_size_used = batch_size
+        self.cursor = cursor
+        return cursor
+
+
+class _FakeDatabase:
+    def __init__(self, collections: dict[str, list[dict]], name: str = "fakedb") -> None:
+        self._cols = collections
+        self.collections: dict[str, _FakeCollection] = {}
+        self.name = name
+
+    def __getitem__(self, name: str) -> _FakeCollection:
+        if name not in self.collections:
+            self.collections[name] = _FakeCollection(
+                self._cols.get(name, []), name=name, database=self
+            )
+        return self.collections[name]
+
+
+class FakeMongoClient:
+    def __init__(self, dbs: dict[str, dict[str, list[dict]]]) -> None:
+        self._dbs = dbs
+        self.databases: dict[str, _FakeDatabase] = {}
+        self.closed = False
+
+    def __getitem__(self, db_name: str) -> _FakeDatabase:
+        if db_name not in self.databases:
+            self.databases[db_name] = _FakeDatabase(self._dbs.get(db_name, {}))
+        return self.databases[db_name]
+
+    def close(self) -> None:
+        self.closed = True

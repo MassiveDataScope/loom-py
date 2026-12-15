@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import AndExpr, EqExpr, InExpr
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.source import ExtraFieldsMode, FromMongo, SourceRef
@@ -198,6 +199,11 @@ class TestMongoSourceSpecValidation:
     def test_batch_size_out_of_range_raises(self) -> None:
         with pytest.raises(ValueError, match="batch_size"):
             MongoSourceSpec(alias="orders", collection="orders", batch_size=0)
+
+    @pytest.mark.parametrize("limit", [0, -1], ids=["zero", "negative"])
+    def test_limit_below_one_raises(self, limit: int) -> None:
+        with pytest.raises(InvalidValue, match=r"^limit must be >= 1$"):
+            MongoSourceSpec(alias="orders", collection="orders", limit=limit)
 
 
 # ---------------------------------------------------------------------------

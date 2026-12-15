@@ -15,8 +15,7 @@ from loom.etl.io.sources._dynamodb import DynamoDBSourceReader
 from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from loom.testing import make
-from tests.unit.etl.io.sources.test_dynamodb_reader import _FakeDynamoDBClient
-from tests.unit.etl.io.sources.test_mongo_reader import _FakeClient
+from tests.unit.etl.io.sources._doubles import FakeDynamoDBClient, FakeMongoClient
 
 _BATCH_SIZE = 3
 _TABLE = "orders"
@@ -46,7 +45,7 @@ def scan(request: pytest.FixtureRequest) -> SourceScan:
         make(ColumnSchema, name="amount", dtype=LoomDtype.INT64),
     )
     if request.param == "mongo":
-        client = _FakeClient({"app": {_TABLE: rows}})
+        client = FakeMongoClient({"app": {_TABLE: rows}})
         reader = MongoSourceReader(client, "app")
         collection = client["app"][_TABLE]
 
@@ -57,13 +56,13 @@ def scan(request: pytest.FixtureRequest) -> SourceScan:
             return reader.read(declaration._to_spec(_TABLE), None)
 
         def cursor_limits() -> tuple[int | None, ...]:
-            assert collection._cursor is not None
-            return (collection._cursor._limit,)
+            assert collection.cursor is not None
+            return (collection.cursor.limit_used,)
 
         return SourceScan(read_mongo, cursor_limits, None)
 
     serializer = TypeSerializer()
-    dynamo_client = _FakeDynamoDBClient(
+    dynamo_client = FakeDynamoDBClient(
         [{name: serializer.serialize(value) for name, value in row.items()} for row in rows]
     )
     dynamo_reader = DynamoDBSourceReader(dynamo_client)
@@ -79,3 +78,21 @@ def scan(request: pytest.FixtureRequest) -> SourceScan:
         return tuple(call["Limit"] for call in dynamo_client.scan_calls)
 
     return SourceScan(read_dynamo, scan_limits, _BATCH_SIZE)
+
+
+@pytest.fixture
+def segmented_scan() -> SourceScan:
+    items = [{"id": {"N": n}} for n in ("1", "1", "2", "2", "3", "3")]
+    client = FakeDynamoDBClient(items)
+    reader = DynamoDBSourceReader(client)
+    schema = (make(ColumnSchema, name="id", dtype=LoomDtype.INT64),)
+    source = FromDynamoDB(_TABLE).with_schema(schema).batch_size(10).parallel_scan(2)
+
+    def read(limit: int | None) -> pl.LazyFrame:
+        declaration = source if limit is None else source.limit(limit)
+        return reader.read(declaration._to_spec(_TABLE), None)
+
+    def scan_limits() -> tuple[int | None, ...]:
+        return tuple(call["Limit"] for call in client.scan_calls)
+
+    return SourceScan(read, scan_limits, 10)

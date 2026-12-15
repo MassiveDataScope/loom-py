@@ -128,3 +128,29 @@ class TestMongoScan(ScanContract):
 @pytest.mark.parametrize("scan", ["dynamo"], indirect=True, ids=["dynamo"])
 class TestDynamoDBScan(ScanContract):
     """Cover DynamoDB paginated scans."""
+
+
+class TestSegmentedDynamoDBBudget:
+    def test_head_limits_driver_to_one_scan(self, segmented_scan: SourceScan) -> None:
+        frame = segmented_scan.read(None).head(1)
+
+        rows = frame.collect()
+
+        assert (segmented_scan.request_limits(), rows["id"].to_list()) == ((1,), [1])
+
+    def test_spec_limit_caps_tail_rows(self, segmented_scan: SourceScan) -> None:
+        frame = segmented_scan.read(1)
+
+        rows = frame.collect()
+
+        assert rows["id"].to_list() == [1]
+
+    def test_short_page_releases_unused_reservation(self, segmented_scan: SourceScan) -> None:
+        frame = segmented_scan.read(7)
+
+        rows = frame.collect()
+
+        assert (segmented_scan.request_limits(), sorted(rows["id"].to_list())) == (
+            (7, 4),
+            [1, 1, 2, 2, 3, 3],
+        )

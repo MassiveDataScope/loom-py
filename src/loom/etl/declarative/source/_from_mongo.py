@@ -158,9 +158,9 @@ class FromMongo:
 
     def limit(self, n: int) -> FromMongo:
         """Limit the number of documents returned — for dev/CI only."""
-        if n < 1:
-            raise InvalidValue("limit must be >= 1")
-        return self._clone(_limit=n)
+        source = self._clone(_limit=n)
+        source._to_spec(self._collection)
+        return source
 
     def _to_spec(self, alias: str) -> MongoSourceSpec:
         return MongoSourceSpec(

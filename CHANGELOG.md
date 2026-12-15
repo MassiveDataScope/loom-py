@@ -4,6 +4,11 @@
 
 ## 💥 Breaking
 
+- **etl:** Direct `MongoSourceSpec` and `DynamoDBSourceSpec` construction
+  rejects zero and negative limits with `InvalidValue("limit must be >= 1")`.
+  MongoDB previously accepted PyMongo's zero (unlimited) and negative
+  (single batch) limits. DynamoDB now uses the same error text as the builders.
+
 - **etl:** The Polars minimum is now 1.44.1. The supported range is `>=1.44.1,<2.0`.
 
 - **rest:** Deploy check `loom.rest.W005` names writable SQL connections with
@@ -1659,6 +1664,9 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- **etl:** Parallel DynamoDB scans share one raw-row budget across segments
+  and cap each request's page size before reading.
 
 - **etl:** Steps reading from `FromMongo` or `FromDynamoDB` now get the correct rows
   when they apply a Polars filter or row limit. The scan applies the filter to
