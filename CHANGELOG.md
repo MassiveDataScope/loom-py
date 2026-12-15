@@ -4,7 +4,12 @@
 
 ## 💥 Breaking
 
-- **testing:** The `loom_sqlite` pytest plugin starts transactions at the first statement on every SQLite SQLAlchemy engine so released savepoints roll back with their outer transaction. Concurrent sessions on one in-memory connection now raise, and file databases can report `database is locked` when a reader holds a transaction open across a writer's commit. Disable the plugin with `-p no:loom_sqlite`.
+- **testing:** The `loom_sqlite` pytest plugin starts transactions at
+  the first statement on every SQLite SQLAlchemy engine so released
+  savepoints roll back with their outer transaction. Concurrent sessions
+  on one in-memory connection now raise, and file databases can report
+  `database is locked` when a reader holds a transaction open across a
+  writer's commit. Disable the plugin with `-p no:loom_sqlite`.
 
 - **rest:** Deploy check `loom.rest.W005` names writable SQL connections with
   enabled endpoints in FastAPI configurations. It lists connection names in

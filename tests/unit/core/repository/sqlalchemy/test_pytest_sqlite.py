@@ -16,3 +16,7 @@ class TestSQLiteSavepoints:
             connection.rollback()
 
             assert connection.exec_driver_sql(read_orders).all() == []
+
+    def test_the_driver_leaves_begin_to_sqlalchemy(self, sqlite_savepoint_engine: Engine) -> None:
+        with sqlite_savepoint_engine.connect() as connection:
+            assert connection.connection.dbapi_connection.isolation_level is None
