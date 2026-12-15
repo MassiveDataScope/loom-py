@@ -56,10 +56,6 @@ class TestSealedContainer:
         with pytest.raises(ResolutionError):
             sealed.register(AcmeBoundLedger, AcmeLateLedger)
 
-    def test_a_factory_over_a_sealed_bare_container_is_refused(self, sealed: LoomContainer) -> None:
-        with pytest.raises(ContainerSealed, match="build a new container to reconfigure"):
-            UseCaseFactory(sealed)
-
     def test_a_factory_over_a_sealed_container_reading_use_cases_shares_its_graph(self) -> None:
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
         container.seal()

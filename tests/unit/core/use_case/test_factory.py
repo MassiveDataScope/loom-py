@@ -451,22 +451,16 @@ class TestUseCaseFactoryDefaultedParameters:
         factory.verify()
 
 
-class TestDeprecatedBareContainer:
-    @pytest.mark.parametrize("use_case", [AutoMainRepoUseCase, MainRepoUseCase])
-    def test_a_bare_container_adopts_the_use_case_reading_with_a_warning(
-        self, use_case: type[UseCase[AcmeProduct, str]]
-    ) -> None:
-        repo = FakeProductRepo()
-        container = LoomContainer()
-        container.register(FakeProductRepo, lambda: repo, scope=Scope.APPLICATION)
-        container.register_repo(AcmeProduct, FakeProductRepo)
-
-        with pytest.warns(DeprecationWarning, match="UseCaseFactory over a container"):
-            factory = UseCaseFactory(container)
-
-        assert cast(object, factory.build(use_case).main_repo) is repo
-        assert factory.graph is container.graph
-
-    def test_a_container_reading_another_way_is_refused(self) -> None:
-        with pytest.raises(InvalidUse, match="reads constructors another way"):
-            UseCaseFactory(LoomContainer(classify_key=classify_key))
+class TestContainerReading:
+    @pytest.mark.parametrize(
+        "container",
+        [
+            LoomContainer(),
+            LoomContainer(classify_key=classify_key),
+            LoomContainer(implicit=main_repository),
+        ],
+        ids=["default", "no-main-repository", "plain-keys"],
+    )
+    def test_a_container_reading_another_way_is_refused(self, container: LoomContainer) -> None:
+        with pytest.raises(InvalidUse, match="needs a container that reads constructors"):
+            UseCaseFactory(container)

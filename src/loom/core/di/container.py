@@ -47,7 +47,7 @@ from loom.core.di.introspection import (
     plain_key,
 )
 from loom.core.di.scope import Scope
-from loom.core.errors import InvalidUse, InvalidValue
+from loom.core.errors import InvalidValue
 from loom.core.errors.summary import ErrorSummary
 from loom.core.execution import ExecutionKinds, Kind, NoExecution
 
@@ -141,30 +141,6 @@ class LoomContainer:
         """Read constructors with *reader*: a new graph, and a compiler over it."""
         self._graph = DependencyGraph(self._bindings, self._repo_bindings, reader)
         self._compiler = SupplierCompiler(self._graph, self.kinds, self._served, self._plans)
-
-    def _adopt_reading(
-        self, classify_key: KeyClassifier, implicit: Callable[[type[Any]], Constructor]
-    ) -> bool:
-        """Read constructors with *classify_key* and *implicit*; ``True`` when adopted now.
-
-        Only a container still on the default reading adopts another one, and
-        only while unsealed; anything compiled before compiles again, and a
-        built singleton is kept.
-
-        Raises:
-            InvalidUse: When constructors are already read another way.
-            ContainerSealed: When the container is sealed on the default reading.
-        """
-        with STRUCTURE_LOCK:
-            reader = self._graph.reader
-            if reader.classify_key is classify_key and reader.implicit is implicit:
-                return False
-            if reader != SignatureReader(self.kinds):
-                raise InvalidUse("the container already reads constructors another way")
-            self._refuse_if_sealed(DependencyGraph)
-            self._install_reader(SignatureReader(self.kinds, classify_key, implicit))
-            self._drop_compiled()
-            return True
 
     def register(
         self,
