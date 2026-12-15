@@ -40,6 +40,7 @@ _TOKEN_SCOPE: dict[str, str] = {"audience": "demo-api", "issuer": "demo-idp"}
 _CHECKS_LOGGER = "loom.core.checks"
 _SILENCED_AUTHENTICATION = {"checks": {"silenced": [AUTHENTICATION_CHECK]}}
 _SILENCED_CURSOR_SIGNING = {"checks": {"silenced": [CURSOR_SIGNING_CHECK]}}
+_METRICS_FINDINGS = ["loom.rest.W003"]
 
 
 class TestRestChecks:
@@ -174,6 +175,47 @@ class TestRestChecks:
 
         (result,) = [r for r in report.results if r.id == SCHEMA_CHECK]
         assert f"app.rest.{still_published}" in result.message
+
+
+class TestMetricsExposureCheck:
+    @pytest.mark.parametrize(
+        ("prometheus", "expected"),
+        [
+            pytest.param({"enabled": True}, _METRICS_FINDINGS, id="public-by-default"),
+            pytest.param({"enabled": True, "public": False}, [], id="private"),
+            pytest.param({}, [], id="disabled-by-default"),
+            pytest.param({"enabled": "${oc.env:METRICS}"}, _METRICS_FINDINGS, id="placeholder"),
+            pytest.param(
+                {"enabled": True, "public": "false"}, _METRICS_FINDINGS, id="quoted-false"
+            ),
+        ],
+    )
+    def test_written_metrics_settings(
+        self, rest_check_ids: RestCheckIds, prometheus: dict[str, Any], expected: list[str]
+    ) -> None:
+        findings = rest_check_ids(
+            {"name": "demo", "rest": _CUSTOM_AUTH}, observability={"prometheus": prometheus}
+        )
+
+        assert findings == expected
+
+    @pytest.mark.parametrize(
+        ("app_entry", "expected"),
+        [
+            pytest.param({}, [], id="lambda-only"),
+            pytest.param({"entry": "fastapi"}, _METRICS_FINDINGS, id="fastapi-and-lambda"),
+        ],
+    )
+    def test_metrics_require_a_fastapi_surface(
+        self, rest_check_ids: RestCheckIds, app_entry: dict[str, str], expected: list[str]
+    ) -> None:
+        findings = rest_check_ids(
+            {"name": "demo", "rest": _CUSTOM_AUTH, **app_entry},
+            observability={"prometheus": {"enabled": True}},
+            **{"lambda": {"functions": {"api": {"trigger": {"source": "http"}}}}},
+        )
+
+        assert findings == expected
 
 
 class TestCreateAppInADeployedEnvironment:
@@ -494,6 +536,6 @@ class TestAudienceAndIssuerChecks:
 
         assert rest_check_ids(
             {"name": "d", "rest": {**NO_DOCS, "auth": {"jwt": jwt}}},
-            scan=lambda: AppComponents.from_classes((served,)),
+            scan=partial(AppComponents.from_classes, (served,)),
             **{"lambda": {"functions": {"f": function}}},
         ) == [AUDIENCE_CHECK, ISSUER_CHECK]

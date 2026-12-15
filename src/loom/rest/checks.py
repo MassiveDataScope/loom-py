@@ -26,6 +26,10 @@ every served API the configuration deploys, read as start-up reads them, so a
 declaration start-up would refuse fails the check; at start-up, the routes the
 process selected.
 
+``loom.rest.W003``: a deployed FastAPI API serves Prometheus metrics without
+credentials. An omitted ``enabled`` or the literal ``enabled: false``
+disables metrics. Only the literal ``public: false`` makes them private.
+
 All read the keys as written and resolve no placeholder, so
 ``loom check --deploy`` runs them in CI without the application's secrets. A
 value given by a placeholder is judged as written: ``jwt`` must be a literal
@@ -74,6 +78,9 @@ MIDDLEWARE_NAME_CHECK: Final = f"{_AREA}.E005"
 PUBLIC_WRITE_CHECK: Final = f"{_AREA}.W002"
 """Id of the check warning that a served route changes state without credentials."""
 
+METRICS_CHECK: Final = f"{_AREA}.W003"
+"""Id of the check warning that a deployed API serves its metrics without credentials."""
+
 _SCHEMA_KEYS = ("docs_url", "redoc_url", "openapi_url")
 _FUNCTIONS_KEY = f"{ConfigSection.LAMBDA}.functions"
 
@@ -91,6 +98,12 @@ class _ServedApi:
     interfaces: tuple[str, ...] | None
 
     @classmethod
+    def serves_fastapi(cls, config: ConfigContext) -> bool:
+        """Return whether the written configuration deploys a FastAPI API."""
+        entry = config.raw(f"{ConfigSection.APP}.entry")
+        return entry == FASTAPI_ENTRY or not CheckScope.http_triggers(config)
+
+    @classmethod
     def written_in(cls, config: ConfigContext) -> tuple[Self, ...]:
         """Every API the configuration serves, as written.
 
@@ -101,7 +114,7 @@ class _ServedApi:
             cls(f"{_FUNCTIONS_KEY}.{name}", cls._listed(trigger.get("interfaces")))
             for name, trigger in CheckScope.http_triggers(config).items()
         )
-        if config.raw(f"{ConfigSection.APP}.entry") == FASTAPI_ENTRY or not http:
+        if cls.serves_fastapi(config):
             return (cls(ConfigSection.APP_REST, None), *http)
         return http
 
@@ -252,6 +265,23 @@ def _schema_published(config: ConfigContext) -> Finding | None:
     return Finding(
         message=f"the API publishes its schema through {', '.join(published)}.",
         hint="set each of them to null in the deployed configuration.",
+    )
+
+
+@CHECKS.register(METRICS_CHECK)
+def _metrics_published(config: ConfigContext) -> Finding | None:
+    """Report FastAPI metrics whose written settings allow anonymous scrapes."""
+    if not _ServedApi.serves_fastapi(config):
+        return None
+    written = config.raw("observability.prometheus", {})
+    prometheus = written if isinstance(written, dict) else {}
+    if prometheus.get("enabled", False) is False or prometheus.get("public", True) is False:
+        return None
+    return Finding(
+        message="the API serves its metrics without credentials: "
+        "observability.prometheus.public is not false.",
+        hint="set observability.prometheus.public to false, or list the id under "
+        "checks.silenced when the scrape path is reachable only from the monitoring network.",
     )
 
 

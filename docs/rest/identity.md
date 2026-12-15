@@ -565,7 +565,7 @@ Each surface reads its own setting:
 | --- | --- | --- |
 | REST routes | `public` on the route (or the operation of an auto-CRUD interface) | private |
 | `/health` | `app.rest.health_public` | public |
-| OpenAPI schema and documentation pages | `app.rest.docs_public` | public, with a startup warning |
+| OpenAPI schema and documentation pages | `app.rest.docs_public` | public |
 | Prometheus metrics | `observability.prometheus.public` | public |
 | SQL endpoints | none: private whenever the application authenticates | private |
 | Agent run, stream and health, A2A | `allow_anonymous` on the agent endpoint | private |
@@ -609,10 +609,16 @@ A middleware of your own that wants the caller reads it with
 request, and is `ANONYMOUS` when the credentials verify no one. WebSocket scopes carry
 no caller.
 
-An authenticated application that still publishes its OpenAPI document anonymously
-gets a startup warning: the schema lists every route, parameter and field. Set
-`app.rest.openapi_url: null` (with `docs_url` and `redoc_url`) in production, or
-`app.rest.docs_public: false` to serve them to authenticated callers only.
+Deploy check `loom.rest.W001` reads `app.rest.docs_url`, `redoc_url`, and
+`openapi_url` as written. A URL omitted from the configuration counts as
+published, even when `docs_public: false` locks the pages or a null
+`openapi_url` prevents them from being mounted. Set all three URLs to `null`
+to withhold the schema and documentation, or set `app.rest.docs_public: false`
+to serve them only to authenticated callers.
+
+Deploy check `loom.rest.W003` reports enabled Prometheus metrics on a FastAPI
+API when scrapes can be anonymous. Set `observability.prometheus.public` to
+the boolean `false` to require credentials.
 
 ---
 

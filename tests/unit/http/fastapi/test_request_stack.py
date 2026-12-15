@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import warnings
 from typing import Any
 
@@ -17,12 +16,6 @@ from loom.http.fastapi.app import create_app
 from loom.prometheus.middleware import PrometheusMiddleware
 from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.unit.http.doubles import JwtSection
-
-_PUBLIC_METRICS_WARNING = (
-    "Authentication is enabled but /metrics is served without it: the metrics describe the "
-    "traffic and the routes of this service. Set 'observability.prometheus.public: false' to "
-    "serve them to authenticated callers only."
-)
 
 
 class TestRequestObservabilityStack:
@@ -84,18 +77,18 @@ class TestRequestObservabilityStack:
     @pytest.mark.parametrize(
         ("prometheus", "answer"),
         [
-            pytest.param({}, (200, 404, 1), id="public-by-default"),
-            pytest.param({"public": False}, (401, 401, 0), id="private"),
+            pytest.param({}, (200, 404), id="public-by-default"),
+            pytest.param({"public": False}, (401, 401), id="private"),
         ],
     )
     def test_the_public_setting_decides_whether_metrics_need_credentials(
         self,
         prometheus: dict[str, Any],
-        answer: tuple[int, int, int],
+        answer: tuple[int, int],
         fixture_project: ProjectFactory,
         jwt_section: JwtSection,
     ) -> None:
-        """The scrape path and its trailing-slash twin lock together; public ones are warned."""
+        """The scrape path and its trailing-slash twin lock together."""
         config_path = fixture_project(
             rest={**NO_DOCS, "auth": {"jwt": jwt_section()}},
             observability={
@@ -103,14 +96,29 @@ class TestRequestObservabilityStack:
                 "prometheus": {"enabled": True, **prometheus},
             },
         )
-        with warnings.catch_warnings(record=True) as raised:
-            warnings.simplefilter("ignore")
-            warnings.filterwarnings("always", message=re.escape(_PUBLIC_METRICS_WARNING))
-            app = create_app(
-                config_path, metrics_registry=CollectorRegistry(), environment="development"
-            )
+        app = create_app(
+            config_path, metrics_registry=CollectorRegistry(), environment="development"
+        )
 
         with TestClient(app) as client:
             scrape, trailing = client.get("/metrics"), client.get("/metrics/")
 
-        assert (scrape.status_code, trailing.status_code, len(raised)) == answer
+        assert (scrape.status_code, trailing.status_code) == answer
+
+    def test_public_docs_and_metrics_emit_no_exposure_warning_in_development(
+        self, fixture_project: ProjectFactory, jwt_section: JwtSection
+    ) -> None:
+        config_path = fixture_project(
+            rest={"auth": {"jwt": jwt_section()}},
+            observability={"prometheus": {"enabled": True}},
+        )
+
+        with warnings.catch_warnings(record=True) as raised:
+            warnings.simplefilter("always")
+            create_app(config_path, metrics_registry=CollectorRegistry(), environment="development")
+
+        assert [
+            str(warning.message)
+            for warning in raised
+            if str(warning.message).startswith("Authentication is enabled but ")
+        ] == []

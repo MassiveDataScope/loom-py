@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-import warnings
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
@@ -177,8 +176,7 @@ class PrometheusMetrics:
         """Mount the middleware and scrape endpoint when metrics are enabled.
 
         The scrape path answers callers without credentials unless
-        ``observability.prometheus.public`` is ``false``; an application that
-        authenticates its callers is warned at startup when it does.
+        ``observability.prometheus.public`` is ``false``.
 
         Raises:
             InvalidValue: When the scrape path declares a path parameter.
@@ -204,14 +202,6 @@ class PrometheusMetrics:
             f"{path}/", _scrape_trailing_slash, methods=["GET"], include_in_schema=False
         )
         auth.lock_paths(app, (path, f"{path}/"), is_public=self._config.public)
-        if auth.authenticates and self._config.public:
-            warnings.warn(
-                f"Authentication is enabled but {path} is served without it: the metrics "
-                "describe the traffic and the routes of this service. Set "
-                "'observability.prometheus.public: false' to serve them to authenticated "
-                "callers only.",
-                stacklevel=2,
-            )
 
 
 _MiddlewareClass = Any
@@ -453,25 +443,6 @@ class RestDeclaration:
             self.metrics.mount(scrape_app, self.auth)
         self.rest.mount_cors(app)
 
-    def warn_anonymous_schema(self) -> None:
-        """Warn when an authenticated application publishes its schema anonymously.
-
-        The OpenAPI document lists every route, parameter and field: it is the map
-        of the attack surface. An application that bothers to authenticate and then
-        serves that map without credentials is almost always an oversight.
-        """
-        anonymous = self.rest.documentation_paths
-        if not self.auth.authenticates or not self.rest.docs_public or not anonymous:
-            return
-        warnings.warn(
-            f"Authentication is enabled but {', '.join(anonymous)} "
-            f"{'are' if len(anonymous) > 1 else 'is'} served without it: the API schema "
-            "describes every route, parameter and field of this service. Set "
-            "'app.rest.openapi_url: null' (and the docs urls) in production, or "
-            "'app.rest.docs_public: false' to serve them to authenticated callers only.",
-            stacklevel=3,
-        )
-
     @classmethod
     def compose(
         cls,
@@ -634,5 +605,4 @@ class FastAPIRuntime:
             declared.build_introspection(application.ai),
         )
         health.reject_collision(app)
-        declared.warn_anonymous_schema()
         return app
