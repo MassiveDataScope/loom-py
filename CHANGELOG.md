@@ -4,6 +4,16 @@
 
 ## 💥 Breaking
 
+- **rest:** FastAPI startup no longer emits Python warnings for public
+  Prometheus metrics or anonymously served schema and documentation, and
+  `RestDeclaration.warn_anonymous_schema` is removed. Deploy check
+  `loom.rest.W003` reports FastAPI metrics whose written settings allow
+  anonymous scrapes, regardless of authentication configuration. Its finding
+  names the setting. `loom.rest.W001` reads `docs_url`, `redoc_url`, and
+  `openapi_url` as written, including when `docs_public: false` locks the pages.
+  Startup runs deploy checks in staging and production. Run
+  `loom check --deploy` in any environment.
+
 - **composition:** When `anyio` is unavailable, composing with an `ai:`
   section or declaring an `Agent()` or `Mcp()` marker raises
   `MissingExtraError` naming `ai-pydantic` in place of `ModuleNotFoundError`.

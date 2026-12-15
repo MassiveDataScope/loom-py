@@ -1,14 +1,7 @@
-"""What ``create_app`` refuses to build, and what it warns about.
-
-The application factory is the last place where an unsafe shape can still be
-turned into a startup error rather than a production incident: a schema
-published anonymously, or a CORS policy that hands credentials to every origin.
-"""
+"""Documentation authentication and CORS validation in ``create_app``."""
 
 from __future__ import annotations
 
-import re
-import warnings
 from typing import Any
 
 import pytest
@@ -31,7 +24,7 @@ class TestDocumentationAuthentication:
         config_path = fixture_project(
             rest={"auth": {"jwt": jwt_section()}}, prefix="/", route_path="/{tenant}"
         )
-        with pytest.warns(UserWarning), TestClient(create_app(config_path)) as client:
+        with TestClient(create_app(config_path)) as client:
             statuses = (client.get(_OPENAPI).status_code, client.get("/acme").status_code)
 
         assert statuses == (200, 401)
@@ -59,9 +52,7 @@ class TestDocumentationAuthentication:
     ) -> None:
         """``app.rest.docs_public`` opens or locks the schema, the pages and the OAuth2 redirect."""
         rest = {"docs_public": docs_public, "auth": {"jwt": jwt_section()}}
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            app = create_app(fixture_project(rest=rest))
+        app = create_app(fixture_project(rest=rest))
 
         with TestClient(app) as client:
             reply = client.get(path)
@@ -75,53 +66,6 @@ class TestDocumentationAuthentication:
         )
         app = create_app(config_path)
         assert _OPENAPI not in AppSurface(app).paths()
-
-    def test_an_authenticated_app_warns_about_its_anonymous_schema(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection
-    ) -> None:
-        """The schema maps every route and field: publishing it anonymously is a slip."""
-        config_path = fixture_project(rest={"auth": {"jwt": jwt_section()}})
-        with pytest.warns(
-            UserWarning,
-            match=re.escape(
-                "Authentication is enabled but /openapi.json, /docs, /redoc are served without it"
-            ),
-        ):
-            create_app(config_path)
-
-    @pytest.mark.parametrize(
-        "rest",
-        [
-            pytest.param(NO_DOCS, id="withheld"),
-            pytest.param({"openapi_url": None}, id="schema-withheld-pages-unserved"),
-            pytest.param({"docs_public": False}, id="locked"),
-        ],
-    )
-    def test_withholding_or_locking_the_schema_silences_the_warning(
-        self, rest: dict[str, Any], fixture_project: ProjectFactory, jwt_section: JwtSection
-    ) -> None:
-        """The warning must be actionable: following it removes it."""
-        config_path = fixture_project(rest={**rest, "auth": {"jwt": jwt_section()}})
-        with warnings.catch_warnings(record=True) as raised:
-            warnings.simplefilter("ignore")
-            warnings.filterwarnings("always", message="Authentication is enabled but")
-            create_app(config_path)
-
-        assert raised == []
-
-    def test_the_warning_names_the_moved_documentation_path(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection
-    ) -> None:
-        """The warning lists the paths served, not a hardcoded tuple."""
-        rest = {"docs_url": "/internal/docs", "redoc_url": None, "auth": {"jwt": jwt_section()}}
-        config_path = fixture_project(rest=rest)
-        with pytest.warns(
-            UserWarning,
-            match=re.escape(
-                "Authentication is enabled but /openapi.json, /internal/docs are served without it"
-            ),
-        ):
-            create_app(config_path)
 
     @pytest.mark.parametrize(
         ("rest", "path", "status"),
