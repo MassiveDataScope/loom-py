@@ -17,7 +17,7 @@ from loom.composition.project import Project
 from loom.core.config import ConfigError
 from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
-from loom.core.config.loader import config_strings, convert_section
+from loom.core.config.loader import config_strings
 from loom.core.config.resolver import fetched_name, referenced
 from loom.jobs.aws.queue import QueueConfig
 from loom.rest.selection import UncomposableDeclaration
@@ -92,9 +92,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         if not _HANDLER.fullmatch(handler):
             raise ConfigError(f"lambda.handler {handler!r} must be 'module.attribute'")
         deployed = declared.deployed_functions(function)
-        written = ctx.raw("sqs.queues", {})
-        QueueConfig.check_written_shape(written, "sqs.queues")
-        queues = convert_section(written, "sqs.queues", dict[str, QueueConfig])
+        queues = QueueConfig.declared_in(ctx)
         for queue, config in queues.items():
             _literal(f"sqs.queues.{queue}.url", config.url)
         if declared.has_job_triggers:

@@ -99,6 +99,9 @@ _WRITTEN_AUTH_CASES = pytest.mark.parametrize(
 )
 _REST = "app.rest declarations"
 _WORKER_ONLY = ("--function", "worker")
+_UNDECLARED_QUEUE = dict.fromkeys(
+    ("visibility_timeout_s", "message_retention_s", "max_receive_count", "dead_letter_retention_s")
+)
 
 
 class TestDeployManifest:
@@ -132,8 +135,8 @@ class TestDeployManifest:
             "handler": "entry.handler",
             "code_path": "src",
             "queues": {
-                "alerts": {"url": _ALERTS_URL, "abandoned": "dead_letter"},
-                "jobs": {"url": _QUEUE_URL, "abandoned": "dead_letter"},
+                "alerts": {"url": _ALERTS_URL, "abandoned": "dead_letter", **_UNDECLARED_QUEUE},
+                "jobs": {"url": _QUEUE_URL, "abandoned": "dead_letter", **_UNDECLARED_QUEUE},
             },
             "functions": {
                 "admin": {
@@ -284,6 +287,22 @@ class TestDeployManifest:
 
         assert (first.exit_code, second.exit_code) == (0, 0), first.stderr + second.stderr
         assert first.stdout == second.stdout
+
+    def test_each_queue_lists_its_attributes_with_the_queue_defaults_applied(
+        self, project: Project
+    ) -> None:
+        defaults = {"message_retention_s": 345600, "max_receive_count": 3}
+        path = project(
+            SetKey("sqs.queue_defaults", defaults),
+            SetKey("sqs.queues.alerts.max_receive_count", 5),
+        )
+
+        result = self._manifest(path)
+
+        assert result.exit_code == 0, result.stderr
+        queues = json.loads(result.stdout)["queues"]
+        assert [queues[name]["max_receive_count"] for name in ("alerts", "jobs")] == [5, 3]
+        assert {queue["message_retention_s"] for queue in queues.values()} == {345600}
 
     def test_one_function_is_described_alone(self, project: Project) -> None:
         result = self._manifest(project(), "--function", "worker")

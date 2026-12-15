@@ -1335,6 +1335,17 @@
 
 ## ✨ Features
 
+- **jobs:** An entry of `sqs.queues` declares what its deployment creates:
+  `visibility_timeout_s` (0–43200), `message_retention_s` (60–1209600) and,
+  on an `abandoned: dead_letter` queue, `max_receive_count` (1–1000) and
+  `dead_letter_retention_s` (60–1209600). `sqs.queue_defaults` completes
+  what a queue leaves out; a `discard` queue takes no dead-letter attribute
+  from it. A dead-letter attribute written on a `discard` queue is refused,
+  and so is a `dead_letter_retention_s` not over `message_retention_s`: a
+  dead-lettered message keeps its age. `QueueConfig.declared_in` reads the
+  queues as written; `SQSConfig.load` applies the same defaults and checks.
+  `loom deploy manifest` lists the four attributes of each queue, `null` when
+  undeclared. The consuming function still reads the `RedrivePolicy` in AWS.
 - **core:** A `ConfiguredInstaller` section that is absent or `null` decodes as an empty
   mapping, so it may be left out when every field of `settings_type` has a default; a required
   field still fails at start-up and in `loom check`, naming the field.
