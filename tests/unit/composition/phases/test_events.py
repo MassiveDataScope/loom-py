@@ -7,11 +7,13 @@ from collections.abc import Callable
 
 import pytest
 
-from loom.composition import Application
+from loom.composition import Application, Project
 from loom.composition.event import CompositionEvent, CompositionKey
 from loom.core.di.container import LoomContainer
 from loom.core.log_names import LogField
+from loom.core.logger.identity import LogRuntime
 from tests.helpers.loggers import CapturedLog
+from tests.unit.composition.phases.conftest import LambdaServing
 
 _PHASES = ("scan", "plan", "build_stores", "register", "analysed", "wire_ai", "seal")
 
@@ -38,3 +40,12 @@ class TestComposedEvent:
         assert all(isinstance(ms, float) for ms in phase_ms.values())
         assert total >= sum(phase_ms.values())
         assert fields == {LogField.USE_CASE_COUNT: 1}
+
+
+class TestProcessIdentity:
+    def test_the_stores_build_under_the_recipe_runtime(
+        self, project: Project, lambda_serving: LambdaServing
+    ) -> None:
+        project.compose(lambda_serving)
+
+        assert lambda_serving.runtimes == [LogRuntime.LAMBDA]

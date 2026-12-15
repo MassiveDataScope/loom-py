@@ -8,7 +8,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, fields
 from typing import Any, Final
 
-from loom.core.config import ConfigError
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.installer import Installer
 from loom.core.engine.compilable import Compilable
 from loom.core.job.callback import JobCallback
@@ -110,6 +110,23 @@ class AppComponents:
     def compilables(self) -> tuple[type[Compilable], ...]:
         """Every use case and every job, the set every composition compiles."""
         return (*self.use_cases, *self.jobs)
+
+    def build_installers(self, config: ConfigContext) -> tuple[Installer, ...]:
+        """Build each installer class from *config*, in order, resolving its placeholders.
+
+        Raises:
+            ConfigError: When an installer's configuration section is missing or invalid.
+        """
+        return tuple(installer.from_config(config) for installer in self.installers)
+
+    def check_installers(self, config: ConfigContext) -> None:
+        """Validate what each installer reads from *config* as written, resolving no placeholder.
+
+        Raises:
+            ConfigError: When an installer's configuration section is invalid as written.
+        """
+        for installer in self.installers:
+            installer.check_config(config)
 
     def consumed_jobs(self, explicit: Sequence[type[Job[Any]]]) -> tuple[type[Job[Any]], ...]:
         """The jobs an entry point consumes: *explicit* ones, or every job when empty.

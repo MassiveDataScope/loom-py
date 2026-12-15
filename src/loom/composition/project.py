@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import functools
 import logging
 from collections.abc import Collection, Sequence
@@ -10,11 +9,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, TextIO, TypeVar
 
-from loom.composition import phases
 from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
+from loom.composition.phases import Composition, PhaseClock
 from loom.connections.resolvers import with_built_in_resolvers
-from loom.core.cache.wiring import CacheGateways
 from loom.core.checks import CheckRun, CheckScope, DeployReport
 from loom.core.config import ConfigContext, ConfigError, ConfigResolver, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
@@ -29,7 +27,6 @@ from loom.core.log_names import LogField
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.resources import Resource, ResourceKind, closing
 from loom.core.stores.catalog import StoreCatalog
 from loom.core.stores.sql import SqlConfig
 
@@ -281,7 +278,7 @@ class Project:
                 is missing or invalid, as at start-up.
         """
         report = self.check_run.run(CheckScope.declared_by(self.config, excluded=excluded))
-        phases.check_installers(self.config, self.discovered.installers)
+        self.discovered.check_installers(self.config)
         JobShutdown.check_written(self.config)
         check_written_execution_observers(self.config)
         return report
@@ -371,60 +368,17 @@ class Project:
                 deployed environment.
             ReservedBindingError: When an installer binds a framework-owned key.
         """
-        clock = phases.PhaseClock()
+        clock = PhaseClock()
         clock.lap("scan", self.discovered)
-        recipe = clock.lap("plan", phases.plan(self, runtime))
-        self.observability.running_as(recipe.log_runtime)
-        stores = clock.lap("build_stores", phases.build_stores(self, recipe))
-        installers = phases.build_installers(self.config, recipe.discovered.installers)
-        kernel, sql, job_resources = clock.lap(
-            "register", phases.register(self, recipe, stores, installers)
-        )
-        analysis = clock.lap("analysed", recipe.analysed(kernel.factory.graph))
-        ai = clock.lap("wire_ai", phases.wire_ai(self, recipe, kernel, analysis, sql))
-        phases.seal(kernel, analysis, recipe, catalog=self.catalog, factories=stores.factories)
-        if recipe.after_seal is not None:
-            recipe.after_seal(kernel.container)
-        clock.lap("seal", None)
-        gateways = kernel.container.resolve_or_none(CacheGateways)
-        cache = () if gateways is None else gateways.named()
-        discovered = recipe.discovered
-        roster = phases.ResourceRoster()
-        roster.add(
-            "loom",
-            (
-                Resource(
-                    kind=ResourceKind.AWS,
-                    name="clients",
-                    manager=closing(lambda: asyncio.to_thread(recipe.aws.close)),
-                ),
-                *job_resources,
-                *(
-                    Resource(kind=ResourceKind.CACHE, name=name, manager=closing(gateway.close))
-                    for name, gateway in cache
-                ),
-                *(resource for resource in (sql.resource, ai.resource) if resource is not None),
-                *stores.resources,
-            ),
-        )
-        for installer in installers:
-            roster.add(type(installer).__qualname__, installer.resources(kernel.container))
-        application = Application(
-            kernel=kernel,
-            config=self.config,
-            environment=self.environment,
-            code_path=self.code_path,
-            discovered=discovered,
-            observability=self.observability,
-            sql=sql,
-            ai=ai,
-            job_settings=stores.job_settings,
-            resources=roster.resources,
-        )
+        recipe = runtime.recipe(self)
+        if not recipe.lenient:
+            self.check_run.enforce(recipe.check_scope)
+        clock.lap("plan", recipe)
+        application = Composition(project=self, recipe=recipe, clock=clock).application()
         _log.info(
             CompositionEvent.APPLICATION_COMPOSED,
             extra={
-                LogField.USE_CASE_COUNT: len(discovered.use_cases),
+                LogField.USE_CASE_COUNT: len(recipe.discovered.use_cases),
                 **{CompositionKey.PHASE_MS.of(phase): ms for phase, ms in clock.ms.items()},
                 LogField.DURATION_MS: clock.total_ms,
             },

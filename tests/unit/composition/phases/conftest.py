@@ -14,13 +14,16 @@ from loom.composition import Application, Project, Recipe, Runtime
 from loom.core.config import ConfigContext
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.graph import DependencyGraph, GraphAnalysis
+from loom.core.discovery.base import AppComponents
 from loom.core.engine.execution_observer import ExecutionObserver, FanOutExecutionObserver
+from loom.core.logger.identity import LogRuntime
 from loom.core.model import BaseModel
 from loom.core.model.privilege import READ_WRITE
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
-from loom.core.stores import StorePluginContext, StoreWiring
+from loom.core.observability.observability import Observability
+from loom.core.stores import SERVER_PROFILE, StorePluginContext, StoreWiring
 from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP
-from loom.core.stores.repository import Listable
+from loom.core.stores.repository import CursorCodec, Listable
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.testing import make
 from loom.testing.overrides import Override
@@ -65,6 +68,40 @@ class RecordingRecipe(Recipe):
         analysis = super().analysed(graph)
         self.analyses.append(analysis)
         return analysis
+
+
+@dataclass(frozen=True, kw_only=True)
+class IdentityAtStoresRecipe(Recipe):
+    observability: Observability
+    runtimes: list[LogRuntime]
+
+    def build_cursor_codec(self, ctx: ConfigContext) -> CursorCodec:
+        self.runtimes.append(self.observability.log_runtime)
+        return super().build_cursor_codec(ctx)
+
+
+class LambdaServing:
+    """Serve the in-memory app as a Lambda, recording the log runtime while its stores build."""
+
+    def __init__(self) -> None:
+        self.runtimes: list[LogRuntime] = []
+
+    def recipe(self, project: Project) -> Recipe:
+        return IdentityAtStoresRecipe(
+            profile=SERVER_PROFILE,
+            discovered=make(AppComponents, models=(AcmeRecord,), use_cases=()),
+            log_runtime=LogRuntime.LAMBDA,
+            observability=project.observability,
+            runtimes=self.runtimes,
+        )
+
+    def mount(self, application: Application) -> Application:
+        return application
+
+
+@pytest.fixture
+def lambda_serving() -> LambdaServing:
+    return LambdaServing()
 
 
 class RecordingRuntime:

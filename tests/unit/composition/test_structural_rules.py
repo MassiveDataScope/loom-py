@@ -7,7 +7,7 @@ from collections.abc import Mapping
 import pytest
 
 from loom.composition import Recipe
-from loom.composition.phases import build_stores
+from loom.composition.phases import Stores
 from loom.composition.project import Project
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.discovery.base import AppComponents
@@ -115,7 +115,7 @@ class TestPluginsLoadedPerStore:
             default_store_plugin="none",
         )
 
-        stores = build_stores(project, recipe)
+        stores = Stores.build(project, recipe)
 
         assert stores.store_plugins == {"default": "none"}
 

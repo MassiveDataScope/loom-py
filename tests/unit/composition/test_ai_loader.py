@@ -11,32 +11,31 @@ _SRC = Path(__file__).resolve().parents[3] / "src"
 
 _AI_SECTION_WITHOUT_ANYIO = """
 import sys
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 sys.modules["anyio"] = None
 
-from loom.composition._ai import AiWiring, MarkerDeclarations
+from loom.composition import Recipe
+from loom.composition._ai import AiWiring
 from loom.core.config import ConfigContext
 from loom.core.di import LoomContainer
+from loom.core.discovery.base import AppComponents
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.plugins.optional import MissingExtraError
+from loom.core.stores import SERVER_PROFILE
 from loom.core.use_case.registry import UseCaseRegistry
 
+project = SimpleNamespace(config=ConfigContext.from_dict({"ai": {"engine": "pydantic"}}))
+recipe = Recipe(
+    profile=SERVER_PROFILE, discovered=AppComponents(models=(), use_cases=()), agents=True
+)
+kernel = SimpleNamespace(compiler=UseCaseCompiler(), registry=UseCaseRegistry.build([]))
 analysis = LoomContainer().graph.analyse([], ())
-declared = MarkerDeclarations.from_analysis(analysis, UseCaseCompiler(), UseCaseRegistry.build([]))
 
 with pytest.raises(MissingExtraError, match="ai-pydantic"):
-    AiWiring.build(
-        ConfigContext.from_dict({"ai": {"engine": "pydantic"}}),
-        kernel=None,
-        sql_cfg=None,
-        code_path=Path("."),
-        agent_specs=(),
-        declared=declared,
-        installed=None,
-    )
+    AiWiring.build(project, recipe, kernel, analysis, None)
 """
 
 _MARKER_WITHOUT_ANYIO = """
