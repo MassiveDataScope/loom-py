@@ -13,10 +13,9 @@ ever runs.
 from __future__ import annotations
 
 import re
-from pathlib import Path
+import warnings
 from typing import Any
 
-import msgspec
 import pytest
 
 from loom.composition import Project
@@ -34,10 +33,9 @@ from loom.testing import make
 from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.composition import ProjectFactory
 from tests.helpers.openapi import AppSurface
-from tests.helpers.sql import DEFAULT_ROLES, make_sql_config
+from tests.helpers.sql import DEFAULT_ROLES
 from tests.unit.http.doubles import JwtSection
 from tests.unit.http.fastapi.sql.doubles import (
-    EXTERNAL_CONNECTION,
     EXTERNAL_SETTING,
     IDENTITY_ENDPOINT,
     IDENTITY_SETTING,
@@ -68,6 +66,18 @@ _IDENTITY_CONFIG = make(
 
 
 class TestSqlEndpointMounting:
+    def test_mounting_a_writable_endpoint_emits_no_python_warning_about_it(
+        self, fixture_project: ProjectFactory, sql_section: SqlSection
+    ) -> None:
+        path = fixture_project(sql=sql_section(EXTERNAL_SETTING, readonly=False))
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            create_app(path)
+
+        removed = ("has an enabled endpoint with 'readonly: false'", "SQL endpoint mounted at")
+        assert not {text for warning in caught for text in removed if text in str(warning.message)}
+
     @pytest.mark.parametrize(
         ("endpoint", "connection", "rest", "authenticator"),
         [
@@ -132,41 +142,6 @@ class TestSqlEndpointMounting:
         app = create_app(fixture_project())
 
         assert not AppSurface(app).paths_under("/sql")
-
-
-class TestSqlEndpointAuthWarnings:
-    @pytest.mark.parametrize(
-        ("connection", "match"),
-        [
-            pytest.param({}, SQL_PATH, id="names-the-path"),
-            pytest.param({}, "default_role", id="every-caller-shares-the-default-role"),
-            pytest.param({"readonly": False}, "readonly", id="writable-connection"),
-        ],
-    )
-    def test_an_external_endpoint_warns_at_startup(
-        self,
-        connection: dict[str, Any],
-        match: str,
-        fixture_project: ProjectFactory,
-        sql_section: SqlSection,
-    ) -> None:
-        """Every mounted SQL endpoint states its exposure when the application starts."""
-        config_path = fixture_project(sql=sql_section(EXTERNAL_SETTING, **connection))
-
-        with pytest.warns(UserWarning, match=match):
-            create_app(config_path)
-
-    def test_multi_role_endpoint_warns_naming_the_claim_that_binds_the_roles(
-        self, fixture_project: ProjectFactory, jwt_section: JwtSection, sql_section: SqlSection
-    ) -> None:
-        """``allowed_roles`` is the ceiling; the warning names the claim the roles come from."""
-        config_path = fixture_project(
-            sql=sql_section(IDENTITY_SETTING, allowed_roles=list(DEFAULT_ROLES)),
-            rest={"auth": {"jwt": jwt_section(roles_claim="loom_sql_roles")}},
-        )
-
-        with pytest.warns(UserWarning, match="loom_sql_roles"):
-            create_app(config_path)
 
 
 class TestSqlEndpointAuthStartupFailures:
@@ -304,30 +279,4 @@ class TestSqlExposureRefusals:
 
         assert str(refused.value) == _UNBOUND_REFUSAL.format(
             reason="the 'accepting' authentication mechanism provides none"
-        )
-
-
-class TestSqlStartupWarningLocation:
-    def test_a_direct_mount_warns_at_its_caller(self, sql_app: SqlApp) -> None:
-        """A hand composition is pointed at its own ``mount_on`` call (the fixture here)."""
-        writable = msgspec.structs.replace(EXTERNAL_CONNECTION, readonly=False)
-
-        with pytest.warns(UserWarning, match=SQL_PATH) as warned:
-            sql_app(make_sql_config(analytics=writable))
-
-        assert [Path(warning.filename).name for warning in warned] == ["conftest.py"] * 2
-
-    def test_create_app_warns_at_the_runtime_mount(
-        self, fixture_project: ProjectFactory, sql_section: SqlSection
-    ) -> None:
-        """``create_app`` is pointed at the composition root mounting SQL; its notice comes last."""
-        config_path = fixture_project(sql=sql_section(EXTERNAL_SETTING))
-
-        with pytest.warns(UserWarning, match=SQL_PATH) as warned:
-            create_app(config_path)
-
-        notice = warned[-1]
-        assert (Path(notice.filename).parts[-2:], str(notice.message).partition(" (")[0]) == (
-            ("fastapi", "runtime.py"),
-            f"SQL endpoint mounted at {SQL_PATH}",
         )

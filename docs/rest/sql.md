@@ -476,9 +476,9 @@ unchanged in an application that also serves a multi-role one.
 ## Hardening
 
 - **Never expose the endpoint without authentication.** The `auth` field is
-  mandatory to mount; `external` is an explicit acknowledgement, not a bypass. Every
-  mounted endpoint emits a startup warning naming its path, connection, readonly flag,
-  auth mode, role count and the mechanism its roles are bound to.
+  mandatory to mount; `external` is an explicit acknowledgement, not a bypass. At
+  mount time the `loom.http.sql_endpoint_mounted` log record gives the route, the
+  connection name, and whether roles are bound to the caller.
 - **Keep the allowlist to the roles your IdP actually issues.** It is the ceiling of
   what any claim can unlock on that connection: a role nobody should reach through
   HTTP does not belong in it (see {ref}`sql-threat-model`).
@@ -492,9 +492,11 @@ unchanged in an application that also serves a multi-role one.
   query history.
 - **Keep `DEFAULT ROLE NONE`** on the connection user so a query without an applied
   role has no privileges.
-- **`readonly: true` is the default.** Disabling it while the endpoint is enabled
-  emits a startup warning, and the driver runs with `query_retries=0` to avoid
-  re-executing non-idempotent statements.
+- **`readonly: true` is the default.** Deploy check `loom.rest.W005` names
+  FastAPI connections with an enabled SQL endpoint over a writable connection.
+  Run `loom check --deploy` to inspect the written settings. For writable
+  connections the driver runs with `query_retries=0` to avoid re-executing
+  non-idempotent statements.
 - **Credentials via `${oc.env:...}` / SSM / Secrets Manager** — never inline. The
   password is redacted from logs, reprs and errors; SQL is never logged, nor
   its parameters.

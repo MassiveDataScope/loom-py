@@ -41,6 +41,7 @@ _CHECKS_LOGGER = "loom.core.checks"
 _SILENCED_AUTHENTICATION = {"checks": {"silenced": [AUTHENTICATION_CHECK]}}
 _SILENCED_CURSOR_SIGNING = {"checks": {"silenced": [CURSOR_SIGNING_CHECK]}}
 _METRICS_FINDINGS = ["loom.rest.W003"]
+_HTTP_FUNCTION = {"lambda": {"functions": {"api": {"trigger": {"source": "http"}}}}}
 
 
 class TestRestChecks:
@@ -212,10 +213,68 @@ class TestMetricsExposureCheck:
         findings = rest_check_ids(
             {"name": "demo", "rest": _CUSTOM_AUTH, **app_entry},
             observability={"prometheus": {"enabled": True}},
-            **{"lambda": {"functions": {"api": {"trigger": {"source": "http"}}}}},
+            **_HTTP_FUNCTION,
         )
 
         assert findings == expected
+
+
+class TestWritableSqlEndpointCheck:
+    _FINDINGS = ["loom.rest.W005"]
+
+    @pytest.mark.parametrize(
+        ("connection_flags", "enabled", "other_sections", "expected"),
+        [
+            pytest.param({"readonly": False}, True, {}, _FINDINGS, id="writable"),
+            pytest.param({}, True, {}, [], id="readonly-by-default"),
+            pytest.param({"readonly": False}, False, {}, [], id="disabled"),
+            pytest.param({"readonly": "${oc.env:READONLY}"}, True, {}, _FINDINGS, id="placeholder"),
+            pytest.param({"readonly": "false"}, True, {}, _FINDINGS, id="quoted-false"),
+            pytest.param({"readonly": 0}, True, {}, _FINDINGS, id="readonly-zero"),
+            pytest.param({"readonly": False}, 0, {}, _FINDINGS, id="enabled-zero"),
+            pytest.param(
+                {"readonly": False},
+                True,
+                _HTTP_FUNCTION,
+                [],
+                id="lambda-only",
+            ),
+        ],
+    )
+    def test_deploy_report_warns_when_sql_endpoints_can_write(
+        self,
+        rest_check_ids: RestCheckIds,
+        connection_flags: dict[str, object],
+        enabled: bool | int,
+        other_sections: dict[str, object],
+        expected: list[str],
+    ) -> None:
+        connection = {**connection_flags, "sql_endpoint": {"enabled": enabled}}
+
+        findings = rest_check_ids(
+            {"rest": _CUSTOM_AUTH},
+            sql={"connections": {"analytics": connection}},
+            **other_sections,
+        )
+
+        assert findings == expected
+
+    def test_deploy_report_names_writable_sql_connections_in_order(
+        self, deploy_report: DeployReportFactory
+    ) -> None:
+        writable = {"readonly": False, "sql_endpoint": {"enabled": True}}
+        document = {
+            "app": {"rest": _CUSTOM_AUTH},
+            "sql": {
+                "connections": {"b": writable, "c": {**writable, "readonly": True}, "a": writable}
+            },
+        }
+
+        report = deploy_report(ConfigContext.from_dict(document))
+
+        assert [warning.message for warning in report.warnings] == [
+            "enabled SQL endpoints can write through sql.connections.a, sql.connections.b."
+        ]
 
 
 class TestCreateAppInADeployedEnvironment:
