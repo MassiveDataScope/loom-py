@@ -128,6 +128,7 @@ _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "loom.serverless.aws.lambda_.handler",
         ),
     ),
+    "loom.composition._ai": (("loom.ai",), ()),
     # The acting identity sits under everything that acts: it reads no execution (spec 011, T09a).
     "loom.core.identity": (
         (
@@ -221,63 +222,62 @@ def _layer_files(layer: str) -> list[Path]:
     return [location.with_suffix(".py")] if location.with_suffix(".py").is_file() else []
 
 
-@pytest.mark.parametrize(("layer", "rule"), _RULES.items(), ids=list(_RULES))
-def test_a_layer_imports_nothing_outside_it(
-    layer: str, rule: tuple[tuple[str, ...], tuple[str, ...]]
-) -> None:
-    forbidden, allowed = rule
-    offenders = []
-    files = _layer_files(layer)
-    assert files, f"{layer} matches no source file"
-    for path in files:
-        module, package = _module_of(path)
-        tree = parsed(path)
-        for imported in sorted(imported_modules(tree, package=package)):
-            if any(_within(imported, banned) for banned in forbidden) and not any(
-                _within(imported, kept) for kept in allowed
-            ):
-                offenders.append(f"{module} imports {imported}")
+class TestLayerImports:
+    @pytest.mark.parametrize(("layer", "rule"), _RULES.items(), ids=list(_RULES))
+    def test_a_layer_imports_nothing_outside_it(
+        self, layer: str, rule: tuple[tuple[str, ...], tuple[str, ...]]
+    ) -> None:
+        forbidden, allowed = rule
+        offenders = []
+        files = _layer_files(layer)
+        assert files, f"{layer} matches no source file"
+        for path in files:
+            module, package = _module_of(path)
+            tree = parsed(path)
+            for imported in sorted(imported_modules(tree, package=package)):
+                if any(_within(imported, banned) for banned in forbidden) and not any(
+                    _within(imported, kept) for kept in allowed
+                ):
+                    offenders.append(f"{module} imports {imported}")
 
-    assert offenders == []
+        assert offenders == []
 
+    def test_the_column_vocabulary_imports_only_stdlib_msgspec_and_core_errors(self) -> None:
+        kept = ("msgspec", "loom.core.errors", "loom.core.model.types")
+        offenders = []
+        for path in _layer_files("loom.core.model.types"):
+            module, package = _module_of(path)
+            for imported in sorted(imported_modules(parsed(path), package=package)):
+                outside = imported.split(".")[0] not in sys.stdlib_module_names
+                if outside and not any(_within(imported, name) for name in kept):
+                    offenders.append(f"{module} imports {imported}")
 
-def test_the_column_vocabulary_imports_only_stdlib_msgspec_and_core_errors() -> None:
-    kept = ("msgspec", "loom.core.errors", "loom.core.model.types")
-    offenders = []
-    for path in _layer_files("loom.core.model.types"):
-        module, package = _module_of(path)
-        for imported in sorted(imported_modules(parsed(path), package=package)):
-            outside = imported.split(".")[0] not in sys.stdlib_module_names
-            if outside and not any(_within(imported, name) for name in kept):
-                offenders.append(f"{module} imports {imported}")
+        assert offenders == []
 
-    assert offenders == []
+    def test_the_check_sees_function_local_and_relative_imports(self) -> None:
+        sample = ast.parse(
+            "from typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n"
+            "    from loom.rest.model import RestInterface\n"
+            "def build():\n"
+            "    from loom.celery.service import CeleryJobTransport\n"
+            "from ..rest import errors\n"
+            "from . import sibling\n"
+            "from loom import composition\n"
+        )
 
-
-def test_the_check_sees_function_local_and_relative_imports() -> None:
-    sample = ast.parse(
-        "from typing import TYPE_CHECKING\n"
-        "if TYPE_CHECKING:\n"
-        "    from loom.rest.model import RestInterface\n"
-        "def build():\n"
-        "    from loom.celery.service import CeleryJobTransport\n"
-        "from ..rest import errors\n"
-        "from . import sibling\n"
-        "from loom import composition\n"
-    )
-
-    assert imported_modules(sample, package="loom.core.engine") == {
-        "typing",
-        "typing.TYPE_CHECKING",
-        "loom.celery.service",
-        "loom.celery.service.CeleryJobTransport",
-        "loom.core.rest",
-        "loom.core.rest.errors",
-        "loom.core.engine",
-        "loom.core.engine.sibling",
-        "loom",
-        "loom.composition",
-    }
+        assert imported_modules(sample, package="loom.core.engine") == {
+            "typing",
+            "typing.TYPE_CHECKING",
+            "loom.celery.service",
+            "loom.celery.service.CeleryJobTransport",
+            "loom.core.rest",
+            "loom.core.rest.errors",
+            "loom.core.engine",
+            "loom.core.engine.sibling",
+            "loom",
+            "loom.composition",
+        }
 
 
 class TestFrameworkImporters:
@@ -331,26 +331,26 @@ def _imported_by_name(tree: ast.AST) -> list[str]:
     return names
 
 
-def test_the_composition_names_no_transport_in_an_import_by_name() -> None:
-    offenders = [
-        f"{path.relative_to(_SRC)} imports {name} by name"
-        for path in sorted((_SRC / "loom" / "composition").rglob("*.py"))
-        for name in _imported_by_name(parsed(path))
-        if any(_within(name, transport) for transport in _NAMED_TRANSPORTS)
-    ]
+class TestImportByName:
+    def test_the_composition_names_no_transport_in_an_import_by_name(self) -> None:
+        offenders = [
+            f"{path.relative_to(_SRC)} imports {name} by name"
+            for path in sorted((_SRC / "loom" / "composition").rglob("*.py"))
+            for name in _imported_by_name(parsed(path))
+            if any(_within(name, transport) for transport in _NAMED_TRANSPORTS)
+        ]
 
-    assert offenders == []
+        assert offenders == []
 
+    def test_the_import_by_name_check_sees_both_call_forms(self) -> None:
+        sample = ast.parse(
+            "import importlib\n"
+            "importlib.import_module('loom.rest')\n"
+            "import_module('loom.serverless.x')\n"
+            "importlib.import_module(name)\n"
+        )
 
-def test_the_import_by_name_check_sees_both_call_forms() -> None:
-    sample = ast.parse(
-        "import importlib\n"
-        "importlib.import_module('loom.rest')\n"
-        "import_module('loom.serverless.x')\n"
-        "importlib.import_module(name)\n"
-    )
-
-    assert _imported_by_name(sample) == ["loom.rest", "loom.serverless.x"]
+        assert _imported_by_name(sample) == ["loom.rest", "loom.serverless.x"]
 
 
 # Who may write the acting identity (spec 011, T09a): transports install it,

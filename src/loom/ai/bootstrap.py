@@ -14,9 +14,12 @@ from typing import Any
 
 from loom.ai.abc import AgentEnginePlugin, DepsFactory
 from loom.ai.compiler import AgentCompiler
+from loom.ai.compiler.phases import compile_mcp_capability
 from loom.ai.config import AiConfig
-from loom.ai.declarative import DecodedSpec, load_specs
+from loom.ai.declarative import load_specs
+from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
+from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
 from loom.ai.registry import (
     configure_engine_mcp_connect_timeout,
     engine_client_factories,
@@ -28,7 +31,16 @@ from loom.core.identity import Identity
 from loom.core.stores.sql.config import SqlConfig
 from loom.core.use_case.registry import UseCaseRegistry
 
-__all__ = ["build_agent_host"]
+__all__ = [
+    "AgentCompilationError",
+    "AgentErrorCode",
+    "AgentMarkerResolver",
+    "AiConfig",
+    "McpMarkerResolver",
+    "UseCaseMcpGrant",
+    "build_agent_host",
+    "compile_mcp_capability",
+]
 
 
 class _NoDependencies(DepsFactory):
@@ -97,7 +109,9 @@ def build_agent_host(
         native_tools=engine_native_tool_support(engine_plugin),
     )
     decoded = load_specs(config.specs if specs is None else specs, root=root)
-    plans = compiler.compile_all(_named(decoded, names))
+    plans = compiler.compile_all(
+        decoded if names is None else [item for item in decoded if item.spec.name in names]
+    )
     return AgentHost(
         plans=plans,
         config=config,
@@ -109,11 +123,3 @@ def build_agent_host(
         a2a_client_factory=a2a_factory,
         use_case_mcp=use_case_mcp,
     )
-
-
-def _named(
-    decoded: Sequence[DecodedSpec], names: Collection[str] | None
-) -> tuple[DecodedSpec, ...]:
-    if names is None:
-        return tuple(decoded)
-    return tuple(item for item in decoded if item.spec.name in names)

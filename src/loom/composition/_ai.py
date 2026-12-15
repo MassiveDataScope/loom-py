@@ -7,6 +7,7 @@ from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, get_args
 
+from loom.composition.ai_loader import ai_island
 from loom.core.bootstrap import Kernel
 from loom.core.config import ConfigContext, ConfigSection
 from loom.core.config.errors import ConfigError
@@ -161,13 +162,11 @@ class AiWiring:
                 )
             declared.mcp_grants({})
             return cls.ABSENT
-        from loom.ai.bootstrap import build_agent_host
-        from loom.ai.config import AiConfig
-
-        ai_cfg = ctx.section(ConfigSection.AI, AiConfig)
+        ai = ai_island()
+        ai_cfg = ctx.section(ConfigSection.AI, ai.AiConfig)
         grants = declared.mcp_grants(ai_cfg.mcp_servers)
         provider = ai_cfg.resolve_engine_plugin(installed=installed)
-        agent_host = build_agent_host(
+        agent_host = ai.build_agent_host(
             ai_cfg,
             root=code_path,
             names=names,
@@ -204,19 +203,19 @@ class AiWiring:
         """
         if self.agent_host is None:
             return
-        from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
+        ai = ai_island()
 
         container = kernel.container
         observability = container.resolve_or_none(Observability)
         kernel.executor.bind_agent_resolver(
-            AgentMarkerResolver(
+            ai.AgentMarkerResolver(
                 self.agent_host,
                 sql_query_service=container.resolve(SqlQueryService),
                 observability=observability,
             )
         )
         kernel.executor.bind_mcp_resolver(
-            McpMarkerResolver(self.agent_host, observability=observability)
+            ai.McpMarkerResolver(self.agent_host, observability=observability)
         )
 
 
@@ -356,11 +355,11 @@ class MarkerDeclarations:
         """
         if not self.agents:
             return
-        from loom.ai.errors import AgentCompilationError
+        ai = ai_island()
 
         issues = list(self._agent_issues(plans))
         if issues:
-            raise AgentCompilationError(issues)
+            raise ai.AgentCompilationError(issues)
 
     def mcp_grants(self, servers: Mapping[str, McpServerConfig]) -> tuple[UseCaseMcpGrant, ...]:
         """Compile every ``Mcp()`` declaration into the agent host's own grants.
@@ -380,16 +379,14 @@ class MarkerDeclarations:
         """
         if not self.mcp:
             return ()
-        from loom.ai.compiler.phases import compile_mcp_capability
-        from loom.ai.errors import AgentCompilationError, AgentErrorCode
-        from loom.ai.execution import UseCaseMcpGrant
+        ai = ai_island()
 
         available = tuple(servers)
         issues: list[AgentCompilationIssue] = []
         grants: list[UseCaseMcpGrant] = []
         for component, found in self.mcp:
             marker = found.binding.declaration
-            capability, _ = compile_mcp_capability(
+            capability, _ = ai.compile_mcp_capability(
                 marker.server,
                 include=marker.include,
                 exclude=(),
@@ -398,7 +395,7 @@ class MarkerDeclarations:
             )
             if capability is None:
                 issues.append(
-                    AgentErrorCode.MCP_MARKER_UNKNOWN.issue(
+                    ai.AgentErrorCode.MCP_MARKER_UNKNOWN.issue(
                         component=component,
                         parameter=found.where,
                         server=marker.server,
@@ -407,21 +404,21 @@ class MarkerDeclarations:
                 )
                 continue
             grants.append(
-                UseCaseMcpGrant(capability=capability, usecase=component, parameter=found.where)
+                ai.UseCaseMcpGrant(capability=capability, usecase=component, parameter=found.where)
             )
         if issues:
-            raise AgentCompilationError(issues)
+            raise ai.AgentCompilationError(issues)
         return tuple(grants)
 
     def _agent_issues(self, plans: Mapping[str, AgentPlan]) -> Iterator[AgentCompilationIssue]:
-        from loom.ai.errors import AgentErrorCode
+        ai = ai_island()
 
         available = tuple(plans)
         for component, found in self.agents:
             agent = found.binding.declaration.name
             plan = plans.get(agent)
             if plan is None:
-                yield AgentErrorCode.AGENT_MARKER_UNKNOWN.issue(
+                yield ai.AgentErrorCode.AGENT_MARKER_UNKNOWN.issue(
                     component=component, parameter=found.where, agent=agent, available=available
                 )
                 continue
@@ -431,7 +428,7 @@ class MarkerDeclarations:
             expected, declared = expected_args[0], plan.output.loom_type.type
             if expected is declared:
                 continue
-            yield AgentErrorCode.AGENT_MARKER_OUTPUT_MISMATCH.issue(
+            yield ai.AgentErrorCode.AGENT_MARKER_OUTPUT_MISMATCH.issue(
                 component=component,
                 parameter=found.where,
                 agent=agent,
