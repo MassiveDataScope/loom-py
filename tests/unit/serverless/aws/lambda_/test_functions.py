@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 import pytest
@@ -198,14 +199,14 @@ class TestFunctionDeclarations:
     @pytest.mark.parametrize(
         ("key", "value"),
         [
-            ("memory_mb", 127),
-            ("memory_mb", 10241),
-            ("timeout_s", 0),
-            ("timeout_s", 1801),
-            ("architecture", "riscv"),
-            ("ephemeral_storage_mb", 511),
-            ("ephemeral_storage_mb", 10241),
-            ("log_retention_days", 2),
+            pytest.param("memory_mb", 127, id="memory-low"),
+            pytest.param("memory_mb", 10241, id="memory-high"),
+            pytest.param("timeout_s", 0, id="timeout-low"),
+            pytest.param("timeout_s", 1801, id="timeout-high"),
+            pytest.param("architecture", "riscv", id="architecture"),
+            pytest.param("ephemeral_storage_mb", 511, id="storage-low"),
+            pytest.param("ephemeral_storage_mb", 10241, id="storage-high"),
+            pytest.param("log_retention_days", 2, id="log-retention"),
         ],
     )
     @pytest.mark.parametrize("section", ["functions", "defaults"])
@@ -359,6 +360,8 @@ class TestFunctionDeclarations:
 
 
 class TestConsumedQueues:
+    batch_error = r"worker\.trigger\.queue\.batch_size .*FIFO"
+
     @staticmethod
     def _consumed(
         queue: dict[str, Any], *, timeout_s: int | None = 60, **mapping: Any
@@ -409,10 +412,78 @@ class TestConsumedQueues:
     def test_a_queue_no_function_consumes_is_kept_as_written(self) -> None:
         function = {"timeout_s": 60, "trigger": {"source": "jobs", "queue": {"name": "orders"}}}
         config = ConfigContext.from_dict({"lambda": {"functions": {"worker": function}}})
-        mail = QueueConfig(url=_QUEUE_URL)
+        mail = make(QueueConfig, url=_QUEUE_URL)
 
         queues = LambdaConfig.declared_in(config).consumed_queues(
-            {"mail": mail, "orders": QueueConfig(url=_QUEUE_URL)}
+            {"mail": mail, "orders": make(QueueConfig, url=_QUEUE_URL)}
         )
 
         assert (queues["mail"], queues["orders"].visibility_timeout_s) == (mail, 360)
+
+    def test_a_missing_queue_is_refused_naming_the_declared_keys(self) -> None:
+        function = {"trigger": {"source": "jobs", "queue": {"name": "orders"}}}
+        config = ConfigContext.from_dict({"lambda": {"functions": {"worker": function}}})
+        declared = LambdaConfig.declared_in(config)
+
+        with pytest.raises(
+            ConfigError,
+            match=r"lambda\.functions\.worker\.trigger\.queue\.name must name the queue "
+            r"it consumes, a key of sqs\.queues \(declared: mail\)",
+        ):
+            declared.consumed_queues({"mail": make(QueueConfig, url=_QUEUE_URL)})
+
+    @pytest.mark.parametrize(
+        ("url", "mapping", "timeout_s", "outcome"),
+        [
+            (
+                "orders.fifo",
+                {"batch_size": 11, "batching_window_s": 1},
+                60,
+                pytest.raises(ConfigError, match=batch_error),
+            ),
+            (
+                "orders.fifo",
+                {"batching_window_s": 1},
+                60,
+                pytest.raises(
+                    ConfigError,
+                    match=r"lambda\.functions\.worker\.trigger\.queue\.batching_window_s "
+                    r"does not apply to FIFO queue 'orders'",
+                ),
+            ),
+            (
+                "orders.fifo",
+                {"batch_size": 11},
+                60,
+                pytest.raises(ConfigError, match=batch_error),
+            ),
+            ("orders.fifo", {"batching_window_s": 0}, 60, nullcontext()),
+            ("orders.fifo", {"batch_size": 10}, 60, nullcontext()),
+            ("orders", {"batch_size": 11, "batching_window_s": 1}, 60, nullcontext()),
+            (
+                "orders.fifo",
+                {"batch_size": 11, "batching_window_s": 1},
+                None,
+                pytest.raises(ConfigError, match=batch_error),
+            ),
+        ],
+        ids=[
+            "fifo-batch-11",
+            "fifo-window-1",
+            "fifo-batch-11-without-window",
+            "fifo-window-0",
+            "fifo-batch-10",
+            "standard-batch-11-window-1",
+            "fifo-without-timeout-batch-11",
+        ],
+    )
+    def test_mapping_limits_depend_on_the_queue_type(
+        self,
+        url: str,
+        mapping: dict[str, int],
+        timeout_s: int | None,
+        outcome: AbstractContextManager[Any],
+    ) -> None:
+        queue_url = f"https://sqs.eu-west-1.amazonaws.com/123456789012/{url}"
+        with outcome:
+            self._consumed({"url": queue_url}, timeout_s=timeout_s, **mapping)

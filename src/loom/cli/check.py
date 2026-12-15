@@ -69,8 +69,7 @@ def check(
         for line in report.lines(project.environment):
             typer.echo(line)
         declared = LambdaConfig.declared_in(project.config)
-        if declared.functions:
-            declared.consumed_queues(QueueConfig.declared_in(project.config))
+        declared.consumed_queues(QueueConfig.declared_in(project.config))
         if declared.has_job_triggers:
             TriggerJobs.from_jobs(project.discovered.jobs).check(declared)
     except ConfigError as exc:

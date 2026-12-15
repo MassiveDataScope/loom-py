@@ -73,7 +73,7 @@
   failures report `could not serialize the config file: <type>` and exit with
   status 1.
 
-- **serverless:** Lambda deploy manifests use schema v4. HTTP `event.auth` masks
+- **serverless:** Lambda deploy manifests use schema version 3. HTTP `event.auth` masks
   only non-null values under secret-named keys such as `secret` and
   `secret_path`. All other entries are published as written. A literal
   `secret_path` path or URI is masked. Only names from `${secrets:...}` and
@@ -88,6 +88,26 @@
   msgspec JSON and builtin encoders raise `TypeError`. `HttpFunction` takes
   keyword arguments only, requires a function name for an auth override,
   and derives `auth_section` from that name.
+
+- **serverless:** Loom 12.0.0 publishes deploy manifest version 3, following
+  version 2 in loom 11.x. `DeployManifest` requires `manifest_version: 3`
+  and refuses a missing field or any other version. Each loom major release
+  states its manifest version. The field replaces `MANIFEST_VERSION`.
+  `event.dead_letter_required` is `false` for a function consuming an
+  `abandoned: discard` queue.
+  `check --deploy` and `deploy manifest` refuse mappings that name a missing
+  queue. For FIFO mappings, both commands refuse a `batch_size` over 10 or
+  a `batching_window_s` over 0. A FIFO batch over 10 reports the FIFO limit
+  when the batching window is missing or zero. Lambda accepts those settings
+  only in provisioned mode. `deploy manifest --function X` also fails when
+  another function names a missing queue or exceeds a FIFO limit.
+  `check --deploy` reads `sqs.queues` as written even for configurations
+  without Lambda functions. A placeholder in a numeric queue attribute
+  fails the check.
+  On standard queues, `dead_letter_retention_s` must be at least
+  `message_retention_s`. On FIFO queues, dead-lettered messages start a new
+  retention period, so the two settings are independent.
+  **Migration** Regenerate stored manifests with `loom deploy manifest`.
 
 - **stores:** A store's repository builder builds its registration module; the
   loose module builders are removed with no alias.
@@ -1421,16 +1441,17 @@
   the `timeout_s` is refused by `loom check --deploy` and `loom deploy
   manifest`, as Lambda refuses the mapping. `LambdaConfig.consumed_queues`
   gives the queues as the functions consume them. The manifest lists the
-  five settings of each function, `null` when undeclared; `manifest_version`
-  stays 4.
+  five settings of each function in version 3, with `null` for undeclared
+  settings.
 - **jobs:** An entry of `sqs.queues` declares what its deployment creates:
   `visibility_timeout_s` (0–43200), `message_retention_s` (60–1209600) and,
   on an `abandoned: dead_letter` queue, `max_receive_count` (1–1000) and
   `dead_letter_retention_s` (60–1209600). `sqs.queue_defaults` completes
   what a queue leaves out; a `discard` queue takes no dead-letter attribute
-  from it. A dead-letter attribute written on a `discard` queue is refused,
-  and so is a `dead_letter_retention_s` not over `message_retention_s`: a
-  dead-lettered message keeps its age. `QueueConfig.declared_in` reads the
+  from it. A dead-letter attribute written on a `discard` queue is refused.
+  The retention comparison refuses `dead_letter_retention_s` only when
+  it is below `message_retention_s` on a standard queue. FIFO queues are
+  exempt from that comparison. `QueueConfig.declared_in` reads the
   queues as written; `SQSConfig.load` applies the same defaults and checks.
   `loom deploy manifest` lists the four attributes of each queue, `null` when
   undeclared. The consuming function still reads the `RedrivePolicy` in AWS.
@@ -1480,7 +1501,7 @@
 
 - **lambda:** each route of an http function in the deploy manifest carries
   `public`, the value of its declaration (`{"method": "GET", "path": "/orders/", "public": true}`),
-  so an API Gateway authorizer can skip it. `manifest_version` stays 3: a field was added.
+  so an API Gateway authorizer can skip it. Version 3 includes this field.
 
 - **rest:** A route declares that it is served without credentials:
   `RestRoute(..., public=True)`, and an auto-CRUD interface names its public
@@ -2076,8 +2097,8 @@
   its jobs; an application that only dispatches makes no `GetQueueAttributes`
   or `GetQueueUrl` call. `SQSQueueConfigError` is no longer importable from
   `loom.jobs.aws.sqs`: import it from `loom.jobs.aws.errors`. The deploy
-  manifest is `manifest_version: 3`, its `queues` mapping each name to
-  `{url, abandoned}`. **Migration:** write
+  manifest version 3 includes `url` and `abandoned` in each entry of
+  `queues`. **Migration:** write
   `<name>: {url: https://..., abandoned: dead_letter}` for each queue (`dead_letter`,
   the default, sends an abandoned message to the queue's dead-letter queue; `discard`
   deletes it), and give every `dead_letter` queue a dead-letter queue.
@@ -2462,7 +2483,7 @@
   | `loom.serverless.aws.lambda_.sqs.MALFORMED_JOB`, `TIMEOUT_SAFETY_MARGIN_MS` | Internal |
   | `loom.testing.sqs_record(Job, payload, ...)` | `loom.testing.LambdaEvent.jobs(Job, payload, ...)` |
   | `loom.testing.sqs_raw_record(body, ...)` | `loom.testing.LambdaEvent.sqs_record(body, ...)["Records"][0]` |
-  | Deploy manifest `manifest_version: 1`, event `type` (`http`, `sqs`) | `manifest_version: 2`: each function's `source` and `via` |
+  | Deploy manifest `manifest_version: 2` | `manifest_version: 3` adds function settings and queue attributes |
 
   `loom.serverless.aws.lambda_` exports `LambdaRuntime`, `LambdaHandler`,
   `LambdaUnservedConfigError` and `S3Object` only.
@@ -3296,16 +3317,16 @@
   through a queue it is reported, then dead-lettered. See "Event triggers" in
   the composition guide.
 - **lambda:** `loom deploy manifest <config> [--function x]` prints a
-  versioned JSON manifest (`manifest_version: 2`) of each function of
+  versioned JSON manifest (`manifest_version: 3`) of each function of
   `lambda.functions` for a deployment tool: the handler, code path and
   queues once, then per function its trigger's `source` and `via`, what its
   event needs deployed (http routes and `auth`, the queue and its event
   source mapping, or a direct trigger's job, identity and `on_failure`), and
   the secret and SSM parameter names it resolves (never values; no resolver
   runs). It runs the deploy checks of `loom check --deploy` first, prints
-  their findings to stderr and no manifest when one fails. `lambda.handler`
-  and a trigger's `queue` (a key of `sqs.queues`) are required by the
-  manifest only.
+  their findings to stderr and no manifest when one fails. The manifest
+  requires `lambda.handler`. A trigger that consumes a queue must name its
+  entry in `sqs.queues`.
 - **rest:** `loom.rest.E001` also fails a `lambda.functions.<name>.trigger.auth`
   that names no mechanism (`{}`, `jwt: null`, `custom: false`): it replaces
   `app.rest.auth` for that function.

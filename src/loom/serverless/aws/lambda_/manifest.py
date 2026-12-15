@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator, Mapping
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import msgspec
 
@@ -37,9 +37,6 @@ from loom.serverless.aws.lambda_.functions import (
 from loom.serverless.aws.lambda_.interfaces import HttpFunction
 from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
 
-MANIFEST_VERSION: Final = 4
-"""Version of the manifest's schema; a change a consumer must handle bumps it."""
-
 _HANDLER: Final = re.compile(r"[A-Za-z_][\w.]*\.\w+", re.ASCII)
 _FUNCTION: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 _RESOLVERS: Final = ("secrets", "ssm")
@@ -64,7 +61,7 @@ class FunctionManifest(LoomFrozenStruct, frozen=True, kw_only=True):
 class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """Every function a configuration deploys, for one environment."""
 
-    manifest_version: int
+    manifest_version: Literal[3]
     environment: str
     handler: str
     code_path: str
@@ -106,7 +103,7 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
             TriggerJobs.from_jobs(project.discovered.jobs).check(declared)
         builder = _ManifestBuilder(project, declared, queues)
         return cls(
-            manifest_version=MANIFEST_VERSION,
+            manifest_version=3,
             environment=str(project.environment),
             handler=handler,
             code_path=project.app.code_path,
@@ -153,7 +150,7 @@ class _ManifestBuilder:
         elif isinstance(trigger, EventTrigger) and not trigger.is_queued:
             event = self._direct_event(trigger)
         else:
-            event = self._queue_event(name, trigger)
+            event = self._queue_event(trigger)
         secrets, parameters = self._references(name)
         return FunctionManifest(
             source=source_of(trigger),
@@ -168,25 +165,19 @@ class _ManifestBuilder:
             ssm_parameters=parameters,
         )
 
-    def _queue_event(self, name: str, trigger: JobsTrigger | EventTrigger) -> dict[str, Any]:
+    def _queue_event(self, trigger: JobsTrigger | EventTrigger) -> dict[str, Any]:
         """The key of ``sqs.queues`` the function consumes and its event source mapping.
 
-        The queue needs a dead-letter queue, where failed messages end. A queued
-        event trigger adds its ``job`` and ``identity``; an sns one,
+        The resolved queue decides whether a dead-letter queue is required. A
+        queued event trigger adds its ``job`` and ``identity``; an sns one,
         ``raw_message_delivery: false``, which its subscription must keep.
         """
         queue = trigger.queue
         assert queue is not None
-        if queue.name not in self._queues:
-            declared = ", ".join(sorted(self._queues)) or "none"
-            raise ConfigError(
-                f"lambda.functions.{name}.trigger.queue.name must name the queue it consumes, "
-                f"a key of sqs.queues (declared: {declared})"
-            )
         event: dict[str, Any] = {"queue": queue.name}
         event.update({key: getattr(queue, key) for key in _MAPPING_KEYS})
         event["report_batch_item_failures"] = True
-        event["dead_letter_required"] = True
+        event["dead_letter_required"] = self._queues[queue.name].has_dead_letter_queue
         if isinstance(trigger, EventTrigger):
             written = msgspec.to_builtins(trigger)
             event["job"] = written["job"]
@@ -273,4 +264,4 @@ def _literal(key: str, value: str | None) -> str:
     return value
 
 
-__all__ = ["MANIFEST_VERSION", "DeployManifest", "FunctionManifest"]
+__all__ = ["DeployManifest", "FunctionManifest"]
