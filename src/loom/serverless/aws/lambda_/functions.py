@@ -61,7 +61,7 @@ class HttpTrigger(
         return [repr(interface) for interface in self.interfaces]
 
 
-class QueueMapping(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+class QueueMapping(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """The event source mapping of a trigger whose messages arrive through a queue.
 
     ``name`` is a key of ``sqs.queues`` and ``batch_size`` at most 10 on a FIFO
@@ -85,7 +85,7 @@ class QueueMapping(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
 
 
 class JobsTrigger(
-    msgspec.Struct,
+    LoomFrozenStruct,
     frozen=True,
     kw_only=True,
     forbid_unknown_fields=True,
@@ -107,7 +107,7 @@ class JobsTrigger(
         return self.queue.served(where)
 
 
-class TriggerIdentity(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+class TriggerIdentity(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """The caller an event trigger's job runs as, written as values."""
 
     subject: Annotated[str, msgspec.Meta(min_length=1)]
@@ -116,7 +116,7 @@ class TriggerIdentity(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_
 
 
 class EventTrigger(
-    msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True, tag_field="source"
+    LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True, tag_field="source"
 ):
     """Run ``job`` for each event of the source, as the system ``identity`` declared here.
 
@@ -223,7 +223,7 @@ LogRetentionDays = Literal[
 """The retention periods CloudWatch Logs accepts, in days."""
 
 
-class FunctionConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+class FunctionConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """What the deployment gives a function; ``None`` leaves a value to the deployment tool.
 
     Attributes:
@@ -289,7 +289,7 @@ class LambdaFunction(FunctionConfig, frozen=True, kw_only=True, forbid_unknown_f
         return queue
 
 
-class LambdaConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+class LambdaConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """The ``lambda`` section; ``handler`` is the import path every function's deployment runs.
 
     ``defaults`` completes what each function of ``functions`` leaves out.
