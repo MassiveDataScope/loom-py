@@ -18,6 +18,19 @@ import yaml
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
 from tests.helpers.aws_island import FakeAwsIsland
 
+
+@pytest.fixture
+def undumpable_config(tmp_path: Path) -> Iterator[Path]:
+    config = tmp_path / "input.yaml"
+    config.write_text("secret: 0x" + "f" * 800 + "\n", encoding="utf-8")
+    original_limit = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(640)
+    try:
+        yield config
+    finally:
+        sys.set_int_max_str_digits(original_limit)
+
+
 _API_SOURCE = """\
 from loom.core.command import Command
 from loom.core.job.job import Job

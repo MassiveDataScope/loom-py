@@ -89,6 +89,7 @@ from loom.core.config._includes import (
     expand_include,
     failure_detail,
     is_cloud_uri,
+    parse_failure_detail,
     read_text,
     resolve_include,
 )
@@ -130,6 +131,97 @@ class _LoadState:
     keyed_collections: Sequence[str]
     cache: dict[str, _Layer]
 
+    def load_file(self, uri: str, label: str, seen: set[str]) -> _Layer:
+        """Load a YAML file from any scheme, resolving its ``includes`` recursively.
+
+        Args:
+            uri: Local path or cloud URI of the YAML file.
+            label: Text naming the file in error messages: the path as passed to
+                :func:`load_config`, or the include entry as written in YAML.
+            seen: Canonical keys of the files already in the call stack, used to
+                detect circular references.
+
+        Returns:
+            The file label, its merged :class:`omegaconf.DictConfig` (includes
+            merged in, ``includes`` key stripped) and the provenance of every
+            keyed entry reachable from it.
+
+        Raises:
+            ConfigError: On missing file, fetch failure, parse error, unmatched
+                include, circular include, duplicate keyed entry, or mixed
+                list and mapping forms of a keyed collection.
+        """
+        key = canonical_key(uri)
+        if key in seen:
+            raise ConfigError(f"Circular include detected: {label!r} is already being loaded.")
+        if key in self.cache:
+            return self.cache[key]
+
+        omega_conf = self.omega_conf
+        entries, own = self._read_document(uri, label)
+        layers = self._load_includes(key, label, entries, seen | {key})
+        layers.append(
+            _Layer(label, own, _own_provenance(label, own, self.keyed_collections, omega_conf))
+        )
+        provenance = _check_keyed(layers, self.keyed_collections, omega_conf)
+        self.cache[key] = _Layer(label, _merge_layers(layers, omega_conf), provenance)
+        return self.cache[key]
+
+    def _read_document(self, uri: str, label: str) -> tuple[list[tuple[str, str]], Any]:
+        """Read the include entries and the file's own mapping with safe diagnostics."""
+        omega_conf = self.omega_conf
+        cfg = (
+            _parse_cloud_file(uri, label, omega_conf)
+            if is_cloud_uri(uri)
+            else _parse_local_file(uri, label, omega_conf)
+        )
+        try:
+            return (
+                _include_entries(omega_conf.select(cfg, "includes", default=None), omega_conf),
+                omega_conf.masked_copy(cfg, [k for k in cfg if k != "includes"]),
+            )
+        except ConfigError as exc:
+            failure = str(exc)
+            del cfg
+        except Exception as exc:
+            failure = parse_failure_detail(exc)
+            del cfg
+        raise ConfigError(f"Failed to load configuration file {label!r}: {failure}")
+
+    def _load_includes(
+        self,
+        base: str,
+        label: str,
+        entries: Sequence[tuple[str, str]],
+        seen: set[str],
+    ) -> list[_Layer]:
+        """Load every file designated by the ``includes`` entries of one file.
+
+        Args:
+            base: Canonical key of the file declaring the entries.
+            label: Label of the file declaring the entries.
+            entries: ``(literal, resolved)`` include entries.
+            seen: Canonical keys of the files in the call stack, including the
+                declaring file.
+
+        Returns:
+            One loaded layer per matched file, in include order and, within a
+            glob, in lexicographic order of resolved path.
+
+        Raises:
+            ConfigError: Any loading error, naming the entry per :func:`_labels`
+                and suffixed with the declaring file's label.
+        """
+        layers: list[_Layer] = []
+        for literal, resolved in entries:
+            pattern = resolve_include(base, resolved)
+            try:
+                for match, match_label in _labels(literal, pattern):
+                    layers.append(self.load_file(match, match_label, seen))
+            except ConfigError as exc:
+                raise ConfigError(f"{exc} (included from {label!r})") from exc
+        return layers
+
 
 def _ensure_omegaconf() -> Any:
     """Import OmegaConf or raise a clear ConfigError."""
@@ -159,10 +251,13 @@ def _fetch_cloud_content(uri: str, label: str) -> str:
     """
     try:
         return read_text(uri)
+    except UnicodeDecodeError as exc:
+        failure = parse_failure_detail(exc)
     except Exception as exc:
         raise ConfigError(
             f"Failed to fetch config from {label!r}: {failure_detail(exc, label)}"
         ) from exc
+    raise ConfigError(f"Failed to fetch config from {label!r}: {failure}")
 
 
 def _parse_cloud_file(uri: str, label: str, omega_conf: Any) -> Any:
@@ -179,11 +274,13 @@ def _parse_cloud_file(uri: str, label: str, omega_conf: Any) -> Any:
     Raises:
         ConfigError: On fetch failure or parse error.
     """
-    content = _fetch_cloud_content(uri, label)
     try:
-        return omega_conf.create(content)
+        return omega_conf.create(_fetch_cloud_content(uri, label))
+    except ConfigError:
+        raise
     except Exception as exc:
-        raise ConfigError(f"Failed to parse config from {label!r}: {exc}") from exc
+        failure = parse_failure_detail(exc)
+    raise ConfigError(f"Failed to parse config from {label!r}: {failure}")
 
 
 def _parse_local_file(path: str, label: str, omega_conf: Any) -> Any:
@@ -205,53 +302,8 @@ def _parse_local_file(path: str, label: str, omega_conf: Any) -> Any:
     except FileNotFoundError as exc:
         raise ConfigError(f"Configuration file not found: {label!r}") from exc
     except Exception as exc:
-        raise ConfigError(
-            f"Failed to parse configuration file {label!r}: {failure_detail(exc, label)}"
-        ) from exc
-
-
-def _load_file(uri: str, label: str, seen: set[str], state: _LoadState) -> _Layer:
-    """Load a YAML file from any scheme, resolving its ``includes`` recursively.
-
-    Args:
-        uri: Local path or cloud URI of the YAML file.
-        label: Text naming the file in error messages: the path as passed to
-            :func:`load_config`, or the include entry as written in YAML.
-        seen: Canonical keys of the files already in the call stack, used to
-            detect circular references.
-        state: Invariants of the enclosing :func:`load_config` call.
-
-    Returns:
-        The file label, its merged :class:`omegaconf.DictConfig` (includes
-        merged in, ``includes`` key stripped) and the provenance of every
-        keyed entry reachable from it.
-
-    Raises:
-        ConfigError: On missing file, fetch failure, parse error, unmatched
-            include, circular include, duplicate keyed entry, or mixed
-            list and mapping forms of a keyed collection.
-    """
-    key = canonical_key(uri)
-    if key in seen:
-        raise ConfigError(f"Circular include detected: {label!r} is already being loaded.")
-    if key in state.cache:
-        return state.cache[key]
-
-    omega_conf = state.omega_conf
-    cfg = (
-        _parse_cloud_file(uri, label, omega_conf)
-        if is_cloud_uri(uri)
-        else _parse_local_file(uri, label, omega_conf)
-    )
-    entries = _include_entries(omega_conf.select(cfg, "includes", default=None), omega_conf)
-    own = omega_conf.masked_copy(cfg, [k for k in cfg if k != "includes"])
-    layers = _load_includes(key, label, entries, seen | {key}, state)
-    layers.append(
-        _Layer(label, own, _own_provenance(label, own, state.keyed_collections, omega_conf))
-    )
-    provenance = _check_keyed(layers, state.keyed_collections, omega_conf)
-    state.cache[key] = _Layer(label, _merge_layers(layers, omega_conf), provenance)
-    return state.cache[key]
+        failure = parse_failure_detail(exc)
+    raise ConfigError(f"Failed to parse configuration file {label!r}: {failure}")
 
 
 def _include_entries(raw_includes: Any, omega_conf: Any) -> list[tuple[str, str]]:
@@ -269,43 +321,9 @@ def _include_entries(raw_includes: Any, omega_conf: Any) -> list[tuple[str, str]
     if raw_includes is None:
         return []
     literals = omega_conf.to_container(raw_includes, resolve=False)
+    if not isinstance(literals, list):
+        raise ConfigError("includes must be a list of paths")
     return [(str(literal), str(raw_includes[index])) for index, literal in enumerate(literals)]
-
-
-def _load_includes(
-    base: str,
-    label: str,
-    entries: Sequence[tuple[str, str]],
-    seen: set[str],
-    state: _LoadState,
-) -> list[_Layer]:
-    """Load every file designated by the ``includes`` entries of one file.
-
-    Args:
-        base: Canonical key of the file declaring the entries.
-        label: Label of the file declaring the entries.
-        entries: ``(literal, resolved)`` include entries.
-        seen: Canonical keys of the files in the call stack, including the
-            declaring file.
-        state: Invariants of the enclosing :func:`load_config` call.
-
-    Returns:
-        One loaded layer per matched file, in include order and, within a
-        glob, in lexicographic order of resolved path.
-
-    Raises:
-        ConfigError: Any loading error, naming the entry per :func:`_labels`
-            and suffixed with the declaring file's label.
-    """
-    layers: list[_Layer] = []
-    for literal, resolved in entries:
-        pattern = resolve_include(base, resolved)
-        try:
-            for match, match_label in _labels(literal, pattern):
-                layers.append(_load_file(match, match_label, seen, state))
-        except ConfigError as exc:
-            raise ConfigError(f"{exc} (included from {label!r})") from exc
-    return layers
 
 
 def _labels(literal: str, pattern: str) -> list[tuple[str, str]]:
@@ -564,7 +582,7 @@ def load_config(
     _register_resolvers(resolvers, omega_conf)
 
     state = _LoadState(omega_conf=omega_conf, keyed_collections=keyed_collections, cache={})
-    layers = [_load_file(path, path, set(), state) for path in config_files]
+    layers = [state.load_file(path, path, set()) for path in config_files]
     for path in keyed_collections:
         _check_form(path, layers, omega_conf)
     return _merge_layers(layers, omega_conf)  # type: ignore[no-any-return]

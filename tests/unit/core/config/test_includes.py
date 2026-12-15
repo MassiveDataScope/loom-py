@@ -364,6 +364,7 @@ class TestIncludeErrorsNameTheLiteralEntry:
         assert "SENTINEL" not in message
         assert "Failed to parse configuration file '${secrets:/x}/base.yaml'" in message
         assert info.value.__cause__ is not None
+        assert info.value.__cause__.__cause__ is info.value.__cause__.__context__ is None
 
     def test_keyed_duplicate_across_interpolated_includes_names_literal_entries(
         self,

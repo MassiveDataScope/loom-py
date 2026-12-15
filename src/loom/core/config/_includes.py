@@ -9,6 +9,7 @@ from __future__ import annotations
 import glob
 import os
 import posixpath
+import sys
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -106,6 +107,23 @@ def failure_detail(exc: BaseException, label: str) -> str:
         ``str(exc)`` for a plain label, the exception class name otherwise.
     """
     return type(exc).__name__ if INTERPOLATION in label else str(exc)
+
+
+def parse_failure_detail(exc: Exception) -> str:
+    """Describe a parse failure using only its type and YAML line and column.
+
+    Look up parser types only in already loaded modules. Never read
+    ``str(exc)``, ``problem``, or ``full_key``.
+    """
+    grammar_error = getattr(sys.modules.get("omegaconf.errors"), "GrammarParseError", ())
+    if isinstance(exc, grammar_error):
+        return "a value holds a malformed ${...} placeholder"
+    marked_yaml_error = getattr(sys.modules.get("yaml.error"), "MarkedYAMLError", ())
+    if isinstance(exc, marked_yaml_error):
+        mark = getattr(exc, "problem_mark", None)
+        if mark is not None:
+            return f"invalid YAML at line {mark.line + 1}, column {mark.column + 1}"
+    return type(exc).__name__
 
 
 def expand_include(pattern: str, label: str) -> list[str]:

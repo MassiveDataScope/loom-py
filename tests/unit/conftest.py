@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Unpack
 
 import pytest
@@ -37,3 +39,25 @@ def deploy_report(installed: InstalledEntryPoints) -> DeployReportFactory:
 def auth_canary() -> str:
     """Return a literal that must stay inside the written auth configuration."""
     return "manifest-auth-canary-6bdc290e4f1c"
+
+
+@pytest.fixture
+def config_document(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    config = tmp_path / "input.yaml"
+    config.write_bytes(request.param)
+    return config
+
+
+@pytest.fixture(params=("file", "parent"), ids=("unreadable-file", "unsearchable-parent"))
+def unreadable_config(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Path]:
+    parent = tmp_path / "permissioncanary"
+    parent.mkdir()
+    config = parent / "input.yaml"
+    config.touch()
+    locked = {"file": config, "parent": parent}[request.param]
+    original_mode = locked.stat().st_mode
+    locked.chmod(0)
+    try:
+        yield config
+    finally:
+        locked.chmod(original_mode)
