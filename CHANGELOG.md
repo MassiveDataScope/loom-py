@@ -5,10 +5,11 @@
 ## 💥 Breaking
 
 - **rest:** Deploy check `loom.rest.W005` names writable SQL connections with
-  enabled endpoints in FastAPI configurations. It reads the flags as written
-  and recognizes only the YAML booleans `readonly: true` and
-  `sql_endpoint.enabled: false`, or their safe defaults. FastAPI startup drops
-  both SQL endpoint `UserWarning`s and announces each mount with the existing
+  enabled endpoints in FastAPI configurations. It lists connection names in
+  sorted order and reads the flags as written. Only the YAML booleans
+  `readonly: true` and `sql_endpoint.enabled: false`, or their safe defaults,
+  rule out the finding. FastAPI startup drops both SQL endpoint `UserWarning`s
+  and announces each mount with the existing
   `loom.http.sql_endpoint_mounted` log record. `ResolvedAuth.roles_source_detail`
   is removed. Run `loom check --deploy` in any environment to see the finding.
 

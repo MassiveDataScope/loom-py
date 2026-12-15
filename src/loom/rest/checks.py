@@ -400,7 +400,9 @@ def _sql_endpoints_readonly(config: ConfigContext) -> Finding | None:
         return None
     connections = config.raw("sql.connections", {})
     declared = connections.items() if isinstance(connections, dict) else ()
-    writable = [f"sql.connections.{name}" for name, written in declared if _serves_writes(written)]
+    writable = sorted(
+        f"sql.connections.{name}" for name, written in declared if _serves_writes(written)
+    )
     if not writable:
         return None
     return Finding(
