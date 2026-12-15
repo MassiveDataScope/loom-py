@@ -1,9 +1,5 @@
 """``loom.config.W002``: an OTLP exporter set insecure for an endpoint that is not local."""
 
-from __future__ import annotations
-
-from typing import Any
-
 import pytest
 
 from loom.core.checks import CheckResult
@@ -35,21 +31,51 @@ class TestInsecureExporter:
             pytest.param(
                 {
                     "enabled": True,
+                    "config": {"insecure": True, "endpoint": "http://localhost:${oc.env:PORT}"},
+                },
+                id="a_local_host_with_a_placeholder_port",
+            ),
+            pytest.param(
+                {
+                    "enabled": True,
+                    "config": {"insecure": True, "endpoint": "http://localhost/${oc.env:PATH}"},
+                },
+                id="a_local_host_with_a_placeholder_path",
+            ),
+            pytest.param(
+                {"enabled": True, "config": {"insecure": True, "endpoint": "http://localhost:bad"}},
+                id="a_local_host_with_an_invalid_port",
+            ),
+            pytest.param(
+                {
+                    "enabled": True,
                     "config": {"insecure": "${oc.env:INSECURE}", "endpoint": _REMOTE},
                 },
                 id="a_placeholder_insecure",
             ),
+            pytest.param(
+                {"enabled": True, "config": {"insecure": 0, "endpoint": _REMOTE}},
+                id="insecure_written_as_zero",
+            ),
+            pytest.param(
+                {"enabled": 0, "config": {"insecure": True, "endpoint": _REMOTE}},
+                id="enabled_written_as_zero",
+            ),
         ],
     )
     def test_an_insecure_exporter_to_an_endpoint_not_local_is_reported(
-        self,
-        deploy_report: DeployReportFactory,
-        insecure_exporter_warning: CheckResult,
-        otel: dict[str, Any],
+        self, deploy_report: DeployReportFactory, otel: dict[str, object]
     ) -> None:
+        warning = make(
+            CheckResult,
+            id="loom.config.W002",
+            message="the OTLP exporter is set insecure for an endpoint that is not local.",
+            hint="write observability.otel.config.insecure: false, or export to a local collector.",
+        )
+
         report = deploy_report(ConfigContext.from_dict({"observability": {"otel": otel}}))
 
-        assert report.results == (insecure_exporter_warning,)
+        assert report.results == (warning,)
 
     @pytest.mark.parametrize(
         "otel",
@@ -59,7 +85,18 @@ class TestInsecureExporter:
                     "enabled": True,
                     "config": {"insecure": True, "endpoint": "http://localhost:4317"},
                 },
-                id="a_local_endpoint",
+                id="localhost",
+            ),
+            pytest.param(
+                {
+                    "enabled": True,
+                    "config": {"insecure": True, "endpoint": "http://127.0.0.1:4317"},
+                },
+                id="the_ipv4_loopback",
+            ),
+            pytest.param(
+                {"enabled": True, "config": {"insecure": True, "endpoint": "http://[::1]:4317"}},
+                id="the_ipv6_loopback",
             ),
             pytest.param({"enabled": True, "config": {"endpoint": _REMOTE}}, id="insecure_absent"),
             pytest.param({"enabled": True, "config": {"insecure": True}}, id="no_endpoint"),
@@ -74,7 +111,7 @@ class TestInsecureExporter:
         ],
     )
     def test_no_insecure_export_to_a_remote_endpoint_passes(
-        self, deploy_report: DeployReportFactory, otel: dict[str, Any]
+        self, deploy_report: DeployReportFactory, otel: dict[str, object]
     ) -> None:
         report = deploy_report(ConfigContext.from_dict({"observability": {"otel": otel}}))
 

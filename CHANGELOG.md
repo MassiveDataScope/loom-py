@@ -13,8 +13,10 @@
   start-up in deployed environments); `OtelConfig.validate` no longer emits a
   `UserWarning`. The check reads `observability.otel.enabled`,
   `observability.otel.config.insecure` and `observability.otel.config.endpoint`
-  as written: only the YAML boolean `false` or an absent key counts as off, and
-  a placeholder or unparsable endpoint counts as not local. An `OtelConfig`
+  as written: only the YAML boolean `false` or an absent key counts as off. An
+  endpoint counts as local only when it is a literal URL, with no placeholder
+  anywhere in it and a valid port, whose host is `localhost`, `127.0.0.1` or
+  `::1`; a placeholder or unparsable endpoint counts as not local. An `OtelConfig`
   built in code is no longer warned about. Silence it with
   `checks.silenced: [loom.config.W002]`.
 

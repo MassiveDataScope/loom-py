@@ -53,8 +53,12 @@ def _insecure_exporter(config: ConfigContext) -> Finding | None:
 
 
 def _is_local_endpoint(endpoint: object) -> bool:
+    written = str(endpoint)
+    if INTERPOLATION in written:
+        return False
     try:
-        host = urlparse(str(endpoint)).hostname
+        url = urlparse(written)
+        host, _port = url.hostname, url.port
     except ValueError:
         return False
     return host in _LOCAL_HOSTS
