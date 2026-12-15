@@ -207,8 +207,6 @@ class ModelKeys:
                 type has no canonical form.
             ConfigError: If it names a field the store fills.
         """
-        from loom.core.config.errors import ConfigError
-
         key = getattr(model, "__business_key__", None)
         if key is None:
             return None
@@ -221,6 +219,8 @@ class ModelKeys:
             if info is None:
                 raise InvalidValue(f"{prefix} names unknown column {name!r}")
             if info.field.is_store_filled:
+                from loom.core.config.errors import ConfigError
+
                 raise ConfigError(
                     f"{model.__name__}.{name} is in __business_key__, but the store fills it "
                     "(server_default, server_onupdate or autoincrement), so the key is unknown "

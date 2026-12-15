@@ -24,6 +24,7 @@ from loom.core.environment import Environment, select_config_sources
 from loom.core.job.config import JobShutdown
 from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
 from loom.core.log_names import LogField
+from loom.core.model.introspection import ModelKeys
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -275,10 +276,13 @@ class Project:
                 invalid, a REST declaration start-up would refuse, an entry of
                 ``observability.execution_observers`` is not an execution
                 observer, or the section of a discovered ``ConfiguredInstaller``
-                is missing or invalid, as at start-up.
+                is missing or invalid, as at start-up, or a discovered model's
+                business key names a store-filled field.
         """
         report = self.check_run.run(CheckScope.declared_by(self.config, excluded=excluded))
         self.discovered.check_installers(self.config)
+        for model in self.discovered.models:
+            ModelKeys.business_key(model)
         JobShutdown.check_written(self.config)
         check_written_execution_observers(self.config)
         return report

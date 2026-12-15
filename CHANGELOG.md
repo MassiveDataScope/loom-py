@@ -1292,10 +1292,12 @@
   - `scalar_column_annotations(model)` → `ModelDeclaration(model).scalar_column_annotations()`
   - Import `Annotation` from `loom.core.model.inference` and `ModelDeclaration` from `loom.core.model`.
 
-- **model:** A `__business_key__` that includes a field the store fills
-  (`server_default`, `server_onupdate` or `autoincrement`) is refused with
-  `ConfigError` for every model, not only for one that derives its id. Let the
-  application set the value: `ColumnField(default=<function>)`.
+- **model:** Loom validates `__business_key__` when the model declaration resolves.
+  `loom check --deploy` retries discovered declarations that were deferred.
+  A key field the store fills (`server_default`, `server_onupdate` or
+  `autoincrement`) raises `ConfigError`. An unknown field before a store-filled
+  field in a derived composite key now raises `InvalidValue` for the unknown
+  field. Let the application set the value with `ColumnField(default=<function>)`.
 
 - **model (keys):** A derived companion field cannot declare `server_onupdate`. Derived-key validation raises `InvalidValue` with "`<Model>.<field>: a derived field cannot declare server_onupdate`".
 

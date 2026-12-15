@@ -66,7 +66,7 @@ class LoomStructMeta(msgspec.StructMeta):
     Each intercepted attribute is replaced with ``UNSET`` as its default,
     and the type annotation is widened to ``T | UnsetType`` so that
     ``omit_defaults=True`` strips unloaded fields from serialisation output.
-    Column declarations with forward references are validated when read.
+    Column and key declarations are validated once their references resolve.
     """
 
     def __new__(
@@ -133,6 +133,8 @@ class LoomStructMeta(msgspec.StructMeta):
         struct_cls.__loom_column_names__ = ColumnNames(struct_cls)
         with suppress(NameError):
             ModelDeclaration.column_sources(struct_cls)
+            with suppress(LookupError):
+                ModelKeys.business_key(struct_cls)
         return struct_cls
 
     @property
