@@ -9,18 +9,34 @@ import pytest
 
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
-_LOADER_WITHOUT_ANYIO = """
+_AI_SECTION_WITHOUT_ANYIO = """
 import sys
+from pathlib import Path
 
 import pytest
 
 sys.modules["anyio"] = None
 
-from loom.composition.ai_loader import ai_island
+from loom.composition._ai import AiWiring, MarkerDeclarations
+from loom.core.config import ConfigContext
+from loom.core.di import LoomContainer
+from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.plugins.optional import MissingExtraError
+from loom.core.use_case.registry import UseCaseRegistry
+
+analysis = LoomContainer().graph.analyse([], ())
+declared = MarkerDeclarations.from_analysis(analysis, UseCaseCompiler(), UseCaseRegistry.build([]))
 
 with pytest.raises(MissingExtraError, match="ai-pydantic"):
-    ai_island()
+    AiWiring.build(
+        ConfigContext.from_dict({"ai": {"engine": "pydantic"}}),
+        kernel=None,
+        sql_cfg=None,
+        code_path=Path("."),
+        agent_specs=(),
+        declared=declared,
+        installed=None,
+    )
 """
 
 _MARKER_WITHOUT_ANYIO = """
@@ -58,7 +74,7 @@ with pytest.raises(MissingExtraError, match="ai-pydantic"):
 class TestAiLoader:
     @pytest.mark.parametrize(
         "script",
-        [_LOADER_WITHOUT_ANYIO, _MARKER_WITHOUT_ANYIO],
+        [_AI_SECTION_WITHOUT_ANYIO, _MARKER_WITHOUT_ANYIO],
         ids=["ai-section", "declared-marker"],
     )
     def test_without_anyio_the_ai_extra_is_named(self, script: str) -> None:
