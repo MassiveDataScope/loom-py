@@ -330,6 +330,7 @@ configuration select a mechanism bound by an installer.
 |---|---|
 | `loom.rest.E001` | Neither a literal `app.rest.auth.jwt` mapping nor the literal `app.rest.auth.custom: true` is set: the API authenticates nobody. A placeholder `jwt` fails, since it may resolve to null. |
 | `loom.rest.W001` | `app.rest.docs_url`, `redoc_url` or `openapi_url` is not `null`: the schema is published. |
+| `loom.config.W002` | `observability.otel.enabled` and `observability.otel.config.insecure` are each neither absent nor the literal `false`, and `observability.otel.config.endpoint` is present and non-null and is not a literal URL whose host is `localhost`, `127.0.0.1` or `::1`: the OTLP exporter is insecure for an endpoint that is not local. A placeholder in the endpoint counts as not local. |
 | `loom.logger.E001` | `observability.log.format` is not `lambda`, `json` or `text`. |
 | `loom.logger.E002` | `observability.log.level` or `named_levels` values are not a log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`, in capitals); one finding names every one. |
 

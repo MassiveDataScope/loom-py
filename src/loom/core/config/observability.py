@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Mapping
 from enum import StrEnum
-from urllib.parse import urlparse
 
 import msgspec
 
@@ -14,7 +12,6 @@ from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap
 
 _V1_LOGS_SUFFIX = "/v1/logs"
-_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 DEFAULT_SERVICE_NAME = "loom"
 """The Resource's ``service.name`` when neither the configuration nor the application names one."""
@@ -30,10 +27,6 @@ SAMPLERS: frozenset[str] = frozenset(
     }
 )
 """Sampler names accepted by :attr:`OtelConfig.sampler`."""
-
-
-def _is_local_endpoint(endpoint: str) -> bool:
-    return (urlparse(endpoint).hostname or "") in _LOCAL_HOSTS
 
 
 class OtelLogVariable(StrEnum):
@@ -145,17 +138,6 @@ class OtelConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):
             raise ConfigError("observability.otel_config.sampler_ratio must be within [0.0, 1.0].")
         if self.max_span_links < 1:
             raise ConfigError("observability.otel_config.max_span_links must be >= 1.")
-        if (
-            self.insecure
-            and self.endpoint is not None
-            and not _is_local_endpoint(str(self.endpoint))
-        ):
-            warnings.warn(
-                f"OtelConfig.insecure=True on non-local endpoint {self.endpoint!r}."
-                " Set insecure=False for production deployments.",
-                UserWarning,
-                stacklevel=2,
-            )
 
 
 __all__ = ["SAMPLERS", "OtelConfig"]
