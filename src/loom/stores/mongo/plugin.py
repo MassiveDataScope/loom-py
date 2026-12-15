@@ -123,7 +123,7 @@ class MongoStorePlugin:
             mongo_cfg,
             pool=MongoRepositoryPool(size=pool.size + pool.max_overflow, timeout=pool.timeout_s),
         )
-        client = build_async_mongo_client(
+        client = self.build_client(
             client_cfg,
             tz_aware=True,
             minPoolSize=0,
@@ -147,6 +147,14 @@ class MongoStorePlugin:
             prepare_models=self._prepare_models,
             readiness=binding.readiness,
         )
+
+    def build_client(self, config: MongoRepositoryConfig, **options: Any) -> AsyncMongoClient[Any]:
+        """Create the async client from the store's resolved config and driver options.
+
+        A registered subclass can supply the client shared by the store's
+        repositories, unit of work, readiness probe, and lifespan.
+        """
+        return build_async_mongo_client(config, **options)
 
     @staticmethod
     def _prepare_models(models: Sequence[type[BaseModel]]) -> None:
