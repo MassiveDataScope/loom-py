@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from loom.core.authz import Scope
+from loom.testing import make
 
 ROOT = Scope.root()
 T = Scope.from_segments("T")
@@ -27,6 +28,18 @@ class TestScope:
     @pytest.mark.parametrize(("outer", "inner", "expected"), PAIRS, ids=lambda v: str(v))
     def test_coverage_truth_table(self, outer: Scope, inner: Scope, expected: bool) -> None:
         assert outer.covers(inner) is expected
+
+    @pytest.mark.parametrize(
+        ("scopes", "expected"),
+        [((), False), ((TXY, TZ), False), ((TX, TX), False), ((TZ, T), True), ((ROOT,), True)],
+        ids=["empty", "sibling-or-descendant", "duplicate-equals", "ancestor", "root"],
+    )
+    def test_is_below_any(self, scopes: tuple[Scope, ...], expected: bool) -> None:
+        scope = make(Scope, path=TX.path)
+
+        below = scope.is_below_any(scopes)
+
+        assert below is expected
 
     def test_child_extends_the_path(self) -> None:
         assert T.child("x", "y") == TXY

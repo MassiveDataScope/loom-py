@@ -16,9 +16,12 @@ from loom.core.authz import (
     Scope,
     evaluate,
 )
+from loom.testing import make
 
 ADA_VIEWER = Grant("ada", "viewer", Scope.from_segments("T"))
 BOB_ADMIN = Grant("bob", "admin", Scope.root())
+EXPIRY = datetime(2030, 1, 1, tzinfo=UTC)
+TICK = timedelta(microseconds=1)
 
 
 class TestGrant:
@@ -50,6 +53,26 @@ class TestGrant:
 
     def test_expiry_defaults_to_never(self) -> None:
         assert ADA_VIEWER.expires_at is None
+
+    @pytest.mark.parametrize(
+        ("expires_at", "now", "expected"),
+        [
+            (None, None, True),
+            (EXPIRY, EXPIRY - TICK, True),
+            (EXPIRY, EXPIRY, False),
+            (EXPIRY, EXPIRY + TICK, False),
+            (EXPIRY, None, False),
+        ],
+        ids=["never-expires", "before-expiry", "at-expiry", "after-expiry", "missing-now"],
+    )
+    def test_is_alive(
+        self, expires_at: datetime | None, now: datetime | None, expected: bool
+    ) -> None:
+        grant = make(Grant, expires_at=expires_at)
+
+        alive = grant.is_alive(now)
+
+        assert alive is expected
 
     def test_expiry_takes_part_in_equality_and_hashing(self) -> None:
         utc = datetime(2030, 1, 1, 12, tzinfo=UTC)
