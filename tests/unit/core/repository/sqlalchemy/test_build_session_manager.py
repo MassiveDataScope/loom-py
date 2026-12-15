@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.pool import NullPool
 
 from loom.core.model.redaction import Dsn
@@ -17,6 +18,7 @@ from loom.core.stores.profile import (
     PoolDefaults,
     RuntimeProfile,
 )
+from loom.core.tracing.context import active_trace_id
 from loom.stores.sqlalchemy.session_manager import SessionManager
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
@@ -128,3 +130,13 @@ class TestBuildSessionManager:
             assert type(_pool_of(manager)) is NullPool
         finally:
             await manager.close()
+
+
+class TestTraceIdInjection:
+    async def test_a_statement_inside_a_trace_carries_its_id(
+        self, bulk_session_manager: SessionManager, statements: list[str]
+    ) -> None:
+        async with bulk_session_manager.engine.connect() as connection:
+            with active_trace_id("review-42"):
+                await connection.execute(text("SELECT 1"))
+        assert statements == ["/* trace_id=review-42 */ SELECT 1"]
