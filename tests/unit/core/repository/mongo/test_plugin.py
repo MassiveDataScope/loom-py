@@ -26,6 +26,7 @@ from loom.stores.mongo.event import MongoEvent, MongoKey
 from loom.stores.mongo.plugin import MongoStorePlugin
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
+from loom.testing import make
 from tests.helpers.persistence import build_backend, catalog_of
 
 from ._fake import FakeClientMongoStorePlugin, FakeMongoClient
@@ -146,6 +147,7 @@ class TestMongoClientOptions:
             (SERVER_PROFILE, 10, 10000),
             (WORKER_PROFILE, 2, 30000),
         ],
+        ids=["server", "worker"],
     )
     def test_client_uses_profile_pool(
         self,
@@ -236,7 +238,7 @@ class TestMongoClientOptions:
         with pytest.raises(ConfigError, match="transactoins"):
             _wiring(client, section)
 
-    @pytest.mark.parametrize("transactions", [False, True])
+    @pytest.mark.parametrize("transactions", [False, True], ids=["plain", "transactional"])
     def test_build_logs_the_unit_of_work_mode(
         self, caplog: pytest.LogCaptureFixture, transactions: bool
     ) -> None:
@@ -344,7 +346,10 @@ class TestMongoStoreUnitOfWork:
         assert wiring.uow_factory is not None
         coordinator = OrderedCommits({_AUDIT: wiring.uow_factory})
 
-        async with InvocationScope.open(coordinator) as scope, scope.frame(Frame(_AUDIT)):
+        async with (
+            InvocationScope.open(coordinator) as scope,
+            scope.frame(make(Frame, primary=_AUDIT)),
+        ):
             await container.resolve(Creatable[Article]).create(ArticleCreate(slug="a", title="A"))
             active = container.resolve((MongoSessions, _AUDIT)).active_session
 

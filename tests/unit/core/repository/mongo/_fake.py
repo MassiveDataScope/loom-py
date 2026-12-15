@@ -14,11 +14,12 @@ import asyncio
 import re
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
-from typing import Any, cast, override
+from typing import Any, cast
 
 from pymongo import AsyncMongoClient
 from pymongo.errors import BulkWriteError, DuplicateKeyError
 from pymongo.results import DeleteResult, InsertManyResult, InsertOneResult
+from typing_extensions import override
 
 from loom.stores.mongo.plugin import MongoRepositoryConfig, MongoStorePlugin
 
