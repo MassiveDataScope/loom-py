@@ -7,6 +7,10 @@ from typing import Any
 
 import pytest
 
+from loom.core.checks import CheckResult
+from loom.core.config.checks import INSECURE_EXPORTER_CHECK
+from loom.testing import make
+
 
 @pytest.fixture(autouse=True)
 def _isolate_builtin_resolvers(clear_builtin_resolvers: None) -> None:
@@ -42,3 +46,13 @@ def cloud_including_config(cloud_malformed_placeholder_config: str, tmp_path: Pa
 def cloud_invalid_utf8_config(memfs: Any) -> str:
     memfs.pipe("invalid.yaml", b"secret: \xffCLOUDCANARY\n")
     return "memory://invalid.yaml"
+
+
+@pytest.fixture
+def insecure_exporter_warning() -> CheckResult:
+    return make(
+        CheckResult,
+        id=INSECURE_EXPORTER_CHECK,
+        message="the OTLP exporter is set insecure for an endpoint that is not local.",
+        hint="write observability.otel.config.insecure: false, or export to a local collector.",
+    )

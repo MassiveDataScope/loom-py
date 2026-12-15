@@ -8,6 +8,16 @@
   section or declaring an `Agent()` or `Mcp()` marker raises
   `MissingExtraError` naming `ai-pydantic` in place of `ModuleNotFoundError`.
 
+- **core:** An OTLP exporter set insecure for an endpoint that is not local is
+  reported by the deploy check `loom.config.W002` (`loom check --deploy` and
+  start-up in deployed environments); `OtelConfig.validate` no longer emits a
+  `UserWarning`. The check reads `observability.otel.enabled`,
+  `observability.otel.config.insecure` and `observability.otel.config.endpoint`
+  as written: only the YAML boolean `false` or an absent key counts as off, and
+  a placeholder or unparsable endpoint counts as not local. An `OtelConfig`
+  built in code is no longer warned about. Silence it with
+  `checks.silenced: [loom.config.W002]`.
+
 - **core:** Configuration parse errors omit parser messages, file text, and
   malformed placeholder keys. Marked YAML errors report line and column.
   Decoded cloud YAML is absent from traceback locals on parse failure.
