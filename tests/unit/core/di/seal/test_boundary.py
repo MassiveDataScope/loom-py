@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Callable
+from operator import methodcaller
 
 import pytest
 
@@ -17,14 +18,10 @@ from loom.core.use_case.factory import UseCaseFactory, main_repository
 from tests.unit.core.di.seal.doubles import AcmeBoundLedger, AcmeLateLedger
 
 _REGISTERS: dict[str, Callable[[LoomContainer], None]] = {
-    "register": lambda container: container.register(AcmeBoundLedger, AcmeLateLedger),
-    "register_default": lambda container: container.register_default(
-        AcmeBoundLedger, AcmeLateLedger
-    ),
-    "register_instance": lambda container: container.register_instance(
-        AcmeBoundLedger, AcmeLateLedger()
-    ),
-    "register_repo": lambda container: container.register_repo(AcmeBoundLedger, AcmeLateLedger),
+    "register": methodcaller("register", AcmeBoundLedger, AcmeLateLedger),
+    "register_default": methodcaller("register_default", AcmeBoundLedger, AcmeLateLedger),
+    "register_instance": methodcaller("register_instance", AcmeBoundLedger, AcmeLateLedger()),
+    "register_repo": methodcaller("register_repo", AcmeBoundLedger, AcmeLateLedger),
 }
 
 
@@ -76,10 +73,10 @@ class _AcmeResolver:
 
 
 _KIND_CHANGES: dict[str, Callable[[ExecutionKinds], None]] = {
-    "declare_type": lambda kinds: kinds.declare_type(_AcmeMarker, _ACME),
-    "declare_origin": lambda kinds: kinds.declare_origin(list, _ACME),
-    "refuse": lambda kinds: kinds.refuse(_AcmeMarker, "acme declares an input"),
-    "register": lambda kinds: kinds.register(_ACME, _AcmeResolver()),
+    "declare_type": methodcaller("declare_type", _AcmeMarker, _ACME),
+    "declare_origin": methodcaller("declare_origin", list, _ACME),
+    "refuse": methodcaller("refuse", _AcmeMarker, "acme declares an input"),
+    "register": methodcaller("register", _ACME, _AcmeResolver()),
 }
 
 

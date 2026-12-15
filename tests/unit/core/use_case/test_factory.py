@@ -176,7 +176,7 @@ class TestUseCaseFactoryBuild:
     def test_build_resolves_repo_for_model(self) -> None:
         repo = FakeProductRepo()
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        container.register(FakeProductRepo, lambda: repo, scope=Scope.APPLICATION)
+        container.register_instance(FakeProductRepo, repo)
         container.register_repo(AcmeProduct, FakeProductRepo)
 
         factory = UseCaseFactory(container)
@@ -187,8 +187,8 @@ class TestUseCaseFactoryBuild:
         repo = FakeProductRepo()
         email = FakeEmailService()
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        container.register(FakeProductRepo, lambda: repo, scope=Scope.APPLICATION)
-        container.register(IEmailService, lambda: email, scope=Scope.REQUEST)
+        container.register_instance(FakeProductRepo, repo)
+        container.register_instance(IEmailService, email)
         container.register_repo(AcmeProduct, FakeProductRepo)
 
         factory = UseCaseFactory(container)
@@ -199,7 +199,7 @@ class TestUseCaseFactoryBuild:
     def test_build_auto_infers_main_repo_from_use_case_generic(self) -> None:
         repo = FakeProductRepo()
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        container.register(FakeProductRepo, lambda: repo, scope=Scope.APPLICATION)
+        container.register_instance(FakeProductRepo, repo)
         container.register_repo(AcmeProduct, FakeProductRepo)
 
         factory = UseCaseFactory(container)
@@ -211,7 +211,7 @@ class TestUseCaseFactoryBuild:
     ) -> None:
         repo = FakeProductRepo()
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        container.register(FakeProductRepo, lambda: repo, scope=Scope.APPLICATION)
+        container.register_instance(FakeProductRepo, repo)
         container.register_repo(AcmeProduct, FakeProductRepo)
 
         factory = UseCaseFactory(container)
@@ -221,7 +221,7 @@ class TestUseCaseFactoryBuild:
     def test_build_auto_infers_main_repo_with_explicit_contract(self) -> None:
         repo = FakeTaskViewRepo()
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        container.register(TaskViewRepo, lambda: repo, scope=Scope.APPLICATION)
+        container.register_instance(TaskViewRepo, repo)
         container.register_repo(TaskView, TaskViewRepo)
 
         factory = UseCaseFactory(container)
@@ -271,7 +271,7 @@ class TestUseCaseFactoryCapabilities:
     def test_parametrised_capability_key_is_a_dependency(self) -> None:
         listing = FakeProductListing()
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        container.register(Listable[AcmeProduct], lambda: listing, scope=Scope.APPLICATION)
+        container.register_instance(Listable[AcmeProduct], listing)
         factory = UseCaseFactory(container)
 
         uc = factory.build(ListingUseCase)
@@ -346,11 +346,9 @@ class TestUseCaseFactoryMainRepository:
     def test_build_with_a_capability_contract_still_resolves_through_the_repo_mapping(self) -> None:
         repo = FakeProductRepo()
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        container.register(FakeProductRepo, lambda: repo, scope=Scope.APPLICATION)
+        container.register_instance(FakeProductRepo, repo)
         container.register_repo(AcmeProduct, FakeProductRepo)
-        container.register(
-            Listable[AcmeProduct], lambda: FakeProductRepo(), scope=Scope.APPLICATION
-        )
+        container.register(Listable[AcmeProduct], FakeProductRepo, scope=Scope.APPLICATION)
 
         uc = UseCaseFactory(container).build(ListProductsUseCase)
 
