@@ -4,9 +4,9 @@
 
 ## 💥 Breaking
 
-- **composition:** Declaring an `Agent()` or `Mcp()` marker when `anyio` is
-  unavailable raises `MissingExtraError` naming `ai-pydantic` in place of
-  `ModuleNotFoundError`.
+- **composition:** When `anyio` is unavailable, composing with an `ai:`
+  section or declaring an `Agent()` or `Mcp()` marker raises
+  `MissingExtraError` naming `ai-pydantic` in place of `ModuleNotFoundError`.
 
 - **core:** Configuration parse errors omit parser messages, file text, and
   malformed placeholder keys. Marked YAML errors report line and column.

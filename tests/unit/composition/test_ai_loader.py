@@ -1,13 +1,29 @@
-"""Verify the optional AI dependency error from a declared marker."""
+"""Verify the optional AI dependency error from the AI loader and a declared marker."""
 
 import os
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
-_MISSING_ANYIO = """
+_LOADER_WITHOUT_ANYIO = """
+import sys
+
+import pytest
+
+sys.modules["anyio"] = None
+
+from loom.composition.ai_loader import ai_island
+from loom.core.plugins.optional import MissingExtraError
+
+with pytest.raises(MissingExtraError, match="ai-pydantic"):
+    ai_island()
+"""
+
+_MARKER_WITHOUT_ANYIO = """
 import sys
 
 import pytest
@@ -40,9 +56,14 @@ with pytest.raises(MissingExtraError, match="ai-pydantic"):
 
 
 class TestAiLoader:
-    def test_a_marker_without_anyio_names_the_ai_extra(self) -> None:
+    @pytest.mark.parametrize(
+        "script",
+        [_LOADER_WITHOUT_ANYIO, _MARKER_WITHOUT_ANYIO],
+        ids=["ai-section", "declared-marker"],
+    )
+    def test_without_anyio_the_ai_extra_is_named(self, script: str) -> None:
         result = subprocess.run(
-            [sys.executable, "-c", _MISSING_ANYIO],
+            [sys.executable, "-c", script],
             capture_output=True,
             text=True,
             check=False,
