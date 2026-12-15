@@ -298,7 +298,8 @@ and in this order:
       environment `pypi`.
 
 Without them the loom-devtools uploads fail on every push. loom-kernel is
-published all the same: its jobs never wait for loom-devtools.
+published all the same: which loom-kernel a run releases, and whether its jobs
+run, never depends on loom-devtools.
 
 ### Order of the merges
 
@@ -334,26 +335,34 @@ push to `master`; both jobs are in `gate`:
 `.github/workflows/release.yml`, on every push to `master` or `release/**`,
 with one upload per job, as `pypa/gh-action-pypi-publish` asks:
 
-- `release` picks the tag to publish, if any, and sets `has_devtools`: whether
-  that tag, or the pushed commit when there is none, holds
-  `devtools/pyproject.toml`. A tag already on GitHub is published again until
-  PyPI has the wheel and the sdist of loom-kernel and, when the tag holds
-  devtools/, of loom-devtools.
-- `build` builds loom-kernel alone into `dist/kernel`, as before devtools:
-  nothing of loom-devtools can hold a loom-kernel release back. A release
-  refuses a distribution without the tag's version.
-- `devtools-index`, only with `has_devtools`, is the job of CI above on the tag
-  or the commit.
+- `release` picks the loom-kernel release to publish, `tag`, from loom-kernel
+  alone: the tag release-please created or, failing that, the last release in
+  the history while PyPI lacks its loom-kernel wheel or sdist. When that tag
+  holds devtools/ and PyPI lacks its loom-devtools, it is also `devtools_tag`,
+  even after loom-kernel is complete there and `tag` is empty. A PyPI that does
+  not answer about loom-devtools leaves `devtools_tag` empty with a warning and
+  never fails the run; one that does not answer about loom-kernel fails it, as
+  before. `has_devtools` says whether the run builds loom-devtools: for
+  `devtools_tag` or, in a push that releases nothing, from a commit that holds
+  devtools/.
+- `build` builds loom-kernel alone into `dist/kernel`, as before devtools. A
+  release refuses a distribution without the tag's version.
+- `devtools-index`, only with `has_devtools`, is the job of CI above, on
+  `devtools_tag` or else the pushed commit.
 - `build-devtools`, only with `has_devtools`, builds the index and
-  loom-devtools into `dist/devtools`, and refuses it unless it carries the
-  version `build` gave loom-kernel.
+  loom-devtools of that same ref into `dist/devtools`. It refuses a release
+  without the version of `devtools_tag`, and a dev build without the version
+  `build` gave loom-kernel.
 - `released-guard` compares the loom-kernel wheel with the previous release.
-- `publish` uploads loom-kernel to PyPI. `publish-devtools` uploads
-  loom-devtools after it, since its pin needs loom-kernel on the index; when it
-  fails, loom-kernel stays published, and a re-run of the job or the next push,
-  which finds loom-devtools missing on PyPI, finishes it.
+- `publish` uploads loom-kernel to PyPI. `publish-devtools` uploads the
+  loom-devtools of `devtools_tag` once its loom-kernel is on PyPI: uploaded by
+  `publish` in the same run, or already there. When it fails, loom-kernel stays
+  published, and a re-run of the job or the next push, which finds
+  loom-devtools missing on PyPI, finishes it; meanwhile every push still ships
+  its loom-kernel dev build.
 - `dev-publish` and `dev-publish-devtools` do the same on TestPyPI with a dev
-  build.
+  build. A run that finishes a loom-devtools release ships no loom-devtools
+  dev build.
 
 Every build job hashes what it uploads as an artifact and hands the
 `sha256sum` lines to the upload jobs as a job output, outside the artifact.

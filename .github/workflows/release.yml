@@ -5,8 +5,9 @@ name: release
 # last tag, and its CHANGELOG.md entry. Merging that pull request creates the
 # vX.Y.Z tag and the GitHub release, and the jobs below publish that tag to PyPI.
 # A tag that holds devtools/ publishes loom-devtools too, under the same
-# version, in jobs of its own that wait for loom-kernel's upload and never hold
-# it back.
+# version, in jobs of its own that wait for loom-kernel's upload. Which release
+# loom-kernel publishes, and whether it publishes at all, never depends on
+# loom-devtools.
 # Any other push to master publishes a dev build to TestPyPI: the commit of the
 # latest push, because a push waiting behind a running release replaces the one
 # waiting before it. Every upload lives in this file: PyPI's and TestPyPI's
@@ -82,14 +83,17 @@ jobs:
           manifest-file: .release-please-manifest.json
 
   # The release this run publishes: the tag release-please just created or,
-  # failing that, the last release in this commit's history if PyPI lacks the
-  # wheel or the sdist of one of its projects. A re-run, or any later push, so
-  # finishes a release whose run failed or was replaced in the queue, including
-  # one that published loom-kernel and failed on loom-devtools.
+  # failing that, the last release in this commit's history if PyPI lacks its
+  # wheel or its sdist. A re-run, or any later push, so finishes a release whose run
+  # failed or was replaced in the queue.
   #
-  # has_devtools says whether the ref this run builds, the tag or else the
-  # commit, holds loom-devtools. Releases cut before it entered the repository
-  # hold only loom-kernel, and their run asks, builds and uploads nothing else.
+  # loom-kernel alone decides that tag, so loom-devtools never holds it back.
+  # devtools_tag is the release whose loom-devtools this run publishes: the same
+  # tag when it holds devtools/ and PyPI lacks that loom-devtools, including a
+  # release whose loom-kernel is already complete there. A PyPI that cannot say
+  # leaves it for a later run, with a warning. has_devtools says whether this
+  # run builds loom-devtools at all: for devtools_tag or, in a push that
+  # releases nothing, as a dev build of a commit that holds devtools/.
   release:
     needs: release-please
     runs-on: ubuntu-latest
@@ -99,6 +103,8 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      devtools_tag: ${{ steps.tag.outputs.devtools_tag }}
+      devtools_version: ${{ steps.tag.outputs.devtools_version }}
       has_devtools: ${{ steps.tag.outputs.has_devtools }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
@@ -122,43 +128,65 @@ jobs:
             }
             git cat-file -e "$1:devtools/pyproject.toml" 2>/dev/null
           }
+          # complete, missing, or what kept PyPI from saying which.
+          pypi_state() {
+            local files="$RUNNER_TEMP/pypi-$1.json" status
+            status="$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o "$files" -w '%{http_code}' "${PYPI}/$1/$2/json")" || {
+              echo "PyPI could not be reached"
+              return
+            }
+            case "$status" in
+              200)
+                if jq -e '[.urls[].packagetype] | (index("bdist_wheel") != null and index("sdist") != null)' "$files" > /dev/null; then
+                  echo complete
+                else
+                  echo missing
+                fi
+                ;;
+              404) echo missing ;;
+              *) echo "PyPI answered $status" ;;
+            esac
+          }
           tag="$CREATED"
           if [ -z "$tag" ]; then
             tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)"
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag=""
           fi
+          devtools_tag=""
+          if [ -n "$tag" ] && holds_devtools "$tag"; then
+            devtools_tag="$tag"
+          fi
           if [ -n "$tag" ] && [ -z "$CREATED" ]; then
-            projects=(loom-kernel)
-            if holds_devtools "$tag"; then
-              projects+=(loom-devtools)
-            fi
-            missing=""
-            files="$RUNNER_TEMP/pypi-release.json"
-            for project in "${projects[@]}"; do
-              status="$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o "$files" -w '%{http_code}' "${PYPI}/${project}/${tag#v}/json")"
-              case "$status" in
-                200)
-                  if ! jq -e '[.urls[].packagetype] | (index("bdist_wheel") != null and index("sdist") != null)' "$files" > /dev/null; then
-                    echo "$project $tag is on PyPI without its wheel or sdist: this run uploads what is missing"
-                    missing="$missing $project"
-                  fi
+            release="$tag"
+            kernel="$(pypi_state loom-kernel "${release#v}")"
+            case "$kernel" in
+              complete) tag="" ;;
+              missing) echo "loom-kernel $release lacks its wheel or sdist on PyPI: this run uploads what is missing" ;;
+              *) echo "::error::$kernel for loom-kernel ${release#v}"; exit 1 ;;
+            esac
+            if [ -n "$devtools_tag" ]; then
+              devtools="$(pypi_state loom-devtools "${release#v}")"
+              case "$devtools" in
+                complete) devtools_tag="" ;;
+                missing) echo "loom-devtools $release lacks its wheel or sdist on PyPI: this run uploads what is missing" ;;
+                *)
+                  echo "::warning::$devtools for loom-devtools ${release#v}: a later run publishes it"
+                  devtools_tag=""
                   ;;
-                404)
-                  echo "$project $tag is released on GitHub but not on PyPI: this run publishes it"
-                  missing="$missing $project"
-                  ;;
-                *) echo "::error::PyPI answered $status for $project ${tag#v}"; exit 1 ;;
               esac
-            done
-            [ -n "$missing" ] || tag=""
+            fi
           fi
           has_devtools=false
-          if holds_devtools "${tag:-$GITHUB_SHA}"; then
+          if [ -n "$devtools_tag" ]; then
+            has_devtools=true
+          elif [ -z "$tag" ] && holds_devtools "$GITHUB_SHA"; then
             has_devtools=true
           fi
           {
             echo "tag=$tag"
             echo "version=${tag#v}"
+            echo "devtools_tag=$devtools_tag"
+            echo "devtools_version=${devtools_tag#v}"
             echo "has_devtools=$has_devtools"
           } >> "$GITHUB_OUTPUT"
 
@@ -176,7 +204,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
-          ref: ${{ needs.release.outputs.tag || github.sha }}
+          ref: ${{ needs.release.outputs.devtools_tag || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -274,9 +302,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # loom-devtools, for a ref that holds it: the loom-kernel wheel of the same
-  # ref gives the index its version, and loom-devtools must carry the version of
-  # the loom-kernel that build shipped, which for a release is the tag's.
+  # loom-devtools, of devtools_tag or else of the pushed commit: the loom-kernel
+  # wheel of the same ref gives the index its version. A release must carry the
+  # version of its tag; a dev build, the version build gave loom-kernel.
   build-devtools:
     needs: [release, build, devtools-index]
     if: ${{ needs.release.outputs.has_devtools == 'true' }}
@@ -287,11 +315,12 @@ jobs:
     outputs:
       sha256sums: ${{ steps.built.outputs.sha256sums }}
     env:
+      DEVTOOLS_VERSION: ${{ needs.release.outputs.devtools_version }}
       KERNEL_VERSION: ${{ needs.build.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
-          ref: ${{ needs.release.outputs.tag || github.sha }}
+          ref: ${{ needs.release.outputs.devtools_tag || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -320,11 +349,12 @@ jobs:
             exit 1
           fi
 
-      - name: Require the version of the loom-kernel build
+      - name: Require the version of the release or of the loom-kernel build
         run: |
           set -euo pipefail
-          if [ ! -f "dist/devtools/loom_devtools-${KERNEL_VERSION}-py3-none-any.whl" ]; then
-            echo "::error::loom-devtools does not carry the loom-kernel version ${KERNEL_VERSION}"
+          expected="${DEVTOOLS_VERSION:-$KERNEL_VERSION}"
+          if [ ! -f "dist/devtools/loom_devtools-${expected}-py3-none-any.whl" ]; then
+            echo "::error::loom-devtools does not carry version ${expected}"
             ls -1 dist/devtools
             exit 1
           fi
@@ -432,11 +462,17 @@ jobs:
           skip-existing: true
 
   # loom-devtools pins loom-kernel, so it uploads only once loom-kernel is on
-  # PyPI. A failed upload here leaves loom-kernel published: a re-run of this
-  # job, or the next push, which finds loom-devtools missing, finishes it.
+  # PyPI: published by this run, or already there when this run releases no
+  # loom-kernel (release only names a devtools_tag whose loom-kernel is
+  # complete or uploads in the same run). A failed upload here leaves
+  # loom-kernel published: a re-run of this job, or the next push, which finds
+  # loom-devtools missing, finishes it.
   publish-devtools:
     needs: [release, build-devtools, publish]
-    if: ${{ needs.release.outputs.tag != '' && needs.release.outputs.has_devtools == 'true' }}
+    if: >-
+      ${{ !cancelled() && needs.release.outputs.devtools_tag != ''
+      && needs.build-devtools.result == 'success'
+      && (needs.publish.result == 'success' || needs.release.outputs.tag == '') }}
     runs-on: ubuntu-latest
     environment: pypi
     timeout-minutes: 10
@@ -538,10 +574,13 @@ jobs:
           echo "## Dev build [loom-kernel ${VERSION}](${url}) on TestPyPI" >> "$GITHUB_STEP_SUMMARY"
 
   # The loom-devtools dev build, after the loom-kernel one it pins and with its
-  # version, which build-devtools checked.
+  # version, which build-devtools checked. A run that finishes a loom-devtools
+  # release builds that release instead, and ships no dev build of it.
   dev-publish-devtools:
     needs: [release, build, build-devtools, dev-publish]
-    if: ${{ needs.dev-publish.outputs.ship == 'true' && needs.release.outputs.has_devtools == 'true' }}
+    if: >-
+      ${{ needs.dev-publish.outputs.ship == 'true' && needs.release.outputs.has_devtools == 'true'
+      && needs.release.outputs.devtools_tag == '' }}
     runs-on: ubuntu-latest
     environment: testpypi
     timeout-minutes: 10

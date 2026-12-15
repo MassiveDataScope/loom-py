@@ -245,35 +245,84 @@ class TestARunKnowsItsRelease:
         assert not passed, output
 
     @pytest.mark.parametrize(
-        ("devtools", "expected", "asked"),
+        ("kernel", "devtools", "tag", "devtools_tag", "has_devtools"),
         [
-            (("404", "{}"), "v12.0.0", [KERNEL_URL, DEVTOOLS_URL]),
-            (("200", SDIST_ONLY), "v12.0.0", [KERNEL_URL, DEVTOOLS_URL]),
-            (("200", WHEEL_AND_SDIST), "", [KERNEL_URL, DEVTOOLS_URL]),
+            (("404", "{}"), ("404", "{}"), "v12.0.0", "v12.0.0", "true"),
+            (("200", WHEEL_AND_SDIST), ("404", "{}"), "", "v12.0.0", "true"),
+            (("200", WHEEL_AND_SDIST), ("200", SDIST_ONLY), "", "v12.0.0", "true"),
+            (("404", "{}"), ("200", WHEEL_AND_SDIST), "v12.0.0", "", "false"),
+            (("200", WHEEL_AND_SDIST), ("200", WHEEL_AND_SDIST), "", "", "true"),
         ],
-        ids=["devtools-missing", "devtools-partial", "both-complete"],
+        ids=[
+            "both-missing",
+            "only-devtools-missing",
+            "only-devtools-partial",
+            "only-kernel-missing",
+            "both-complete",
+        ],
     )
-    def test_a_tag_with_devtools_is_released_until_pypi_has_both_projects(
-        self, devtools: tuple[str, str], expected: str, asked: list[str], tmp_path: Path
+    def test_loom_kernel_alone_decides_its_release_and_devtools_follows(
+        self,
+        kernel: tuple[str, str],
+        devtools: tuple[str, str],
+        tag: str,
+        devtools_tag: str,
+        has_devtools: str,
+        tmp_path: Path,
     ) -> None:
-        """A failed loom-devtools upload leaves loom-kernel on PyPI; the next run finishes it."""
+        """A loom-kernel already on PyPI ships no release again: its dev build goes on.
+
+        A loom-kernel release whose loom-devtools is complete builds no
+        loom-devtools; a push that releases nothing builds a dev one.
+        """
         passed, output = self._run(
             "",
             ["v12.0.0"],
-            {"loom-kernel": ("200", self.WHEEL_AND_SDIST), "loom-devtools": devtools},
+            {"loom-kernel": kernel, "loom-devtools": devtools},
             tmp_path,
             files=self.DEVTOOLS,
         )
         assert passed, output
-        assert f"tag={expected}\n" in output
-        assert "has_devtools=true\n" in output
-        assert self._asked(tmp_path) == asked
+        assert f"tag={tag}\n" in output
+        assert f"devtools_tag={devtools_tag}\n" in output
+        assert f"devtools_version={devtools_tag.removeprefix('v')}\n" in output
+        assert f"has_devtools={has_devtools}\n" in output
+        assert self._asked(tmp_path) == [self.KERNEL_URL, self.DEVTOOLS_URL]
 
-    def test_a_created_tag_with_devtools_builds_devtools(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        ("kernel", "tag"),
+        [(("404", "{}"), "v12.0.0"), (("200", WHEEL_AND_SDIST), "")],
+        ids=["kernel-missing", "kernel-complete"],
+    )
+    @pytest.mark.parametrize(
+        "devtools", [("503", "{}"), ("fail", "")], ids=["pypi-error", "unreachable"]
+    )
+    def test_an_unreadable_pypi_for_devtools_never_holds_the_kernel_back(
+        self,
+        kernel: tuple[str, str],
+        tag: str,
+        devtools: tuple[str, str],
+        tmp_path: Path,
+    ) -> None:
+        passed, output = self._run(
+            "",
+            ["v12.0.0"],
+            {"loom-kernel": kernel, "loom-devtools": devtools},
+            tmp_path,
+            files=self.DEVTOOLS,
+        )
+        assert passed, output
+        assert f"tag={tag}\n" in output
+        assert "devtools_tag=\n" in output
+        assert "::warning::" in output and "for loom-devtools 12.0.0" in output
+
+    def test_a_created_tag_with_devtools_releases_both(self, tmp_path: Path) -> None:
         passed, output = self._run("v12.0.0", ["v12.0.0"], {}, tmp_path, files=self.DEVTOOLS)
         assert passed, output
         assert "tag=v12.0.0\n" in output
+        assert "devtools_tag=v12.0.0\n" in output
         assert "has_devtools=true\n" in output
+        assert self._asked(tmp_path) == []
 
     def test_a_tag_without_devtools_releases_as_before_on_a_commit_with_it(
         self, tmp_path: Path
@@ -289,6 +338,7 @@ class TestARunKnowsItsRelease:
         )
         assert passed, output
         assert "tag=v12.0.0\n" in output
+        assert "devtools_tag=\n" in output
         assert "has_devtools=false\n" in output
         assert self._asked(tmp_path) == [self.KERNEL_URL]
 
@@ -303,6 +353,7 @@ class TestARunKnowsItsRelease:
         passed, output = self._run("", [], {}, tmp_path, files=files)
         assert passed, output
         assert "tag=\n" in output
+        assert "devtools_tag=\n" in output
         assert f"has_devtools={has_devtools}\n" in output
 
     def test_a_commit_that_does_not_resolve_fails_the_run(self, tmp_path: Path) -> None:
@@ -397,10 +448,14 @@ def _run_script(script: str, cwd: Path, **env: str) -> subprocess.CompletedProce
 
 class TestTheBuildShipsTheTagOrTheCommit:
     def test_a_release_builds_its_tag_and_any_other_push_its_commit(self) -> None:
-        for job in ("build", "build-devtools", "devtools-index"):
-            checkout = _step_using("release.yml", job, "actions/checkout")
-            assert checkout["with"]["ref"] == "${{ needs.release.outputs.tag || github.sha }}"
+        checkout = _step_using("release.yml", "build", "actions/checkout")
+        assert checkout["with"]["ref"] == "${{ needs.release.outputs.tag || github.sha }}"
         assert "if" not in _job("release.yml", "build")
+        for job in ("build-devtools", "devtools-index"):
+            checkout = _step_using("release.yml", job, "actions/checkout")
+            assert checkout["with"]["ref"] == (
+                "${{ needs.release.outputs.devtools_tag || github.sha }}"
+            )
 
     def test_a_release_distribution_of_another_version_is_refused(self) -> None:
         commands = " ".join(str(s.get("run", "")) for s in _steps("release.yml", "build"))
@@ -424,16 +479,35 @@ class TestTheBuildShipsTheTagOrTheCommit:
         assert "uv build devtools --out-dir dist/devtools" in commands
         assert "twine check --strict dist/devtools/*" in commands
 
-    def test_loom_devtools_carries_the_version_loom_kernel_was_built_with(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("devtools_version", "kernel_version", "passes"),
+        [
+            ("12.0.0", "12.0.1.dev2", True),
+            ("12.0.1", "12.0.0", False),
+            ("", "12.0.0", True),
+            ("", "12.0.1", False),
+        ],
+        ids=["release-of-its-tag", "release-of-another", "dev-as-kernel", "dev-not-as-kernel"],
+    )
+    def test_loom_devtools_carries_its_release_or_the_kernel_build_version(
+        self, devtools_version: str, kernel_version: str, passes: bool, tmp_path: Path
     ) -> None:
+        """A run finishing a loom-devtools release builds its tag; any other, the commit."""
         build = _job("release.yml", "build-devtools")
-        assert build["env"]["KERNEL_VERSION"] == "${{ needs.build.outputs.version }}"
+        assert build["env"] == {
+            "DEVTOOLS_VERSION": "${{ needs.release.outputs.devtools_version }}",
+            "KERNEL_VERSION": "${{ needs.build.outputs.version }}",
+        }
         step = next(s for s in build["steps"] if "KERNEL_VERSION" in str(s.get("run")))
         (tmp_path / "dist" / "devtools").mkdir(parents=True)
         (tmp_path / "dist" / "devtools" / "loom_devtools-12.0.0-py3-none-any.whl").touch()
-        assert _run_script(step["run"], tmp_path, KERNEL_VERSION="12.0.0").returncode == 0
-        assert _run_script(step["run"], tmp_path, KERNEL_VERSION="12.0.1").returncode == 1
+        run = _run_script(
+            step["run"],
+            tmp_path,
+            DEVTOOLS_VERSION=devtools_version,
+            KERNEL_VERSION=kernel_version,
+        )
+        assert (run.returncode == 0) is passes
 
     def test_only_a_release_meets_the_released_guard(self) -> None:
         guard = _job("release.yml", "released-guard")
@@ -536,7 +610,11 @@ class TestThePublishStaysHere:
         """Its pin needs loom-kernel on the index; a failure of its own leaves loom-kernel out."""
         publish = _job("release.yml", "publish-devtools")
         assert publish["needs"] == ["release", "build-devtools", "publish"]
-        assert publish["if"] == (f"${{{{ needs.release.outputs.tag != '' && {HAS_DEVTOOLS} }}}}")
+        assert publish["if"] == (
+            "${{ !cancelled() && needs.release.outputs.devtools_tag != ''"
+            " && needs.build-devtools.result == 'success'"
+            " && (needs.publish.result == 'success' || needs.release.outputs.tag == '') }}"
+        )
         assert publish["environment"] == "pypi"
 
     def test_the_released_guard_compares_against_the_previous_release_of_its_line(
@@ -806,7 +884,10 @@ class TestEveryOtherPushShipsADevBuild:
     def test_loom_devtools_ships_after_the_loom_kernel_dev_build(self) -> None:
         job = _job("release.yml", "dev-publish-devtools")
         assert job["needs"] == ["release", "build", "build-devtools", "dev-publish"]
-        assert job["if"] == f"${{{{ needs.dev-publish.outputs.ship == 'true' && {HAS_DEVTOOLS} }}}}"
+        assert job["if"] == (
+            f"${{{{ needs.dev-publish.outputs.ship == 'true' && {HAS_DEVTOOLS}"
+            " && needs.release.outputs.devtools_tag == '' }}"
+        )
         assert job["environment"] == "testpypi"
 
     def test_a_release_version_never_ships_as_a_dev_build(self, tmp_path: Path) -> None:
