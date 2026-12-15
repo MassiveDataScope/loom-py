@@ -157,23 +157,20 @@ class _LoadState:
         if key in self.cache:
             return self.cache[key]
 
-        omega_conf = self.omega_conf
         entries, own = self._read_document(uri, label)
         layers = self._load_includes(key, label, entries, seen | {key})
-        layers.append(
-            _Layer(label, own, _own_provenance(label, own, self.keyed_collections, omega_conf))
-        )
-        provenance = _check_keyed(layers, self.keyed_collections, omega_conf)
-        self.cache[key] = _Layer(label, _merge_layers(layers, omega_conf), provenance)
+        layers.append(_Layer(label, own, self._own_provenance(label, own)))
+        provenance = self._check_keyed(layers)
+        self.cache[key] = _Layer(label, self._merge_layers(layers), provenance)
         return self.cache[key]
 
     def _read_document(self, uri: str, label: str) -> tuple[list[tuple[str, str]], Any]:
         """Read the include entries and the file's own mapping with safe diagnostics."""
         omega_conf = self.omega_conf
         cfg = (
-            _parse_cloud_file(uri, label, omega_conf)
+            self._parse_cloud_file(uri, label)
             if is_cloud_uri(uri)
-            else _parse_local_file(uri, label, omega_conf)
+            else self._parse_local_file(uri, label)
         )
         try:
             return (
@@ -222,6 +219,186 @@ class _LoadState:
                 raise ConfigError(f"{exc} (included from {label!r})") from exc
         return layers
 
+    def _parse_cloud_file(self, uri: str, label: str) -> Any:
+        """Fetch and parse a YAML file from a cloud URI.
+
+        Args:
+            uri: Cloud storage URI.
+            label: Text naming the file in error messages.
+
+        Returns:
+            Parsed :class:`omegaconf.DictConfig`.
+
+        Raises:
+            ConfigError: On fetch failure or parse error.
+        """
+        try:
+            return self.omega_conf.create(_fetch_cloud_content(uri, label))
+        except ConfigError:
+            raise
+        except Exception as exc:
+            failure = parse_failure_detail(exc)
+        raise ConfigError(f"Failed to parse config from {label!r}: {failure}")
+
+    def _parse_local_file(self, path: str, label: str) -> Any:
+        """Parse a YAML file from the local filesystem.
+
+        Args:
+            path: Absolute or relative local path to the YAML file.
+            label: Text naming the file in error messages.
+
+        Returns:
+            Parsed :class:`omegaconf.DictConfig`.
+
+        Raises:
+            ConfigError: On missing file or parse error.
+        """
+        try:
+            return self.omega_conf.load(path)
+        except FileNotFoundError as exc:
+            raise ConfigError(f"Configuration file not found: {label!r}") from exc
+        except Exception as exc:
+            failure = parse_failure_detail(exc)
+        raise ConfigError(f"Failed to parse configuration file {label!r}: {failure}")
+
+    def _merge_layers(self, layers: Sequence[_Layer]) -> Any:
+        """Merge the configs of ``layers`` left-to-right.
+
+        Args:
+            layers: Loaded layers in precedence order, later overriding earlier.
+
+        Returns:
+            The merged :class:`omegaconf.DictConfig`.
+        """
+        return self.omega_conf.merge(*(layer.cfg for layer in layers))
+
+    def _own_provenance(self, label: str, cfg: Any) -> Provenance:
+        """Record ``label`` as the declaring file of every keyed entry ``cfg`` holds.
+
+        Args:
+            label: Label of the file whose own keys are recorded.
+            cfg: Config of that file without its includes.
+
+        Returns:
+            Provenance covering the keyed paths present as mappings in ``cfg``.
+        """
+        provenance: Provenance = {}
+        for path in self.keyed_collections:
+            node = self._select_keyed(label, cfg, path)
+            if self.omega_conf.is_dict(node):
+                provenance[path] = dict.fromkeys((str(k) for k in node), label)
+        return provenance
+
+    def _check_keyed(self, layers: Sequence[_Layer]) -> Provenance:
+        """Validate the keyed collections across the layers of one composition.
+
+        Args:
+            layers: Included layers in order, followed by the declaring file.
+
+        Returns:
+            The union of the layers' provenance.
+
+        Raises:
+            ConfigError: When a key is declared by two files, or the collection
+                is a list in one layer and a mapping in another.
+        """
+        provenance: Provenance = {}
+        for path in self.keyed_collections:
+            self._check_form(path, layers)
+            provenance[path] = self._check_duplicates(path, layers)
+        return provenance
+
+    def _check_form(self, path: str, layers: Sequence[_Layer]) -> None:
+        """Reject ``path`` being a list in one layer and a mapping in another.
+
+        Args:
+            path: Dotted path of the keyed collection.
+            layers: Layers to inspect.
+
+        Raises:
+            ConfigError: Naming the first file using each form.
+        """
+        list_file: str | None = None
+        mapping_file: str | None = None
+        for layer in layers:
+            node = self._select_keyed(layer.label, layer.cfg, path)
+            if list_file is None and self.omega_conf.is_list(node):
+                list_file = layer.label
+            if mapping_file is None and self.omega_conf.is_dict(node):
+                mapping_file = layer.label
+        if list_file is None or mapping_file is None:
+            return
+        raise ConfigError(
+            f"{path} is a list in {list_file!r} and a mapping in {mapping_file!r}; "
+            "use one form within a composition"
+        )
+
+    def _select_keyed(self, label: str, cfg: Any, path: str) -> Any:
+        """Select the node at keyed ``path`` in ``cfg``, or ``None`` when absent.
+
+        Args:
+            label: Label of the file ``cfg`` was loaded from.
+            cfg: Config to inspect.
+            path: Dotted path of the keyed collection.
+
+        Returns:
+            The selected node, or ``None`` when the path is absent.
+
+        Raises:
+            ConfigError: When the path cannot be selected, e.g. its parent is not
+                a container or the node is an unresolvable interpolation.
+        """
+        from omegaconf.errors import OmegaConfBaseException
+
+        try:
+            return self.omega_conf.select(cfg, path, default=None)
+        except OmegaConfBaseException as exc:
+            raise ConfigError(f"Cannot read keyed collection {path!r} in {label!r}: {exc}") from exc
+
+    @staticmethod
+    def _check_duplicates(path: str, layers: Sequence[_Layer]) -> dict[str, str]:
+        """Reject a key of ``path`` declared by two files across ``layers``.
+
+        The same file reached through several include branches counts as one
+        declaration.
+
+        Args:
+            path: Dotted path of the keyed collection.
+            layers: Layers whose provenance is merged.
+
+        Returns:
+            Key to declaring file across every layer.
+
+        Raises:
+            ConfigError: Naming the key and both declaring files.
+        """
+        declared: dict[str, str] = {}
+        for layer in layers:
+            for key, declaring in layer.provenance.get(path, {}).items():
+                if declared.get(key, declaring) != declaring:
+                    raise ConfigError(
+                        f"{path}[{key!r}] is declared in {declared[key]!r} and in {declaring!r}"
+                    )
+                declared[key] = declaring
+        return declared
+
+    def _register_resolvers(self, resolvers: Sequence[Any]) -> None:
+        """Register the given resolvers with OmegaConf before parsing.
+
+        Each resolver replaces any earlier registration of the same name.
+        OmegaConf caches no resolver that receives the configuration root
+        (``_root_``); such a resolver keeps its own cache.
+
+        Args:
+            resolvers: Sequence of :class:`~loom.core.config.resolver.ConfigResolver`
+                implementations.
+        """
+        for resolver in resolvers:
+            reads_root = "_root_" in inspect.signature(resolver.resolve).parameters
+            self.omega_conf.register_new_resolver(
+                resolver.name, resolver.resolve, replace=True, use_cache=not reads_root
+            )
+
 
 def _ensure_omegaconf() -> Any:
     """Import OmegaConf or raise a clear ConfigError."""
@@ -258,52 +435,6 @@ def _fetch_cloud_content(uri: str, label: str) -> str:
             f"Failed to fetch config from {label!r}: {failure_detail(exc, label)}"
         ) from exc
     raise ConfigError(f"Failed to fetch config from {label!r}: {failure}")
-
-
-def _parse_cloud_file(uri: str, label: str, omega_conf: Any) -> Any:
-    """Fetch and parse a YAML file from a cloud URI.
-
-    Args:
-        uri: Cloud storage URI.
-        label: Text naming the file in error messages.
-        omega_conf: OmegaConf module.
-
-    Returns:
-        Parsed :class:`omegaconf.DictConfig`.
-
-    Raises:
-        ConfigError: On fetch failure or parse error.
-    """
-    try:
-        return omega_conf.create(_fetch_cloud_content(uri, label))
-    except ConfigError:
-        raise
-    except Exception as exc:
-        failure = parse_failure_detail(exc)
-    raise ConfigError(f"Failed to parse config from {label!r}: {failure}")
-
-
-def _parse_local_file(path: str, label: str, omega_conf: Any) -> Any:
-    """Parse a YAML file from the local filesystem.
-
-    Args:
-        path: Absolute or relative local path to the YAML file.
-        label: Text naming the file in error messages.
-        omega_conf: OmegaConf module.
-
-    Returns:
-        Parsed :class:`omegaconf.DictConfig`.
-
-    Raises:
-        ConfigError: On missing file or parse error.
-    """
-    try:
-        return omega_conf.load(path)
-    except FileNotFoundError as exc:
-        raise ConfigError(f"Configuration file not found: {label!r}") from exc
-    except Exception as exc:
-        failure = parse_failure_detail(exc)
-    raise ConfigError(f"Failed to parse configuration file {label!r}: {failure}")
 
 
 def _include_entries(raw_includes: Any, omega_conf: Any) -> list[tuple[str, str]]:
@@ -347,162 +478,6 @@ def _labels(literal: str, pattern: str) -> list[tuple[str, str]]:
     if INTERPOLATION in literal:
         return [(match, literal) for match in expand_include(pattern, literal)]
     return [(match, match) for match in expand_include(pattern, pattern)]
-
-
-def _merge_layers(layers: Sequence[_Layer], omega_conf: Any) -> Any:
-    """Merge the configs of ``layers`` left-to-right.
-
-    Args:
-        layers: Loaded layers in precedence order, later overriding earlier.
-        omega_conf: OmegaConf module.
-
-    Returns:
-        The merged :class:`omegaconf.DictConfig`.
-    """
-    return omega_conf.merge(*(layer.cfg for layer in layers))
-
-
-def _own_provenance(
-    label: str, cfg: Any, keyed_collections: Sequence[str], omega_conf: Any
-) -> Provenance:
-    """Record ``label`` as the declaring file of every keyed entry ``cfg`` holds.
-
-    Args:
-        label: Label of the file whose own keys are recorded.
-        cfg: Config of that file without its includes.
-        keyed_collections: Dotted paths of the collections merged by key.
-        omega_conf: OmegaConf module.
-
-    Returns:
-        Provenance covering the keyed paths present as mappings in ``cfg``.
-    """
-    provenance: Provenance = {}
-    for path in keyed_collections:
-        node = _select_keyed(label, cfg, path, omega_conf)
-        if omega_conf.is_dict(node):
-            provenance[path] = dict.fromkeys((str(k) for k in node), label)
-    return provenance
-
-
-def _check_keyed(
-    layers: Sequence[_Layer], keyed_collections: Sequence[str], omega_conf: Any
-) -> Provenance:
-    """Validate the keyed collections across the layers of one composition.
-
-    Args:
-        layers: Included layers in order, followed by the declaring file.
-        keyed_collections: Dotted paths of the collections merged by key.
-        omega_conf: OmegaConf module.
-
-    Returns:
-        The union of the layers' provenance.
-
-    Raises:
-        ConfigError: When a key is declared by two files, or the collection
-            is a list in one layer and a mapping in another.
-    """
-    provenance: Provenance = {}
-    for path in keyed_collections:
-        _check_form(path, layers, omega_conf)
-        provenance[path] = _check_duplicates(path, layers)
-    return provenance
-
-
-def _check_form(path: str, layers: Sequence[_Layer], omega_conf: Any) -> None:
-    """Reject ``path`` being a list in one layer and a mapping in another.
-
-    Args:
-        path: Dotted path of the keyed collection.
-        layers: Layers to inspect.
-        omega_conf: OmegaConf module.
-
-    Raises:
-        ConfigError: Naming the first file using each form.
-    """
-    list_file: str | None = None
-    mapping_file: str | None = None
-    for layer in layers:
-        node = _select_keyed(layer.label, layer.cfg, path, omega_conf)
-        if list_file is None and omega_conf.is_list(node):
-            list_file = layer.label
-        if mapping_file is None and omega_conf.is_dict(node):
-            mapping_file = layer.label
-    if list_file is None or mapping_file is None:
-        return
-    raise ConfigError(
-        f"{path} is a list in {list_file!r} and a mapping in {mapping_file!r}; "
-        "use one form within a composition"
-    )
-
-
-def _select_keyed(label: str, cfg: Any, path: str, omega_conf: Any) -> Any:
-    """Select the node at keyed ``path`` in ``cfg``, or ``None`` when absent.
-
-    Args:
-        label: Label of the file ``cfg`` was loaded from.
-        cfg: Config to inspect.
-        path: Dotted path of the keyed collection.
-        omega_conf: OmegaConf module.
-
-    Returns:
-        The selected node, or ``None`` when the path is absent.
-
-    Raises:
-        ConfigError: When the path cannot be selected, e.g. its parent is not
-            a container or the node is an unresolvable interpolation.
-    """
-    from omegaconf.errors import OmegaConfBaseException
-
-    try:
-        return omega_conf.select(cfg, path, default=None)
-    except OmegaConfBaseException as exc:
-        raise ConfigError(f"Cannot read keyed collection {path!r} in {label!r}: {exc}") from exc
-
-
-def _check_duplicates(path: str, layers: Sequence[_Layer]) -> dict[str, str]:
-    """Reject a key of ``path`` declared by two files across ``layers``.
-
-    The same file reached through several include branches counts as one
-    declaration.
-
-    Args:
-        path: Dotted path of the keyed collection.
-        layers: Layers whose provenance is merged.
-
-    Returns:
-        Key to declaring file across every layer.
-
-    Raises:
-        ConfigError: Naming the key and both declaring files.
-    """
-    declared: dict[str, str] = {}
-    for layer in layers:
-        for key, declaring in layer.provenance.get(path, {}).items():
-            if declared.get(key, declaring) != declaring:
-                raise ConfigError(
-                    f"{path}[{key!r}] is declared in {declared[key]!r} and in {declaring!r}"
-                )
-            declared[key] = declaring
-    return declared
-
-
-def _register_resolvers(resolvers: Sequence[Any], omega_conf: Any) -> None:
-    """Register the given resolvers with OmegaConf before parsing.
-
-    Each resolver replaces any earlier registration of the same name.
-    OmegaConf caches no resolver that receives the configuration root
-    (``_root_``); such a resolver keeps its own cache.
-
-    Args:
-        resolvers: Sequence of :class:`~loom.core.config.resolver.ConfigResolver`
-            implementations.
-        omega_conf: OmegaConf module.
-    """
-    for resolver in resolvers:
-        reads_root = "_root_" in inspect.signature(resolver.resolve).parameters
-        omega_conf.register_new_resolver(
-            resolver.name, resolver.resolve, replace=True, use_cache=not reads_root
-        )
 
 
 def load_config(
@@ -578,14 +553,14 @@ def load_config(
     if not config_files:
         raise ConfigError("load_config requires at least one config file.")
 
-    omega_conf = _ensure_omegaconf()
-    _register_resolvers(resolvers, omega_conf)
-
-    state = _LoadState(omega_conf=omega_conf, keyed_collections=keyed_collections, cache={})
+    state = _LoadState(
+        omega_conf=_ensure_omegaconf(), keyed_collections=keyed_collections, cache={}
+    )
+    state._register_resolvers(resolvers)
     layers = [state.load_file(path, path, set()) for path in config_files]
     for path in keyed_collections:
-        _check_form(path, layers, omega_conf)
-    return _merge_layers(layers, omega_conf)  # type: ignore[no-any-return]
+        state._check_form(path, layers)
+    return state._merge_layers(layers)  # type: ignore[no-any-return]
 
 
 def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:

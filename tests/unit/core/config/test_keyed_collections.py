@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from loom.core.config import ConfigContext, ConfigError, load_config
+from tests.helpers.call_counts import CallCounter
 
 KEYED = ("things.items",)
 
@@ -248,24 +249,15 @@ class TestDiamondKeyedIncludes:
             "things": {"items": {"alpha": {"size": 1}, "beta": {"size": 2}, "gamma": {"size": 3}}}
         }
 
-    def test_diamond_include_parses_the_shared_file_once(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from loom.core.config import loader
+    def test_diamond_include_parses_the_shared_file_once(self, tmp_path: Path) -> None:
+        from omegaconf import OmegaConf
 
         _write_tree(tmp_path, _DIAMOND)
-        parsed: list[str] = []
-        original = loader._parse_local_file
 
-        def counting(path: str, label: str, omega_conf: Any) -> Any:
-            parsed.append(Path(path).name)
-            return original(path, label, omega_conf)
+        with CallCounter(OmegaConf.load.__code__, argument="file_") as loads:
+            load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
 
-        monkeypatch.setattr(loader, "_parse_local_file", counting)
-
-        load_config(str(tmp_path / "root.yaml"), keyed_collections=KEYED)
-
-        assert parsed.count("common.yaml") == 1
+        assert loads.receivers.count(str((tmp_path / "common.yaml").resolve())) == 1
 
     def test_diamond_include_without_keyed_is_unchanged(self, tmp_path: Path) -> None:
         _write_tree(tmp_path, _DIAMOND)
