@@ -1283,6 +1283,24 @@
 
 ## ✨ Features
 
+- **cli:** `loom check --deploy --format json` writes the report as one JSON document
+  (`format_version: 1`): environment, checked and skipped paths, silenced ids, each finding with
+  its id, level, message and hint, the error and warning counts, and `config_error` when the
+  configuration does not load or a trigger is refused, next to the findings so far. Exit codes
+  are those of the text report, which does not change; a usage error (exit 2) writes no JSON.
+  `python -m loom.cli` runs the command line.
+- **cli:** Other distributions add subcommands to `loom` through the `loom.cli.commands`
+  entry-point group, naming a `typer.Typer`. A plugin that fails to load, is not a Typer, is
+  registered twice or takes the name of a loom command is reported on stderr and loom's own
+  commands keep working. Until a distribution registers `devtools`, `loom devtools` says how
+  to install loom-devtools.
+- **devtools:** loom-devtools, released with loom-kernel under the same version
+  (`uv add --dev loom-devtools`), serves coding agents the loom-kernel they have installed:
+  `loom devtools mcp` is an MCP server over stdio with `info`, `check`, `explain_check`,
+  `docs_search`, `upgrade_notes`, `api_search` and `api_get`, answered from an index of the
+  public API, deploy checks, documentation and breaking changes built for that version; `loom
+  devtools install` writes the `.mcp.json` entry, an `AGENTS.md` block and, on request, the
+  loom-kernel skill. See the devtools guide.
 - **core:** A `ConfiguredInstaller` section that is absent or `null` decodes as an empty
   mapping, so it may be left out when every field of `settings_type` has a default; a required
   field still fails at start-up and in `loom check`, naming the field.
