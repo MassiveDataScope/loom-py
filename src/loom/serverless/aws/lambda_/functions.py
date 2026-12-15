@@ -282,8 +282,9 @@ class LambdaFunction(FunctionConfig, frozen=True, kw_only=True, forbid_unknown_f
             raise ConfigError(
                 f"sqs.queues.{mapping.name}.visibility_timeout_s ({visibility}) is under "
                 f"{_SECTION}.{name}.timeout_s ({self.timeout_s}): Lambda refuses the event "
-                f"source mapping. Remove it to derive {_VISIBILITY_PER_TIMEOUT} x timeout_s + "
-                f"batching_window_s ({derived}), or raise it"
+                f"source mapping. Remove it from sqs.queues.{mapping.name} or sqs.queue_defaults "
+                f"to derive {_VISIBILITY_PER_TIMEOUT} x timeout_s + batching_window_s "
+                f"({derived}), or raise it"
             )
         return queue
 

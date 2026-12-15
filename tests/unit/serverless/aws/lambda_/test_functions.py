@@ -396,7 +396,8 @@ class TestConsumedQueues:
             ConfigError,
             match=r"sqs\.queues\.orders\.visibility_timeout_s \(59\) is under "
             r"lambda\.functions\.worker\.timeout_s \(60\): Lambda refuses the event source "
-            r"mapping\. Remove it to derive 6 x timeout_s \+ batching_window_s \(360\)",
+            r"mapping\. Remove it from sqs\.queues\.orders or sqs\.queue_defaults to derive "
+            r"6 x timeout_s \+ batching_window_s \(360\)",
         ):
             self._consumed({"visibility_timeout_s": 59})
 
