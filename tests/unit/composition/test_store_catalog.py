@@ -7,23 +7,25 @@ configuration again, and a store's section resolves its placeholders once.
 
 from __future__ import annotations
 
+import functools
 from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 import pytest
 
-import loom.stores.mongo.plugin as mongo_backend_module
 from loom.celery.runtime import CeleryRuntime
 from loom.composition import Project
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.stores.catalog import DEFAULT_STORE, StoreCatalog
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.stores.catalog import DEFAULT_STORE, PLUGIN_ENTRY_POINT_GROUP, StoreCatalog
 from loom.http.fastapi.runtime import FastAPIRuntime
 from tests.helpers.call_counts import CallCounter
 from tests.helpers.composition import UUID4_ID_FIELD, ProjectFactory
+from tests.helpers.installed import LoadedEntryPoint
 from tests.helpers.persistence import catalog_of
 from tests.unit.composition.conftest import StoreWorkerProject
-from tests.unit.core.repository.mongo._fake import FakeMongoClient
+from tests.unit.core.repository.mongo._fake import FakeClientMongoStorePlugin, FakeMongoClient
 
 
 class _CountingResolver:
@@ -122,11 +124,11 @@ class TestStoreCatalog:
     def test_a_mongo_store_resolves_its_section_once_per_composition(
         self,
         fixture_project: ProjectFactory,
-        monkeypatch: pytest.MonkeyPatch,
+        installed: InstalledEntryPoints,
     ) -> None:
         client = FakeMongoClient()
-        monkeypatch.setattr(
-            mongo_backend_module, "build_async_mongo_client", lambda _cfg, **_extra: client
+        mongo_entry = LoadedEntryPoint(
+            "mongo", PLUGIN_ENTRY_POINT_GROUP, functools.partial(FakeClientMongoStorePlugin, client)
         )
         counter = _CountingResolver({"url": "mongodb://localhost:27017", "database": "demo"})
         path = fixture_project(
@@ -135,7 +137,9 @@ class TestStoreCatalog:
             id_field=UUID4_ID_FIELD,
         )
 
-        Project.load(path, environment="test", resolvers=[counter]).compose(FastAPIRuntime())
+        installed = installed.with_entries(mongo_entry)
+        project = Project.load(path, environment="test", resolvers=[counter], installed=installed)
+        project.compose(FastAPIRuntime())
 
         assert counter.calls == Counter({"url": 1, "database": 1})
 

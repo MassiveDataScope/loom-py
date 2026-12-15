@@ -14,10 +14,13 @@ import asyncio
 import re
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
-from typing import Any
+from typing import Any, cast, override
 
+from pymongo import AsyncMongoClient
 from pymongo.errors import BulkWriteError, DuplicateKeyError
 from pymongo.results import DeleteResult, InsertManyResult, InsertOneResult
+
+from loom.stores.mongo.plugin import MongoRepositoryConfig, MongoStorePlugin
 
 _DUPLICATE_KEY = 11000
 _Document = dict[str, Any]
@@ -380,3 +383,14 @@ class FakeMongoClient:
 
     async def close(self) -> None:
         self.closed = True
+
+
+class FakeClientMongoStorePlugin(MongoStorePlugin):
+    """Build the Mongo store around a supplied in-memory client."""
+
+    def __init__(self, client: FakeMongoClient) -> None:
+        self._client = client
+
+    @override
+    def build_client(self, config: MongoRepositoryConfig, **options: Any) -> AsyncMongoClient[Any]:
+        return cast(AsyncMongoClient[Any], self._client)

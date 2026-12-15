@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 
 import loom.connections.mongo.client as mongo_island
-import loom.stores.mongo.plugin as backend_module
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField, KeyHash
@@ -29,7 +28,7 @@ from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 from tests.helpers.persistence import build_backend, catalog_of
 
-from ._fake import FakeMongoClient
+from ._fake import FakeClientMongoStorePlugin, FakeMongoClient
 from .doubles import Article, ArticleCreate
 
 _SRC = Path(__file__).resolve().parents[5] / "src"
@@ -81,15 +80,13 @@ def _ctx(section: dict[str, Any] | None, cursors: dict[str, Any] | None = None) 
 
 
 def _wiring(
-    monkeypatch: pytest.MonkeyPatch,
     fake_client: FakeMongoClient,
     section: dict[str, Any],
     models: Sequence[type[BaseModel]] = (),
 ) -> StoreWiring:
-    monkeypatch.setattr(
-        backend_module, "build_async_mongo_client", lambda _cfg, **_extra: fake_client
+    return build_backend(
+        FakeClientMongoStorePlugin(fake_client), _ctx(section), models, SERVER_PROFILE
     )
-    return build_backend(MongoStorePlugin(), _ctx(section), models, SERVER_PROFILE)
 
 
 _SECTION: dict[str, Any] = {"url": "mongodb://localhost:27017", "database": "demo"}
@@ -109,36 +106,37 @@ class TestMongoStorePluginRegistration:
         with pytest.raises(ConfigError, match="stores.default"):
             build_backend(backend, ctx, (), SERVER_PROFILE)
 
-    def test_a_missing_cursor_key_fails_the_build_naming_the_opt_out(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        monkeypatch.setattr(
-            backend_module, "build_async_mongo_client", lambda _cfg, **_extra: FakeMongoClient()
-        )
+    def test_a_missing_cursor_key_fails_the_build_naming_the_opt_out(self) -> None:
+        backend = FakeClientMongoStorePlugin(FakeMongoClient())
         ctx = _ctx(_SECTION, cursors={})
 
         with pytest.raises(ConfigError, match=r"stores\.settings\.cursors\.signing: ephemeral"):
-            build_backend(MongoStorePlugin(), ctx, (), SERVER_PROFILE)
+            build_backend(backend, ctx, (), SERVER_PROFILE)
 
-    def test_wiring_shape(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        wiring = _wiring(monkeypatch, FakeMongoClient(), _SECTION, (Article,))
+    def test_wiring_shape(self) -> None:
+        wiring = _wiring(FakeMongoClient(), _SECTION, (Article,))
 
         assert isinstance(wiring.uow_factory, MongoUnitOfWorkFactory)
         assert MongoStorePlugin.repository_type is MongoRepository
         assert wiring.readiness is not None
 
 
-@pytest.fixture
-def client_options(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    seen: list[dict[str, Any]] = []
+class RecordedClientOptions:
+    """Record the options sent to the PyMongo constructor."""
 
-    def _record(**options: Any) -> FakeMongoClient:
-        seen.append(options)
+    def __init__(self) -> None:
+        self.seen: list[dict[str, Any]] = []
+
+    def __call__(self, **options: Any) -> FakeMongoClient:
+        self.seen.append(options)
         return FakeMongoClient()
 
-    monkeypatch.setattr(mongo_island, "AsyncMongoClient", _record)
-    return seen
+
+@pytest.fixture
+def client_options(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    recorder = RecordedClientOptions()
+    monkeypatch.setattr(mongo_island, "AsyncMongoClient", recorder)
+    return recorder.seen
 
 
 class TestMongoClientOptions:
@@ -231,65 +229,55 @@ class TestMongoClientOptions:
 
         assert "pre_ping" not in client_options[0]
 
-    def test_unknown_section_key_is_a_config_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_unknown_section_key_is_a_config_error(self) -> None:
         section = {**_SECTION, "transactoins": True}
         client = FakeMongoClient()
 
         with pytest.raises(ConfigError, match="transactoins"):
-            _wiring(monkeypatch, client, section)
+            _wiring(client, section)
 
     @pytest.mark.parametrize("transactions", [False, True])
     def test_build_logs_the_unit_of_work_mode(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, transactions: bool
+        self, caplog: pytest.LogCaptureFixture, transactions: bool
     ) -> None:
-        with caplog.at_level(logging.INFO, logger=backend_module.__name__):
-            _wiring(monkeypatch, FakeMongoClient(), {**_SECTION, "transactions": transactions})
+        with caplog.at_level(logging.INFO, logger=MongoStorePlugin.__module__):
+            _wiring(FakeMongoClient(), {**_SECTION, "transactions": transactions})
 
         chosen = caplog.records[-1]
         assert chosen.msg == MongoEvent.UNIT_OF_WORK_CHOSEN
         assert chosen.__dict__[MongoKey.TRANSACTIONS] is transactions
 
-    def test_prepare_models_accepts_a_manually_supplied_integer_key(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        wiring = _wiring(monkeypatch, FakeMongoClient(), _SECTION, (AcmeMongoTicket,))
+    def test_prepare_models_accepts_a_manually_supplied_integer_key(self) -> None:
+        wiring = _wiring(FakeMongoClient(), _SECTION, (AcmeMongoTicket,))
 
         wiring.prepare_models((AcmeMongoTicket,))
 
-    def test_prepare_models_rejects_a_derived_key_without_a_business_key(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        wiring = _wiring(monkeypatch, FakeMongoClient(), _SECTION, (AcmeMongoDerived,))
+    def test_prepare_models_rejects_a_derived_key_without_a_business_key(self) -> None:
+        wiring = _wiring(FakeMongoClient(), _SECTION, (AcmeMongoDerived,))
 
         with pytest.raises(ValueError, match="AcmeMongoDerived: derived key 'id' needs"):
             wiring.prepare_models((AcmeMongoDerived,))
 
-    def test_prepare_models_accepts_models_with_a_client_or_generated_key(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        wiring = _wiring(monkeypatch, FakeMongoClient(), _SECTION, (Article,))
+    def test_prepare_models_accepts_models_with_a_client_or_generated_key(self) -> None:
+        wiring = _wiring(FakeMongoClient(), _SECTION, (Article,))
 
         wiring.prepare_models((Article,))
 
-    async def test_readiness_is_true_when_ping_answers(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        wiring = _wiring(monkeypatch, FakeMongoClient(), _SECTION)
+    async def test_readiness_is_true_when_ping_answers(self) -> None:
+        wiring = _wiring(FakeMongoClient(), _SECTION)
 
         assert wiring.readiness is not None
         assert await wiring.readiness() is True
 
     async def test_readiness_is_false_and_logged_when_ping_fails(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         client = FakeMongoClient()
         client.ping_error = ConnectionError("no primary")
-        wiring = _wiring(monkeypatch, client, _SECTION)
+        wiring = _wiring(client, _SECTION)
 
         assert wiring.readiness is not None
-        with caplog.at_level(logging.WARNING, logger=backend_module.__name__):
+        with caplog.at_level(logging.WARNING, logger=MongoStorePlugin.__module__):
             assert await wiring.readiness() is False
 
         failure = caplog.records[-1]
@@ -297,11 +285,9 @@ class TestMongoClientOptions:
         assert failure.exc_info is not None
         assert failure.exc_info[0] is ConnectionError
 
-    async def test_lifespan_closes_the_client_on_shutdown(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    async def test_lifespan_closes_the_client_on_shutdown(self) -> None:
         client = FakeMongoClient()
-        wiring = _wiring(monkeypatch, client, _SECTION)
+        wiring = _wiring(client, _SECTION)
 
         async with wiring.lifespan_init():
             assert client.closed is False
@@ -316,10 +302,10 @@ class TestMongoClientOptions:
         ],
     )
     async def test_transactions_flag_selects_the_unit_of_work(
-        self, monkeypatch: pytest.MonkeyPatch, section: dict[str, Any], expected_sessions: int
+        self, section: dict[str, Any], expected_sessions: int
     ) -> None:
         client = FakeMongoClient()
-        wiring = _wiring(monkeypatch, client, section)
+        wiring = _wiring(client, section)
 
         assert wiring.uow_factory is not None
         async with wiring.uow_factory.create():
@@ -331,11 +317,8 @@ class TestMongoClientOptions:
 _AUDIT = StoreKey("audit")
 
 
-def _audit_store(monkeypatch: pytest.MonkeyPatch, fake_client: FakeMongoClient) -> StoreWiring:
+def _audit_store(fake_client: FakeMongoClient) -> StoreWiring:
     """Wire a transactional Mongo store under a key other than ``default``."""
-    monkeypatch.setattr(
-        backend_module, "build_async_mongo_client", lambda _cfg, **_extra: fake_client
-    )
     section = {"backend": "mongo", **_SECTION, "transactions": True}
     ctx = ConfigContext.from_dict(
         {
@@ -347,16 +330,15 @@ def _audit_store(monkeypatch: pytest.MonkeyPatch, fake_client: FakeMongoClient) 
             },
         }
     )
-    return build_backend(MongoStorePlugin(), ctx, (Article,), SERVER_PROFILE, store=_AUDIT)
+    return build_backend(
+        FakeClientMongoStorePlugin(fake_client), ctx, (Article,), SERVER_PROFILE, store=_AUDIT
+    )
 
 
 class TestMongoStoreUnitOfWork:
-    async def test_a_store_s_repositories_write_in_its_own_unit_of_work_session(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+    async def test_a_store_s_repositories_write_in_its_own_unit_of_work_session(self) -> None:
         client = FakeMongoClient()
-        wiring = _audit_store(monkeypatch, client)
+        wiring = _audit_store(client)
         container = LoomContainer()
         wiring.repo_registration_module(container)
         assert wiring.uow_factory is not None
@@ -369,12 +351,9 @@ class TestMongoStoreUnitOfWork:
         assert client.collection("articles").last_session is client.sessions[0]
         assert active is client.sessions[0]
 
-    async def test_a_store_s_unit_of_work_entered_by_hand_serves_its_repositories(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
+    async def test_a_store_s_unit_of_work_entered_by_hand_serves_its_repositories(self) -> None:
         client = FakeMongoClient()
-        wiring = _audit_store(monkeypatch, client)
+        wiring = _audit_store(client)
         container = LoomContainer()
         wiring.repo_registration_module(container)
         assert wiring.uow_factory is not None
