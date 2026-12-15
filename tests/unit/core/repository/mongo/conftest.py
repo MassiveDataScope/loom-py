@@ -13,7 +13,7 @@ from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import CursorCodec
 from loom.stores.mongo.ids import IdPolicy, ObjectIdPolicy, Uuid4IdPolicy
 from loom.stores.mongo.query_compiler import MongoQueryCompiler
-from loom.stores.mongo.registry import MongoDatabase, build_mongo_repository_registration_module
+from loom.stores.mongo.registry import MongoDatabase, MongoRepositoryBuilder
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions
 from loom.testing import make
@@ -75,14 +75,15 @@ def registry_container(ephemeral_cursor_codec: CursorCodec) -> RegistryContainer
         logical_models: tuple[type[LoomStruct], ...] = (),
     ) -> LoomContainer:
         container = LoomContainer()
-        build_mongo_repository_registration_module(
-            cast(MongoDatabase, client["demo"]),
-            (Article, AcmeMongoNote, AcmeObjectNote),
+        make(
+            MongoRepositoryBuilder,
+            database=cast(MongoDatabase, client["demo"]),
             collections=collections or {},
             id_policy=id_policy or Uuid4IdPolicy(),
-            session_provider=MongoSessions(cast(Any, client), store=DEFAULT_STORE),
+            sessions=MongoSessions(cast(Any, client), store=DEFAULT_STORE),
             cursor_codec=ephemeral_cursor_codec,
-            store=DEFAULT_STORE,
+        ).registration_module(
+            (Article, AcmeMongoNote, AcmeObjectNote),
             repository_type=MongoRepository,
             logical_models=logical_models,
         )(container)

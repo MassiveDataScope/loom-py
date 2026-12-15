@@ -9,14 +9,14 @@ to another one.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from loom.core.di.container import LoomContainer
-from loom.core.model import BaseModel
+from loom.core.model import BaseModel, LoomStruct
 from loom.core.model.introspection import ModelDeclaration
-from loom.core.stores.catalog import StoreKey
+from loom.core.stores.catalog import store_binding
 from loom.core.stores.repository import (
     CursorCodec,
     RepositoryBuildContext,
@@ -24,7 +24,8 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.cursor import register_cursor_codec
 from loom.stores.mongo.ids import IdPolicy
-from loom.stores.mongo.repository import MongoCollection, SessionProvider
+from loom.stores.mongo.repository import MongoCollection
+from loom.stores.mongo.uow import MongoSessions
 
 
 class MongoDatabase(Protocol):
@@ -39,16 +40,15 @@ class MongoRepositoryBuilder:
 
     Builds ``context.repository_type`` over the collection bound to the model:
     ``MongoRepository`` for a default model, the registered subclass otherwise.
-    Register it via the DI module rather than constructing it directly so
-    every repository shares the database, id policy, session provider and
-    cursor codec.
+    Install its registration module so every repository shares the database,
+    id policy, sessions and cursor codec.
 
     Args:
         database: Shared database the collections are taken from.
         collections: Per-model collection overrides keyed by class name; a
             model without one is bound to its ``__tablename__``.
         id_policy: Strategy minting and converting primary keys.
-        session_provider: Returns the active client session, or ``None``.
+        sessions: Provides the store's active client session, if any.
         cursor_codec: Shared codec that issues and verifies cursor tokens: the
             one the registration module registered. A builder built by hand
             with another codec skips the deployed-environment refusal of an
@@ -58,7 +58,7 @@ class MongoRepositoryBuilder:
     database: MongoDatabase
     collections: Mapping[str, str]
     id_policy: IdPolicy
-    session_provider: SessionProvider
+    sessions: MongoSessions
     cursor_codec: CursorCodec
 
     def __call__(self, context: RepositoryBuildContext, /) -> Any:
@@ -69,66 +69,45 @@ class MongoRepositoryBuilder:
             model,
             self.database[collection],
             id_policy=self.id_policy,
-            session_provider=self.session_provider,
+            session_provider=self.sessions,
             cursor_codec=self.cursor_codec,
         )
 
+    def register_dependencies(self, container: LoomContainer) -> None:
+        """Register the application's cursor codec, then the store's sessions."""
+        register_cursor_codec(container, self.cursor_codec)
+        container.register_instance(
+            store_binding(MongoSessions, self.sessions.store), self.sessions
+        )
 
-def build_mongo_repository_registration_module(
-    database: MongoDatabase,
-    models: Sequence[type[BaseModel]],
-    *,
-    collections: Mapping[str, str],
-    id_policy: IdPolicy,
-    session_provider: SessionProvider,
-    cursor_codec: CursorCodec,
-    store: StoreKey,
-    repository_type: type[Any],
-    logical_models: Sequence[type[Any]] = (),
-) -> Callable[[LoomContainer], None]:
-    """Build a DI module that registers Mongo repositories and capability bindings.
+    def registration_module(
+        self,
+        models: Sequence[type[BaseModel]],
+        *,
+        repository_type: type[Any],
+        logical_models: Sequence[type[LoomStruct]] = (),
+    ) -> RepositoryRegistrationModule:
+        """Build the DI module for the store's dependencies and repository bindings.
 
-    The module registers a ``RepositoryBuilder`` bound to the shared
-    database under ``store_binding(RepositoryBuilder, store)`` unless
-    one is already registered there, so a deployment may swap the builder;
-    the swapped builder then builds the default and the registered
-    repositories of the family. It registers
-    ``cursor_codec`` as the application's one ``CursorCodec`` too, raising
-    ``ConfigError`` when another is already registered, so a custom builder
-    or a service paginating by hand resolves the codec the repositories sign
-    with.
+        A builder already registered for the store takes precedence.
 
-    Args:
-        database: Shared database the collections are taken from.
-        models: Persistible models to register repositories for.
-        collections: Per-model collection overrides keyed by class name.
-        id_policy: Strategy minting and converting primary keys.
-        session_provider: Returns the active client session, or ``None``.
-        cursor_codec: Codec that issues and verifies cursor tokens.
-        store: Key of the store the repositories belong to.
-        repository_type: The class default models are built as; the store's
-            builder also builds every registered subclass of it that declares
-            no ``builder``.
-        logical_models: Extra models with explicit ``repository_for`` registrations.
-    """
-    return RepositoryRegistrationModule.for_store(
-        models=models,
-        explicit_models=logical_models,
-        builder=MongoRepositoryBuilder(
-            database=database,
-            collections=collections,
-            id_policy=id_policy,
-            session_provider=session_provider,
-            cursor_codec=cursor_codec,
-        ),
-        repository_type=repository_type,
-        store=store,
-        dependencies=lambda container: register_cursor_codec(container, cursor_codec),
-    )
+        Args:
+            models: Persistible models to register repositories for.
+            repository_type: The default repository class and the family whose
+                registered subclasses use the store's builder by default.
+            logical_models: Extra models with explicit repository registrations.
+        """
+        return RepositoryRegistrationModule.for_store(
+            models=models,
+            explicit_models=logical_models,
+            builder=self,
+            repository_type=repository_type,
+            store=self.sessions.store,
+            dependencies=self.register_dependencies,
+        )
 
 
 __all__ = [
     "MongoDatabase",
     "MongoRepositoryBuilder",
-    "build_mongo_repository_registration_module",
 ]
