@@ -32,16 +32,11 @@ from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls.audit_verify import (
-    audit_findings,
-    audit_privilege_findings,
-    audit_shape_findings,
-    audit_state,
-)
+from loom.stores.sqlalchemy.rls.audit_verify import audit_privilege_findings
 from loom.stores.sqlalchemy.rls.config import BYPASS_VERSION_PRIVILEGES, BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Acl, Finding
 from loom.stores.sqlalchemy.rls.findings import diff as _diff
-from loom.stores.sqlalchemy.rls.integrity import GuardCatalog, Problem
+from loom.stores.sqlalchemy.rls.integrity import AuditLog, GuardCatalog, Problem
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
 from loom.stores.sqlalchemy.scoped_ddl import GuardSearchPath
 
@@ -123,10 +118,11 @@ async def verify(url: str, schema: StoreSchema) -> Report:
         row = (await connection.execute(_GUARD_CONFIG)).one_or_none()
         catalog = await GuardCatalog.read(connection, bootstrap.names.guard)
         findings = _guard_integrity(row, catalog, bootstrap)
-        audit = await audit_state(connection, bootstrap.schema, bootstrap.names.guard)
-        findings += audit_findings(audit, schema.recording_audit_tables)
+        log = AuditLog.on(connection, schema=bootstrap.schema)
+        audit = await log.state(bootstrap.names.guard)
+        findings += audit.findings(schema.recording_audit_tables)
         if audit.relations or schema.audited:
-            findings += await audit_shape_findings(connection, bootstrap.schema)
+            findings += await log.shape_findings()
         findings += await _registry(connection, schema.scoped, bootstrap)
         findings += await _protection(connection, catalog, schema.scoped, bootstrap)
         findings += await _assertion(connection, path)
