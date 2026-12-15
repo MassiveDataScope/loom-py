@@ -29,6 +29,7 @@ from loom.composition.project import Project
 from loom.core.checks import DeployReport
 from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
+from loom.jobs.aws.queue import QueueConfig
 from loom.serverless.aws.lambda_.functions import LambdaConfig
 from loom.serverless.aws.lambda_.trigger_jobs import TriggerJobs
 
@@ -68,6 +69,8 @@ def check(
         for line in report.lines(project.environment):
             typer.echo(line)
         declared = LambdaConfig.declared_in(project.config)
+        if declared.functions:
+            declared.consumed_queues(QueueConfig.declared_in(project.config))
         if declared.has_job_triggers:
             TriggerJobs.from_jobs(project.discovered.jobs).check(declared)
     except ConfigError as exc:

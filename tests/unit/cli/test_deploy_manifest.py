@@ -99,6 +99,9 @@ _WRITTEN_AUTH_CASES = pytest.mark.parametrize(
 )
 _REST = "app.rest declarations"
 _WORKER_ONLY = ("--function", "worker")
+_UNDECLARED_FUNCTION = dict.fromkeys(
+    ("memory_mb", "timeout_s", "architecture", "ephemeral_storage_mb", "log_retention_days")
+)
 _UNDECLARED_QUEUE = dict.fromkeys(
     ("visibility_timeout_s", "message_retention_s", "max_receive_count", "dead_letter_retention_s")
 )
@@ -142,6 +145,7 @@ class TestDeployManifest:
                 "admin": {
                     "source": "http",
                     "via": None,
+                    **_UNDECLARED_FUNCTION,
                     "event": {
                         "routes": [{"method": "POST", "path": "/admin/purge", "public": False}],
                         "auth": admin_auth,
@@ -152,6 +156,7 @@ class TestDeployManifest:
                 "alerts": {
                     "source": "sns",
                     "via": "sqs",
+                    **_UNDECLARED_FUNCTION,
                     "event": {
                         "queue": "alerts",
                         "batch_size": None,
@@ -168,6 +173,7 @@ class TestDeployManifest:
                 "invoices_in": {
                     "source": "eventbridge",
                     "via": None,
+                    **_UNDECLARED_FUNCTION,
                     "event": {
                         "job": "ImportInvoice",
                         "identity": {
@@ -182,6 +188,7 @@ class TestDeployManifest:
                 "public": {
                     "source": "http",
                     "via": None,
+                    **_UNDECLARED_FUNCTION,
                     "event": {
                         "routes": [
                             {"method": "GET", "path": "/orders", "public": False},
@@ -197,6 +204,7 @@ class TestDeployManifest:
                 "worker": {
                     "source": "jobs",
                     "via": None,
+                    **_UNDECLARED_FUNCTION,
                     "event": {
                         "queue": "jobs",
                         "batch_size": 5,
@@ -303,6 +311,42 @@ class TestDeployManifest:
         queues = json.loads(result.stdout)["queues"]
         assert [queues[name]["max_receive_count"] for name in ("alerts", "jobs")] == [5, 3]
         assert {queue["message_retention_s"] for queue in queues.values()} == {345600}
+
+    def test_each_function_lists_its_settings_with_the_lambda_defaults_applied(
+        self, project: Project
+    ) -> None:
+        defaults = {"memory_mb": 512, "timeout_s": 60, "architecture": "arm64"}
+        path = project(
+            SetKey("lambda.defaults", defaults),
+            SetKey("lambda.functions.worker.memory_mb", 1024),
+            SetKey("lambda.functions.alerts.log_retention_days", 30),
+        )
+
+        result = self._manifest(path)
+
+        assert result.exit_code == 0, result.stderr
+        functions = json.loads(result.stdout)["functions"]
+        assert {key: functions["worker"][key] for key in _UNDECLARED_FUNCTION} == {
+            **_UNDECLARED_FUNCTION,
+            **defaults,
+            "memory_mb": 1024,
+        }
+        assert functions["alerts"]["log_retention_days"] == 30
+        assert {function["timeout_s"] for function in functions.values()} == {60}
+
+    def test_one_function_lists_the_visibility_each_queue_takes_from_its_own_function(
+        self, project: Project
+    ) -> None:
+        path = project(
+            SetKey("lambda.functions.worker.timeout_s", 30),
+            SetKey("lambda.functions.alerts.timeout_s", 120),
+        )
+
+        result = self._manifest(path, *_WORKER_ONLY)
+
+        assert result.exit_code == 0, result.stderr
+        queues = json.loads(result.stdout)["queues"]
+        assert [queues[name]["visibility_timeout_s"] for name in ("jobs", "alerts")] == [180, 720]
 
     def test_one_function_is_described_alone(self, project: Project) -> None:
         result = self._manifest(project(), "--function", "worker")
