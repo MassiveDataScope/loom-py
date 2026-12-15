@@ -2,28 +2,20 @@
 
 from __future__ import annotations
 
-import sys
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Unpack
+from typing import Any
 
 import pytest
 import yaml
-from fastapi.testclient import TestClient
-from httpx2 import Response as ClientResponse
 
-from loom.composition import Application, Project
 from loom.composition._sql import SqlWiring
-from loom.core.checks import Scan
 from loom.core.command import Command
-from loom.core.config import ConfigContext
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository.capabilities import (
     Creatable,
@@ -33,65 +25,40 @@ from loom.core.stores.repository.capabilities import (
     Updatable,
 )
 from loom.core.stores.repository.registry import repository_for
-from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi.app import create_app
-from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.autocrud import GeneratedCrud
-from loom.rest.compiler import CompiledRoute, RestInterfaceCompiler
-from loom.rest.config import RestInterfaceConfig, RestRouteConfig
-from loom.rest.discovery import RestRoutes
-from loom.rest.model import RestInterface, RestRoute
+from loom.rest.compiler import RestInterfaceCompiler
+from loom.rest.config import RestRouteConfig
+from loom.rest.model import RestInterface
 from loom.testing import make
 from tests.helpers.compiled_routes import (
     CompileColumns,
     MountedApp,
 )
-from tests.helpers.composition import (
-    NO_DOCS,
-    composition_project,
-    store_context,
-    write_project,
-)
-from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory
-from tests.unit.rest import served_apis
+from tests.helpers.composition import NO_DOCS, write_project
+from tests.helpers.deploy_checks import DeployReportFactory
+from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
 from tests.unit.rest.doubles import (
-    BUILDS,
-    Book,
+    CAPABILITY_SCAN,
     CompileBooks,
     CompileRoute,
     ComposeRest,
     CreateUserUseCase,
+    DiscoveryProject,
     GetReport,
     GetUserUseCase,
     InstallCapabilityDiscovery,
     ListUsersUseCase,
+    PingUseCase,
     PrepareRoute,
     ReadScannedRoutes,
-    ReportUseCase,
+    RecordingBackend,
+    RestCheckIds,
     RestInterfaceFactory,
-    RestInterfaceOptions,
     RestrictedRecord,
     ServedProject,
     TicketConfig,
 )
-from tests.unit.rest.served_apis import SERVED_REST
-
-if TYPE_CHECKING:
-    from tests.unit.rest.test_fastapi_auto_persistence import _RecordingBackend
-
-
-class RestCheckIds:
-    """Read the REST deploy-check IDs for an application configuration."""
-
-    def __init__(self, deploy_report: DeployReportFactory) -> None:
-        self._deploy_report = deploy_report
-
-    def __call__(
-        self, app: dict[str, Any], *, scan: Scan = EMPTY_SCAN, **sections: Any
-    ) -> list[str]:
-        config = ConfigContext.from_dict({"app": app, **sections})
-        report = self._deploy_report(config, scan=scan)
-        return [result.id for result in report.results if result.id.startswith("loom.rest.")]
 
 
 @pytest.fixture
@@ -103,8 +70,6 @@ def rest_check_ids(deploy_report: DeployReportFactory) -> RestCheckIds:
 @pytest.fixture
 def ping_route_config() -> RestRouteConfig:
     """Declare the GET route used by the REST config tests."""
-    from tests.unit.rest.test_rest_config import PingUseCase
-
     reference = f"{PingUseCase.__module__}:{PingUseCase.__name__}"
     return make(RestRouteConfig, use_case=reference, method="GET", path="/")
 
@@ -112,18 +77,7 @@ def ping_route_config() -> RestRouteConfig:
 @pytest.fixture
 def ticket_config() -> TicketConfig:
     """Declare the auto-CRUD ``tickets`` entry the REST config tests build."""
-    from tests.unit.rest.test_rest_config import Ticket
-
-    def declare(**overrides: Any) -> RestInterfaceConfig:
-        options: dict[str, Any] = {
-            "prefix": "/tickets",
-            "auto": True,
-            "model": f"{Ticket.__module__}:{Ticket.__name__}",
-            **overrides,
-        }
-        return make(RestInterfaceConfig, **options)
-
-    return declare
+    return TicketConfig()
 
 
 @pytest.fixture
@@ -142,57 +96,19 @@ def rest_compiler(use_case_compiler: UseCaseCompiler) -> RestInterfaceCompiler:
 @pytest.fixture
 def rest_interface() -> RestInterfaceFactory:
     """Declare an interface under ``/users``; ``prefix=None`` or no routes inherits them."""
-
-    def declare(
-        *routes: RestRoute,
-        prefix: str | None = "/users",
-        name: str = "IFace",
-        model: type[Any] = str,
-        **attrs: Unpack[RestInterfaceOptions],
-    ) -> type[RestInterface[Any]]:
-        namespace: dict[str, object] = {**attrs}
-        if prefix is not None:
-            namespace["prefix"] = prefix
-        if routes:
-            namespace["routes"] = routes
-        return types.new_class(
-            name,
-            (types.GenericAlias(RestInterface, model),),
-            exec_body=lambda ns: ns.update(namespace),
-        )
-
-    return declare
+    return RestInterfaceFactory()
 
 
 @pytest.fixture
 def compile_books(
     rest_interface: RestInterfaceFactory, compile_columns: CompileColumns
 ) -> CompileBooks:
-    def compile_one(
-        *routes: RestRoute, **attrs: Unpack[RestInterfaceOptions]
-    ) -> list[CompiledRoute]:
-        return compile_columns(rest_interface(*routes, prefix="/books", model=Book, **attrs))
-
-    return compile_one
+    return CompileBooks(rest_interface, compile_columns)
 
 
 @pytest.fixture
 def prepare_route(rest_interface: RestInterfaceFactory) -> PrepareRoute:
-    def prepare(
-        use_case: type[UseCase[Any, Any]], *, status_code: int = 200
-    ) -> tuple[RestInterfaceCompiler, type[RestInterface[Any]]]:
-        compiler = UseCaseCompiler()
-        compiler.compile(use_case)
-        route = make(
-            RestRoute,
-            use_case=use_case,
-            method="GET",
-            path="/{item_id}/children",
-            status_code=status_code,
-        )
-        return RestInterfaceCompiler(compiler), rest_interface(route, prefix="/items", model=Any)
-
-    return prepare
+    return PrepareRoute(rest_interface)
 
 
 @pytest.fixture
@@ -200,65 +116,33 @@ def compile_route(
     rest_interface: RestInterfaceFactory, compile_columns: CompileColumns
 ) -> CompileRoute:
     """Build and compile one route with stable method and path defaults."""
-
-    def compile_one(
-        use_case: type[UseCase[Any, Any]], *, sortable: tuple[str, ...] | None = None
-    ) -> CompiledRoute:
-        route = make(RestRoute, use_case=use_case, method="GET", path="/", sortable=sortable)
-        (compiled,) = compile_columns(
-            rest_interface(route, prefix="/parcels", name="Parcels", model=Any)
-        )
-        return compiled
-
-    return compile_one
-
-
-_CAPABILITY_SCAN = "rest_capability_scan"
+    return CompileRoute(rest_interface, compile_columns)
 
 
 @pytest.fixture
 def discover(monkeypatch: pytest.MonkeyPatch) -> InstallCapabilityDiscovery:
     """Provide the REST tests with an explicit discovery result."""
-
-    def install(*interfaces: type, models: tuple[type[BaseModel], ...]) -> None:
-        module = types.ModuleType(interfaces[0].__module__)
-        module.__dict__.update({cls.__name__: cls for cls in (*interfaces, *models)})
-        monkeypatch.setitem(sys.modules, _CAPABILITY_SCAN, module)
-
-    return install
+    return InstallCapabilityDiscovery(monkeypatch)
 
 
 @pytest.fixture
 def scanned_routes(discover: InstallCapabilityDiscovery) -> ReadScannedRoutes:
     """Read the REST declarations of an application whose scan finds the given classes."""
-
-    def read(*classes: type) -> RestRoutes:
-        discover(*classes, models=())
-        config = store_context(app={"name": "demo", "packages": [_CAPABILITY_SCAN]})
-        return RestRoutes(composition_project(config))
-
-    return read
+    return ReadScannedRoutes(discover)
 
 
 @pytest.fixture
 def capability_scan_config(tmp_path: Path) -> str:
     """Select the capability test module in a second application config file."""
     path = tmp_path / "capability-scan.yaml"
-    path.write_text(f"app:\n  packages: [{_CAPABILITY_SCAN}]\n", encoding="utf-8")
+    path.write_text(f"app:\n  packages: [{CAPABILITY_SCAN}]\n", encoding="utf-8")
     return str(path)
 
 
 @pytest.fixture
 def compose_rest() -> ComposeRest:
     """Compose the capability test app with the selected default store."""
-
-    def compose(
-        store: Mapping[str, object], *, runtime: FastAPIRuntime | None = None
-    ) -> Application:
-        config = store_context(store, app={"name": "demo", "packages": [_CAPABILITY_SCAN]})
-        return composition_project(config).compose(runtime or FastAPIRuntime())
-
-    return compose
+    return ComposeRest()
 
 
 @pytest.fixture
@@ -314,75 +198,32 @@ def concurrent_crud() -> tuple[Mapping[str, Any], Mapping[str, Any]]:
 
 
 @pytest.fixture
-def discovery_project(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> Callable[[Mapping[str, object] | None, str], Project]:
+def discovery_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DiscoveryProject:
     """Compose with a scanned interface whose model is defined outside its package."""
     monkeypatch.syspath_prepend(str(tmp_path))
-
-    def project(store: Mapping[str, object] | None, interface: str) -> Project:
-        package = f"rest_discovery_{tmp_path.name}"
-        (tmp_path / f"{package}.py").write_text(
-            "from loom.rest.model import RestInterface, RestRoute\n"
-            "from loom.testing import make\n"
-            "from tests.unit.rest.doubles import CreateUserUseCase\n"
-            "from tests.unit.rest.test_fastapi_auto_persistence import PersistenceNoneRecord\n"
-            + interface,
-            encoding="utf-8",
-        )
-        ctx = store_context(
-            store, app={"name": "demo", "packages": [package], "job_service": "inline"}
-        )
-        return composition_project(ctx, code_path=tmp_path)
-
-    return project
+    return DiscoveryProject(tmp_path)
 
 
 @pytest.fixture
-def recording_store(tmp_path: Path) -> type[_RecordingBackend]:
-    from tests.unit.rest.test_fastapi_auto_persistence import _RecordingBackend
-
+def recording_store(tmp_path: Path) -> type[RecordingBackend]:
     metadata = tmp_path / "recording-1.0.dist-info"
     metadata.mkdir()
     (metadata / "entry_points.txt").write_text(
-        f"[loom.stores.plugins]\nrecording = {_RecordingBackend.__module__}:_RecordingBackend\n",
+        "[loom.stores.plugins]\n"
+        f"recording = {RecordingBackend.__module__}:{RecordingBackend.__name__}\n",
         encoding="utf-8",
     )
-    _RecordingBackend.events.clear()
-    _RecordingBackend.contexts.clear()
+    RecordingBackend.events.clear()
+    RecordingBackend.contexts.clear()
     path = write_project(tmp_path, store={"backend": "recording"})
     assert create_app(path, environment="test") is not None
-    return _RecordingBackend
+    return RecordingBackend
 
 
 @pytest.fixture
-def get_report(mounted_app: MountedApp) -> GetReport:
+def get_report(mounted_app: MountedApp, rest_interface: RestInterfaceFactory) -> GetReport:
     """Request a report with independently declared route and interface roles."""
-
-    def get(
-        identity: Identity | None,
-        *,
-        route_roles: tuple[str, ...] = (),
-        interface_roles: tuple[str, ...] = (),
-    ) -> ClientResponse:
-        class ReportInterface(RestInterface[str]):
-            prefix = "/reports"
-            requires_roles = interface_roles
-            routes = (
-                make(
-                    RestRoute,
-                    use_case=ReportUseCase,
-                    method="GET",
-                    path="/",
-                    requires_roles=route_roles,
-                ),
-            )
-
-        BUILDS.clear()
-        app = mounted_app(ReportInterface, identity=identity)
-        return TestClient(app, raise_server_exceptions=False).get("/reports/")
-
-    return get
+    return GetReport(mounted_app, rest_interface)
 
 
 @pytest.fixture
@@ -399,8 +240,6 @@ def config_dir(tmp_path: Path) -> Path:
 @pytest.fixture
 def sql_wiring() -> SqlWiring:
     """Wire one fake analytics connection without a driver registry."""
-    from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
-
     config = make_sql_config(analytics=make_connection_config())
     return replace(
         SqlWiring.from_config(None),
@@ -412,20 +251,4 @@ def sql_wiring() -> SqlWiring:
 @pytest.fixture
 def served_project() -> ServedProject:
     """The project of the ``served_apis`` application, its ``app`` and ``app.rest`` overridden."""
-
-    def build(
-        *,
-        app: Mapping[str, Any] = MappingProxyType({}),
-        rest: Mapping[str, Any] = MappingProxyType({}),
-        **sections: Any,
-    ) -> Project:
-        written = {
-            "name": "acme",
-            "packages": [served_apis.__name__],
-            "rest": {**SERVED_REST, **rest},
-            **app,
-        }
-        config = ConfigContext.from_dict({"app": written, **sections})
-        return composition_project(config)
-
-    return build
+    return ServedProject()

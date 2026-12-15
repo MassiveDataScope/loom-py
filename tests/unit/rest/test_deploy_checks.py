@@ -10,8 +10,9 @@ staging, and hands the environment to the use cases through the container.
 from __future__ import annotations
 
 import logging
+from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import pytest
 import yaml
@@ -31,10 +32,7 @@ from tests.helpers.authenticators import HeaderAuthenticator
 from tests.helpers.composition import NO_DOCS, write_project
 from tests.helpers.deploy_checks import DeployReportFactory, write_failing_check_module
 from tests.helpers.loggers import CapturedLog
-from tests.unit.rest.doubles import GET_USER, RestInterfaceFactory
-
-if TYPE_CHECKING:
-    from tests.unit.rest.conftest import RestCheckIds
+from tests.unit.rest.doubles import GET_USER, RestCheckIds, RestInterfaceFactory
 
 _CUSTOM_AUTH: dict[str, Any] = {**NO_DOCS, "auth": {"custom": True}}
 _PRODUCTION = "production"
@@ -54,7 +52,7 @@ class TestRestChecks:
 
         assert rest_check_ids({"name": "demo", "rest": rest}) == []
 
-    @pytest.mark.parametrize("shared_jwt", [{"secret_path": "/k"}, None])
+    @pytest.mark.parametrize("shared_jwt", [{"secret_path": "/k"}, None], ids=["mapping", "null"])
     def test_a_jwt_given_by_a_placeholder_fails_e001_whatever_it_resolves_to(
         self, deploy_report: DeployReportFactory, tmp_path: Path, shared_jwt: dict[str, str] | None
     ) -> None:
@@ -113,7 +111,7 @@ class TestRestChecks:
         )
 
         report = deploy_report(
-            ConfigContext.from_dict(document), scan=lambda: AppComponents.from_classes(served)
+            ConfigContext.from_dict(document), scan=partial(AppComponents.from_classes, served)
         )
 
         (result,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
@@ -131,7 +129,7 @@ class TestRestChecks:
         }
 
         report = deploy_report(
-            ConfigContext.from_dict(document), scan=lambda: AppComponents.from_classes((admin,))
+            ConfigContext.from_dict(document), scan=partial(AppComponents.from_classes, (admin,))
         )
 
         (finding,) = [r for r in report.results if r.id == AUTHENTICATION_CHECK]
@@ -154,7 +152,7 @@ class TestRestChecks:
         admin = rest_interface(GET_USER, prefix="/admin", name="Admin")
 
         report = deploy_report(
-            ConfigContext.from_dict(document), scan=lambda: AppComponents.from_classes((admin,))
+            ConfigContext.from_dict(document), scan=partial(AppComponents.from_classes, (admin,))
         )
 
         assert AUTHENTICATION_CHECK not in [r.id for r in report.results]
@@ -311,6 +309,7 @@ class TestOverridesFromVariables:
             ("LOOM__OBSERVABILITY__LOG__ENABLD", "enabld"),
             ("LOOM__OBSERVABILITY__OTEL__ENABLD", "enabld"),
         ],
+        ids=["docs_url", "openapi_url", "cors_allow_origins", "log_enabled", "otel_enabled"],
     )
     def test_a_deep_typo_under_app_rest_or_observability_stops_startup(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, typo: str

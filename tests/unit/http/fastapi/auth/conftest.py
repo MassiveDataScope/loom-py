@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from tests.helpers.composition import NO_DOCS, ProjectFactory
+from tests.helpers.composition import ProjectFactory
 from tests.unit.http.doubles import JwtSection
 from tests.unit.http.fastapi.auth.doubles import UnresolvedClaimsProject
 
@@ -23,20 +23,4 @@ def unresolved_claims_project(
     monkeypatch.delenv("NOPE_AUD", raising=False)
     monkeypatch.delenv("NOPE_ISS", raising=False)
 
-    def write(
-        silenced: tuple[str, ...] = (), unresolved: tuple[str, ...] = ("audience", "issuer")
-    ) -> str:
-        claims = {"audience": "${oc.env:NOPE_AUD,null}", "issuer": "${oc.env:NOPE_ISS,null}"}
-        jwt = jwt_section(
-            **{
-                claim: placeholder if claim in unresolved else f"declared-{claim}"
-                for claim, placeholder in claims.items()
-            }
-        )
-        return fixture_project(
-            rest={**NO_DOCS, "auth": {"jwt": jwt}},
-            settings=signed_cursors,
-            sections={"checks": {"silenced": list(silenced)}},
-        )
-
-    return write
+    return UnresolvedClaimsProject(jwt_section, fixture_project, signed_cursors)
