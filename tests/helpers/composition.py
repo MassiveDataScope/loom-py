@@ -8,7 +8,8 @@ import re
 import secrets
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from functools import partialmethod
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Protocol, cast
@@ -414,6 +415,18 @@ def uow_factory(
     return None if coordinator is None else coordinator._factories.get(key)  # noqa: SLF001
 
 
+@dataclass(frozen=True, slots=True)
+class FixtureProjects:
+    """Write each fixture project in its own directory under *root*; see :func:`write_project`."""
+
+    root: Path
+
+    def __call__(self, name: str = "app", **options: Any) -> str:
+        directory = self.root / name
+        directory.mkdir()
+        return write_project(directory, **options)
+
+
 @pytest.fixture
 def fixture_project(tmp_path: Path) -> ProjectFactory:
     """Write a discoverable fixture project in its own directory and return its config path.
@@ -422,13 +435,7 @@ def fixture_project(tmp_path: Path) -> ProjectFactory:
     several applications side by side. Keyword arguments go to
     :func:`write_project`.
     """
-
-    def write(name: str = "app", **options: Any) -> str:
-        directory = tmp_path / name
-        directory.mkdir()
-        return write_project(directory, **options)
-
-    return write
+    return FixtureProjects(tmp_path)
 
 
 @pytest.fixture
@@ -450,17 +457,23 @@ def executors() -> Iterator[list[object]]:
 def application_openings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record ``"open"`` and ``"close"`` each time an :class:`Application` runs."""
     events: list[str] = []
-    running = Application.running
-
-    @asynccontextmanager
-    async def recorded(self: Application, **kwargs: Any) -> AsyncIterator[Application]:
-        events.append("open")
-        async with running(self, **kwargs) as application:
-            yield application
-        events.append("close")
-
-    monkeypatch.setattr(Application, "running", recorded)
+    monkeypatch.setattr(
+        Application, "running", partialmethod(_recorded_running, Application.running, events)
+    )
     return events
+
+
+@asynccontextmanager
+async def _recorded_running(
+    application: Application,
+    running: Callable[..., Any],
+    events: list[str],
+    **kwargs: Any,
+) -> AsyncIterator[Application]:
+    events.append("open")
+    async with running(application, **kwargs) as opened:
+        yield opened
+    events.append("close")
 
 
 def application_of(*resources: Resource, jobs: JobService | None = None) -> Application:
@@ -501,7 +514,11 @@ class TaskAffine:
 
     def resource(self) -> Resource:
         """The agent runtime slot of an application, opening and closing this."""
-        return Resource(kind=ResourceKind.AGENTS, name="agents", manager=lambda: self)
+        return Resource(kind=ResourceKind.AGENTS, name="agents", manager=self.opened)
+
+    def opened(self) -> TaskAffine:
+        """This slot itself, as the context manager an open enters."""
+        return self
 
     async def __aenter__(self) -> None:
         self.entered_in = asyncio.current_task()
