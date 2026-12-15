@@ -20,6 +20,7 @@ import pytest
 from loom_devtools.index_build import public_graph
 from loom_devtools.index_build.public_api import PublicApi
 from loom_devtools.index_build.public_graph import (
+    CodeGraphIntegrityError,
     CodeGraphSchemaError,
     CodeGraphSymbol,
     PublicGraph,
@@ -148,6 +149,45 @@ class TestCodeGraphContract:
 
         with pytest.raises(CodeGraphSchemaError, match=rf"missing {re.escape(lacking)}$"):
             graph.relations(among=())
+
+
+class TestCodeGraphIntegrity:
+    """The SQLite comes from another job: it is checked before a row of it is read."""
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "CREATE VIEW calls AS SELECT * FROM edges",
+            "CREATE TRIGGER touched AFTER INSERT ON edges BEGIN SELECT 1; END",
+        ],
+        ids=["view", "trigger"],
+    )
+    def test_a_view_or_a_trigger_is_refused(self, tmp_path: Path, statement: str) -> None:
+        path = _empty_codegraph(tmp_path)
+        with closing(sqlite3.connect(path)) as connection:
+            connection.execute(statement)
+
+        with pytest.raises(CodeGraphIntegrityError, match="holds a view or a trigger"):
+            PublicGraph(path).relations(among=())
+
+    def test_the_triggers_codegraph_writes_are_accepted(self) -> None:
+        with closing(sqlite3.connect(FIXTURE)) as connection:
+            triggers = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name"
+            ).fetchall()
+
+        assert triggers == [("nodes_ad",), ("nodes_ai",), ("nodes_au",)]
+        assert PublicGraph(FIXTURE).relations(among=()) == ()
+
+    def test_a_damaged_file_is_refused(self, tmp_path: Path) -> None:
+        damaged = tmp_path / "codegraph.db"
+        data = bytearray(FIXTURE.read_bytes())
+        page_size = int.from_bytes(data[16:18], "big")
+        data[page_size : 3 * page_size] = b"\xff" * (2 * page_size)
+        damaged.write_bytes(bytes(data))
+
+        with pytest.raises(CodeGraphIntegrityError, match="fails its integrity check"):
+            PublicGraph(damaged).relations(among=())
 
 
 class TestCodeGraphSymbol:

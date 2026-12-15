@@ -35,17 +35,29 @@ loom devtools install --write --with-skill     # and copy the skill
   `.claude/skills/loom-kernel/SKILL.md`, and touches no other file there.
 
 Running it again leaves the same bytes. The block takes the line ending most
-lines of `AGENTS.md` use (`\r\n` or `\n`). A file that is a symbolic link stays
-one: the file it points to is written, and the output says which (`Wrote
-<link> -> <target>`); a link to nothing is an error.
+lines of `AGENTS.md` use (`\r\n` or `\n`). A file that is a symbolic link, or sits in
+a linked directory, stays so: the file it leads to is written, and both the
+preview and the output say which (`<link> -> <target>`). That file must be
+inside the project: every path is resolved in full, parent directories
+included, and a link that leads out of the project, to nothing or to itself is
+an error, without or with `--write`, and nothing is written. Missing
+directories are created only inside the project.
 
 Every file is read and checked before the first one is written, so nothing is
 written when `.mcp.json` is not a JSON object (or holds `NaN`, `Infinity` or a
 number out of range), when `AGENTS.md` holds the markers other than once each,
-in order, or when a file is not UTF-8 or cannot be read. Each file is then
+in order, or when a file is not UTF-8 or cannot be read, or leads out of the project. Each file is then
 replaced in one step, through a temporary file next to it that never stays
 behind. An input/output error half way leaves the files written before it
 updated, and the error names them.
+
+## The output of `check`
+
+The output of `check` (messages, hints and `config_error` from the project's
+own checks) reaches the agent's model as it is: treat it as untrusted text.
+loom-devtools trims it (1,000 characters per message and hint, 200 findings,
+2,000 characters of `config_error`, marking `truncated: true`) but does not
+filter it.
 
 ## Development
 
@@ -181,11 +193,13 @@ The fixture package gives the same public relations on both.
 
 `scripts/build-index.sh codegraph <out> [<repo>]` copies the files git sees under
 `<repo>/src` (tracked or untracked, never ignored ones such as `__pycache__`)
-into a `mktemp -d` directory, runs `codegraph init` and `codegraph index`
+into a `mktemp -d` directory, leaving out symbolic links, which could bring a
+file from outside the checkout into the index, runs `codegraph init` and `codegraph index`
 there with `HOME` pointing inside it, and writes the SQLite to `<out>` as one
 file (`VACUUM INTO`, `journal_mode=DELETE`). It never opens a `.codegraph/`
 of the checkout. It needs `git`, `node` and `python3`, and fails with a clear
-message when `<repo>` is not inside a git checkout.
+message when `<repo>` is not inside a git checkout. `CODEGRAPH_BIN` replaces
+the pinned CLI; the tests use a stand-in.
 
 CodeGraph 0.9.3 reads no configuration file: it indexes what `git ls-files`
 lists or, outside a repository, every source file not matched by a
@@ -194,7 +208,12 @@ and `docs/`.
 
 `PublicGraph` (`loom_devtools.index_build.public_graph`) reads `nodes(id,
 kind, qualified_name, file_path)` and `edges(source, target, kind)` and
-fails with `CodeGraphSchemaError` when one is missing. It keeps the edges
+fails with `CodeGraphSchemaError` when one is missing. The SQLite comes from
+another CI job, so before reading it opens it read-only with
+`trusted_schema=OFF`, runs `PRAGMA quick_check`, and fails with
+`CodeGraphIntegrityError` when the file is damaged or holds a view or a trigger
+other than the three CodeGraph writes for its search table (`nodes_ai`,
+`nodes_ad`, `nodes_au`, which fire on writes only). It keeps the edges
 whose two ends are among the definitions it is given: the `defined_in` of
 every symbol `PublicApi` reads, which is the one owner of what is public. A
 private definition that a public module re-exports keeps its relations. Its test runs on
@@ -226,7 +245,7 @@ no such wheel or more than one. `--repo <checkout>` indexes another checkout,
 Node needed then), and `--out <db>` writes somewhere else. It runs:
 
 ```bash
-uv run --project devtools --locked python -m loom_devtools.index_build \
+uv run --project devtools --locked --no-dev python -m loom_devtools.index_build \
     --repo . --codegraph <codegraph.db> --version <version> --out <index.db>
 ```
 
@@ -254,3 +273,124 @@ the first section citing the id, preferring `getting-started/`, `guides/` and
 
 Measured on this repository (`11.0.2.dev476`, 14-12-2026): 7.9 MB, 2.43 MB
 compressed inside the wheel, under the 3 MB limit.
+
+## Releasing
+
+loom-devtools has no release of its own: release-please tags the repository,
+and `.github/workflows/release.yml` publishes both projects from that tag under
+the same version. Every push to `master` that creates no release publishes a dev
+build of both to TestPyPI.
+
+### Before the pull request that adds devtools/ is merged (required)
+
+A *pending publisher* does not reserve a name on PyPI: until a first upload,
+anyone can take `loom-devtools`. So the owners of the PyPI projects, by hand
+and in this order:
+
+- [ ] **Reserve the name on TestPyPI**: upload a placeholder `loom-devtools
+      0.0.0` from their own account.
+- [ ] **Reserve the name on PyPI**: the same placeholder `0.0.0`.
+- [ ] **Trusted publisher on the TestPyPI project**, now that it exists:
+      repository `MassiveDataScope/loom-py`, workflow `release.yml`,
+      environment `testpypi`. The first push to `master` after the merge
+      already uploads a dev build.
+- [ ] **Trusted publisher on the PyPI project**: same repository and workflow,
+      environment `pypi`.
+
+Without them the loom-devtools uploads fail on every push. loom-kernel is
+published all the same: its jobs never wait for loom-devtools.
+
+### Order of the merges
+
+1. Version 12 enters `master`.
+2. The pull request that adds devtools/.
+3. The release-please pull request of 12.0.0, whose tag `v12.0.0` is the first
+   one that holds devtools/ and so the first release of loom-devtools.
+
+### What each job does
+
+`.github/workflows/ci-pr.yml`, on every pull request, merge queue entry and
+push to `master`; both jobs are in `gate`:
+
+- `devtools-index` installs the pinned CodeGraph with `npm ci --ignore-scripts`
+  on an exact Node, writes the CodeGraph SQLite of `src/` and stores it as an
+  artifact. It is the only job that runs Node.
+- `devtools` builds the loom-kernel wheel into `dist/kernel`, the index from
+  that wheel's version and the artifact, runs `poe lint`, `poe types` and
+  `poe test` here (with the packaging tests and their sdist round trip), builds
+  loom-devtools into `dist/devtools` and checks that the index weighs 3 MB or
+  less compressed in the wheel. Then two smokes, each in a clean virtual
+  environment and in two steps: the dependencies from PyPI by hash, from a file
+  `uv pip compile --generate-hashes` writes from the local wheels; then the two
+  local wheels with `--no-index --no-deps --only-binary :all:`, pinned with
+  `==`. The first installs loom-kernel with `cli` and every AI extra next to
+  loom-devtools; the second installs loom-devtools and only the
+  `loom-kernel[cli]` its pin asks for. The compile names that requirement too:
+  uv allows a pre-release, which a dev build's `.devN` is, only when a
+  requirement names it. `pip check` and `scripts/smoke_mcp.py` (`loom devtools
+  mcp` lists the seven tools, with an index of the installed version) close
+  each one.
+
+`.github/workflows/release.yml`, on every push to `master` or `release/**`,
+with one upload per job, as `pypa/gh-action-pypi-publish` asks:
+
+- `release` picks the tag to publish, if any, and sets `has_devtools`: whether
+  that tag, or the pushed commit when there is none, holds
+  `devtools/pyproject.toml`. A tag already on GitHub is published again until
+  PyPI has the wheel and the sdist of loom-kernel and, when the tag holds
+  devtools/, of loom-devtools.
+- `build` builds loom-kernel alone into `dist/kernel`, as before devtools:
+  nothing of loom-devtools can hold a loom-kernel release back. A release
+  refuses a distribution without the tag's version.
+- `devtools-index`, only with `has_devtools`, is the job of CI above on the tag
+  or the commit.
+- `build-devtools`, only with `has_devtools`, builds the index and
+  loom-devtools into `dist/devtools`, and refuses it unless it carries the
+  version `build` gave loom-kernel.
+- `released-guard` compares the loom-kernel wheel with the previous release.
+- `publish` uploads loom-kernel to PyPI. `publish-devtools` uploads
+  loom-devtools after it, since its pin needs loom-kernel on the index; when it
+  fails, loom-kernel stays published, and a re-run of the job or the next push,
+  which finds loom-devtools missing on PyPI, finishes it.
+- `dev-publish` and `dev-publish-devtools` do the same on TestPyPI with a dev
+  build.
+
+Every build job hashes what it uploads as an artifact and hands the
+`sha256sum` lines to the upload jobs as a job output, outside the artifact.
+Each upload job checks the files it downloaded against them, and that there is
+no other file, before uploading.
+
+A tag cut before devtools/ existed releases exactly as before: `release` asks
+PyPI only about loom-kernel, and no devtools job runs.
+
+### Running the jobs on your machine
+
+`scripts/run_workflow_job.py` runs the `run:` steps of one job, in order, as a
+runner would: with `bash -e -o pipefail`, in their `working-directory`, with
+their `env`, `RUNNER_TEMP`, and what earlier steps wrote to `GITHUB_ENV`. It
+skips `uses:` steps and does not evaluate `if:`; `--skip <step name>` leaves a
+step out and `--env NAME=VALUE` sets what an expression would have read.
+
+Prepare what the `uses:` steps would have done, with the tools CI pins: uv
+0.10.2 first on the `PATH` (`uvx --from uv==0.10.2 python -c "import uv;
+print(uv.find_uv_bin())"` prints its path), a `python` of the job's version,
+and, for a job that downloads the CodeGraph SQLite, the output of
+`devtools-index` under `RUNNER_TEMP`. A runner has no git identity and an
+empty home; `HOME=<empty dir> GIT_CONFIG_GLOBAL=/dev/null` reproduces that.
+From the repository root, with a clean tree (a build job fails on modified
+tracked files, so commit first, or run it in a clone):
+
+```bash
+temp=/tmp/devtools-job
+uv run --project devtools python devtools/scripts/run_workflow_job.py \
+    .github/workflows/ci-pr.yml devtools-index --runner-temp "$temp"
+uv run --project devtools python devtools/scripts/run_workflow_job.py \
+    .github/workflows/ci-pr.yml devtools --runner-temp "$temp"
+uv run --project devtools python devtools/scripts/run_workflow_job.py \
+    .github/workflows/release.yml build-devtools --runner-temp "$temp" \
+    --env KERNEL_VERSION=<the version of dist/kernel's wheel>
+```
+
+`devtools` and `build-devtools` find the CodeGraph SQLite where
+`devtools-index` wrote it, `$temp/codegraph/codegraph.db`, which is also where
+their download step puts the artifact.

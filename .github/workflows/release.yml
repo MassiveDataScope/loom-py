@@ -4,6 +4,9 @@ name: release
 # date: the next version, from the Conventional Commit titles merged since the
 # last tag, and its CHANGELOG.md entry. Merging that pull request creates the
 # vX.Y.Z tag and the GitHub release, and the jobs below publish that tag to PyPI.
+# A tag that holds devtools/ publishes loom-devtools too, under the same
+# version, in jobs of its own that wait for loom-kernel's upload and never hold
+# it back.
 # Any other push to master publishes a dev build to TestPyPI: the commit of the
 # latest push, because a push waiting behind a running release replaces the one
 # waiting before it. Every upload lives in this file: PyPI's and TestPyPI's
@@ -79,9 +82,14 @@ jobs:
           manifest-file: .release-please-manifest.json
 
   # The release this run publishes: the tag release-please just created or,
-  # failing that, the last release in this commit's history if PyPI lacks its
-  # wheel or its sdist. A re-run, or any later push, so finishes a release whose run
-  # failed or was replaced in the queue.
+  # failing that, the last release in this commit's history if PyPI lacks the
+  # wheel or the sdist of one of its projects. A re-run, or any later push, so
+  # finishes a release whose run failed or was replaced in the queue, including
+  # one that published loom-kernel and failed on loom-devtools.
+  #
+  # has_devtools says whether the ref this run builds, the tag or else the
+  # commit, holds loom-devtools. Releases cut before it entered the repository
+  # hold only loom-kernel, and their run asks, builds and uploads nothing else.
   release:
     needs: release-please
     runs-on: ubuntu-latest
@@ -91,6 +99,7 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
+      has_devtools: ${{ steps.tag.outputs.has_devtools }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
         with:
@@ -101,42 +110,111 @@ jobs:
         id: tag
         env:
           CREATED: ${{ needs.release-please.outputs.tag }}
-          PYPI_PROJECT: https://pypi.org/pypi/loom-kernel
+          PYPI: https://pypi.org/pypi
         run: |
           set -euo pipefail
+          # A ref that does not resolve must fail the run: read as "no
+          # loom-devtools", it would release a tag without it.
+          holds_devtools() {
+            git rev-parse --quiet --verify "$1^{commit}" > /dev/null || {
+              echo "::error::$1 does not name a commit"
+              exit 1
+            }
+            git cat-file -e "$1:devtools/pyproject.toml" 2>/dev/null
+          }
           tag="$CREATED"
           if [ -z "$tag" ]; then
             tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)"
             [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || tag=""
           fi
           if [ -n "$tag" ] && [ -z "$CREATED" ]; then
+            projects=(loom-kernel)
+            if holds_devtools "$tag"; then
+              projects+=(loom-devtools)
+            fi
+            missing=""
             files="$RUNNER_TEMP/pypi-release.json"
-            status="$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o "$files" -w '%{http_code}' "${PYPI_PROJECT}/${tag#v}/json")"
-            case "$status" in
-              200)
-                if jq -e '[.urls[].packagetype] | (index("bdist_wheel") != null and index("sdist") != null)' "$files" > /dev/null; then
-                  tag=""
-                else
-                  echo "$tag is on PyPI without its wheel or sdist: this run uploads what is missing"
-                fi
-                ;;
-              404) echo "$tag is released on GitHub but not on PyPI: this run publishes it" ;;
-              *) echo "::error::PyPI answered $status for ${tag#v}"; exit 1 ;;
-            esac
+            for project in "${projects[@]}"; do
+              status="$(curl -sS --retry 3 --retry-all-errors --max-time 30 -o "$files" -w '%{http_code}' "${PYPI}/${project}/${tag#v}/json")"
+              case "$status" in
+                200)
+                  if ! jq -e '[.urls[].packagetype] | (index("bdist_wheel") != null and index("sdist") != null)' "$files" > /dev/null; then
+                    echo "$project $tag is on PyPI without its wheel or sdist: this run uploads what is missing"
+                    missing="$missing $project"
+                  fi
+                  ;;
+                404)
+                  echo "$project $tag is released on GitHub but not on PyPI: this run publishes it"
+                  missing="$missing $project"
+                  ;;
+                *) echo "::error::PyPI answered $status for $project ${tag#v}"; exit 1 ;;
+              esac
+            done
+            [ -n "$missing" ] || tag=""
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          has_devtools=false
+          if holds_devtools "${tag:-$GITHUB_SHA}"; then
+            has_devtools=true
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            echo "has_devtools=$has_devtools"
+          } >> "$GITHUB_OUTPUT"
+
+  # CodeGraph, a Node CLI, gives the loom-devtools index its relations. Node
+  # runs only here, from the npm tree package-lock.json records with its
+  # integrity hashes and without install scripts, and the job hands the build
+  # nothing but a SQLite file, which the index build checks before reading.
+  devtools-index:
+    needs: release
+    if: ${{ needs.release.outputs.has_devtools == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: ${{ needs.release.outputs.tag || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # An exact Node, not a major, and no cache a release could restore.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.24.0"
+          package-manager-cache: false
+
+      - name: Install the pinned CodeGraph
+        working-directory: devtools/codegraph
+        run: npm ci --ignore-scripts
+
+      - name: CodeGraph SQLite of src/
+        run: devtools/scripts/build-index.sh codegraph "$RUNNER_TEMP/codegraph/codegraph.db"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: devtools-codegraph
+          path: ${{ runner.temp }}/codegraph/codegraph.db
+          if-no-files-found: error
+          retention-days: 1
 
   # hatch-vcs reads the version from the tag, so a release build checks out the
   # tag and refuses a distribution that carries any other version. Any other
   # push builds the commit: its distance from the last tag makes a unique dev
-  # version.
+  # version. loom-kernel builds alone here, so nothing of loom-devtools can
+  # hold its release back. The hashes of what it built travel as a job output,
+  # outside the artifact, and the upload checks them.
   build:
     needs: release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.built.outputs.version }}
+      sha256sums: ${{ steps.built.outputs.sha256sums }}
     env:
       VERSION: ${{ needs.release.outputs.version }}
     steps:
@@ -156,7 +234,7 @@ jobs:
         run: |
           set -euo pipefail
           uv lock --check
-          uv build
+          uv build --out-dir dist/kernel
           if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
             echo "::error::the build modified tracked files"
             git status --short --untracked-files=no
@@ -167,19 +245,107 @@ jobs:
         if: ${{ needs.release.outputs.tag != '' }}
         run: |
           set -euo pipefail
-          if [ ! -f "dist/loom_kernel-${VERSION}-py3-none-any.whl" ]; then
+          if [ ! -f "dist/kernel/loom_kernel-${VERSION}-py3-none-any.whl" ]; then
             echo "::error::the distributions do not carry version ${VERSION}"
-            ls -1 dist
+            ls -1 dist/kernel
             exit 1
           fi
 
       - name: Check the distributions
-        run: uvx --from "twine==7.0.0" twine check --strict dist/*
+        run: uvx --from "twine==7.0.0" twine check --strict dist/kernel/*
+
+      - name: The version and the hashes of the distributions
+        id: built
+        run: |
+          set -euo pipefail
+          wheel=(dist/kernel/loom_kernel-*-py3-none-any.whl)
+          version="${wheel[0]#dist/kernel/loom_kernel-}"
+          {
+            echo "version=${version%-py3-none-any.whl}"
+            echo "sha256sums<<SHA256SUMS"
+            (cd dist/kernel && sha256sum -- *)
+            echo "SHA256SUMS"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: distributions
-          path: dist/
+          name: distributions-kernel
+          path: dist/kernel/
+          if-no-files-found: error
+          retention-days: 1
+
+  # loom-devtools, for a ref that holds it: the loom-kernel wheel of the same
+  # ref gives the index its version, and loom-devtools must carry the version of
+  # the loom-kernel that build shipped, which for a release is the tag's.
+  build-devtools:
+    needs: [release, build, devtools-index]
+    if: ${{ needs.release.outputs.has_devtools == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      sha256sums: ${{ steps.built.outputs.sha256sums }}
+    env:
+      KERNEL_VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          ref: ${{ needs.release.outputs.tag || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          python-version: "3.11"
+          enable-cache: false
+
+      - name: Download the CodeGraph SQLite
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: devtools-codegraph
+          path: ${{ runner.temp }}/codegraph
+
+      - name: Build the distributions
+        run: |
+          set -euo pipefail
+          uv build --wheel --out-dir "$RUNNER_TEMP/kernel"
+          devtools/scripts/build-index.sh index --kernel-dist "$RUNNER_TEMP/kernel" \
+            --codegraph "$RUNNER_TEMP/codegraph/codegraph.db"
+          uv build devtools --out-dir dist/devtools
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "::error::the build modified tracked files"
+            git status --short --untracked-files=no
+            exit 1
+          fi
+
+      - name: Require the version of the loom-kernel build
+        run: |
+          set -euo pipefail
+          if [ ! -f "dist/devtools/loom_devtools-${KERNEL_VERSION}-py3-none-any.whl" ]; then
+            echo "::error::loom-devtools does not carry the loom-kernel version ${KERNEL_VERSION}"
+            ls -1 dist/devtools
+            exit 1
+          fi
+
+      - name: Check the distributions
+        run: uvx --from "twine==7.0.0" twine check --strict dist/devtools/*
+
+      - name: The hashes of the distributions
+        id: built
+        run: |
+          set -euo pipefail
+          {
+            echo "sha256sums<<SHA256SUMS"
+            (cd dist/devtools && sha256sum -- *)
+            echo "SHA256SUMS"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distributions-devtools
+          path: dist/devtools/
           if-no-files-found: error
           retention-days: 1
 
@@ -204,8 +370,8 @@ jobs:
       - name: Download distributions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: distributions
-          path: dist
+          name: distributions-kernel
+          path: dist/kernel
 
       # The previous release is the last version tag before this one in its own
       # history, so a 12.1 fix is compared with 12.1.0, never with a newer 13.0,
@@ -220,7 +386,7 @@ jobs:
           python -m pip download --no-deps --only-binary=:all: --dest "$published" "loom-kernel==${previous_tag#v}"
           shopt -s nullglob
           previous=("$published"/*.whl)
-          candidate=(dist/*.whl)
+          candidate=(dist/kernel/loom_kernel-*.whl)
           if [ "${#previous[@]}" -ne 1 ] || [ "${#candidate[@]}" -ne 1 ]; then
             echo "::error::expected one published and one candidate wheel"
             exit 1
@@ -229,9 +395,10 @@ jobs:
 
   # PyPI's trusted publisher names this file, so the upload runs here. A re-run
   # of this job finishes an upload that landed some files: a version on PyPI
-  # cannot be replaced, so skip-existing uploads only what is missing.
+  # cannot be replaced, so skip-existing uploads only what is missing. One
+  # upload per job, as pypa/gh-action-pypi-publish asks.
   publish:
-    needs: [build, released-guard]
+    needs: [release, build, released-guard]
     runs-on: ubuntu-latest
     environment: pypi
     timeout-minutes: 10
@@ -241,12 +408,65 @@ jobs:
       - name: Download distributions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: distributions
-          path: dist
+          name: distributions-kernel
+          path: dist/kernel
 
-      - name: Publish package to PyPI
+      # The files are the ones the build hashed, and nothing else the upload's
+      # glob would take: an artifact is storage another job could write to.
+      - name: Verify the distributions
+        env:
+          SHA256SUMS: ${{ needs.build.outputs.sha256sums }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SHA256SUMS" > "$RUNNER_TEMP/SHA256SUMS"
+          cd dist/kernel
+          sha256sum --strict --check "$RUNNER_TEMP/SHA256SUMS"
+          shopt -s nullglob
+          present=(*)
+          diff <(printf '%s\n' "${present[@]}" | sort) <(awk '{print $2}' "$RUNNER_TEMP/SHA256SUMS" | sort)
+
+      - name: Publish loom-kernel to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
         with:
+          packages-dir: dist/kernel/
+          skip-existing: true
+
+  # loom-devtools pins loom-kernel, so it uploads only once loom-kernel is on
+  # PyPI. A failed upload here leaves loom-kernel published: a re-run of this
+  # job, or the next push, which finds loom-devtools missing, finishes it.
+  publish-devtools:
+    needs: [release, build-devtools, publish]
+    if: ${{ needs.release.outputs.tag != '' && needs.release.outputs.has_devtools == 'true' }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions-devtools
+          path: dist/devtools
+
+      # The files are the ones the build hashed, and nothing else the upload's
+      # glob would take: an artifact is storage another job could write to.
+      - name: Verify the distributions
+        env:
+          SHA256SUMS: ${{ needs.build-devtools.outputs.sha256sums }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SHA256SUMS" > "$RUNNER_TEMP/SHA256SUMS"
+          cd dist/devtools
+          sha256sum --strict --check "$RUNNER_TEMP/SHA256SUMS"
+          shopt -s nullglob
+          present=(*)
+          diff <(printf '%s\n' "${present[@]}" | sort) <(awk '{print $2}' "$RUNNER_TEMP/SHA256SUMS" | sort)
+
+      - name: Publish loom-devtools to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
+        with:
+          packages-dir: dist/devtools/
           skip-existing: true
 
   # TestPyPI's trusted publisher names this file. Only a push to master that
@@ -260,12 +480,28 @@ jobs:
     timeout-minutes: 10
     permissions:
       id-token: write
+    outputs:
+      ship: ${{ steps.dev.outputs.ship }}
     steps:
       - name: Download distributions
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: distributions
-          path: dist
+          name: distributions-kernel
+          path: dist/kernel
+
+      # The files are the ones the build hashed, and nothing else the upload's
+      # glob would take: an artifact is storage another job could write to.
+      - name: Verify the distributions
+        env:
+          SHA256SUMS: ${{ needs.build.outputs.sha256sums }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SHA256SUMS" > "$RUNNER_TEMP/SHA256SUMS"
+          cd dist/kernel
+          sha256sum --strict --check "$RUNNER_TEMP/SHA256SUMS"
+          shopt -s nullglob
+          present=(*)
+          diff <(printf '%s\n' "${present[@]}" | sort) <(awk '{print $2}' "$RUNNER_TEMP/SHA256SUMS" | sort)
 
       # A re-run of a release push whose release PyPI already has builds the
       # release commit itself: its version is the release, which never ships here.
@@ -273,8 +509,8 @@ jobs:
         id: dev
         run: |
           set -euo pipefail
-          wheel=(dist/loom_kernel-*-py3-none-any.whl)
-          version="${wheel[0]#dist/loom_kernel-}"
+          wheel=(dist/kernel/loom_kernel-*-py3-none-any.whl)
+          version="${wheel[0]#dist/kernel/loom_kernel-}"
           version="${version%-py3-none-any.whl}"
           if [[ "$version" != *.dev* ]]; then
             echo "${version} is a release PyPI already has: no dev build to ship"
@@ -289,6 +525,7 @@ jobs:
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
         with:
           repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/kernel/
           skip-existing: true
 
       - name: Link the dev build
@@ -299,3 +536,49 @@ jobs:
           set -euo pipefail
           url="https://test.pypi.org/project/loom-kernel/${VERSION}/"
           echo "## Dev build [loom-kernel ${VERSION}](${url}) on TestPyPI" >> "$GITHUB_STEP_SUMMARY"
+
+  # The loom-devtools dev build, after the loom-kernel one it pins and with its
+  # version, which build-devtools checked.
+  dev-publish-devtools:
+    needs: [release, build, build-devtools, dev-publish]
+    if: ${{ needs.dev-publish.outputs.ship == 'true' && needs.release.outputs.has_devtools == 'true' }}
+    runs-on: ubuntu-latest
+    environment: testpypi
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - name: Download distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distributions-devtools
+          path: dist/devtools
+
+      # The files are the ones the build hashed, and nothing else the upload's
+      # glob would take: an artifact is storage another job could write to.
+      - name: Verify the distributions
+        env:
+          SHA256SUMS: ${{ needs.build-devtools.outputs.sha256sums }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$SHA256SUMS" > "$RUNNER_TEMP/SHA256SUMS"
+          cd dist/devtools
+          sha256sum --strict --check "$RUNNER_TEMP/SHA256SUMS"
+          shopt -s nullglob
+          present=(*)
+          diff <(printf '%s\n' "${present[@]}" | sort) <(awk '{print $2}' "$RUNNER_TEMP/SHA256SUMS" | sort)
+
+      - name: Publish the dev build to TestPyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 2026-07-28 (handles Metadata-Version 2.5)
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          packages-dir: dist/devtools/
+          skip-existing: true
+
+      - name: Link the dev build
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          url="https://test.pypi.org/project/loom-devtools/${VERSION}/"
+          echo "## Dev build [loom-devtools ${VERSION}](${url}) on TestPyPI" >> "$GITHUB_STEP_SUMMARY"

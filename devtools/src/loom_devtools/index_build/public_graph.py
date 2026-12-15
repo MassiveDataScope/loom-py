@@ -35,6 +35,10 @@ class CodeGraphSchemaError(Exception):
     """A CodeGraph SQLite lacks a table or a column that PublicGraph reads."""
 
 
+class CodeGraphIntegrityError(Exception):
+    """A CodeGraph SQLite is damaged, or holds a view or a trigger CodeGraph does not write."""
+
+
 class RelationKind(StrEnum):
     """The CodeGraph edge kinds the index keeps."""
 
@@ -112,6 +116,7 @@ class PublicGraph:
                 ``PublicSymbol.defined_in``, private ones re-exported included.
 
         Raises:
+            CodeGraphIntegrityError: The SQLite is damaged or holds a view or a trigger.
             CodeGraphSchemaError: The SQLite lacks a table or column read here.
         """
         definitions = frozenset(among)
@@ -125,6 +130,10 @@ class PublicGraph:
     def _edges(self) -> list[CodeGraphEdge]:
         uri = f"{self._codegraph_db.resolve().as_uri()}?mode=ro"
         with closing(sqlite3.connect(uri, uri=True)) as connection:
+            # The SQLite comes from another CI job. No function its schema
+            # names runs here, and it is checked whole before it is read.
+            connection.execute("PRAGMA trusted_schema=OFF")
+            self._check_integrity(connection)
             missing = _missing_columns(connection)
             if missing:
                 raise CodeGraphSchemaError(
@@ -141,6 +150,39 @@ class PublicGraph:
             for kind, source_file, source_name, target_file, target_name in rows
         ]
 
+    def _check_integrity(self, connection: sqlite3.Connection) -> None:
+        try:
+            verdict = connection.execute("PRAGMA quick_check").fetchall()
+            executable = connection.execute(
+                _FOREIGN_VIEWS_AND_TRIGGERS, _CODEGRAPH_TRIGGERS
+            ).fetchall()
+        except sqlite3.DatabaseError as exc:
+            raise CodeGraphIntegrityError(
+                f"{self._codegraph_db} fails its integrity check: {exc}"
+            ) from exc
+        if verdict != [("ok",)]:
+            raise CodeGraphIntegrityError(
+                f"{self._codegraph_db} fails its integrity check: {verdict[0][0]}"
+            )
+        if executable:
+            names = ", ".join(f"{kind} {name}" for kind, name in executable)
+            raise CodeGraphIntegrityError(
+                f"{self._codegraph_db} holds a view or a trigger CodeGraph does not write: {names}"
+            )
+
+
+_CODEGRAPH_TRIGGERS: Final = ("nodes_ai", "nodes_ad", "nodes_au")
+"""The triggers CodeGraph 0.9.3 writes to keep its search table in step with ``nodes``.
+
+They fire on writes only, and PublicGraph opens the file read-only.
+"""
+
+_FOREIGN_VIEWS_AND_TRIGGERS: Final = f"""
+    SELECT type, name FROM sqlite_master
+    WHERE type = 'view'
+       OR (type = 'trigger' AND name NOT IN ({", ".join("?" for _ in _CODEGRAPH_TRIGGERS)}))
+    ORDER BY type, name
+"""
 
 _KEPT_EDGES: Final = f"""
     SELECT edges.kind, source.file_path, source.qualified_name,

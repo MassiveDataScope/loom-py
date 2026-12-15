@@ -914,6 +914,163 @@ jobs:
         shell: bash
         run: docker compose -f docker-compose.local.yaml down -v
 
+  # ---------------------------------------------------------------------------
+  # loom-devtools. Its index takes the relations between public symbols from
+  # CodeGraph, a Node CLI. Node runs only here, in a job that produces nothing
+  # but a SQLite file: the npm tree is the one package-lock.json records, with
+  # its integrity hashes, and no install script runs. The Python build reads
+  # that file as data and never runs Node.
+  # ---------------------------------------------------------------------------
+  devtools-index:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The same commit as the devtools job, so the CodeGraph SQLite and the
+      # index describe one tree.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      # An exact Node, not a major: the CodeGraph launcher is JavaScript, and
+      # its output is pinned by a contract test.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.24.0"
+          package-manager-cache: false
+
+      - name: Install the pinned CodeGraph
+        working-directory: devtools/codegraph
+        run: npm ci --ignore-scripts
+
+      - name: CodeGraph SQLite of src/
+        run: devtools/scripts/build-index.sh codegraph "$RUNNER_TEMP/codegraph/codegraph.db"
+
+      - name: Store the CodeGraph SQLite
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: devtools-codegraph
+          path: ${{ runner.temp }}/codegraph/codegraph.db
+          if-no-files-found: error
+          retention-days: 1
+
+  # The index, the devtools checks and the distributions as release.yml builds
+  # them, then the packages installed the way a user gets them. The full
+  # history serves hatch-vcs, which versions both packages, and the changelog
+  # attribution, which reads every release tag.
+  devtools:
+    needs: devtools-index
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PRIMARY_PYTHON }}
+
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          version: "0.10.2"
+          enable-cache: true
+
+      - name: Download the CodeGraph SQLite
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: devtools-codegraph
+          path: ${{ runner.temp }}/codegraph
+
+      # The index carries the version of the loom-kernel wheel of this commit,
+      # which is the version uv build gives loom-devtools; the smokes install
+      # both under it.
+      - name: Build the index
+        run: |
+          set -euo pipefail
+          uv build --wheel --out-dir dist/kernel
+          wheel="$(cd dist/kernel && ls loom_kernel-*-py3-none-any.whl)"
+          wheel="${wheel#loom_kernel-}"
+          echo "VERSION=${wheel%-py3-none-any.whl}" >> "$GITHUB_ENV"
+          devtools/scripts/build-index.sh index --kernel-dist dist/kernel \
+            --codegraph "$RUNNER_TEMP/codegraph/codegraph.db"
+
+      # The tests include the packaging ones: a wheel built from the sdist
+      # extracted outside any repository carries the same version, pin and
+      # index as the first one.
+      - name: Lint, types and tests of devtools
+        working-directory: devtools
+        run: |
+          set -euo pipefail
+          uv run --locked poe lint
+          uv run --locked poe types
+          uv run --locked poe test
+
+      - name: Build loom-devtools
+        run: uv build devtools --out-dir dist/devtools
+
+      - name: The index weighs 3 MB or less inside the wheel
+        run: |
+          set -euo pipefail
+          python - dist/devtools/loom_devtools-*-py3-none-any.whl <<'PY'
+          import sys
+          import zipfile
+
+          limit = 3 * 1024 * 1024
+          with zipfile.ZipFile(sys.argv[1]) as wheel:
+              size = wheel.getinfo("loom_devtools/data/loom-index.db").compress_size
+          print(f"loom-index.db: {size} bytes compressed, limit {limit}")
+          sys.exit(0 if size <= limit else 1)
+          PY
+
+      # Two steps, as the supply-chain contract asks: every dependency from
+      # PyPI by hash, then the two local wheels, wheels only, pinned and with no
+      # dependency of their own left to resolve, never from an index: on a
+      # release commit PyPI has the same version. pip check confirms the pins of
+      # the two packages are met. The second environment holds loom-devtools
+      # and only the loom-kernel[cli] its pin asks for. uv allows a pre-release
+      # only when a requirement names it, and a dev build's pin is one, so the
+      # kernel is named too.
+      - name: Smoke, loom-kernel with the AI extras and loom-devtools
+        run: |
+          set -euo pipefail
+          smoke="$RUNNER_TEMP/smoke-full"
+          python -m venv "$smoke"
+          printf '%s\n' \
+            "loom-kernel[cli,ai-pydantic,ai-anthropic,ai-openai,ai-bedrock,ai-a2a,ai-harness]==${VERSION}" \
+            "loom-devtools==${VERSION}" > "$smoke.in"
+          uv pip compile --quiet --python "$smoke/bin/python" --only-binary :all: \
+            --find-links dist/kernel --find-links dist/devtools --generate-hashes \
+            --no-emit-package loom-kernel --no-emit-package loom-devtools \
+            -o "$smoke.txt" "$smoke.in"
+          "$smoke/bin/python" -m pip install --only-binary :all: --require-hashes -r "$smoke.txt"
+          "$smoke/bin/python" -m pip install --no-index --no-deps --only-binary :all: \
+            --find-links dist/kernel --find-links dist/devtools \
+            "loom-kernel[cli,ai-pydantic,ai-anthropic,ai-openai,ai-bedrock,ai-a2a,ai-harness]==${VERSION}" \
+            "loom-devtools==${VERSION}"
+          "$smoke/bin/python" -m pip check
+          "$smoke/bin/python" -I devtools/scripts/smoke_mcp.py
+
+      - name: Smoke, loom-devtools alone
+        run: |
+          set -euo pipefail
+          smoke="$RUNNER_TEMP/smoke-devtools"
+          python -m venv "$smoke"
+          printf '%s\n' "loom-kernel[cli]==${VERSION}" "loom-devtools==${VERSION}" > "$smoke.in"
+          uv pip compile --quiet --python "$smoke/bin/python" --only-binary :all: \
+            --find-links dist/kernel --find-links dist/devtools --generate-hashes \
+            --no-emit-package loom-kernel --no-emit-package loom-devtools \
+            -o "$smoke.txt" "$smoke.in"
+          "$smoke/bin/python" -m pip install --only-binary :all: --require-hashes -r "$smoke.txt"
+          "$smoke/bin/python" -m pip install --no-index --no-deps --only-binary :all: \
+            --find-links dist/kernel --find-links dist/devtools \
+            "loom-kernel[cli]==${VERSION}" "loom-devtools==${VERSION}"
+          "$smoke/bin/python" -m pip check
+          "$smoke/bin/python" -I devtools/scripts/smoke_mcp.py
+
   # The only check master requires from this workflow: every job but the
   # pydantic-ai canary, which reports the latest release's drift, must pass.
   gate:
@@ -928,6 +1085,8 @@ jobs:
       - dependency-audit
       - integration-postgres-14
       - integration
+      - devtools-index
+      - devtools
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

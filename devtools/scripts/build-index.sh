@@ -11,7 +11,7 @@
 # only loom_kernel-<version>-py3-none-any.whl in <dir> (default: <repo>/dist/kernel).
 # The CodeGraph SQLite is <db> when given, else generated as in `codegraph`.
 # It runs `python -m loom_devtools.index_build` in the devtools uv project,
-# without touching its lock.
+# without touching its lock and without its development dependencies.
 #
 # codegraph: indexes a clean copy of <repo>/src (the files git tracks or would
 # track, as they are in the working tree) with the CodeGraph CLI pinned in
@@ -21,11 +21,12 @@
 #
 # Neither reads or writes a developer's .codegraph/: CodeGraph runs in a
 # temporary directory, with HOME pointing inside it, so `codegraph init` finds
-# no agent configuration to wire up.
+# no agent configuration to wire up. CODEGRAPH_BIN replaces the pinned CLI
+# (the tests use a stand-in).
 set -euo pipefail
 
 devtools_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-codegraph_bin="$devtools_dir/codegraph/node_modules/.bin/codegraph"
+codegraph_bin="${CODEGRAPH_BIN:-$devtools_dir/codegraph/node_modules/.bin/codegraph}"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -73,10 +74,11 @@ build_codegraph() {
     mkdir -p "$project" "$work/home"
 
     # The copy keeps the src/ prefix: CodeGraph records file_path relative to the
-    # project root, and PublicGraph expects src/loom/....
+    # project root, and PublicGraph expects src/loom/.... A symbolic link is
+    # skipped: it could bring a file from outside the checkout into the index.
     git -C "$repo" ls-files -z --cached --others --exclude-standard -- src |
         while IFS= read -r -d '' path; do
-            [[ -f "$repo/$path" ]] || continue
+            [[ -f "$repo/$path" && ! -L "$repo/$path" ]] || continue
             mkdir -p "$project/$(dirname "$path")"
             cp "$repo/$path" "$project/$path"
         done
@@ -139,7 +141,7 @@ command_index() {
     [[ -f "$codegraph" ]] || fail "no CodeGraph SQLite at $codegraph"
 
     mkdir -p "$(dirname "$out")"
-    uv run --project "$devtools_dir" --locked --quiet \
+    uv run --project "$devtools_dir" --locked --no-dev --quiet \
         python -m loom_devtools.index_build \
         --repo "$repo" --codegraph "$codegraph" --version "$version" --out "$out"
 }

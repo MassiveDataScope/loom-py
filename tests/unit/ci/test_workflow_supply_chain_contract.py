@@ -24,6 +24,9 @@ _OPTIONS_TAKING_A_VALUE = frozenset(
         # to weaken the contract instead of teaching the parser one flag.
         "--python",
         "-p",
+        # A directory of local wheels; what installs from it is still named
+        # with '==' and wheels only, as the devtools smoke does.
+        "--find-links",
     }
 )
 
@@ -107,6 +110,17 @@ class TestSupplyChainContract:
         ]
 
         assert unverified == []
+
+    @pytest.mark.parametrize("workflow_path", _workflow_paths(), ids=lambda path: path.name)
+    def test_nothing_is_pip_installed_in_editable_mode(self, workflow_path: Path) -> None:
+        """An editable install builds a source tree: no hash and no wheel vouch for it."""
+        editable = [
+            command
+            for command in _run_commands(workflow_path)
+            if "pip install" in command and {"-e", "--editable"} & set(_tokens(command))
+        ]
+
+        assert editable == []
 
     @pytest.mark.parametrize("workflow_path", _workflow_paths(), ids=lambda path: path.name)
     def test_uv_run_installs_only_pinned_extra_dependencies(self, workflow_path: Path) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -71,3 +72,44 @@ class TestBuildIndexScript:
         done = _run("index", "--repo", checkout, "--kernel-dist", dist)
 
         assert (done.returncode, f"found {len(wheels)}" in done.stderr) == (1, True)
+
+
+_FAKE_CODEGRAPH = """#!/usr/bin/env bash
+# Stands in for the CodeGraph CLI: records the files it was given and writes an
+# empty SQLite where CodeGraph writes its own.
+set -euo pipefail
+case "$1" in
+    init) mkdir -p .codegraph ;;
+    index)
+        find . -path ./.codegraph -prune -o -print | sort > "$RECORD"
+        python3 -c 'import sqlite3; sqlite3.connect(".codegraph/codegraph.db").close()'
+        ;;
+esac
+"""
+
+
+class TestCodegraphCopiesSrc:
+    def test_a_symbolic_link_under_src_is_not_followed(
+        self, checkout: Path, tmp_path_factory: pytest.TempPathFactory
+    ) -> None:
+        """A link could pull a file from outside the checkout into the index."""
+        outside = tmp_path_factory.mktemp("outside") / "secret.py"
+        outside.write_text("TOKEN = 'not for the index'\n")
+        (checkout / "src" / "loom" / "engine.py").write_text("class Engine: ...\n")
+        (checkout / "src" / "loom" / "secret.py").symlink_to(outside)
+        work = tmp_path_factory.mktemp("work")
+        fake = work / "codegraph"
+        fake.write_text(_FAKE_CODEGRAPH)
+        fake.chmod(0o755)
+        record = work / "copied.txt"
+
+        done = subprocess.run(
+            ["bash", str(SCRIPT), "codegraph", str(work / "codegraph.db"), str(checkout)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "CODEGRAPH_BIN": str(fake), "RECORD": str(record)},
+        )
+
+        assert done.returncode == 0, done.stderr
+        assert record.read_text().split() == [".", "./src", "./src/loom", "./src/loom/engine.py"]
