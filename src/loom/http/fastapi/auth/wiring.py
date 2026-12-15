@@ -216,18 +216,3 @@ class ResolvedAuth:
                 "claims it carries."
             )
         return cast(Authenticator, self.authenticator)
-
-    def roles_source_detail(self, bound_mechanism: str | None) -> str:
-        """Name the JWT claim carrying the roles, when the JWT mechanism binds them.
-
-        Args:
-            bound_mechanism: Mechanism binding roles to the verified identity,
-                or ``None`` when no mechanism binds any.
-
-        Returns:
-            The sentence fragment naming the claim, or ``""``.
-        """
-        jwt_cfg = self.jwt_config
-        if bound_mechanism is None or jwt_cfg is None or jwt_cfg.roles_claim is None:
-            return ""
-        return f" (JWT roles claim: {jwt_cfg.roles_claim!r})"

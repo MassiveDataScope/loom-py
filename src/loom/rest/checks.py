@@ -33,6 +33,10 @@ disables metrics. Only the literal ``public: false`` makes them private.
 ``loom.rest.W004``: no deployed API serves a declared interface. The deploy
 commands compare the declarations with the interfaces served by every API.
 
+``loom.rest.W005``: a deployed FastAPI API has an enabled SQL endpoint over
+a writable connection. Only an omitted flag or its safe YAML boolean
+(``readonly: true`` or ``enabled: false``) rules out the finding.
+
 All read the keys as written and resolve no placeholder, so
 ``loom check --deploy`` runs them in CI without the application's secrets. A
 value given by a placeholder is judged as written: ``jwt`` must be a literal
@@ -87,6 +91,9 @@ METRICS_CHECK: Final = f"{_AREA}.W003"
 
 UNSERVED_INTERFACE_CHECK: Final = f"{_AREA}.W004"
 """Id of the check warning that no deployed API serves a declared interface."""
+
+WRITABLE_SQL_CHECK: Final = f"{_AREA}.W005"
+"""Id of the check warning that a deployed FastAPI API exposes writable SQL."""
 
 _SCHEMA_KEYS = ("docs_url", "redoc_url", "openapi_url")
 _FUNCTIONS_KEY = f"{ConfigSection.LAMBDA}.functions"
@@ -384,3 +391,29 @@ def _interfaces_served(run: CheckRun) -> Finding | None:
         hint="list each name under a function's trigger.interfaces, or list the id under "
         "checks.silenced when those interfaces are left undeployed on purpose.",
     )
+
+
+@CHECKS.register(WRITABLE_SQL_CHECK)
+def _sql_endpoints_readonly(config: ConfigContext) -> Finding | None:
+    """Report the written SQL connections that may expose writes through FastAPI."""
+    if not _ServedApi.serves_fastapi(config):
+        return None
+    connections = config.raw("sql.connections", {})
+    declared = connections.items() if isinstance(connections, dict) else ()
+    writable = [f"sql.connections.{name}" for name, written in declared if _serves_writes(written)]
+    if not writable:
+        return None
+    return Finding(
+        message=f"enabled SQL endpoints can write through {', '.join(writable)}.",
+        hint="in each named connection, set readonly to the YAML boolean true or "
+        "sql_endpoint.enabled to the YAML boolean false, or list the id under checks.silenced "
+        "when the writable endpoints are intentional.",
+    )
+
+
+def _serves_writes(written: object) -> bool:
+    """Return whether the written flags leave SQL writes enabled over HTTP."""
+    if not isinstance(written, dict) or written.get("readonly", True) is True:
+        return False
+    endpoint = written.get("sql_endpoint")
+    return isinstance(endpoint, dict) and endpoint.get("enabled", False) is not False

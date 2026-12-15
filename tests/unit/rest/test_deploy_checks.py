@@ -218,6 +218,52 @@ class TestMetricsExposureCheck:
         assert findings == expected
 
 
+class TestWritableSqlEndpointCheck:
+    _FINDINGS = [("loom.rest.W005", True)]
+
+    @pytest.mark.parametrize(
+        ("connection_flags", "enabled", "other_sections", "expected"),
+        [
+            pytest.param({"readonly": False}, True, {}, _FINDINGS, id="writable"),
+            pytest.param({}, True, {}, [], id="readonly-by-default"),
+            pytest.param({"readonly": False}, False, {}, [], id="disabled"),
+            pytest.param({"readonly": "${oc.env:READONLY}"}, True, {}, _FINDINGS, id="placeholder"),
+            pytest.param({"readonly": "false"}, True, {}, _FINDINGS, id="quoted-false"),
+            pytest.param({"readonly": 0}, True, {}, _FINDINGS, id="readonly-zero"),
+            pytest.param({"readonly": False}, 0, {}, _FINDINGS, id="enabled-zero"),
+            pytest.param(
+                {"readonly": False},
+                True,
+                {"lambda": {"functions": {"api": {"trigger": {"source": "http"}}}}},
+                [],
+                id="lambda-only",
+            ),
+        ],
+    )
+    def test_deploy_report_names_writable_sql_connections(
+        self,
+        deploy_report: DeployReportFactory,
+        connection_flags: dict[str, object],
+        enabled: bool | int,
+        other_sections: dict[str, object],
+        expected: list[tuple[str, bool]],
+    ) -> None:
+        connection = {**connection_flags, "sql_endpoint": {"enabled": enabled}}
+        document = {
+            "app": {"rest": _CUSTOM_AUTH},
+            "sql": {"connections": {"analytics": connection}},
+            **other_sections,
+        }
+
+        report = deploy_report(ConfigContext.from_dict(document))
+
+        assert [
+            (result.id, "sql.connections.analytics" in result.message)
+            for result in report.results
+            if result.id == "loom.rest.W005"
+        ] == expected
+
+
 class TestCreateAppInADeployedEnvironment:
     def test_without_a_selector_the_app_starts_as_production_and_fails_loudly(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
