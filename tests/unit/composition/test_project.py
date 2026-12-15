@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from functools import partial
 from importlib.metadata import EntryPoint
 from pathlib import Path
 from typing import Any, assert_type
@@ -314,16 +315,8 @@ class TestLoadSource:
     @pytest.mark.parametrize(
         ("entry", "name"),
         [
-            (
-                lambda *p, config_dir: create_app(
-                    *p, runtime=AcmeTransportFreeAdapter(), config_dir=config_dir
-                ),
-                "create_app",
-            ),
-            (
-                lambda *p, config_dir: Project.load(*p, config_dir=config_dir),
-                "Project.load",
-            ),
+            (partial(create_app, runtime=AcmeTransportFreeAdapter()), "create_app"),
+            (Project.load, "Project.load"),
             (_bootstrap_worker, "bootstrap_worker"),
         ],
         ids=["create_app", "project_load", "bootstrap_worker"],

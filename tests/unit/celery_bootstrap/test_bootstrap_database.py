@@ -12,7 +12,9 @@ from loom.celery.runtime import CeleryRuntime  # noqa: E402
 from loom.composition import AppConfig  # noqa: E402
 from loom.core.config import ConfigContext, ConfigError  # noqa: E402
 from loom.core.stores.uow.abc import UnitOfWorkFactory  # noqa: E402
+from loom.testing import make  # noqa: E402
 from tests.helpers.composition import ExecutorCommits, composition_project  # noqa: E402
+from tests.helpers.jobs import BROKER  # noqa: E402
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 
@@ -20,10 +22,8 @@ _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 def _resolve_uow_factory(config: dict[str, Any]) -> UnitOfWorkFactory | None:
     """Compose a worker from *config* and return the unit-of-work factory it runs jobs with."""
     project = composition_project(
-        ConfigContext.from_dict(
-            {"celery": {"broker_url": "memory://", "result_backend": "cache+memory://"}, **config}
-        ),
-        app=AppConfig(name="worker"),
+        ConfigContext.from_dict({"celery": BROKER, **config}),
+        app=make(AppConfig, name="worker"),
     )
     return ExecutorCommits.of(project.compose(CeleryRuntime())).uow_factory()
 
@@ -69,6 +69,7 @@ class TestBootstrapDatabase:
             {"url": _POSTGRES, "pool_size": 3},
             {"url": _POSTGRES, "pool": {"size": 0}},
         ],
+        ids=["no-url", "uri-key", "uppercase-url", "pool-typo", "flat-pool-size", "pool-size-zero"],
     )
     def test_an_invalid_database_section_fails_the_worker_instead_of_dropping_the_database(
         self,

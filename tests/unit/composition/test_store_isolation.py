@@ -78,7 +78,7 @@ def _compose(database: Path, *models: type[BaseModel]) -> Application:
             },
         }
     )
-    project = composition_project(ctx, app=AppConfig(name=database.stem))
+    project = composition_project(ctx, app=make(AppConfig, name=database.stem))
     return project.compose(_Models(*models))
 
 
