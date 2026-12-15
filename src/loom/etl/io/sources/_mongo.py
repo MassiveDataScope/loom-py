@@ -20,9 +20,9 @@ from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.io.sources._mongo_batch import (
     BatchProcessorProtocol,
     MongoBatchProcessor,
-    _normalize_null_dtypes,
     align_to_schema,
     apply_declared_schema,
+    normalize_null_dtypes,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
 from loom.etl.io.sources._mongo_predicate import predicate_to_mongo
@@ -158,7 +158,7 @@ class MongoSourceReader:
             )
             return {}
         frame = batch_processor.build_frame(docs)
-        schema = _normalize_null_dtypes(dict(zip(frame.columns, frame.dtypes, strict=True)))
+        schema = normalize_null_dtypes(dict(zip(frame.columns, frame.dtypes, strict=True)))
         _log.info(
             EtlEvent.SOURCE_SCHEMA_INFERRED,
             extra={EtlKey.TABLE: collection.name, EtlKey.ROWS: len(docs)},

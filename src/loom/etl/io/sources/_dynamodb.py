@@ -25,9 +25,9 @@ from loom.etl.io.sources._dynamodb_predicate import predicate_to_dynamo
 from loom.etl.io.sources._mongo_batch import (
     BatchProcessorProtocol,
     MongoBatchProcessor,
-    _normalize_null_dtypes,
     align_to_schema,
     apply_declared_schema,
+    normalize_null_dtypes,
 )
 from loom.etl.io.sources._scan_request import ScanRequest
 from loom.etl.io.sources._serialization import _serialization_stats
@@ -206,7 +206,7 @@ class DynamoDBSourceReader:
             )
             return {}
         frame = batch_processor.build_frame(items)
-        schema = _normalize_null_dtypes(dict(zip(frame.columns, frame.dtypes, strict=True)))
+        schema = normalize_null_dtypes(dict(zip(frame.columns, frame.dtypes, strict=True)))
         _log.info(
             EtlEvent.SOURCE_SCHEMA_INFERRED,
             extra={EtlKey.TABLE: spec.table, EtlKey.ROWS: len(items)},
@@ -420,6 +420,8 @@ class _ParallelSegmentScanner:
     def close(self) -> None:
         """Stop producers, drain the queue, join the pool, and log unraised segment errors."""
         self._stop.set()
+        with self._budget_changed:
+            self._budget_changed.notify_all()
         with contextlib.suppress(queue.Empty):
             while True:
                 self._queue.get_nowait()
