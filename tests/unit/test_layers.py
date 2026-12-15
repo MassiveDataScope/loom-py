@@ -128,6 +128,7 @@ _RULES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "loom.serverless.aws.lambda_.handler",
         ),
     ),
+    "loom.composition._ai": (("loom.ai",), ()),
     # The acting identity sits under everything that acts: it reads no execution (spec 011, T09a).
     "loom.core.identity": (
         (

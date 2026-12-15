@@ -14,9 +14,12 @@ from typing import Any
 
 from loom.ai.abc import AgentEnginePlugin, DepsFactory
 from loom.ai.compiler import AgentCompiler
+from loom.ai.compiler.phases import compile_mcp_capability
 from loom.ai.config import AiConfig
 from loom.ai.declarative import DecodedSpec, load_specs
+from loom.ai.errors import AgentCompilationError, AgentErrorCode
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
+from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
 from loom.ai.registry import (
     configure_engine_mcp_connect_timeout,
     engine_client_factories,
@@ -28,7 +31,16 @@ from loom.core.identity import Identity
 from loom.core.stores.sql.config import SqlConfig
 from loom.core.use_case.registry import UseCaseRegistry
 
-__all__ = ["build_agent_host"]
+__all__ = [
+    "AgentCompilationError",
+    "AgentErrorCode",
+    "AgentMarkerResolver",
+    "AiConfig",
+    "McpMarkerResolver",
+    "UseCaseMcpGrant",
+    "build_agent_host",
+    "compile_mcp_capability",
+]
 
 
 class _NoDependencies(DepsFactory):

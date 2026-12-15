@@ -4,6 +4,10 @@
 
 ## 💥 Breaking
 
+- **composition:** Declaring an `Agent()` or `Mcp()` marker when `anyio` is
+  unavailable raises `MissingExtraError` naming `ai-pydantic` in place of
+  `ModuleNotFoundError`.
+
 - **core:** Configuration parse errors omit parser messages, file text, and
   malformed placeholder keys. Marked YAML errors report line and column.
   Decoded cloud YAML is absent from traceback locals on parse failure.
