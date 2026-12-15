@@ -8,6 +8,7 @@ running process's at start-up.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import pytest
@@ -30,6 +31,7 @@ from tests.helpers.composition import AMBIGUOUS_INTERFACE, NO_DOCS, UNKNOWN_INTE
 from tests.helpers.deploy_checks import DeployReportFactory
 from tests.helpers.lambda_jobs import jobs_trigger
 from tests.unit.rest.doubles import GET_USER, GetUserUseCase, RestInterfaceFactory, ServedProject
+from tests.unit.rest.served_apis import SERVED_REST
 
 _DECLARATIONS = "app.rest declarations"
 _EVERY_WRITE = (
@@ -99,27 +101,60 @@ class SamePings(RestInterface[str]):
 
 
 _FAULTY_INTERFACES = [
-    pytest.param((_NO_METHOD,), {}, "is missing 'method'.", id="no-method"),
+    pytest.param(
+        (_NO_METHOD,),
+        {},
+        "IFace: RestRoute for 'GetUserUseCase' is missing 'method'.",
+        id="no-method",
+    ),
     pytest.param(
         (make(RestRoute, use_case=CreatePing, method="POST", path="", status_code=201),),
         {},
-        "returns Created, which answers 201",
+        "IFace: route (POST, '') has status_code 201 and its use case returns Created, which "
+        "answers 201 itself; declare the status of the other result instead.",
         id="201-created",
     ),
-    pytest.param((_PUBLIC_WITH_ROLES,), {}, "is public and requires roles", id="public-roles"),
+    pytest.param(
+        (_PUBLIC_WITH_ROLES,),
+        {},
+        "IFace: route (GET, '') is public and requires roles ('a',); a public route has no caller"
+        " to hold a role",
+        id="public-roles",
+    ),
     pytest.param(
         (make(RestRoute, use_case=ReadMine, method="GET", path="", public=True),),
         {},
-        "a public route has no caller",
+        "IFace: route (GET, '') is public but ReadMine.execute declares Caller(); a public route "
+        "has no caller",
         id="public-caller",
     ),
-    pytest.param((), {}, "'routes' is empty.", id="no-routes"),
-    pytest.param((GET_USER,), {"prefix": "/{tenant}"}, "contains a path placeholder", id="prefix"),
-    pytest.param((GET_USER, GET_USER), {}, "duplicate route", id="duplicate"),
+    pytest.param(
+        (),
+        {},
+        "IFace: 'routes' is empty.  Declare at least one RestRoute to expose.",
+        id="no-routes",
+    ),
+    pytest.param(
+        (GET_USER,),
+        {"prefix": "/{tenant}"},
+        "IFace: 'prefix' '/{tenant}' contains a path placeholder.  Placeholders in 'prefix' are "
+        "not bound to the use case; put the placeholder in the route 'path' instead.",
+        id="prefix",
+    ),
+    pytest.param(
+        (GET_USER, GET_USER),
+        {},
+        "IFace: duplicate route (GET, '').  Each (method, path) pair must be unique within a "
+        "RestInterface.",
+        id="duplicate",
+    ),
     pytest.param(
         (make(RestRoute, use_case=ReadItems, method="GET", path="/{item_id}"),),
         {},
-        "path parameter 'item_id' is annotated",
+        "IFace: route (GET, '/{item_id}'): path parameter 'item_id' is annotated list[int]. A "
+        "path parameter must be a non-binary string, integer, number, boolean, an IntEnum or an "
+        "enum with string values, or a Literal of strings, integers, booleans or None. The "
+        "annotation may be optional.",
         id="path",
     ),
 ]
@@ -129,7 +164,8 @@ _REFUSED_SELECTIONS = [
         (UnscannedCrud,),
         {"app": _APP},
         _DECLARATIONS,
-        "which discovery did not find",
+        "UnscannedCrud generates CRUD routes over Unscanned, which discovery did not find. Add "
+        "its package to app.packages so its repository is registered.",
         id="unknown-model",
     ),
     pytest.param(
@@ -139,20 +175,68 @@ _REFUSED_SELECTIONS = [
             | {"rest": NO_DOCS | {"disable_routes": [{"method": "GET", "path": "/nope"}]}}
         },
         "app.rest",
-        "app.rest.disable_routes names (GET, '/nope')",
+        "app.rest.disable_routes names (GET, '/nope'), which matches no route declared by a "
+        "Python interface. This only covers routes declared in code (Python RestInterface "
+        "subclasses) — a config-declared route is removed by deleting it from "
+        "app.rest.interfaces, and a route mounted outside the selected interfaces (e.g. the "
+        "health check) is never a target. Name the full path, prefix included, of a Python-"
+        "declared route that would otherwise be published — check for a typo or a route already "
+        "removed. eligible routes are: (GET, '/pings').",
         id="disabled-unknown",
     ),
     pytest.param(
         (Pings, SamePings),
         {"app": _APP, "lambda": {"functions": {"api": _HTTP_PINGS}}},
         "lambda.functions.api",
-        "route (GET, '/pings') is declared twice",
+        "route (GET, '/pings') is declared twice: a Python interface (Pings) and a Python "
+        "interface (SamePings). A route may be declared by only one origin; remove the duplicate "
+        "declaration.",
         id="one-key-twice",
     ),
 ]
 
 
 class TestDeclarationsAtCheck:
+    @pytest.mark.parametrize(
+        ("document", "messages"),
+        [
+            pytest.param(
+                {
+                    "lambda": _LAMBDA_ORDERS_AND_REFUNDS,
+                    "rest": {"interfaces": {"Catalog": SERVED_REST["interfaces"]["yaml_orders"]}},
+                },
+                ["no API of the configuration serves Catalog, ParcelsApi."],
+                id="two-unserved",
+            ),
+            pytest.param(
+                {"app": {"entry": "fastapi"}, "lambda": _LAMBDA_ORDERS_AND_REFUNDS},
+                [],
+                id="explicit-fastapi",
+            ),
+            pytest.param({"lambda": _LAMBDA_JOBS_ONLY}, [], id="no-http-function"),
+            pytest.param(
+                {
+                    "lambda": {
+                        "functions": {
+                            "yaml": {"trigger": {"source": "http", "interfaces": ["yaml_orders"]}}
+                        }
+                    }
+                },
+                ["no API of the configuration serves OrdersApi, ParcelsApi, RefundsApi."],
+                id="listed-yaml-key",
+            ),
+        ],
+    )
+    def test_deploy_checks_report_interfaces_no_api_serves(
+        self, served_project: ServedProject, document: dict[str, Any], messages: list[str]
+    ) -> None:
+        project = served_project(**document)
+
+        report = project.check_run.run(CheckScope.declared_by(project.config))
+
+        findings = [result.message for result in report.results if result.id == "loom.rest.W004"]
+        assert findings == messages
+
     @pytest.mark.parametrize(("routes", "attrs", "refusal"), _FAULTY_INTERFACES)
     def test_a_faulty_interface_is_refused_where_the_declarations_are_read(
         self,
@@ -168,7 +252,7 @@ class TestDeclarationsAtCheck:
         with pytest.raises(UncomposableDeclaration) as raised:
             deploy_report(
                 config,
-                scan=lambda: AppComponents.from_classes((interface,)),
+                scan=partial(AppComponents.from_classes, (interface,)),
                 scope=CheckScope.declared_by(config),
             )
 
@@ -188,7 +272,7 @@ class TestDeclarationsAtCheck:
         with pytest.raises(UncomposableDeclaration) as raised:
             deploy_report(
                 config,
-                scan=lambda: AppComponents.from_classes(classes),
+                scan=partial(AppComponents.from_classes, classes),
                 scope=CheckScope.declared_by(config),
             )
 
@@ -218,7 +302,7 @@ class TestDeclarationsAtCheck:
         with pytest.raises(ConfigError, match=rf"^{_API_INTERFACES} names {refusal}"):
             deploy_report(
                 config,
-                scan=lambda: AppComponents.from_classes(found),
+                scan=partial(AppComponents.from_classes, found),
                 scope=CheckScope.declared_by(config),
             )
 
@@ -233,7 +317,7 @@ class TestDeclarationsAtCheck:
         with pytest.raises(UncomposableDeclaration, match="is missing 'method'"):
             deploy_report(
                 config,
-                scan=lambda: AppComponents.from_classes((interface,)),
+                scan=partial(AppComponents.from_classes, (interface,)),
                 scope=CheckScope.declared_by(config),
             )
 
@@ -245,7 +329,7 @@ class TestDeclarationsAtCheck:
 
         report = deploy_report(
             config,
-            scan=lambda: AppComponents.from_classes((interface,)),
+            scan=partial(AppComponents.from_classes, (interface,)),
             scope=CheckScope.declared_by(config, excluded=("app.rest",)),
         )
 
@@ -271,8 +355,7 @@ class TestDeclarationsAtCheck:
 
     @staticmethod
     def _assert_refused_at(refused: UncomposableDeclaration, where: str, refusal: str) -> None:
-        assert str(refused) == f"{where} cannot be composed: {refused.__cause__}"
-        assert refusal in str(refused)
+        assert str(refused) == f"{where} cannot be composed: {refusal}"
 
 
 class TestPublicWrites:
@@ -318,7 +401,8 @@ class TestPublicWrites:
         report = project.check_run.run(recipe.check_scope)
 
         assert report.results == (
-            CheckResult(
+            make(
+                CheckResult,
                 id=PUBLIC_WRITE_CHECK,
                 message="the API answers without credentials on (DELETE, '/refunds').",
                 hint=_PUBLIC_WRITE_HINT,

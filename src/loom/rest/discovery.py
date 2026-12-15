@@ -94,6 +94,11 @@ class RestRoutes:
         ).with_new_use_cases_and_models(self._sources.config_use_cases)
         self._reject_autocrud_without_model()
 
+    @property
+    def interface_names(self) -> tuple[str, ...]:
+        """The Python interface class names and YAML interface keys in discovery order."""
+        return tuple(self._by_name)
+
     def select_routes(self, select_interfaces: InterfaceSelector | None = None) -> RouteSelection:
         """As :meth:`selection`, for a composition that starts.
 

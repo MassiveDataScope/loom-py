@@ -9,6 +9,7 @@ from typing import cast
 import pytest
 from fastapi import FastAPI
 
+from loom.composition import Project
 from loom.core.bootstrap import BootstrapError
 from loom.core.checks import DeployCheckError
 from loom.core.config import ConfigError
@@ -16,6 +17,7 @@ from loom.http.auth.abc import Authenticator
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.selection import InterfaceCompilationError
 from loom.serverless.aws.lambda_ import LambdaRuntime
+from loom.serverless.aws.lambda_.manifest import DeployManifest
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.serverless.aws.lambda_.triggers.sqs import SQSBatch
 from tests.helpers.auth_installer import AuthInstaller
@@ -37,8 +39,7 @@ from tests.unit.serverless.aws.lambda_.http.doubles import (
     Serve,
 )
 
-pytestmark = pytest.mark.filterwarnings("ignore:No function of lambda.functions serves")
-
+_UNSERVED_WARNING = "No function of lambda.functions serves"
 _UNAUTHENTICATED_ITEM = NamedProject.http("ItemInterface", auth={})
 _CUSTOM_AUTH_ITEM = NamedProject.http("ItemInterface", auth={"custom": True})
 
@@ -213,13 +214,25 @@ class TestNamedFunctions:
 
         assert handler({"Records": []}, None) == {"batchItemFailures": []}
 
-    def test_an_interface_no_function_serves_is_warned_about(
-        self, project: OpenNamedProject, serve: Serve
+    def test_startup_emits_no_python_warning_for_unserved_interfaces(
+        self, project: OpenNamedProject, serve: Serve, recwarn: pytest.WarningsRecorder
     ) -> None:
         path = project("public_api", ITEM_ONLY).save()
 
-        with pytest.warns(UserWarning, match="serves OpsInterface"):
-            serve(path)
+        serve(path)
+
+        assert not any(_UNSERVED_WARNING in str(warning.message) for warning in recwarn)
+
+    def test_manifest_emits_no_python_warning_for_unserved_interfaces(
+        self, project: OpenNamedProject, recwarn: pytest.WarningsRecorder
+    ) -> None:
+        named = project("public_api", ITEM_ONLY)
+        named.config["lambda"]["handler"] = "entry.handler"
+        written = Project.as_written(named.save())
+
+        DeployManifest.from_project(written)
+
+        assert not any(_UNSERVED_WARNING in str(warning.message) for warning in recwarn)
 
     @pytest.mark.parametrize(
         ("entry", "functions", "message"),
@@ -227,6 +240,11 @@ class TestNamedFunctions:
             (
                 "public_api",
                 {"public_api": NamedProject.http("MissingInterface")},
+                UNKNOWN_INTERFACE,
+            ),
+            (
+                "public_api",
+                {"public_api": ITEM_HTTP, "other": NamedProject.http("MissingInterface")},
                 UNKNOWN_INTERFACE,
             ),
             (
@@ -257,6 +275,7 @@ class TestNamedFunctions:
         ],
         ids=[
             "unknown-interface",
+            "unknown-sibling-interface",
             "interface-in-two-functions",
             "http-with-a-queue",
             "neither",
