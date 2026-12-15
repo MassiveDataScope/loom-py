@@ -17,13 +17,14 @@ from loom.composition.project import Project
 from loom.core.config import ConfigError
 from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
-from loom.core.config.loader import config_strings, convert_section
+from loom.core.config.loader import config_strings
 from loom.core.config.resolver import fetched_name, referenced
 from loom.jobs.aws.queue import QueueConfig
 from loom.rest.selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.functions import (
     DEFAULT_MAXIMUM_EVENT_AGE_S,
     DEFAULT_MAXIMUM_RETRY_ATTEMPTS,
+    Architecture,
     EventTrigger,
     HttpTrigger,
     JobsTrigger,
@@ -45,10 +46,15 @@ _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
 
 
 class FunctionManifest(msgspec.Struct, frozen=True, kw_only=True):
-    """What triggers one function and the secret and parameter names it resolves."""
+    """What triggers one function, what the deployment gives it, and the names it resolves."""
 
     source: str
     via: str | None
+    memory_mb: int | None
+    timeout_s: int | None
+    architecture: Architecture | None
+    ephemeral_storage_mb: int | None
+    log_retention_days: int | None
     event: dict[str, Any]
     secrets: tuple[str, ...]
     ssm_parameters: tuple[str, ...]
@@ -92,9 +98,7 @@ class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
         if not _HANDLER.fullmatch(handler):
             raise ConfigError(f"lambda.handler {handler!r} must be 'module.attribute'")
         deployed = declared.deployed_functions(function)
-        written = ctx.raw("sqs.queues", {})
-        QueueConfig.check_written_shape(written, "sqs.queues")
-        queues = convert_section(written, "sqs.queues", dict[str, QueueConfig])
+        queues = declared.consumed_queues(QueueConfig.declared_in(ctx))
         for queue, config in queues.items():
             _literal(f"sqs.queues.{queue}.url", config.url)
         if declared.has_job_triggers:
@@ -153,6 +157,11 @@ class _ManifestBuilder:
         return FunctionManifest(
             source=source_of(trigger),
             via=trigger.via if isinstance(trigger, EventTrigger) else None,
+            memory_mb=function.memory_mb,
+            timeout_s=function.timeout_s,
+            architecture=function.architecture,
+            ephemeral_storage_mb=function.ephemeral_storage_mb,
+            log_retention_days=function.log_retention_days,
             event=event,
             secrets=secrets,
             ssm_parameters=parameters,

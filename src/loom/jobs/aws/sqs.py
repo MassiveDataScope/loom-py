@@ -31,6 +31,7 @@ from loom.jobs.aws.queue import (
     MAX_BATCH_ENTRIES,
     BatchResult,
     OutgoingMessage,
+    QueueAttributes,
     QueueConfig,
     SQSQueue,
     SQSQueues,
@@ -54,12 +55,14 @@ _log = logging.getLogger(__name__)
 class SQSConfig(AwsClientConfig, frozen=True, kw_only=True):
     """The ``sqs`` section: ``aws:`` client keys plus each logical queue.
 
-    A queue is its URL (``.fifo``: FIFO) and its dead-letter policy.
+    A queue is its URL (``.fifo``: FIFO), its dead-letter policy and what its
+    deployment creates; ``queue_defaults`` completes what a queue leaves out.
     ``batch`` sends an execution's jobs in ``SendMessageBatch`` calls of at most
     ``batch_size`` entries, ``max_concurrent_sends`` queues at a time;
     ``batch: false`` sends each with its own ``SendMessage``.
     """
 
+    queue_defaults: QueueAttributes = msgspec.field(default_factory=QueueAttributes)
     queues: dict[str, QueueConfig] = {}
     batch: bool = True
     batch_size: Annotated[int, msgspec.Meta(ge=1, le=MAX_BATCH_ENTRIES)] = MAX_BATCH_ENTRIES
@@ -67,14 +70,17 @@ class SQSConfig(AwsClientConfig, frozen=True, kw_only=True):
 
     @classmethod
     def load(cls, ctx: ConfigContext) -> SQSConfig:
-        """The ``sqs`` section of *ctx*, inheriting the ``aws`` one.
+        """The ``sqs`` section of *ctx*, inheriting the ``aws`` one, ``queue_defaults`` applied.
 
         Raises:
-            ConfigError: When the section is invalid, or a queue is written as a bare URL.
+            ConfigError: When the section is invalid, a queue is written as a
+                bare URL, or a queue's dead-letter attributes cannot hold.
         """
         written = ctx.section(ConfigSection.SQS, dict) if ctx.has(ConfigSection.SQS) else {}
         QueueConfig.check_written_shape(written.get("queues", {}), "sqs.queues")
-        return cls.from_config(ctx, ConfigSection.SQS, own=written)
+        config = cls.from_config(ctx, ConfigSection.SQS, own=written)
+        queues = QueueConfig.completed(config.queues, config.queue_defaults)
+        return msgspec.structs.replace(config, queues=queues)
 
 
 def check_queues(

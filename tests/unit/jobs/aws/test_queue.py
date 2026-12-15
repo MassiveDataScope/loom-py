@@ -392,6 +392,100 @@ class TestConfig:
             SQSConfig.load(ConfigContext.from_dict(document))
 
 
+class TestDeclaredQueues:
+    @staticmethod
+    def _declared(queue: dict[str, Any], **defaults: int) -> QueueConfig:
+        sqs = {"queues": {"jobs": {"url": _SOURCE, **queue}}, "queue_defaults": defaults}
+        return QueueConfig.declared_in(ConfigContext.from_dict({"sqs": sqs}))["jobs"]
+
+    def test_a_queue_with_a_url_alone_leaves_every_attribute_to_the_deployment(self) -> None:
+        queue = self._declared({})
+
+        assert (
+            queue.visibility_timeout_s,
+            queue.message_retention_s,
+            queue.max_receive_count,
+            queue.dead_letter_retention_s,
+        ) == (None, None, None, None)
+
+    def test_an_undeclared_attribute_takes_the_default_and_a_declared_one_wins(self) -> None:
+        queue = self._declared(
+            {"max_receive_count": 5}, max_receive_count=3, message_retention_s=345600
+        )
+
+        assert (queue.max_receive_count, queue.message_retention_s) == (5, 345600)
+
+    def test_a_discard_queue_takes_no_dead_letter_default(self) -> None:
+        queue = self._declared(
+            {"abandoned": "discard"},
+            max_receive_count=3,
+            dead_letter_retention_s=1209600,
+            message_retention_s=345600,
+        )
+
+        assert (queue.max_receive_count, queue.dead_letter_retention_s) == (None, None)
+        assert queue.message_retention_s == 345600
+
+    @pytest.mark.parametrize(
+        ("key", "value"), [("max_receive_count", 3), ("dead_letter_retention_s", 1209600)]
+    )
+    def test_a_dead_letter_attribute_on_a_discard_queue_is_refused_naming_it(
+        self, key: str, value: int
+    ) -> None:
+        with pytest.raises(
+            ConfigError,
+            match=rf"sqs\.queues\.jobs\.{key} applies to an abandoned: dead_letter queue only",
+        ):
+            self._declared({"abandoned": "discard", key: value})
+
+    @pytest.mark.parametrize(
+        ("queue", "defaults"),
+        [
+            ({"message_retention_s": 345600, "dead_letter_retention_s": 345600}, {}),
+            ({"dead_letter_retention_s": 86400}, {"message_retention_s": 345600}),
+        ],
+        ids=["both-declared", "one-from-the-defaults"],
+    )
+    def test_a_dead_letter_retention_not_over_the_queue_retention_is_refused(
+        self, queue: dict[str, Any], defaults: dict[str, int]
+    ) -> None:
+        with pytest.raises(
+            ConfigError,
+            match=r"sqs\.queues\.jobs\.dead_letter_retention_s \(\d+\) must be over "
+            r"message_retention_s \(345600\)",
+        ):
+            self._declared(queue, **defaults)
+
+    @pytest.mark.parametrize(
+        ("key", "value"),
+        [
+            ("visibility_timeout_s", -1),
+            ("visibility_timeout_s", 43201),
+            ("message_retention_s", 59),
+            ("message_retention_s", 1209601),
+            ("max_receive_count", 0),
+            ("max_receive_count", 1001),
+            ("dead_letter_retention_s", 59),
+            ("dead_letter_retention_s", 1209601),
+        ],
+    )
+    def test_an_out_of_range_attribute_is_refused(self, key: str, value: int) -> None:
+        with pytest.raises(ConfigError, match=key):
+            self._declared({key: value})
+
+    def test_the_sqs_section_and_the_written_queues_agree(self) -> None:
+        sqs = {
+            "queue_defaults": {"message_retention_s": 345600, "max_receive_count": 3},
+            "queues": {
+                "jobs": {"url": _SOURCE, "visibility_timeout_s": 60},
+                "mail": {"url": _DEAD, "abandoned": "discard"},
+            },
+        }
+        config = ConfigContext.from_dict({"sqs": sqs})
+
+        assert SQSConfig.load(config).queues == QueueConfig.declared_in(config)
+
+
 class TestAttemptLimit:
     @staticmethod
     def _settings(**jobs: dict[str, Any]) -> JobSettings:

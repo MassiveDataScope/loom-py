@@ -69,7 +69,10 @@ Init, and the values stay in the container's memory.
 Several functions can share one configuration, each with its own `trigger`:
 an HTTP API, a worker for loom jobs, or a function run by EventBridge, S3,
 SNS or a schedule. See [Composition and lifecycle](composition.md) for
-`lambda.functions` and `LOOM__APP__ENTRY=<function>`.
+`lambda.functions` and `LOOM__APP__ENTRY=<function>`. Each function may also
+declare its `memory_mb`, `timeout_s`, `architecture`, `ephemeral_storage_mb`
+and `log_retention_days`, and `lambda.defaults` those the functions share;
+[Deploy manifest](deploy-manifest.md) lists them for the deployment tool.
 
 ### Database connections on Lambda
 

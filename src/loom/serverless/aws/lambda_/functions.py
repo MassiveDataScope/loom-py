@@ -6,12 +6,17 @@ interfaces it lists, a Python one by its class name and a YAML one by its
 ``app.rest.interfaces`` key; a ``jobs`` function runs the loom jobs of a queue;
 an ``eventbridge``, ``s3``, ``sns`` or ``schedule`` function runs the job it
 declares for each event, invoked directly or through a ``queue``.
+
+Beside its ``trigger``, a function declares what the deployment gives it:
+``memory_mb``, ``timeout_s``, ``architecture``, ``ephemeral_storage_mb`` and
+``log_retention_days``; ``lambda.defaults`` completes what it leaves out.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from typing import Annotated
+from collections.abc import Iterator, Mapping
+from enum import StrEnum
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 import msgspec
 
@@ -22,7 +27,12 @@ from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import RedactedMap
 
+if TYPE_CHECKING:
+    from loom.jobs.aws.queue import QueueConfig
+
 _SECTION = "lambda.functions"
+_VISIBILITY_PER_TIMEOUT = 6
+"""AWS's advice for a queue a function consumes: six times its timeout, plus the batching window."""
 _RETRIES = ("maximum_retry_attempts", "maximum_event_age_s")
 DEFAULT_MAXIMUM_RETRY_ATTEMPTS = 2
 """Retries of a direct trigger's failed event when undeclared, Lambda's own default."""
@@ -199,16 +209,94 @@ class ScheduleTrigger(EventTrigger, frozen=True, kw_only=True, tag="schedule"):
 Trigger = HttpTrigger | JobsTrigger | EventBridgeTrigger | S3Trigger | SnsTrigger | ScheduleTrigger
 
 
-class LambdaFunction(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """One function: what invokes it."""
+class Architecture(StrEnum):
+    """The instruction set a function runs on."""
+
+    ARM64 = "arm64"
+    X86_64 = "x86_64"
+
+
+LogRetentionDays = Literal[
+    1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731,
+    1096, 1827, 2192, 2557, 2922, 3288, 3653,
+]  # fmt: skip
+"""The retention periods CloudWatch Logs accepts, in days."""
+
+
+class FunctionConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """What the deployment gives a function; ``None`` leaves a value to the deployment tool.
+
+    Attributes:
+        memory_mb: Memory, and the CPU that comes with it.
+        timeout_s: How long one invocation may run.
+        architecture: The instruction set it runs on.
+        ephemeral_storage_mb: The size of its ``/tmp``.
+        log_retention_days: How long CloudWatch Logs keeps its log group.
+    """
+
+    memory_mb: Annotated[int, msgspec.Meta(ge=128, le=10240)] | None = None
+    timeout_s: Annotated[int, msgspec.Meta(ge=1, le=1800)] | None = None
+    architecture: Architecture | None = None
+    ephemeral_storage_mb: Annotated[int, msgspec.Meta(ge=512, le=10240)] | None = None
+    log_retention_days: LogRetentionDays | None = None
+
+    def with_defaults(self, defaults: FunctionConfig) -> Self:
+        """This configuration, each undeclared field taken from *defaults*."""
+        undeclared = {
+            key: getattr(defaults, key)
+            for key in FunctionConfig.__struct_fields__
+            if getattr(self, key) is None
+        }
+        return msgspec.structs.replace(self, **undeclared)
+
+
+class LambdaFunction(FunctionConfig, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """One function: what invokes it and what the deployment gives it."""
 
     trigger: Trigger
 
+    @property
+    def queue_mapping(self) -> QueueMapping | None:
+        """The mapping of the queue that invokes this function; ``None`` when no queue does."""
+        trigger = self.trigger
+        return None if isinstance(trigger, HttpTrigger) else trigger.queue
+
+    def consumed(self, queue: QueueConfig, name: str) -> QueueConfig:
+        """*queue* as function *name* consumes it: its visibility timeout derived when undeclared.
+
+        The derived one is six times ``timeout_s`` plus the mapping's
+        ``batching_window_s``; without a ``timeout_s`` nothing is derived.
+
+        Raises:
+            ConfigError: When the queue's visibility timeout is under this
+                function's ``timeout_s``.
+        """
+        mapping = self.queue_mapping
+        if mapping is None or self.timeout_s is None:
+            return queue
+        derived = _VISIBILITY_PER_TIMEOUT * self.timeout_s + (mapping.batching_window_s or 0)
+        visibility = queue.visibility_timeout_s
+        if visibility is None:
+            return msgspec.structs.replace(queue, visibility_timeout_s=derived)
+        if visibility < self.timeout_s:
+            raise ConfigError(
+                f"sqs.queues.{mapping.name}.visibility_timeout_s ({visibility}) is under "
+                f"{_SECTION}.{name}.timeout_s ({self.timeout_s}): Lambda refuses the event "
+                f"source mapping. Remove it from sqs.queues.{mapping.name} or sqs.queue_defaults "
+                f"to derive {_VISIBILITY_PER_TIMEOUT} x timeout_s + batching_window_s "
+                f"({derived}), or raise it"
+            )
+        return queue
+
 
 class LambdaConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
-    """The ``lambda`` section; ``handler`` is the import path every function's deployment runs."""
+    """The ``lambda`` section; ``handler`` is the import path every function's deployment runs.
+
+    ``defaults`` completes what each function of ``functions`` leaves out.
+    """
 
     handler: str | None = None
+    defaults: FunctionConfig = msgspec.field(default_factory=FunctionConfig)
     functions: dict[str, LambdaFunction] = msgspec.field(default_factory=dict)
 
     @property
@@ -231,16 +319,30 @@ class LambdaConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
             return {function: self.named_function(function)}
         return {name: self.functions[name] for name in sorted(self.functions)}
 
-    @classmethod
-    def declared_in(cls, ctx: ConfigContext) -> LambdaConfig:
-        """Decode ``lambda`` as written and refuse a function or an interface declared twice over.
+    def consumed_queues(self, queues: Mapping[str, QueueConfig]) -> dict[str, QueueConfig]:
+        """*queues* as the declared functions consume them; a queue no function consumes, as given.
 
         Raises:
-            ConfigError: When a function declares a key outside ``trigger`` or
-                one of another source, a queued trigger a retry key, a
-                placeholder in its ``job`` or ``identity``, a ``batch_size``
-                over 10 without a ``batching_window_s``, or an interface or a
-                queue another function serves.
+            ConfigError: When a consumed queue declares a visibility timeout
+                under its function's ``timeout_s``.
+        """
+        consumed = dict(queues)
+        for name, function in self.functions.items():
+            mapping = function.queue_mapping
+            if mapping is not None and mapping.name in consumed:
+                consumed[mapping.name] = function.consumed(consumed[mapping.name], name)
+        return consumed
+
+    @classmethod
+    def declared_in(cls, ctx: ConfigContext) -> LambdaConfig:
+        """Decode ``lambda`` as written, ``defaults`` applied to every function.
+
+        Raises:
+            ConfigError: When a function declares an unknown key, a value out
+                of range, a trigger key of another source, a queued trigger a
+                retry key, a placeholder in its ``job`` or ``identity``, a
+                ``batch_size`` over 10 without a ``batching_window_s``, or an
+                interface or a queue another function serves.
         """
         config = cls._unresolved(ctx)
         owners: dict[str, str] = {}
@@ -251,7 +353,11 @@ class LambdaConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fie
                     raise ConfigError(
                         f"{item} is served by both {_SECTION}.{owner} and {_SECTION}.{name}"
                     )
-        return config
+        functions = {
+            name: function.with_defaults(config.defaults)
+            for name, function in config.functions.items()
+        }
+        return msgspec.structs.replace(config, functions=functions)
 
     @classmethod
     def _unresolved(cls, ctx: ConfigContext) -> LambdaConfig:

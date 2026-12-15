@@ -10,11 +10,12 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 import msgspec
 
 from loom.core.config import ConfigError
+from loom.core.config.loader import convert_section
 from loom.core.connections.aws import aws_error_code
 from loom.core.errors import InvalidValue
 from loom.core.job.config import ResolvedRetry, RetrySource
@@ -22,6 +23,9 @@ from loom.core.job.job import Job
 from loom.core.job.policy import DEFAULT_RETRY, Countdown, Redelivery, RetryPolicy
 from loom.jobs.aws import FIFO_SUFFIX
 from loom.jobs.aws.errors import SQSDispatchError, SQSErrorCode, SQSQueueConfigError
+
+if TYPE_CHECKING:
+    from loom.core.config import ConfigContext
 
 _T = TypeVar("_T")
 
@@ -69,7 +73,30 @@ class AbandonedMessage(StrEnum):
     DISCARD = "discard"
 
 
-class QueueConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+class QueueAttributes(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+    """What the deployment gives a queue; ``None`` leaves a value to the deployment tool.
+
+    The function that consumes the queue reads the ``RedrivePolicy`` it finds
+    in AWS, not these values: they are what the deployment creates.
+
+    Attributes:
+        visibility_timeout_s: How long a received message stays hidden.
+        message_retention_s: How long the queue keeps a message.
+        max_receive_count: Receives before a message moves to the dead-letter
+            queue, the attempt limit of its jobs.
+        dead_letter_retention_s: How long the dead-letter queue keeps a message.
+    """
+
+    visibility_timeout_s: Annotated[int, msgspec.Meta(ge=0, le=43200)] | None = None
+    message_retention_s: Annotated[int, msgspec.Meta(ge=60, le=1209600)] | None = None
+    max_receive_count: Annotated[int, msgspec.Meta(ge=1, le=1000)] | None = None
+    dead_letter_retention_s: Annotated[int, msgspec.Meta(ge=60, le=1209600)] | None = None
+
+
+_DEAD_LETTER_ATTRIBUTES = ("max_receive_count", "dead_letter_retention_s")
+
+
+class QueueConfig(QueueAttributes, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """One entry of ``sqs.queues``.
 
     Attributes:
@@ -81,6 +108,75 @@ class QueueConfig(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fiel
 
     url: str
     abandoned: AbandonedMessage = AbandonedMessage.DEAD_LETTER
+
+    @classmethod
+    def declared_in(cls, ctx: ConfigContext) -> dict[str, QueueConfig]:
+        """``sqs.queues`` as written, ``sqs.queue_defaults`` applied and each entry checked.
+
+        Raises:
+            ConfigError: When ``sqs.queues`` is no mapping, an entry is a bare
+                URL, a value is invalid, or a queue's dead-letter attributes
+                cannot hold.
+        """
+        written = ctx.raw("sqs.queues", {})
+        cls.check_written_shape(written, "sqs.queues")
+        queues = convert_section(written, "sqs.queues", dict[str, QueueConfig])
+        defaults = convert_section(
+            ctx.raw("sqs.queue_defaults", {}), "sqs.queue_defaults", QueueAttributes
+        )
+        return cls.completed(queues, defaults)
+
+    @staticmethod
+    def completed(
+        queues: Mapping[str, QueueConfig], defaults: QueueAttributes
+    ) -> dict[str, QueueConfig]:
+        """*queues*, each completed with *defaults* and checked.
+
+        Raises:
+            ConfigError: When a queue's dead-letter attributes cannot hold.
+        """
+        resolved = {name: queue.with_defaults(defaults) for name, queue in queues.items()}
+        for name, queue in resolved.items():
+            queue.check_dead_letter(f"sqs.queues.{name}")
+        return resolved
+
+    def with_defaults(self, defaults: QueueAttributes) -> QueueConfig:
+        """This queue, each undeclared attribute taken from *defaults*.
+
+        A ``discard`` queue takes no dead-letter attribute from *defaults*: it
+        has no dead-letter queue.
+        """
+        undeclared = {
+            key: getattr(defaults, key)
+            for key in QueueAttributes.__struct_fields__
+            if getattr(self, key) is None and self._has_attribute(key)
+        }
+        return msgspec.structs.replace(self, **undeclared)
+
+    def check_dead_letter(self, path: str) -> None:
+        """Refuse a dead-letter attribute on a ``discard`` queue, or a retention losing messages.
+
+        Raises:
+            ConfigError: When a ``discard`` queue declares a dead-letter
+                attribute, or ``dead_letter_retention_s`` is not over
+                ``message_retention_s``.
+        """
+        for key in _DEAD_LETTER_ATTRIBUTES:
+            if getattr(self, key) is not None and not self._has_attribute(key):
+                raise ConfigError(
+                    f"{path}.{key} applies to an abandoned: dead_letter queue only: a discard "
+                    "queue has no dead-letter queue, and max_attempts decides"
+                )
+        kept, retained = self.dead_letter_retention_s, self.message_retention_s
+        if kept is not None and retained is not None and kept <= retained:
+            raise ConfigError(
+                f"{path}.dead_letter_retention_s ({kept}) must be over message_retention_s "
+                f"({retained}): a dead-lettered message keeps its age and would expire on arrival"
+            )
+
+    def _has_attribute(self, key: str) -> bool:
+        """Whether *key* applies to this queue: a dead-letter one only with a dead-letter queue."""
+        return self.abandoned is AbandonedMessage.DEAD_LETTER or key not in _DEAD_LETTER_ATTRIBUTES
 
     @property
     def is_fifo(self) -> bool:
@@ -681,6 +777,7 @@ __all__ = [
     "DeadLetter",
     "AbandonedMessage",
     "OutgoingMessage",
+    "QueueAttributes",
     "QueueConfig",
     "SQSQueue",
     "SQSArn",

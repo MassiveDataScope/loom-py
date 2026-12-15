@@ -22,10 +22,16 @@ the command prints no manifest and exits `1`. stdout holds only the manifest.
 ```yaml
 lambda:
   handler: entry.handler
+  defaults:
+    memory_mb: 512
+    timeout_s: 30
+    architecture: arm64
+    log_retention_days: 30
   functions:
     public_api:
       trigger: {source: http, interfaces: [OrdersInterface]}
     worker:
+      timeout_s: 120
       trigger: {source: jobs, queue: {name: jobs, batch_size: 5}}
     invoices_in:
       trigger:
@@ -35,6 +41,10 @@ lambda:
     alerts:
       trigger: {source: sns, queue: {name: alerts}, job: ImportInvoice, identity: {subject: svc:alerts}}
 sqs:
+  queue_defaults:
+    message_retention_s: 345600
+    max_receive_count: 3
+    dead_letter_retention_s: 1209600
   queues:
     jobs:
       url: https://sqs.eu-west-1.amazonaws.com/123456789012/shop-jobs
@@ -49,10 +59,36 @@ sqs:
 - `lambda.functions.<name>.trigger.queue.name` names the queue a `jobs`
   function, or an event trigger with a `queue:` block, consumes. It must be a
   key of `sqs.queues`, and no two functions may consume the same queue.
+- `lambda.functions.<name>` may declare, beside its `trigger`, what the
+  deployment gives the function: `memory_mb` (128 to 10240), `timeout_s` (1
+  to 1800), `architecture` (`arm64` or `x86_64`), `ephemeral_storage_mb` (512
+  to 10240) and `log_retention_days` (a retention CloudWatch Logs accepts: 1,
+  3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827,
+  2192, 2557, 2922, 3288 or 3653). `lambda.defaults` completes what a
+  function leaves out, whatever its trigger.
+- `sqs.queues.<name>` may declare what the deployment creates for the queue:
+  `visibility_timeout_s` (0 to 43200), `message_retention_s` (60 to 1209600)
+  and, on an `abandoned: dead_letter` queue, `max_receive_count` (1 to 1000,
+  the attempt limit of its jobs) and `dead_letter_retention_s` (60 to
+  1209600, the retention of its dead-letter queue). `sqs.queue_defaults`
+  completes what a queue leaves out; a `discard` queue takes no dead-letter
+  attribute from it. What neither declares is `null` in the manifest: the
+  deployment tool decides.
+- A queue a function consumes that declares no `visibility_timeout_s` takes
+  six times the function's `timeout_s` plus its `batching_window_s`, as AWS
+  advises; a function without a `timeout_s` derives nothing.
 
 The manifest refuses a configuration that does not declare these keys, a
 handler or queue URL given by a placeholder, a function whose key is not a
-Python identifier, and an event trigger whose job startup would refuse.
+Python identifier, and an event trigger whose job startup would refuse. It
+also refuses a dead-letter attribute on a `discard` queue, and a
+`dead_letter_retention_s` not over the queue's `message_retention_s`: a
+message keeps its age when it moves to the dead-letter queue, so it would
+expire on arrival. And it refuses a consumed queue whose
+`visibility_timeout_s` is under its function's `timeout_s`: Lambda refuses
+the event source mapping. A visibility from the timeout up is kept as
+written; under six times the timeout, a message may be delivered again while
+it still runs.
 
 ## Schema (`manifest_version: 4`)
 
@@ -65,17 +101,30 @@ Python identifier, and an event trigger whose job startup would refuse.
   "queues": {
     "alerts": {
       "url": "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-alerts",
-      "abandoned": "dead_letter"
+      "abandoned": "dead_letter",
+      "visibility_timeout_s": 180,
+      "message_retention_s": 345600,
+      "max_receive_count": 3,
+      "dead_letter_retention_s": 1209600
     },
     "jobs": {
       "url": "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-jobs",
-      "abandoned": "dead_letter"
+      "abandoned": "dead_letter",
+      "visibility_timeout_s": 720,
+      "message_retention_s": 345600,
+      "max_receive_count": 3,
+      "dead_letter_retention_s": 1209600
     }
   },
   "functions": {
     "alerts": {
       "source": "sns",
       "via": "sqs",
+      "memory_mb": 512,
+      "timeout_s": 30,
+      "architecture": "arm64",
+      "ephemeral_storage_mb": null,
+      "log_retention_days": 30,
       "event": {
         "queue": "alerts",
         "batch_size": null,
@@ -93,6 +142,11 @@ Python identifier, and an event trigger whose job startup would refuse.
     "invoices_in": {
       "source": "eventbridge",
       "via": null,
+      "memory_mb": 512,
+      "timeout_s": 30,
+      "architecture": "arm64",
+      "ephemeral_storage_mb": null,
+      "log_retention_days": 30,
       "event": {
         "job": "ImportInvoice",
         "identity": {"subject": "svc:invoices", "roles": ["invoice_importer"], "attributes": {}},
@@ -104,6 +158,11 @@ Python identifier, and an event trigger whose job startup would refuse.
     "public_api": {
       "source": "http",
       "via": null,
+      "memory_mb": 512,
+      "timeout_s": 30,
+      "architecture": "arm64",
+      "ephemeral_storage_mb": null,
+      "log_retention_days": 30,
       "event": {
         "routes": [
           {"method": "POST", "path": "/orders/", "public": false},
@@ -117,6 +176,11 @@ Python identifier, and an event trigger whose job startup would refuse.
     "worker": {
       "source": "jobs",
       "via": null,
+      "memory_mb": 512,
+      "timeout_s": 120,
+      "architecture": "arm64",
+      "ephemeral_storage_mb": null,
+      "log_retention_days": 30,
       "event": {
         "queue": "jobs",
         "batch_size": 5,
@@ -137,8 +201,9 @@ Python identifier, and an event trigger whose job startup would refuse.
 | `environment` | The environment the manifest was built for (`--env` or `LOOM_ENV`). |
 | `handler` | `lambda.handler`. |
 | `code_path` | `app.code_path` (`src` by default), relative to the configuration. |
-| `queues` | `sqs.queues` as written, each as `{url, abandoned}` (`dead_letter` by default): the queues the application may send jobs to. A `dead_letter` queue needs a dead-letter queue, whose `RedrivePolicy` a consuming function reads at Init. |
+| `queues` | `sqs.queues`, each as `{url, abandoned}` (`dead_letter` by default) plus `visibility_timeout_s`, `message_retention_s`, `max_receive_count` and `dead_letter_retention_s`, `sqs.queue_defaults` applied, `null` when undeclared: the queues the application may send jobs to. A `dead_letter` queue needs a dead-letter queue, whose `RedrivePolicy` a consuming function reads at Init; `max_receive_count` and `dead_letter_retention_s` are what the deployment gives that policy and that queue. |
 | `source`, `via` | The trigger's `source`, and `sqs` for an event trigger with a `queue:` block, else `null`. |
+| `memory_mb`, `timeout_s`, `architecture`, `ephemeral_storage_mb`, `log_retention_days` | The function's own keys, `lambda.defaults` applied; `null` when neither declares one. |
 | `event.routes` (http) | Each route of the function's interfaces, prefix included, as startup composes them: Python interfaces from `app.packages`, YAML ones from `app.rest.interfaces`, `app.rest.disable_routes` applied. `public` is whether the route is declared `public`, served without credentials; an authorizer in front of the function can skip it. A `disable_routes` entry that matches no route is refused, as at startup. Each function's routes are listed without checking the store's repository capabilities; composing the function checks them. |
 | `event.auth` (http) | The trigger's `auth`, or else `app.rest.auth`. Only non-null values under secret-named keys such as `secret` and `secret_path` are masked as `***`. All other entries are published as written. An explicit `{}` stays empty. |
 | `event` (jobs, queued) | `queue` (the block's `name`) and the event source mapping settings of the trigger's `queue:` block. `report_batch_item_failures` is always `true`: the mapping must enable `ReportBatchItemFailures`. `dead_letter_required: true`: the queue needs a dead-letter queue, where messages that keep failing end. `app.packages` must list the package that holds the job. An event trigger adds its `job` and `identity`; an sns one `raw_message_delivery: false`, which its subscription must keep. |
@@ -166,7 +231,9 @@ The keys and lists come out sorted, so the same configuration always produces
 the same bytes and CI can diff the output.
 
 A change that a consumer must handle increases `manifest_version`: a field
-removed or renamed, or a value that changes meaning. A new field does not.
+removed or renamed, or a value that changes meaning. A new field does not:
+the function settings and the queue attributes joined version 4 without a
+new version.
 Version 2 replaced the event's `type` (`http`, `sqs`) with each function's
 `source` and `via`, and added the event triggers.
 Version 4 masks secret entries in `event.auth` and keeps reference names in
@@ -178,6 +245,12 @@ A deployment tool builds one Lambda for each entry, for instance with a CDK
 construct that takes one manifest entry:
 
 - the code package (from `code_path`) and the handler;
+- the memory, timeout, architecture and ephemeral storage, and the
+  retention of its log group, where the manifest gives them; a `null` leaves
+  the value to the tool;
+- each queue with its visibility timeout and message retention, and for a
+  `dead_letter` queue its dead-letter queue, with `max_receive_count` in the
+  `RedrivePolicy` and `dead_letter_retention_s` as that queue's retention;
 - the environment variables `LOOM_ENV` and `LOOM__APP__ENTRY`;
 - an API Gateway route for each http route; an SQS event source mapping with
   the declared settings and `ReportBatchItemFailures` for a `jobs` or

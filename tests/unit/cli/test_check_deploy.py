@@ -260,6 +260,26 @@ class TestCheckDeploy:
         assert result.exit_code == 1
         assert "'Missing', which is no discovered Job" in result.output
 
+    def test_a_visibility_under_the_timeout_of_the_consuming_function_fails(
+        self, tmp_path: Path
+    ) -> None:
+        worker = {"timeout_s": 60, "trigger": {"source": "jobs", "queue": {"name": "jobs"}}}
+        queue = {"url": "https://sqs.eu-west-1.amazonaws.com/1/jobs", "visibility_timeout_s": 30}
+        document = {
+            "app": _SAFE_APP,
+            "lambda": {"functions": {"worker": worker}},
+            "sqs": {"queues": {"jobs": queue}},
+        }
+        config = _write(tmp_path / "app.yaml", document)
+
+        result = runner.invoke(app, ["check", "--deploy", str(config)])
+
+        assert result.exit_code == 1
+        assert (
+            "sqs.queues.jobs.visibility_timeout_s (30) is under "
+            "lambda.functions.worker.timeout_s (60)"
+        ) in result.output
+
     def test_a_missing_server_package_does_not_hide_the_rest_checks(self, tmp_path: Path) -> None:
         config = _write(tmp_path / "app.yaml", {"app": _UNAUTHENTICATED_APP})
 
