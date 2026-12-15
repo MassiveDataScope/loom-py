@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from loom.composition import AppConfig
 from loom.core.config import ConfigContext
 from loom.core.model import LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
@@ -15,6 +16,7 @@ from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.streaming.nodes._table import IntoTable
 from loom.streaming.nodes._table.config import resolve_sqlalchemy_table_config
+from loom.testing import make
 from tests.helpers.composition import ExecutorCommits, composition_project
 from tests.helpers.persistence import build_backend, catalog_of
 
@@ -28,7 +30,7 @@ class _Row(LoomStruct):
 
 def _pool_settings(manager: SessionManager) -> tuple[Any, ...]:
     pool: Any = manager.engine.sync_engine.pool
-    return (pool.size(), pool._max_overflow, pool._timeout, pool._recycle, pool._pre_ping)
+    return (pool.size(), pool._max_overflow, pool.timeout(), pool._recycle, pool._pre_ping)  # noqa: SLF001
 
 
 def _api_manager(database: dict[str, Any]) -> SessionManager:
@@ -47,17 +49,15 @@ def _api_manager(database: dict[str, Any]) -> SessionManager:
 
 def _worker_manager(database: dict[str, Any]) -> SessionManager:
     pytest.importorskip("celery")
-    from loom.celery.runtime import CeleryRuntime
-    from loom.composition import AppConfig
-
+    runtime = pytest.importorskip("loom.celery.runtime").CeleryRuntime()
     celery = {"broker_url": "memory://", "result_backend": "cache+memory://"}
     project = composition_project(
         ConfigContext.from_dict(
             {"stores": {"default": {"backend": "sqlalchemy", **database}}, "celery": celery}
         ),
-        app=AppConfig(name="worker"),
+        app=make(AppConfig, name="worker"),
     )
-    factory: Any = ExecutorCommits.of(project.compose(CeleryRuntime())).uow_factory()
+    factory: Any = ExecutorCommits.of(project.compose(runtime)).uow_factory()
     return factory._session_manager
 
 
@@ -102,6 +102,7 @@ class TestEntrypointsSamePool:
     @pytest.mark.parametrize(
         ("build", "expected"),
         [(_api_manager, (1, 5, 10, 1800, True)), (_worker_manager, (1, 0, 30, 1800, True))],
+        ids=["api", "worker"],
     )
     def test_one_declared_key_changes_only_that_key(
         self, build: Any, expected: tuple[Any, ...]

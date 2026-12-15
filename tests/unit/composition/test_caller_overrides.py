@@ -10,6 +10,7 @@ caller's to override (``test_job_service``).
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -33,12 +34,14 @@ from loom.core.use_case.registry import UseCaseRegistry
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.stores.mongo.uow import MongoSessions
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.helpers.composition import (
     ExecutorCommits,
     ProjectFactory,
     WithOverrides,
     composition_project,
 )
+from tests.helpers.jobs import BROKER
 
 _RESERVED: list[BindingKey] = [
     SessionManager,
@@ -54,57 +57,57 @@ _RESERVED: list[BindingKey] = [
 _IDS = [key.__name__ for key in _RESERVED if isinstance(key, type)]
 
 
-def _module(key: BindingKey) -> Callable[[LoomContainer], None]:
-    def register(container: LoomContainer) -> None:
-        container.register(key, object, scope=Scope.APPLICATION)
+@dataclass(frozen=True, slots=True)
+class _Binds:
+    key: BindingKey
 
-    return register
+    def __call__(self, container: LoomContainer) -> None:
+        container.register(self.key, object, scope=Scope.APPLICATION)
 
 
 def _worker(tmp_path: Path, module: Callable[[LoomContainer], None]) -> Application:
     project = composition_project(
         ConfigContext.from_dict(
             {
-                "celery": {"broker_url": "memory://", "result_backend": "cache+memory://"},
+                "celery": BROKER,
                 "stores": {"ledger": {"backend": "mongo", "url": "mongodb://ledger"}},
             }
         ),
-        app=AppConfig(name="worker"),
+        app=make(AppConfig, name="worker"),
         code_path=tmp_path,
         config_root=tmp_path,
     )
     return project.compose(WithOverrides(CeleryRuntime(), module))
 
 
-def _assert_reserved(error: ReservedBindingError, key: BindingKey) -> None:
-    assert error.key is key
-    assert error.issue.code is CompositionErrorCode.RESERVED_BINDING
-    assert error.issue.field == getattr(key, "__qualname__", None)
-    assert str(error) == error.issue.message
-
-
 class TestCallerOverrides:
+    def _assert_reserved(self, error: ReservedBindingError, key: BindingKey) -> None:
+        assert error.key is key
+        assert error.issue.code is CompositionErrorCode.RESERVED_BINDING
+        assert error.issue.field == getattr(key, "__qualname__", None)
+        assert str(error) == error.issue.message
+
     @pytest.mark.parametrize("key", _RESERVED, ids=_IDS)
     def test_the_api_refuses_a_module_binding_a_reserved_key(
         self, fixture_project: ProjectFactory, key: BindingKey
     ) -> None:
         project = fixture_project()
         adapter = FastAPIRuntime()
-        module = _module(key)
+        module = make(_Binds, key=key)
         with pytest.raises(ReservedBindingError) as caught:
             Project.load(project, environment="test").compose(WithOverrides(adapter, module))
 
-        _assert_reserved(caught.value, key)
+        self._assert_reserved(caught.value, key)
 
     @pytest.mark.parametrize("key", _RESERVED, ids=_IDS)
     def test_the_worker_refuses_a_module_binding_a_reserved_key(
         self, tmp_path: Path, key: BindingKey
     ) -> None:
-        module = _module(key)
+        module = make(_Binds, key=key)
         with pytest.raises(ReservedBindingError) as caught:
             _worker(tmp_path, module)
 
-        _assert_reserved(caught.value, key)
+        self._assert_reserved(caught.value, key)
 
     @pytest.mark.parametrize(
         "key",
@@ -114,14 +117,14 @@ class TestCallerOverrides:
     def test_a_module_binding_the_sessions_of_any_store_is_refused(
         self, tmp_path: Path, key: BindingKey
     ) -> None:
-        module = _module(key)
+        module = make(_Binds, key=key)
         with pytest.raises(ReservedBindingError) as caught:
             _worker(tmp_path, module)
 
         assert caught.value.key == key
 
     def test_the_error_is_a_bootstrap_error_naming_the_key(self, tmp_path: Path) -> None:
-        module = _module(SqlQueryService)
+        module = make(_Binds, key=SqlQueryService)
         with pytest.raises(BootstrapError, match="SqlQueryService"):
             _worker(tmp_path, module)
 
