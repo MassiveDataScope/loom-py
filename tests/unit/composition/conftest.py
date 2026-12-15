@@ -476,6 +476,26 @@ def store_worker_project() -> StoreWorkerProject:
     return StoreWorkerProject(make(AppConfig, name="worker"))
 
 
+@pytest.fixture
+def worker_project(tmp_path: Path) -> Project:
+    """Provide a worker project configured for SQS jobs and a DynamoDB store."""
+    config = {
+        "celery": BROKER,
+        "sqs": {
+            "queues": {
+                "default": {"url": "https://sqs.eu-west-1.amazonaws.com/123456789012/default"}
+            }
+        },
+        "stores": {"default": {"backend": "dynamodb", "region": "eu-west-1", "table": "t"}},
+    }
+    return composition_project(
+        ConfigContext.from_dict(config),
+        app=make(AppConfig, name="worker", job_service="sqs"),
+        code_path=tmp_path,
+        config_root=tmp_path,
+    )
+
+
 class RecordingStores(NamedTuple):
     installed: InstalledEntryPoints
     contexts: list[StorePluginContext]

@@ -123,33 +123,16 @@ _SCENARIOS: dict[str, _Precedence] = {
 }
 
 
-_VALIDATED_AT_SEAL_AFTER = (
-    "job-transport",
-    "job-transport-celery-extra",
-    "job-transport-celery-section",
-    "sqs-queue",
-    "sql-invalid-section",
-    "agent-marker",
-    "mcp-marker",
-)
+_VALIDATED_AT_SEAL_AFTER: dict[str, tuple[str, ...]] = {
+    "job-transport": ("fastapi",),
+    "job-transport-celery-extra": ("fastapi",),
+    "job-transport-celery-section": ("fastapi",),
+    "sqs-queue": ("fastapi",),
+    "sql-invalid-section": ("lambda_jobs",),
+    "agent-marker": ("fastapi", "celery"),
+    "mcp-marker": ("fastapi", "celery"),
+}
 """Refusal families raised before seal on some path, each now ahead of a failing provider."""
-
-_VALIDATED_AT_PLAN = frozenset(
-    {("sql-invalid-section", "fastapi"), ("sql-invalid-section", "lambda_http")}
-)
-"""The HTTP adapters validate the sql section in their recipe, during plan: unchanged."""
-
-_AI_MARKERS_ON_CELERY = ("celery",)
-"""Celery hosts no agents and refuses a marker with nothing configured."""
-
-
-def _representatives(family: str) -> tuple[str, ...]:
-    """The first path where *family* now precedes seal, plus Celery where it refuses otherwise."""
-    paths_before_seal = [
-        path for path in REFUSALS[family].paths if (family, path) not in _VALIDATED_AT_PLAN
-    ]
-    markers = family in ("agent-marker", "mcp-marker")
-    return (paths_before_seal[0], *(_AI_MARKERS_ON_CELERY if markers else ()))
 
 
 class TestRefusalPrecedence:
@@ -186,7 +169,7 @@ class TestRefusalPrecedence:
         )
         caught = {
             path: composition.refusal(paths.COMPOSED, path, tmp_path, refusal.hidden_modules)
-            for path in _representatives(family)
+            for path in _VALIDATED_AT_SEAL_AFTER[family]
         }
 
         unexpected = [

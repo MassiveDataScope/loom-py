@@ -19,6 +19,7 @@ from httpx2 import Response as ClientResponse
 
 from loom.composition import Application, Project
 from loom.composition._sql import SqlWiring
+from loom.core.checks import Scan
 from loom.core.command import Command
 from loom.core.config import ConfigContext
 from loom.core.engine.compiler import UseCaseCompiler
@@ -51,6 +52,7 @@ from tests.helpers.composition import (
     store_context,
     write_project,
 )
+from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory
 from tests.unit.rest import served_apis
 from tests.unit.rest.doubles import (
     BUILDS,
@@ -76,6 +78,26 @@ from tests.unit.rest.served_apis import SERVED_REST
 
 if TYPE_CHECKING:
     from tests.unit.rest.test_fastapi_auto_persistence import _RecordingBackend
+
+
+class RestCheckIds:
+    """Read the REST deploy-check IDs for an application configuration."""
+
+    def __init__(self, deploy_report: DeployReportFactory) -> None:
+        self._deploy_report = deploy_report
+
+    def __call__(
+        self, app: dict[str, Any], *, scan: Scan = EMPTY_SCAN, **sections: Any
+    ) -> list[str]:
+        config = ConfigContext.from_dict({"app": app, **sections})
+        report = self._deploy_report(config, scan=scan)
+        return [result.id for result in report.results if result.id.startswith("loom.rest.")]
+
+
+@pytest.fixture
+def rest_check_ids(deploy_report: DeployReportFactory) -> RestCheckIds:
+    """Provide REST deploy-check IDs for the supplied configuration sections."""
+    return RestCheckIds(deploy_report)
 
 
 @pytest.fixture

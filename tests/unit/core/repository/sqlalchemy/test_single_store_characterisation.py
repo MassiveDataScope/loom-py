@@ -47,7 +47,7 @@ from loom.stores.sqlalchemy.uow import (
     SQLAlchemyUnitOfWorkFactory,
 )
 from loom.testing import make
-from tests.helpers.composition import ProjectFactory, fixture_project, uow_factory
+from tests.helpers.composition import ExecutorCommits, ProjectFactory, fixture_project
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import open_session_manager_at
 
@@ -123,7 +123,7 @@ def _compose(
 ) -> tuple[Application, tuple[type, ...], type[BaseModel]]:
     adapter = _SingleStoreAdapter(build_use_cases)
     application = Project.load(config_path, environment="test").compose(adapter)
-    assert isinstance(uow_factory(application), SQLAlchemyUnitOfWorkFactory)
+    assert isinstance(ExecutorCommits.of(application).uow_factory(), SQLAlchemyUnitOfWorkFactory)
     return application, adapter.use_cases, _config_record(application.discovered)
 
 
@@ -215,7 +215,7 @@ def _spy_commits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
 
 
 def _spy_units(monkeypatch: pytest.MonkeyPatch, application: Application) -> list[int]:
-    factory = uow_factory(application)
+    factory = ExecutorCommits.of(application).uow_factory()
     assert isinstance(factory, SQLAlchemyUnitOfWorkFactory)
     opened: list[int] = []
     original = factory.create

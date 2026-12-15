@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from loom.celery.runtime import CeleryRuntime
-from loom.composition import AppConfig, Project, Recipe, phases
+from loom.composition import Project, Recipe, phases
 from loom.composition.errors import CompositionErrorCode, ReservedBindingError
 from loom.connections.aws import AwsClients
-from loom.core.config import ConfigContext
 from loom.core.discovery.base import AppComponents
 from loom.core.model import BaseModel, ColumnField
 from loom.core.resources import ResourceKind
@@ -19,9 +17,7 @@ from loom.core.stores import SERVER_PROFILE
 from loom.testing import HttpTestHarness, Override
 from loom.testing.overrides import OverrideRuntime
 from tests.helpers import acme_aws_installer
-from tests.helpers.composition import composition_project
-
-_QUEUE_URL = "https://sqs.eu-west-1.amazonaws.com/123456789012/default"
+from tests.helpers.composition import scanning
 
 
 class AcmeOwnerNote(BaseModel):
@@ -46,42 +42,24 @@ class RecordingAwsClients(AwsClients):
         self.closed += 1
 
 
-def _worker_project(tmp_path: Path, packages: list[str] | None = None) -> Project:
-    config = {
-        "celery": {"broker_url": "memory://", "result_backend": "cache+memory://"},
-        "sqs": {"queues": {"default": {"url": _QUEUE_URL}}},
-        "stores": {"default": {"backend": "dynamodb", "region": "eu-west-1", "table": "t"}},
-    }
-    return composition_project(
-        ConfigContext.from_dict(config),
-        app=AppConfig(
-            name="worker",
-            job_service="sqs",
-            packages=packages or [],
-        ),
-        code_path=tmp_path,
-        config_root=tmp_path,
-    )
-
-
 class TestOneAwsClientsOwner:
     def test_the_supplied_clients_serve_the_transport_and_the_container(
-        self, tmp_path: Path
+        self, worker_project: Project
     ) -> None:
         aws = RecordingAwsClients()
         runtime = OverrideRuntime(CeleryRuntime(), (), aws=aws)
 
-        application = _worker_project(tmp_path).compose(runtime)
+        application = worker_project.compose(runtime)
 
         assert application.kernel.container.resolve(AwsClients) is aws
         assert "sqs" in aws.requested
 
     async def test_the_supplied_clients_are_the_ones_closed_with_the_application(
-        self, tmp_path: Path
+        self, worker_project: Project
     ) -> None:
         aws = RecordingAwsClients()
         runtime = OverrideRuntime(CeleryRuntime(), (), aws=aws)
-        application = _worker_project(tmp_path).compose(runtime)
+        application = worker_project.compose(runtime)
 
         async with application.running(check=False):
             pass
@@ -98,7 +76,7 @@ class TestOneAwsClientsOwner:
         assert harness.application is not None
         assert harness.application.kernel.container.resolve(AwsClients) is aws
 
-    def test_the_stores_take_their_clients_from_the_recipe(self, tmp_path: Path) -> None:
+    def test_the_stores_take_their_clients_from_the_recipe(self, worker_project: Project) -> None:
         aws = RecordingAwsClients()
         recipe = Recipe(
             profile=SERVER_PROFILE,
@@ -106,7 +84,7 @@ class TestOneAwsClientsOwner:
             aws=aws,
         )
 
-        phases.build_stores(_worker_project(tmp_path), recipe)
+        phases.build_stores(worker_project, recipe)
 
         assert aws.requested == ["dynamodb"]
 
@@ -121,20 +99,20 @@ class TestOneAwsClientsOwner:
 
 class TestAwsClientsIsReserved:
     def test_an_override_binding_it_is_refused_naming_the_harness_parameter(
-        self, tmp_path: Path
+        self, worker_project: Project
     ) -> None:
         runtime = OverrideRuntime(
             CeleryRuntime(), (Override.instance(AwsClients, RecordingAwsClients()),)
         )
 
         with pytest.raises(ReservedBindingError, match="aws parameter") as caught:
-            _worker_project(tmp_path).compose(runtime)
+            worker_project.compose(runtime)
 
         assert caught.value.issue.code is CompositionErrorCode.RESERVED_AWS_CLIENTS
         assert caught.value.key is AwsClients
 
-    def test_an_installer_binding_it_is_refused(self, tmp_path: Path) -> None:
-        project = _worker_project(tmp_path, packages=[acme_aws_installer.MODULE])
+    def test_an_installer_binding_it_is_refused(self, worker_project: Project) -> None:
+        project = scanning(worker_project, acme_aws_installer.MODULE)
 
         with pytest.raises(ReservedBindingError, match="AcmeAwsInstaller") as caught:
             project.compose(CeleryRuntime())

@@ -23,7 +23,7 @@ from loom.core.resources import ResourceKind
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.repository import PageParams
 from loom.testing import make
-from tests.helpers.composition import composition_project, uow_factory
+from tests.helpers.composition import ExecutorCommits, composition_project
 
 
 class AcmeIsolatedInvoice(BaseModel):
@@ -137,7 +137,7 @@ class TestStoreIsolation:
 
         async with first.running(), second.running():
             foreign = second.kernel.container.resolve_repo(AcmeIsolatedInvoice)
-            factory = uow_factory(first)
+            factory = ExecutorCommits.of(first).uow_factory()
             assert factory is not None
             invoice = _NewInvoice(number="B-1")
             async with factory.create():

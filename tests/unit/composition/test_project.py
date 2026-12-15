@@ -25,7 +25,7 @@ from loom.core.stores.profile import (
 )
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from tests.helpers.composition import ProjectFactory, coordinator_of
+from tests.helpers.composition import ExecutorCommits, ProjectFactory
 from tests.helpers.deploy_checks import BILLING, ONLY_BILLING
 from tests.helpers.store_plugins import NO_PLUGIN, FakePlugin
 from tests.unit.composition.conftest import RecordingStores
@@ -166,7 +166,7 @@ class TestTransportFreeComposition:
 
         application = Project.load(project, environment="test").compose(AcmeTransportFreeAdapter())
 
-        assert coordinator_of(application.kernel.executor)._rollback_timeout == 5.0  # noqa: SLF001
+        assert ExecutorCommits.of(application).coordinator._rollback_timeout == 5.0  # noqa: SLF001
 
     @pytest.mark.parametrize(
         "timeout", [0, -1, math.inf, math.nan], ids=["zero", "negative", "infinite", "nan"]
