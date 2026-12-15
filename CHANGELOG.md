@@ -75,6 +75,11 @@
   becomes `session_manager.register(container)`. `logical_models` takes
   `LoomStruct` types.
 
+- **stores:** `loom.stores.sqlalchemy.registry` and `loom.stores.dynamodb.registry`
+  export only their repository builder. Import `RepositoryRegistration`,
+  `RepositoryToken`, `get_repository_registration` and `repository_for` from
+  `loom.core.stores.repository`.
+
 - **a2a:** the inbound endpoint serves A2A 0.3.
 
   1. Agent cards advertise `protocolVersion: "0.3.0"`. A2A SDK 1.x clients select the 0.3 transport.
