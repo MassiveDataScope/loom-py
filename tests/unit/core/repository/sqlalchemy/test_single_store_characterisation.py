@@ -15,25 +15,25 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import dataclasses
 import sqlite3
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import closing
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import NamedTuple
 
 import pytest
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
-from loom.composition import Application, Project, Recipe
+from loom.composition import Application
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import elevate_scope, elevated_scopes, elevation_scope
 from loom.core.command import Command
-from loom.core.discovery.base import AppComponents
+from loom.core.di.container import LoomContainer
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import ForeignSessionError
 from loom.core.model import BaseModel, ColumnField
-from loom.core.stores.profile import SERVER_PROFILE
 from loom.core.stores.repository import CursorCodec, PageParams, RepoFor
 from loom.core.stores.uow.scope import current_scope
 from loom.core.use_case import Input, UseCase
@@ -47,19 +47,23 @@ from loom.stores.sqlalchemy.uow import (
     SQLAlchemyUnitOfWorkFactory,
 )
 from loom.testing import make
-from tests.helpers.composition import ExecutorCommits, ProjectFactory, fixture_project
+from tests.helpers.call_counts import CallCounter
+from tests.helpers.composition import ExecutorCommits, Serving, composition_project, store_context
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import open_session_manager_at
 
-__all__ = ["fixture_project"]
-
-_RECORD = "config_records_fixture"
+_RECORD = "characterisation_records"
 _NOTE = "characterisation_notes"
 _EXECUTE_FAILED = "execute failed after create"
 _OUTER_FAILED = "outer fails after both creates"
 _FAULT_B = "ADR 0008: a write to another store commits on its own, outside the unit of work"
 
-_UseCases = Callable[[type[BaseModel]], tuple[type, ...]]
+
+class _Record(BaseModel):
+    __tablename__ = _RECORD
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    name: str = ColumnField(length=50)
 
 
 class _Named(Command, frozen=True):
@@ -77,34 +81,6 @@ class _NoteCommand(Command, frozen=True):
     name: str
 
 
-class _SingleStoreAdapter:
-    """Minimal adapter: the discovered project plus the test's own use cases."""
-
-    def __init__(self, build_use_cases: _UseCases) -> None:
-        self._build_use_cases = build_use_cases
-        self.use_cases: tuple[type, ...] = ()
-
-    def recipe(self, project: Project) -> Recipe:
-        discovered = project.discovered
-        model = _config_record(discovered)
-        self.use_cases = self._build_use_cases(model)
-        return Recipe(
-            profile=SERVER_PROFILE,
-            discovered=dataclasses.replace(
-                discovered, use_cases=(*discovered.use_cases, *self.use_cases)
-            ),
-        )
-
-    def mount(self, application: Application) -> Application:
-        return application
-
-
-def _config_record(discovered: AppComponents) -> type[BaseModel]:
-    records = [model for model in discovered.models if model.__name__ == "ConfigRecord"]
-    (record,) = records
-    return record
-
-
 def _sqlite_url(path: Path) -> str:
     return f"sqlite+aiosqlite:///{path}"
 
@@ -118,140 +94,139 @@ def _count_rows(path: Path, table: str) -> int:
     return int(row[0])
 
 
+class _Create(UseCase[_Record, int]):
+    async def execute(self, cmd: _Named = Input()) -> int:
+        await self.main_repo.create(cmd)
+        return 1
+
+
+class _CreateThenFail(_Create):
+    async def execute(self, cmd: _Named = Input()) -> int:
+        await super().execute(cmd)
+        raise RuntimeError(_EXECUTE_FAILED)
+
+
+class _CreateReturningId(UseCase[_Record, int]):
+    async def execute(self, cmd: _Named = Input()) -> int:
+        created = await self.main_repo.create(cmd)
+        return int(created.id)
+
+
+class _Outer(UseCase[_Record, int]):
+    def __init__(self, main_repo: RepoFor[_Record], app: ApplicationInvoker) -> None:
+        super().__init__(main_repo)
+        self._app = app
+
+    async def execute(self, cmd: _Named = Input()) -> int:
+        await self.main_repo.create(cmd)
+        await self._app.invoke(_Create, payload={"name": "inner"})
+        return 1
+
+
+class _OuterThenFail(_Outer):
+    async def execute(self, cmd: _Named = Input()) -> int:
+        await super().execute(cmd)
+        raise RuntimeError(_OUTER_FAILED)
+
+
+@dataclass(frozen=True, slots=True)
+class _RowsAtCommit:
+    database: Path
+    seen: list[int]
+
+    def __call__(self) -> None:
+        self.seen.append(_count_rows(self.database, _RECORD))
+
+    def register(self, container: LoomContainer) -> None:
+        container.register_instance(_RowsAtCommit, self)
+
+
+class _CreateThenEnqueue(UseCase[_Record, int]):
+    def __init__(self, main_repo: RepoFor[_Record], action: _RowsAtCommit) -> None:
+        super().__init__(main_repo)
+        self._action = action
+
+    async def execute(self, cmd: _Named = Input()) -> int:
+        await self.main_repo.create(cmd)
+        channel = PostCommitChannel.active_channel()
+        assert channel is not None
+        channel.enqueue(self._action)
+        return 1
+
+
+class _EnqueueThenFail(_CreateThenEnqueue):
+    async def execute(self, cmd: _Named = Input()) -> int:
+        await super().execute(cmd)
+        raise RuntimeError(_EXECUTE_FAILED)
+
+
 def _compose(
-    config_path: str, build_use_cases: _UseCases
-) -> tuple[Application, tuple[type, ...], type[BaseModel]]:
-    adapter = _SingleStoreAdapter(build_use_cases)
-    application = Project.load(config_path, environment="test").compose(adapter)
+    database: Path, *use_cases: type, overrides: tuple[Callable[[LoomContainer], None], ...] = ()
+) -> Application:
+    project = composition_project(
+        store_context({"backend": "sqlalchemy", "url": _sqlite_url(database)})
+    )
+    application = project.compose(Serving(_Record, use_cases=use_cases, overrides=overrides))
     assert isinstance(ExecutorCommits.of(application).uow_factory(), SQLAlchemyUnitOfWorkFactory)
-    return application, adapter.use_cases, _config_record(application.discovered)
+    return application
 
 
-def _project(fixture_project: ProjectFactory, db_path: Path, name: str) -> str:
-    return fixture_project(name, store={"backend": "sqlalchemy", "url": _sqlite_url(db_path)})
+@pytest.fixture
+def commits() -> Iterator[list[Session]]:
+    committed: list[Session] = []
+    record = committed.append
+    event.listen(Session, "after_commit", record)
+    try:
+        yield committed
+    finally:
+        event.remove(Session, "after_commit", record)
 
 
-def _creating(*, fail: bool) -> _UseCases:
-    def build(model: type[BaseModel]) -> tuple[type, ...]:
-        class _Create(UseCase[model, int]):  # type: ignore[valid-type]
-            async def execute(self, cmd: _Named = Input()) -> int:
-                await self.main_repo.create(cmd)
-                if fail:
-                    raise RuntimeError(_EXECUTE_FAILED)
-                return 1
-
-        return (_Create,)
-
-    return build
-
-
-def _returning_id(model: type[BaseModel]) -> tuple[type, ...]:
-    class _Create(UseCase[model, int]):  # type: ignore[valid-type]
-        async def execute(self, cmd: _Named = Input()) -> int:
-            created = await self.main_repo.create(cmd)
-            return int(created.id)
-
-    return (_Create,)
-
-
-def _nesting(*, fail: bool) -> _UseCases:
-    def build(model: type[BaseModel]) -> tuple[type, ...]:
-        class _Inner(UseCase[model, int]):  # type: ignore[valid-type]
-            async def execute(self, cmd: _Named = Input()) -> int:
-                await self.main_repo.create(cmd)
-                return 1
-
-        class _Outer(UseCase[model, int]):  # type: ignore[valid-type]
-            def __init__(self, main_repo: RepoFor[Any], app: ApplicationInvoker) -> None:
-                super().__init__(main_repo)
-                self._app = app
-
-            async def execute(self, cmd: _Named = Input()) -> int:
-                await self.main_repo.create(cmd)
-                await self._app.invoke(_Inner, payload={"name": "inner"})
-                if fail:
-                    raise RuntimeError(_OUTER_FAILED)
-                return 1
-
-        # ``from __future__ import annotations`` would leave the local model
-        # unresolved, so the factory would not inject this repository.
-        _Outer.__init__.__annotations__ = {
-            "main_repo": RepoFor[model],
-            "app": ApplicationInvoker,
-            "return": None,
-        }
-        return (_Outer, _Inner)
-
-    return build
-
-
-def _enqueueing(action: Callable[[], None], *, fail: bool) -> _UseCases:
-    def build(model: type[BaseModel]) -> tuple[type, ...]:
-        class _Create(UseCase[model, int]):  # type: ignore[valid-type]
-            async def execute(self, cmd: _Named = Input()) -> int:
-                await self.main_repo.create(cmd)
-                channel = PostCommitChannel.active_channel()
-                assert channel is not None
-                channel.enqueue(action)
-                if fail:
-                    raise RuntimeError(_EXECUTE_FAILED)
-                return 1
-
-        return (_Create,)
-
-    return build
-
-
-def _spy_commits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    commits: list[int] = []
-    original = AsyncSession.commit
-
-    async def commit(self: AsyncSession) -> None:
-        commits.append(1)
-        await original(self)
-
-    monkeypatch.setattr(AsyncSession, "commit", commit)
-    return commits
-
-
-def _spy_units(monkeypatch: pytest.MonkeyPatch, application: Application) -> list[int]:
-    factory = ExecutorCommits.of(application).uow_factory()
-    assert isinstance(factory, SQLAlchemyUnitOfWorkFactory)
-    opened: list[int] = []
-    original = factory.create
-
-    def create() -> Any:
-        opened.append(1)
-        return original()
-
-    monkeypatch.setattr(factory, "create", create)
-    return opened
+@pytest.fixture
+def opened() -> Iterator[list[object]]:
+    with CallCounter(SQLAlchemyUnitOfWorkFactory.create.__code__) as calls:
+        yield calls.receivers
 
 
 def _session_manager(path: Path) -> SessionManager:
     return open_session_manager_at(_sqlite_url(path))
 
 
-async def _create_schema(manager: SessionManager) -> None:
-    compiled = get_compiled(_Note)
-    assert compiled is not None
-    async with manager.engine.begin() as connection:
-        await connection.run_sync(compiled.metadata.create_all)
+class _TwoStores(NamedTuple):
+    first: SessionManager
+    second: SessionManager
+    first_path: Path
+    second_path: Path
+
+    async def create_schema(self) -> None:
+        compiled = get_compiled(_Note)
+        assert compiled is not None
+        for manager in (self.first, self.second):
+            async with manager.engine.begin() as connection:
+                await connection.run_sync(compiled.metadata.create_all)
+
+    async def write_both_then_fail(self) -> None:
+        primary = _note_repo(self.first)
+        other = _note_repo(self.second)
+        async with SQLAlchemyUnitOfWork(self.first):
+            await primary.create(make(_NoteCommand, name="primary"))
+            await asyncio.create_task(
+                other.create(make(_NoteCommand, name="other")), context=contextvars.Context()
+            )
+            raise RuntimeError(_OUTER_FAILED)
 
 
 @pytest.fixture
-async def two_stores(
-    tmp_path: Path,
-) -> AsyncIterator[tuple[SessionManager, SessionManager, Path, Path]]:
+async def two_stores(tmp_path: Path) -> AsyncIterator[_TwoStores]:
     compile_all(_Note)
     first_path = tmp_path / "db1.sqlite"
     second_path = tmp_path / "db2.sqlite"
     first = _session_manager(first_path)
     second = _session_manager(second_path)
+    stores = _TwoStores(first, second, first_path, second_path)
     try:
-        await _create_schema(first)
-        await _create_schema(second)
-        yield first, second, first_path, second_path
+        await stores.create_schema()
+        yield stores
     finally:
         await first.close()
         await second.close()
@@ -284,81 +259,67 @@ _BOUNDARY = Scope.from_segments("b1")
 
 class TestSingleStoreCharacterisation:
     async def test_a_use_case_that_creates_a_row_commits_it_on_success(
-        self, fixture_project: ProjectFactory, tmp_path: Path
+        self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "store.db"
-        application, (use_case,), _model = _compose(
-            _project(fixture_project, db_path, "commit"), _creating(fail=False)
-        )
+        application = _compose(db_path, _Create)
 
         async with application.running():
-            await application.kernel.invoker.invoke(use_case, payload={"name": "kept"})
+            await application.kernel.invoker.invoke(_Create, payload={"name": "kept"})
 
         assert _count_rows(db_path, _RECORD) == 1
 
     async def test_an_exception_in_execute_after_create_rolls_the_row_back(
-        self, fixture_project: ProjectFactory, tmp_path: Path
+        self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "store.db"
-        application, (use_case,), _model = _compose(
-            _project(fixture_project, db_path, "rollback"), _creating(fail=True)
-        )
+        application = _compose(db_path, _CreateThenFail)
 
-        async def invoke_failing() -> None:
-            async with application.running():
-                await application.kernel.invoker.invoke(use_case, payload={"name": "lost"})
-
-        with pytest.raises(RuntimeError, match=_EXECUTE_FAILED):
-            await invoke_failing()
+        async with application.running():
+            with pytest.raises(RuntimeError, match=_EXECUTE_FAILED):
+                await application.kernel.invoker.invoke(_CreateThenFail, payload={"name": "lost"})
 
         assert _count_rows(db_path, _RECORD) == 0
 
     async def test_a_nested_use_case_joins_the_outer_unit_of_work_and_commits_once(
-        self, fixture_project: ProjectFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, commits: list[Session], opened: list[object]
     ) -> None:
         db_path = tmp_path / "store.db"
-        application, (outer, _inner), _model = _compose(
-            _project(fixture_project, db_path, "nested_commit"), _nesting(fail=False)
-        )
-        commits = _spy_commits(monkeypatch)
-        opened = _spy_units(monkeypatch, application)
+        application = _compose(db_path, _Outer, _Create)
+        factory = ExecutorCommits.of(application).uow_factory()
+        assert isinstance(factory, SQLAlchemyUnitOfWorkFactory)
 
         async with application.running():
-            await application.kernel.invoker.invoke(outer, payload={"name": "outer"})
+            await application.kernel.invoker.invoke(_Outer, payload={"name": "outer"})
 
         assert len(opened) == 1
         assert len(commits) == 1
         assert _count_rows(db_path, _RECORD) == 2
 
     async def test_a_nested_write_rolls_back_when_the_outer_use_case_fails(
-        self, fixture_project: ProjectFactory, tmp_path: Path
+        self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "store.db"
-        application, (outer, _inner), _model = _compose(
-            _project(fixture_project, db_path, "nested_rollback"), _nesting(fail=True)
-        )
+        application = _compose(db_path, _OuterThenFail, _Create)
 
-        async def invoke_failing() -> None:
-            async with application.running():
-                await application.kernel.invoker.invoke(outer, payload={"name": "outer"})
-
-        with pytest.raises(RuntimeError, match=_OUTER_FAILED):
-            await invoke_failing()
+        async with application.running():
+            with pytest.raises(RuntimeError, match=_OUTER_FAILED):
+                await application.kernel.invoker.invoke(_OuterThenFail, payload={"name": "outer"})
 
         assert _count_rows(db_path, _RECORD) == 0
 
     async def test_a_read_outside_any_unit_of_work_sees_committed_rows(
-        self, fixture_project: ProjectFactory, tmp_path: Path
+        self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "store.db"
-        application, (use_case,), model = _compose(
-            _project(fixture_project, db_path, "read"), _returning_id
-        )
+        application = _compose(db_path, _CreateReturningId)
 
         async with application.running():
-            created_id = await application.kernel.invoker.invoke(use_case, payload={"name": "kept"})
+            created_id = await application.kernel.invoker.invoke(
+                _CreateReturningId, payload={"name": "kept"}
+            )
             assert current_scope() is None
-            repository = application.kernel.container.resolve_repo(model)
+            repository = application.kernel.container.resolve_repo(_Record)
             found = await repository.get_by_id(created_id)
             page = await repository.list_paginated(make(PageParams, page=1, limit=10))
 
@@ -368,46 +329,37 @@ class TestSingleStoreCharacterisation:
         assert _count_rows(db_path, _RECORD) == 1
 
     async def test_a_post_commit_action_runs_after_commit_and_sees_the_row(
-        self, fixture_project: ProjectFactory, tmp_path: Path
+        self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "store.db"
         seen: list[int] = []
 
-        def record() -> None:
-            seen.append(_count_rows(db_path, _RECORD))
-
-        application, (use_case,), _model = _compose(
-            _project(fixture_project, db_path, "post_commit"), _enqueueing(record, fail=False)
-        )
+        rows = make(_RowsAtCommit, database=db_path, seen=seen)
+        application = _compose(db_path, _CreateThenEnqueue, overrides=(rows.register,))
 
         async with application.running():
-            await application.kernel.invoker.invoke(use_case, payload={"name": "kept"})
+            await application.kernel.invoker.invoke(_CreateThenEnqueue, payload={"name": "kept"})
 
         assert seen == [1]
 
     async def test_a_post_commit_action_does_not_run_when_execute_raises(
-        self, fixture_project: ProjectFactory, tmp_path: Path
+        self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "store.db"
         seen: list[int] = []
-        application, (use_case,), _model = _compose(
-            _project(fixture_project, db_path, "post_commit_fail"),
-            _enqueueing(lambda: seen.append(_count_rows(db_path, _RECORD)), fail=True),
-        )
+        rows = make(_RowsAtCommit, database=db_path, seen=seen)
+        application = _compose(db_path, _EnqueueThenFail, overrides=(rows.register,))
 
-        async def invoke_failing() -> None:
-            async with application.running():
-                await application.kernel.invoker.invoke(use_case, payload={"name": "lost"})
-
-        with pytest.raises(RuntimeError, match=_EXECUTE_FAILED):
-            await invoke_failing()
+        async with application.running():
+            with pytest.raises(RuntimeError, match=_EXECUTE_FAILED):
+                await application.kernel.invoker.invoke(_EnqueueThenFail, payload={"name": "lost"})
 
         assert seen == []
         assert _count_rows(db_path, _RECORD) == 0
 
     async def test_a_repository_of_another_engine_refuses_the_active_session(
         self,
-        two_stores: tuple[SessionManager, SessionManager, Path, Path],
+        two_stores: _TwoStores,
     ) -> None:
         first, second, first_path, second_path = two_stores
         other = _note_repo(second)
@@ -424,7 +376,7 @@ class TestSingleStoreCharacterisation:
 
     async def test_a_transactional_service_of_another_store_refuses_the_active_session(
         self,
-        two_stores: tuple[SessionManager, SessionManager, Path, Path],
+        two_stores: _TwoStores,
     ) -> None:
         first, second, first_path, second_path = two_stores
         service = _NoteService(second)
@@ -437,7 +389,7 @@ class TestSingleStoreCharacterisation:
 
     async def test_an_elevation_sink_of_another_store_refuses_to_set_a_flag(
         self,
-        two_stores: tuple[SessionManager, SessionManager, Path, Path],
+        two_stores: _TwoStores,
     ) -> None:
         first, second, _, _ = two_stores
         sink = sink_for(second, "editor")
@@ -448,7 +400,7 @@ class TestSingleStoreCharacterisation:
 
     async def test_an_elevation_sink_of_another_store_refuses_its_transaction(
         self,
-        two_stores: tuple[SessionManager, SessionManager, Path, Path],
+        two_stores: _TwoStores,
     ) -> None:
         first, second, _, _ = two_stores
         sink = sink_for(second, "editor")
@@ -460,7 +412,7 @@ class TestSingleStoreCharacterisation:
 
     async def test_an_elevation_refused_by_another_store_leaves_the_scope_unelevated(
         self,
-        two_stores: tuple[SessionManager, SessionManager, Path, Path],
+        two_stores: _TwoStores,
     ) -> None:
         first, second, _, _ = two_stores
         decision = Decision(
@@ -480,7 +432,7 @@ class TestSingleStoreCharacterisation:
     @pytest.mark.xfail(strict=True, raises=AssertionError, reason=_FAULT_B)
     async def test_a_write_outside_the_active_session_does_not_commit_on_its_own(
         self,
-        two_stores: tuple[SessionManager, SessionManager, Path, Path],
+        two_stores: _TwoStores,
     ) -> None:
         # Inside SQLAlchemyUnitOfWork on the first engine a repository of the
         # second engine refuses the active session (fault A fails closed), so the
@@ -490,21 +442,10 @@ class TestSingleStoreCharacterisation:
         # started with a fresh contextvars.Context() is that path: it stands in
         # for a store with its own context variable ("one context variable per
         # backend" in ADR 0008). The first engine's row must still roll back.
-        first, second, first_path, second_path = two_stores
-        primary = _note_repo(first)
-        other = _note_repo(second)
-
-        async def write_other() -> None:
-            await other.create(_NoteCommand(name="other"))
-
-        async def write_then_fail() -> None:
-            async with SQLAlchemyUnitOfWork(first):
-                await primary.create(_NoteCommand(name="primary"))
-                await asyncio.create_task(write_other(), context=contextvars.Context())
-                raise RuntimeError(_OUTER_FAILED)
+        _, _, first_path, second_path = two_stores
 
         with pytest.raises(RuntimeError, match=_OUTER_FAILED):
-            await write_then_fail()
+            await two_stores.write_both_then_fail()
 
         in_first = _count_rows(first_path, _NOTE)
         in_second = _count_rows(second_path, _NOTE)

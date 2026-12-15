@@ -16,7 +16,7 @@ neither can prove this path.
 from __future__ import annotations
 
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -42,6 +42,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.http.fastapi.runtime import FastAPIRuntime
+from tests.helpers.call_counts import CallCounter
 from tests.helpers.composition import ExecutorCommits
 from tests.integration.ai._agents_only_pkg import PINGS, PingUseCase
 
@@ -83,21 +84,17 @@ class _PingEngine:
         self._container = container
         self.executor: UseCaseExecutor | None = None
 
-    def run_stream(
+    @asynccontextmanager
+    async def run_stream(
         self,
         prompt: str,
         *,
         identity: Identity,
         conversation: Conversation | None = None,
         state: object | None = None,
-    ) -> Any:
+    ) -> AsyncIterator[AsyncIterator[AgentEvent]]:
         del prompt, conversation, state
-
-        @asynccontextmanager
-        async def _stream() -> AsyncIterator[AsyncIterator[AgentEvent]]:
-            yield self._events(identity)
-
-        return _stream()
+        yield self._events(identity)
 
     async def _events(self, identity: Identity) -> AsyncIterator[AgentEvent]:
         bundle: Any = self._deps.build(identity, self._container)
@@ -143,24 +140,18 @@ _PING_ENGINE = EntryPoint(_ENGINE_NAME, f"{__name__}:_EngineProvider", _GROUP)
 
 
 @pytest.fixture
-def ping_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+def ping_engine() -> None:
     """Start the in-process engine ``ai.engine`` resolves to with a clean log."""
-    monkeypatch.setattr(_EngineProvider, "engines", [])
+    _EngineProvider.engines.clear()
     PINGS.clear()
 
 
 @pytest.fixture
-def executed(monkeypatch: pytest.MonkeyPatch) -> list[type[Any]]:
-    """Spy on ``UseCaseExecutor.run`` and collect the use-case types it built and ran."""
-    seen: list[type[Any]] = []
-    original = UseCaseExecutor.run
-
-    async def _spy(self: UseCaseExecutor, use_case_type: Any, *args: Any, **kwargs: Any) -> Any:
-        seen.append(use_case_type)
-        return await original(self, use_case_type, *args, **kwargs)
-
-    monkeypatch.setattr(UseCaseExecutor, "run", _spy)
-    return seen
+def executed() -> Iterator[list[object]]:
+    """Record the use-case types the executor plans on the TestClient thread."""
+    code = UseCaseExecutor._plan_for.__code__  # noqa: SLF001
+    with CallCounter(code, argument="uc_type") as calls:
+        yield calls.receivers
 
 
 def _write_project(tmp_path: Path) -> str:
@@ -218,7 +209,7 @@ class TestAgentsOnlyApp:
     """AC4: a package of use cases and agents alone serves them without persistence."""
 
     def test_the_agent_runs_the_use_case_through_the_executor_without_a_uow(
-        self, tmp_path: Path, executed: list[type[Any]], installed: InstalledEntryPoints
+        self, tmp_path: Path, executed: list[object], installed: InstalledEntryPoints
     ) -> None:
         """The endpoint answers, the side effect happens once, and no UoW is involved."""
         config_path = _write_project(tmp_path)
