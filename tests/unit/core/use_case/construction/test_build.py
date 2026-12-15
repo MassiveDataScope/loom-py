@@ -15,6 +15,7 @@ from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.kinds import declare_kinds
 from loom.core.use_case.markers import Caller
+from loom.testing import make
 
 
 class AcmeBuildSession:
@@ -74,15 +75,9 @@ class TestConstructionBuild:
 
         assert built.caller is ANONYMOUS
 
-    @pytest.mark.filterwarnings("ignore::DeprecationWarning")
-    @pytest.mark.parametrize(
-        "container", [KernelRecipe.container, LoomContainer], ids=["kernel", "deprecated-default"]
-    )
-    def test_a_constructor_caller_reads_the_execution_identity_on_every_path(
-        self, container: Any
-    ) -> None:
-        acme = Identity(subject="acme-ada", mechanism="test")
-        factory = UseCaseFactory(container())
+    def test_a_constructor_caller_reads_the_execution_identity(self) -> None:
+        acme = make(Identity, subject="acme-ada", mechanism="test")
+        factory = UseCaseFactory(KernelRecipe.container())
 
         with ExecutionScope(acme):
             built: Any = factory.build(AcmeAsCaller)

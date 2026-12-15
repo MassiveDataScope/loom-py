@@ -9,16 +9,20 @@ reflection.
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Iterable
 from typing import Any, NamedTuple, TypeVar
 
 from loom.core.di.container import LoomContainer
 from loom.core.di.graph import BINDING_REFUSALS, ClassNode, DependencyGraphError
-from loom.core.di.introspection import Constructor, RepoDependency, no_implicit_dependencies
+from loom.core.di.introspection import (
+    Constructor,
+    RepoDependency,
+    SignatureReader,
+    no_implicit_dependencies,
+)
+from loom.core.errors import InvalidUse
 from loom.core.stores.repository.registration import classify_key, is_standard_capability
 from loom.core.use_case.errors import UnservedModelError
-from loom.core.use_case.kinds import declare_kinds
 from loom.core.use_case.use_case import UseCase
 
 ResultT = TypeVar("ResultT")
@@ -67,13 +71,10 @@ class UseCaseFactory:
 
     Args:
         container: The :class:`~loom.core.di.container.LoomContainer` to
-            resolve dependencies from. One still on the default reading is
-            deprecated: it adopts the use-case reading once, with a
-            :class:`DeprecationWarning`.
+            resolve dependencies from.
 
     Raises:
-        ValueError: When *container* reads constructors another way.
-        ContainerSealed: When *container* is sealed on the default reading.
+        InvalidUse: When *container* reads constructors another way.
 
     Example::
 
@@ -93,14 +94,12 @@ class UseCaseFactory:
     """
 
     def __init__(self, container: LoomContainer) -> None:
-        if container._adopt_reading(classify_key, main_repository):
-            declare_kinds(container.kinds)
-            warnings.warn(
-                "UseCaseFactory over a container that does not read constructors as loom "
-                "builds a use case is deprecated; build it with create_kernel or "
-                "loom.composition.create_app",
-                DeprecationWarning,
-                stacklevel=2,
+        if container.graph.reader != SignatureReader(
+            container.kinds, classify_key, main_repository
+        ):
+            raise InvalidUse(
+                "UseCaseFactory needs a container that reads constructors as loom builds "
+                "a use case; build it with create_kernel or loom.composition.create_app"
             )
         self._container = container
         self.graph = container.graph

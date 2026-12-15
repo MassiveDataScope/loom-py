@@ -13,6 +13,16 @@
   `openapi_url` as written, including when `docs_public: false` locks the pages.
   Startup runs deploy checks in staging and production. Run
   `loom check --deploy` in any environment.
+- **core:** `UseCaseFactory(container)` over a container on the default reading
+  (`LoomContainer()`) raises `InvalidUse`; the `DeprecationWarning` and the
+  in-place switch to the use-case reading are removed. A sealed default
+  container gets the same `InvalidUse` in place of `ContainerSealed`.
+  A container on any other reading, which already raised `InvalidUse`, now
+  gets a message naming the replacements below instead of "the container
+  already reads constructors another way".
+  **Migration:** take the factory from `create_kernel(...).factory` or from the
+  application built by `loom.composition.create_app`; for a hand-built
+  container, start from `KernelRecipe.container()`.
 
 - **composition:** When `anyio` is unavailable, composing with an `ai:`
   section or declaring an `Agent()` or `Mcp()` marker raises

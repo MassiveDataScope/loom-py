@@ -383,7 +383,7 @@ Known debt:
 | `Scope.REQUEST` | A new instance per `resolve` | One instance per execution, shared by its tasks; a nested execution gets its own. |
 | Re-registering a key | Built instances kept | The key's built instance is dropped and every binding is recompiled at its next resolve. |
 | Kernel builder | `bootstrap_app(...)` returning `BootstrapResult`; `KernelRuntime`; `kernel.app` | `create_kernel(...)` returning `Kernel`, the only builder; the invoker is `kernel.invoker`. `loom.composition.create_app(...)` composes a whole application. |
-| Bare factory | `UseCaseFactory(LoomContainer())` | `loom.composition.create_app(...)` or `create_kernel(...)`; the bare form emits `DeprecationWarning`. |
+| Bare factory | `UseCaseFactory(LoomContainer())` | `loom.composition.create_app(...)` or `create_kernel(...)`; the bare form raises `InvalidUse`. |
 | Patch targets | `loom.composition.build.configure_job_service`, `.reject_manifest_agents_without_ai_section`, `.load_application_config`, `.add_code_path` | None: compose through the seams the composition already takes (the runtime's `Recipe`, an override, an installed store plugin). The manifest-agents check runs inside the AI wiring and raises `ConfigError`. |
 | Runtime events | `ExecutionEvent(status="success")` | `ExecutionEvent(status=Status.SUCCESS)`, with `Phase` for `error_kind` (`loom.core.engine.events`). |
 | Compute and rule steps | Telling `ComputeStep` from `RuleStep` by type | Both are `CommandStep`; read the plan field holding them (`compute_steps`, `rule_steps`). |
