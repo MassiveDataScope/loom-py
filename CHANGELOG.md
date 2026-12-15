@@ -4,6 +4,8 @@
 
 ## 💥 Breaking
 
+- **etl:** The Polars minimum is now 1.44.1. The supported range is `>=1.44.1,<2.0`.
+
 - **rest:** Deploy check `loom.rest.W005` names writable SQL connections with
   enabled endpoints in FastAPI configurations. It lists connection names in
   sorted order and reads the flags as written. Only the YAML booleans
@@ -1657,6 +1659,10 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- **etl:** Steps reading from `FromMongo` or `FromDynamoDB` now get the correct rows
+  when they apply a Polars filter or row limit. The scan applies the filter to
+  the requested raw rows before selecting columns.
 
 - **ai:** An A2A delegation returns the remote answer from message parts or
   completed task artifacts, including both text and data in order. A data

@@ -1,0 +1,130 @@
+"""Check the database scans against the same operations on eager Polars frames."""
+
+from __future__ import annotations
+
+import logging
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import polars as pl
+import pytest
+from polars.testing import assert_frame_equal
+
+from loom.etl.event import EtlEvent, EtlKey
+from tests.helpers.loggers import CapturedLog
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from polars._typing import EngineType
+
+    from tests.unit.etl.io.sources.conftest import SourceScan
+
+_OPEN = pl.col("status") == "open"
+_PARAMS = SimpleNamespace(status="open")
+_OTHER = pl.DataFrame({"id": [5, 4, 2], "rank": [1, 2, 3]})
+
+
+@pytest.mark.parametrize("engine", ["in-memory", "streaming"], ids=["in-memory", "streaming"])
+class ScanContract:
+    @pytest.mark.parametrize(
+        ("operation", "limit"),
+        [
+            pytest.param(lambda rows: rows.filter(_OPEN), None, id="P1-filter"),
+            pytest.param(
+                lambda rows: rows.filter(pl.col("status") == _PARAMS.status),
+                None,
+                id="P2-parameter",
+            ),
+            pytest.param(lambda rows: rows.head(2).filter(_OPEN), None, id="P3-head-filter"),
+            pytest.param(lambda rows: rows.filter(_OPEN).head(2), None, id="P4-filter-head"),
+            pytest.param(
+                lambda rows: rows.head(4).filter(_OPEN).head(1), None, id="P5-two-batches"
+            ),
+            pytest.param(lambda rows: rows.filter(_OPEN).select("id"), None, id="P6-filter-select"),
+            pytest.param(
+                lambda rows: rows.select("id", "status").filter(_OPEN),
+                None,
+                id="P6-select-filter",
+            ),
+            pytest.param(lambda rows: rows.sort("amount").head(2), None, id="P7-sort-head"),
+            pytest.param(
+                lambda rows: rows.filter(_OPEN).sort("amount").head(1),
+                None,
+                id="P7-filter-sort-head",
+            ),
+            pytest.param(
+                lambda rows: rows.join(type(rows)(_OTHER), on="id").filter(_OPEN).sort("id"),
+                None,
+                id="P8-join-filter",
+            ),
+            pytest.param(
+                lambda rows: rows.filter(_OPEN).group_by("status").agg(pl.col("amount").sum()),
+                None,
+                id="P9-filter-group",
+            ),
+            pytest.param(lambda rows: rows.filter(_OPEN), 3, id="P10-spec-limit"),
+            pytest.param(lambda rows: rows.head(5).filter(_OPEN), 3, id="P10-spec-limit-smaller"),
+            pytest.param(
+                lambda rows: rows.head(2).filter(pl.col("id") == 3), 3, id="P10-head-smaller"
+            ),
+        ],
+    )
+    def test_matches_eager_polars(
+        self,
+        scan: SourceScan,
+        engine: EngineType,
+        operation: Callable,
+        limit: int | None,
+    ) -> None:
+        expected = operation(scan.read(limit).collect())
+
+        result = operation(scan.read(limit)).collect(engine=engine)
+
+        assert_frame_equal(result, expected)
+
+    def test_top_k_matches_eager_polars(self, scan: SourceScan, engine: EngineType) -> None:
+        expected = scan.read(None).collect().top_k(2, by="amount")
+
+        result = scan.read(None).top_k(2, by="amount").collect(engine=engine)
+
+        assert_frame_equal(result, expected, check_row_order=False)
+
+    def test_head_before_filter_limits_the_request(
+        self, scan: SourceScan, engine: EngineType
+    ) -> None:
+        frame = scan.read(None).head(2).filter(_OPEN)
+
+        frame.collect(engine=engine)
+
+        assert scan.request_limits() == (2,)
+
+    def test_head_after_filter_keeps_the_unlimited_page_size(
+        self, scan: SourceScan, engine: EngineType
+    ) -> None:
+        frame = scan.read(None).filter(_OPEN).head(2)
+
+        frame.collect(engine=engine)
+
+        assert scan.request_limits()[0] == scan.unlimited_page_limit
+
+    def test_completed_read_counts_raw_rows_across_batches(
+        self, scan: SourceScan, engine: EngineType, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
+        frame = scan.read(None).head(4).filter(_OPEN).head(1)
+
+        frame.collect(engine=engine)
+
+        [completed] = CapturedLog(caplog).named(EtlEvent.SOURCE_READ_COMPLETED)
+        assert completed[EtlKey.ROWS] == 4
+
+
+@pytest.mark.parametrize("scan", ["mongo"], indirect=True, ids=["mongo"])
+class TestMongoScan(ScanContract):
+    """Cover MongoDB cursor scans."""
+
+
+@pytest.mark.parametrize("scan", ["dynamo"], indirect=True, ids=["dynamo"])
+class TestDynamoDBScan(ScanContract):
+    """Cover DynamoDB paginated scans."""
