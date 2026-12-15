@@ -363,7 +363,7 @@ class Composition:
             recipe.execution_observer,
             build_execution_observers(project.observability_config.execution_observers),
         )
-        seeds = {
+        seeds: dict[object, object] = {
             type(project.app): project.app,
             Environment: project.environment,
             Observability: observability,
