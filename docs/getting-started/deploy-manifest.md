@@ -98,11 +98,11 @@ A consumed queue's `visibility_timeout_s` must be at least its function's
 the timeout up is kept as written. Under six times the timeout, a message may
 be delivered again while it still runs.
 
-## Schema (`manifest_version: 5`)
+## Schema (`manifest_version: 3`)
 
 ```json
 {
-  "manifest_version": 5,
+  "manifest_version": 3,
   "environment": "production",
   "handler": "entry.handler",
   "code_path": "src",
@@ -238,15 +238,10 @@ a `*` or `?` wildcard.
 The keys and lists come out sorted, so the same configuration always produces
 the same bytes and CI can diff the output.
 
-Any change to the fields or to the meaning of a value increases
-`manifest_version`. `DeployManifest` decodes its own version only.
-
-Version 2 replaced the event's `type` (`http`, `sqs`) with each function's
-`source` and `via`, and added the event triggers.
-Version 4 masks secret entries in `event.auth` and keeps reference names in
-`secrets` and `ssm_parameters`.
-Version 5 derives `dead_letter_required` from the queue's abandonment policy
-and validates mappings against the resolved queue type.
+Each loom major release states the manifest version it emits. Loom 11.1.0
+emits version 2, and loom 12.0.0 emits version 3. `DeployManifest` requires
+the `manifest_version` field and refuses older versions. Regenerate stored
+manifests when upgrading to a release that emits a new version.
 
 ## How a deployment tool uses it
 

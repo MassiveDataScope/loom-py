@@ -61,7 +61,7 @@ class FunctionManifest(LoomFrozenStruct, frozen=True, kw_only=True):
 class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """Every function a configuration deploys, for one environment."""
 
-    manifest_version: Literal[5] = 5
+    manifest_version: Literal[3]
     environment: str
     handler: str
     code_path: str
@@ -103,6 +103,7 @@ class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
             TriggerJobs.from_jobs(project.discovered.jobs).check(declared)
         builder = _ManifestBuilder(project, declared, queues)
         return cls(
+            manifest_version=3,
             environment=str(project.environment),
             handler=handler,
             code_path=project.app.code_path,

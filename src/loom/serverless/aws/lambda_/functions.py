@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from enum import StrEnum
-from typing import TYPE_CHECKING, Annotated, Literal, Self
+from typing import Annotated, Literal, Self
 
 import msgspec
 
@@ -26,9 +26,7 @@ from loom.core.config.loader import convert_section
 from loom.core.identity import RESERVED_ATTRIBUTE_PREFIX
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import RedactedMap
-
-if TYPE_CHECKING:
-    from loom.jobs.aws.queue import QueueConfig
+from loom.jobs.aws.queue import QueueConfig
 
 _SECTION = "lambda.functions"
 _FIFO_BATCH_LIMIT = 10
@@ -57,7 +55,7 @@ class HttpTrigger(
     interfaces: Annotated[tuple[str, ...], msgspec.Meta(min_length=1)]
     auth: RedactedMap | None = None
 
-    def served(self, _where: str) -> list[str]:
+    def served(self, _where: str, _ctx: ConfigContext | None = None) -> list[str]:
         """The interfaces that only this trigger of the deployment may serve."""
         return [repr(interface) for interface in self.interfaces]
 
@@ -75,9 +73,9 @@ class QueueMapping(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
     batching_window_s: Annotated[int, msgspec.Meta(ge=0, le=300)] | None = None
     max_concurrency: Annotated[int, msgspec.Meta(ge=2, le=1000)] | None = None
 
-    def served(self, where: str) -> list[str]:
+    def served(self, where: str, ctx: ConfigContext | None = None) -> list[str]:
         """The exclusive queue resource, after validating batching settings at *where*."""
-        self._check_batching(where)
+        self._check_batching(where, ctx)
         return [f"queue {self.name!r}"]
 
     def queue_in(self, queues: Mapping[str, QueueConfig], where: str) -> QueueConfig:
@@ -108,9 +106,15 @@ class QueueMapping(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
                 f"{where}.queue.batching_window_s does not apply to FIFO queue {self.name!r}"
             )
 
-    def _check_batching(self, where: str) -> None:
-        if (self.batch_size or 0) > 10 and not self.batching_window_s:
-            raise ConfigError(f"{where}.queue.batch_size over 10 needs batching_window_s >= 1")
+    def _check_batching(self, where: str, ctx: ConfigContext | None) -> None:
+        if (self.batch_size or 0) <= 10 or self.batching_window_s:
+            return
+        queues = ctx.raw("sqs.queues") if ctx is not None else None
+        written = queues.get(self.name) if isinstance(queues, dict) else None
+        url = written.get("url") if isinstance(written, dict) else None
+        if isinstance(url, str):
+            self.check_queue_type(QueueConfig(url=url), where)
+        raise ConfigError(f"{where}.queue.batch_size over 10 needs batching_window_s >= 1")
 
 
 class JobsTrigger(
@@ -126,14 +130,14 @@ class JobsTrigger(
     queue: QueueMapping | None = None
     """The queue it consumes; ``None`` is refused when the configuration loads."""
 
-    def served(self, where: str) -> list[str]:
+    def served(self, where: str, ctx: ConfigContext | None = None) -> list[str]:
         """The queue this trigger serves, required at *where*."""
         if self.queue is None:
             raise ConfigError(
                 f"{where}: a jobs function must declare trigger.queue, "
                 "the sqs.queues entry it consumes"
             )
-        return self.queue.served(where)
+        return self.queue.served(where, ctx)
 
 
 class TriggerIdentity(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -182,10 +186,10 @@ class EventTrigger(
             yield name
             yield value
 
-    def served(self, where: str) -> list[str]:
+    def served(self, where: str, ctx: ConfigContext | None = None) -> list[str]:
         """The exclusive resources this trigger serves, after validation at *where*."""
         self._check_event_trigger(where)
-        return [] if self.queue is None else self.queue.served(where)
+        return [] if self.queue is None else self.queue.served(where, ctx)
 
     def _check_event_trigger(self, where: str) -> None:
         self._refuse_retries_when_queued(where)
@@ -375,13 +379,14 @@ class LambdaConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
             ConfigError: When a function declares an unknown key, a value out
                 of range, a trigger key of another source, a queued trigger a
                 retry key, a placeholder in its ``job`` or ``identity``, a
-                ``batch_size`` over 10 without a ``batching_window_s``, or an
+                ``batch_size`` over 10 without a ``batching_window_s`` (reported
+                as a FIFO limit when the written queue URL is FIFO), or an
                 interface or a queue another function serves.
         """
         config = cls._unresolved(ctx)
         owners: dict[str, str] = {}
         for name, function in config.functions.items():
-            for item in function.trigger.served(f"{_SECTION}.{name}.trigger"):
+            for item in function.trigger.served(f"{_SECTION}.{name}.trigger", ctx):
                 owner = owners.setdefault(item, name)
                 if owner != name:
                     raise ConfigError(

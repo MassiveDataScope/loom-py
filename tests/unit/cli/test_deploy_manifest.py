@@ -137,7 +137,7 @@ class TestDeployManifest:
             }
         }
         return {
-            "manifest_version": 5,
+            "manifest_version": 3,
             "environment": "production",
             "handler": "entry.handler",
             "code_path": "src",
@@ -239,7 +239,9 @@ class TestDeployManifest:
 
     def test_a_discard_queue_needs_no_dead_letter_queue(self, project: Project) -> None:
         discard = make(SetKey, key="sqs.queues.jobs.abandoned", value="discard")
-        result = self._manifest(project(discard))
+        root = project(discard)
+
+        result = self._manifest(root)
 
         assert result.exit_code == 0, result.stderr
         document = json.loads(result.stdout)

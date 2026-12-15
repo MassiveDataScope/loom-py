@@ -446,8 +446,16 @@ class TestConsumedQueues:
                 {"batching_window_s": 1},
                 60,
                 pytest.raises(
-                    ConfigError, match=r"worker\.trigger\.queue\.batching_window_s .*FIFO"
+                    ConfigError,
+                    match=r"lambda\.functions\.worker\.trigger\.queue\.batching_window_s "
+                    r"does not apply to FIFO queue 'orders'",
                 ),
+            ),
+            (
+                "orders.fifo",
+                {"batch_size": 11},
+                60,
+                pytest.raises(ConfigError, match=batch_error),
             ),
             ("orders.fifo", {"batching_window_s": 0}, 60, nullcontext()),
             ("orders.fifo", {"batch_size": 10}, 60, nullcontext()),
@@ -462,6 +470,7 @@ class TestConsumedQueues:
         ids=[
             "fifo-batch-11",
             "fifo-window-1",
+            "fifo-batch-11-without-window",
             "fifo-window-0",
             "fifo-batch-10",
             "standard-batch-11-window-1",

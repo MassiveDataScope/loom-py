@@ -1,36 +1,41 @@
-"""Decode manifests emitted by the deployment CLI."""
-
-from pathlib import Path
+"""Decode the versioned deployment manifest."""
 
 import msgspec
 import pytest
 
 from loom.serverless.aws.lambda_.manifest import DeployManifest
+from loom.testing import make
 
-_PAYLOADS = Path(__file__).with_name("payloads")
 
-
-class TestManifestPayloads:
+class TestDeployManifest:
     @pytest.mark.parametrize(
-        ("name", "message"),
+        ("version", "message"),
         [
-            ("v4-before-782", "memory_mb"),
-            ("v4-after-782", "Invalid enum value 4"),
+            ({"manifest_version": 2}, r"Invalid enum value 2 - at `\$\.manifest_version`"),
+            ({}, "missing required field `manifest_version`"),
         ],
-        ids=["v4-before-782", "v4-after-782"],
+        ids=["version-2", "missing-version"],
     )
-    def test_an_older_payload_is_refused(self, name: str, message: str) -> None:
-        payload = (_PAYLOADS / f"{name}.json").read_bytes()
+    def test_requires_the_current_manifest_version(
+        self, version: dict[str, int], message: str
+    ) -> None:
+        payload = msgspec.json.encode(
+            {
+                **version,
+                "environment": "prod",
+                "handler": "orders.handler",
+                "code_path": "src",
+                "queues": {},
+                "functions": {},
+            }
+        )
 
         with pytest.raises(msgspec.ValidationError, match=message):
             msgspec.json.decode(payload, type=DeployManifest)
 
-    def test_a_v5_payload_round_trips(self) -> None:
-        payload = (_PAYLOADS / "v5.json").read_bytes()
+    def test_a_version_3_manifest_round_trips(self) -> None:
+        manifest = make(DeployManifest, manifest_version=3)
 
-        manifest = msgspec.json.decode(payload, type=DeployManifest)
+        decoded = msgspec.json.decode(msgspec.json.encode(manifest), type=DeployManifest)
 
-        assert (
-            msgspec.json.format(msgspec.json.encode(manifest, order="sorted"), indent=2) + b"\n"
-            == payload
-        )
+        assert decoded == manifest
