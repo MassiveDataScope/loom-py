@@ -293,11 +293,15 @@ class _ParallelSegmentScanner:
         scan_kwargs: dict[str, Any],
         total_segments: int,
         budget: int | None = None,
+        *,
+        budget_changed: threading.Condition | None = None,
     ) -> None:
         self._total = total_segments
         self._remaining = budget
         self._reserved = 0
-        self._budget_changed = threading.Condition()
+        self._budget_changed = (
+            budget_changed if budget_changed is not None else threading.Condition()
+        )
         self._queue: queue.Queue[list[dict[str, Any]] | None] = queue.Queue(
             maxsize=total_segments * 2
         )

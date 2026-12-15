@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from collections.abc import ItemsView
+from threading import Condition, Event, Lock
+from typing import Any, override
+
+import polars as pl
 
 
 class FakeDynamoDBClient:
@@ -31,6 +35,60 @@ class FakeDynamoDBClient:
         if start + len(page) < len(items):
             response["LastEvaluatedKey"] = {"__index__": start + len(page)}
         return response
+
+
+CONTENTION_TIMEOUT = 5
+
+
+class ObservedBudgetCondition(Condition):
+    """Expose entry to and notification of an actual condition wait."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.contended = Event()
+        self.woken = Event()
+
+    @override
+    def wait(self, timeout: float | None = None) -> bool:
+        self.contended.set()
+        notified = super().wait(timeout)
+        if notified:
+            self.woken.set()
+        return notified
+
+
+class BlockingDynamoDBClient:
+    """Hold scans open until the test releases them."""
+
+    def __init__(self, contended: Event) -> None:
+        self._contended = contended
+        self._lock = Lock()
+        self.started = Event()
+        self.release = Event()
+        self.request_limits: list[int] = []
+
+    def scan(self, **kwargs: Any) -> dict[str, Any]:
+        with self._lock:
+            self.request_limits.append(kwargs["Limit"])
+            if len(self.request_limits) == 2:
+                self._contended.set()
+        self.started.set()
+        if not self.release.wait(2 * CONTENTION_TIMEOUT):
+            raise TimeoutError("Test did not release the pending scan")
+        return {"Items": [{"id": {"N": "1"}}]}
+
+
+class ObservedSchema(dict[str, pl.DataType]):
+    """Count enumerations of declared schema fields."""
+
+    def __init__(self, schema: dict[str, pl.DataType]) -> None:
+        super().__init__(schema)
+        self.plan_reads = 0
+
+    @override
+    def items(self) -> ItemsView[str, pl.DataType]:
+        self.plan_reads += 1
+        return super().items()
 
 
 class _FakeCursor:

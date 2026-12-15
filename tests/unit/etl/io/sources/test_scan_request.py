@@ -12,13 +12,14 @@ from polars.testing import assert_frame_equal
 
 from loom.etl.event import EtlEvent, EtlKey
 from tests.helpers.loggers import CapturedLog
+from tests.unit.etl.io.sources._doubles import CONTENTION_TIMEOUT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from polars._typing import EngineType
 
-    from tests.unit.etl.io.sources.conftest import SourceScan
+    from tests.unit.etl.io.sources.conftest import SegmentContention, SourceScan
 
 _OPEN = pl.col("status") == "open"
 _PARAMS = SimpleNamespace(status="open")
@@ -154,3 +155,24 @@ class TestSegmentedDynamoDBBudget:
             (7, 4),
             [1, 1, 2, 2, 3, 3],
         )
+
+
+class TestParallelSegmentScanner:
+    def test_in_flight_reservation_caps_driver_requests(
+        self, segment_contention: SegmentContention
+    ) -> None:
+        scanner, client, _, _ = segment_contention
+        client.release.set()
+
+        rows = list(scanner)
+
+        assert (client.request_limits, [row["id"] for row in rows]) == ([1], [1])
+
+    def test_close_wakes_waiting_segment_while_scan_is_in_flight(
+        self, segment_contention: SegmentContention
+    ) -> None:
+        scanner, _, condition, closer = segment_contention
+
+        closer.submit(scanner.close)
+
+        assert condition.woken.wait(CONTENTION_TIMEOUT)

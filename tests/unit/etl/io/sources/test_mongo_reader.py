@@ -24,14 +24,15 @@ from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.io.sources._mongo_batch import (
     MongoBatchProcessor,
-    _build_schema_plan,
-    _canonicalize_batch,
+    _CanonicalBatchPlan,
+    _CanonicalValuePlan,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
 from loom.etl.schema import resolve_schema
 from loom.etl.schema._schema import ColumnSchema, ListType, LoomDtype, StructField, StructType
+from loom.testing import make
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.io.sources._doubles import FakeMongoClient
+from tests.unit.etl.io.sources._doubles import FakeMongoClient, ObservedSchema
 
 
 def _logged_columns(caplog: pytest.LogCaptureFixture, event: EtlEvent) -> list[str]:
@@ -586,7 +587,7 @@ class TestSchemaGuidedCoercion:
             }
         ]
 
-        _canonicalize_batch(batch, _build_schema_plan(declared))
+        _CanonicalBatchPlan.from_schema(declared).canonicalize(batch)
 
         assets = batch[0]["bundle"]["assets"]
         assert isinstance(assets, list)
@@ -1361,12 +1362,12 @@ class TestSchemaDrift:
 
 
 # ---------------------------------------------------------------------------
-# _value_risk_notes — scalar check regression
+# Value-plan risk notes
 # ---------------------------------------------------------------------------
 
 
 class TestValueRiskNotes:
-    """_value_risk_notes must not produce false positives for native Python types."""
+    """Check scalar diagnostics for native and convertible values."""
 
     @pytest.mark.parametrize(
         "value",
@@ -1376,31 +1377,16 @@ class TestValueRiskNotes:
         ],
     )
     def test_convertible_value_for_int64_has_no_note(self, value: object) -> None:
-        from loom.etl.io.sources._mongo_batch import (
-            _CanonicalValuePlan,
-            _value_risk_notes,
-        )
-
-        plan = _CanonicalValuePlan(kind="scalar", dtype=pl.Int64)
-        assert _value_risk_notes(value, plan, "$.id") == []
+        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Int64)
+        assert plan.risk_notes(value, "$.id") == []
 
     def test_float_for_float64_no_false_positive(self) -> None:
-        from loom.etl.io.sources._mongo_batch import (
-            _CanonicalValuePlan,
-            _value_risk_notes,
-        )
-
-        plan = _CanonicalValuePlan(kind="scalar", dtype=pl.Float64)
-        assert _value_risk_notes(3.14, plan, "$.price") == []
+        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Float64)
+        assert plan.risk_notes(3.14, "$.price") == []
 
     def test_unconvertible_str_for_int64_emits_note(self) -> None:
-        from loom.etl.io.sources._mongo_batch import (
-            _CanonicalValuePlan,
-            _value_risk_notes,
-        )
-
-        plan = _CanonicalValuePlan(kind="scalar", dtype=pl.Int64)
-        notes = _value_risk_notes("not-a-number", plan, "$.id")
+        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Int64)
+        notes = plan.risk_notes("not-a-number", "$.id")
         assert len(notes) == 1
         assert "unconvertible str" in notes[0]
 
@@ -1413,23 +1399,13 @@ class TestPhase2Improvements:
     # ------------------------------------------------------------------
 
     def test_log_risky_rows_plan_built_once(self) -> None:
-        """_build_schema_plan must be called exactly once regardless of batch size."""
-        from unittest.mock import patch
-
-        from loom.etl.io.sources._mongo_batch import _log_risky_rows
-
-        schema: dict[str, pl.DataType] = {"x": pl.Int64}
+        schema = ObservedSchema({"x": pl.Int64})
+        processor = MongoBatchProcessor(schema_str_fields=frozenset(), declared_schema=schema)
         batch = [{"x": "not-a-number"}] * 50
 
-        with patch(
-            "loom.etl.io.sources._mongo_batch._build_schema_plan",
-            wraps=__import__(
-                "loom.etl.io.sources._mongo_batch", fromlist=["_build_schema_plan"]
-            )._build_schema_plan,
-        ) as mock_plan:
-            _log_risky_rows(batch, schema)
+        processor.build_frame(batch)
 
-        mock_plan.assert_called_once_with(schema)
+        assert schema.plan_reads == 1
 
     # ------------------------------------------------------------------
     # T11 — _classify_batch_keys detects both conflict types in one pass
@@ -1515,26 +1491,24 @@ class TestPhase2Improvements:
         assert isinstance(_FakeProcessor(), BatchProcessorProtocol)
 
     # ------------------------------------------------------------------
-    # T15 — _canonicalize_batch takes plan directly (no schema_overrides)
+    # T15 — Canonicalization uses the compiled plan
     # ------------------------------------------------------------------
 
     def test_canonicalize_batch_uses_plan_directly(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _canonicalize_batch, _CanonicalValuePlan
-
-        plan = {"x": _CanonicalValuePlan(kind="scalar", dtype=pl.Int64)}
+        plan = _CanonicalBatchPlan.from_schema({"x": pl.Int64})
         batch = [{"x": "42", "y": "untouched"}]
-        _canonicalize_batch(batch, plan)
+        plan.canonicalize(batch)
 
         assert batch[0]["x"] == 42
         assert batch[0]["y"] == "untouched"
 
     def test_canonicalize_batch_empty_plan_returns_batch_unchanged(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _canonicalize_batch
-
+        plan = make(_CanonicalBatchPlan, fields={})
         batch = [{"x": "hello"}]
-        original = [dict(d) for d in batch]
-        _canonicalize_batch(batch, {})
-        assert batch == original
+
+        plan.canonicalize(batch)
+
+        assert batch == [{"x": "hello"}]
 
 
 # ---------------------------------------------------------------------------

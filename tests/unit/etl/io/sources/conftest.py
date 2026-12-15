@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
 
 import polars as pl
@@ -11,11 +12,17 @@ from boto3.dynamodb.types import TypeSerializer
 
 from loom.etl.declarative.source._from_dynamodb import FromDynamoDB
 from loom.etl.declarative.source._from_mongo import FromMongo
-from loom.etl.io.sources._dynamodb import DynamoDBSourceReader
+from loom.etl.io.sources._dynamodb import DynamoDBSourceReader, _ParallelSegmentScanner
 from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from loom.testing import make
-from tests.unit.etl.io.sources._doubles import FakeDynamoDBClient, FakeMongoClient
+from tests.unit.etl.io.sources._doubles import (
+    CONTENTION_TIMEOUT,
+    BlockingDynamoDBClient,
+    FakeDynamoDBClient,
+    FakeMongoClient,
+    ObservedBudgetCondition,
+)
 
 _BATCH_SIZE = 3
 _TABLE = "orders"
@@ -96,3 +103,27 @@ def segmented_scan() -> SourceScan:
         return tuple(call["Limit"] for call in client.scan_calls)
 
     return SourceScan(read, scan_limits, 10)
+
+
+class SegmentContention(NamedTuple):
+    scanner: _ParallelSegmentScanner
+    client: BlockingDynamoDBClient
+    condition: ObservedBudgetCondition
+    closer: ThreadPoolExecutor
+
+
+@pytest.fixture
+def segment_contention() -> Iterator[SegmentContention]:
+    condition = ObservedBudgetCondition()
+    client = BlockingDynamoDBClient(condition.contended)
+    scanner = _ParallelSegmentScanner(
+        client, {"Limit": 10}, total_segments=2, budget=1, budget_changed=condition
+    )
+    with ThreadPoolExecutor(max_workers=1) as closer:
+        try:
+            assert client.started.wait(CONTENTION_TIMEOUT), "First segment did not scan"
+            assert condition.contended.wait(CONTENTION_TIMEOUT), "Second segment did not contend"
+            yield SegmentContention(scanner, client, condition, closer)
+        finally:
+            client.release.set()
+            closer.submit(scanner.close).result(timeout=CONTENTION_TIMEOUT)
