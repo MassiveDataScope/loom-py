@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from functools import partial
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-import yaml
 
 from loom.celery.runtime import CeleryRuntime
 from loom.composition.project import Project
@@ -17,16 +16,15 @@ from loom.core.checks import (
     DeployReport,
 )
 from loom.core.config import ConfigContext
-from loom.core.discovery.base import AppComponents
+from loom.core.discovery.scanner import PackageScanner
 from loom.core.environment import Environment
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.testing import make
-from tests.helpers.composition import composition_project
+from tests.helpers.composition import WriteConfig, composition_project
 from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory
 from tests.helpers.lambda_jobs import jobs_trigger
 from tests.unit.rest import served_apis
-from tests.unit.rest.served_apis import OrdersApi, Parcel, ParcelsApi, RefundsApi
 
 _JWT = {"secret_path": "${secrets:/acme/jwt}", "audience": "acme-api", "issuer": "acme-idp"}
 _DOCUMENT = {
@@ -41,19 +39,21 @@ _USE_CASE = (
 )
 
 
-def _ids(report: DeployReport) -> list[str]:
-    return [result.id for result in report.results]
+class _ReportParity:
+    @staticmethod
+    def _ids(report: DeployReport) -> list[str]:
+        return [result.id for result in report.results]
 
 
-class TestStartUpAndCheckParity:
+class TestStartUpAndCheckParity(_ReportParity):
     def test_both_report_the_same_ids_for_one_configuration_and_scope(
-        self, tmp_path: Path, installed: InstalledEntryPoints
+        self, write_config: WriteConfig, installed: InstalledEntryPoints
     ) -> None:
-        path = tmp_path / "app.yaml"
-        path.write_text(yaml.safe_dump(_DOCUMENT), encoding="utf-8")
         scope = CheckScope(required=frozenset({"app.rest"}))
 
-        report = Project.as_written(str(path), environment="test", installed=installed).check()
+        report = Project.as_written(
+            write_config(_DOCUMENT), environment="test", installed=installed
+        ).check()
         started = make(
             CheckRun,
             config=ConfigContext.from_dict(_DOCUMENT),
@@ -63,47 +63,41 @@ class TestStartUpAndCheckParity:
         ).enforce(scope)
 
         assert started is not None
-        assert _ids(report) == _ids(started)
-        assert "loom.audit.W001" in _ids(started)
+        assert self._ids(report) == self._ids(started)
+        assert "loom.audit.W001" in self._ids(started)
 
 
-_LAMBDA = {
-    "app": {"name": "acme", "entry": "lambda"},
-    "lambda": {"handler": "acme.handler", "functions": {}},
-}
-
-
-def _lambda_with(function: dict[str, object]) -> dict[str, object]:
-    return {**_LAMBDA, "lambda": {"handler": "acme.handler", "functions": {"public": function}}}
-
-
-class TestLambdaHttpParity:
+class TestLambdaHttpParity(_ReportParity):
     def test_check_requires_app_rest_for_a_lambda_http_function_as_start_up_does(
-        self, deploy_report: DeployReportFactory, tmp_path: Path
+        self,
+        deploy_report: DeployReportFactory,
+        write_config: WriteConfig,
+        lambda_with: Callable[[dict[str, object]], dict[str, dict[str, object]]],
     ) -> None:
-        function = {"trigger": {"source": "http", "interfaces": [OrdersApi.__name__]}}
-        document = _lambda_with(function)
-        document["app"] = {**_LAMBDA["app"], "packages": [served_apis.__name__]}
-        path = tmp_path / "app.yaml"
-        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        packages = [served_apis.__name__]
+        function = {"trigger": {"source": "http", "interfaces": [served_apis.OrdersApi.__name__]}}
+        document = lambda_with(function)
+        document["app"]["packages"] = packages
+        written = Project.as_written(write_config(document), environment="test")
 
-        report = Project.as_written(str(path), environment="test").check()
+        report = written.check()
         started = deploy_report(
             ConfigContext.from_dict(document),
             scope=CheckScope(required=frozenset({"app.rest"})),
-            scan=partial(AppComponents.from_classes, (OrdersApi, RefundsApi, ParcelsApi, Parcel)),
+            scan=PackageScanner(packages, installed=written.installed).discover,
         )
 
-        assert _ids(report) == _ids(started)
-        assert {"loom.rest.E001", "loom.rest.W004"} <= set(_ids(started))
+        assert self._ids(report) == self._ids(started)
+        assert {"loom.rest.E001", "loom.rest.W004"} <= set(self._ids(started))
 
     def test_a_lambda_without_an_http_function_does_not_require_app_rest(
-        self, tmp_path: Path
+        self,
+        write_config: WriteConfig,
+        lambda_with: Callable[[dict[str, object]], dict[str, dict[str, object]]],
     ) -> None:
-        path = tmp_path / "app.yaml"
-        path.write_text(yaml.safe_dump(_lambda_with({"trigger": jobs_trigger()})), encoding="utf-8")
+        path = write_config(lambda_with({"trigger": jobs_trigger()}))
 
-        report = Project.as_written(str(path), environment="test").check()
+        report = Project.as_written(path, environment="test").check()
 
         assert "app.rest (not declared)" in [s.describe() for s in report.skipped]
 

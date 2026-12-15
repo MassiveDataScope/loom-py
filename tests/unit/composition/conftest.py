@@ -77,6 +77,19 @@ def write_config(tmp_path: Path) -> WriteConfig:
 
 
 @pytest.fixture
+def lambda_with() -> Callable[[dict[str, object]], dict[str, dict[str, object]]]:
+    """Build the configuration for a Lambda with one declared function."""
+
+    def document(function: dict[str, object]) -> dict[str, dict[str, object]]:
+        return {
+            "app": {"name": "acme", "entry": "lambda"},
+            "lambda": {"handler": "acme.handler", "functions": {"public": function}},
+        }
+
+    return document
+
+
+@pytest.fixture
 def boundary_http_config(fixture_project: ProjectFactory) -> Path:
     """Write a discoverable HTTP interface served by one Lambda function."""
     config = Path(fixture_project())

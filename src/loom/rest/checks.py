@@ -175,7 +175,7 @@ class _ServedApi:
         if any(api.interfaces is None for api in apis):
             return tuple(selected)
         listed = {name for api in apis for name in (api.interfaces or ())}
-        names = tuple(sorted(routes.interface_names - listed))
+        names = tuple(sorted(n for n in routes.interface_names if n not in listed))
         return (*selected, _UnservedInterfaces(names))
 
 
@@ -373,12 +373,10 @@ def _middleware_named(run: CheckRun) -> Finding | None:
 @CHECKS.register_run_check(UNSERVED_INTERFACE_CHECK)
 def _interfaces_served(run: CheckRun) -> Finding | None:
     """Report the declared interfaces no API of the configuration serves."""
-    names = [
-        name
-        for unserved in run.prepared_for(CHECKS)
-        if isinstance(unserved, _UnservedInterfaces)
-        for name in unserved.names
-    ]
+    names = next(
+        (item.names for item in run.prepared_for(CHECKS) if isinstance(item, _UnservedInterfaces)),
+        (),
+    )
     if not names:
         return None
     return Finding(

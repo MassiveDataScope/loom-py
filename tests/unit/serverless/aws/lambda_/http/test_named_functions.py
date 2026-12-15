@@ -244,6 +244,11 @@ class TestNamedFunctions:
             ),
             (
                 "public_api",
+                {"public_api": ITEM_HTTP, "other": NamedProject.http("MissingInterface")},
+                UNKNOWN_INTERFACE,
+            ),
+            (
+                "public_api",
                 {"public_api": ITEM_HTTP, "other": deepcopy(ITEM_HTTP)},
                 r"'ItemInterface' is served by both lambda\.functions\.(other|public_api) and",
             ),
@@ -270,6 +275,7 @@ class TestNamedFunctions:
         ],
         ids=[
             "unknown-interface",
+            "unknown-sibling-interface",
             "interface-in-two-functions",
             "http-with-a-queue",
             "neither",
