@@ -19,6 +19,7 @@ from loom.core.config.convert import dump_config
 from loom.core.config.keys import INTERPOLATION
 from loom.core.config.loader import config_strings
 from loom.core.config.resolver import fetched_name, referenced
+from loom.core.model import LoomFrozenStruct
 from loom.jobs.aws.queue import QueueConfig
 from loom.rest.selection import UncomposableDeclaration
 from loom.serverless.aws.lambda_.functions import (
@@ -45,7 +46,7 @@ _RESOLVERS: Final = ("secrets", "ssm")
 _MAPPING_KEYS: Final = ("batch_size", "batching_window_s", "max_concurrency")
 
 
-class FunctionManifest(msgspec.Struct, frozen=True, kw_only=True):
+class FunctionManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """What triggers one function, what the deployment gives it, and the names it resolves."""
 
     source: str
@@ -60,7 +61,7 @@ class FunctionManifest(msgspec.Struct, frozen=True, kw_only=True):
     ssm_parameters: tuple[str, ...]
 
 
-class DeployManifest(msgspec.Struct, frozen=True, kw_only=True):
+class DeployManifest(LoomFrozenStruct, frozen=True, kw_only=True):
     """Every function a configuration deploys, for one environment."""
 
     manifest_version: int

@@ -21,6 +21,7 @@ from loom.core.errors import InvalidValue
 from loom.core.job.config import ResolvedRetry, RetrySource
 from loom.core.job.job import Job
 from loom.core.job.policy import DEFAULT_RETRY, Countdown, Redelivery, RetryPolicy
+from loom.core.model import LoomFrozenStruct
 from loom.jobs.aws import FIFO_SUFFIX
 from loom.jobs.aws.errors import SQSDispatchError, SQSErrorCode, SQSQueueConfigError
 
@@ -73,7 +74,7 @@ class AbandonedMessage(StrEnum):
     DISCARD = "discard"
 
 
-class QueueAttributes(msgspec.Struct, frozen=True, kw_only=True, forbid_unknown_fields=True):
+class QueueAttributes(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
     """What the deployment gives a queue; ``None`` leaves a value to the deployment tool.
 
     The function that consumes the queue reads the ``RedrivePolicy`` it finds
