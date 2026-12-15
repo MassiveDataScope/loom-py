@@ -10,10 +10,10 @@ import pytest
 
 from loom.core.di.container import LoomContainer
 from loom.core.model import LoomStruct
-from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope
-from loom.stores.dynamodb.registry import build_dynamodb_repository_registration_module
+from loom.stores.dynamodb.registry import DynamoDBRepositoryBuilder
 from loom.stores.dynamodb.repository import DynamoDBRepository
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from loom.testing import make
@@ -77,13 +77,17 @@ def refusing_client(mocked_aws: None) -> Iterator[Any]:
 
 @pytest.fixture
 def registry_container(products_table: MotoTable) -> RegistryContainer:
-    def build(logical_models: tuple[type[LoomStruct], ...] = ()) -> LoomContainer:
+    def build(
+        logical_models: tuple[type[LoomStruct], ...] = (), *, store: StoreKey = DEFAULT_STORE
+    ) -> LoomContainer:
         container = LoomContainer()
-        build_dynamodb_repository_registration_module(
-            products_table.client,
-            "products",
+        make(
+            DynamoDBRepositoryBuilder,
+            dynamo_client=products_table.client,
+            table_name=products_table.name,
+        ).registration_module(
             (Product,),
-            store=DEFAULT_STORE,
+            store=store,
             repository_type=DynamoDBRepository,
             logical_models=logical_models,
         )(container)

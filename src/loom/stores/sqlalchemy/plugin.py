@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -31,10 +30,7 @@ from loom.core.stores.event import StoresKey
 from loom.core.stores.plugin import StoreWiring, no_model_preparation
 from loom.core.stores.profile import StorePluginContext
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
-from loom.stores.sqlalchemy.registry import (
-    build_sqlalchemy_repository_registration_module,
-    register_session_manager,
-)
+from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls.elevate import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
@@ -436,16 +432,13 @@ class SQLAlchemyStorePlugin:
         prepare: Callable[[Sequence[type[BaseModel]]], None]
         elevation: SQLAlchemyStoreElevation | None = None
         if context.connection_only:
-            module = functools.partial(register_session_manager, session_manager=session_manager)
+            module = session_manager.register
             prepare = no_model_preparation
             check: Callable[[], Awaitable[None]] = store.probe_connection
         else:
-            module = build_sqlalchemy_repository_registration_module(
-                session_manager,
-                models,
-                cursor_codec=context.cursor_codec,
-                repository_type=self.repository_type,
-            )
+            module = SQLAlchemyRepositoryBuilder(
+                session_manager=session_manager, cursor_codec=context.cursor_codec
+            ).registration_module(models, repository_type=self.repository_type)
             prepare = store.prepare_models
             check = store.run_startup_checks
             if settings is not None:

@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from loom.core.di.container import LoomContainer
-from loom.core.di.scope import Scope
-from loom.core.model import BaseModel
-from loom.core.stores.catalog import store_binding
+from loom.core.model import BaseModel, LoomStruct
 from loom.core.stores.repository import (
     CursorCodec,
     RepositoryBuildContext,
@@ -26,7 +24,6 @@ __all__ = [
     "RepositoryRegistration",
     "RepositoryToken",
     "SQLAlchemyRepositoryBuilder",
-    "build_sqlalchemy_repository_registration_module",
     "get_repository_registration",
     "repository_for",
 ]
@@ -38,10 +35,8 @@ class SQLAlchemyRepositoryBuilder:
 
     Builds ``context.repository_type`` over the shared ``SessionManager`` and
     ``CursorCodec``: ``SQLAlchemyRepository`` for a default model, the
-    registered subclass otherwise.  The bootstrap and any other
-    infrastructure layer must not construct this class directly; register it
-    via the DI module so that both singletons are shared across all
-    repositories.
+    registered subclass otherwise. Install its registration module so every
+    repository shares the session manager and cursor codec.
 
     Args:
         session_manager: Shared SQLAlchemy session manager.
@@ -62,56 +57,35 @@ class SQLAlchemyRepositoryBuilder:
             cursor_codec=self.cursor_codec,
         )
 
+    def register_dependencies(self, container: LoomContainer) -> None:
+        """Register the store's session manager, then the application's cursor codec."""
+        self.session_manager.register(container)
+        register_cursor_codec(container, self.cursor_codec)
 
-def register_session_manager(container: LoomContainer, session_manager: SessionManager) -> None:
-    """Register *session_manager* under its store's key (see :func:`store_binding`)."""
-    container.register(
-        store_binding(SessionManager, session_manager.store),
-        lambda: session_manager,
-        scope=Scope.APPLICATION,
-    )
+    def registration_module(
+        self,
+        models: Sequence[type[BaseModel]],
+        *,
+        repository_type: type[Any],
+        logical_models: Sequence[type[LoomStruct]] = (),
+    ) -> RepositoryRegistrationModule:
+        """Build the DI module for the store's dependencies and repository bindings.
 
+        A builder already registered for the store takes precedence. The
+        cursor codec is the application's one: installing the module raises
+        ``ConfigError`` when another is already registered.
 
-def build_sqlalchemy_repository_registration_module(
-    session_manager: SessionManager,
-    models: Sequence[type[BaseModel]],
-    *,
-    cursor_codec: CursorCodec,
-    repository_type: type[Any],
-    logical_models: Sequence[type[Any]] = (),
-) -> Callable[[LoomContainer], None]:
-    """Build a DI module that registers model repositories and their capability bindings.
-
-    The module self-declares its infrastructure dependencies: it registers
-    ``SessionManager``, ``CursorCodec`` and ``RepositoryBuilder`` in the
-    container so that the bootstrap does not need to know about SQLAlchemy
-    internals, and a service paginating by hand resolves the codec the
-    repositories sign with. ``cursor_codec`` is the application's one codec: the
-    module raises ``ConfigError`` when another is already registered. A custom
-    ``builder`` builds its repository with that codec too: resolve
-    ``CursorCodec`` from ``context.container``.
-
-    ``repository_type`` is the class default models are built as; the
-    store's builder also builds every registered subclass of it that declares
-    no ``builder``.
-
-    To swap the store's builder, register your own under
-    ``store_binding(RepositoryBuilder, store)`` *before* loading this
-    module — the module will not overwrite an existing registration. It then
-    builds the default and the registered repositories of the family.
-    """
-
-    def register_dependencies(container: LoomContainer) -> None:
-        register_session_manager(container, session_manager)
-        register_cursor_codec(container, cursor_codec)
-
-    return RepositoryRegistrationModule.for_store(
-        models=models,
-        explicit_models=logical_models,
-        builder=SQLAlchemyRepositoryBuilder(
-            session_manager=session_manager, cursor_codec=cursor_codec
-        ),
-        repository_type=repository_type,
-        store=session_manager.store,
-        dependencies=register_dependencies,
-    )
+        Args:
+            models: Persistible models to register repositories for.
+            repository_type: The default repository class and the family whose
+                registered subclasses use the store's builder by default.
+            logical_models: Extra models with explicit repository registrations.
+        """
+        return RepositoryRegistrationModule.for_store(
+            models=models,
+            explicit_models=logical_models,
+            builder=self,
+            repository_type=repository_type,
+            store=self.session_manager.store,
+            dependencies=self.register_dependencies,
+        )

@@ -15,9 +15,9 @@ from loom.core.model import BaseModel, LoomStruct
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.sql import CallerBoundSql, SqlQueryResult
 from loom.core.use_case.use_case import UseCase
-from loom.stores.sqlalchemy import build_sqlalchemy_repository_registration_module
+from loom.stores.sqlalchemy import SQLAlchemyRepositoryBuilder
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.testing import RepositoryIntegrationHarness
+from loom.testing import RepositoryIntegrationHarness, make
 from tests.helpers.sql import FakeSqlExecutor, make_connection_config, make_sql_config
 
 from ._doubles import CompiledRun, SQLRepositoryModuleFactory
@@ -32,12 +32,12 @@ def sql_repository_module(
         models: tuple[type[BaseModel], ...] = (),
         logical_models: tuple[type[LoomStruct], ...] = (),
     ) -> Callable[[LoomContainer], None]:
-        return build_sqlalchemy_repository_registration_module(
-            integration_context.session_manager,
-            models,
-            logical_models=logical_models,
+        return make(
+            SQLAlchemyRepositoryBuilder,
+            session_manager=integration_context.session_manager,
             cursor_codec=ephemeral_cursor_codec,
-            repository_type=SQLAlchemyRepository,
+        ).registration_module(
+            models, repository_type=SQLAlchemyRepository, logical_models=logical_models
         )
 
     return build

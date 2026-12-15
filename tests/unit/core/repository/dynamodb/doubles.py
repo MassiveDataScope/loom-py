@@ -43,7 +43,9 @@ class ProductUpdate(BaseModel):
 
 
 class RegistryContainer(Protocol):
-    def __call__(self, logical_models: tuple[type[LoomStruct], ...] = ()) -> LoomContainer: ...
+    def __call__(
+        self, logical_models: tuple[type[LoomStruct], ...] = (), *, store: StoreKey = ...
+    ) -> LoomContainer: ...
 
 
 class Badge(BaseModel):

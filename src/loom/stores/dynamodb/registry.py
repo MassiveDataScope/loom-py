@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from concurrent.futures import Executor
 from dataclasses import dataclass
 from typing import Any
 
-from loom.core.di.container import LoomContainer
-from loom.core.model import BaseModel
+from loom.core.model import BaseModel, LoomStruct
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.repository import (
     RepositoryBuildContext,
@@ -23,7 +22,6 @@ __all__ = [
     "DynamoDBRepositoryBuilder",
     "RepositoryRegistration",
     "RepositoryToken",
-    "build_dynamodb_repository_registration_module",
     "get_repository_registration",
     "repository_for",
 ]
@@ -37,8 +35,8 @@ class DynamoDBRepositoryBuilder:
     the configured table name. It builds ``context.repository_type`` over
     them: ``DynamoDBRepository`` for a default model, the registered subclass
     otherwise. Every model is bound to the same table — the simple,
-    config-driven mapping the DynamoDB backend uses. Register it via the DI
-    module rather than constructing it directly so the client is shared.
+    config-driven mapping the DynamoDB backend uses. Install its registration
+    module so every repository shares the client and threads.
 
     Args:
         dynamo_client: Shared boto3 low-level ``dynamodb`` client.
@@ -60,49 +58,29 @@ class DynamoDBRepositoryBuilder:
             executor=self.executor,
         )
 
+    def registration_module(
+        self,
+        models: Sequence[type[BaseModel]],
+        *,
+        store: StoreKey,
+        repository_type: type[Any],
+        logical_models: Sequence[type[LoomStruct]] = (),
+    ) -> RepositoryRegistrationModule:
+        """Build the DI module for the store's repository bindings.
 
-def build_dynamodb_repository_registration_module(
-    dynamo_client: Any,
-    table_name: str,
-    models: Sequence[type[BaseModel]],
-    *,
-    store: StoreKey,
-    repository_type: type[Any],
-    logical_models: Sequence[type[Any]] = (),
-    executor: Executor | None = None,
-) -> Callable[[LoomContainer], None]:
-    """Build a DI module that registers DynamoDB repositories and capability bindings.
+        A builder already registered for the store takes precedence.
 
-    Mirrors
-    :func:`~loom.stores.sqlalchemy.registry.build_sqlalchemy_repository_registration_module`:
-    the module self-declares its infrastructure by registering a
-    ``RepositoryBuilder`` bound to the shared boto3 client, so the
-    bootstrap needs no knowledge of DynamoDB internals.
-
-    To swap the store's builder, register your own under
-    ``store_binding(RepositoryBuilder, store)`` *before* loading this
-    module — the module will not overwrite an existing registration. It then
-    builds the default and the registered repositories of the family.
-
-    Args:
-        dynamo_client: Shared boto3 low-level ``dynamodb`` client.
-        table_name: Name of the DynamoDB table backing every model.
-        models: Persistible models to register repositories for.
-        store: Key of the store the repositories belong to.
-        repository_type: The class default models are built as; the store's
-            builder also builds every registered subclass of it that declares
-            no ``builder``.
-        logical_models: Extra models with explicit ``repository_for`` registrations.
-        executor: Threads the repositories run their blocking client calls on;
-            ``None`` uses the event loop's default executor.
-    """
-
-    return RepositoryRegistrationModule.for_store(
-        models=models,
-        explicit_models=logical_models,
-        builder=DynamoDBRepositoryBuilder(
-            dynamo_client=dynamo_client, table_name=table_name, executor=executor
-        ),
-        repository_type=repository_type,
-        store=store,
-    )
+        Args:
+            models: Persistible models to register repositories for.
+            store: Key of the store the repositories belong to.
+            repository_type: The default repository class and the family whose
+                registered subclasses use the store's builder by default.
+            logical_models: Extra models with explicit repository registrations.
+        """
+        return RepositoryRegistrationModule.for_store(
+            models=models,
+            explicit_models=logical_models,
+            builder=self,
+            repository_type=repository_type,
+            store=store,
+        )
