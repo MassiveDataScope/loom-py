@@ -30,6 +30,9 @@ process selected.
 credentials. An omitted ``enabled`` or the literal ``enabled: false``
 disables metrics. Only the literal ``public: false`` makes them private.
 
+``loom.rest.W004``: no deployed API serves a declared interface. The deploy
+commands compare the declarations with the interfaces served by every API.
+
 All read the keys as written and resolve no placeholder, so
 ``loom check --deploy`` runs them in CI without the application's secrets. A
 value given by a placeholder is judged as written: ``jwt`` must be a literal
@@ -54,6 +57,7 @@ from loom.rest.selection import RouteSelection, UncomposableDeclaration
 if TYPE_CHECKING:
     from loom.core.config.context import ConfigContext
     from loom.rest.discovery import InterfaceSelector
+    from loom.rest.model import RestInterface
 
 _AREA: Final = "loom.rest"
 
@@ -81,8 +85,18 @@ PUBLIC_WRITE_CHECK: Final = f"{_AREA}.W002"
 METRICS_CHECK: Final = f"{_AREA}.W003"
 """Id of the check warning that a deployed API serves its metrics without credentials."""
 
+UNSERVED_INTERFACE_CHECK: Final = f"{_AREA}.W004"
+"""Id of the check warning that no deployed API serves a declared interface."""
+
 _SCHEMA_KEYS = ("docs_url", "redoc_url", "openapi_url")
 _FUNCTIONS_KEY = f"{ConfigSection.LAMBDA}.functions"
+
+
+@dataclass(frozen=True, slots=True)
+class _UnservedInterfaces:
+    """The declared interfaces no deployed API serves."""
+
+    names: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,17 +144,20 @@ class _ServedApi:
         The selector raises ConfigError when a listed name refers to no
         interface, or to more than one.
         """
-        if self.interfaces is None:
-            return None
-        listed = self.interfaces
+        return None if self.interfaces is None else self._listed_interfaces
+
+    def _listed_interfaces(
+        self, named: Mapping[str, tuple[type[RestInterface[Any]], ...]]
+    ) -> tuple[type[RestInterface[Any]], ...]:
+        """Resolve the names listed by this API against the declared interfaces."""
         where = f"{self.where}.trigger.interfaces"
-        return lambda named: tuple(
-            RestRoutes.named_interface(named, where, name) for name in listed
+        return tuple(
+            RestRoutes.named_interface(named, where, name) for name in (self.interfaces or ())
         )
 
     @classmethod
     def selections(cls, run: CheckRun) -> tuple[object, ...]:
-        """The routes of every served API, read as start-up reads them.
+        """Prepare the routes of every served API and find unserved interfaces.
 
         Raises:
             UncomposableDeclaration: A declaration or a selection start-up would refuse.
@@ -151,10 +168,15 @@ class _ServedApi:
         with UncomposableDeclaration.at(f"{ConfigSection.APP_REST} declarations"):
             routes = RestRoutes(run)
         selected: list[RouteSelection] = []
-        for served in cls.written_in(run.config):
+        apis = cls.written_in(run.config)
+        for served in apis:
             with UncomposableDeclaration.at(served.where):
                 selected.append(routes.selection(served.select))
-        return tuple(selected)
+        if any(api.interfaces is None for api in apis):
+            return tuple(selected)
+        listed = {name for api in apis for name in (api.interfaces or ())}
+        names = tuple(sorted(routes.interface_names - listed))
+        return (*selected, _UnservedInterfaces(names))
 
 
 CHECKS: Final = CheckSet(prepare=_ServedApi.selections)
@@ -346,3 +368,21 @@ def _middleware_named(run: CheckRun) -> Finding | None:
             hint="add the installer's package to app.packages, or fix the name.",
         )
     return None
+
+
+@CHECKS.register_run_check(UNSERVED_INTERFACE_CHECK)
+def _interfaces_served(run: CheckRun) -> Finding | None:
+    """Report the declared interfaces no API of the configuration serves."""
+    names = [
+        name
+        for unserved in run.prepared_for(CHECKS)
+        if isinstance(unserved, _UnservedInterfaces)
+        for name in unserved.names
+    ]
+    if not names:
+        return None
+    return Finding(
+        message=f"no API of the configuration serves {', '.join(names)}.",
+        hint="list each name under a function's trigger.interfaces, or list the id under "
+        "checks.silenced when those interfaces are left undeployed on purpose.",
+    )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,7 @@ from tests.helpers.composition import composition_project
 from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory
 from tests.helpers.lambda_jobs import jobs_trigger
 from tests.unit.rest import served_apis
-from tests.unit.rest.served_apis import OrdersApi
+from tests.unit.rest.served_apis import OrdersApi, Parcel, ParcelsApi, RefundsApi
 
 _JWT = {"secret_path": "${secrets:/acme/jwt}", "audience": "acme-api", "issuer": "acme-idp"}
 _DOCUMENT = {
@@ -90,11 +91,11 @@ class TestLambdaHttpParity:
         started = deploy_report(
             ConfigContext.from_dict(document),
             scope=CheckScope(required=frozenset({"app.rest"})),
-            scan=lambda: AppComponents.from_classes((OrdersApi,)),
+            scan=partial(AppComponents.from_classes, (OrdersApi, RefundsApi, ParcelsApi, Parcel)),
         )
 
         assert _ids(report) == _ids(started)
-        assert "loom.rest.E001" in _ids(started)
+        assert {"loom.rest.E001", "loom.rest.W004"} <= set(_ids(started))
 
     def test_a_lambda_without_an_http_function_does_not_require_app_rest(
         self, tmp_path: Path

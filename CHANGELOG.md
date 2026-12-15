@@ -4,6 +4,13 @@
 
 ## 💥 Breaking
 
+- **rest:** Named HTTP Lambda startup and Lambda manifest generation no
+  longer emit a Python warning for unserved interfaces. Deploy check
+  `loom.rest.W004` names declared interfaces that no deployed API serves in
+  `loom check --deploy`, `loom deploy manifest`, and `loom deploy verify`.
+  A deployed FastAPI API serves every declared interface for this check.
+  `loom deploy manifest --skip app.rest` omits the check.
+
 - **rest:** FastAPI startup no longer emits Python warnings for public
   Prometheus metrics or anonymously served schema and documentation, and
   `RestDeclaration.warn_anonymous_schema` is removed. Deploy check

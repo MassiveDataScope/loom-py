@@ -68,7 +68,9 @@ section for the function. In either section, `custom: true` selects the
 `Authenticator` an installer binds. In staging and production,
 `LOOM__APP__ENTRY=admin_api` can select a function without changing the YAML.
 An interface can belong to only one function. Startup refuses unknown or
-ambiguous names and warns about discovered interfaces assigned to none.
+ambiguous names. Deploy check `loom.rest.W004` reports declared interfaces
+that no deployed API serves. A configured FastAPI entry, or a configuration
+with no declared HTTP function, counts as serving every interface.
 
 ## Finding the application's components
 

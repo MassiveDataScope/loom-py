@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import functools
-import warnings
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -110,11 +109,4 @@ class HttpFunction:
             )
             for owner, interfaces in listed.items()
         }
-        unserved = sorted(
-            set(named) - {interface for found in listed.values() for interface in found}
-        )
-        if unserved:
-            warnings.warn(
-                f"No function of {_SECTION} serves {', '.join(unserved)}", UserWarning, stacklevel=2
-            )
         return served[name]
