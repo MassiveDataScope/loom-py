@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import re
 import weakref
 
 import pytest
@@ -11,6 +12,7 @@ from starlette.routing import Route
 
 from loom.core.engine.events import EventKind as UseCaseEventKind
 from loom.core.engine.events import ExecutionEvent
+from loom.core.errors import InvalidValue
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 from loom.prometheus import (
     KafkaPrometheusMetrics,
@@ -258,17 +260,31 @@ class TestCustomRegistryCache:
         counter = counter_spec("loom_kind_clash_probe", "Probe.")
         histogram = histogram_spec("loom_kind_clash_probe", "Probe.")
         cached_instruments(registry, (counter,))
+        message = (
+            "Metric 'loom_kind_clash_probe' is already registered as Counter with labels (), "
+            "cannot build it as histogram with labels ()."
+        )
 
-        with pytest.raises(ValueError, match="already registered"):
+        with pytest.raises(InvalidValue, match=re.escape(message)):
             cached_instruments(registry, (histogram,))
 
-    def test_a_name_reused_with_other_labels_is_rejected(self) -> None:
+    @pytest.mark.parametrize(
+        ("first_labels", "second_labels"),
+        [(("topic",), ("status",)), (("topic", "status"), ("status", "topic"))],
+    )
+    def test_a_name_reused_with_other_labels_is_rejected(
+        self, first_labels: tuple[str, ...], second_labels: tuple[str, ...]
+    ) -> None:
         registry = CollectorRegistry()
-        first = counter_spec("loom_label_clash_probe", "Probe.", "topic")
-        second = counter_spec("loom_label_clash_probe", "Probe.", "status")
+        first = counter_spec("loom_label_clash_probe", "Probe.", *first_labels)
+        second = counter_spec("loom_label_clash_probe", "Probe.", *second_labels)
         cached_instruments(registry, (first,))
+        message = (
+            f"Metric 'loom_label_clash_probe' is already registered as Counter with labels "
+            f"{first_labels}, cannot build it as counter with labels {second_labels}."
+        )
 
-        with pytest.raises(ValueError, match="already registered"):
+        with pytest.raises(InvalidValue, match=re.escape(message)):
             cached_instruments(registry, (second,))
 
     def test_a_collected_registry_releases_its_cached_instruments(self) -> None:
