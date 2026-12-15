@@ -8,23 +8,17 @@ and the bootstrap steps around them.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
-from typing import Any, ClassVar
 
 import pytest
 
 import loom.stores.sqlalchemy.plugin as sqlalchemy_backend_module
-from loom.composition import Project
 from loom.core.bootstrap.bootstrap import BootstrapError
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.model import BaseModel, ColumnField
-from loom.core.stores import NullStorePlugin, StoreWiring
-from loom.core.stores.catalog import MODELS_ONLY, StoreCapabilities, StoreSpec
 from loom.core.stores.event import StoresKey
-from loom.core.stores.profile import SERVER_PROFILE, StorePluginContext
+from loom.core.stores.profile import SERVER_PROFILE
 from loom.http.fastapi.app import create_app
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.rest.discovery import RestRoutes
@@ -40,8 +34,7 @@ from tests.helpers.composition import (
     dynamodb_store,
     write_project,
 )
-
-DiscoveryProject = Callable[[Mapping[str, object] | None, str], Project]
+from tests.unit.rest.doubles import DiscoveryProject, RecordingBackend
 
 _DYNAMODB_STORE = dynamodb_store("products")
 _MONGO_STORE = {"backend": "mongo", "url": "mongodb://localhost:27017", "database": "demo"}
@@ -151,33 +144,8 @@ class TestNoneBoot:
         assert create_app(config_path) is not None
 
 
-class _RecordingBackend:
-    """Record the build inputs and model preparation of a third-party backend."""
-
-    name: ClassVar[str] = "recording"
-    repository_type: ClassVar[type[Any] | None] = None
-    events: ClassVar[list[tuple[str, tuple[type[BaseModel], ...]]]] = []
-    contexts: ClassVar[list[StorePluginContext]] = []
-
-    def capabilities(self, spec: StoreSpec) -> StoreCapabilities:
-        del spec
-        return MODELS_ONLY
-
-    def build(
-        self, ctx: ConfigContext, models: Sequence[type[BaseModel]], context: StorePluginContext
-    ) -> StoreWiring:
-        self.events.append(("build", tuple(models)))
-        self.contexts.append(context)
-        return replace(
-            NullStorePlugin().build(ctx, models, context), prepare_models=self._prepare_models
-        )
-
-    def _prepare_models(self, models: Sequence[type[BaseModel]]) -> None:
-        self.events.append(("prepare_models", tuple(models)))
-
-
 class TestInjectedStorePlugin:
-    def test_prepares_models_after_build(self, recording_store: type[_RecordingBackend]) -> None:
+    def test_prepares_models_after_build(self, recording_store: type[RecordingBackend]) -> None:
         (build, built), (prepare, prepared) = recording_store.events
 
         assert (build, prepare, built == prepared, [model.__name__ for model in built]) == (
@@ -187,7 +155,7 @@ class TestInjectedStorePlugin:
             ["ConfigRecord"],
         )
 
-    def test_uses_the_server_profile(self, recording_store: type[_RecordingBackend]) -> None:
+    def test_uses_the_server_profile(self, recording_store: type[RecordingBackend]) -> None:
         (context,) = recording_store.contexts
 
         assert (context.profile, context.pool_metrics) == (SERVER_PROFILE, None)

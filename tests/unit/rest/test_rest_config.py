@@ -11,7 +11,7 @@ import pytest
 
 from loom.core.config import ConfigContext
 from loom.core.errors import InvalidValue
-from loom.core.model import BaseModel, ColumnField, LoomStruct
+from loom.core.model import BaseModel, LoomStruct
 from loom.core.use_case.use_case import UseCase
 from loom.rest.config import (
     RestInterfaceConfig,
@@ -26,7 +26,7 @@ from loom.rest.selection import InterfaceCompilationError, RouteSources
 from loom.testing import make
 from tests.helpers.composition import composition_project
 from tests.unit.core._doubles import RecordEvent
-from tests.unit.rest.doubles import TicketConfig
+from tests.unit.rest.doubles import PingUseCase, Ticket, TicketConfig
 
 _MODULE = __name__
 _AGENTS_SO_THE_SCAN_IS_NOT_EMPTY = "agents/*.yaml"
@@ -35,18 +35,6 @@ _AGENTS_SO_THE_SCAN_IS_NOT_EMPTY = "agents/*.yaml"
 # (use_case, method, path) — used by TestFieldDefaultsMatchThePythonRoute to
 # walk every optional field instead of a hand-picked subset.
 _ROUTE_REQUIRED_FIELDS = frozenset({"use_case", "method", "path"})
-
-
-class Ticket(BaseModel):
-    __tablename__ = "rest_config_unit_tickets"
-
-    id: int = ColumnField(primary_key=True, autoincrement=True)
-    title: str = ColumnField(length=80)
-
-
-class PingUseCase(UseCase[Any, str]):
-    async def execute(self, **kwargs: Any) -> str:
-        return "pong"
 
 
 class TicketDraft(LoomStruct):
