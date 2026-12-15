@@ -449,6 +449,9 @@ class TestUseCaseFactoryDefaultedParameters:
         factory.verify()
 
 
+_REFUSAL = "reads constructors.*create_kernel or loom.composition.create_app"
+
+
 class TestContainerReading:
     @pytest.mark.parametrize(
         "container",
@@ -460,5 +463,12 @@ class TestContainerReading:
         ids=["default", "no-main-repository", "plain-keys"],
     )
     def test_a_container_reading_another_way_is_refused(self, container: LoomContainer) -> None:
-        with pytest.raises(InvalidUse, match="needs a container that reads constructors"):
+        with pytest.raises(InvalidUse, match=_REFUSAL):
+            UseCaseFactory(container)
+
+    def test_a_sealed_default_container_is_refused_the_same_way(self) -> None:
+        container = LoomContainer()
+        container.seal()
+
+        with pytest.raises(InvalidUse, match=_REFUSAL):
             UseCaseFactory(container)
