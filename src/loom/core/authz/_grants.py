@@ -47,6 +47,7 @@ def _utc_or_none(name: str, moment: datetime | None) -> datetime | None:
 
 
 _NEVER = (0,)
+_FOREVER = float("-inf")
 
 
 @functools.total_ordering
@@ -78,6 +79,24 @@ class Grant:
         require_name("role", self.role)
         _require_scope(self.scope)
         object.__setattr__(self, "expires_at", _utc_or_none("A grant expiry", self.expires_at))
+
+    def is_alive(self, now: datetime | None) -> bool:
+        """Report whether the grant still allows at *now*.
+
+        A grant without expiry is always alive. An expiring grant is alive
+        only when *now* is supplied and precedes its expiry.
+        """
+        return self.expires_at is None or (now is not None and now < self.expires_at)
+
+    @property
+    def decision_rank(self) -> tuple[int, str, str, float]:
+        """Return the ascending sort key for the grant an access decision names.
+
+        Prefer the deepest scope, then the first role and subject by name,
+        then the longest-lived grant. A grant without expiry lives longest.
+        """
+        lifetime = _FOREVER if self.expires_at is None else -self.expires_at.timestamp()
+        return (-len(self.scope.path), self.role, self.subject, lifetime)
 
     @property
     def _sort_key(self) -> tuple[str, str, Scope, tuple[int] | tuple[int, datetime]]:

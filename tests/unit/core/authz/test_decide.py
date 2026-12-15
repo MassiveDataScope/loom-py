@@ -20,6 +20,7 @@ from loom.core.authz import (
     evaluate,
     scopes_with,
 )
+from loom.testing import make
 
 READ = Permission("catalog.read")
 OPERATE = Permission("etl.operate")
@@ -99,6 +100,19 @@ class TestEvaluate:
         grants = [Grant("ada", "viewer", T), Grant("ada", "operator", T)]
 
         assert evaluate(CATALOG, grants, READ, T).grant == Grant("ada", "operator", T)
+
+    @pytest.mark.parametrize(
+        ("other_role", "other_subject"),
+        [("viewer", "ada"), ("operator", "zoe")],
+        ids=["role-before-subject", "subject-breaks-role-tie"],
+    )
+    def test_depth_tie_prefers_role_then_subject(self, other_role: str, other_subject: str) -> None:
+        winner = make(Grant, subject="bob", role="operator", scope=T, expires_at=None)
+        other = make(Grant, subject=other_subject, role=other_role, scope=T, expires_at=None)
+
+        decision = evaluate(CATALOG, [other, winner], READ, T)
+
+        assert decision.grant == winner
 
     def test_permission_outside_the_role_denies(self) -> None:
         assert not evaluate(CATALOG, _grants("viewer", ROOT), OPERATE, T)

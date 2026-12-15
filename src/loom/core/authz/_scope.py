@@ -133,6 +133,15 @@ class Scope:
         """
         return other.path[: len(self.path)] == self.path
 
+    @property
+    def covering_paths(self) -> frozenset[tuple[str, ...]]:
+        """Return the paths of all scopes that cover this one, including itself and the root."""
+        return frozenset(self.path[:depth] for depth in range(len(self.path) + 1))
+
+    def is_below_any(self, scopes: Iterable[Scope]) -> bool:
+        """Report whether this scope is strictly below any scope in *scopes*."""
+        return any(other != self and other.covers(self) for other in scopes)
+
     def __str__(self) -> str:
         """Render the scope as ``/`` or ``/a/b``; :meth:`parse` reads it back."""
         return _SEPARATOR + _SEPARATOR.join(self.path)

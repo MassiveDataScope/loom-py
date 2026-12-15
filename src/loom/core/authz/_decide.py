@@ -55,14 +55,6 @@ class GrantCheck:
         return self.allowed
 
 
-_FOREVER = float("-inf")
-
-
-def _rank(grant: Grant) -> tuple[int, str, str, float]:
-    lifetime = _FOREVER if grant.expires_at is None else -grant.expires_at.timestamp()
-    return (-len(grant.scope.path), grant.role, grant.subject, lifetime)
-
-
 def _check_now(now: datetime | None) -> None:
     if now is not None:
         require_aware("now", now)
@@ -72,22 +64,6 @@ def _require_now_for_expiring(grants: tuple[Grant, ...], now: datetime | None) -
     expiry = next((grant.expires_at for grant in grants if grant.expires_at is not None), None)
     if now is None and expiry is not None:
         raise ValueError("A grant that expires needs now= to decide whether it is alive.")
-
-
-def _alive(grant: Grant, now: datetime | None) -> bool:
-    return grant.expires_at is None or (now is not None and now < grant.expires_at)
-
-
-def _covering_paths(scope: Scope) -> frozenset[tuple[str, ...]]:
-    return frozenset(scope.path[:depth] for depth in range(len(scope.path) + 1))
-
-
-def _outermost(scopes: set[Scope]) -> frozenset[Scope]:
-    return frozenset(
-        scope
-        for scope in scopes
-        if not any(other != scope and other.covers(scope) for other in scopes)
-    )
 
 
 def evaluate(
@@ -129,13 +105,13 @@ def evaluate(
     held = tuple(grants)
     _require_now_for_expiring(held, now)
     roles = catalog.roles_with(permission)
-    covering = _covering_paths(scope)
+    covering = scope.covering_paths
     allowing = [
         grant
         for grant in held
-        if grant.role in roles and grant.scope.path in covering and _alive(grant, now)
+        if grant.role in roles and grant.scope.path in covering and grant.is_alive(now)
     ]
-    winner = min(allowing, key=_rank, default=None)
+    winner = min(allowing, key=lambda grant: grant.decision_rank, default=None)
     return Decision(winner is not None, winner)
 
 
@@ -172,7 +148,8 @@ def scopes_with(
     held = tuple(grants)
     _require_now_for_expiring(held, now)
     roles = catalog.roles_with(permission)
-    return _outermost({grant.scope for grant in held if grant.role in roles and _alive(grant, now)})
+    scopes = {grant.scope for grant in held if grant.role in roles and grant.is_alive(now)}
+    return frozenset(scope for scope in scopes if not scope.is_below_any(scopes))
 
 
 def _delegation_check(
