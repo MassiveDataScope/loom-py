@@ -191,6 +191,7 @@ lambda = [
 
 [project.entry-points.pytest11]
 loom_isolation = "loom.pytest_isolation"
+loom_sqlite = "loom.pytest_sqlite"
 
 [project.entry-points."loom.ai.engines"]
 pydantic-ai = "loom.ai.engines.pydantic_ai.plugin:PydanticAIEnginePlugin"
