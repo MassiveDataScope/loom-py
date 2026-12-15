@@ -1,0 +1,188 @@
+{
+  "code_path": "src",
+  "environment": "production",
+  "functions": {
+    "admin": {
+      "architecture": null,
+      "ephemeral_storage_mb": null,
+      "event": {
+        "auth": {
+          "jwt": {
+            "algorithms": [
+              "HS256"
+            ],
+            "audience": "${ssm:/shop/admin-audience}",
+            "issuer": "shop-idp",
+            "secret_path": "***"
+          }
+        },
+        "routes": [
+          {
+            "method": "POST",
+            "path": "/admin/purge",
+            "public": false
+          }
+        ]
+      },
+      "log_retention_days": null,
+      "memory_mb": null,
+      "secrets": [
+        "/shop/admin-key",
+        "/shop/jwt"
+      ],
+      "source": "http",
+      "ssm_parameters": [
+        "/shop/admin-audience",
+        "/shop/db-url"
+      ],
+      "timeout_s": null,
+      "via": null
+    },
+    "alerts": {
+      "architecture": null,
+      "ephemeral_storage_mb": null,
+      "event": {
+        "batch_size": null,
+        "batching_window_s": null,
+        "dead_letter_required": true,
+        "identity": {
+          "attributes": {},
+          "roles": [],
+          "subject": "svc:test"
+        },
+        "job": "ImportInvoice",
+        "max_concurrency": null,
+        "queue": "alerts",
+        "raw_message_delivery": false,
+        "report_batch_item_failures": true
+      },
+      "log_retention_days": null,
+      "memory_mb": null,
+      "secrets": [
+        "/shop/jwt"
+      ],
+      "source": "sns",
+      "ssm_parameters": [
+        "/shop/db-url"
+      ],
+      "timeout_s": null,
+      "via": "sqs"
+    },
+    "invoices_in": {
+      "architecture": null,
+      "ephemeral_storage_mb": null,
+      "event": {
+        "identity": {
+          "attributes": {},
+          "roles": [
+            "invoice_importer"
+          ],
+          "subject": "svc:invoices"
+        },
+        "job": "ImportInvoice",
+        "on_failure": {
+          "maximum_event_age_s": 21600,
+          "maximum_retry_attempts": 1
+        }
+      },
+      "log_retention_days": null,
+      "memory_mb": null,
+      "secrets": [
+        "/shop/jwt"
+      ],
+      "source": "eventbridge",
+      "ssm_parameters": [
+        "/shop/db-url"
+      ],
+      "timeout_s": null,
+      "via": null
+    },
+    "public": {
+      "architecture": null,
+      "ephemeral_storage_mb": null,
+      "event": {
+        "auth": {
+          "jwt": {
+            "algorithms": [
+              "HS256"
+            ],
+            "audience": "shop-api",
+            "issuer": "shop-idp",
+            "secret_path": "***"
+          }
+        },
+        "routes": [
+          {
+            "method": "GET",
+            "path": "/orders",
+            "public": false
+          },
+          {
+            "method": "GET",
+            "path": "/orders/{order_id}",
+            "public": true
+          },
+          {
+            "method": "GET",
+            "path": "/status",
+            "public": true
+          }
+        ]
+      },
+      "log_retention_days": null,
+      "memory_mb": null,
+      "secrets": [
+        "/shop/jwt"
+      ],
+      "source": "http",
+      "ssm_parameters": [
+        "/shop/db-url"
+      ],
+      "timeout_s": null,
+      "via": null
+    },
+    "worker": {
+      "architecture": null,
+      "ephemeral_storage_mb": null,
+      "event": {
+        "batch_size": 5,
+        "batching_window_s": null,
+        "dead_letter_required": true,
+        "max_concurrency": null,
+        "queue": "jobs",
+        "report_batch_item_failures": true
+      },
+      "log_retention_days": null,
+      "memory_mb": null,
+      "secrets": [
+        "/shop/jwt"
+      ],
+      "source": "jobs",
+      "ssm_parameters": [
+        "/shop/db-url"
+      ],
+      "timeout_s": null,
+      "via": null
+    }
+  },
+  "handler": "entry.handler",
+  "manifest_version": 5,
+  "queues": {
+    "alerts": {
+      "abandoned": "dead_letter",
+      "dead_letter_retention_s": null,
+      "max_receive_count": null,
+      "message_retention_s": null,
+      "url": "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-alerts",
+      "visibility_timeout_s": null
+    },
+    "jobs": {
+      "abandoned": "dead_letter",
+      "dead_letter_retention_s": null,
+      "max_receive_count": null,
+      "message_retention_s": null,
+      "url": "https://sqs.eu-west-1.amazonaws.com/123456789012/shop-jobs",
+      "visibility_timeout_s": null
+    }
+  }
+}

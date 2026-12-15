@@ -81,20 +81,28 @@ sqs:
 The manifest refuses a configuration that does not declare these keys, a
 handler or queue URL given by a placeholder, a function whose key is not a
 Python identifier, and an event trigger whose job startup would refuse. It
-also refuses a dead-letter attribute on a `discard` queue, and a
-`dead_letter_retention_s` not over the queue's `message_retention_s`: a
-message keeps its age when it moves to the dead-letter queue, so it would
-expire on arrival. And it refuses a consumed queue whose
-`visibility_timeout_s` is under its function's `timeout_s`: Lambda refuses
-the event source mapping. A visibility from the timeout up is kept as
-written; under six times the timeout, a message may be delivered again while
-it still runs.
+also refuses a dead-letter attribute on a `discard` queue. For standard
+queues, `dead_letter_retention_s` must be at least `message_retention_s`. A
+dead-lettered message keeps its age, so a shorter retention can let it expire
+as soon as it arrives. AWS recommends a longer dead-letter retention for
+standard queues. A dead-lettered FIFO message starts a new retention period.
+[Amazon SQS dead-letter queue retention](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html#sqs-understanding-dlq-retention-periods) (December 15, 2026).
 
-## Schema (`manifest_version: 4`)
+A function's `trigger.queue.name` must name a key in `sqs.queues`. For a FIFO
+queue, `batch_size` can be at most 10 and `batching_window_s` can be zero or
+omitted. The manifest uses Lambda's default event source mapping mode.
+[Lambda parameters for SQS event source mappings](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-parameters.html) (December 15, 2026).
+
+A consumed queue's `visibility_timeout_s` must be at least its function's
+`timeout_s` for Lambda to accept the event source mapping. A visibility from
+the timeout up is kept as written. Under six times the timeout, a message may
+be delivered again while it still runs.
+
+## Schema (`manifest_version: 5`)
 
 ```json
 {
-  "manifest_version": 4,
+  "manifest_version": 5,
   "environment": "production",
   "handler": "entry.handler",
   "code_path": "src",
@@ -206,7 +214,7 @@ it still runs.
 | `memory_mb`, `timeout_s`, `architecture`, `ephemeral_storage_mb`, `log_retention_days` | The function's own keys, `lambda.defaults` applied; `null` when neither declares one. |
 | `event.routes` (http) | Each route of the function's interfaces, prefix included, as startup composes them: Python interfaces from `app.packages`, YAML ones from `app.rest.interfaces`, `app.rest.disable_routes` applied. `public` is whether the route is declared `public`, served without credentials; an authorizer in front of the function can skip it. A `disable_routes` entry that matches no route is refused, as at startup. Each function's routes are listed without checking the store's repository capabilities; composing the function checks them. |
 | `event.auth` (http) | The trigger's `auth`, or else `app.rest.auth`. Only non-null values under secret-named keys such as `secret` and `secret_path` are masked as `***`. All other entries are published as written. An explicit `{}` stays empty. |
-| `event` (jobs, queued) | `queue` (the block's `name`) and the event source mapping settings of the trigger's `queue:` block. `report_batch_item_failures` is always `true`: the mapping must enable `ReportBatchItemFailures`. `dead_letter_required: true`: the queue needs a dead-letter queue, where messages that keep failing end. `app.packages` must list the package that holds the job. An event trigger adds its `job` and `identity`; an sns one `raw_message_delivery: false`, which its subscription must keep. |
+| `event` (jobs, queued) | `queue` (the block's `name`) and the event source mapping settings of the trigger's `queue:` block. `report_batch_item_failures` is always `true`: the mapping must enable `ReportBatchItemFailures`. `dead_letter_required` is `true` for a `dead_letter` queue and `false` for a `discard` queue. `app.packages` must list the package that holds the job. An event trigger adds its `job` and `identity`; an sns one `raw_message_delivery: false`, which its subscription must keep. |
 | `event` (direct) | The `job`, the system `identity` it runs as (required) and `on_failure`: the asynchronous invocation's `maximum_retry_attempts` and `maximum_event_age_s`, defaults applied. Its presence means the deployment must configure an on-failure destination, where a failed event goes. |
 | `secrets`, `ssm_parameters` | The secret and parameter names the function resolves: those of every `${secrets:...}` and `${ssm:...}` placeholder of the configuration, except the other functions' sections. A dotted JSON tail is dropped, so `/shop/jwt.path` lists the secret `/shop/jwt`. `%VAR%` tokens stay as written. A function running jobs lists those of `app.rest.auth` too: it resolves the whole `app` section. |
 
@@ -230,14 +238,15 @@ a `*` or `?` wildcard.
 The keys and lists come out sorted, so the same configuration always produces
 the same bytes and CI can diff the output.
 
-A change that a consumer must handle increases `manifest_version`: a field
-removed or renamed, or a value that changes meaning. A new field does not:
-the function settings and the queue attributes joined version 4 without a
-new version.
+Any change to the fields or to the meaning of a value increases
+`manifest_version`. `DeployManifest` decodes its own version only.
+
 Version 2 replaced the event's `type` (`http`, `sqs`) with each function's
 `source` and `via`, and added the event triggers.
 Version 4 masks secret entries in `event.auth` and keeps reference names in
 `secrets` and `ssm_parameters`.
+Version 5 derives `dead_letter_required` from the queue's abandonment policy
+and validates mappings against the resolved queue type.
 
 ## How a deployment tool uses it
 

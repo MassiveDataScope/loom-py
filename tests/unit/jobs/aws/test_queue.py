@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 import pytest
@@ -23,8 +24,10 @@ from loom.jobs.aws.queue import (
     SQSRecord,
 )
 from loom.jobs.aws.sqs import SQSConfig
+from loom.testing import make
 from tests.helpers.aws import ACCOUNT, OTHER_REGION
 from tests.helpers.sqs import FakeSqs, queue_url
+from tests.unit.jobs.aws.conftest import BatchOperations
 
 pytestmark = pytest.mark.timeout(10)
 
@@ -78,28 +81,17 @@ def _primed(
     return queue
 
 
-def _operations(queue: SQSQueue) -> dict[str, Any]:
-    """Each batch operation on 25 records, by the client method it calls."""
-    records = _records(25)
-    pairs = [(record, Countdown(3)) for record in records]
-    return {
-        "send_message_batch": lambda: queue.send_batch(
-            [OutgoingMessage(r.message_id, "b") for r in records]
-        ),
-        "change_message_visibility_batch": lambda: queue.change_visibility_batch(pairs),
-        "postpone": lambda: queue.postpone_batch(pairs),
-        "abandon": lambda: queue.abandon_batch([(record, "no") for record in records]),
-    }
-
-
 class TestBatches:
     @pytest.mark.parametrize(
         "operation",
         ["send_message_batch", "change_message_visibility_batch", "postpone", "abandon"],
+        ids=["send", "visibility", "postpone", "abandon"],
     )
-    def test_25_entries_go_in_three_calls_of_at_most_ten(self, operation: str) -> None:
+    def test_25_entries_go_in_three_calls_of_at_most_ten(
+        self, operation: str, batch_operations: BatchOperations
+    ) -> None:
         client = FakeSqs({_SOURCE: _POLICY})
-        result = _operations(_primed(client))[operation]()
+        result = batch_operations(_primed(client), _records(25))[operation]()
 
         assert [len(entries) for _, _, entries in client.batches] == [10, 10, 5]
         assert len(result.succeeded) == 25
@@ -439,34 +431,54 @@ class TestDeclaredQueues:
             self._declared({"abandoned": "discard", key: value})
 
     @pytest.mark.parametrize(
-        ("queue", "defaults"),
+        ("queue", "defaults", "outcome"),
         [
-            ({"message_retention_s": 345600, "dead_letter_retention_s": 345600}, {}),
-            ({"dead_letter_retention_s": 86400}, {"message_retention_s": 345600}),
+            (
+                {
+                    "url": _SOURCE + ".fifo",
+                    "message_retention_s": 345600,
+                    "dead_letter_retention_s": 345600,
+                },
+                {},
+                nullcontext(),
+            ),
+            (
+                {"url": _SOURCE + ".fifo", "dead_letter_retention_s": 86400},
+                {"message_retention_s": 345600},
+                nullcontext(),
+            ),
+            ({"message_retention_s": 345600, "dead_letter_retention_s": 345600}, {}, nullcontext()),
+            (
+                {"dead_letter_retention_s": 86400},
+                {"message_retention_s": 345600},
+                pytest.raises(
+                    ConfigError,
+                    match=r"sqs\.queues\.jobs\.dead_letter_retention_s \(86400\) is under "
+                    r"message_retention_s \(345600\): on a standard queue a dead-lettered message "
+                    "keeps its age, and one older than the dead-letter retention "
+                    "expires on arrival",
+                ),
+            ),
         ],
-        ids=["both-declared", "one-from-the-defaults"],
+        ids=["fifo-equal", "fifo-under", "standard-equal", "standard-under"],
     )
-    def test_a_dead_letter_retention_not_over_the_queue_retention_is_refused(
-        self, queue: dict[str, Any], defaults: dict[str, int]
+    def test_dead_letter_retention_accounts_for_queue_type(
+        self, queue: dict[str, Any], defaults: dict[str, int], outcome: AbstractContextManager[Any]
     ) -> None:
-        with pytest.raises(
-            ConfigError,
-            match=r"sqs\.queues\.jobs\.dead_letter_retention_s \(\d+\) must be over "
-            r"message_retention_s \(345600\)",
-        ):
+        with outcome:
             self._declared(queue, **defaults)
 
     @pytest.mark.parametrize(
         ("key", "value"),
         [
-            ("visibility_timeout_s", -1),
-            ("visibility_timeout_s", 43201),
-            ("message_retention_s", 59),
-            ("message_retention_s", 1209601),
-            ("max_receive_count", 0),
-            ("max_receive_count", 1001),
-            ("dead_letter_retention_s", 59),
-            ("dead_letter_retention_s", 1209601),
+            pytest.param("visibility_timeout_s", -1, id="visibility-low"),
+            pytest.param("visibility_timeout_s", 43201, id="visibility-high"),
+            pytest.param("message_retention_s", 59, id="retention-low"),
+            pytest.param("message_retention_s", 1209601, id="retention-high"),
+            pytest.param("max_receive_count", 0, id="receives-low"),
+            pytest.param("max_receive_count", 1001, id="receives-high"),
+            pytest.param("dead_letter_retention_s", 59, id="dlq-retention-low"),
+            pytest.param("dead_letter_retention_s", 1209601, id="dlq-retention-high"),
         ],
     )
     def test_an_out_of_range_attribute_is_refused(self, key: str, value: int) -> None:
@@ -483,7 +495,26 @@ class TestDeclaredQueues:
         }
         config = ConfigContext.from_dict({"sqs": sqs})
 
-        assert SQSConfig.load(config).queues == QueueConfig.declared_in(config)
+        expected = {
+            "jobs": make(
+                QueueConfig,
+                url=_SOURCE,
+                visibility_timeout_s=60,
+                message_retention_s=345600,
+                max_receive_count=3,
+            ),
+            "mail": make(
+                QueueConfig,
+                url=_DEAD,
+                abandoned=AbandonedMessage.DISCARD,
+                message_retention_s=345600,
+            ),
+        }
+
+        assert (SQSConfig.load(config).queues, QueueConfig.declared_in(config)) == (
+            expected,
+            expected,
+        )
 
 
 class TestAttemptLimit:

@@ -73,7 +73,7 @@
   failures report `could not serialize the config file: <type>` and exit with
   status 1.
 
-- **serverless:** Lambda deploy manifests use schema v4. HTTP `event.auth` masks
+- **serverless:** Lambda deploy manifests use schema v5. HTTP `event.auth` masks
   only non-null values under secret-named keys such as `secret` and
   `secret_path`. All other entries are published as written. A literal
   `secret_path` path or URI is masked. Only names from `${secrets:...}` and
@@ -88,6 +88,23 @@
   msgspec JSON and builtin encoders raise `TypeError`. `HttpFunction` takes
   keyword arguments only, requires a function name for an auth override,
   and derives `auth_section` from that name.
+
+- **serverless:** The deploy manifest is version 5 and `DeployManifest` decodes
+  that version only. The `manifest_version` field replaces `MANIFEST_VERSION`.
+  Any change to the manifest's fields or to the meaning of a value now
+  increases the version.
+  `event.dead_letter_required` is `false` for a function consuming an
+  `abandoned: discard` queue.
+  `check --deploy` and `deploy manifest` refuse mappings that name a missing
+  queue. For FIFO mappings, both commands refuse a `batch_size` over 10 or
+  a `batching_window_s` over 0. Lambda accepts those settings only in
+  provisioned mode.
+  `check --deploy` validates `sqs.queues` as written even for configurations
+  without Lambda functions.
+  On standard queues, `dead_letter_retention_s` must be at least
+  `message_retention_s`. On FIFO queues, dead-lettered messages start a new
+  retention period, so the two settings are independent.
+  **Migration** Regenerate stored manifests with `loom deploy manifest`.
 
 - **stores:** A store's repository builder builds its registration module; the
   loose module builders are removed with no alias.

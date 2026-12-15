@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import msgspec
 import pytest
 from typer.testing import CliRunner
 
@@ -15,16 +16,19 @@ from loom.core.config import ConfigError
 from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
 from loom.serverless.aws.lambda_.manifest import DeployManifest
+from loom.testing import make
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.unit.cli.conftest import (
     _ALERTS_URL,
     _DELETE,
+    _MISSING_WORKER_QUEUE,
     _QUEUE_URL,
     Declare,
     Edit,
     Project,
     SetKey,
     _trigger,
+    _unchanged,
 )
 
 pytestmark = [
@@ -133,7 +137,7 @@ class TestDeployManifest:
             }
         }
         return {
-            "manifest_version": 4,
+            "manifest_version": 5,
             "environment": "production",
             "handler": "entry.handler",
             "code_path": "src",
@@ -224,6 +228,28 @@ class TestDeployManifest:
 
         assert result.exit_code == 0, result.stderr
         assert json.loads(result.stdout) == self._expected()
+
+    def test_the_printed_manifest_round_trips(self, project: Project) -> None:
+        result = self._manifest(project())
+
+        assert result.exit_code == 0, result.stderr
+        manifest = msgspec.json.decode(result.stdout, type=DeployManifest)
+        encoded = msgspec.json.encode(manifest, order="sorted")
+        assert msgspec.json.format(encoded, indent=2) + b"\n" == result.stdout.encode()
+
+    def test_a_discard_queue_needs_no_dead_letter_queue(self, project: Project) -> None:
+        discard = make(SetKey, key="sqs.queues.jobs.abandoned", value="discard")
+        result = self._manifest(project(discard))
+
+        assert result.exit_code == 0, result.stderr
+        document = json.loads(result.stdout)
+        assert (document["functions"]["worker"]["event"], document["queues"]["jobs"]) == (
+            {
+                **self._expected()["functions"]["worker"]["event"],
+                "dead_letter_required": False,
+            },
+            {"url": _QUEUE_URL, "abandoned": "discard", **_UNDECLARED_QUEUE},
+        )
 
     @_WRITTEN_AUTH_CASES
     def test_production_manifest_masks_literal_keys(
@@ -399,7 +425,7 @@ class TestDeployManifest:
             (
                 SetKey("lambda.functions.worker.trigger.queue.name", "unknown"),
                 (),
-                "worker.trigger.queue.name must name the queue",
+                _MISSING_WORKER_QUEUE,
             ),
             (
                 SetKey("lambda.functions.alerts.trigger.queue.name", "unknown"),
@@ -438,7 +464,7 @@ class TestDeployManifest:
                 (),
                 "matches no route declared by a Python interface",
             ),
-            (lambda config: config, ("--function", "billing"), "declares no function 'billing'"),
+            (_unchanged, ("--function", "billing"), "declares no function 'billing'"),
         ],
         ids=[
             "no-handler",
@@ -597,7 +623,7 @@ class TestDeployManifest:
         result = self._manifest(project(SetKey("app.rest.docs_url", "/docs")))
 
         assert result.exit_code == 0, result.stderr
-        assert json.loads(result.stdout)["manifest_version"] == 4
+        assert json.loads(result.stdout)["manifest_version"] == self._expected()["manifest_version"]
         assert "environment: production" in result.stderr
         assert "WARNING loom.rest.W001" in result.stderr
 
@@ -753,7 +779,7 @@ class TestDeployVerify:
     ) -> None:
         (tmp_path / "src" / package / "catalog.py").write_text(_CATALOG_SOURCE, encoding="utf-8")
         catalog = SetKey("lambda.functions.catalog", _trigger("http", interfaces=["ItemInterface"]))
-        config = project(lambda written: catalog(edit(written)))
+        config = project(edit, catalog)
 
         result = self._verify(config, *options)
 

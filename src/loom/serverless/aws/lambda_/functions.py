@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from loom.jobs.aws.queue import QueueConfig
 
 _SECTION = "lambda.functions"
+_FIFO_BATCH_LIMIT = 10
 _VISIBILITY_PER_TIMEOUT = 6
 """AWS's advice for a queue a function consumes: six times its timeout, plus the batching window."""
 _RETRIES = ("maximum_retry_attempts", "maximum_event_age_s")
@@ -78,6 +79,34 @@ class QueueMapping(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
         """The exclusive queue resource, after validating batching settings at *where*."""
         self._check_batching(where)
         return [f"queue {self.name!r}"]
+
+    def queue_in(self, queues: Mapping[str, QueueConfig], where: str) -> QueueConfig:
+        """Return the ``sqs.queues`` entry this mapping names.
+
+        Raises:
+            ConfigError: When ``sqs.queues`` has no such key.
+        """
+        if self.name not in queues:
+            declared = ", ".join(sorted(queues)) or "none"
+            raise ConfigError(
+                f"{where}.queue.name must name the queue it consumes, "
+                f"a key of sqs.queues (declared: {declared})"
+            )
+        return queues[self.name]
+
+    def check_queue_type(self, queue: QueueConfig, where: str) -> None:
+        """Refuse the settings Lambda accepts on a FIFO queue only in provisioned mode."""
+        if not queue.is_fifo:
+            return
+        if (self.batch_size or 0) > _FIFO_BATCH_LIMIT:
+            raise ConfigError(
+                f"{where}.queue.batch_size ({self.batch_size}) is over {_FIFO_BATCH_LIMIT}, "
+                f"the most Lambda takes from FIFO queue {self.name!r}"
+            )
+        if self.batching_window_s:
+            raise ConfigError(
+                f"{where}.queue.batching_window_s does not apply to FIFO queue {self.name!r}"
+            )
 
     def _check_batching(self, where: str) -> None:
         if (self.batch_size or 0) > 10 and not self.batching_window_s:
@@ -268,11 +297,14 @@ class LambdaFunction(FunctionConfig, frozen=True, kw_only=True, forbid_unknown_f
         ``batching_window_s``; without a ``timeout_s`` nothing is derived.
 
         Raises:
-            ConfigError: When the queue's visibility timeout is under this
-                function's ``timeout_s``.
+            ConfigError: When the mapping exceeds FIFO limits or the queue's
+                visibility timeout is under this function's ``timeout_s``.
         """
         mapping = self.queue_mapping
-        if mapping is None or self.timeout_s is None:
+        if mapping is None:
+            return queue
+        mapping.check_queue_type(queue, f"{_SECTION}.{name}.trigger")
+        if self.timeout_s is None:
             return queue
         derived = _VISIBILITY_PER_TIMEOUT * self.timeout_s + (mapping.batching_window_s or 0)
         visibility = queue.visibility_timeout_s
@@ -323,14 +355,16 @@ class LambdaConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
         """*queues* as the declared functions consume them; a queue no function consumes, as given.
 
         Raises:
-            ConfigError: When a consumed queue declares a visibility timeout
-                under its function's ``timeout_s``.
+            ConfigError: When a mapping names an undeclared queue, exceeds FIFO
+                limits, or consumes a queue with insufficient visibility.
         """
         consumed = dict(queues)
         for name, function in self.functions.items():
             mapping = function.queue_mapping
-            if mapping is not None and mapping.name in consumed:
-                consumed[mapping.name] = function.consumed(consumed[mapping.name], name)
+            if mapping is None:
+                continue
+            queue = mapping.queue_in(consumed, f"{_SECTION}.{name}.trigger")
+            consumed[mapping.name] = function.consumed(queue, name)
         return consumed
 
     @classmethod

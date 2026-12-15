@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 import pytest
 import uvicorn
@@ -17,6 +18,87 @@ import yaml
 
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
 from tests.helpers.aws_island import FakeAwsIsland
+
+SRC = Path(__file__).resolve().parents[3] / "src"
+
+_SAFE_APP: dict[str, Any] = {
+    "name": "demo",
+    "rest": {
+        "docs_url": None,
+        "redoc_url": None,
+        "openapi_url": None,
+        "auth": {
+            "jwt": {
+                "secret_path": "${secrets:/demo/jwt}",
+                "audience": "demo-api",
+                "issuer": "demo-idp",
+            }
+        },
+    },
+}
+_UNAUTHENTICATED_APP: dict[str, Any] = {
+    "name": "demo",
+    "rest": {"docs_url": None, "redoc_url": None, "openapi_url": None},
+}
+
+_MISSING_WORKER_QUEUE = (
+    "lambda.functions.worker.trigger.queue.name must name the queue it consumes, "
+    "a key of sqs.queues (declared: alerts, jobs)"
+)
+
+
+class WriteConfig(Protocol):
+    def __call__(self, path: Path, document: dict[str, Any]) -> Path: ...
+
+
+class FreshLoom(Protocol):
+    def __call__(
+        self, *args: str, blocked: tuple[str, ...] = ()
+    ) -> subprocess.CompletedProcess[str]: ...
+
+
+@pytest.fixture
+def write_config() -> WriteConfig:
+    """Write a YAML configuration document to a path."""
+
+    def _write(path: Path, document: dict[str, Any]) -> Path:
+        path.write_text(yaml.safe_dump(document), encoding="utf-8")
+        return path
+
+    return _write
+
+
+@pytest.fixture
+def overlay_project(tmp_path: Path, write_config: WriteConfig) -> Path:
+    """A base without authentication that only the production overlay fixes."""
+    write_config(tmp_path / "base.yaml", {"app": _UNAUTHENTICATED_APP})
+    write_config(tmp_path / "production.yaml", {"app": _SAFE_APP})
+    return tmp_path
+
+
+@pytest.fixture
+def fresh_loom() -> FreshLoom:
+    """Run the CLI in a subprocess with optional dependencies blocked."""
+
+    def _run_cli(*args: str, blocked: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:
+        """Run ``loom`` in a clean interpreter, with *blocked* modules made unimportable."""
+        script = (
+            "import sys\n"
+            f"for name in {blocked!r}:\n"
+            "    sys.modules[name] = None\n"
+            f"sys.argv = ['loom', *{args!r}]\n"
+            "from loom.cli import main\n"
+            "main()\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "PYTHONPATH": str(SRC)},
+        )
+
+    return _run_cli
 
 
 @pytest.fixture

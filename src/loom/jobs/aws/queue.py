@@ -159,8 +159,8 @@ class QueueConfig(QueueAttributes, frozen=True, kw_only=True, forbid_unknown_fie
 
         Raises:
             ConfigError: When a ``discard`` queue declares a dead-letter
-                attribute, or ``dead_letter_retention_s`` is not over
-                ``message_retention_s``.
+                attribute, or a standard queue's ``dead_letter_retention_s`` is
+                under its ``message_retention_s``.
         """
         for key in _DEAD_LETTER_ATTRIBUTES:
             if getattr(self, key) is not None and not self._has_attribute(key):
@@ -169,15 +169,22 @@ class QueueConfig(QueueAttributes, frozen=True, kw_only=True, forbid_unknown_fie
                     "queue has no dead-letter queue, and max_attempts decides"
                 )
         kept, retained = self.dead_letter_retention_s, self.message_retention_s
-        if kept is not None and retained is not None and kept <= retained:
-            raise ConfigError(
-                f"{path}.dead_letter_retention_s ({kept}) must be over message_retention_s "
-                f"({retained}): a dead-lettered message keeps its age and would expire on arrival"
-            )
+        if self.is_fifo or kept is None or retained is None or kept >= retained:
+            return
+        raise ConfigError(
+            f"{path}.dead_letter_retention_s ({kept}) is under message_retention_s ({retained}): "
+            "on a standard queue a dead-lettered message keeps its age, and one older than "
+            "the dead-letter retention expires on arrival"
+        )
+
+    @property
+    def has_dead_letter_queue(self) -> bool:
+        """Whether an abandoned message goes to a dead-letter queue."""
+        return self.abandoned is AbandonedMessage.DEAD_LETTER
 
     def _has_attribute(self, key: str) -> bool:
         """Whether *key* applies to this queue: a dead-letter one only with a dead-letter queue."""
-        return self.abandoned is AbandonedMessage.DEAD_LETTER or key not in _DEAD_LETTER_ATTRIBUTES
+        return self.has_dead_letter_queue or key not in _DEAD_LETTER_ATTRIBUTES
 
     @property
     def is_fifo(self) -> bool:
