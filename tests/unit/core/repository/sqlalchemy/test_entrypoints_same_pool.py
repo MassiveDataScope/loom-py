@@ -15,7 +15,7 @@ from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.streaming.nodes._table import IntoTable
 from loom.streaming.nodes._table.config import resolve_sqlalchemy_table_config
-from tests.helpers.composition import composition_project, uow_factory
+from tests.helpers.composition import ExecutorCommits, composition_project
 from tests.helpers.persistence import build_backend, catalog_of
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
@@ -57,7 +57,7 @@ def _worker_manager(database: dict[str, Any]) -> SessionManager:
         ),
         app=AppConfig(name="worker"),
     )
-    factory: Any = uow_factory(project.compose(CeleryRuntime()))
+    factory: Any = ExecutorCommits.of(project.compose(CeleryRuntime())).uow_factory()
     return factory._session_manager
 
 

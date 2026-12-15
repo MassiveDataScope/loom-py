@@ -42,7 +42,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.http.fastapi.runtime import FastAPIRuntime
-from tests.helpers.composition import coordinator_of
+from tests.helpers.composition import ExecutorCommits
 from tests.integration.ai._agents_only_pkg import PINGS, PingUseCase
 
 _PACKAGE = "tests.integration.ai._agents_only_pkg"
@@ -237,4 +237,4 @@ class TestAgentsOnlyApp:
         assert executed == [PingUseCase]
         (engine,) = _EngineProvider.engines
         assert isinstance(engine.executor, UseCaseExecutor)
-        assert coordinator_of(engine.executor) is None
+        assert ExecutorCommits(engine.executor).coordinator is None

@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import Any
 
 import pytest
 
-from tests.helpers.composition import NO_DOCS, ProjectFactory, signed_cursors
+from tests.helpers.composition import NO_DOCS, ProjectFactory
 from tests.unit.http.doubles import JwtSection
 from tests.unit.http.fastapi.auth.doubles import UnresolvedClaimsProject
 
 
 @pytest.fixture
 def unresolved_claims_project(
-    tmp_path: Path,
+    signed_cursors: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
     jwt_section: JwtSection,
     fixture_project: ProjectFactory,
@@ -35,7 +35,7 @@ def unresolved_claims_project(
         )
         return fixture_project(
             rest={**NO_DOCS, "auth": {"jwt": jwt}},
-            settings=signed_cursors(tmp_path),
+            settings=signed_cursors,
             sections={"checks": {"silenced": list(silenced)}},
         )
 

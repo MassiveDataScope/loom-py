@@ -19,7 +19,6 @@ import pytest
 import yaml
 
 from loom.composition import AppConfig, Application, Project, Recipe
-from loom.core.checks import Scan
 from loom.core.config import ConfigContext, ConfigSection
 from loom.core.di.container import LoomContainer
 from loom.core.discovery.base import AppComponents
@@ -36,7 +35,6 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.abc import UnitOfWorkFactory
 from loom.testing.jobs import RecordingJobTransport
 from tests.helpers.call_counts import CallCounter
-from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory
 from tests.helpers.installed import environment_entry_points
 
 NO_DOCS: dict[str, Any] = {"docs_url": None, "redoc_url": None, "openapi_url": None}
@@ -85,24 +83,13 @@ def store_context(store: Mapping[str, object] | None = None, **sections: object)
     )
 
 
-def signed_cursors(directory: Path) -> dict[str, Any]:
-    """A ``stores.settings`` section signing cursors with a key mounted in *directory*."""
-    key = directory / "cursor.key"
+@pytest.fixture
+def signed_cursors(tmp_path: Path) -> dict[str, Any]:
+    """Provide a ``stores.settings`` section with a signing key on disk."""
+    key = tmp_path / "cursor.key"
     key.write_text(base64.b64encode(secrets.token_bytes(32)).decode(), encoding="utf-8")
     keys = {"k1": {"path": str(key)}}
     return {"cursors": {"signing": "signed", "current_key_id": "k1", "keys": keys}}
-
-
-def rest_check_ids(
-    deploy_report: DeployReportFactory,
-    app: dict[str, Any],
-    *,
-    scan: Scan = EMPTY_SCAN,
-    **sections: Any,
-) -> list[str]:
-    """The ids of the ``loom.rest.*`` deploy checks an ``app`` section, beside *sections*, fails."""
-    report = deploy_report(ConfigContext.from_dict({"app": app, **sections}), scan=scan)
-    return [result.id for result in report.results if result.id.startswith("loom.rest.")]
 
 
 _MODULE_PREFIX = "loom_config_fixture_app"
@@ -401,18 +388,27 @@ class WithOverrides:
         return self._adapter.mount(application)
 
 
-def coordinator_of(executor: UseCaseExecutor) -> Any:
-    """The coordinator *executor* opens a top-level writer's scope over, if any."""
-    top_level = executor._boundaries._top_level  # noqa: SLF001
-    return getattr(top_level, "coordinator", None)
+class ExecutorCommits:
+    """Inspect an executor's commit coordinator and its unit-of-work factories."""
 
+    def __init__(self, executor: UseCaseExecutor) -> None:
+        self._executor = executor
 
-def uow_factory(
-    application: Application, key: StoreKey = DEFAULT_STORE
-) -> UnitOfWorkFactory | None:
-    """The unit-of-work factory *application* runs store *key*'s executions with, if any."""
-    coordinator = coordinator_of(application.kernel.executor)
-    return None if coordinator is None else coordinator._factories.get(key)  # noqa: SLF001
+    @classmethod
+    def of(cls, application: Application) -> ExecutorCommits:
+        """Inspect the executor that runs the application's use cases."""
+        return cls(application.kernel.executor)
+
+    @property
+    def coordinator(self) -> Any:
+        """Return the coordinator for top-level writes, if configured."""
+        top_level = self._executor._boundaries._top_level  # noqa: SLF001
+        return getattr(top_level, "coordinator", None)
+
+    def uow_factory(self, key: StoreKey = DEFAULT_STORE) -> UnitOfWorkFactory | None:
+        """Return the factory for the given store, if configured."""
+        coordinator = self.coordinator
+        return None if coordinator is None else coordinator._factories.get(key)  # noqa: SLF001
 
 
 @dataclass(frozen=True, slots=True)
@@ -453,27 +449,27 @@ def executors() -> Iterator[list[object]]:
         yield calls.receivers
 
 
+class ApplicationOpenings:
+    """Record application openings and closings through the original context manager."""
+
+    def __init__(self, running: Callable[..., Any], events: list[str]) -> None:
+        self._running = running
+        self.events = events
+
+    @asynccontextmanager
+    async def __call__(self, application: Application, **kwargs: Any) -> AsyncIterator[Application]:
+        self.events.append("open")
+        async with self._running(application, **kwargs) as opened:
+            yield opened
+        self.events.append("close")
+
+
 @pytest.fixture
 def application_openings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record ``"open"`` and ``"close"`` each time an :class:`Application` runs."""
-    events: list[str] = []
-    monkeypatch.setattr(
-        Application, "running", partialmethod(_recorded_running, Application.running, events)
-    )
-    return events
-
-
-@asynccontextmanager
-async def _recorded_running(
-    application: Application,
-    running: Callable[..., Any],
-    events: list[str],
-    **kwargs: Any,
-) -> AsyncIterator[Application]:
-    events.append("open")
-    async with running(application, **kwargs) as opened:
-        yield opened
-    events.append("close")
+    openings = ApplicationOpenings(Application.running, [])
+    monkeypatch.setattr(Application, "running", partialmethod(openings))
+    return openings.events
 
 
 def application_of(*resources: Resource, jobs: JobService | None = None) -> Application:

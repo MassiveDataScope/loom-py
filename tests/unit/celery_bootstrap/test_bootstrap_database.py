@@ -12,7 +12,7 @@ from loom.celery.runtime import CeleryRuntime  # noqa: E402
 from loom.composition import AppConfig  # noqa: E402
 from loom.core.config import ConfigContext, ConfigError  # noqa: E402
 from loom.core.stores.uow.abc import UnitOfWorkFactory  # noqa: E402
-from tests.helpers.composition import composition_project, uow_factory  # noqa: E402
+from tests.helpers.composition import ExecutorCommits, composition_project  # noqa: E402
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 
@@ -25,7 +25,7 @@ def _resolve_uow_factory(config: dict[str, Any]) -> UnitOfWorkFactory | None:
         ),
         app=AppConfig(name="worker"),
     )
-    return uow_factory(project.compose(CeleryRuntime()))
+    return ExecutorCommits.of(project.compose(CeleryRuntime())).uow_factory()
 
 
 def _pool(config: dict[str, Any]) -> Any:

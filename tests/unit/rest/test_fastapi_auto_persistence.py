@@ -35,9 +35,9 @@ from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 from tests.helpers.composition import (
     SQLITE_STORE,
     UUID4_ID_FIELD,
+    ExecutorCommits,
     composition_project,
     dynamodb_store,
-    uow_factory,
     write_project,
 )
 
@@ -87,7 +87,7 @@ class TestBackendSelection:
     ) -> None:
         app = discovery_project(store, _MANUAL_INTERFACE).compose(FastAPIRuntime())
 
-        assert isinstance(uow_factory(app), factory_type)
+        assert isinstance(ExecutorCommits.of(app).uow_factory(), factory_type)
 
     def test_unknown_backend_lists_registered_names(self, tmp_path: Path) -> None:
         config_path = write_project(
@@ -227,7 +227,7 @@ class TestBuildBootstrapModelRules:
 
         assert app.discovered.models == ()
         assert app.kernel is not None
-        assert uow_factory(app) is not None
+        assert ExecutorCommits.of(app).uow_factory() is not None
         empty = next(r for r in caplog.records if r.msg == SqlalchemyEvent.NO_MODELS_DISCOVERED)
         assert empty.__dict__[StoresKey.STORE] == "default"
 

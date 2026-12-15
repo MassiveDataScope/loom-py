@@ -34,10 +34,10 @@ from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.stores.mongo.uow import MongoSessions
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.composition import (
+    ExecutorCommits,
     ProjectFactory,
     WithOverrides,
     composition_project,
-    uow_factory,
 )
 
 _RESERVED: list[BindingKey] = [
@@ -133,6 +133,6 @@ class TestCallerOverrides:
         container = application.kernel.container
 
         manager = container.resolve(SessionManager)
-        factory: Any = uow_factory(application)
+        factory: Any = ExecutorCommits.of(application).uow_factory()
         assert factory._session_manager is manager
         assert container.resolve(RepositoryBuilder).session_manager is manager
