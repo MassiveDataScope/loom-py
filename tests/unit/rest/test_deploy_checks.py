@@ -190,7 +190,7 @@ class TestMetricsExposureCheck:
             ),
         ],
     )
-    def test_written_metrics_settings(
+    def test_metrics_are_reported_unless_disabled_or_private(
         self, rest_check_ids: RestCheckIds, prometheus: dict[str, Any], expected: list[str]
     ) -> None:
         findings = rest_check_ids(
