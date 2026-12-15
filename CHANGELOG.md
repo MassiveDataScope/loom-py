@@ -1347,6 +1347,16 @@
 
 ## ✨ Features
 
+- **repository:** `create_many(on_conflict=OnConflict.IGNORE_BUSINESS_KEY)`
+  inserts each row unless a row with the same `__business_key__` is stored or
+  came earlier in the batch, which is skipped; only the inserted rows come
+  back, in input order. A primary key that exists under another business key
+  raises `Conflict` and nothing is written. SQLAlchemy writes `INSERT ... ON
+  CONFLICT (<business key>) DO NOTHING` on PostgreSQL and SQLite; the
+  in-memory repository applies the same rule. A model without a business key,
+  and DynamoDB and Mongo, which do not enforce one, refuse it with
+  `UnsupportedQuery` before any write. `IGNORE` still skips by primary key
+  only.
 - **serverless:** A function of `lambda.functions` declares, beside its
   `trigger`, `memory_mb` (128–10240), `timeout_s` (1–1800), `architecture`
   (`arm64`, `x86_64`), `ephemeral_storage_mb` (512–10240) and

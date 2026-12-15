@@ -592,6 +592,7 @@ def case(pg_admin_uri: str, ephemeral_cursor_codec: CursorCodec) -> BackendCase:
         capabilities=frozenset({Creatable, BulkCreatable, Readable, Updatable}),
         transactions=True,
         composite_keys=True,
+        enforces_unique=True,
         unit_of_work=lambda repo: SQLAlchemyUnitOfWork(repo.session_manager),
     )
 

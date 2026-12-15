@@ -285,12 +285,19 @@ persists a sequence and returns the entities in input order. With
 `OnConflict.ERROR` a primary key that already exists raises `Conflict`; with
 `OnConflict.IGNORE` the rows whose primary key exists are skipped and only the
 inserted rows come back, so the length of the result is the number inserted.
-Any other constraint violation still raises `Conflict`.
+`OnConflict.IGNORE_BUSINESS_KEY` skips instead the rows whose
+`__business_key__` already exists or repeats an earlier row of the batch (the
+first one wins); a primary key that exists under another business key raises
+`Conflict` and nothing is written. It is refused with `UnsupportedQuery` before
+any write when the model declares no business key, and by DynamoDB and Mongo,
+which do not enforce one. Any other constraint violation still raises
+`Conflict`.
 
 - SQLAlchemy writes multi-row `INSERT ... RETURNING` statements, as many rows
   per statement as the dialect's `insertmanyvalues_max_parameters` allows, all
   in one transaction. `IGNORE` adds `ON CONFLICT (<primary key>) DO NOTHING`
-  and is refused with `UnsupportedQuery` on a dialect other than
+  and `IGNORE_BUSINESS_KEY` `ON CONFLICT (<business key>) DO NOTHING`; both
+  are refused with `UnsupportedQuery` on a dialect other than
   PostgreSQL and SQLite, or on a dialect without `RETURNING`. SQLAlchemy
   sends one `DEFAULT VALUES` insert per all-default row.
 - Mongo writes one `insert_many`: ordered with a compensating delete for

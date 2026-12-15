@@ -52,6 +52,7 @@ from ._doubles import (
     _OffsetRow,
     _Pass,
     _Row,
+    _Seat,
     _Slot,
     _Stores,
     _Swatch,
@@ -433,6 +434,20 @@ async def asset_repository(
         session_manager=manager,
         model=_Asset,
         cursor_codec=ephemeral_cursor_codec,
+    )
+
+
+@pytest.fixture
+async def seat_session_manager(sqlite_manager_for: SessionManagerFactory) -> SessionManager:
+    return await sqlite_manager_for(_Seat)
+
+
+@pytest.fixture
+def seat_repository(
+    seat_session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> SQLAlchemyRepository[_Seat, int]:
+    return SQLAlchemyRepository(
+        session_manager=seat_session_manager, model=_Seat, cursor_codec=ephemeral_cursor_codec
     )
 
 

@@ -27,6 +27,7 @@ from loom.core.model import (
     String,
 )
 from loom.core.model.enums import Cardinality
+from loom.core.model.keys import BusinessKey
 from loom.core.model.relation import RelationField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.elevation import ScopedElevationSink
@@ -56,6 +57,15 @@ class _Item(BaseModel):
     note: str | None = ColumnField(nullable=True, default=None)
     token: str = ColumnField(length=32, default=_next_token)
     created_at: datetime = ColumnField(server_default=ServerDefault.NOW)
+
+
+class _Seat(BaseModel):
+    __tablename__ = "bulk_seats"
+    __business_key__ = BusinessKey("venue", "number")
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    venue: str = ColumnField(length=32)
+    number: int = ColumnField()
 
 
 class _Asset(BaseModel):

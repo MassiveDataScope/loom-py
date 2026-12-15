@@ -76,10 +76,11 @@ class Creatable(Protocol[ModelT]):
 
 
 class OnConflict(StrEnum):
-    """What ``create_many`` does with a row whose primary key already exists."""
+    """What ``create_many`` does with a row that repeats a stored key."""
 
     ERROR = "error"
     IGNORE = "ignore"
+    IGNORE_BUSINESS_KEY = "ignore_business_key"
 
 
 class BulkCreatable(Protocol[ModelT]):
@@ -101,16 +102,25 @@ class BulkCreatable(Protocol[ModelT]):
                 already exists raises ``Conflict`` and nothing is persisted,
                 up to the backend's transaction limit (DynamoDB: 100 items
                 per chunk, earlier chunks stay written). ``IGNORE`` skips the
-                rows whose primary key already exists.
+                rows whose primary key already exists. ``IGNORE_BUSINESS_KEY``
+                skips the rows whose ``__business_key__`` already exists or
+                repeats an earlier row of the batch (the first one wins); a
+                primary key that already exists under another business key
+                raises ``Conflict`` as with ``ERROR``. Only stores that enforce
+                the business key with a unique constraint support it: the SQL
+                stores and the in-memory repository.
 
         Returns:
             With ``ERROR``, every persisted entity in input order. With
-            ``IGNORE``, only the inserted entities, in input order; its length
-            is the number of rows inserted.
+            ``IGNORE`` or ``IGNORE_BUSINESS_KEY``, only the inserted entities,
+            in input order; its length is the number of rows inserted.
 
         Raises:
             Conflict: With ``ERROR``, on a primary key that already exists;
-                with either mode, on any other constraint violation.
+                with any mode, on any other constraint violation.
+            UnsupportedQuery: With ``IGNORE_BUSINESS_KEY``, before any write,
+                when the model declares no ``__business_key__`` or the store
+                does not enforce one (DynamoDB, MongoDB).
         """
         ...
 

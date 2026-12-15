@@ -118,7 +118,12 @@ them when it is built, so `José` written in either form is one row with one sto
 ## Uniqueness, store by store
 
 - **SQLAlchemy**: a `UNIQUE` constraint over the business key, with or without a derived id.
-  `create_many(on_conflict=IGNORE)` skips the rows whose business key exists.
+  `create_many(on_conflict=IGNORE)` skips the rows whose primary key exists; a business key
+  that exists under another id still raises `Conflict`. `create_many(on_conflict=IGNORE_BUSINESS_KEY)`
+  skips the rows whose business key exists or repeats earlier in the batch, with
+  `ON CONFLICT (<business key>) DO NOTHING`; a primary key that exists under another business
+  key raises `Conflict`. The in-memory repository behaves the same; Mongo and DynamoDB refuse
+  `IGNORE_BUSINESS_KEY`.
 - **Mongo**: loom does not manage indexes. Create a unique index over the business key fields
   yourself; a derived id is already unique through `_id`.
 - **DynamoDB**: only the primary key is unique, so a `BusinessKey` without a derived key is
