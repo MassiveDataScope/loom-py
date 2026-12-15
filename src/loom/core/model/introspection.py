@@ -205,7 +205,10 @@ class ModelKeys:
             InvalidType: If the declaration is not a ``BusinessKey``.
             InvalidValue: If it names an unknown or nullable field, or one whose
                 type has no canonical form.
+            ConfigError: If it names a field the store fills.
         """
+        from loom.core.config.errors import ConfigError
+
         key = getattr(model, "__business_key__", None)
         if key is None:
             return None
@@ -217,6 +220,15 @@ class ModelKeys:
             info = known.get(name)
             if info is None:
                 raise InvalidValue(f"{prefix} names unknown column {name!r}")
+            if info.field.is_store_filled:
+                raise ConfigError(
+                    f"{model.__name__}.{name} is in __business_key__, but the store fills it "
+                    "(server_default, server_onupdate or autoincrement), so the key is unknown "
+                    "until the row is stored; let the application set it: "
+                    "ColumnField(default=<function returning the value>), or a field the "
+                    "command gives, such as observed_at; a UNIQUE that includes it is "
+                    "__unique__, not __business_key__"
+                )
             if info.field.nullable:
                 raise InvalidValue(f"{prefix} field {name!r} is nullable; a business key never is")
             if not is_canonical_type(info.python_type):
@@ -253,7 +265,7 @@ class ModelKeys:
             InvalidValue: If ``derived=`` is declared in ``Annotated``,
                 is not on the single primary-key field, the model declares no
                 ``__business_key__``, or the key contains a derived field.
-            ConfigError: If a key field is set by the store after the insert.
+            ConfigError: If a business-key field is filled by the store.
         """
         declaration = ModelDeclaration(model)
         columns = declaration.column_fields
@@ -269,9 +281,6 @@ class ModelKeys:
         if not derived:
             ModelKeys.business_key(model)
             return None
-        declared = getattr(model, "__business_key__", None)
-        if isinstance(declared, BusinessKey):
-            ModelKeys._refuse_server_set_fields(model, declared)
         key = ModelKeys.business_key(model)
         prefix = f"{model.__name__}: derived key"
         primary_key = declaration.primary_key
@@ -303,26 +312,6 @@ class ModelKeys:
                 for field in ordered[1:]
             ),
         )
-
-    @staticmethod
-    def _refuse_server_set_fields(model: type, key: BusinessKey) -> None:
-        """Refuse business-key fields that the store sets after the insert."""
-        from loom.core.config.errors import ConfigError
-
-        fields = ModelDeclaration(model).column_fields
-        for name in key.fields:
-            info = fields.get(name)
-            if info is None:
-                continue
-            field = info.field
-            if not field.is_store_filled:
-                continue
-            raise ConfigError(
-                f"{model.__name__}.{name} is in the business key of a derived id, but the store "
-                "sets it after the insert (server_default, server_onupdate or autoincrement), "
-                "so it cannot feed the key; use a business-time field the application sets, "
-                "such as observed_at, not created_at or updated_at"
-            )
 
     @staticmethod
     def verify(model: type, rows: Iterable[Mapping[str, Any]]) -> tuple[KeyMismatch, ...]:

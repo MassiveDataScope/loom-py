@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -814,46 +815,42 @@ class TestModelStoresTheTextItHashes:
         assert AcmePlainListing(id="1", portal=_NFD_JOSE).portal == _NFD_JOSE
 
 
-def _derived_with(**fields: Any) -> type[BaseModel]:
-    return _model(
-        __annotations__={
-            "id": str,
-            **{name: annotation for name, (annotation, _) in fields.items()},
-        },
-        id=ColumnField(primary_key=True, derived=SHA256),
-        __business_key__=BusinessKey(*fields),
-        **{name: spec for name, (_, spec) in fields.items()},
-    )
-
-
 class TestServerSetKeyFields:
+    @pytest.mark.parametrize(
+        ("key_hash", "check"),
+        [(SHA256, ModelKeys.derived_key), (None, ModelKeys.business_key)],
+        ids=["derived-id", "supplied-id"],
+    )
     @pytest.mark.parametrize(
         ("annotation", "spec"),
         [
             (datetime, CreatedAtField()),
             (datetime | None, CreatedAtField()),
             (datetime, UpdatedAtField()),
+            (datetime, ColumnField(server_onupdate=ServerOnUpdate.NOW)),
             (str, ColumnField(server_default=ServerDefault.UUID4)),
         ],
-        ids=["created_at", "optional-created_at", "updated_at", "server-default"],
+        ids=["created_at", "nullable-created_at", "updated_at", "on-update", "server-default"],
     )
-    def test_a_field_the_store_sets_after_the_insert_cannot_feed_the_key(
-        self, annotation: type, spec: Any
+    def test_a_store_filled_field_cannot_feed_the_key(
+        self, annotation: Any, spec: Any, key_hash: KeyHash | None, check: Callable[[type], object]
     ) -> None:
-        model = _derived_with(stamp=(annotation, spec))
+        model = _model(
+            __annotations__={"id": str, "stamp": annotation},
+            id=ColumnField(primary_key=True, derived=key_hash),
+            stamp=spec,
+            __business_key__=BusinessKey("stamp"),
+        )
+        message = (
+            "AcmeDraft.stamp is in __business_key__, but the store fills it (server_default, "
+            "server_onupdate or autoincrement), so the key is unknown until the row is stored; "
+            "let the application set it: ColumnField(default=<function returning the value>), "
+            "or a field the command gives, such as observed_at; "
+            "a UNIQUE that includes it is __unique__, not __business_key__"
+        )
 
-        with pytest.raises(ConfigError, match=r"AcmeDraft\.stamp .*observed_at"):
-            ModelKeys.derived_key(model)
+        with pytest.raises(ConfigError, match=f"^{re.escape(message)}$"):
+            check(model)
 
     def test_a_business_time_field_the_application_sets_is_accepted(self) -> None:
         assert ModelKeys.derived_key(AcmeObserved) is not None
-
-    def test_a_model_that_does_not_derive_may_key_on_such_a_field(self) -> None:
-        model = _model(
-            __annotations__={"id": int, "stamp": datetime},
-            id=ColumnField(primary_key=True),
-            stamp=CreatedAtField(),
-            __business_key__=BusinessKey("stamp"),
-        )
-
-        assert ModelKeys.business_key(model) is not None
