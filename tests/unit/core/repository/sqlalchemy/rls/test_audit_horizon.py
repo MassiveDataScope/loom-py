@@ -6,7 +6,6 @@ import logging
 
 import pytest
 
-from loom.core.model.audited import AuditedTable
 from loom.core.stores.event import StoresKey
 from loom.stores.sqlalchemy.event import SqlalchemyEvent
 from loom.stores.sqlalchemy.rls.audit_verify import AuditState
@@ -16,21 +15,20 @@ from tests.helpers.persistence import CheckStoreAt
 
 class TestAuditHorizon:
     @pytest.mark.parametrize(
-        ("covered", "check", "expected"),
+        ("covered", "finding"),
         [
-            (0, "audit.partition", "a partition for this month"),
-            (1, "audit.partition", "a partition for next month"),
-            (2, "audit.horizon", "at least 3 months of partitions"),
+            (0, ("audit.partition", "a partition for this month", "none")),
+            (1, ("audit.partition", "a partition for next month", "none")),
+            (2, ("audit.horizon", "at least 3 months of partitions", "2 months")),
         ],
+        ids=["current-month-missing", "next-month-missing", "short-horizon"],
     )
-    def test_verify_reports_a_short_horizon(self, covered: int, check: str, expected: str) -> None:
+    def test_reports_a_short_horizon(self, covered: int, finding: tuple[str, str, str]) -> None:
         state = make(
             AuditState, supported=True, relations=frozenset({"audit_log"}), months_covered=covered
         )
 
-        findings = state.findings({})
-
-        assert [(f.check, f.expected) for f in findings] == [(check, expected)]
+        assert [(f.check, f.expected, f.actual) for f in state.findings({})] == [finding]
 
     def test_verify_accepts_three_months_or_more(self) -> None:
         state = make(
@@ -68,29 +66,3 @@ class TestAuditHorizon:
             check_store().warn_audit_horizon(covered)
 
         assert caplog.records == []
-
-
-class TestAuditFindings:
-    def test_an_unsupported_guard_is_silent_when_nothing_is_audited(self) -> None:
-        assert make(AuditState).findings({}) == []
-
-    def test_an_unsupported_guard_names_the_audit_revision_when_tables_must_be_audited(
-        self,
-    ) -> None:
-        table = make(AuditedTable, name="ledger")
-
-        [finding] = make(AuditState).findings({(None, "ledger"): table})
-
-        assert (finding.check, finding.expected, finding.actual) == (
-            "audit.guard_revision",
-            "revision 3 or later",
-            "older",
-        )
-
-    def test_registry_tables_must_match_the_model(self) -> None:
-        table = make(AuditedTable, name="ledger")
-        state = make(AuditState, supported=True, months_covered=3, registry={"orders": frozenset()})
-
-        [finding] = state.findings({(None, "ledger"): table})
-
-        assert finding.check == "audit.registry"

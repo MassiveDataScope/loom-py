@@ -32,7 +32,7 @@ from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.privilege import READ_WRITE, Privilege
 from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls.audit_verify import audit_privilege_findings
+from loom.stores.sqlalchemy.rls.audit_verify import SchemaPrivileges
 from loom.stores.sqlalchemy.rls.config import BYPASS_VERSION_PRIVILEGES, BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Acl, Finding
 from loom.stores.sqlalchemy.rls.findings import diff as _diff
@@ -130,7 +130,7 @@ async def verify(url: str, schema: StoreSchema) -> Report:
         acl, sequences = await _acl(connection, bootstrap.schema)
         findings += _group_privileges(acl, schema.scoped, bootstrap)
         findings += await _sequence_usage(connection, acl, schema.scoped, bootstrap)
-        findings += audit_privilege_findings(acl, audit, bootstrap)
+        findings += SchemaPrivileges(acl, bootstrap).audit_findings(audit)
         findings += _bypass_privileges(acl, sequences, bootstrap, audit.relations)
         findings += _global_privileges(acl, schema, bootstrap)
         findings += await _global_parent_findings(connection, acl, schema.scoped, bootstrap)

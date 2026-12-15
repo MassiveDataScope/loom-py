@@ -469,9 +469,9 @@ class AuditLog:
         """Read the audit log's relations, registry, partition coverage and expired partitions."""
         from loom.stores.sqlalchemy.rls.audit_verify import AuditState
 
-        in_schema = {_SCHEMA_PARAM: self._named_schema}
         if not (await self.connection.execute(_AUDIT_SUPPORTED, {"guard": guard})).scalar():
             return AuditState()
+        in_schema = {_SCHEMA_PARAM: self.schema}
         relations = list(await self.connection.execute(_AUDIT_RELATIONS, in_schema))
         registry = await self.connection.execute(_AUDIT_REGISTRY, in_schema)
         expired = await self.connection.execute(_EXPIRED)
@@ -486,7 +486,7 @@ class AuditLog:
 
     async def shape_findings(self) -> list[Finding]:
         """The audit log's columns, constraints and indexes are the pinned ones."""
-        parameters = {_SCHEMA_PARAM: self._named_schema}
+        parameters = {_SCHEMA_PARAM: self.schema}
         shape = await self.connection.execute(_AUDIT_SHAPE, parameters)
         lines = [str(row.line) for row in shape]
         return [

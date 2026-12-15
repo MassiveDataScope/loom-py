@@ -99,19 +99,24 @@ def _registry_findings(
     return findings
 
 
-def audit_privilege_findings(
-    acl: Acl, state: AuditState, bootstrap: BootstrapConfig
-) -> list[Finding]:
-    """The log and its partitions grant SELECT to the auditor alone; its sequence grants nothing."""
-    reader = {f"{bootstrap.auditor_role}:SELECT"}
-    findings: list[Finding] = []
-    for relname in sorted(state.relations):
-        wanted = set() if relname in state.sequences else reader
-        held = {
-            f"{grantee}:{privilege}"
-            for grantee, privileges in acl.get(relname, {}).items()
-            for privilege in privileges
-        }
-        if held != wanted:
-            findings.append(diff(relname, "audit.privileges", relname, wanted, held))
-    return findings
+@dataclass(frozen=True, slots=True)
+class SchemaPrivileges:
+    """Compare the schema's granted privileges with its bootstrap configuration."""
+
+    acl: Acl
+    bootstrap: BootstrapConfig
+
+    def audit_findings(self, state: AuditState) -> list[Finding]:
+        """Only the auditor reads the log and its partitions; its sequence grants nothing."""
+        reader = {f"{self.bootstrap.auditor_role}:SELECT"}
+        findings: list[Finding] = []
+        for relname in sorted(state.relations):
+            wanted = set() if relname in state.sequences else reader
+            held = {
+                f"{grantee}:{privilege}"
+                for grantee, privileges in self.acl.get(relname, {}).items()
+                for privilege in privileges
+            }
+            if held != wanted:
+                findings.append(diff(relname, "audit.privileges", relname, wanted, held))
+        return findings

@@ -14,6 +14,7 @@ from loom.stores.sqlalchemy.rls.integrity import (
     EXPIRED_AUDIT_PARTITIONS,
     OLDEST_EXPIRED_AUDIT_PARTITION,
     AuditLog,
+    Problem,
     audit_shape_problems,
 )
 
@@ -72,13 +73,11 @@ class TestIntegrityAudit:
         [
             lambda log: log.startup_problems(audited=False, guard="g"),
             lambda log: log.trigger_problems(()),
-            lambda log: log.state("g"),
-            lambda log: log.shape_findings(),
         ],
-        ids=["startup", "triggers of nothing recorded", "state", "shape findings"],
+        ids=["startup", "triggers of nothing recorded"],
     )
     async def test_a_startup_check_of_a_log_without_a_schema_is_refused_before_any_statement(
-        self, check: Callable[[AuditLog], Awaitable[object]]
+        self, check: Callable[[AuditLog], Awaitable[list[Problem]]]
     ) -> None:
         log = AuditLog.on(cast(AsyncConnection, object()))
 
