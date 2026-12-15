@@ -7,6 +7,7 @@ import logging
 from collections.abc import AsyncGenerator, Callable, Sequence
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any, ClassVar, ParamSpec, TypeVar
 
 from loom.core.concurrency import run_in_executor
@@ -112,9 +113,10 @@ class DynamoDBStorePlugin:
         )
         client = context.aws.client("dynamodb", dynamo_cfg)
         executor = _ReopenableThreads(dynamo_cfg.pool.size)
+        binding = _DynamoDBStoreBinding(client, dynamo_cfg.table, executor)
         return StoreWiring(
             uow_factory=DynamoDBUnitOfWorkFactory(),
-            prepare_models=_prepare_models,
+            prepare_models=self._prepare_models,
             repo_registration_module=build_dynamodb_repository_registration_module(
                 client,
                 dynamo_cfg.table,
@@ -123,15 +125,15 @@ class DynamoDBStorePlugin:
                 repository_type=self.repository_type,
                 executor=executor,
             ),
-            lifespan_init=lambda: _lifespan(executor),
-            readiness=lambda: _readiness(client, dynamo_cfg.table, executor),
+            lifespan_init=binding.lifespan,
+            readiness=binding.readiness,
         )
 
-
-def _prepare_models(models: Sequence[type[BaseModel]]) -> None:
-    """Reject, naming the model, any business key DynamoDB cannot keep unique."""
-    for model in models:
-        ModelKeys.require_hashed_business_key(model, backend="DynamoDB")
+    @staticmethod
+    def _prepare_models(models: Sequence[type[BaseModel]]) -> None:
+        """Reject, naming the model, any business key DynamoDB cannot keep unique."""
+        for model in models:
+            ModelKeys.require_hashed_business_key(model, backend="DynamoDB")
 
 
 class _ReopenableThreads(Executor):
@@ -157,34 +159,44 @@ class _ReopenableThreads(Executor):
         self._pool.shutdown(wait, cancel_futures=cancel_futures)
 
 
-@asynccontextmanager
-async def _lifespan(executor: _ReopenableThreads) -> AsyncGenerator[None]:
-    executor.reopen()
-    try:
-        yield
-    finally:
-        await asyncio.to_thread(executor.shutdown)
+@dataclass(frozen=True, slots=True)
+class _DynamoDBStoreBinding:
+    """Own the client, table and thread pool shared by one build's store callbacks."""
 
+    client: Any
+    table: str
+    executor: _ReopenableThreads
 
-async def _readiness(client: Any, table: str, executor: Executor) -> bool:
-    """Probe the configured table with ``DescribeTable``.
+    @asynccontextmanager
+    async def lifespan(self) -> AsyncGenerator[None]:
+        """Reopen the thread pool for this lifespan and shut it down when the lifespan ends."""
+        self.executor.reopen()
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(self.executor.shutdown)
 
-    Ready when the table is ``ACTIVE`` or ``UPDATING`` (a table serves reads
-    and writes during an index backfill). Any failure is logged with its
-    traceback and reported as not ready: the probe exists to be answered,
-    never to raise.
-    """
-    try:
-        response = await run_in_executor(executor, client.describe_table, TableName=table)
-        status = response["Table"]["TableStatus"]
-    except Exception:
-        _logger.warning(
-            DynamodbEvent.READINESS_PROBE_FAILED,
-            extra={DynamodbKey.TABLE: table},
-            exc_info=True,
-        )
-        return False
-    return status in _READY_TABLE_STATUSES
+    async def readiness(self) -> bool:
+        """Probe the configured table with ``DescribeTable``.
+
+        Ready when the table is ``ACTIVE`` or ``UPDATING`` (a table serves reads
+        and writes during an index backfill). Any failure is logged with its
+        traceback and reported as not ready: the probe exists to be answered,
+        never to raise.
+        """
+        try:
+            response = await run_in_executor(
+                self.executor, self.client.describe_table, TableName=self.table
+            )
+            status = response["Table"]["TableStatus"]
+        except Exception:
+            _logger.warning(
+                DynamodbEvent.READINESS_PROBE_FAILED,
+                extra={DynamodbKey.TABLE: self.table},
+                exc_info=True,
+            )
+            return False
+        return status in _READY_TABLE_STATUSES
 
 
 __all__ = ["DynamoDBStorePlugin", "DynamoDBRepositoryConfig"]
