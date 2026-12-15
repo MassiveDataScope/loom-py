@@ -9,7 +9,7 @@ importable without the driver.
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from typing import Any, ClassVar, Literal
 
@@ -19,10 +19,9 @@ from pymongo import AsyncMongoClient
 from loom.connections.mongo.client import build_async_mongo_client
 from loom.core.config import ConfigContext
 from loom.core.connections.mongo import MongoConnection, MongoPool
-from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ModelKeys
 from loom.core.model.types import NonNegativeInt, PositiveInt
-from loom.core.stores.catalog import StoreCapabilities, StoreKey, StoreSpec, store_binding
+from loom.core.stores.catalog import StoreCapabilities, StoreKey, StoreSpec
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.plugin import StoreWiring
 from loom.core.stores.profile import PoolDefaults, RuntimeProfile, StorePluginContext
@@ -32,7 +31,7 @@ from loom.stores.mongo.ids import (
     ObjectIdPolicy,
     Uuid4IdPolicy,
 )
-from loom.stores.mongo.registry import build_mongo_repository_registration_module
+from loom.stores.mongo.registry import MongoRepositoryBuilder
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 
@@ -131,19 +130,18 @@ class MongoStorePlugin:
             maxIdleTimeMS=pool.recycle_s * 1000,
         )
         binding = _MongoStoreBinding(client, spec.key)
+        uow_factory = binding.unit_of_work_factory(mongo_cfg)
+        builder = MongoRepositoryBuilder(
+            database=client[mongo_cfg.database],
+            collections=mongo_cfg.collections,
+            id_policy=_ID_POLICIES[mongo_cfg.id](),
+            sessions=binding.sessions,
+            cursor_codec=cursor_codec,
+        )
         return StoreWiring(
-            uow_factory=binding.unit_of_work_factory(mongo_cfg),
-            repo_registration_module=binding.with_sessions(
-                build_mongo_repository_registration_module(
-                    client[mongo_cfg.database],
-                    models,
-                    collections=mongo_cfg.collections,
-                    id_policy=_ID_POLICIES[mongo_cfg.id](),
-                    session_provider=binding.sessions,
-                    cursor_codec=cursor_codec,
-                    store=spec.key,
-                    repository_type=self.repository_type,
-                )
+            uow_factory=uow_factory,
+            repo_registration_module=builder.registration_module(
+                models, repository_type=self.repository_type
             ),
             lifespan_init=binding.lifespan,
             prepare_models=self._prepare_models,
@@ -172,19 +170,6 @@ class _MongoStoreBinding:
         if config.transactions:
             return MongoUnitOfWorkFactory.transactional(self._client, self.sessions.store)
         return MongoUnitOfWorkFactory.without_transactions()
-
-    def with_sessions(
-        self, module: Callable[[LoomContainer], None]
-    ) -> Callable[[LoomContainer], None]:
-        """Register the store's :class:`MongoSessions` next to its repositories."""
-
-        def register(container: LoomContainer) -> None:
-            module(container)
-            container.register_instance(
-                store_binding(MongoSessions, self.sessions.store), self.sessions
-            )
-
-        return register
 
     async def readiness(self) -> bool:
         """Probe the server with ``ping``.
