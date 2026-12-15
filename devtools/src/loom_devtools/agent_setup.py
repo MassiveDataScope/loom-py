@@ -75,21 +75,27 @@ class AgentSetup:
         return self.project_dir / ".claude" / "skills" / "loom-kernel" / "SKILL.md"
 
     def preview(self, *, with_skill: bool) -> str:
-        """What :meth:`write` writes, without reading or writing any file."""
+        """What :meth:`write` writes, and where, without reading or writing any file.
+
+        Raises:
+            AgentSetupError: a file is a link to nothing or leads out of the project.
+        """
         sections = [
-            f"{self.mcp_json}, entry mcpServers.loom:\n{json.dumps(LOOM_SERVER, indent=2)}\n",
-            f"{self.agents_md}, block:\n{self._marked_block()}\n",
+            f"{self._file(self.mcp_json)}, entry mcpServers.loom:\n"
+            f"{json.dumps(LOOM_SERVER, indent=2)}\n",
+            f"{self._file(self.agents_md)}, block:\n{self._marked_block()}\n",
         ]
         if with_skill:
-            sections.append(f"{self.skill_file}, the loom-kernel skill\n")
+            sections.append(f"{self._file(self.skill_file)}, the loom-kernel skill\n")
         return "\n".join(sections)
 
     def write(self, *, with_skill: bool) -> tuple[WrittenFile, ...]:
         """Write the loom entry, the AGENTS.md block and, if asked, the skill.
 
         Everything else in .mcp.json and AGENTS.md stays; running it twice
-        leaves the same bytes. A file that is a symbolic link stays one: the
-        file it points to is written. Every file is read and checked before
+        leaves the same bytes. A file that is a symbolic link, or sits in a
+        linked directory, stays so: the file it leads to is written, as long
+        as it is inside the project. Every file is read and checked before
         the first one is written. Each file is then replaced in one step,
         through a temporary file that never stays behind; an input/output
         error half way leaves the files written before it updated, and the
@@ -101,17 +107,17 @@ class AgentSetup:
         Raises:
             AgentSetupError: .mcp.json is not a JSON object with an object
                 ``mcpServers``, AGENTS.md has markers that are not one pair,
-                a file is not UTF-8 or is a link to nothing, or reading or
-                writing a file failed.
+                a file is not UTF-8, is a link to nothing or leads out of the
+                project, or reading or writing a file failed.
         """
-        mcp_json = _ProjectFile.at(self.mcp_json)
-        agents_md = _ProjectFile.at(self.agents_md)
+        mcp_json = self._file(self.mcp_json)
+        agents_md = self._file(self.agents_md)
         planned = [
             (mcp_json, self._updated_mcp_json(mcp_json.read()).encode("utf-8")),
             (agents_md, self._updated_agents_md(agents_md.read()).encode("utf-8")),
         ]
         if with_skill:
-            planned.append((_ProjectFile.at(self.skill_file), self.skill))
+            planned.append((self._file(self.skill_file), self.skill))
         written: list[WrittenFile] = []
         for file, content in planned:
             try:
@@ -122,6 +128,9 @@ class AgentSetup:
                     f"{file.path}: {exc.strerror or exc}{already if written else ''}"
                 ) from exc
         return tuple(written)
+
+    def _file(self, path: Path) -> _ProjectFile:
+        return _ProjectFile.at(path, self.project_dir)
 
     def _updated_mcp_json(self, text: str) -> str:
         config = _json_object(text or "{}", self.mcp_json)
@@ -157,24 +166,32 @@ class AgentSetup:
 
 @dataclass(frozen=True, slots=True)
 class _ProjectFile:
-    """A file of the project and the file behind it, which is the one read and replaced."""
+    """A file of the project and the file it leads to, which is the one read and replaced."""
 
     path: Path
     target: Path
 
     @classmethod
-    def at(cls, path: Path) -> _ProjectFile:
-        """The file at *path*, following it when it is a symbolic link.
+    def at(cls, path: Path, project_dir: Path) -> _ProjectFile:
+        """The file at *path*, in *project_dir*, following every link on the way.
+
+        Its target is *path* itself when no link below *project_dir* leads
+        elsewhere.
 
         Raises:
-            AgentSetupError: *path* is a link to a file that does not exist.
+            AgentSetupError: *path* leads out of *project_dir*, or is a link
+                to nothing or to itself.
         """
-        if not path.is_symlink():
-            return cls(path, path)
-        try:
-            return cls(path, path.resolve(strict=True))
-        except (OSError, RuntimeError) as exc:
-            raise AgentSetupError(f"{path} points to a file that does not exist") from exc
+        root, target = Path(os.path.realpath(project_dir)), Path(os.path.realpath(path))
+        if not target.is_relative_to(root):
+            raise AgentSetupError(f"{path} leads to {target}, outside the project {root}")
+        if path.is_symlink() and not path.exists():
+            raise AgentSetupError(f"{path} points to a file that does not exist")
+        unlinked = root / path.relative_to(project_dir)
+        return cls(path, path if target == unlinked else target)
+
+    def __str__(self) -> str:
+        return str(self.path) if self.target == self.path else f"{self.path} -> {self.target}"
 
     def read(self) -> str:
         """The text of the file with its line endings as they are, or ``""`` when it is missing.

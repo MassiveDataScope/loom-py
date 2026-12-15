@@ -71,7 +71,9 @@ class IndexArtifactHook(BuildHookInterface):  # type: ignore[type-arg]
         schema = self._schema()
         query = f"SELECT value FROM {schema.META_TABLE} WHERE key = ?"
         try:
-            with closing(sqlite3.connect(f"file:{index}?mode=ro", uri=True)) as connection:
+            with closing(
+                sqlite3.connect(f"{index.resolve().as_uri()}?mode=ro", uri=True)
+            ) as connection:
                 row = connection.execute(query, (schema.MetaKey.LOOM_VERSION,)).fetchone()
         except sqlite3.DatabaseError as error:
             raise IndexArtifactError(

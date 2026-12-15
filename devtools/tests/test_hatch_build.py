@@ -79,6 +79,20 @@ class TestIndexArtifactHook:
 
         assert build_data == {}
 
+    @pytest.mark.parametrize("directory", ["with#hash", "with%25percent", "with%hash#both"])
+    def test_reads_an_index_under_a_path_with_uri_characters(
+        self, project: Path, directory: str
+    ) -> None:
+        root = project / directory
+        (root / hatch_build.SCHEMA).parent.mkdir(parents=True)
+        (root / hatch_build.SCHEMA).write_bytes((project / hatch_build.SCHEMA).read_bytes())
+        write_meta_only_index(root / hatch_build.INDEX, "12.0.0")
+        build_data: dict[str, Any] = {}
+
+        _index_hook(root, "12.0.0").initialize("standard", build_data)
+
+        assert build_data == {}
+
     def test_refuses_to_build_without_the_index(self, project: Path) -> None:
         with pytest.raises(hatch_build.IndexArtifactError, match="no index at"):
             _index_hook(project, "12.0.0").initialize("standard", {})

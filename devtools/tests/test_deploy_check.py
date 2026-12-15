@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import textwrap
+import time
 from pathlib import Path
 
 import anyio
@@ -11,7 +12,6 @@ import pytest
 from loom.cli.report import CheckReportDocument
 
 from loom_devtools.deploy_check import (
-    CONFIG_ERROR_LIMIT,
     DEFAULT_CONFIG,
     DeployCheckFailure,
     DeployCheckRun,
@@ -89,18 +89,6 @@ class TestReport:
         assert ("app.rest", "left out by the process") in {
             (skipped.path, skipped.reason) for skipped in report.skipped
         }
-
-    async def test_a_config_error_is_cut_to_its_limit(self, tmp_path: Path) -> None:
-        long_module = "m" * (CONFIG_ERROR_LIMIT * 2)
-        (tmp_path / "app.yaml").write_text(
-            f"app:\n  name: demo\nchecks:\n  modules: [{long_module}]\n", encoding="utf-8"
-        )
-
-        report = _report(await DeployCheckRun(tmp_path).check(["app.yaml"]))
-
-        assert report.config_error is not None
-        assert len(report.config_error) == CONFIG_ERROR_LIMIT
-        assert report.config_error.startswith("checks.modules entry")
 
 
 class TestDefaultConfig:
@@ -185,6 +173,13 @@ class TestConfinedPaths:
 
         assert [result.message for result in report.results] == ["inside"]
 
+    async def test_a_skip_like_an_option_is_a_value_not_an_option(self, tmp_path: Path) -> None:
+        run = DeployCheckRun(_write_project(tmp_path, "return None"))
+
+        failure = _failure(await run.check(["app.yaml"], skip=["--help"]))
+
+        assert failure.kind == "usage_error"
+
     async def test_a_path_like_an_option_is_a_file_not_an_option(self, tmp_path: Path) -> None:
         workdir = _write_project(tmp_path, "return None", config="--help")
 
@@ -220,20 +215,22 @@ class TestFailures:
         assert failure.kind == "unexpected_failure"
         assert "status 3" in failure.message
 
-    async def test_a_run_past_its_time_limit_is_killed(self, tmp_path: Path) -> None:
-        pid_file = tmp_path / "pid"
-        body = f'open({str(pid_file)!r}, "w").write(str(os.getpid()))\ntime.sleep(60)'
-        run = DeployCheckRun(_write_project(tmp_path, body), timeout=5)
+    async def test_a_run_past_its_time_limit_is_killed_with_its_children(
+        self, tmp_path: Path
+    ) -> None:
+        pid_file = tmp_path / "pids"
+        run = DeployCheckRun(_write_project(tmp_path, _spawn_and_sleep(pid_file)), timeout=5)
 
         failure = _failure(await run.check(["app.yaml"]))
 
         assert failure.kind == "timeout"
-        _assert_is_gone(int(pid_file.read_text()))
+        _assert_are_gone(pid_file)
 
-    async def test_a_cancelled_call_kills_its_subprocess(self, tmp_path: Path) -> None:
-        pid_file = tmp_path / "pid"
-        body = f'open({str(pid_file)!r}, "w").write(str(os.getpid()))\ntime.sleep(60)'
-        run = DeployCheckRun(_write_project(tmp_path, body))
+    async def test_a_cancelled_call_kills_its_subprocess_with_its_children(
+        self, tmp_path: Path
+    ) -> None:
+        pid_file = tmp_path / "pids"
+        run = DeployCheckRun(_write_project(tmp_path, _spawn_and_sleep(pid_file)))
 
         async with anyio.create_task_group() as group:
             group.start_soon(run.check, ["app.yaml"])
@@ -242,9 +239,81 @@ class TestFailures:
                     await anyio.sleep(0.05)
             group.cancel_scope.cancel()
 
-        _assert_is_gone(int(pid_file.read_text()))
+        _assert_are_gone(pid_file)
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            'return Finding(message="x" * 2_000_000, hint="h")',
+            'import sys\nsys.stderr.write("x" * 2_000_000)\nreturn None',
+        ],
+        ids=["stdout", "stderr"],
+    )
+    async def test_output_past_its_limit_is_an_unexpected_failure(
+        self, tmp_path: Path, body: str
+    ) -> None:
+        run = DeployCheckRun(_write_project(tmp_path, body))
+
+        failure = _failure(await run.check(["app.yaml"]))
+
+        assert failure.kind == "unexpected_failure"
+        assert "xxx" not in failure.message
 
 
-def _assert_is_gone(pid: int) -> None:
-    with pytest.raises(ProcessLookupError):
+class TestIsolation:
+    async def test_a_module_of_the_project_does_not_shadow_a_package(self, tmp_path: Path) -> None:
+        workdir = _write_project(tmp_path, _finding("checked"))
+        (workdir / "typer.py").write_text('raise SystemExit("the project typer.py loaded")\n')
+
+        report = _report(await DeployCheckRun(workdir).check(["app.yaml"]))
+
+        assert [result.message for result in report.results] == ["checked"]
+
+    async def test_concurrent_calls_beyond_the_limit_wait_their_turn(self, tmp_path: Path) -> None:
+        running, seen = tmp_path / "running", tmp_path / "seen"
+        running.mkdir()
+        seen.mkdir()
+        body = (
+            f"marker = os.path.join({str(running)!r}, str(os.getpid()))\n"
+            "open(marker, 'w').close()\n"
+            f"count = len(os.listdir({str(running)!r}))\n"
+            f"open(os.path.join({str(seen)!r}, str(os.getpid())), 'w').write(str(count))\n"
+            "time.sleep(1)\n"
+            "os.remove(marker)\n"
+            "return None"
+        )
+        run = DeployCheckRun(_write_project(tmp_path, body), concurrency=2)
+
+        async with anyio.create_task_group() as group:
+            for _ in range(3):
+                group.start_soon(run.check, ["app.yaml"])
+
+        counts = sorted(int(each.read_text()) for each in seen.iterdir())
+        assert (len(counts), max(counts)) == (3, 2)
+
+
+def _spawn_and_sleep(pid_file: Path) -> str:
+    """A check body that starts a child of its own, writes both pids and sleeps."""
+    return (
+        "import subprocess, sys\n"
+        'child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+        f'open({str(pid_file)!r}, "w").write(f"{{os.getpid()}} {{child.pid}}")\n'
+        "time.sleep(60)"
+    )
+
+
+def _assert_are_gone(pid_file: Path) -> None:
+    """Every pid in *pid_file* ends within a few seconds; an orphan is reaped by init."""
+    pids = [int(pid) for pid in pid_file.read_text().split()]
+    deadline = time.monotonic() + 10
+    while any(_is_alive(pid) for pid in pids) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert [pid for pid in pids if _is_alive(pid)] == []
+
+
+def _is_alive(pid: int) -> bool:
+    try:
         os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True

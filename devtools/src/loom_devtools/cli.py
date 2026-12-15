@@ -53,11 +53,11 @@ def install(
     from loom_devtools.agent_setup import AgentSetup, AgentSetupError
 
     setup = AgentSetup.from_package(project_dir or Path.cwd())
-    if not write:
-        typer.echo(setup.preview(with_skill=with_skill))
-        typer.echo("Nothing written: run again with --write to write these files.")
-        return
     try:
+        if not write:
+            typer.echo(setup.preview(with_skill=with_skill))
+            typer.echo("Nothing written: run again with --write to write these files.")
+            return
         written = setup.write(with_skill=with_skill)
     except AgentSetupError as exc:
         typer.echo(f"loom devtools install: {exc}", err=True)

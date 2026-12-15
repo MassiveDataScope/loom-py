@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
+import msgspec
 import pytest
+from loom.cli.report import CheckReportDocument
 
 from loom_devtools.index.reader import DevtoolsIndex
-from loom_devtools.tools import UPGRADE_NOTES_CHARACTERS
+from loom_devtools.tools import (
+    CONFIG_ERROR_LIMIT,
+    FINDING_TEXT_LIMIT,
+    REPORTED_RESULTS_LIMIT,
+    UPGRADE_NOTES_CHARACTERS,
+    CheckReport,
+)
 from tests.index_files import SmallIndex
 from tests.tool_builders import INDEXED_VERSION, devtools_tools, small_index
 
@@ -225,3 +234,64 @@ class TestCheck:
         assert outcome.report is None
         assert outcome.error is not None
         assert outcome.error.kind == "usage_error"
+
+    async def test_a_long_config_error_is_cut_and_marked(
+        self, index: DevtoolsIndex, tmp_path: Path
+    ) -> None:
+        long_module = "m" * (CONFIG_ERROR_LIMIT * 2)
+        (tmp_path / "app.yaml").write_text(
+            f"app:\n  name: demo\nchecks:\n  modules: [{long_module}]\n", encoding="utf-8"
+        )
+
+        outcome = await devtools_tools(index, tmp_path).check(["app.yaml"])
+
+        assert outcome.report is not None
+        assert outcome.report.config_error is not None
+        assert outcome.report.config_error.startswith("checks.modules entry")
+        assert (len(outcome.report.config_error), outcome.report.truncated) == (
+            CONFIG_ERROR_LIMIT,
+            True,
+        )
+
+
+def _document(results: list[dict[str, Any]], config_error: str | None = None) -> Any:
+    return msgspec.convert(
+        {
+            "format_version": 1,
+            "environment": "production",
+            "checked": [],
+            "skipped": [],
+            "silenced": [],
+            "results": results,
+            "errors": len(results),
+            "warnings": 0,
+            "config_error": config_error,
+        },
+        CheckReportDocument,
+    )
+
+
+def _result(number: int, text: str = "short") -> dict[str, Any]:
+    return {"id": f"acme.E{number:03d}", "level": "error", "message": text, "hint": text}
+
+
+class TestCheckReport:
+    def test_a_small_report_comes_whole(self) -> None:
+        report = CheckReport.from_document(_document([_result(1)]))
+
+        assert ([result.message for result in report.results], report.truncated) == (
+            ["short"],
+            False,
+        )
+
+    def test_long_texts_and_too_many_results_are_cut_and_marked(self) -> None:
+        long_text = "x" * (FINDING_TEXT_LIMIT * 2)
+        many = [_result(number, long_text) for number in range(REPORTED_RESULTS_LIMIT + 50)]
+
+        report = CheckReport.from_document(_document(many))
+
+        assert len(report.results) == REPORTED_RESULTS_LIMIT
+        assert {(len(result.message), len(result.hint)) for result in report.results} == {
+            (FINDING_TEXT_LIMIT, FINDING_TEXT_LIMIT)
+        }
+        assert (report.errors, report.truncated) == (REPORTED_RESULTS_LIMIT + 50, True)

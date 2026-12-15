@@ -121,3 +121,11 @@ class TestInstallCommand:
         assert f"Wrote {tmp_path / 'AGENTS.md'} -> {(tmp_path / 'CLAUDE.md').resolve()}\n" in (
             result.stdout
         )
+
+    def test_a_link_out_of_the_project_fails_even_without_write(self, tmp_path: Path) -> None:
+        (tmp_path / "project").mkdir()
+        (tmp_path / "project/AGENTS.md").symlink_to(tmp_path / "CLAUDE.md")
+
+        result = runner.invoke(app, ["install", "--project-dir", str(tmp_path / "project")])
+
+        assert (result.exit_code, "outside the project" in result.stderr) == (1, True)

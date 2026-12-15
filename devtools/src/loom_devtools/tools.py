@@ -23,6 +23,15 @@ UPGRADE_NOTES_CHARACTERS: Final = 60_000
 Counted as the sum of the JSON lengths of the page's changes, as they are returned.
 """
 
+CONFIG_ERROR_LIMIT: Final = 2_000
+"""The most characters of a configuration error a check report carries."""
+
+FINDING_TEXT_LIMIT: Final = 1_000
+"""The most characters of the message, and of the hint, of a reported finding."""
+
+REPORTED_RESULTS_LIMIT: Final = 200
+"""The most findings a check report lists; its counts still count them all."""
+
 FailureKind: TypeAlias = Literal["not_found", "invalid_version", DeployCheckFailureKind]
 """What a tool can fail with: its own kinds, then those of ``DeployCheckRun``."""
 SearchLimit: TypeAlias = Annotated[int, Field(ge=1, le=MAX_LIMIT, description="Most matches.")]
@@ -80,6 +89,41 @@ class CheckReport(_Output):
     errors: int
     warnings: int
     config_error: str | None
+    truncated: bool
+
+    @classmethod
+    def from_document(cls, document: CheckReportDocument) -> CheckReport:
+        """The report of *document*, its texts and findings cut to what an agent reads.
+
+        ``truncated`` says whether a finding, a text or the configuration
+        error was cut; ``errors`` and ``warnings`` count every finding.
+        """
+        listed = document.results[:REPORTED_RESULTS_LIMIT]
+        config_error = document.config_error or ""
+        return cls(
+            format_version=document.format_version,
+            environment=document.environment,
+            checked=list(document.checked),
+            skipped=[CheckSkip.model_validate(skipped) for skipped in document.skipped],
+            silenced=list(document.silenced),
+            results=[
+                CheckFinding.model_validate(result).model_copy(
+                    update={
+                        "message": result.message[:FINDING_TEXT_LIMIT],
+                        "hint": result.hint[:FINDING_TEXT_LIMIT],
+                    }
+                )
+                for result in listed
+            ],
+            errors=document.errors,
+            warnings=document.warnings,
+            config_error=config_error[:CONFIG_ERROR_LIMIT] or None,
+            truncated=len(listed) < len(document.results)
+            or len(config_error) > CONFIG_ERROR_LIMIT
+            or any(
+                max(len(result.message), len(result.hint)) > FINDING_TEXT_LIMIT for result in listed
+            ),
+        )
 
 
 class CheckOutcome(_Output):
@@ -265,7 +309,7 @@ class DevtoolsTools:
         """Run ``loom check --deploy`` over the project and return its findings."""
         outcome = await self.deploy_check.check(config_paths or [], env, skip)
         if isinstance(outcome, CheckReportDocument):
-            return CheckOutcome(report=CheckReport.model_validate(outcome), error=None)
+            return CheckOutcome(report=CheckReport.from_document(outcome), error=None)
         return CheckOutcome(report=None, error=Failure.model_validate(outcome))
 
     def explain_check(

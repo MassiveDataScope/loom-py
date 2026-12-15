@@ -370,16 +370,23 @@ class TestWriteThroughSymlinks:
         ) == (Path("CLAUDE.md"), "# Rules\n\n" + AGENTS_BLOCK)
 
     def test_reports_the_target_it_wrote(self, setup: AgentSetup, tmp_path: Path) -> None:
-        outside = tmp_path / "outside"
-        project = tmp_path / "project"
-        outside.mkdir()
-        project.mkdir()
-        (outside / "mcp.json").write_text("{}", encoding="utf-8")
-        (project / ".mcp.json").symlink_to(outside / "mcp.json")
+        (tmp_path / "config").mkdir()
+        (tmp_path / "config/mcp.json").write_text("{}", encoding="utf-8")
+        (tmp_path / ".mcp.json").symlink_to("config/mcp.json")
 
-        written = AgentSetup(project, agents_block=BLOCK, skill=SKILL).write(with_skill=False)
+        written = setup.write(with_skill=False)
 
-        assert written[0] == WrittenFile(project / ".mcp.json", (outside / "mcp.json").resolve())
+        assert written[0] == WrittenFile(tmp_path / ".mcp.json", tmp_path / "config/mcp.json")
+
+    def test_the_preview_shows_the_target_of_a_link(
+        self, setup: AgentSetup, tmp_path: Path
+    ) -> None:
+        (tmp_path / "CLAUDE.md").write_text("", encoding="utf-8")
+        (tmp_path / "AGENTS.md").symlink_to("CLAUDE.md")
+
+        preview = setup.preview(with_skill=False)
+
+        assert f"{tmp_path / 'AGENTS.md'} -> {tmp_path / 'CLAUDE.md'}, block:\n" in preview
 
     def test_a_second_run_leaves_the_link_and_its_target_identical(
         self, setup: AgentSetup, tmp_path: Path
@@ -393,6 +400,16 @@ class TestWriteThroughSymlinks:
 
         assert (_files(tmp_path), (tmp_path / "AGENTS.md").readlink()) == first
 
+    def test_refuses_a_link_loop_and_writes_nothing(
+        self, setup: AgentSetup, tmp_path: Path
+    ) -> None:
+        (tmp_path / "AGENTS.md").symlink_to("AGENTS.md")
+
+        with pytest.raises(AgentSetupError, match="points to a file that does not exist"):
+            setup.write(with_skill=True)
+
+        assert sorted(path.name for path in tmp_path.iterdir()) == ["AGENTS.md"]
+
     def test_refuses_a_dangling_link_and_writes_nothing(
         self, setup: AgentSetup, tmp_path: Path
     ) -> None:
@@ -402,6 +419,67 @@ class TestWriteThroughSymlinks:
             setup.write(with_skill=True)
 
         assert sorted(path.name for path in tmp_path.iterdir()) == ["AGENTS.md"]
+
+
+def _tree(root: Path) -> dict[str, str | bytes]:
+    """Every file and link under *root*, without following links: a link maps to its target."""
+    tree: dict[str, str | bytes] = {}
+    for directory, names, file_names in os.walk(root):
+        for name in [*names, *file_names]:
+            path = Path(directory) / name
+            key = path.relative_to(root).as_posix()
+            if path.is_symlink():
+                tree[key] = str(path.readlink())
+            elif path.is_file():
+                tree[key] = path.read_bytes()
+    return tree
+
+
+class TestWriteOutsideTheProject:
+    """A link that leads out of the project is refused before anything is written."""
+
+    @pytest.fixture
+    def home(self, tmp_path: Path) -> Path:
+        home = tmp_path / "home"
+        (home / ".claude/skills").mkdir(parents=True)
+        (home / ".claude/CLAUDE.md").write_text("# Mine\n", encoding="utf-8")
+        (home / ".bashrc").write_text("export A=1\n", encoding="utf-8")
+        (home / "project").mkdir()
+        return home
+
+    @pytest.fixture
+    def project(self, home: Path) -> AgentSetup:
+        return AgentSetup(home / "project", agents_block=BLOCK, skill=SKILL)
+
+    @pytest.mark.parametrize(
+        ("link", "points_to"),
+        [
+            (".claude", "{home}/.claude"),
+            (".claude/skills", "{home}/.claude/skills"),
+            (".claude/skills/loom-kernel/SKILL.md", "../../../../.bashrc"),
+            ("AGENTS.md", "{home}/.claude/CLAUDE.md"),
+            (".mcp.json", "../.bashrc"),
+        ],
+        ids=["claude-dir", "parent-dir", "skill-to-bashrc", "agents-to-home", "mcp-json"],
+    )
+    def test_refuses_it_and_leaves_every_file_as_it_was(
+        self, project: AgentSetup, home: Path, link: str, points_to: str
+    ) -> None:
+        path = project.project_dir / link
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(points_to.format(home=home))
+        before = _tree(home)
+
+        with pytest.raises(AgentSetupError, match="outside the project"):
+            project.write(with_skill=True)
+
+        assert _tree(home) == before
+
+    def test_the_preview_refuses_it_too(self, project: AgentSetup, home: Path) -> None:
+        (project.project_dir / "AGENTS.md").symlink_to(home / ".claude/CLAUDE.md")
+
+        with pytest.raises(AgentSetupError, match="outside the project"):
+            project.preview(with_skill=False)
 
 
 class TestWrittenFile:

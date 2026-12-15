@@ -146,6 +146,7 @@ TOOL_CONTRACT: dict[str, Any] = {
                             "anyOf": [{"type": "string"}, {"type": "null"}],
                             "title": "Config Error",
                         },
+                        "truncated": {"title": "Truncated", "type": "boolean"},
                     },
                     "required": [
                         "format_version",
@@ -157,6 +158,7 @@ TOOL_CONTRACT: dict[str, Any] = {
                         "errors",
                         "warnings",
                         "config_error",
+                        "truncated",
                     ],
                     "title": "CheckReport",
                     "type": "object",
