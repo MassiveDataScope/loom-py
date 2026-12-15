@@ -1,21 +1,21 @@
-"""Nothing binds after the registration phase, and start-up builds against the kernel's own."""
+"""Nothing binds once the graph is analysed, and start-up builds against the kernel's own."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from loom.composition import Application, phases
-from loom.core.bootstrap import Kernel
-from loom.core.di.container import BindingKey, LoomContainer
+from loom.composition import Runtime
+from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.registry import UseCaseRegistry
+from loom.testing import make
 from tests.unit.composition.phases import paths
+from tests.unit.composition.phases.conftest import CapturedContainer, Overridden, RecordingRuntime
 
 
 class AcmeKernelUser:
@@ -28,50 +28,41 @@ class AcmeKernelUser:
         self.invoker = invoker
         self.registry = registry
 
-
-def _binds_kernel_user(container: LoomContainer) -> None:
-    container.register(
-        AcmeKernelUser,
-        lambda: AcmeKernelUser(
-            container.resolve(UseCaseExecutor),
-            container.resolve(ApplicationInvoker),
-            container.resolve(UseCaseRegistry),
-        ),
-        scope=Scope.APPLICATION,
-    )
+    @classmethod
+    def install(cls, container: LoomContainer) -> None:
+        container.register(cls, cls, scope=Scope.APPLICATION)
 
 
 class TestRegistrationResults:
-    @pytest.mark.parametrize("name", list(paths.COMPOSED))
-    def test_nothing_binds_after_the_registration_phase(
-        self, name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize("name", list(paths.COMPOSED), ids=list(paths.COMPOSED))
+    def test_nothing_binds_once_the_graph_is_analysed(
+        self,
+        name: str,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        captured_container: CapturedContainer,
+        registration_snapshot: Callable[[Runtime[object]], RecordingRuntime],
     ) -> None:
-        registered: list[Kernel] = []
-        bound: dict[BindingKey, object] = {}
-        register = phases.register
+        composition = make(
+            paths.Composition,
+            overrides=(captured_container.install,),
+            wrap_runtime=(registration_snapshot,),
+        )
 
-        def snapshotting(*args: Any, **kwargs: Any) -> Any:
-            result = register(*args, **kwargs)
-            kernel = result[0]
-            registered.append(kernel)
-            bound.update(kernel.container.bindings())
-            return result
+        container = paths.COMPOSED[name](composition, tmp_path, monkeypatch)
 
-        monkeypatch.setattr(phases, "register", snapshotting)
-
-        container = paths.COMPOSED[name](paths.Composition(), tmp_path, monkeypatch)
-
-        (kernel,) = registered
-        assert container is kernel.container
+        (registered,) = captured_container.containers
+        assert container is registered
+        bound = captured_container.bindings
         after = container.bindings()
         assert after.keys() == bound.keys()
         assert all(after[key] is binding for key, binding in bound.items())
 
     def test_an_application_service_built_at_start_up_gets_the_kernels_collaborators(
         self,
-        overridden: Callable[..., Application],
+        overridden: Overridden,
     ) -> None:
-        kernel = overridden(modules=(_binds_kernel_user,)).kernel
+        kernel = overridden(modules=(AcmeKernelUser.install,)).kernel
 
         user = kernel.container.resolve(AcmeKernelUser)
         assert user.executor is kernel.executor

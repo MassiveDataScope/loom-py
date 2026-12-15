@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
 import pytest
 
-from loom.composition import AppConfig, Application, Project
+from loom.composition import Application, Project
 from loom.core.bootstrap.bootstrap import BootstrapError
-from loom.core.config import ConfigContext, ConfigError
-from loom.core.discovery.base import AppComponents
+from loom.core.config import ConfigError
+from loom.core.di.container import LoomContainer
 from loom.core.errors import UndeclaredStoreWrite
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
@@ -27,16 +28,16 @@ from loom.core.stores.repository import (
 from loom.core.use_case import UseCase
 from loom.core.use_case.errors import UncomposedWriteStore
 from loom.http.fastapi.runtime import FastAPIRuntime
-from loom.rest.model import RestInterface
 from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
-from tests.helpers.composition import Serving, composition_project
-from tests.unit.composition.conftest import PerStoreProject, RecordingStores
+from tests.helpers.composition import Serving
+from tests.unit.composition.conftest import PerStoreProject, RecordingStores, RestStoreProject
 from tests.unit.composition.doubles import (
     LEDGER,
     AcmeLedgerStoreEntry,
+    LedgerEntries,
     PerStoreRuntime,
     RecordEntry,
     StoreAccount,
@@ -46,12 +47,6 @@ from tests.unit.composition.doubles import (
 )
 
 pytestmark = pytest.mark.timeout(30)
-
-
-def _rows(database: Path) -> dict[str, int]:
-    with closing(sqlite3.connect(database)) as connection:
-        tables = [n for (n,) in connection.execute("SELECT name FROM sqlite_master")]
-        return {t: connection.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables}
 
 
 class _RecordingBuilder:
@@ -94,27 +89,7 @@ class AcmeBackendNamedAudit(BaseModel):
     id: int = ColumnField(primary_key=True, autoincrement=True)
 
 
-class _Entries(RestInterface[AcmeLedgerStoreEntry]):
-    prefix = "/entries"
-    auto = True
-
-
 _SQLITE_LEDGER = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///:memory:"}
-
-
-def _rest_project(stores: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Project:
-    discovered = make(
-        AppComponents, models=(AcmeLedgerStoreEntry,), use_cases=(), classes=(_Entries,)
-    )
-    monkeypatch.setattr(
-        "loom.composition.project.PackageScanner.discover", lambda self, agents=None: discovered
-    )
-    ctx = ConfigContext.from_dict(
-        {
-            "stores": {**stores, "settings": {"cursors": {"signing": "ephemeral"}}},
-        }
-    )
-    return composition_project(ctx, app=make(AppConfig, name="ledger"))
 
 
 class _AuditRow(BaseModel):
@@ -161,24 +136,22 @@ class _AuditBesideModel(UseCase[_AuditRow, int]):
         return 0
 
 
-def _compose_audit(tmp_path: Path, component: type[object]) -> Application:
-    stores = {
-        "default": {"backend": "none"},
-        "audit": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{tmp_path / 'audit.db'}"},
-        "ledger": {"backend": "sqlalchemy", "url": f"sqlite+aiosqlite:///{tmp_path / 'ledger.db'}"},
-    }
-    ctx = ConfigContext.from_dict(
-        {
-            "stores": {**stores, "settings": {"cursors": {"signing": "ephemeral"}}},
-        }
-    )
-    project = composition_project(ctx, app=make(AppConfig, name="audit"))
-    jobs = (component,) if issubclass(component, Job) else ()
-    use_cases = () if jobs else (component,)
-    return project.compose(Serving(_AuditRow, AcmeLedgerStoreEntry, use_cases=use_cases, jobs=jobs))
+class _AuditRuntime(Serving):
+    def __init__(self, component: type[object]) -> None:
+        jobs = (component,) if issubclass(component, Job) else ()
+        use_cases = () if jobs else (component,)
+        super().__init__(_AuditRow, AcmeLedgerStoreEntry, use_cases=use_cases, jobs=jobs)
 
 
 class TestPerStoreWiring:
+    @staticmethod
+    def _rows(database: Path) -> dict[str, int]:
+        with closing(sqlite3.connect(database)) as connection:
+            tables = [n for (n,) in connection.execute("SELECT name FROM sqlite_master")]
+            return {
+                t: connection.execute(f'SELECT COUNT(*) FROM "{t}"').fetchone()[0] for t in tables
+            }
+
     async def test_a_model_of_another_store_is_written_through_that_stores_engine(
         self, application: Application, per_store_project: PerStoreProject
     ) -> None:
@@ -190,7 +163,7 @@ class TestPerStoreWiring:
                 make(StoreName, name="a")
             )
 
-        assert [_rows(database) for database in per_store_project.databases] == [
+        assert [self._rows(database) for database in per_store_project.databases] == [
             {"per_store_accounts": 1},
             {"per_store_entries": 1},
         ]
@@ -212,7 +185,7 @@ class TestPerStoreWiring:
         async with application.running():
             await application.kernel.invoker.invoke(RecordEntry, payload={"name": "e"})
 
-        assert [_rows(database) for database in per_store_project.databases] == [
+        assert [self._rows(database) for database in per_store_project.databases] == [
             {"per_store_accounts": 0},
             {"per_store_entries": 1},
         ]
@@ -247,7 +220,9 @@ class TestPerStoreWiring:
         builder = _RecordingBuilder(store)
         key = store_binding(RepositoryBuilder, store)
 
-        runtime = PerStoreRuntime(lambda c: c.register_instance(key, builder))
+        runtime = PerStoreRuntime(
+            partial(LoomContainer.register_instance, interface=key, instance=builder)
+        )
         container = per_store_project().compose(runtime).kernel.container
         for model in (StoreAccount, AcmeLedgerStoreEntry):
             container.resolve_repo(model)
@@ -262,7 +237,7 @@ class TestPerStoreWiring:
         adapter = Serving(
             StoreAccount,
             AcmeLedgerStoreTransfer,
-            overrides=(lambda c: c.register_instance(key, builder),),
+            overrides=(partial(LoomContainer.register_instance, interface=key, instance=builder),),
         )
 
         container = per_store_project().compose(adapter).kernel.container
@@ -308,23 +283,21 @@ class TestPerStoreWiring:
 
     def test_autocrud_routes_of_a_model_follow_the_backend_of_its_store(
         self,
-        monkeypatch: pytest.MonkeyPatch,
+        rest_store_project: RestStoreProject,
     ) -> None:
-        project = _rest_project(
-            {"default": {"backend": "none"}, "ledger": _SQLITE_LEDGER}, monkeypatch
-        )
+        project = rest_store_project({"default": {"backend": "none"}, "ledger": _SQLITE_LEDGER})
 
         application = project.compose(FastAPIRuntime())
 
-        assert {route.path for route in _Entries.declared_routes()} >= {"/", "/{id}"}
+        assert {route.path for route in LedgerEntries.declared_routes()} >= {"/", "/{id}"}
         assert application.kernel.container.resolve_repo(AcmeLedgerStoreEntry) is not None
 
     def test_autocrud_routes_of_a_model_in_a_store_without_repositories_are_refused(
         self,
-        monkeypatch: pytest.MonkeyPatch,
+        rest_store_project: RestStoreProject,
     ) -> None:
         stores = {"default": _SQLITE_LEDGER, "ledger": {"backend": "none"}}
-        project = _rest_project(stores, monkeypatch)
+        project = rest_store_project(stores)
         adapter = FastAPIRuntime()
 
         with pytest.raises(
@@ -334,20 +307,20 @@ class TestPerStoreWiring:
             project.compose(adapter)
 
     async def test_a_job_without_a_main_model_writes_to_the_store_it_declares(
-        self, tmp_path: Path
+        self, audit_project: Project, tmp_path: Path
     ) -> None:
-        application = _compose_audit(tmp_path, _RecordAudit)
+        application = audit_project.compose(_AuditRuntime(_RecordAudit))
         kernel = application.kernel
 
         async with application.running():
             await kernel.executor.execute(kernel.factory.build(_RecordAudit))
 
-        assert _rows(tmp_path / "audit.db") == {"per_store_audit_rows": 1}
+        assert self._rows(tmp_path / "audit.db") == {"per_store_audit_rows": 1}
 
     async def test_a_job_declaring_another_store_may_still_not_write_to_audit(
-        self, tmp_path: Path
+        self, audit_project: Project, tmp_path: Path
     ) -> None:
-        application = _compose_audit(tmp_path, _RecordAuditUndeclared)
+        application = audit_project.compose(_AuditRuntime(_RecordAuditUndeclared))
         kernel = application.kernel
 
         async with application.running():
@@ -355,7 +328,7 @@ class TestPerStoreWiring:
             with pytest.raises(UndeclaredStoreWrite, match="audit"):
                 await kernel.executor.execute(job)
 
-        assert _rows(tmp_path / "audit.db") == {"per_store_audit_rows": 0}
+        assert self._rows(tmp_path / "audit.db") == {"per_store_audit_rows": 0}
 
     @pytest.mark.parametrize(
         ("component", "error", "match"),
@@ -367,7 +340,7 @@ class TestPerStoreWiring:
         ids=["no-store", "undeclared-store", "beside-a-main-model"],
     )
     def test_a_store_a_component_declares_is_checked_at_composition(
-        self, tmp_path: Path, component: type[object], error: type[Exception], match: str
+        self, audit_project: Project, component: type[object], error: type[Exception], match: str
     ) -> None:
         with pytest.raises(error, match=match):
-            _compose_audit(tmp_path, component)
+            audit_project.compose(_AuditRuntime(component))
