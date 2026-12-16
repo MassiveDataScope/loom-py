@@ -17,11 +17,11 @@ import asyncio
 import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import pytest
 import yaml
@@ -29,22 +29,34 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.product import clear_authz_product, register_authz_product
+from loom.composition import Application, Project
+from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
+from loom.core.authz.elevation import ElevationFrame, ElevationSink
+from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
 from loom.core.stores.database import DatabaseConfig
+from loom.core.use_case.invoker import AppInvoker
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
-from loom.stores.sqlalchemy.rls import DatabaseRoles, register_scope_source
+from loom.stores.sqlalchemy.rls import DatabaseRoles, DeferredScopedSettings, register_scope_source
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
+from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
+from tests.helpers.elevation import sink_for
+from tests.helpers.installed import LoadedEntryPoint
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes, rosters
+
+if TYPE_CHECKING:
+    from tests.integration.rls.test_two_stores_composed import TwoStores
 
 URI_ENV_VAR = "LOOM_PG_IT_URI"
 URI_ENV_VAR_B = "LOOM_PG_IT_URI_B"
@@ -53,49 +65,54 @@ COMPOSE_COMMAND = "docker compose -f docker-compose.local.yaml up -d postgres"
 COMPOSE_COMMAND_B = "docker compose -f docker-compose.local.yaml up -d postgres-b"
 
 
-async def _run(uri: str, *statements: str, autocommit: bool = False) -> None:
-    engine = create_async_engine(
-        uri,
-        poolclass=NullPool,
-        isolation_level="AUTOCOMMIT" if autocommit else None,
-    )
-    try:
-        async with engine.connect() as conn:
-            for statement in statements:
-                await conn.execute(text(statement))
-            if not autocommit:
-                await conn.commit()
-    finally:
-        await engine.dispose()
+@dataclass(frozen=True, slots=True)
+class UserConnection:
+    """Run one-shot SQL with the database credentials in the URL."""
 
+    url: str
 
-async def scalar(url: str, sql: str, **params: Any) -> Any:
-    """Return the first column of the first row of ``sql`` run as the user in ``url``."""
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        async with engine.connect() as conn:
+    async def scalar(self, sql: str, **params: Any) -> Any:
+        """Return the first column of the first row, or None if there are no rows."""
+        async with self._engine() as engine, engine.connect() as conn:
             return (await conn.execute(text(sql), params)).scalar()
-    finally:
-        await engine.dispose()
 
+    async def scalars(self, sql: str, **params: Any) -> tuple[Any, ...]:
+        """Return the first column of every row."""
+        async with self._engine() as engine, engine.connect() as conn:
+            return tuple((await conn.execute(text(sql), params)).scalars())
 
-async def execute(url: str, *statements: str) -> None:
-    """Run ``statements`` in one committed transaction as the user in ``url``."""
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        async with engine.begin() as conn:
+    async def mappings(self, sql: str, **params: Any) -> list[dict[str, Any]]:
+        """Return every row as a column-name mapping."""
+        async with self._engine() as engine, engine.connect() as conn:
+            return [dict(row) for row in (await conn.execute(text(sql), params)).mappings()]
+
+    async def execute(self, *statements: str) -> None:
+        """Run statements in one transaction, committed when all succeed."""
+        async with self._engine() as engine, engine.begin() as conn:
             for statement in statements:
                 await conn.execute(text(statement))
-    finally:
-        await engine.dispose()
 
+    async def execute_autocommit(self, *statements: str) -> None:
+        """Run statements outside a transaction, as database and role DDL requires."""
+        async with self._engine("AUTOCOMMIT") as engine, engine.connect() as conn:
+            for statement in statements:
+                await conn.execute(text(statement))
 
-async def _connection_problem(uri: str) -> str | None:
-    try:
-        await _run(uri, "SELECT 1")
-    except Exception as exc:
-        return f"{type(exc).__name__}: {exc}"
-    return None
+    async def problem(self) -> str | None:
+        """Return a description of a failed connection probe, or None on success."""
+        try:
+            await self.execute("SELECT 1")
+        except Exception as exc:
+            return f"{type(exc).__name__}: {exc}"
+        return None
+
+    @asynccontextmanager
+    async def _engine(self, isolation_level: str | None = None) -> AsyncIterator[AsyncEngine]:
+        engine = create_async_engine(self.url, poolclass=NullPool, isolation_level=isolation_level)
+        try:
+            yield engine
+        finally:
+            await engine.dispose()
 
 
 def _admin_uri(env_var: str, compose_command: str) -> str:
@@ -103,7 +120,7 @@ def _admin_uri(env_var: str, compose_command: str) -> str:
     uri = os.environ.get(env_var)
     if not uri:
         pytest.skip(f"{env_var} is not set; start Postgres with `{compose_command}` and export it")
-    problem = asyncio.run(_connection_problem(uri))
+    problem = asyncio.run(make(UserConnection, url=uri).problem())
     if problem is not None:
         pytest.skip(
             f"Postgres at ${env_var} is not reachable ({problem});"
@@ -114,13 +131,14 @@ def _admin_uri(env_var: str, compose_command: str) -> str:
 
 def _fresh_database(admin_uri: str, created_roles: set[str]) -> Iterator[str]:
     """Create a database on the server of *admin_uri*; drop it and *created_roles* after."""
+    admin = make(UserConnection, url=admin_uri)
     name = f"loom_rls_{secrets.token_hex(4)}"
-    asyncio.run(_run(admin_uri, f'CREATE DATABASE "{name}"', autocommit=True))
+    asyncio.run(admin.execute_autocommit(f'CREATE DATABASE "{name}"'))
     uri = make_url(admin_uri).set(database=name).render_as_string(hide_password=False)
     try:
         yield uri
     finally:
-        asyncio.run(_run(admin_uri, f'DROP DATABASE "{name}" WITH (FORCE)', autocommit=True))
+        asyncio.run(admin.execute_autocommit(f'DROP DATABASE "{name}" WITH (FORCE)'))
         # Every bootstrap also claims ``<schema>_auditor``; derive it from the owner role.
         auditors = {
             role.removesuffix("_owner") + "_auditor"
@@ -129,7 +147,7 @@ def _fresh_database(admin_uri: str, created_roles: set[str]) -> Iterator[str]:
         }
         drops = tuple(f'DROP ROLE IF EXISTS "{role}"' for role in sorted(created_roles | auditors))
         if drops:
-            asyncio.run(_run(admin_uri, *drops, autocommit=True))
+            asyncio.run(admin.execute_autocommit(*drops))
 
 
 @pytest.fixture(scope="session")
@@ -189,6 +207,26 @@ class ScopedDatabase:
     read: str
     write: str
     bypass: str
+
+    @property
+    def read_user(self) -> UserConnection:
+        return make(UserConnection, url=self.read)
+
+    @property
+    def write_user(self) -> UserConnection:
+        return make(UserConnection, url=self.write)
+
+    @property
+    def bypass_user(self) -> UserConnection:
+        return make(UserConnection, url=self.bypass)
+
+    @property
+    def migrator_user(self) -> UserConnection:
+        return make(UserConnection, url=self.migrator)
+
+    @property
+    def superuser_user(self) -> UserConnection:
+        return make(UserConnection, url=self.superuser)
 
     def as_user(self, user: str, password: str) -> str:
         return (
@@ -383,8 +421,10 @@ MANAGE = Permission("members.manage")
 CATALOG = RoleCatalog((MANAGE,), (Role("admin", (MANAGE,)),))
 FLAG = "SELECT coalesce(current_setting('loom.scope.editor.any', true), '')"
 OWNER_SETTING = "SELECT coalesce(current_setting('loom.scope.owner', true), '')"
-DECISION = Decision(
-    allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
+DECISION = make(
+    Decision,
+    is_allowed=True,
+    grant=make(Grant, subject=U1, role="admin", scope=Scope.from_segments(U1)),
 )
 
 
@@ -398,30 +438,40 @@ class NotesProduct:
 
 
 @pytest.fixture
+def notes_product() -> NotesProduct:
+    return make(NotesProduct)
+
+
+@pytest.fixture
+def notes_installed(
+    installed: InstalledEntryPoints, notes_product: NotesProduct
+) -> InstalledEntryPoints:
+    return LoadedEntryPoint.with_authz(installed, notes_product)
+
+
+@pytest.fixture
+def notes_editor_scope(notes_product: NotesProduct) -> ElevableScope:
+    """The editor scope and product used to authorize the notes flows."""
+    return make(ElevableScope, scope="editor", product=notes_product)
+
+
+@pytest.fixture
 def notes_wiring() -> Iterator[None]:
-    """Register the ``editor`` scope source and :class:`NotesProduct` for one test."""
+    """Register the editor scope source for one test."""
     clear_scope_sources()
-    clear_authz_product()
     register_scope_source("editor", lambda: "ana")
-    register_authz_product(NotesProduct())
-    yield
-    clear_scope_sources()
-    clear_authz_product()
+    try:
+        yield
+    finally:
+        clear_scope_sources()
 
 
 async def seed_notes(bypass_url: str) -> None:
     """Insert ana's and bob's notes for ``U1`` and zoe's for ``U2``."""
-    engine = create_async_engine(bypass_url, poolclass=NullPool)
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(
-                text(
-                    "INSERT INTO notes (owner_id, editor, body) VALUES "
-                    f"('{U1}', 'ana', 'a'), ('{U1}', 'bob', 'b'), ('{U2}', 'zoe', 'z')"
-                )
-            )
-    finally:
-        await engine.dispose()
+    await make(UserConnection, url=bypass_url).execute(
+        "INSERT INTO notes (owner_id, editor, body) VALUES "
+        f"('{U1}', 'ana', 'a'), ('{U1}', 'bob', 'b'), ('{U2}', 'zoe', 'z')"
+    )
 
 
 _SCRIPT_TEMPLATE = '''"""${message}"""
@@ -563,8 +613,7 @@ async def damaged_guard(
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
     await application.create_tables(database.migrator)
-    await execute(
-        database.superuser,
+    await database.superuser_user.execute(
         f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE",
         f"ALTER EVENT TRIGGER loom_guard_{schema}_drop DISABLE",
     )
@@ -622,3 +671,175 @@ def streamed_results() -> StreamedResults:
             event.remove(Engine, "engine_connect", streamed)
 
     return block
+
+
+@dataclass(frozen=True)
+class NestedObservation:
+    """What the outer transaction saw around a nested execution that elevated."""
+
+    flag_inside: str
+    flag_after: str
+    pid_before: int
+    pid_after: int
+    bodies: tuple[str, ...]
+
+
+@pytest.fixture
+async def nested(
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_product: NotesProduct
+) -> NestedObservation:
+    """Observe the outer transaction before and after a nested elevation."""
+    pid = text("SELECT pg_backend_pid()")
+    schema = f"notes_nested_{secrets.token_hex(3)}"
+    database = await scoped_database(schema)
+    application = application_for(notes, database, tmp_path, schema=schema)
+    await application.create_tables(database.migrator)
+    manager = open_session_manager_at(
+        database.write,
+        session_settings=DeferredScopedSettings.from_schema(application).provider(
+            application.scoped
+        ),
+    )
+    identity = set_identity(make(Identity, subject=U1))
+    try:
+        sink = sink_for(manager, "editor", product=notes_product)
+        insert = "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
+        async with (
+            ElevationFrame.open(owns_transaction=True, sink=sink),
+            SQLAlchemyUnitOfWork(manager),
+        ):
+            session = manager.active_session
+            assert session is not None
+            await session.execute(text(insert), {"body": "before nested"})
+            pid_before = (await session.execute(pid)).scalar_one()
+            async with ElevationFrame.open(owns_transaction=False, sink=sink):
+                await make(ElevableScope, scope="editor", product=notes_product).elevate(
+                    DECISION, at=Scope.from_segments(U1)
+                )
+                flag_inside = (await session.execute(text(FLAG))).scalar_one()
+            flag_after = (await session.execute(text(FLAG))).scalar_one()
+            pid_after = (await session.execute(pid)).scalar_one()
+            await session.execute(text(insert), {"body": "after nested"})
+    finally:
+        reset_identity(identity)
+        await manager.close()
+    engine = create_async_engine(database.bypass, poolclass=NullPool)
+    try:
+        async with engine.connect() as conn:
+            query = text(f"SELECT body FROM {schema}.notes WHERE owner_id = :owner ORDER BY body")
+            bodies = tuple((await conn.execute(query, {"owner": U1})).scalars())
+    finally:
+        await engine.dispose()
+    return make(
+        NestedObservation,
+        flag_inside=flag_inside,
+        flag_after=flag_after,
+        pid_before=pid_before,
+        pid_after=pid_after,
+        bodies=bodies,
+    )
+
+
+@pytest.fixture
+async def identity_app(
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_installed: InstalledEntryPoints
+) -> AsyncIterator[Application]:
+    """The composed application, running against a fresh seeded schema."""
+    schema = f"notes_ident_{secrets.token_hex(3)}"
+    database = await scoped_database(schema)
+    application = application_for(notes, database, tmp_path, schema=schema)
+    await application.create_tables(database.migrator)
+    await seed_notes(database.bypass)
+    document: dict[str, Any] = yaml.safe_load((tmp_path / f"{schema}.yaml").read_text())
+    document["app"]["packages"].append("tests.integration.rls.apps.nested_identity")
+    document["stores"]["settings"] = {"cursors": {"signing": "ephemeral"}}
+    path = tmp_path / "app.yaml"
+    path.write_text(yaml.safe_dump(document))
+    from loom.http.fastapi.runtime import FastAPIRuntime
+
+    running = Project.load(str(path), environment="test", installed=notes_installed).compose(
+        FastAPIRuntime()
+    )
+    async with running.running():
+        yield running
+
+
+@pytest.fixture
+def identity_invoker(identity_app: Application) -> AppInvoker:
+    """The running application's invoker."""
+    return cast(AppInvoker, identity_app.kernel.invoker)
+
+
+@pytest.fixture
+def ambient(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Install the ambient identity the way the REST middleware does; ``None`` installs none."""
+    subject: str | None = request.param
+    if subject is None:
+        yield
+        return
+    token = set_identity(make(Identity, subject=subject))
+    try:
+        yield
+    finally:
+        reset_identity(token)
+
+
+@dataclass(frozen=True)
+class ScopedElevationApplication:
+    app: AppInvoker
+    manager: SessionManager
+    sink: object
+    bodies_sql: str
+    bypass_user: UserConnection
+
+    async def outcome(self) -> tuple[str, str]:
+        """Every body, read through the bypass user, and the next checkout's raw flag."""
+        bodies = await self.bypass_user.scalar(self.bodies_sql)
+        async with self.manager.engine.connect() as connection:
+            return bodies, (await connection.execute(text(FLAG))).scalar_one()
+
+
+@pytest.fixture
+async def elevation_app(
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_installed: InstalledEntryPoints
+) -> AsyncIterator[ScopedElevationApplication]:
+    schema = f"notes_sink_{secrets.token_hex(3)}"
+    database = await scoped_database(schema)
+    application = application_for(notes, database, tmp_path, schema=schema)
+    await application.create_tables(database.migrator)
+    await seed_notes(database.bypass)
+    document: dict[str, Any] = yaml.safe_load((tmp_path / f"{schema}.yaml").read_text())
+    document["app"]["packages"].append("tests.integration.rls.apps.scoped_elevation")
+    document["stores"]["default"]["pool"] = {"size": 1, "max_overflow": 0}
+    document["stores"]["settings"] = {"cursors": {"signing": "ephemeral"}}
+    (tmp_path / "app.yaml").write_text(yaml.safe_dump(document))
+    from loom.http.fastapi.runtime import FastAPIRuntime
+
+    built = Project.load(
+        str(tmp_path / "app.yaml"), environment="test", installed=notes_installed
+    ).compose(FastAPIRuntime())
+    from tests.integration.rls.apps.scoped_elevation import FLAGS
+
+    FLAGS.clear()
+    identity = set_identity(make(Identity, subject=U1))
+    try:
+        async with built.running():
+            yield make(
+                ScopedElevationApplication,
+                app=cast(AppInvoker, built.kernel.invoker),
+                manager=built.kernel.container.resolve(SessionManager),
+                sink=built.kernel.container.resolve(ElevationSink),
+                bodies_sql=f"SELECT string_agg(body, ',' ORDER BY body) FROM {schema}.notes",
+                bypass_user=database.bypass_user,
+            )
+    finally:
+        reset_identity(identity)
+
+
+@pytest.fixture
+async def two_store_app(
+    two_stores: TwoStores, notes_installed: InstalledEntryPoints
+) -> AsyncIterator[Application]:
+    application = two_stores.compose(notes_installed)
+    async with application.running():
+        yield application

@@ -16,9 +16,6 @@ from typing import Any
 import pytest
 import yaml
 from celery.signals import worker_init, worker_shutdown
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
 from loom.celery.bootstrap import bootstrap_worker
 from loom.composition import Project
@@ -32,12 +29,10 @@ from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
 from tests.helpers.celery import WorkerDouble, isolated_signals
 from tests.integration.agnosticism import notes
 from tests.integration.rls.apps.worker_rls import ListNoteBodies, ListNoteBodiesJob
-from tests.integration.rls.conftest import BootstrapFactory, application_for
+from tests.integration.rls.conftest import U1, U2, BootstrapFactory, application_for, seed_notes
 
 pytestmark = pytest.mark.integration
 
-U1 = "11111111-1111-1111-1111-111111111111"
-U2 = "22222222-2222-2222-2222-222222222222"
 
 _isolated_signals = isolated_signals(worker_init, worker_shutdown)
 
@@ -48,20 +43,6 @@ def _editor_source() -> Iterator[None]:
     register_scope_source("editor", lambda: "ana")
     yield
     clear_scope_sources()
-
-
-async def _seed(bypass_url: str) -> None:
-    engine = create_async_engine(bypass_url, poolclass=NullPool)
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(
-                text(
-                    "INSERT INTO notes (owner_id, editor, body) VALUES "
-                    f"('{U1}', 'ana', 'a'), ('{U1}', 'bob', 'b'), ('{U2}', 'zoe', 'z')"
-                )
-            )
-    finally:
-        await engine.dispose()
 
 
 def _config(tmp_path: Path) -> str:
@@ -111,7 +92,7 @@ class TestWorkerRls:
         database = await scoped_database(notes.SCHEMA)
         application = application_for(notes, database, tmp_path)
         await application.create_tables(database.migrator)
-        await _seed(database.bypass)
+        await seed_notes(database.bypass)
         config = _config(tmp_path)
 
         api = {subject: await _through_the_api(config, subject) for subject in (U1, U2)}
