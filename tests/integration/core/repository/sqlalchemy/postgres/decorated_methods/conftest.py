@@ -16,7 +16,6 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 from sqlalchemy.schema import CreateSchema, DropSchema
 
-from loom.core.authz.product import clear_authz_product, register_authz_product
 from loom.core.cache import CacheConfig, CachedRepository
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
@@ -211,13 +210,11 @@ async def projected_entry(
 
 @pytest.fixture
 def notes_identity() -> Iterator[None]:
-    register_authz_product(make(NotesProduct))
     token = set_identity(make(Identity, subject=U1))
     try:
         yield
     finally:
         reset_identity(token)
-        clear_authz_product()
 
 
 @pytest.fixture
@@ -258,7 +255,9 @@ async def restricted_notes(
                 repository = RestrictedNotes(
                     manager, RestrictedNote, cursor_codec=CursorCodec.disabled()
                 )
-                sink = ScopedElevationSink({AUDIT: SQLAlchemyStoreElevation(manager)})
+                sink = ScopedElevationSink(
+                    {AUDIT: SQLAlchemyStoreElevation(manager)}, make(NotesProduct)
+                )
                 yield repository, probe, role, sink
         finally:
             async with admin.begin() as conn:
