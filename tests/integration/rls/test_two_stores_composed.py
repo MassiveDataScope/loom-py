@@ -48,8 +48,6 @@ from tests.integration.rls.conftest import (
     ScopedDatabase,
     StoreFactory,
     application_for,
-    execute,
-    scalar,
     store_section,
 )
 
@@ -268,8 +266,7 @@ class TwoStores:
 
 
 async def _bodies(database: ScopedDatabase, table: str) -> tuple[str, ...]:
-    rows = await scalar(
-        database.bypass,
+    rows = await database.bypass_user.scalar(
         f"SELECT coalesce(string_agg(body, ',' ORDER BY body), '') FROM {database.schema}.{table}",
     )
     return tuple(rows.split(",")) if rows else ()
@@ -284,12 +281,11 @@ async def two_stores(notes_wiring: None, create_store: StoreFactory, tmp_path: P
     assert (await verify(audit.superuser, audit_app)).ok
     note_rows = ", ".join(f"('{o}', 'ana', '{b}')" for o, bs in NOTES.items() for b in bs)
     memo_rows = ", ".join(f"('{o}', '{b}')" for o, bs in MEMOS.items() for b in bs)
-    await execute(
-        default.bypass,
+    await default.bypass_user.execute(
         f"INSERT INTO {default.schema}.notes (owner_id, editor, body) VALUES {note_rows}",
     )
-    await execute(
-        audit.bypass, f"INSERT INTO {audit.schema}.memos (owner_id, body) VALUES {memo_rows}"
+    await audit.bypass_user.execute(
+        f"INSERT INTO {audit.schema}.memos (owner_id, body) VALUES {memo_rows}"
     )
     return TwoStores(default, audit)
 
@@ -310,8 +306,7 @@ def _as(application: Application, subject: str) -> Any:
 async def audit_refuses_at_commit(two_stores: TwoStores) -> None:
     """A deferred constraint on B's memos that fails the commit of a ``fail-at-commit`` memo."""
     schema = two_stores.audit.schema
-    await execute(
-        two_stores.audit.superuser,
+    await two_stores.audit.superuser_user.execute(
         f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE",
         "CREATE OR REPLACE FUNCTION public.loom_it_refuse_at_commit() RETURNS trigger "
         "LANGUAGE plpgsql AS $$ BEGIN "
@@ -350,8 +345,8 @@ class TestTwoStoresComposed:
     ) -> None:
         owners = await _as(application, U1).invoke(_NoteThenNestedMemo)
         notes_on_a, memos_on_b = await two_stores.rows()
-        memos_on_a = await scalar(
-            two_stores.default.bypass, f"SELECT to_regclass('{two_stores.default.schema}.memos')"
+        memos_on_a = await two_stores.default.bypass_user.scalar(
+            f"SELECT to_regclass('{two_stores.default.schema}.memos')"
         )
 
         assert owners == (U1, T1)

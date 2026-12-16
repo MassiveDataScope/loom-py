@@ -17,7 +17,7 @@ import asyncio
 import os
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
@@ -29,7 +29,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Connection, Engine, event, text
 from sqlalchemy.engine import make_url
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
@@ -57,49 +57,40 @@ COMPOSE_COMMAND = "docker compose -f docker-compose.local.yaml up -d postgres"
 COMPOSE_COMMAND_B = "docker compose -f docker-compose.local.yaml up -d postgres-b"
 
 
-async def _run(uri: str, *statements: str, autocommit: bool = False) -> None:
-    engine = create_async_engine(
-        uri,
-        poolclass=NullPool,
-        isolation_level="AUTOCOMMIT" if autocommit else None,
-    )
-    try:
-        async with engine.connect() as conn:
-            for statement in statements:
-                await conn.execute(text(statement))
-            if not autocommit:
-                await conn.commit()
-    finally:
-        await engine.dispose()
+@dataclass(frozen=True, slots=True)
+class UserConnection:
+    """Run one-shot SQL with the database credentials in the URL."""
 
+    url: str
 
-async def scalar(url: str, sql: str, **params: Any) -> Any:
-    """Return the first column of the first row of ``sql`` run as the user in ``url``."""
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        async with engine.connect() as conn:
+    async def scalar(self, sql: str, **params: Any) -> Any:
+        """Return the first column of the first row, or None if there are no rows."""
+        async with self._engine() as engine, engine.connect() as conn:
             return (await conn.execute(text(sql), params)).scalar()
-    finally:
-        await engine.dispose()
 
+    async def execute(self, *statements: str, autocommit: bool = False) -> None:
+        """Run statements in one committed transaction or with AUTOCOMMIT."""
+        async with self._engine("AUTOCOMMIT" if autocommit else None) as engine:
+            connect = engine.connect if autocommit else engine.begin
+            async with connect() as conn:
+                for statement in statements:
+                    await conn.execute(text(statement))
 
-async def execute(url: str, *statements: str) -> None:
-    """Run ``statements`` in one committed transaction as the user in ``url``."""
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        async with engine.begin() as conn:
-            for statement in statements:
-                await conn.execute(text(statement))
-    finally:
-        await engine.dispose()
+    async def problem(self) -> str | None:
+        """Return a description of a failed connection probe, or None on success."""
+        try:
+            await self.execute("SELECT 1")
+        except Exception as exc:
+            return f"{type(exc).__name__}: {exc}"
+        return None
 
-
-async def _connection_problem(uri: str) -> str | None:
-    try:
-        await _run(uri, "SELECT 1")
-    except Exception as exc:
-        return f"{type(exc).__name__}: {exc}"
-    return None
+    @asynccontextmanager
+    async def _engine(self, isolation_level: str | None = None) -> AsyncIterator[AsyncEngine]:
+        engine = create_async_engine(self.url, poolclass=NullPool, isolation_level=isolation_level)
+        try:
+            yield engine
+        finally:
+            await engine.dispose()
 
 
 def _admin_uri(env_var: str, compose_command: str) -> str:
@@ -107,7 +98,7 @@ def _admin_uri(env_var: str, compose_command: str) -> str:
     uri = os.environ.get(env_var)
     if not uri:
         pytest.skip(f"{env_var} is not set; start Postgres with `{compose_command}` and export it")
-    problem = asyncio.run(_connection_problem(uri))
+    problem = asyncio.run(make(UserConnection, url=uri).problem())
     if problem is not None:
         pytest.skip(
             f"Postgres at ${env_var} is not reachable ({problem});"
@@ -118,13 +109,14 @@ def _admin_uri(env_var: str, compose_command: str) -> str:
 
 def _fresh_database(admin_uri: str, created_roles: set[str]) -> Iterator[str]:
     """Create a database on the server of *admin_uri*; drop it and *created_roles* after."""
+    admin = make(UserConnection, url=admin_uri)
     name = f"loom_rls_{secrets.token_hex(4)}"
-    asyncio.run(_run(admin_uri, f'CREATE DATABASE "{name}"', autocommit=True))
+    asyncio.run(admin.execute(f'CREATE DATABASE "{name}"', autocommit=True))
     uri = make_url(admin_uri).set(database=name).render_as_string(hide_password=False)
     try:
         yield uri
     finally:
-        asyncio.run(_run(admin_uri, f'DROP DATABASE "{name}" WITH (FORCE)', autocommit=True))
+        asyncio.run(admin.execute(f'DROP DATABASE "{name}" WITH (FORCE)', autocommit=True))
         # Every bootstrap also claims ``<schema>_auditor``; derive it from the owner role.
         auditors = {
             role.removesuffix("_owner") + "_auditor"
@@ -133,7 +125,7 @@ def _fresh_database(admin_uri: str, created_roles: set[str]) -> Iterator[str]:
         }
         drops = tuple(f'DROP ROLE IF EXISTS "{role}"' for role in sorted(created_roles | auditors))
         if drops:
-            asyncio.run(_run(admin_uri, *drops, autocommit=True))
+            asyncio.run(admin.execute(*drops, autocommit=True))
 
 
 @pytest.fixture(scope="session")
@@ -193,6 +185,26 @@ class ScopedDatabase:
     read: str
     write: str
     bypass: str
+
+    @property
+    def read_user(self) -> UserConnection:
+        return make(UserConnection, url=self.read)
+
+    @property
+    def write_user(self) -> UserConnection:
+        return make(UserConnection, url=self.write)
+
+    @property
+    def bypass_user(self) -> UserConnection:
+        return make(UserConnection, url=self.bypass)
+
+    @property
+    def migrator_user(self) -> UserConnection:
+        return make(UserConnection, url=self.migrator)
+
+    @property
+    def superuser_user(self) -> UserConnection:
+        return make(UserConnection, url=self.superuser)
 
     def as_user(self, user: str, password: str) -> str:
         return (
@@ -417,17 +429,10 @@ def notes_wiring() -> Iterator[None]:
 
 async def seed_notes(bypass_url: str) -> None:
     """Insert ana's and bob's notes for ``U1`` and zoe's for ``U2``."""
-    engine = create_async_engine(bypass_url, poolclass=NullPool)
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(
-                text(
-                    "INSERT INTO notes (owner_id, editor, body) VALUES "
-                    f"('{U1}', 'ana', 'a'), ('{U1}', 'bob', 'b'), ('{U2}', 'zoe', 'z')"
-                )
-            )
-    finally:
-        await engine.dispose()
+    await make(UserConnection, url=bypass_url).execute(
+        "INSERT INTO notes (owner_id, editor, body) VALUES "
+        f"('{U1}', 'ana', 'a'), ('{U1}', 'bob', 'b'), ('{U2}', 'zoe', 'z')"
+    )
 
 
 _SCRIPT_TEMPLATE = '''"""${message}"""
@@ -569,8 +574,7 @@ async def damaged_guard(
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
     await application.create_tables(database.migrator)
-    await execute(
-        database.superuser,
+    await database.superuser_user.execute(
         f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE",
         f"ALTER EVENT TRIGGER loom_guard_{schema}_drop DISABLE",
     )

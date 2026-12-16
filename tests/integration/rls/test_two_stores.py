@@ -55,8 +55,6 @@ from tests.integration.rls.conftest import (
     U2,
     ScopedDatabase,
     StoreFactory,
-    execute,
-    scalar,
     store_section,
 )
 
@@ -112,7 +110,7 @@ class TwoServers:
     async def row_counts(self) -> dict[StoreKey, int]:
         """Every store's row count, read through its bypass user."""
         return {
-            key: await scalar(database.bypass, f"SELECT count(*) FROM {database.schema}.notes")
+            key: await database.bypass_user.scalar(f"SELECT count(*) FROM {database.schema}.notes")
             for key, database in self.databases.items()
         }
 
@@ -136,8 +134,8 @@ async def two_servers(create_store: StoreFactory) -> TwoServers:
             for owner, bodies in SEEDS[key].items()
             for body in bodies
         )
-        await execute(
-            database.bypass, f"INSERT INTO {schema}.notes (owner_id, editor, body) VALUES {rows}"
+        await database.bypass_user.execute(
+            f"INSERT INTO {schema}.notes (owner_id, editor, body) VALUES {rows}"
         )
     return TwoServers(databases)
 
@@ -304,8 +302,7 @@ async def _write_both(outer: Store, inner: Store) -> None:
 async def _force_row_security(database: ScopedDatabase, *, force: bool) -> None:
     """Force or unforce row-level security on the notes table, past the guard's event trigger."""
     schema = database.schema
-    await execute(
-        database.superuser,
+    await database.superuser_user.execute(
         f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl DISABLE",
         f"ALTER TABLE {schema}.notes {'' if force else 'NO '}FORCE ROW LEVEL SECURITY",
         f"ALTER EVENT TRIGGER loom_guard_{schema}_ddl ENABLE ALWAYS",
@@ -433,8 +430,7 @@ class TestTwoStores:
         async with _started(two_servers.context()) as stores:
             names = {key: store.manager.engine.url.database for key, store in stores.items()}
             foreign = {
-                key: await scalar(
-                    two_servers.databases[key].write,
+                key: await two_servers.databases[key].write_user.scalar(
                     "SELECT count(*) FROM pg_database WHERE datname = :name",
                     name=names[OTHER[key]],
                 )

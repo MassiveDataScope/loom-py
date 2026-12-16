@@ -33,6 +33,7 @@ from loom.core.use_case.invoker import AppInvoker
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.integration.agnosticism import notes
 from tests.integration.rls.apps.scoped_elevation import (
     FLAGS,
@@ -43,8 +44,8 @@ from tests.integration.rls.conftest import (
     FLAG,
     U1,
     BootstrapFactory,
+    UserConnection,
     application_for,
-    scalar,
     seed_notes,
 )
 
@@ -59,11 +60,11 @@ class Composed:
     manager: SessionManager
     sink: object
     bodies_sql: str
-    bypass: str
+    bypass_user: UserConnection
 
     async def outcome(self) -> tuple[str, str]:
         """Every body, read through the bypass user, and the next checkout's raw flag."""
-        bodies = await scalar(self.bypass, self.bodies_sql)
+        bodies = await self.bypass_user.scalar(self.bodies_sql)
         async with self.manager.engine.connect() as connection:
             return bodies, (await connection.execute(text(FLAG))).scalar_one()
 
@@ -85,12 +86,13 @@ async def composed(scoped_database: BootstrapFactory, tmp_path: Path) -> AsyncIt
     identity = set_identity(Identity(subject=U1))
     try:
         async with built.running():
-            yield Composed(
+            yield make(
+                Composed,
                 app=cast(AppInvoker, built.kernel.invoker),
                 manager=built.kernel.container.resolve(SessionManager),
                 sink=built.kernel.container.resolve(ElevationSink),
                 bodies_sql=f"SELECT string_agg(body, ',' ORDER BY body) FROM {schema}.notes",
-                bypass=database.bypass,
+                bypass_user=database.bypass_user,
             )
     finally:
         reset_identity(identity)
