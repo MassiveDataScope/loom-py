@@ -14,6 +14,8 @@
   Pass `lock_timeout`, `path`, `revisions`, and `salt_factory` to
   `GuardBootstrap`. The old functions are also removed from their defining
   modules.
+  The returned `Report` gains `failed_checks`, the names of the checks that
+  found a difference.
 
 - **rls:** Replace `audit_state(conn, schema, guard)` and
   `audit_shape_findings(conn, schema)` with
