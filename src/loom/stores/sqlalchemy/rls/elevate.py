@@ -12,7 +12,6 @@ from loom.core.authz import Decision, RoleCatalog, Scope
 from loom.core.authz.elevation import ElevationFrame
 from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.rls.provider import elevation_setting
-from loom.stores.sqlalchemy.schema import scoped_tables
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import SET_SETTINGS, settings_parameters
 
@@ -39,7 +38,7 @@ class SQLAlchemyStoreElevation:
         self._session_manager = session_manager
 
     def scoped_tables(self) -> ScopedTables:
-        return scoped_tables(self._session_manager.metadata)
+        return self._session_manager.compilation.scoped
 
     def in_transaction(self) -> bool:
         session = self._session_manager.active_session

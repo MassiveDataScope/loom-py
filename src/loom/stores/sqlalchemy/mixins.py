@@ -41,7 +41,7 @@ from loom.core.stores.repository.record import (
 from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
-from loom.stores.sqlalchemy.schema import SQL_FILL_EXPRESSIONS, get_compiled, get_compiled_core
+from loom.stores.sqlalchemy.schema import SQL_FILL_EXPRESSIONS
 from loom.stores.sqlalchemy.values import (
     to_comparison_value,
 )
@@ -76,8 +76,8 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
 
     def _init_struct_model(self) -> None:
         """Resolve SA model and metadata from a Struct-based model definition."""
-        metadata = self.session_manager.metadata
-        sa = get_compiled(self.model, metadata=metadata)
+        compilation = self.session_manager.compilation
+        sa = compilation.sa_model(self.model)
         if sa is None:
             raise InvalidUse(
                 f"Model {self.model.__name__} has not been compiled. "
@@ -96,7 +96,7 @@ class SQLAlchemyContextMixin(Generic[OutputT, IdT]):
         )
         self._cursor_columns = declaration.scalar_column_annotations()
         self._relations_cache = declaration.relations
-        self._core_model = get_compiled_core(self.model, metadata=metadata)
+        self._core_model = compilation.core_model(self.model)
         if self._core_model is None:
             raise InvalidUse(
                 f"Model {self.model.__name__} core read artifact was not compiled. "
