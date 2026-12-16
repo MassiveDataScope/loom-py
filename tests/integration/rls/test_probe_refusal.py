@@ -19,8 +19,9 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.profile import WORKER_PROFILE
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+from loom.testing import make
 from tests.helpers.persistence import build_backend
-from tests.integration.rls.conftest import execute, scalar
+from tests.integration.rls.conftest import UserConnection
 
 pytestmark = pytest.mark.integration
 
@@ -38,8 +39,7 @@ def probe_schema(database_uri: str, created_roles: set[str]) -> _Schema:
         name = f"probe_{secrets.token_hex(4)}"
         password = secrets.token_urlsafe(12)
         created_roles.add(name)
-        await execute(
-            database_uri,
+        await make(UserConnection, url=database_uri).execute(
             f"CREATE ROLE {name} LOGIN PASSWORD '{password}'",
             f"CREATE SCHEMA {name}",
             f"GRANT USAGE ON SCHEMA {name} TO {name}",
@@ -124,5 +124,8 @@ class TestProbeRefusal:
             await wiring.startup_checks()
 
         assert (
-            await scalar(database_uri, "SELECT to_regclass('privileged_create_all_rows')") is None
+            await make(UserConnection, url=database_uri).scalar(
+                "SELECT to_regclass('privileged_create_all_rows')"
+            )
+            is None
         )
