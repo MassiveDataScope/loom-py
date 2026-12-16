@@ -175,11 +175,11 @@ class TestDecideWithExpiry:
         grants = [VIEWER_ON_T]
 
         with pytest.raises(ValueError, match="timezone-aware"):
-            SubjectGrants(CATALOG, grants, now=NAIVE).decide(READ, T)
+            SubjectGrants(CATALOG, grants, now=NAIVE)
 
     def test_now_must_be_a_datetime(self) -> None:
         with pytest.raises(TypeError, match="datetime"):
-            SubjectGrants(CATALOG, [], now="2030-06-01").decide(READ, T)  # type: ignore[arg-type]
+            SubjectGrants(CATALOG, [], now="2030-06-01")  # type: ignore[arg-type]
 
     def test_ties_resolve_to_the_longest_lived_grant_whatever_the_order(self) -> None:
         lasting = VIEWER_ON_T

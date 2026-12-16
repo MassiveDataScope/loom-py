@@ -58,13 +58,14 @@ from loom.core.authz import Permission, Role, RoleCatalog
 READ = Permission("catalog.read")
 RUN = Permission("jobs.run")
 MANAGE = Permission("members.manage")
+EDIT_ANY = Permission("entries.edit_any")
 
 CATALOG = RoleCatalog(
-    [READ, RUN, MANAGE],
+    [READ, RUN, MANAGE, EDIT_ANY],
     [
         Role("viewer", {READ}),
         Role("operator", {READ, RUN}),
-        Role("admin", {READ, RUN, MANAGE}),
+        Role("admin", {READ, RUN, MANAGE, EDIT_ANY}),
         Role("helpdesk", {READ, MANAGE}),
     ],
 )
@@ -301,9 +302,6 @@ A product publishes what loom needs to decide, delegate and elevate as an
 granter) and `elevations` (elevable scope name to permission):
 
 ```python
-EDIT_ANY = Permission("entries.edit_any")
-
-
 class LedgerAuthz:
     catalog = CATALOG
     delegate = MANAGE
@@ -338,7 +336,8 @@ elevable scope: callers read every row within the boundary but modify only their
 When the product's authorizer allows more, for example an administrator editing other
 users' rows, {func}`~loom.stores.sqlalchemy.rls.elevate` turns that decision,
 and only that decision, into the session flag `loom.scope.<scope>.any` for the rest of
-the current execution:
+the current execution. In this example, `grants` contains an `admin` grant covering
+`account_id`, and the executor has opened a frame for the use case.
 
 ```python
 from loom.core.authz import Scope, SubjectGrants
@@ -352,12 +351,12 @@ await elevate("clerk", decision, at=at)
 ```
 
 `elevate(scope, decision, *, at, catalog=None)` has one error per cause and sets nothing
-when it raises. Outside an execution it raises `RuntimeError` before checking anything
+when it raises. Outside an execution it raises `InvalidUse` before checking anything
 else:
 
 | Error | Cause |
 |---|---|
-| `RuntimeError` | no use-case execution is running |
+| `InvalidUse` | no use-case execution is running |
 | `ReadOnlyElevation` | the execution is read-only: elevable scopes are write-only; a read-only execution cannot write, and its per-call sessions would autocommit with the flag on |
 | `ConfigError` | no product is registered, or `scope` is not in `AuthzProduct.elevations` |
 | `PermissionError` | the decision is denied, its grant's role is not in `catalog.roles_with(elevations[scope])`, or its grant's scope does not cover `at` |
@@ -395,8 +394,8 @@ lives:
 - post-commit actions and the next execution on the same pooled connection are not
   elevated.
 
-{func}`~loom.core.authz.elevation.elevated_scopes` returns the scopes elevated in the
-current context, empty outside an execution.
+{meth}`~loom.core.authz.elevation.ElevationFrame.active_scopes` returns the scopes
+elevated in the current context, empty outside an execution.
 
 ### Elevate only at the boundary
 

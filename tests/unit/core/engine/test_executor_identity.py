@@ -95,7 +95,7 @@ async def _caught(call: Body) -> BaseException | None:
 
 @pytest.fixture
 def sink() -> FakeSink:
-    return FakeSink(open=True)
+    return make(FakeSink, is_open=True)
 
 
 @pytest.fixture

@@ -4,13 +4,22 @@
 
 ## 💥 Breaking
 
-- **authz:** Looking up the current elevation frame outside an execution now
-  raises `InvalidUse`, a subclass of `RuntimeError`. The public
-  `loom.stores.sqlalchemy.rls.elevate` entry point already raised `InvalidUse`
-  in that case. Construct `SubjectGrants(catalog, grants, now=...)` before
-  checking access, listing reachable scopes, or checking delegation. Its
-  `decide`, `scopes_with`, `can_grant`, and `can_revoke` methods replace
-  the module-level functions. Time validation now raises at construction.
+- **authz:** Replace `elevation_scope` with `ElevationFrame.open`,
+  `elevate_scope` with `ElevationFrame.current().elevate(...)`, and
+  `elevated_scopes` with `ElevationFrame.active_scopes()`. Replace
+  `in_execution_frame` with a call to `ElevationFrame.current()`, which raises
+  `InvalidUse` outside an open frame. A closed frame exposes an empty `scopes`
+  set. `ElevationFrame.elevate` takes the permission from the registered product's
+  `elevations` mapping and no longer accepts `permission=`. A read-only
+  execution raises `ReadOnlyElevation` before product or scope lookup.
+  A decision refusal raises `PermissionError` with the shape
+  `scope 'x' cannot be elevated: <reason>`. The reasons are
+  `the decision is denied`, `role '<role>' lacks Permission(name='<permission>')`,
+  and `grant on <scope> does not cover <at>`.
+  Replace `evaluate`, `scopes_with`, `can_grant`, and `can_revoke` with
+  `SubjectGrants.decide`, `SubjectGrants.scopes_with`, `SubjectGrants.can_grant`,
+  and `SubjectGrants.can_revoke`. Construct `SubjectGrants(catalog, grants, now=...)`
+  before calling those methods. Time validation now raises at construction.
   `Decision.allowed` and `GrantCheck.allowed` are now `is_allowed`, and
   `GrantCheck.missing` is now `missing_permissions`.
 

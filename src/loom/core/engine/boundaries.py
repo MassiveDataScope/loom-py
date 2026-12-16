@@ -193,9 +193,9 @@ class Boundaries:
             opens=not boundary.owns_transaction and PostCommitChannel.active_channel() is None,
         )
         try:
-            elevated = ElevationFrame.active_scopes()
-            if elevated:
-                raise NestedElevation.opening(started.use_case_name, elevated)
+            elevated_scopes = ElevationFrame.active_scopes()
+            if elevated_scopes:
+                raise NestedElevation.opening(started.use_case_name, elevated_scopes)
             async with ElevationFrame.open(
                 owns_transaction=boundary.owns_transaction,
                 sink=self._sink,

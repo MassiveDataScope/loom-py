@@ -10,7 +10,9 @@ from loom.core.authz.elevation import (
     ElevationEvent,
     ElevationFrame,
     ElevationKey,
+    ReadOnlyElevation,
 )
+from loom.core.authz.product import clear_authz_product
 from loom.core.errors import InvalidUse
 from loom.testing import make
 from tests.unit.core.authz._elevation_doubles import FakeSink
@@ -41,8 +43,9 @@ class TestElevationFrame:
         assert ElevationFrame.active_scopes() == frozenset()
 
     async def test_elevating_outside_an_execution_is_a_programming_error(self) -> None:
-        with pytest.raises(InvalidUse, match="frame"):
+        with pytest.raises(InvalidUse, match="frame") as refusal:
             await self._elevate()
+        assert type(refusal.value) is InvalidUse
 
     async def test_elevation_is_visible_inside_the_frame_and_gone_after_it(self) -> None:
         sink = make(FakeSink)
@@ -51,14 +54,41 @@ class TestElevationFrame:
             assert ElevationFrame.active_scopes() == frozenset({"editor"})
         assert ElevationFrame.active_scopes() == frozenset()
 
+    async def test_a_retained_frame_exposes_no_scopes_after_exit(self) -> None:
+        async with ElevationFrame.open(owns_transaction=True):
+            frame = ElevationFrame.current()
+            await self._elevate()
+
+        assert frame.scopes == frozenset()
+
+    async def test_a_retained_frame_refuses_elevation_after_exit(self) -> None:
+        async with ElevationFrame.open(owns_transaction=True):
+            frame = ElevationFrame.current()
+
+        with pytest.raises(InvalidUse, match="execution frame"):
+            await frame.elevate("editor", self._allowed(), at=BOUNDARY)
+
+    async def test_a_parent_frame_refuses_elevation_while_a_child_is_current(self) -> None:
+        async with ElevationFrame.open(owns_transaction=True):
+            parent = ElevationFrame.current()
+            async with ElevationFrame.open(owns_transaction=False):
+                with pytest.raises(InvalidUse, match="execution frame"):
+                    await parent.elevate("editor", self._allowed(), at=BOUNDARY)
+
+    async def test_read_only_refusal_precedes_product_lookup(self) -> None:
+        clear_authz_product()
+        async with ElevationFrame.open(owns_transaction=True, read_only=True):
+            with pytest.raises(ReadOnlyElevation, match="read-only execution"):
+                await self._elevate()
+
     async def test_without_an_open_transaction_the_flag_is_left_to_the_provider(self) -> None:
-        sink = make(FakeSink, open=False)
+        sink = make(FakeSink, is_open=False)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             await self._elevate()
         assert sink.set == []
 
     async def test_with_an_open_transaction_the_flag_is_set_immediately(self) -> None:
-        sink = make(FakeSink, open=True)
+        sink = make(FakeSink, is_open=True)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             await self._elevate()
         assert sink.set == ["editor"]
@@ -66,7 +96,7 @@ class TestElevationFrame:
     async def test_a_failing_sink_invalidates_leaves_the_scope_unelevated_and_re_raises(
         self,
     ) -> None:
-        sink = make(FakeSink, open=True, fail_on_set=True)
+        sink = make(FakeSink, is_open=True, fail_on_set=True)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             with pytest.raises(RuntimeError, match="database says no"):
                 await self._elevate()
@@ -74,7 +104,7 @@ class TestElevationFrame:
         assert sink.invalidated == 1
 
     async def test_a_cancellation_once_the_flag_was_sent_invalidates_the_session(self) -> None:
-        sink = make(FakeSink, open=True, set_gate=asyncio.Event())
+        sink = make(FakeSink, is_open=True, set_gate=asyncio.Event())
         assert sink.set_gate is not None
         task = asyncio.create_task(self._nested_elevation(sink))
         while not sink.set:
@@ -88,7 +118,7 @@ class TestElevationFrame:
         assert (sink.invalidated, sink.cleared) == (1, [])
 
     async def test_a_clearing_interrupted_by_a_base_exception_invalidates_the_session(self) -> None:
-        sink = make(FakeSink, open=True, clear_raises=ElevationInterrupt())
+        sink = make(FakeSink, is_open=True, clear_raises=ElevationInterrupt())
 
         with pytest.raises(ElevationInterrupt):
             await self._nested_elevation(sink)
@@ -99,26 +129,35 @@ class TestElevationFrame:
         sink = make(FakeSink)
         denied = make(Decision, is_allowed=False, grant=None)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
-            with pytest.raises(PermissionError):
+            with pytest.raises(PermissionError) as refusal:
                 await self._elevate(denied)
+        assert str(refusal.value) == "scope 'editor' cannot be elevated: the decision is denied"
 
     async def test_a_grant_whose_role_lacks_the_mapped_permission_cannot_elevate(self) -> None:
         sink = make(FakeSink)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             viewer_grant = self._allowed(role="viewer")
-            with pytest.raises(PermissionError, match="viewer"):
+            with pytest.raises(PermissionError) as refusal:
                 await self._elevate(viewer_grant)
+        assert (
+            str(refusal.value) == "scope 'editor' cannot be elevated: role 'viewer' lacks "
+            "Permission(name='rows.write')"
+        )
 
     async def test_a_grant_that_does_not_cover_the_boundary_cannot_elevate(self) -> None:
         sink = make(FakeSink)
         narrow = self._allowed(scope=Scope.from_segments("b1", "dept", "x"))
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
-            with pytest.raises(PermissionError, match="cover"):
+            with pytest.raises(PermissionError) as refusal:
                 await self._elevate(narrow, at=BOUNDARY)
+        assert (
+            str(refusal.value)
+            == "scope 'editor' cannot be elevated: grant on /b1/dept/x does not cover /b1"
+        )
 
     @pytest.mark.usefixtures("second_elevable_scope")
     async def test_a_nested_frame_inherits_nothing_and_sees_only_what_it_elevated(self) -> None:
-        sink = make(FakeSink, open=True)
+        sink = make(FakeSink, is_open=True)
         seen: list[frozenset[str]] = []
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             await self._elevate()
@@ -131,7 +170,7 @@ class TestElevationFrame:
 
     @pytest.mark.usefixtures("second_elevable_scope")
     async def test_a_nested_frame_never_mutates_its_parent_and_clears_what_it_added(self) -> None:
-        sink = make(FakeSink, open=True)
+        sink = make(FakeSink, is_open=True)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             await self._elevate()
             async with ElevationFrame.open(owns_transaction=False, sink=sink):
@@ -142,7 +181,7 @@ class TestElevationFrame:
     async def test_a_nested_frame_elevating_an_already_elevated_scope_does_not_downgrade_it(
         self,
     ) -> None:
-        sink = make(FakeSink, open=True)
+        sink = make(FakeSink, is_open=True)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             await self._elevate()
             async with ElevationFrame.open(owns_transaction=False, sink=sink):
@@ -151,7 +190,7 @@ class TestElevationFrame:
         assert sink.cleared == []
 
     async def test_an_owning_frame_never_clears_flags_the_commit_ends_them(self) -> None:
-        sink = make(FakeSink, open=True)
+        sink = make(FakeSink, is_open=True)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             await self._elevate()
         assert sink.cleared == []
@@ -178,7 +217,7 @@ class TestElevationFrame:
         assert await task == frozenset()
 
     async def test_a_cancelled_inner_frame_still_clears_what_it_added(self) -> None:
-        sink = make(FakeSink, open=True)
+        sink = make(FakeSink, is_open=True)
         elevated = asyncio.Event()
 
         async def inner() -> None:
@@ -212,10 +251,10 @@ class TestElevationFrame:
         ("sink", "message"),
         [
             (
-                make(FakeSink, open=True, clear_raises=RuntimeError("database says no")),
+                make(FakeSink, is_open=True, clear_raises=RuntimeError("database says no")),
                 "database says no",
             ),
-            (make(FakeSink, open=True, refuse_clear=True), "refused before any statement"),
+            (make(FakeSink, is_open=True, refuse_clear=True), "refused before any statement"),
         ],
         ids=["clear-fails", "clear-refused"],
     )
@@ -233,7 +272,7 @@ class TestElevationFrame:
     ) -> None:
         sink = make(
             FakeSink,
-            open=True,
+            is_open=True,
             clear_raises=RuntimeError("database says no"),
             fail_on_invalidate=True,
         )
@@ -255,7 +294,7 @@ class TestElevationFrame:
     async def test_a_failed_invalidation_is_raised_over_a_cancellation(self) -> None:
         sink = make(
             FakeSink,
-            open=True,
+            is_open=True,
             clear_raises=RuntimeError("database says no"),
             fail_on_invalidate=True,
         )
@@ -268,15 +307,15 @@ class TestElevationFrame:
             await task
         assert sink.invalidated == 1
 
-    async def test_elevate_outside_an_execution_is_a_runtime_error_even_without_a_product(
+    async def test_elevate_outside_an_execution_raises_invalid_use_even_without_a_product(
         self,
     ) -> None:
-        from loom.core.authz.product import clear_authz_product
         from loom.stores.sqlalchemy.rls import elevate
 
         clear_authz_product()
 
         allowed_decision = self._allowed()
 
-        with pytest.raises(RuntimeError, match="execution frame"):
+        with pytest.raises(InvalidUse, match="execution frame") as refusal:
             await elevate("editor", allowed_decision, at=BOUNDARY)
+        assert type(refusal.value) is InvalidUse

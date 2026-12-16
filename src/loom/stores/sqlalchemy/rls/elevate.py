@@ -64,12 +64,5 @@ class SQLAlchemyStoreElevation:
 async def elevate(
     scope: str, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
 ) -> None:
-    """Elevate ``scope`` for the current execution after checking ``decision``.
-
-    Raises:
-        InvalidUse: Outside an execution frame.
-        ConfigError: Without a product, or when the product did not map ``scope``.
-        ReadOnlyElevation: In a read-only execution.
-        PermissionError: When the decision does not justify the elevation.
-    """
+    """Elevate ``scope`` for the current execution via :meth:`ElevationFrame.elevate`."""
     await ElevationFrame.current().elevate(scope, decision, at=at, catalog=catalog)

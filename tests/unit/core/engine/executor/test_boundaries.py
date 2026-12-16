@@ -42,6 +42,7 @@ from loom.core.stores.uow.coordinator import (
 from loom.core.stores.uow.scope import InvocationScope, current_scope
 from loom.core.use_case import Joined, UseCase
 from loom.core.use_case.errors import JoinedAutocommitStore
+from loom.testing import make
 
 from ...authz._elevation_doubles import FakeSink
 from ...uow._coordinator_fakes import (
@@ -829,7 +830,7 @@ class TestElevationFrame:
     """Each execution runs in an elevation frame that wraps its flush and commit."""
 
     async def test_an_execution_runs_inside_a_frame_that_closes_with_it(self) -> None:
-        sink = FakeSink(open=True)
+        sink = make(FakeSink, is_open=True)
         executor = UseCaseExecutor(
             UseCaseCompiler(),
             coordinator=OrderedCommits({DEFAULT_STORE: StubUnitOfWorkFactory(Log())}),

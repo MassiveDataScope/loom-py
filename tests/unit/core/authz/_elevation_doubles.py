@@ -33,14 +33,14 @@ async def _after(gate: asyncio.Event) -> None:
 
 @dataclass
 class FakeSink:
-    """Records what the frame asks of the database; ``open`` mimics an open transaction.
+    """Records what the frame asks of the database; ``is_open`` mimics an open transaction.
 
     It reaches no invocation scope; the frame's calls through a real sink and
     the scope's owner-task check are covered in
     ``tests/unit/core/repository/sqlalchemy/rls/test_elevation_sink_scope.py``.
     """
 
-    open: bool = False
+    is_open: bool = False
     set: list[str] = field(default_factory=list)
     cleared: list[frozenset[str]] = field(default_factory=list)
     fail_on_set: bool = False
@@ -55,7 +55,7 @@ class FakeSink:
 
     def in_transaction(self, scopes: frozenset[str]) -> bool:
         del scopes
-        return self.open
+        return self.is_open
 
     def set_flag(self, scope: str) -> Awaitable[object]:
         if self.fail_on_set:
@@ -78,7 +78,7 @@ class FakeSink:
 
     async def elevations_through(self, executor: UseCaseExecutor) -> list[str]:
         """Return the scopes flagged while the executor runs an elevating execution."""
-        self.open = True
+        self.is_open = True
         await executor.execute(ElevatesEditor())
         return self.set
 

@@ -101,8 +101,8 @@ class ElevationFrame:
 
     @property
     def scopes(self) -> frozenset[str]:
-        """Return a read-only snapshot of the scopes elevated in this frame."""
-        return frozenset(self._scopes)
+        """Return a snapshot of the elevated scopes, empty once the frame closes."""
+        return frozenset(self._scopes) if self._is_open else frozenset()
 
     @classmethod
     def _current_or_none(cls) -> ElevationFrame | None:
@@ -156,14 +156,19 @@ class ElevationFrame:
     ) -> None:
         """Record a declared scope as elevated for the rest of the execution.
 
+        The registered product maps the scope to the required permission.
+
         Raises:
             InvalidUse: When this frame is not the current open frame.
-            ConfigError: Without a product, or when the product did not map the scope.
             ReadOnlyElevation: In a read-only execution.
-            PermissionError: When the decision does not justify the elevation.
+            ConfigError: Without a product, or when the product did not map the scope.
+            PermissionError: When the decision is denied, its grant's role lacks
+                the mapped permission, or its grant does not cover *at*.
         """
         if self._current_or_none() is not self:
             raise InvalidUse(_NO_FRAME)
+        if self._read_only:
+            raise ReadOnlyElevation(scope)
         product = require_authz_product()
         permission = product.elevations.get(scope)
         if permission is None:
@@ -171,8 +176,6 @@ class ElevationFrame:
 
             raise ConfigError(f"scope {scope!r} is not declared in AuthzProduct.elevations")
         catalog = catalog or product.catalog
-        if self._read_only:
-            raise ReadOnlyElevation(scope)
         try:
             decision.require(permission, at=at, catalog=catalog)
         except PermissionError as exc:
@@ -184,14 +187,14 @@ class ElevationFrame:
             return
         sink, scopes = self._sink, frozenset({scope})
         try:
-            open_now = sink.in_transaction(scopes)
+            has_open_transaction = sink.in_transaction(scopes)
         except BaseException:
             self._scopes.discard(scope)
             raise
-        if not open_now:
+        if not has_open_transaction:
             return
-        settled = await _StepOutcome.of(lambda: sink.set_flag(scope))
-        failure, cancelled = settled.failure, settled.cancelled
+        outcome = await _StepOutcome.settle(lambda: sink.set_flag(scope))
+        failure, cancelled = outcome.failure, outcome.cancelled
         if failure is None and cancelled is None:
             return
         self._scopes.discard(scope)
@@ -214,8 +217,8 @@ class ElevationFrame:
         if not added or not self._sink.in_transaction(added):
             return
         sink = self._sink
-        settled = await _StepOutcome.of(lambda: sink.clear_flags(added))
-        failure, cancelled = settled.failure, settled.cancelled
+        outcome = await _StepOutcome.settle(lambda: sink.clear_flags(added))
+        failure, cancelled = outcome.failure, outcome.cancelled
         if failure is not None:
             await self._fail_closed(sink, added, failure, cancelled)
         if cancelled is not None:
@@ -240,8 +243,8 @@ class ElevationFrame:
             extra={ElevationKey.SCOPES: sorted(scopes)},
             exc_info=failure,
         )
-        settled = await _StepOutcome.of(lambda: sink.invalidate(scopes, failure))
-        invalidation, cancelled_again = settled.failure, settled.cancelled
+        outcome = await _StepOutcome.settle(lambda: sink.invalidate(scopes, failure))
+        invalidation, cancelled_again = outcome.failure, outcome.cancelled
         cancelled = cancelled or cancelled_again
         if invalidation is not None:
             _logger.error(ElevationEvent.INVALIDATION_FAILED, exc_info=invalidation)
@@ -261,7 +264,7 @@ class _StepOutcome:
     cancelled: asyncio.CancelledError | None
 
     @classmethod
-    async def of(cls, call: Callable[[], Awaitable[object]]) -> _StepOutcome:
+    async def settle(cls, call: Callable[[], Awaitable[object]]) -> _StepOutcome:
         """Settle a call before propagating cancellation.
 
         ``call`` itself runs here, in the caller's task, where the sink finds the
@@ -276,7 +279,7 @@ class _StepOutcome:
             step = call()
         except BaseException as exc:  # NOSONAR S5754
             return cls(failure=exc, cancelled=None)
-        pending = asyncio.ensure_future(_failure_of(step))
+        pending = asyncio.ensure_future(cls._failure_of(step))
         cancelled: asyncio.CancelledError | None = None
         while not pending.done():
             try:
@@ -285,10 +288,10 @@ class _StepOutcome:
                 cancelled = cancelled or exc
         return cls(failure=pending.result(), cancelled=cancelled)
 
-
-async def _failure_of(step: Awaitable[object]) -> BaseException | None:
-    try:
-        await asyncio.wait_for(step, _FLAG_STEP_TIMEOUT_S)
-    except BaseException as exc:  # NOSONAR S5754
-        return exc
-    return None
+    @staticmethod
+    async def _failure_of(step: Awaitable[object]) -> BaseException | None:
+        try:
+            await asyncio.wait_for(step, _FLAG_STEP_TIMEOUT_S)
+        except BaseException as exc:  # NOSONAR S5754
+            return exc
+        return None

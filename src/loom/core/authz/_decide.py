@@ -94,11 +94,13 @@ class SubjectGrants:
         """
         if now is not None:
             require_aware("now", now)
-        held = tuple(grants)
-        if now is None and any(grant.expires_at is not None for grant in held):
+        given_grants = tuple(grants)
+        if now is None and any(grant.expires_at is not None for grant in given_grants):
             raise ValueError("A grant that expires needs now= to decide whether it is alive.")
         object.__setattr__(self, "catalog", catalog)
-        object.__setattr__(self, "grants", tuple(grant for grant in held if grant.is_alive_at(now)))
+        object.__setattr__(
+            self, "grants", tuple(grant for grant in given_grants if grant.is_alive_at(now))
+        )
 
     def decide(self, permission: Permission, scope: Scope) -> Decision:
         """Decide whether the subject holds *permission* on *scope*.
@@ -120,6 +122,9 @@ class SubjectGrants:
 
     def scopes_with(self, permission: Permission) -> frozenset[Scope]:
         """Return the outermost scopes on which the subject holds *permission*.
+
+        This minimal set covers everything reachable. Filter a candidate by
+        calling :meth:`Scope.covers` once per returned scope against it.
 
         Raises:
             UnknownPermissionError: When *permission* is not declared in the catalog.
