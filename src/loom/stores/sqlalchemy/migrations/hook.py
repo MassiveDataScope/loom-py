@@ -34,28 +34,17 @@ from loom.stores.sqlalchemy.scoped_ddl import GuardProtection
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
 
-RevisionHook = Callable[[Any, Any, Sequence[ops.MigrationScript]], None]
 _Seal = Callable[[str], ops.MigrateOperation]
 _COLUMN_OPS = (ops.AlterColumnOp, ops.DropColumnOp)
 
 
-def scope_protection_hook(schema: StoreSchema) -> RevisionHook:
-    """Return the ``process_revision_directives`` callable for ``schema``."""
-    rewriter = _Rewriter(schema)
+class ScopeProtectionRewriter:
+    """Alembic ``process_revision_directives`` hook that protects scoped tables.
 
-    def hook(_context: Any, _revision: Any, directives: Sequence[ops.MigrationScript]) -> None:
-        for script in directives:
-            if script.upgrade_ops is not None:
-                script.upgrade_ops.ops[:] = rewriter.rewrite(script.upgrade_ops.ops)
-            if script.downgrade_ops is not None:
-                script.downgrade_ops.ops[:] = rewriter.rewrite(
-                    script.downgrade_ops.ops, downgrade=True
-                )
+    Reads compiled metadata only. Callers pass the instance as
+    ``process_revision_directives``.
+    """
 
-    return hook
-
-
-class _Rewriter:
     def __init__(self, schema: StoreSchema) -> None:
         self._scoped = schema.scoped.by_name
         self._privileges: dict[str, Mapping[str, frozenset[Privilege]]] = {
@@ -63,6 +52,15 @@ class _Rewriter:
             for model in schema.models
             if not ModelDeclaration(model).is_row_scoped and ModelDeclaration(model).privileges
         }
+
+    def __call__(
+        self, _context: Any, _revision: Any, directives: Sequence[ops.MigrationScript]
+    ) -> None:
+        for script in directives:
+            if script.upgrade_ops is not None:
+                script.upgrade_ops.ops[:] = self.rewrite(script.upgrade_ops.ops)
+            if script.downgrade_ops is not None:
+                script.downgrade_ops.ops[:] = self.rewrite(script.downgrade_ops.ops, downgrade=True)
 
     def rewrite(
         self, operations: Iterable[ops.MigrateOperation], *, downgrade: bool = False

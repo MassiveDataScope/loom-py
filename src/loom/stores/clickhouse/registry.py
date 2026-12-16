@@ -124,11 +124,11 @@ class ClickHouseConnectionRegistry:
         clients: dict[str, AsyncClickHouseClient] = {}
         try:
             for name, connection in self._config.connections.items():
-                client = await factory(**_client_kwargs(connection))
+                client = await factory(**self._client_kwargs(connection))
                 clients[name] = client
-                await _verify_connection(name, connection, client, probe=True)
+                await self._verify_connection(name, connection, client, probe=True)
         finally:
-            await _aclose_all(clients)
+            await self._aclose_all(clients)
         self._probed = True
 
     async def __aenter__(self) -> Self:
@@ -190,9 +190,9 @@ class ClickHouseConnectionRegistry:
         connection: SqlConnectionConfig,
         factory: ClickHouseClientFactory,
     ) -> None:
-        client = await factory(**_client_kwargs(connection))
+        client = await factory(**self._client_kwargs(connection))
         self._clients[name] = client
-        await _verify_connection(name, connection, client, probe=not self._probed)
+        await self._verify_connection(name, connection, client, probe=not self._probed)
         self._executors[name] = ClickHouseSqlExecutor(client=client, config=connection)
 
     def _factory(self) -> ClickHouseClientFactory:
@@ -200,105 +200,99 @@ class ClickHouseConnectionRegistry:
 
     async def _aclose_clients(self) -> None:
         """Close every client in isolation: one failing close never leaks the rest."""
-        await _aclose_all(self._clients)
+        await self._aclose_all(self._clients)
         self._executors.clear()
 
+    async def _aclose_all(self, clients: dict[str, AsyncClickHouseClient]) -> None:
+        """Close every client of *clients* in isolation, then forget them."""
+        for name, client in clients.items():
+            try:
+                await client.close()
+            except Exception:
+                _logger.warning(
+                    ClickhouseEvent.CLIENT_CLOSE_FAILED,
+                    extra={StoresKey.CONNECTION: name},
+                    exc_info=True,
+                )
+        clients.clear()
 
-async def _aclose_all(clients: dict[str, AsyncClickHouseClient]) -> None:
-    """Close every client of *clients* in isolation, then forget them."""
-    for name, client in clients.items():
-        try:
-            await client.close()
-        except Exception:
-            _logger.warning(
-                ClickhouseEvent.CLIENT_CLOSE_FAILED,
-                extra={StoresKey.CONNECTION: name},
-                exc_info=True,
-            )
-    clients.clear()
+    async def _verify_connection(
+        self,
+        name: str,
+        connection: SqlConnectionConfig,
+        client: AsyncClickHouseClient,
+        *,
+        probe: bool,
+    ) -> None:
+        """Run the driver checks, and the sentinel-role probe when *probe* and roles apply.
 
+        The driver checks always run: they cost no round trip, and the multi-role
+        one also enables the driver workaround in this process.
+        """
+        self._require_role_transport_setting(name, client)
+        self._require_multi_role_transport(name, connection)
+        if probe and self._roles_configured(connection):
+            await self._probe_role_enforcement(name, client)
 
-async def _verify_connection(
-    name: str,
-    connection: SqlConnectionConfig,
-    client: AsyncClickHouseClient,
-    *,
-    probe: bool,
-) -> None:
-    """Run the driver checks, and the sentinel-role probe when *probe* and roles apply.
+    def _client_kwargs(self, connection: SqlConnectionConfig) -> dict[str, Any]:
+        """Exact ``get_async_client`` keyword arguments for one connection."""
+        extra: dict[str, Any] = {
+            "autogenerate_session_id": False,
+        }
+        if not connection.readonly:
+            extra["query_retries"] = 0
+        return async_client_options(connection, **extra)
 
-    The driver checks always run: they cost no round trip, and the multi-role
-    one also enables the driver workaround in this process.
-    """
-    _require_role_transport_setting(name, client)
-    _require_multi_role_transport(name, connection)
-    if probe and _roles_configured(connection):
-        await _probe_role_enforcement(name, client)
+    def _roles_configured(self, connection: SqlConnectionConfig) -> bool:
+        return bool(connection.allowed_roles) or connection.default_role is not None
 
-
-def _client_kwargs(connection: SqlConnectionConfig) -> dict[str, Any]:
-    """Exact ``get_async_client`` keyword arguments for one connection."""
-    extra: dict[str, Any] = {
-        "autogenerate_session_id": False,
-    }
-    if not connection.readonly:
-        extra["query_retries"] = 0
-    return async_client_options(connection, **extra)
-
-
-def _roles_configured(connection: SqlConnectionConfig) -> bool:
-    return bool(connection.allowed_roles) or connection.default_role is not None
-
-
-def _require_role_transport_setting(name: str, client: AsyncClickHouseClient) -> None:
-    if "role" in client.valid_transport_settings:
-        return
-    raise ConfigError(
-        f"SQL connection {name!r}: the ClickHouse client does not accept 'role' "
-        "as a per-query transport setting (requires clickhouse-connect >= 0.9.2)"
-    )
-
-
-def _require_multi_role_transport(name: str, connection: SqlConnectionConfig) -> None:
-    """Fail-closed check for connections that can ever apply more than one role.
-
-    ClickHouse only accepts several roles as repeated HTTP parameters. A driver
-    that cannot emit them would send an invalid single role, so a multi-role
-    allowlist aborts startup instead of failing at the first such query.
-    """
-    if len(connection.allowed_roles) <= 1:
-        return
-    enable_repeated_query_params()
-    if supports_repeated_query_params():
-        return
-    raise ConfigError(
-        f"SQL connection {name!r}: 'allowed_roles' declares "
-        f"{len(connection.allowed_roles)} roles but the installed "
-        "clickhouse-connect cannot send one 'role' HTTP parameter per role, "
-        "which is the only form ClickHouse accepts for multiple roles; "
-        "aborting startup fail-closed"
-    )
-
-
-async def _probe_role_enforcement(name: str, client: AsyncClickHouseClient) -> None:
-    """Fail-closed startup probe: a nonexistent sentinel role must be rejected.
-
-    The probe issues a privilege-free ``SELECT 1`` carrying a sentinel role
-    that does not exist. A healthy server rejects it with error code 511
-    (UNKNOWN_ROLE); silent success means per-query roles are ignored and
-    startup must abort.
-    """
-    try:
-        await client.query(_PROBE_SQL, settings={"role": _SENTINEL_ROLE})
-    except DatabaseError as exc:
-        if _UNKNOWN_ROLE_CODE_RE.search(str(exc)):
+    def _require_role_transport_setting(self, name: str, client: AsyncClickHouseClient) -> None:
+        if "role" in client.valid_transport_settings:
             return
         raise ConfigError(
-            f"SQL connection {name!r}: startup role probe failed unexpectedly: "
-            f"{sanitize_backend_error(str(exc))}"
-        ) from exc
-    raise ConfigError(
-        f"SQL connection {name!r}: the ClickHouse server accepted a nonexistent "
-        "sentinel role, so per-query role enforcement is not active (requires "
-        "ClickHouse >= 24.4); aborting startup fail-closed"
-    )
+            f"SQL connection {name!r}: the ClickHouse client does not accept 'role' "
+            "as a per-query transport setting (requires clickhouse-connect >= 0.9.2)"
+        )
+
+    def _require_multi_role_transport(self, name: str, connection: SqlConnectionConfig) -> None:
+        """Fail-closed check for connections that can ever apply more than one role.
+
+        ClickHouse only accepts several roles as repeated HTTP parameters. A driver
+        that cannot emit them would send an invalid single role, so a multi-role
+        allowlist aborts startup instead of failing at the first such query.
+        """
+        if len(connection.allowed_roles) <= 1:
+            return
+        enable_repeated_query_params()
+        if supports_repeated_query_params():
+            return
+        raise ConfigError(
+            f"SQL connection {name!r}: 'allowed_roles' declares "
+            f"{len(connection.allowed_roles)} roles but the installed "
+            "clickhouse-connect cannot send one 'role' HTTP parameter per role, "
+            "which is the only form ClickHouse accepts for multiple roles; "
+            "aborting startup fail-closed"
+        )
+
+    async def _probe_role_enforcement(self, name: str, client: AsyncClickHouseClient) -> None:
+        """Fail-closed startup probe: a nonexistent sentinel role must be rejected.
+
+        The probe issues a privilege-free ``SELECT 1`` carrying a sentinel role
+        that does not exist. A healthy server rejects it with error code 511
+        (UNKNOWN_ROLE); silent success means per-query roles are ignored and
+        startup must abort.
+        """
+        try:
+            await client.query(_PROBE_SQL, settings={"role": _SENTINEL_ROLE})
+        except DatabaseError as exc:
+            if _UNKNOWN_ROLE_CODE_RE.search(str(exc)):
+                return
+            raise ConfigError(
+                f"SQL connection {name!r}: startup role probe failed unexpectedly: "
+                f"{sanitize_backend_error(str(exc))}"
+            ) from exc
+        raise ConfigError(
+            f"SQL connection {name!r}: the ClickHouse server accepted a nonexistent "
+            "sentinel role, so per-query role enforcement is not active (requires "
+            "ClickHouse >= 24.4); aborting startup fail-closed"
+        )

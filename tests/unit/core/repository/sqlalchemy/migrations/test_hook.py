@@ -13,9 +13,7 @@ from loom.core.model.types import Integer as LoomInteger
 from loom.core.model.types import String
 from loom.core.model.types import Text as LoomText
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.migrations.hook import (
-    scope_protection_hook,
-)
+from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.operations import (
     GrantTableOp,
     HandWrittenProtectOp,
@@ -57,7 +55,7 @@ def _script(
 
 
 def _rewrite(schema: StoreSchema, script: ops.MigrationScript) -> ops.MigrationScript:
-    hook = scope_protection_hook(schema)
+    hook = ScopeProtectionRewriter(schema)
     hook(None, ("head",), [script])
     return script
 
@@ -213,7 +211,7 @@ class TestMigrationHook:
             def connection(self):
                 raise AssertionError("the hook must not reach the database")
 
-        scope_protection_hook(application)(Context(), ("head",), [script])
+        ScopeProtectionRewriter(application)(Context(), ("head",), [script])
 
     def test_the_generated_revision_carries_loom_operations_and_no_sql(
         self, application: StoreSchema

@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.stores.repository.cursor import Cursor, CursorCodec, require_cursor_sort
 from loom.core.stores.repository.query import (
     CursorResult,
     FilterGroup,
+    FilterOp,
+    FilterSpec,
     PaginationMode,
     QuerySpec,
     SortSpec,
 )
-from loom.stores.sqlalchemy.query_compiler.cursor import _read_path, compile_cursor_predicate
-from loom.stores.sqlalchemy.query_compiler.filters import compile_filter_group
-from loom.stores.sqlalchemy.query_compiler.ordering import compile_order_by
+from loom.stores.sqlalchemy.query_compiler.cursor import _column_value, _read_path
+from loom.stores.sqlalchemy.query_compiler.errors import UnsafeFilterError
+from loom.stores.sqlalchemy.query_compiler.filters import _apply_op
+from loom.stores.sqlalchemy.query_compiler.paths import resolve_column
+from loom.stores.sqlalchemy.query_compiler.subquery import compile_exists, compile_not_exists
 
 
 class QuerySpecCompiler:
@@ -98,7 +102,7 @@ class QuerySpecCompiler:
             UnsafeFilterError: If a field is not in ``allowed_fields``.
             FilterPathError: If a field path cannot be resolved.
         """
-        return compile_filter_group(self._sa_model, group, self._allowed_fields)
+        return self._compile_filter_group(group)
 
     def compile_sort(self, sort: tuple[SortSpec, ...]) -> list[Any]:
         """Compile sort directives into SQLAlchemy ORDER BY clauses.
@@ -113,7 +117,102 @@ class QuerySpecCompiler:
         Raises:
             FilterPathError: If a sort field cannot be resolved.
         """
-        return compile_order_by(self._sa_model, sort)
+        return self._compile_order_by(sort)
+
+    def _compile_filter_group(self, group: FilterGroup) -> Any:
+        """Compile a :class:`FilterGroup` into a SQLAlchemy boolean clause.
+
+        Args:
+            group: Filter group to compile.
+
+        Returns:
+            A SQLAlchemy clause element (``and_`` or ``or_``).
+
+        Raises:
+            UnsafeFilterError: If a field is not in ``allowed_fields``.
+            FilterPathError: If a field path cannot be resolved.
+            BoundaryValidationError: ``query_validation``, for a ``time`` whose
+                offset the compared column cannot take.
+        """
+        clauses = [self._compile_spec(spec) for spec in group.filters]
+        if group.op == "OR":
+            return or_(*clauses)
+        return and_(*clauses)
+
+    def _compile_spec(self, spec: FilterSpec) -> Any:
+        root_field = spec.field.split(".")[0]
+        if self._allowed_fields and root_field not in self._allowed_fields:
+            raise UnsafeFilterError(root_field)
+
+        if spec.op == FilterOp.EXISTS:
+            return compile_exists(self._sa_model, spec.field)
+        if spec.op == FilterOp.NOT_EXISTS:
+            return compile_not_exists(self._sa_model, spec.field)
+
+        col = resolve_column(self._sa_model, spec.field)
+        return _apply_op(col, spec.op, spec.value)
+
+    def _compile_order_by(self, sort: tuple[SortSpec, ...]) -> list[Any]:
+        """Compile a sequence of :class:`SortSpec` into SQLAlchemy ORDER BY clauses.
+
+        Args:
+            sort: Ordered sort directives.
+
+        Returns:
+            List of SQLAlchemy column expressions with direction applied.
+            Empty list when ``sort`` is empty.
+
+        Raises:
+            FilterPathError: If a field path cannot be resolved.
+        """
+        result: list[Any] = []
+        for spec in sort:
+            col = resolve_column(self._sa_model, spec.field)
+            result.append(col.desc() if spec.direction == "DESC" else col.asc())
+        return result
+
+    def _compile_cursor_predicate(self, cursor: Cursor, sort: tuple[SortSpec, ...]) -> Any:
+        """Build a WHERE predicate that positions the query after ``cursor``.
+
+        The predicate is the row-value comparison expanded as an OR of ANDs,
+        which every dialect (including sqlite) accepts:
+        ``k1 > v1 OR (k1 = v1 AND k2 < v2) OR (... AND id > vid)``, with one
+        ascending term per primary-key column. A cursor datetime is always aware;
+        against a ``timezone=False`` column it is compared as naive UTC.
+
+        Args:
+            cursor: Decoded cursor whose keys match ``sort`` one to one and whose
+                tie-breaker holds one value per column of the primary key.
+            sort: Sort directives the page is ordered by.
+
+        Returns:
+            SQLAlchemy boolean expression.
+
+        Raises:
+            FilterPathError: If a sort field cannot be resolved.
+            BoundaryValidationError: ``query_validation``, for a ``time`` key whose
+                offset its column cannot take.
+        """
+        id_columns = self._id_columns
+        ties = (
+            cast(tuple[object, ...], cursor.tie_breaker)
+            if len(id_columns) > 1
+            else (cursor.tie_breaker,)
+        )
+        columns = [resolve_column(self._sa_model, spec.field) for spec in sort] + list(id_columns)
+        directions = [spec.direction for spec in sort] + ["ASC"] * len(id_columns)
+        values = [
+            _column_value(column, value)
+            for column, value in zip(columns, [*cursor.keys, *ties], strict=True)
+        ]
+        branches: list[Any] = []
+        for index, (column, direction, value) in enumerate(
+            zip(columns, directions, values, strict=True)
+        ):
+            step = column > value if direction == "ASC" else column < value
+            equal_prefix = [columns[j] == values[j] for j in range(index)]
+            branches.append(and_(*equal_prefix, step))
+        return or_(*branches)
 
     def compile_offset(self, query: QuerySpec, *, base_stmt: Any | None = None) -> Any:
         """Compile offset pagination statement."""
@@ -121,10 +220,9 @@ class QuerySpecCompiler:
         stmt = base_stmt if base_stmt is not None else select(sa_model)
 
         if query.filters:
-            clause = compile_filter_group(sa_model, query.filters, self._allowed_fields)
-            stmt = stmt.where(clause)
+            stmt = stmt.where(self._compile_filter_group(query.filters))
 
-        order_clauses = compile_order_by(sa_model, query.sort)
+        order_clauses = self._compile_order_by(query.sort)
         stmt = stmt.order_by(*order_clauses, *self._id_columns)
 
         offset = (query.page - 1) * query.limit
@@ -137,8 +235,7 @@ class QuerySpecCompiler:
         sa_model = self._sa_model
         stmt = select(func.count()).select_from(sa_model)
         if query.filters:
-            clause = compile_filter_group(sa_model, query.filters, self._allowed_fields)
-            stmt = stmt.where(clause)
+            stmt = stmt.where(self._compile_filter_group(query.filters))
         return stmt
 
     def compile_cursor(self, query: QuerySpec, *, base_stmt: Any | None = None) -> Any:
@@ -168,8 +265,7 @@ class QuerySpecCompiler:
         stmt = base_stmt if base_stmt is not None else select(sa_model)
 
         if query.filters:
-            clause = compile_filter_group(sa_model, query.filters, self._allowed_fields)
-            stmt = stmt.where(clause)
+            stmt = stmt.where(self._compile_filter_group(query.filters))
 
         if query.cursor is not None:
             cursor = self._cursor_codec.decode(
@@ -181,10 +277,9 @@ class QuerySpecCompiler:
                 columns=self._columns,
                 primary_key=primary_key,
             )
-            predicate = compile_cursor_predicate(sa_model, cursor, query.sort, self._id_columns)
-            stmt = stmt.where(predicate)
+            stmt = stmt.where(self._compile_cursor_predicate(cursor, query.sort))
 
-        order_clauses = compile_order_by(sa_model, query.sort)
+        order_clauses = self._compile_order_by(query.sort)
         stmt = stmt.order_by(*order_clauses, *self._id_columns)
         return stmt.limit(query.limit + 1)
 

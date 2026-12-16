@@ -23,7 +23,6 @@ from loom.core.stores.repository.query import (
     QuerySpec,
     SortSpec,
 )
-from loom.stores.sqlalchemy.query_compiler.filters import compile_filter_group
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -55,7 +54,7 @@ from ._doubles import (
     _Ticket,
     _TypedBadge,
 )
-from .conftest import LookupValue
+from .conftest import LookupValue, QueryCompilerFor
 
 _CODEC = CursorCodec(signing="ephemeral")
 
@@ -214,12 +213,17 @@ class TestTimeColumns:
         ("op", "value"), [(FilterOp.EQ, _AWARE_TIME), (FilterOp.IN, [_NAIVE_TIME, _AWARE_TIME])]
     )
     def test_filtering_a_time_column_by_an_aware_time_is_refused(
-        self, typed_session_manager: SessionManager, op: FilterOp, value: Any
+        self,
+        typed_session_manager: SessionManager,
+        query_compiler_for: QueryCompilerFor,
+        op: FilterOp,
+        value: Any,
     ) -> None:
         group = make(FilterGroup, filters=(make(FilterSpec, field="opens_at", op=op, value=value),))
+        compiler = query_compiler_for(_Slot)
 
         with pytest.raises(BoundaryValidationError) as caught:
-            compile_filter_group(get_compiled(_Slot), group, frozenset())
+            compiler.compile_filter(group)
 
         assert (caught.value.code, caught.value.violations) == ("query_validation", _OFFSET_REFUSAL)
 
@@ -261,24 +265,30 @@ class TestTimeOffsetEscapeHatches:
         [("closes_at", _AWARE_TIME), ("noted_at", _AWARE_TIME.isoformat())],
     )
     def test_a_column_that_keeps_the_offset_accepts_an_aware_filter_value(
-        self, typed_session_manager: SessionManager, field: str, bound: object
+        self,
+        typed_session_manager: SessionManager,
+        query_compiler_for: QueryCompilerFor,
+        field: str,
+        bound: object,
     ) -> None:
         group = make(
             FilterGroup, filters=(make(FilterSpec, field=field, op=FilterOp.EQ, value=_AWARE_TIME),)
         )
 
-        clause = compile_filter_group(get_compiled(_Slot), group, frozenset())
+        clause = query_compiler_for(_Slot).compile_filter(group)
 
         assert list(clause.compile().params.values()) == [bound]
 
     def test_plain_time_filter_accepts_a_timezone_without_an_offset(
-        self, typed_session_manager: SessionManager
+        self,
+        typed_session_manager: SessionManager,
+        query_compiler_for: QueryCompilerFor,
     ) -> None:
         group = make(
             FilterGroup,
             filters=(make(FilterSpec, field="opens_at", op=FilterOp.EQ, value=_ZONED_TIME),),
         )
-        clause = compile_filter_group(get_compiled(_Slot), group, frozenset())
+        clause = query_compiler_for(_Slot).compile_filter(group)
 
         assert list(clause.compile().params.values()) == [_ZONED_TIME]
 
@@ -291,14 +301,19 @@ class TestTimeOffsetEscapeHatches:
         ],
     )
     def test_a_time_with_time_zone_column_refuses_a_filter_value_without_offset(
-        self, typed_session_manager: SessionManager, op: FilterOp, value: Any
+        self,
+        typed_session_manager: SessionManager,
+        query_compiler_for: QueryCompilerFor,
+        op: FilterOp,
+        value: Any,
     ) -> None:
         group = make(
             FilterGroup, filters=(make(FilterSpec, field="closes_at", op=op, value=value),)
         )
+        compiler = query_compiler_for(_Slot)
 
         with pytest.raises(BoundaryValidationError) as caught:
-            compile_filter_group(get_compiled(_Slot), group, frozenset())
+            compiler.compile_filter(group)
 
         assert (caught.value.code, caught.value.violations) == (
             "query_validation",
@@ -455,6 +470,7 @@ class TestFilterValues:
     def test_a_json_column_filter_binds_the_value_the_write_hands_sqlalchemy(
         self,
         typed_session_manager: SessionManager,
+        query_compiler_for: QueryCompilerFor,
         field: str,
         value: Any,
         ephemeral_cursor_codec: CursorCodec,
@@ -468,12 +484,8 @@ class TestFilterValues:
             repo.create_object(make(_CreateMark, shade=_Shade.DARK, noted_at=_STAMP)), field
         )
 
-        clause = compile_filter_group(
-            get_compiled(_Mark),
-            make(
-                FilterGroup, filters=(make(FilterSpec, field=field, op=FilterOp.EQ, value=value),)
-            ),
-            frozenset(),
+        clause = query_compiler_for(_Mark).compile_filter(
+            make(FilterGroup, filters=(make(FilterSpec, field=field, op=FilterOp.EQ, value=value),))
         )
 
         assert list(clause.compile().params.values()) == [written]
@@ -487,14 +499,16 @@ class TestFilterValues:
         ],
     )
     def test_a_sqlalchemy_expression_filter_value_is_bound_as_it_is(
-        self, typed_session_manager: SessionManager, op: FilterOp, value: Any
+        self,
+        typed_session_manager: SessionManager,
+        query_compiler_for: QueryCompilerFor,
+        op: FilterOp,
+        value: Any,
     ) -> None:
         column = get_compiled(_Doc).stamped_at
         expected = column <= value if op is FilterOp.LTE else column.in_(value)
 
         expression = replace(make(FilterSpec, field="stamped_at", op=op, value=""), value=value)
-        clause = compile_filter_group(
-            get_compiled(_Doc), make(FilterGroup, filters=(expression,)), frozenset()
-        )
+        clause = query_compiler_for(_Doc).compile_filter(make(FilterGroup, filters=(expression,)))
 
         assert str(clause) == str(and_(expected))

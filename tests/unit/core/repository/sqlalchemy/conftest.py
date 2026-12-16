@@ -25,8 +25,9 @@ from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.query import FilterParams, PageParams
 from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
+from loom.stores.sqlalchemy.schema import compile_all, get_compiled, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import SessionSettings, install_session_settings
 from loom.stores.sqlalchemy.transactional import transactional
@@ -521,6 +522,29 @@ async def typed_session_manager(sqlite_manager_for: SessionManagerFactory) -> Se
 
 
 LookupValue = Callable[[SQLAlchemyRepository[Any, int], str, object], Awaitable[object]]
+
+
+class QueryCompilerFor(Protocol):
+    def __call__(self, model: type[Any]) -> QuerySpecCompiler: ...
+
+
+@pytest.fixture
+def query_compiler_for(ephemeral_cursor_codec: CursorCodec) -> QueryCompilerFor:
+    def build(model: type[Any]) -> QuerySpecCompiler:
+        sa_model = get_compiled(model)
+        assert sa_model is not None
+        return QuerySpecCompiler(
+            sa_model,
+            sa_model.id,
+            frozenset(),
+            backend="sqlalchemy",
+            model=model,
+            cursor_codec=ephemeral_cursor_codec,
+            scope="",
+            columns={},
+        )
+
+    return build
 
 
 @pytest.fixture(

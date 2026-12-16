@@ -12,7 +12,7 @@ from loom.core.errors import InvalidValue
 from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
 from loom.core.model.types import DateTime, String, Text
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
+from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.operations import (
     DetachRangePartitionsOp,
     DropPartitionsOp,
@@ -52,7 +52,7 @@ def _rewritten(
     script = ops.MigrationScript(
         "abc123", ops.UpgradeOps(upgrade), ops.DowngradeOps(downgrade), message="t"
     )
-    scope_protection_hook(application)(None, ("head",), [script])
+    ScopeProtectionRewriter(application)(None, ("head",), [script])
     return script
 
 
@@ -108,8 +108,9 @@ class TestPartitionOperations:
         assert "op.execute" not in code
 
     def test_ensure_requires_a_hand_written_reverse(self) -> None:
+        operation = EnsureRangePartitionsOp("events", "2026-01-01", "2026-03-01", "day")
         with pytest.raises(ConfigError, match=r"op\.detach_range_partitions\('events'"):
-            EnsureRangePartitionsOp("events", "2026-01-01", "2026-03-01", "day").reverse()
+            operation.reverse()
 
     @pytest.mark.parametrize(
         "operation", [EnsureRangePartitionsOp, DetachRangePartitionsOp], ids=["ensure", "detach"]

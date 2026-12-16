@@ -5,17 +5,10 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from sqlalchemy import and_, or_
 from sqlalchemy.sql.expression import ClauseElement
 
 from loom.core.errors import InvalidValue
-from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec
-from loom.stores.sqlalchemy.query_compiler.errors import UnsafeFilterError
-from loom.stores.sqlalchemy.query_compiler.paths import resolve_column
-from loom.stores.sqlalchemy.query_compiler.subquery import (
-    compile_exists,
-    compile_not_exists,
-)
+from loom.core.stores.repository.query import FilterOp
 from loom.stores.sqlalchemy.values import to_comparison_value
 
 _RELATION_OPS = frozenset([FilterOp.EXISTS, FilterOp.NOT_EXISTS])
@@ -31,51 +24,6 @@ _SIMPLE_OPS: dict[FilterOp, Callable[[Any, Any], Any]] = {
     FilterOp.ILIKE: lambda col, value: col.ilike(value),
     FilterOp.IS_NULL: lambda col, _value: col.is_(None),
 }
-
-
-def compile_filter_group(
-    sa_model: type[Any],
-    group: FilterGroup,
-    allowed_fields: frozenset[str],
-) -> Any:
-    """Compile a :class:`FilterGroup` into a SQLAlchemy boolean clause.
-
-    Args:
-        sa_model: Root SQLAlchemy mapped model class.
-        group: Filter group to compile.
-        allowed_fields: Permitted field names.  Empty frozenset allows all.
-
-    Returns:
-        A SQLAlchemy clause element (``and_`` or ``or_``).
-
-    Raises:
-        UnsafeFilterError: If a field is not in ``allowed_fields``.
-        FilterPathError: If a field path cannot be resolved.
-        BoundaryValidationError: ``query_validation``, for a ``time`` whose
-            offset the compared column cannot take.
-    """
-    clauses = [_compile_spec(sa_model, spec, allowed_fields) for spec in group.filters]
-    if group.op == "OR":
-        return or_(*clauses)
-    return and_(*clauses)
-
-
-def _compile_spec(
-    sa_model: type[Any],
-    spec: FilterSpec,
-    allowed_fields: frozenset[str],
-) -> Any:
-    root_field = spec.field.split(".")[0]
-    if allowed_fields and root_field not in allowed_fields:
-        raise UnsafeFilterError(root_field)
-
-    if spec.op == FilterOp.EXISTS:
-        return compile_exists(sa_model, spec.field)
-    if spec.op == FilterOp.NOT_EXISTS:
-        return compile_not_exists(sa_model, spec.field)
-
-    col = resolve_column(sa_model, spec.field)
-    return _apply_op(col, spec.op, spec.value)
 
 
 def _apply_op(col: Any, op: FilterOp, value: Any) -> Any:
