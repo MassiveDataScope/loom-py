@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 
 _SEPARATOR = "/"
@@ -132,6 +132,10 @@ class Scope:
             ``True`` when *other* is this scope or lies below it.
         """
         return other.path[: len(self.path)] == self.path
+
+    def is_outermost_in(self, scopes: Collection[Scope]) -> bool:
+        """Report whether *scopes* contains no strict ancestor of this scope."""
+        return not any(other != self and other.covers(self) for other in scopes)
 
     def __str__(self) -> str:
         """Render the scope as ``/`` or ``/a/b``; :meth:`parse` reads it back."""
