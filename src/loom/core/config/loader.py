@@ -79,8 +79,7 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar, cast
 
 import msgspec
 
@@ -116,22 +115,37 @@ class _Layer(NamedTuple):
     provenance: Provenance
 
 
-@dataclass(frozen=True)
 class _LoadState:
-    """Invariants shared by every file loaded in one :func:`load_config` call.
+    """Load one configuration, sharing a cache across its files and includes."""
 
-    Attributes:
-        omega_conf: OmegaConf module.
-        keyed_collections: Dotted paths of the collections merged by key.
-        cache: Layers already loaded, by canonical key, so a file reached
-            through several include branches is parsed once.
-    """
+    def __init__(self, keyed_collections: Sequence[str]) -> None:
+        self.omega_conf = self.require_omegaconf()
+        self.keyed_collections = keyed_collections
+        self.cache: dict[str, _Layer] = {}
 
-    omega_conf: Any
-    keyed_collections: Sequence[str]
-    cache: dict[str, _Layer]
+    @classmethod
+    def load(
+        cls,
+        config_files: Sequence[str],
+        resolvers: Sequence[ConfigResolver],
+        keyed_collections: Sequence[str],
+    ) -> DictConfig:
+        """Register resolvers, load the explicit layers, and merge them in order.
 
-    def load_file(self, uri: str, label: str, seen: set[str]) -> _Layer:
+        Across explicit layers, later declarations of the same key override
+        earlier ones. Each keyed collection must use one form throughout.
+        """
+        if not config_files:
+            raise ConfigError("load_config requires at least one config file.")
+
+        state = cls(keyed_collections)
+        state._register_resolvers(resolvers)
+        layers = [state._load_file(path, path, set()) for path in config_files]
+        for path in state.keyed_collections:
+            state._check_form(path, layers)
+        return cast("DictConfig", state._merge_layers(layers))
+
+    def _load_file(self, uri: str, label: str, seen: set[str]) -> _Layer:
         """Load a YAML file from any scheme, resolving its ``includes`` recursively.
 
         Args:
@@ -174,7 +188,7 @@ class _LoadState:
         )
         try:
             return (
-                _include_entries(omega_conf.select(cfg, "includes", default=None), omega_conf),
+                self._read_include_entries(omega_conf.select(cfg, "includes", default=None)),
                 omega_conf.masked_copy(cfg, [k for k in cfg if k != "includes"]),
             )
         except ConfigError as exc:
@@ -206,15 +220,15 @@ class _LoadState:
             glob, in lexicographic order of resolved path.
 
         Raises:
-            ConfigError: Any loading error, naming the entry per :func:`_labels`
+            ConfigError: Any loading error, naming the entry per :meth:`_expand_include`
                 and suffixed with the declaring file's label.
         """
         layers: list[_Layer] = []
         for literal, resolved in entries:
             pattern = resolve_include(base, resolved)
             try:
-                for match, match_label in _labels(literal, pattern):
-                    layers.append(self.load_file(match, match_label, seen))
+                for match, match_label in self._expand_include(literal, pattern):
+                    layers.append(self._load_file(match, match_label, seen))
             except ConfigError as exc:
                 raise ConfigError(f"{exc} (included from {label!r})") from exc
         return layers
@@ -233,7 +247,7 @@ class _LoadState:
             ConfigError: On fetch failure or parse error.
         """
         try:
-            return self.omega_conf.create(_fetch_cloud_content(uri, label))
+            return self.omega_conf.create(self._fetch_cloud_content(uri, label))
         except ConfigError:
             raise
         except Exception as exc:
@@ -382,7 +396,7 @@ class _LoadState:
                 declared[key] = declaring
         return declared
 
-    def _register_resolvers(self, resolvers: Sequence[Any]) -> None:
+    def _register_resolvers(self, resolvers: Sequence[ConfigResolver]) -> None:
         """Register the given resolvers with OmegaConf before parsing.
 
         Each resolver replaces any earlier registration of the same name.
@@ -394,90 +408,88 @@ class _LoadState:
                 implementations.
         """
         for resolver in resolvers:
-            reads_root = "_root_" in inspect.signature(resolver.resolve).parameters
+            has_root = "_root_" in inspect.signature(resolver.resolve).parameters
             self.omega_conf.register_new_resolver(
-                resolver.name, resolver.resolve, replace=True, use_cache=not reads_root
+                resolver.name, resolver.resolve, replace=True, use_cache=not has_root
             )
 
+    @staticmethod
+    def require_omegaconf() -> Any:
+        """Import OmegaConf or raise a clear ConfigError."""
+        try:
+            from omegaconf import OmegaConf
 
-def _ensure_omegaconf() -> Any:
-    """Import OmegaConf or raise a clear ConfigError."""
-    try:
-        from omegaconf import OmegaConf
+            return OmegaConf
+        except ImportError as exc:
+            raise ConfigError(
+                "omegaconf is required for load_config. "
+                "Install it with: pip install loom-kernel[config]"
+            ) from exc
 
-        return OmegaConf
-    except ImportError as exc:
-        raise ConfigError(
-            "omegaconf is required for load_config. "
-            "Install it with: pip install loom-kernel[config]"
-        ) from exc
+    @staticmethod
+    def _fetch_cloud_content(uri: str, label: str) -> str:
+        """Fetch raw YAML text from a cloud URI via fsspec.
 
+        Args:
+            uri: Cloud storage URI (``s3://``, ``gs://``, ``abfss://``, …).
+            label: Text naming the file in error messages.
 
-def _fetch_cloud_content(uri: str, label: str) -> str:
-    """Fetch raw YAML text from a cloud URI via fsspec.
+        Returns:
+            Raw YAML string.
 
-    Args:
-        uri: Cloud storage URI (``s3://``, ``gs://``, ``abfss://``, …).
-        label: Text naming the file in error messages.
+        Raises:
+            ConfigError: When the fetch fails.
+        """
+        try:
+            return read_text(uri)
+        except UnicodeDecodeError as exc:
+            failure = parse_failure_detail(exc)
+        except Exception as exc:
+            raise ConfigError(
+                f"Failed to fetch config from {label!r}: {failure_detail(exc, label)}"
+            ) from exc
+        raise ConfigError(f"Failed to fetch config from {label!r}: {failure}")
 
-    Returns:
-        Raw YAML string.
+    def _read_include_entries(self, raw_includes: Any) -> list[tuple[str, str]]:
+        """Pair every ``includes`` entry as written with its resolved text.
 
-    Raises:
-        ConfigError: When the fetch fails.
-    """
-    try:
-        return read_text(uri)
-    except UnicodeDecodeError as exc:
-        failure = parse_failure_detail(exc)
-    except Exception as exc:
-        raise ConfigError(
-            f"Failed to fetch config from {label!r}: {failure_detail(exc, label)}"
-        ) from exc
-    raise ConfigError(f"Failed to fetch config from {label!r}: {failure}")
+        Args:
+            raw_includes: The ``includes`` node of a parsed file, or ``None``.
 
+        Returns:
+            ``(literal, resolved)`` per entry, in declaration order.  The literal
+            keeps interpolations such as ``${secrets:/x}`` unexpanded so error
+            messages can name the entry without echoing resolved values.
+        """
+        if raw_includes is None:
+            return []
+        literals = self.omega_conf.to_container(raw_includes, resolve=False)
+        if not isinstance(literals, list):
+            raise ConfigError("includes must be a list of paths")
+        return [(str(literal), str(raw_includes[index])) for index, literal in enumerate(literals)]
 
-def _include_entries(raw_includes: Any, omega_conf: Any) -> list[tuple[str, str]]:
-    """Pair every ``includes`` entry as written with its resolved text.
+    @staticmethod
+    def _expand_include(literal: str, pattern: str) -> list[tuple[str, str]]:
+        """Expand one include entry and pick the label of each matched file.
 
-    Args:
-        raw_includes: The ``includes`` node of a parsed file, or ``None``.
-        omega_conf: OmegaConf module.
+        An entry holding an interpolation (``${``) is named by its literal text
+        everywhere, so a resolved secret never reaches an error message.  A
+        plain entry is named by its resolved path, and each glob match by its
+        own path.
 
-    Returns:
-        ``(literal, resolved)`` per entry, in declaration order.  The literal
-        keeps interpolations such as ``${secrets:/x}`` unexpanded so error
-        messages can name the entry without echoing resolved values.
-    """
-    if raw_includes is None:
-        return []
-    literals = omega_conf.to_container(raw_includes, resolve=False)
-    if not isinstance(literals, list):
-        raise ConfigError("includes must be a list of paths")
-    return [(str(literal), str(raw_includes[index])) for index, literal in enumerate(literals)]
+        Args:
+            literal: Include entry as written in YAML.
+            pattern: The entry resolved and joined to the declaring file.
 
+        Returns:
+            ``(matched path, label)`` per matched file.
 
-def _labels(literal: str, pattern: str) -> list[tuple[str, str]]:
-    """Expand one include entry and pick the label of each matched file.
-
-    An entry holding an interpolation (``${``) is named by its literal text
-    everywhere, so a resolved secret never reaches an error message.  A
-    plain entry is named by its resolved path, and each glob match by its
-    own path.
-
-    Args:
-        literal: Include entry as written in YAML.
-        pattern: The entry resolved and joined to the declaring file.
-
-    Returns:
-        ``(matched path, label)`` per matched file.
-
-    Raises:
-        ConfigError: When the entry matches no file or cannot be listed.
-    """
-    if INTERPOLATION in literal:
-        return [(match, literal) for match in expand_include(pattern, literal)]
-    return [(match, match) for match in expand_include(pattern, pattern)]
+        Raises:
+            ConfigError: When the entry matches no file or cannot be listed.
+        """
+        if INTERPOLATION in literal:
+            return [(match, literal) for match in expand_include(pattern, literal)]
+        return [(match, match) for match in expand_include(pattern, pattern)]
 
 
 def load_config(
@@ -550,17 +562,7 @@ def load_config(
 
         cfg = load_config("config/app.yaml", keyed_collections=("storage.tables", "storage.files"))
     """
-    if not config_files:
-        raise ConfigError("load_config requires at least one config file.")
-
-    state = _LoadState(
-        omega_conf=_ensure_omegaconf(), keyed_collections=keyed_collections, cache={}
-    )
-    state._register_resolvers(resolvers)
-    layers = [state.load_file(path, path, set()) for path in config_files]
-    for path in keyed_collections:
-        state._check_form(path, layers)
-    return state._merge_layers(layers)  # type: ignore[no-any-return]
+    return _LoadState.load(config_files, resolvers, keyed_collections)
 
 
 def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
@@ -595,7 +597,7 @@ def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
 
         db = section(cfg, "database", DatabaseConfig)
     """
-    omega_conf = _ensure_omegaconf()
+    omega_conf = _LoadState.require_omegaconf()
 
     node: Any = cfg
     for part in key.split("."):

@@ -35,8 +35,3 @@ class YamlTree:
     def path(self, name: str) -> str:
         """Return a file path for the config loader."""
         return str(self.root / name)
-
-    @staticmethod
-    def includes(*entries: str) -> str:
-        """Render include entries in declaration order."""
-        return "includes:\n" + "".join(f"  - {entry}\n" for entry in entries)

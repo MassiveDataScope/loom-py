@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+from omegaconf import OmegaConf
 
+from tests.helpers.call_counts import CallCounter
 from tests.unit.core.config.doubles import YamlTree
 
 
@@ -49,13 +50,37 @@ def cloud_invalid_utf8_config(memfs: Any) -> str:
 
 @pytest.fixture
 def yaml_tree(tmp_path: Path) -> YamlTree:
-    return YamlTree(tmp_path)
+    return YamlTree(tmp_path.resolve())
 
 
 @pytest.fixture
-def cloud_yaml_tree(memfs: Any) -> Callable[[dict[str, str]], None]:
-    def write(files: dict[str, str], /) -> None:
-        for name, content in files.items():
-            memfs.pipe(f"cfg/{name}", content.encode("utf-8"))
+def diamond_files() -> dict[str, str]:
+    include_common = "includes: [../common.yaml]\n"
+    return {
+        "common.yaml": "things:\n  items:\n    alpha: {size: 1}\n",
+        "tables/orders.yaml": include_common + "things:\n  items:\n    beta: {size: 2}\n",
+        "tables/customers.yaml": include_common + "things:\n  items:\n    gamma: {size: 3}\n",
+        "root.yaml": "includes: [tables/*.yaml]\n",
+    }
 
-    return write
+
+@pytest.fixture(params=("local", "cloud"), ids=("local", "cloud"))
+def diamond_reads(
+    request: pytest.FixtureRequest, yaml_tree: YamlTree, diamond_files: dict[str, str]
+) -> tuple[str, str, CallCounter]:
+    if request.param == "local":
+        yaml_tree(diamond_files)
+        return (
+            yaml_tree.path("root.yaml"),
+            yaml_tree.path("common.yaml"),
+            CallCounter(OmegaConf.load.__code__, argument="file_"),
+        )
+
+    memfs = request.getfixturevalue("memfs")
+    for name, content in diamond_files.items():
+        memfs.pipe(f"cfg/{name}", content.encode("utf-8"))
+    return (
+        "memory://cfg/root.yaml",
+        "/cfg/common.yaml",
+        CallCounter(memfs.open.__code__, argument="path"),
+    )
