@@ -9,8 +9,7 @@ from typing import Any, ClassVar, cast
 
 import pytest
 
-from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.elevation import ReadOnlyElevation, elevate_scope, elevated_scopes
+from loom.core.authz.elevation import ElevationFrame, ReadOnlyElevation
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.observation import UseCaseEvent
@@ -29,6 +28,7 @@ from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.invoker import AppInvoker
 from loom.core.use_case.registry import UseCaseRegistry
+from loom.testing import make
 from tests.helpers.delegation import acting_as
 from tests.helpers.jobs import InlineServiceFixture
 from tests.helpers.loggers import CapturedLog
@@ -37,10 +37,6 @@ from tests.unit.core.engine._lifecycle_doubles import Body, Log, Run, StubUnitOf
 
 ANA = Identity(subject="ana", mechanism="test")
 BOB = Identity(subject="bob", mechanism="test")
-WRITE = Permission("rows.write")
-CATALOG = RoleCatalog((WRITE,), (Role("editor", (WRITE,)),))
-BOUNDARY = Scope.from_segments("b1")
-DECISION = Decision(allowed=True, grant=Grant(subject="ana", role="editor", scope=BOUNDARY))
 REFUSED_JOIN = "Child would join the open unit of work as another identity"
 
 
@@ -74,10 +70,6 @@ class _Factory:
         return use_case_type() if issubclass(use_case_type, Job) else use_case_type(_whoami)
 
 
-async def _elevate() -> None:
-    await elevate_scope("editor", DECISION, at=BOUNDARY, permission=WRITE, catalog=CATALOG)
-
-
 async def _whoami() -> Identity:
     return current_identity()
 
@@ -92,7 +84,7 @@ async def _caught(call: Body) -> BaseException | None:
 
 @pytest.fixture
 def sink() -> FakeSink:
-    return FakeSink(open=True)
+    return make(FakeSink, is_open=True)
 
 
 @pytest.fixture
@@ -145,14 +137,6 @@ async def _raise_cancelled() -> None:
 
 async def _raise_interrupted() -> None:
     raise Interrupted
-
-
-def _elevating_then(call: Body) -> Parent:
-    async def body() -> BaseException | None:
-        await _elevate()
-        return await _caught(call)
-
-    return Parent(body)
 
 
 class TestAmbientBinding:
@@ -310,10 +294,18 @@ class TestNestedIdentity:
 class TestNestedElevation:
     """No execution nests under one that elevated a scope."""
 
+    @staticmethod
+    def _elevating_then(elevate: Body, call: Body) -> Parent:
+        async def body() -> BaseException | None:
+            await elevate()
+            return await _caught(call)
+
+        return Parent(body)
+
     async def test_a_nested_execution_after_elevating_is_refused(
-        self, executor: UseCaseExecutor
+        self, elevate_editor: Body, executor: UseCaseExecutor
     ) -> None:
-        parent = _elevating_then(_child_call(executor, Child(_whoami), None))
+        parent = self._elevating_then(elevate_editor, _child_call(executor, Child(_whoami), None))
 
         refused = await executor.execute(parent)
 
@@ -321,19 +313,20 @@ class TestNestedElevation:
         assert "Child cannot run inside an execution that elevated editor" in refused.message
 
     async def test_an_inline_job_run_after_elevating_is_refused(
-        self, executor: UseCaseExecutor
+        self, elevate_editor: Body, executor: UseCaseExecutor
     ) -> None:
         jobs = InlineServiceFixture(cast(UseCaseFactory, _Factory()), executor)
 
         async def call() -> Identity:
             return await jobs.run(WhoAmIJob)
 
-        refused = await executor.execute(_elevating_then(call))
+        refused = await executor.execute(self._elevating_then(elevate_editor, call))
 
         assert isinstance(refused, NestedElevation)
 
     async def test_a_task_created_before_elevating_is_refused_a_nested_execution(
         self,
+        elevate_editor: Body,
         executor: UseCaseExecutor,
     ) -> None:
         call = _child_call(executor, ReadChild(_whoami), None)
@@ -345,7 +338,7 @@ class TestNestedElevation:
 
         async def body() -> BaseException | None:
             task = asyncio.create_task(later())
-            await _elevate()
+            await elevate_editor()
             elevated.set()
             return await task
 
@@ -354,29 +347,29 @@ class TestNestedElevation:
         assert isinstance(refused, NestedElevation)
 
     async def test_a_nested_execution_may_elevate_itself_and_the_flag_ends_with_it(
-        self, executor: UseCaseExecutor, sink: FakeSink
+        self, elevate_editor: Body, executor: UseCaseExecutor, sink: FakeSink
     ) -> None:
         async def elevating() -> frozenset[str]:
-            await _elevate()
-            return elevated_scopes()
+            await elevate_editor()
+            return ElevationFrame.active_scopes()
 
         call = _child_call(executor, Child(elevating), None)
 
         async def body() -> tuple[frozenset[str], frozenset[str]]:
-            return await call(), elevated_scopes()
+            return await call(), ElevationFrame.active_scopes()
 
         inner, after = await executor.execute(Parent(body))
 
-        assert (inner, after, sink.cleared) == ({"editor"}, frozenset(), [{"editor"}])
+        assert (inner, after, sink.cleared_batches) == ({"editor"}, frozenset(), [{"editor"}])
 
     @pytest.mark.parametrize("nested", [True, False], ids=["nested", "top-level"])
     async def test_a_read_only_execution_cannot_elevate(
-        self, executor: UseCaseExecutor, sink: FakeSink, nested: bool
+        self, elevate_editor: Body, executor: UseCaseExecutor, sink: FakeSink, nested: bool
     ) -> None:
-        read_only = ReadChild(_elevate)
+        read_only = ReadChild(elevate_editor)
         run = Parent(_child_call(executor, read_only, None)) if nested else read_only
 
         with pytest.raises(ReadOnlyElevation, match="'editor'"):
             await executor.execute(run)
 
-        assert sink.set == []
+        assert sink.flagged == []

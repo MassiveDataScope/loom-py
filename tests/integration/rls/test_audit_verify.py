@@ -15,7 +15,6 @@ from tests.integration.rls.conftest import (
     BootstrapFactory,
     ScopedDatabase,
     application_for,
-    execute,
 )
 
 pytestmark = pytest.mark.integration
@@ -33,14 +32,13 @@ async def _created(
 async def _drift(database: ScopedDatabase, statement: str) -> None:
     """Apply *statement* behind the guard's back: event triggers off, then on again."""
     ddl, drop = (f"loom_guard_{database.schema}_{kind}" for kind in ("ddl", "drop"))
-    await execute(
-        database.superuser,
+    await database.superuser_user.execute(
         f"ALTER EVENT TRIGGER {ddl} DISABLE",
         f"ALTER EVENT TRIGGER {drop} DISABLE",
         statement,
     )
-    await execute(database.superuser, f"ALTER EVENT TRIGGER {drop} ENABLE ALWAYS")
-    await execute(database.superuser, f"ALTER EVENT TRIGGER {ddl} ENABLE ALWAYS")
+    await database.superuser_user.execute(f"ALTER EVENT TRIGGER {drop} ENABLE ALWAYS")
+    await database.superuser_user.execute(f"ALTER EVENT TRIGGER {ddl} ENABLE ALWAYS")
 
 
 def _checks(report: object) -> set[str]:
@@ -64,8 +62,7 @@ class TestAuditVerify:
         database, _ = await _created(scoped_database, tmp_path, "books_grant")
 
         with pytest.raises(DBAPIError, match="audit log grant outside"):
-            await execute(
-                database.superuser,
+            await database.superuser_user.execute(
                 "SELECT loom_guard_books_grant.enter_hatch()",
                 "GRANT SELECT ON books_grant.audit_log TO books_grant_rw",
             )
@@ -120,7 +117,7 @@ class TestAuditVerify:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database, application = await _created(scoped_database, tmp_path, "books_member")
-        await execute(database.superuser, "GRANT books_member_auditor TO books_member_ops")
+        await database.superuser_user.execute("GRANT books_member_auditor TO books_member_ops")
 
         report = await verify(database.superuser, application)
 

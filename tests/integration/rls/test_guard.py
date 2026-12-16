@@ -22,7 +22,8 @@ from loom.stores.sqlalchemy.rls import (
     SchemaNames,
     apply_bootstrap,
 )
-from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, scalar
+from loom.testing import make
+from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, UserConnection
 
 pytestmark = pytest.mark.integration
 
@@ -34,20 +35,27 @@ class TestGuard:
     ) -> None:
         database: ScopedDatabase = await scoped_database("guard_a")
 
-        for url in (database.migrator, database.read, database.write, database.bypass):
-            assert await scalar(url, "SELECT 1") == 1
+        for user in (
+            database.migrator_user,
+            database.read_user,
+            database.write_user,
+            database.bypass_user,
+        ):
+            assert await user.scalar("SELECT 1") == 1
 
         protect = "loom_guard_guard_a.protect_scoped_table(regclass,jsonb,text[])"
-        assert await scalar(database.superuser, f"SELECT to_regprocedure('{protect}') IS NOT NULL")
+        assert await database.superuser_user.scalar(
+            f"SELECT to_regprocedure('{protect}') IS NOT NULL"
+        )
         triggers = "SELECT count(*) FROM pg_event_trigger WHERE evtname LIKE 'loom_guard_guard_a_%'"
-        assert await scalar(database.superuser, triggers) == 2
+        assert await database.superuser_user.scalar(triggers) == 2
 
     async def test_the_bootstrap_is_idempotent(
         self, scoped_database: BootstrapFactory, database_uri: str
     ) -> None:
         database = await scoped_database("guard_b")
         roles = "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'guard_b%'"
-        before = await scalar(database.superuser, roles)
+        before = await database.superuser_user.scalar(roles)
 
         await apply_bootstrap(
             DatabaseConfig(url=Dsn(database_uri)),
@@ -64,8 +72,8 @@ class TestGuard:
             passwords={},
         )
 
-        assert await scalar(database.superuser, roles) == before
-        assert await scalar(database.read, "SELECT 1") == 1
+        assert await database.superuser_user.scalar(roles) == before
+        assert await database.read_user.scalar("SELECT 1") == 1
 
     async def test_an_existing_role_is_never_adopted(
         self, database_uri: str, created_roles: set[str]
@@ -94,7 +102,7 @@ class TestGuard:
         assert failure.value.sqlstate == "42501"
         assert "never adopts a role" in str(failure.value)
         guard = "SELECT to_regnamespace('loom_guard_guard_c')"
-        assert await scalar(database_uri, guard) is None
+        assert await make(UserConnection, url=database_uri).scalar(guard) is None
 
     async def test_a_recorded_role_whose_attributes_changed_is_refused_on_rerun(
         self,
