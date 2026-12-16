@@ -68,6 +68,16 @@ class UserConnection:
         async with self._engine() as engine, engine.connect() as conn:
             return (await conn.execute(text(sql), params)).scalar()
 
+    async def scalars(self, sql: str, **params: Any) -> tuple[Any, ...]:
+        """Return the first column of every row."""
+        async with self._engine() as engine, engine.connect() as conn:
+            return tuple((await conn.execute(text(sql), params)).scalars())
+
+    async def mappings(self, sql: str, **params: Any) -> list[dict[str, Any]]:
+        """Return every row as a column-name mapping."""
+        async with self._engine() as engine, engine.connect() as conn:
+            return [dict(row) for row in (await conn.execute(text(sql), params)).mappings()]
+
     async def execute(self, *statements: str) -> None:
         """Run statements in one transaction, committed when all succeed."""
         async with self._engine() as engine, engine.begin() as conn:

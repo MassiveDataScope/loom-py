@@ -51,6 +51,7 @@ async def _database(factory: BootstrapFactory, tmp_path: Path) -> tuple[ScopedDa
         "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
         f"WHERE i.inhparent = '{SCHEMA}.audit_log'::regclass ORDER BY 1 LIMIT 1"
     )
+    assert partition is not None
     return database, f"{SCHEMA}.{partition}"
 
 

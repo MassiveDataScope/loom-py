@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import asyncpg
 import msgspec
@@ -62,16 +61,6 @@ def _one(table: str) -> str:
     return f"INSERT INTO {table} ({COLUMNS}) VALUES ('acme', 1, 'Ana', 'a', 0, 'EUR', true, '', '')"
 
 
-async def _log(database: ScopedDatabase) -> list[dict[str, Any]]:
-    engine = create_async_engine(database.superuser, poolclass=NullPool)
-    try:
-        async with engine.connect() as connection:
-            result = await connection.execute(text(LOG.format(schema=database.schema)))
-            return [dict(row._mapping) for row in result]
-    finally:
-        await engine.dispose()
-
-
 CDC_COPY = (
     "INSERT INTO {schema}.audit_log (at, txid, schema_name, table_name, row_key, op, changed, "
     "subject, mechanism, on_behalf_of, elevated, scopes, trace_id, db_user, origin) "
@@ -126,7 +115,9 @@ class TestAudit:
         )
         await _as_person(database.write, f"DELETE FROM {table} WHERE id = 1", trace="t-3")
 
-        inserted, updated, deleted = await _log(database)
+        inserted, updated, deleted = await database.superuser_user.mappings(
+            LOG.format(schema=database.schema)
+        )
         assert inserted["op"] == "I"
         assert inserted["row_key"] == {"tenant": "acme", "id": 1}
         assert inserted["changed"]["name"] == {"new": "Ana"}
@@ -161,7 +152,10 @@ class TestAudit:
 
         await _as_person(database.write, f"UPDATE {table} SET name = 'Ana' WHERE id = 1")
 
-        assert [row["op"] for row in await _log(database)] == ["I"]
+        assert [
+            row["op"]
+            for row in await database.superuser_user.mappings(LOG.format(schema=database.schema))
+        ] == ["I"]
 
     async def test_a_change_to_a_secret_column_alone_is_recorded_as_redacted(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -175,7 +169,7 @@ class TestAudit:
 
         await _as_person(database.write, f"UPDATE {table} SET api_token = 'rotated' WHERE id = 1")
 
-        rotation = (await _log(database))[-1]
+        rotation = (await database.superuser_user.mappings(LOG.format(schema=database.schema)))[-1]
         assert rotation["changed"] == {"api_token": {"redacted": True}}
         assert "rotated" not in json.dumps(rotation, default=str)
 
@@ -187,7 +181,7 @@ class TestAudit:
         await _as_person(database.write, "INSERT INTO ledger_memo.memos (body) VALUES ('hello')")
         await _as_person(database.write, "INSERT INTO ledger_memo.drafts (body) VALUES ('free')")
 
-        (memo,) = await _log(database)
+        (memo,) = await database.superuser_user.mappings(LOG.format(schema=database.schema))
         assert (memo["table_name"], memo["scopes"], memo["changed"]["body"]) == (
             "memos",
             {},
@@ -235,7 +229,7 @@ class TestAudit:
             "INSERT INTO ledger_direct.memos (body) VALUES ('by hand')"
         )
 
-        (row,) = await _log(database)
+        (row,) = await database.superuser_user.mappings(LOG.format(schema=database.schema))
         assert (row["subject"], row["mechanism"], row["trace_id"]) == ("", "", "")
         assert row["db_user"] == "ledger_direct_ops"
 
@@ -250,7 +244,7 @@ class TestAudit:
             subject="ceo",
         )
 
-        (row,) = await _log(database)
+        (row,) = await database.superuser_user.mappings(LOG.format(schema=database.schema))
         assert (row["subject"], row["db_user"]) == ("ceo", "ledger_spoof_ops")
 
     async def test_unmarking_and_disabling_stop_the_audit_and_keep_the_history(
@@ -294,7 +288,10 @@ class TestAudit:
             f"{schema}.accounts",
             f"{schema}.memos",
         ]
-        assert [row["changed"]["body"]["new"] for row in await _log(database)] == ["kept"]
+        assert [
+            row["changed"]["body"]["new"]
+            for row in await database.superuser_user.mappings(LOG.format(schema=database.schema))
+        ] == ["kept"]
 
     async def test_the_application_and_bypass_users_cannot_become_auditors(
         self, scoped_database: BootstrapFactory, tmp_path: Path
