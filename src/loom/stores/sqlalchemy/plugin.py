@@ -43,12 +43,7 @@ from loom.stores.sqlalchemy.rls.integrity import (
     Problem,
 )
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
-from loom.stores.sqlalchemy.schema import (
-    audited_tables,
-    compile_all,
-    configured_naming_convention,
-    scoped_tables,
-)
+from loom.stores.sqlalchemy.schema import configured_naming_convention
 from loom.stores.sqlalchemy.scoped_ddl import POSTGRES_DIALECT, check_dialect
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
@@ -139,10 +134,11 @@ class _Store:
         """
         if not models:
             _logger.warning(SqlalchemyEvent.NO_MODELS_DISCOVERED, extra={StoresKey.STORE: self.key})
-        compile_all(*models, metadata=self.session_manager.metadata, store=self.key)
+        compilation = self.session_manager.compilation
+        compilation.compile_all(*models, store=self.key)
         if self.settings is None:
             return
-        self.settings.attach(scoped_tables(self.session_manager.metadata))
+        self.settings.attach(compilation.scoped)
 
     def startup_checks(self, dialect: str, scoped: ScopedTables) -> tuple[str, ...]:
         """Decide what startup may do; return the scoped tables left unprotected on purpose.
@@ -193,7 +189,7 @@ class _Store:
         """
         session_manager, config = self.session_manager, self.schema
         metadata = session_manager.metadata
-        scoped = scoped_tables(metadata)
+        scoped = session_manager.compilation.scoped
         dialect = session_manager.engine.dialect.name
         unprotected = self.startup_checks(dialect, scoped)
         check_time_zone_columns(dialect, metadata)
@@ -233,7 +229,7 @@ class _Store:
         postgres = session_manager.engine.dialect.name == POSTGRES_DIALECT
         guarded = postgres and self.schema.mode != EXTERNAL
         if guarded:
-            self._refuse_unprotected(scoped_tables(session_manager.metadata).names)
+            self._refuse_unprotected(session_manager.compilation.scoped.names)
         async with session_manager.startup_check() as engine, engine.connect() as connection:
             await connection.execute(_PROBE)
             if guarded:
@@ -243,7 +239,7 @@ class _Store:
 
     async def _check_external(self, connection: AsyncConnection, scoped: ScopedTables) -> None:
         await self._require_tables(connection)
-        marked = audited_tables(self.session_manager.metadata)
+        marked = self.session_manager.compilation.audited
         recording = sorted(t.name for t in marked.values()) if self.schema.audit.enabled else []
         if connection.dialect.name == POSTGRES_DIALECT and (scoped or marked):
             await self._check_guard(connection, scoped, audited=bool(marked), recording=recording)

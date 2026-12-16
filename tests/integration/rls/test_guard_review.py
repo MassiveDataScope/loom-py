@@ -30,14 +30,14 @@ from loom.stores.sqlalchemy.rls import (
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.scoped_ddl import SESSION_LOCK, SESSION_UNLOCK
+from loom.testing import make
 from tests.helpers.persistence import CheckStoreAt
 from tests.integration.agnosticism import bookkeeping, notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
     ScopedDatabase,
+    UserConnection,
     application_for,
-    execute,
-    scalar,
 )
 
 pytestmark = pytest.mark.integration
@@ -71,14 +71,11 @@ async def _state(url: str, *statements: str) -> str:
     return "none"
 
 
-async def _drop_event_triggers(url: str, *schemas: str) -> None:
-    await execute(
-        url,
-        *(
-            f"DROP EVENT TRIGGER IF EXISTS loom_guard_{schema}{suffix}"
-            for schema in schemas
-            for suffix in ("_ddl", "_drop")
-        ),
+def _event_trigger_drops(*schemas: str) -> tuple[str, ...]:
+    return tuple(
+        f"DROP EVENT TRIGGER IF EXISTS loom_guard_{schema}{suffix}"
+        for schema in schemas
+        for suffix in ("_ddl", "_drop")
     )
 
 
@@ -177,14 +174,16 @@ class TestGuardReview:
                 DatabaseConfig(url=Dsn(database_uri)), config, {foreign: "taken-over"}
             )
 
-        assert await scalar(victim_url, "SELECT 1") == 1
+        assert await make(UserConnection, url=victim_url).scalar("SELECT 1") == 1
 
     async def test_n1_an_owner_granted_a_predefined_role_is_refused_on_rerun(
         self,
         scoped_database: BootstrapFactory,
     ) -> None:
         database = await scoped_database(_name())
-        await execute(database.superuser, f"GRANT pg_write_server_files TO {database.schema}_owner")
+        await database.superuser_user.execute(
+            f"GRANT pg_write_server_files TO {database.schema}_owner"
+        )
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="pg_write_server_files"):
             await scoped_database(database.schema)
@@ -195,7 +194,7 @@ class TestGuardReview:
         database = await scoped_database(_name())
         foreign = f"{database.schema}_foreign"
         created_roles.add(foreign)
-        await execute(database.superuser, f"CREATE ROLE {foreign} LOGIN")
+        await database.superuser_user.execute(f"CREATE ROLE {foreign} LOGIN")
         config = _config(
             database.schema,
             database_users=_users(database.schema, **{foreign: DatabaseUser(True, "read")}),
@@ -227,8 +226,7 @@ class TestGuardReview:
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
         schema, guard, admin = database.schema, f"loom_guard_{database.schema}", database.superuser
-        await execute(
-            admin,
+        await database.superuser_user.execute(
             f"ALTER EVENT TRIGGER {guard}_ddl DISABLE",
             f"ALTER EVENT TRIGGER {guard}_drop DISABLE",
             f"DELETE FROM {guard}.scoped_policy WHERE rel = '{schema}.notes'::regclass",
@@ -242,7 +240,7 @@ class TestGuardReview:
             verified = await _verify_checks(admin, application)
             started = await _startup_checks(check_store, database.write, application)
         finally:
-            await _drop_event_triggers(admin, schema)
+            await make(UserConnection, url=admin).execute(*_event_trigger_drops(schema))
 
         assert {"assertion", "registry"} <= verified
         assert "table.policies" in started
@@ -277,7 +275,7 @@ class TestGuardReview:
 
         assert outcome == "LG002"
         forced = f"SELECT relforcerowsecurity FROM pg_class WHERE oid = '{schema}.t'::regclass"
-        assert await scalar(database.superuser, forced) is True
+        assert await database.superuser_user.scalar(forced) is True
 
     async def test_n5_a_broken_schema_blocks_only_its_own_ddl_and_every_grant(
         self,
@@ -286,8 +284,7 @@ class TestGuardReview:
         broken = await _guarded_table(scoped_database)
         healthy = await scoped_database(_name())
         a, b = broken.schema, healthy.schema
-        await execute(
-            broken.superuser,
+        await broken.superuser_user.execute(
             f"ALTER EVENT TRIGGER loom_guard_{a}_ddl DISABLE",
             f"ALTER TABLE {a}.t NO FORCE ROW LEVEL SECURITY",
             f"ALTER EVENT TRIGGER loom_guard_{a}_ddl ENABLE ALWAYS",
@@ -303,7 +300,7 @@ class TestGuardReview:
                 f"GRANT SELECT ON {b}.other TO {b}_readers",
             )
         finally:
-            await _drop_event_triggers(broken.superuser, a)
+            await make(UserConnection, url=broken.superuser).execute(*_event_trigger_drops(a))
 
         assert created == "none"
         assert granted == "LG002"
@@ -344,16 +341,15 @@ class TestGuardReview:
             f"OR pg_has_role('{writer}', '{schema}_writers', 'MEMBER') "
             f"OR has_schema_privilege('{bypass}', '{schema}', 'USAGE')"
         )
-        assert await scalar(database_uri, held) is False
-        await _drop_event_triggers(database_uri, schema)
+        assert await make(UserConnection, url=database_uri).scalar(held) is False
+        await make(UserConnection, url=database_uri).execute(*_event_trigger_drops(schema))
 
     async def test_arch8_startup_refuses_an_owner_trigger_outside_the_guard(
         self, scoped_database: BootstrapFactory, tmp_path: Path, check_store: CheckStoreAt
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
         schema, guard, admin = database.schema, f"loom_guard_{database.schema}", database.superuser
-        await execute(
-            admin,
+        await database.superuser_user.execute(
             f"ALTER EVENT TRIGGER {guard}_ddl DISABLE",
             f"ALTER EVENT TRIGGER {guard}_drop DISABLE",
             f"CREATE FUNCTION {schema}_owner_dml() RETURNS trigger LANGUAGE plpgsql "
@@ -368,7 +364,7 @@ class TestGuardReview:
         try:
             started = await _startup_checks(check_store, database.write, application)
         finally:
-            await _drop_event_triggers(admin, schema)
+            await make(UserConnection, url=admin).execute(*_event_trigger_drops(schema))
 
         assert "table.owner_trigger" in started
 
@@ -425,10 +421,17 @@ class TestGuardReview:
         )
 
         stored = f"SELECT rolpassword FROM pg_authid WHERE rolname = '{schema}_ro'"
-        assert str(await scalar(database_uri, stored)).startswith("SCRAM-SHA-256$8192:")
+        assert str(await make(UserConnection, url=database_uri).scalar(stored)).startswith(
+            "SCRAM-SHA-256$8192:"
+        )
         login = make_url(database_uri).set(username=f"{schema}_ro", password=password)
-        assert await scalar(login.render_as_string(hide_password=False), "SELECT 1") == 1
-        await _drop_event_triggers(database_uri, schema)
+        assert (
+            await make(UserConnection, url=login.render_as_string(hide_password=False)).scalar(
+                "SELECT 1"
+            )
+            == 1
+        )
+        await make(UserConnection, url=database_uri).execute(*_event_trigger_drops(schema))
 
     async def test_n7_the_bootstrap_quiets_logging_before_anything_else(
         self,

@@ -7,6 +7,8 @@ from typing import Protocol
 import pytest
 from sqlalchemy import MetaData
 
+from loom.core.authz import Decision, ElevableScope, Grant, Scope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
 from loom.core.identity import Identity, reset_identity, set_identity
@@ -23,6 +25,7 @@ from loom.stores.sqlalchemy.session_settings import (
     SessionSettings,
     settings_statement,
 )
+from loom.testing import make
 
 
 class Note(BaseModel, RowScoped):
@@ -157,28 +160,29 @@ class TestScopeSources:
             "loom.trace_id": "",
         }
 
-    def test_the_provider_emits_the_resolved_values_and_the_elevation_flags(
+    async def test_the_provider_emits_the_resolved_values_and_the_elevation_flags(
         self,
-        monkeypatch: pytest.MonkeyPatch,
+        editor_scope: ElevableScope,
         scope_provider: ScopeProvider,
     ) -> None:
-        from loom.stores.sqlalchemy.rls import provider as provider_module
-
-        monkeypatch.setattr(provider_module, "elevated_scopes", lambda: frozenset({"editor"}))
         register_scope_source("editor", lambda: "ana")
         provider = scope_provider()
+        scope = Scope.from_segments("sub-1")
+        decision = make(Decision, is_allowed=True, grant=make(Grant, role="editor", scope=scope))
         token = set_identity(Identity(subject="sub-1", attributes={"region": "7"}))
         try:
-            assert provider() == {
-                "loom.scope.holder": "sub-1",
-                "loom.scope.editor": "ana",
-                "loom.scope.editor.any": "on",
-                "loom.scope.region": "7",
-                "loom.actor.subject": "sub-1",
-                "loom.actor.mechanism": "",
-                "loom.actor.on_behalf_of": "",
-                "loom.trace_id": "",
-            }
+            async with ElevationFrame.open(owns_transaction=True):
+                await editor_scope.elevate(decision, at=scope)
+                assert provider() == {
+                    "loom.scope.holder": "sub-1",
+                    "loom.scope.editor": "ana",
+                    "loom.scope.editor.any": "on",
+                    "loom.scope.region": "7",
+                    "loom.actor.subject": "sub-1",
+                    "loom.actor.mechanism": "",
+                    "loom.actor.on_behalf_of": "",
+                    "loom.trace_id": "",
+                }
         finally:
             reset_identity(token)
 

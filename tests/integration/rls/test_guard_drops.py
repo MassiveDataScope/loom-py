@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy.engine import make_url
 
 from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE
-from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, execute, scalar
+from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase
 
 pytestmark = pytest.mark.integration
 
@@ -67,8 +67,7 @@ async def _guarded(scoped_database: BootstrapFactory) -> ScopedDatabase:
 
 async def _drop_event_triggers(database: ScopedDatabase) -> None:
     guard = f"loom_guard_{database.schema}"
-    await execute(
-        database.superuser,
+    await database.superuser_user.execute(
         f"DROP EVENT TRIGGER IF EXISTS {guard}_ddl",
         f"DROP EVENT TRIGGER IF EXISTS {guard}_drop",
     )
@@ -83,8 +82,7 @@ class TestGuardDrops:
         schema = database.schema
 
         state, message = await _outcome(database.migrator, f"DROP POLICY loom_select ON {schema}.t")
-        policies = await scalar(
-            database.migrator,
+        policies = await database.migrator_user.scalar(
             "SELECT count(*) FROM pg_policy WHERE polrelid = CAST(:t AS regclass) AND polname = :p",
             t=f"{schema}.t",
             p="loom_select",
