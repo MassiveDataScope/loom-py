@@ -125,28 +125,33 @@ class TestKernelContainer:
 
         assert executors == [kernel.executor]
 
-    def test_installing_raises_a_compilation_error_as_is(self) -> None:
-        recipe = KernelRecipe([AcmeUncompilable])
-        container = KernelRecipe.container()
-
-        with pytest.raises(CompilationError, match="AcmeUncompilable.execute"):
-            recipe.install(container)
-
     def test_install_can_retry_after_a_compilation_failure(self) -> None:
         container = KernelRecipe.container()
-        with pytest.raises(CompilationError):
+        with pytest.raises(CompilationError, match="AcmeUncompilable.execute"):
             make(KernelRecipe, use_cases=[AcmeUncompilable]).install(container)
 
         kernel = make(KernelRecipe, use_cases=[AcmePing]).install(container)
 
         assert kernel.container is container
 
-    def test_a_module_resolving_elevable_before_kernel_install_is_refused(self) -> None:
+    def test_install_can_run_twice_on_the_same_container(self) -> None:
+        container = KernelRecipe.container()
+        recipe = make(KernelRecipe, use_cases=[AcmePing])
+        recipe.install(container)
+
+        kernel = recipe.install(container)
+
+        assert container.resolve(UseCaseExecutor) is kernel.executor
+
+    def test_a_module_can_resolve_elevable_before_kernel_install(self) -> None:
+        holders: list[AcmeEditorHolder] = []
+
         def resolve_during_registration(container: LoomContainer) -> None:
             container.register(AcmeEditorHolder, AcmeEditorHolder)
-            container.resolve(AcmeEditorHolder)
+            holders.append(container.resolve(AcmeEditorHolder))
 
-        with pytest.raises(BootstrapError, match="no resolver is bound for 'elevable'"):
-            create_kernel(
-                config=AcmeConfig(), use_cases=[AcmePing], modules=[resolve_during_registration]
-            )
+        create_kernel(
+            config=AcmeConfig(), use_cases=[AcmePing], modules=[resolve_during_registration]
+        )
+
+        assert [holder.editor.scope for holder in holders] == ["editor"]

@@ -7,7 +7,7 @@ from typing import Protocol, runtime_checkable
 
 from loom.core.authz._roles import Permission, RoleCatalog
 
-ENTRY_POINT_GROUP = "loom.authz"
+AUTHZ_ENTRY_POINT_GROUP = "loom.authz"
 
 
 @runtime_checkable

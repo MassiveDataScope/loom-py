@@ -96,7 +96,7 @@ class ScopedElevationSink:
     """
 
     def __init__(
-        self, stores: Mapping[StoreKey, StoreElevation], product: AuthzProduct | None = None
+        self, stores: Mapping[StoreKey, StoreElevation], product: AuthzProduct | None
     ) -> None:
         scoped = {key: store.scoped_tables() for key, store in stores.items()}
         self.validate_elevations(product, scoped)

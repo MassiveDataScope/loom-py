@@ -13,7 +13,7 @@ from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
 from loom.composition.phases import Composition, PhaseClock
 from loom.connections.resolvers import with_built_in_resolvers
-from loom.core.authz.product import ENTRY_POINT_GROUP, AuthzProduct
+from loom.core.authz.product import AUTHZ_ENTRY_POINT_GROUP, AuthzProduct
 from loom.core.checks import CheckRun, CheckScope, DeployReport
 from loom.core.config import ConfigContext, ConfigError, ConfigResolver, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
@@ -306,12 +306,14 @@ class Project:
 
     @functools.cached_property
     def authz_product(self) -> AuthzProduct | None:
-        """Load the first declared authorization product, or return None without an entry.
+        """Cache the first authorization product during serial startup.
+
+        Return None when the project declares no authorization entry.
 
         Raises:
             TypeError: When the entry's object or factory result is not an AuthzProduct.
         """
-        entry = next(iter(self.installed.in_group(ENTRY_POINT_GROUP)), None)
+        entry = next(iter(self.installed.in_group(AUTHZ_ENTRY_POINT_GROUP)), None)
         if entry is None:
             return None
         loaded: object = entry.load()

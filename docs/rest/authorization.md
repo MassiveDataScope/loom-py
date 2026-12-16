@@ -318,7 +318,7 @@ ledger = "ledger.authz:LedgerAuthz"
 ```
 
 {attr}`~loom.composition.project.Project.authz_product` loads the first entry once per
-project. Composition validates that product through its store elevation sink, when
+project during serial startup. Composition validates that product through its store elevation sink, when
 present, and gives each injected `ElevableScope` the same product. Tests can supply an entry with
 `InstalledEntryPoints.with_entries(...)` and pass the result to `Project.load(installed=...)`.
 {meth}`~loom.core.stores.elevation.ScopedElevationSink.validate_elevations` raises `ConfigError` when

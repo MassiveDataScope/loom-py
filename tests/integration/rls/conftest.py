@@ -21,7 +21,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import pytest
 import yaml
@@ -32,25 +32,31 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
+from loom.composition import Application, Project
 from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.elevation import ElevationFrame
-from loom.core.authz.product import ENTRY_POINT_GROUP
+from loom.core.authz.elevation import ElevationFrame, ElevationSink
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.model.redaction import Dsn
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
 from loom.core.stores.database import DatabaseConfig
+from loom.core.use_case.invoker import AppInvoker
+from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
 from loom.stores.sqlalchemy.rls import DatabaseRoles, DeferredScopedSettings, register_scope_source
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
+from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
 from tests.helpers.elevation import sink_for
 from tests.helpers.installed import LoadedEntryPoint
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes, rosters
+
+if TYPE_CHECKING:
+    from tests.integration.rls.test_two_stores_composed import TwoStores
 
 URI_ENV_VAR = "LOOM_PG_IT_URI"
 URI_ENV_VAR_B = "LOOM_PG_IT_URI_B"
@@ -414,8 +420,13 @@ def notes_product() -> NotesProduct:
 def notes_installed(
     installed: InstalledEntryPoints, notes_product: NotesProduct
 ) -> InstalledEntryPoints:
-    entry = LoadedEntryPoint("notes", ENTRY_POINT_GROUP, notes_product)
-    return installed.with_entries(entry)
+    return LoadedEntryPoint.with_authz(installed, notes_product)
+
+
+@pytest.fixture
+def notes_editor_scope(notes_product: NotesProduct) -> ElevableScope:
+    """The editor scope and product used to authorize the notes flows."""
+    return make(ElevableScope, scope="editor", product=notes_product)
 
 
 @pytest.fixture
@@ -709,3 +720,104 @@ async def nested(
         pid_after=pid_after,
         bodies=bodies,
     )
+
+
+@pytest.fixture
+async def identity_app(
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_installed: InstalledEntryPoints
+) -> AsyncIterator[Application]:
+    """The composed application, running against a fresh seeded schema."""
+    schema = f"notes_ident_{secrets.token_hex(3)}"
+    database = await scoped_database(schema)
+    application = application_for(notes, database, tmp_path, schema=schema)
+    await application.create_tables(database.migrator)
+    await seed_notes(database.bypass)
+    document: dict[str, Any] = yaml.safe_load((tmp_path / f"{schema}.yaml").read_text())
+    document["app"]["packages"].append("tests.integration.rls.apps.nested_identity")
+    document["stores"]["settings"] = {"cursors": {"signing": "ephemeral"}}
+    path = tmp_path / "app.yaml"
+    path.write_text(yaml.safe_dump(document))
+    running = Project.load(str(path), environment="test", installed=notes_installed).compose(
+        FastAPIRuntime()
+    )
+    async with running.running():
+        yield running
+
+
+@pytest.fixture
+def identity_invoker(identity_app: Application) -> AppInvoker:
+    """The running application's invoker."""
+    return cast(AppInvoker, identity_app.kernel.invoker)
+
+
+@pytest.fixture
+def ambient(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Install the ambient identity the way the REST middleware does; ``None`` installs none."""
+    subject: str | None = request.param
+    if subject is None:
+        yield
+        return
+    token = set_identity(make(Identity, subject=subject))
+    try:
+        yield
+    finally:
+        reset_identity(token)
+
+
+@dataclass(frozen=True)
+class ScopedElevationApplication:
+    app: AppInvoker
+    manager: SessionManager
+    sink: object
+    bodies_sql: str
+    bypass: str
+
+    async def outcome(self) -> tuple[str, str]:
+        """Every body, read through the bypass user, and the next checkout's raw flag."""
+        bodies = await scalar(self.bypass, self.bodies_sql)
+        async with self.manager.engine.connect() as connection:
+            return bodies, (await connection.execute(text(FLAG))).scalar_one()
+
+
+@pytest.fixture
+async def elevation_app(
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_installed: InstalledEntryPoints
+) -> AsyncIterator[ScopedElevationApplication]:
+    schema = f"notes_sink_{secrets.token_hex(3)}"
+    database = await scoped_database(schema)
+    application = application_for(notes, database, tmp_path, schema=schema)
+    await application.create_tables(database.migrator)
+    await seed_notes(database.bypass)
+    document: dict[str, Any] = yaml.safe_load((tmp_path / f"{schema}.yaml").read_text())
+    document["app"]["packages"].append("tests.integration.rls.apps.scoped_elevation")
+    document["stores"]["default"]["pool"] = {"size": 1, "max_overflow": 0}
+    document["stores"]["settings"] = {"cursors": {"signing": "ephemeral"}}
+    (tmp_path / "app.yaml").write_text(yaml.safe_dump(document))
+    built = Project.load(
+        str(tmp_path / "app.yaml"), environment="test", installed=notes_installed
+    ).compose(FastAPIRuntime())
+    from tests.integration.rls.apps.scoped_elevation import FLAGS
+
+    FLAGS.clear()
+    identity = set_identity(make(Identity, subject=U1))
+    try:
+        async with built.running():
+            yield make(
+                ScopedElevationApplication,
+                app=cast(AppInvoker, built.kernel.invoker),
+                manager=built.kernel.container.resolve(SessionManager),
+                sink=built.kernel.container.resolve(ElevationSink),
+                bodies_sql=f"SELECT string_agg(body, ',' ORDER BY body) FROM {schema}.notes",
+                bypass=database.bypass,
+            )
+    finally:
+        reset_identity(identity)
+
+
+@pytest.fixture
+async def two_store_app(
+    two_stores: TwoStores, notes_installed: InstalledEntryPoints
+) -> AsyncIterator[Application]:
+    application = two_stores.compose(notes_installed)
+    async with application.running():
+        yield application

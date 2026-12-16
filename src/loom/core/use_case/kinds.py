@@ -58,7 +58,7 @@ class ElevableResolver(ExecutionResolver):
         return ElevableScope(cast(_ElevableMarker, declaration).scope, self._product)
 
 
-def declare_kinds(kinds: ExecutionKinds) -> None:
+def declare_kinds(kinds: ExecutionKinds, product: AuthzProduct | None = None) -> None:
     """Declare the use-case markers on *kinds* and refuse inputs in constructors.
 
     ``Caller()`` is :data:`CALLER`, resolved by :class:`CallerResolver`;
@@ -68,9 +68,10 @@ def declare_kinds(kinds: ExecutionKinds) -> None:
 
     Args:
         kinds: The registry to declare on.
+        product: The authorization product captured by the elevation resolver.
 
     Raises:
-        RuntimeError: When *kinds* already has a caller resolver.
+        InvalidUse: When *kinds* already has a caller or elevation resolver.
     """
     kinds.declare_type(_CallerMarker, CALLER)
     kinds.declare_type(_ElevableMarker, ELEVABLE)
@@ -79,3 +80,4 @@ def declare_kinds(kinds: ExecutionKinds) -> None:
     for marker in _INPUT_MARKERS:
         kinds.refuse(marker, f"{marker.spelling} declares an input of execute(), not a dependency")
     kinds.register(CALLER, CallerResolver())
+    kinds.register(ELEVABLE, ElevableResolver(product))

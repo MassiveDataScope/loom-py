@@ -18,10 +18,11 @@ from loom.core.execution import ExecutionRequired, ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import ELEVABLE, ElevableResolver, declare_kinds
+from loom.core.use_case.kinds import declare_kinds
 from loom.core.use_case.markers import Caller, Elevable
 from loom.core.use_case.use_case import UseCase
 from loom.testing import make
+from loom.testing.golden import GoldenHarness
 
 
 class AcmeBuildSession:
@@ -118,11 +119,14 @@ class TestElevable:
 
     async def test_standalone_executor_builds_elevable_dependencies_with_its_factory(self) -> None:
         executor = UseCaseExecutor(UseCaseCompiler())
-        container = KernelRecipe.container()
-        container.kinds.register(ELEVABLE, ElevableResolver(None))
-        factory = UseCaseFactory(container)
+        factory = UseCaseFactory(KernelRecipe.container())
 
         assert await executor.run(EditScopes, factory=factory) == ("editor", "clerk")
+
+    async def test_golden_harness_builds_elevable_dependencies(self) -> None:
+        result = await GoldenHarness().run(EditScopes)
+
+        assert result == ("editor", "clerk")
 
     def test_execute_cannot_declare_elevation(self) -> None:
         with pytest.raises(CompilationError) as refusal:

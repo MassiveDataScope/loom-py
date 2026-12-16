@@ -449,8 +449,8 @@ compiled scopes using
 one {class}`~loom.core.stores.elevation.ScopedElevationSink` over them as the
 `ElevationSink`, which the kernel hands to the executor.
 
-For a kernel built by hand, a module registers the product under `AuthzProduct` and
-the sink under `ElevationSink`. Pass the same product to
+For a kernel built by hand, pass `create_kernel(..., authz_product=product)` and
+register the sink under `ElevationSink` in a module. Supply the same product to
 `ScopedElevationSink({DEFAULT_STORE: SQLAlchemyStoreElevation(manager)}, product)`.
 In `create_all` mode, or on another dialect, the backend supplies no sink.
 

@@ -23,7 +23,6 @@ from loom.composition.errors import ReservedBindingError
 from loom.composition.recipe import Recipe
 from loom.connections.aws import AwsClients
 from loom.core.authz.elevation import ElevationSink
-from loom.core.authz.product import AuthzProduct
 from loom.core.bootstrap import BootstrapError, Kernel
 from loom.core.bootstrap.kernel import KernelRecipe, seeded_container
 from loom.core.cache.wiring import CacheGateways, cache_module_for
@@ -338,6 +337,7 @@ class Composition:
                 replaces a framework-owned key.
             BootstrapError: Wrapping any other failure of a module or of a use
                 case's compilation.
+            TypeError: When the authorization entry supplies a value that is not an AuthzProduct.
             JobTransportError: When the job transport is unknown or its extra is
                 missing. Raised as is.
             SQSQueueConfigError: When SQS serves a job it cannot route. Raised as is.
@@ -373,7 +373,7 @@ class Composition:
             AwsClients: recipe.aws,
         }
         with seeded_container(
-            KernelRecipe.container(),
+            KernelRecipe.container(product),
             seeds,
             modules=(*(installer.install for installer in installers), *recipe.overrides),
             reserved=reserved_keys(catalog.specs),
@@ -383,8 +383,6 @@ class Composition:
             cache(container)
             if sink is not None:
                 container.register_instance(ElevationSink, sink)
-            if product is not None:
-                container.register_instance(AuthzProduct, product)
             kernel = KernelRecipe(
                 recipe.discovered.compilables,
                 execution_observer=execution_observer,

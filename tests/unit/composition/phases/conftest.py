@@ -11,7 +11,6 @@ import pytest
 from aiocache import caches
 
 from loom.composition import Application, Project, Recipe, Runtime
-from loom.core.authz.product import ENTRY_POINT_GROUP
 from loom.core.config import ConfigContext
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.graph import DependencyGraph, GraphAnalysis
@@ -313,10 +312,14 @@ def store_elevation() -> RecordingStoreElevation:
 
 @pytest.fixture
 def elevation_project(
-    project: Project, store_elevation: RecordingStoreElevation, elevation_product: Product
+    project: Project,
+    store_elevation: RecordingStoreElevation,
+    elevation_product: Product,
+    project_with_authz: Callable[[Project, object], Project],
 ) -> Project:
     entry = LoadedEntryPoint(
         "sqlalchemy", PLUGIN_ENTRY_POINT_GROUP, partial(ElevatingStorePlugin, store_elevation)
     )
-    product = LoadedEntryPoint("product", ENTRY_POINT_GROUP, elevation_product)
-    return replace(project, installed=project.installed.with_entries(entry, product))
+    return project_with_authz(
+        replace(project, installed=project.installed.with_entries(entry)), elevation_product
+    )

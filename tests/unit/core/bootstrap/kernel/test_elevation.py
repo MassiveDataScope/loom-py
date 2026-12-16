@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from loom.core.authz import AuthzProduct
 from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap import create_kernel
 from loom.core.bootstrap.kernel import KernelRecipe
@@ -21,9 +20,13 @@ class TestKernelElevationBinding:
 
         def binds_sink(container: LoomContainer) -> None:
             container.register_instance(ElevationSink, sink)
-            container.register_instance(AuthzProduct, elevation_product)
 
-        kernel = create_kernel(config=AcmeConfig(), use_cases=[AcmePing], modules=[binds_sink])
+        kernel = create_kernel(
+            config=AcmeConfig(),
+            use_cases=[AcmePing],
+            modules=[binds_sink],
+            authz_product=elevation_product,
+        )
 
         assert await sink.elevations_through(kernel) == ["editor"]
         assert kernel.container.resolve(ElevationSink) is sink
@@ -32,9 +35,8 @@ class TestKernelElevationBinding:
         self, elevation_product: Product
     ) -> None:
         sink = make(FakeSink)
-        container = KernelRecipe.container()
+        container = KernelRecipe.container(elevation_product)
         container.register_instance(ElevationSink, sink)
-        container.register_instance(AuthzProduct, elevation_product)
 
         kernel = make(KernelRecipe, use_cases=[AcmePing]).install(container)
 
@@ -44,8 +46,7 @@ class TestKernelElevationBinding:
     async def test_without_any_sink_an_elevation_flags_nothing(
         self, elevation_product: Product
     ) -> None:
-        container = KernelRecipe.container()
-        container.register_instance(AuthzProduct, elevation_product)
+        container = KernelRecipe.container(elevation_product)
         kernel = make(KernelRecipe, use_cases=[AcmePing]).install(container)
 
         assert await kernel.executor.run(ElevatesEditor, factory=kernel.factory) is None

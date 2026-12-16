@@ -134,7 +134,7 @@ async def _done() -> None:
 
 
 def _sink(default: _Store, audit: _Store) -> ScopedElevationSink:
-    return ScopedElevationSink({DEFAULT_STORE: default, AUDIT: audit})
+    return ScopedElevationSink({DEFAULT_STORE: default, AUDIT: audit}, None)
 
 
 class TestScopedElevationSink:

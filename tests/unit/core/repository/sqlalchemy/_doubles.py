@@ -130,7 +130,8 @@ class _Stores:
             {
                 DEFAULT_STORE: declaring(self.default, "editor"),
                 AUDIT: declaring(self.audit, "reviewer"),
-            }
+            },
+            None,
         )
 
     async def begin_transaction(self, key: StoreKey) -> None:

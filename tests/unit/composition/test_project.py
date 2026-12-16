@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Callable
 from functools import partial
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -13,7 +14,6 @@ import pytest
 
 from loom.composition import Application, Project, Recipe, create_app
 from loom.core.authz.elevation import ElevationSink
-from loom.core.authz.product import ENTRY_POINT_GROUP
 from loom.core.checks import DeployCheckError
 from loom.core.command import Command
 from loom.core.config import ConfigError
@@ -32,7 +32,6 @@ from tests.helpers.call_counts import CallCounter
 from tests.helpers.composition import ExecutorCommits, ProjectFactory
 from tests.helpers.deploy_checks import BILLING, ONLY_BILLING
 from tests.helpers.elevation import Product
-from tests.helpers.installed import LoadedEntryPoint
 from tests.helpers.store_plugins import NO_PLUGIN, FakePlugin
 from tests.unit.composition.conftest import RecordingStores
 
@@ -197,38 +196,29 @@ class TestAuthzProduct:
 
         assert project.authz_product is None
 
-    def test_an_object_entry_returns_the_same_product(
-        self, authz_project: Project, elevation_product: Product
-    ) -> None:
-        entry = LoadedEntryPoint("product", ENTRY_POINT_GROUP, elevation_product)
-        project = dataclasses.replace(
-            authz_project, installed=authz_project.installed.with_entries(entry)
-        )
-
-        assert project.authz_product is elevation_product
-
-    def test_a_factory_entry_builds_the_product_once(
-        self, authz_project: Project, elevation_product: Product
+    @pytest.mark.parametrize("as_factory", [False, True], ids=["object", "factory"])
+    def test_returns_and_caches_the_entry_product(
+        self,
+        authz_project: Project,
+        elevation_product: Product,
+        project_with_authz: Callable[[Project, object], Project],
+        as_factory: bool,
     ) -> None:
         def factory() -> Product:
             return elevation_product
 
-        entry = LoadedEntryPoint("product", ENTRY_POINT_GROUP, factory)
-        project = dataclasses.replace(
-            authz_project, installed=authz_project.installed.with_entries(entry)
-        )
+        project = project_with_authz(authz_project, factory if as_factory else elevation_product)
 
         with CallCounter(factory.__code__) as calls:
             first, second = project.authz_product, project.authz_product
 
         assert first is second is elevation_product
-        assert len(calls.receivers) == 1
+        assert len(calls.receivers) == int(as_factory)
 
-    def test_an_entry_of_the_wrong_type_is_refused(self, authz_project: Project) -> None:
-        entry = LoadedEntryPoint("product", ENTRY_POINT_GROUP, object())
-        project = dataclasses.replace(
-            authz_project, installed=authz_project.installed.with_entries(entry)
-        )
+    def test_an_entry_of_the_wrong_type_is_refused(
+        self, authz_project: Project, project_with_authz: Callable[[Project, object], Project]
+    ) -> None:
+        project = project_with_authz(authz_project, object())
 
         with pytest.raises(
             TypeError, match="an authz entry point does not provide an AuthzProduct"

@@ -42,4 +42,4 @@ def declaring(manager: SessionManager, *elevable: str) -> SQLAlchemyStoreElevati
 
 def sink_for(manager: SessionManager, *elevable: str) -> ScopedElevationSink:
     """The sink of an application whose one store is ``manager``'s, declaring ``elevable``."""
-    return ScopedElevationSink({manager.store: declaring(manager, *elevable)})
+    return ScopedElevationSink({manager.store: declaring(manager, *elevable)}, None)

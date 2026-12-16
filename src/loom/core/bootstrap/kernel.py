@@ -33,7 +33,7 @@ from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.uow.coordinator import Coordinator
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.invoker import AppInvoker, ApplicationInvoker
-from loom.core.use_case.kinds import ELEVABLE, ElevableResolver, declare_kinds
+from loom.core.use_case.kinds import declare_kinds
 from loom.core.use_case.registry import UseCaseRegistry
 
 _log = logging.getLogger(__name__)
@@ -101,6 +101,7 @@ def create_kernel(
     environment: Environment | str | None = None,
     agent_resolver: ExecutionResolver | None = None,
     mcp_resolver: ExecutionResolver | None = None,
+    authz_product: AuthzProduct | None = None,
 ) -> Kernel:
     """Create the kernel of an application: the one way to build its core.
 
@@ -110,6 +111,7 @@ def create_kernel(
     (:meth:`~loom.core.use_case.factory.UseCaseFactory.verify`). A module may
     not bind a key of :data:`KERNEL_KEYS`. The container stays unsealed: a
     key, the kernel's included, can still be registered once this returns.
+    The authorization product is supplied explicitly.
 
     Args:
         config: Application config object registered in DI at ``APPLICATION``
@@ -130,6 +132,7 @@ def create_kernel(
             bound as by :meth:`~loom.core.engine.executor.UseCaseExecutor.bind_agent_resolver`.
         mcp_resolver: An :class:`~loom.core.execution.ExecutionResolver`
             bound as by :meth:`~loom.core.engine.executor.UseCaseExecutor.bind_mcp_resolver`.
+        authz_product: Product for elevation dependencies, available before modules run.
 
     Returns:
         Fully built :class:`Kernel`.
@@ -146,7 +149,10 @@ def create_kernel(
             directly, naming the module, when a module binds a key of
             :data:`KERNEL_KEYS`.
     """
-    seeds = {type(config): config, Environment: resolve_environment(environment)}
+    seeds: dict[BindingKey, object] = {
+        type(config): config,
+        Environment: resolve_environment(environment),
+    }
     recipe = KernelRecipe(
         use_cases,
         execution_observer=execution_observer,
@@ -156,7 +162,7 @@ def create_kernel(
         mcp_resolver=mcp_resolver,
     )
     with seeded_container(
-        KernelRecipe.container(), seeds, modules=modules, reserved=KERNEL_KEYS
+        KernelRecipe.container(authz_product), seeds, modules=modules, reserved=KERNEL_KEYS
     ) as container:
         kernel = recipe.install(container)
         container.validate()
@@ -248,7 +254,7 @@ class KernelRecipe:
     mcp_resolver: ExecutionResolver | None = None
 
     @staticmethod
-    def container() -> LoomContainer:
+    def container(product: AuthzProduct | None = None) -> LoomContainer:
         """Return a new container that reads constructors as loom builds a use case.
 
         Annotations are classified with
@@ -259,7 +265,7 @@ class KernelRecipe:
         anything is registered.
         """
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        declare_kinds(container.kinds)
+        declare_kinds(container.kinds, product)
         return container
 
     def install(self, container: LoomContainer) -> Kernel:
@@ -278,9 +284,6 @@ class KernelRecipe:
             CompilationError: When a use case does not compile.
         """
         compiler, factory = self._install_use_cases(container)
-        container.kinds.register(
-            ELEVABLE, ElevableResolver(container.resolve_or_none(AuthzProduct))
-        )
         executor = UseCaseExecutor(
             compiler,
             coordinator=self.coordinator,

@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import NoReturn, Protocol
 
 from loom.core.authz._decide import Decision
-from loom.core.authz._roles import Permission, RoleCatalog
+from loom.core.authz._roles import RoleCatalog
 from loom.core.authz._scope import Scope
 from loom.core.authz.product import AuthzProduct
 from loom.core.config.errors import ConfigError
@@ -101,29 +101,21 @@ class ElevableScope:
     scope: str
     product: AuthzProduct | None
 
-    @property
-    def _required_product(self) -> AuthzProduct:
-        if self.product is None:
-            raise ConfigError(
-                "no authorization product is registered under the loom.authz entry point"
-            )
-        return self.product
-
-    def required_permission(self) -> Permission:
-        """Return the permission mapped to this scope.
+    def authorize(
+        self, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
+    ) -> None:
+        """Require the mapped permission in the decision at the given boundary.
 
         Raises:
-            ConfigError: When the product is absent or does not map this scope.
+            ConfigError: Without a product, or when it does not map this scope.
+            PermissionError: When the decision does not grant the mapped permission at *at*.
         """
-        permission = self._required_product.elevations.get(self.scope)
+        if self.product is None:
+            raise ConfigError("this application was built without an authorization product")
+        permission = self.product.elevations.get(self.scope)
         if permission is None:
             raise ConfigError(f"scope {self.scope!r} is not declared in AuthzProduct.elevations")
-        return permission
-
-    @property
-    def catalog(self) -> RoleCatalog:
-        """The product's default role catalog. Raises ConfigError without a product."""
-        return self._required_product.catalog
+        decision.require(permission, at=at, catalog=catalog or self.product.catalog)
 
     async def elevate(
         self, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
@@ -219,10 +211,8 @@ class ElevationFrame:
         scope = elevable.scope
         if self._read_only:
             raise ReadOnlyElevation(scope)
-        permission = elevable.required_permission()
-        catalog = catalog or elevable.catalog
         try:
-            decision.require(permission, at=at, catalog=catalog)
+            elevable.authorize(decision, at=at, catalog=catalog)
         except PermissionError as exc:
             raise PermissionError(f"scope {scope!r} cannot be elevated: {exc}") from None
         if scope in self._scopes:
