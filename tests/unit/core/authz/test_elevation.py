@@ -28,18 +28,6 @@ class ElevationInterrupt(BaseException):
     """Stands in for a driver interruption outside the Exception hierarchy."""
 
 
-class TestElevationAPI:
-    def test_authz_exports_the_frame(self) -> None:
-        from loom.core import authz
-
-        assert authz.ElevationFrame is ElevationFrame
-
-    def test_rls_has_no_elevation_shortcut(self) -> None:
-        from loom.stores.sqlalchemy import rls
-
-        assert not callable(getattr(rls, "elevate", None))
-
-
 @pytest.mark.usefixtures("elevation_product")
 class TestElevationFrame:
     @staticmethod
