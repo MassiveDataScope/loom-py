@@ -186,7 +186,7 @@ class SchemaPrivileges:
                 names.writers: {p.value for p in table.privileges if p in WRITES},
             }
             for group, wanted in expected.items():
-                actual = self.acl[table.name].get(group, set())
+                actual = self.acl.get(table.name, {}).get(group, set())
                 if actual != wanted:
                     findings.append(diff(table.name, "group.privileges", group, wanted, actual))
         return findings
@@ -202,7 +202,7 @@ class SchemaPrivileges:
             table_name, sequence = str(row.table_name), str(row.sequence_name)
             if table_name not in inserting:
                 continue
-            actual = self.acl[sequence].get(writers, set())
+            actual = self.acl.get(sequence, {}).get(writers, set())
             if actual != USAGE:
                 findings.append(diff(table_name, "sequence.usage", writers, USAGE, actual))
         return findings
@@ -246,7 +246,7 @@ class SchemaPrivileges:
             declared = declaration.privileges
             for group, role in groups.items():
                 wanted = {p.value for p in declared.get(group, frozenset())}
-                actual = self.acl[table].get(role, set())
+                actual = self.acl.get(table, {}).get(role, set())
                 if actual != wanted:
                     findings.append(diff(table, "global.privileges", role, wanted, actual))
         return findings
@@ -269,7 +269,7 @@ class SchemaPrivileges:
         return [
             diff(parent, "c9.group_write", group, set(), held)
             for group in groups
-            if (held := self.acl[parent].get(group, set()) & {"UPDATE", "DELETE"})
+            if (held := self.acl.get(parent, {}).get(group, set()) & {"UPDATE", "DELETE"})
         ]
 
 
