@@ -9,7 +9,6 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.rls import verify
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -51,7 +50,7 @@ class TestAuditVerify:
     ) -> None:
         database, application = await _created(scoped_database, tmp_path, "books_clean")
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         assert report.findings == ()
         assert report.expired_audit_partitions == ()
@@ -73,7 +72,7 @@ class TestAuditVerify:
         database, application = await _created(scoped_database, tmp_path, "books_drift")
         await _drift(database, "GRANT INSERT ON books_drift.audit_log TO books_drift_ops")
         try:
-            report = await verify(database.superuser, application)
+            report = await application.verify(database.superuser)
         finally:
             await _drift(database, "REVOKE INSERT ON books_drift.audit_log FROM books_drift_ops")
 
@@ -93,7 +92,7 @@ class TestAuditVerify:
             audited={accounts: widened},
         )
 
-        report = await verify(database.superuser, drifted)
+        report = await drifted.verify(database.superuser)
 
         assert {"audit.registry", "audit.excluded"} <= _checks(report)
 
@@ -105,7 +104,7 @@ class TestAuditVerify:
         await unmarked.create_tables(database.migrator)
         await _drift(database, "GRANT INSERT ON books_history.audit_log TO books_history_ops")
         try:
-            report = await verify(database.superuser, unmarked)
+            report = await unmarked.verify(database.superuser)
         finally:
             await _drift(
                 database, "REVOKE INSERT ON books_history.audit_log FROM books_history_ops"
@@ -119,6 +118,6 @@ class TestAuditVerify:
         database, application = await _created(scoped_database, tmp_path, "books_member")
         await database.superuser_user.execute("GRANT books_member_auditor TO books_member_ops")
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         assert "auditor.membership" in _checks(report)

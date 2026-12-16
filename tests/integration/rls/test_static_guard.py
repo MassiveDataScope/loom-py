@@ -21,7 +21,6 @@ from loom.core.stores.database import SchemaConfig
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
-from loom.stores.sqlalchemy.rls import verify
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources, register_scope_source
 from loom.testing import make
 from tests.helpers.persistence import CheckStoreAt, build_backend
@@ -85,7 +84,7 @@ async def installed(scoped_database: BootstrapFactory, tmp_path: Path) -> AsyncI
 
 
 async def _checks(product: Installed) -> set[str]:
-    report = await verify(product.database.superuser, product.application)
+    report = await product.application.verify(product.database.superuser)
     return {finding.check for finding in report.findings}
 
 

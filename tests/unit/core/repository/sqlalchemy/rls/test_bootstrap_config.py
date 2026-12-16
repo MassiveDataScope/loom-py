@@ -13,14 +13,15 @@ from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
     DatabaseUser,
+    GuardBootstrap,
     SchemaNames,
-    apply_bootstrap,
 )
 from loom.stores.sqlalchemy.rls.bootstrap import (
     CONFIGURE,
     SET_PASSWORD,
     scram_sha256_verifier,
 )
+from loom.testing import make
 
 SALT = b"0123456789abcdef"
 
@@ -176,8 +177,8 @@ class TestBootstrapConfig:
         config = _config(schema="my-schema")
 
         with pytest.raises(ConfigError, match=r"stores\.default\.schema:.*identifier"):
-            await apply_bootstrap(
-                DatabaseConfig(url=Dsn("postgresql+asyncpg://nobody@127.0.0.1:1/none")), config, {}
+            await make(GuardBootstrap, config=config).apply(
+                DatabaseConfig(url=Dsn("postgresql+asyncpg://nobody@127.0.0.1:1/none")), {}
             )
 
     def test_the_scram_verifier_has_the_postgres_shape_and_hides_the_password(self) -> None:

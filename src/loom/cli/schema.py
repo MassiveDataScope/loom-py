@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn, TypeVar
 
@@ -28,7 +29,6 @@ if TYPE_CHECKING:
 
     from loom.core.stores.database import DatabaseConfig
     from loom.stores.sqlalchemy.alembic import StoreSchema
-    from loom.stores.sqlalchemy.rls.verify import Report
 
 
 _T = TypeVar("_T")
@@ -70,87 +70,91 @@ def init(
     is never overwritten.
     """
     try:
-        block = _block(name, SchemaNames.derived(name))
-        _write(config, block)
+        names = SchemaNames.derived(name)
+        block = {
+            "name": name,
+            "guard": names.guard,
+            "groups": {"readers": names.readers, "writers": names.writers},
+            "version_tables": {"structure": names.version_table, "data": names.data_version_table},
+        }
+        _SchemaConfigFile(config).write(block)
     except (ConfigError, InvalidValue) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
 
 
-def _write(config: Path | None, block: dict[str, Any]) -> None:
-    """Merge and serialize the derived names, then write the file or print the YAML."""
-    document = {} if config is None else _load(config)
-    store = _section(_section(document, _STORES, _STORES), DEFAULT_STORE, _STORE_PATH)
-    backend = store.setdefault(BACKEND_KEY, SQLALCHEMY_BACKEND)
-    if backend != SQLALCHEMY_BACKEND:
-        raise ConfigError(
-            f"{_STORE_PATH}.{BACKEND_KEY} must be {SQLALCHEMY_BACKEND} for a row-scoped schema"
-        )
-    schema = _section(store, "schema", f"{_STORE_PATH}.schema")
-    conflicts = _merge(schema, block, f"{_STORE_PATH}.schema")
-    if conflicts:
-        raise ConfigError(
-            "these names differ from the derived ones and were kept: " + ", ".join(conflicts)
-        )
-    try:
-        rendered = yaml.safe_dump(document, sort_keys=False)
-    except Exception as exc:
-        failure = type(exc).__name__
-    else:
-        if config is None:
-            typer.echo(rendered, nl=False)
+@dataclass(frozen=True, slots=True)
+class _SchemaConfigFile:
+    """Merge derived schema names into a config file or print the YAML."""
+
+    path: Path | None
+
+    def write(self, block: dict[str, Any]) -> None:
+        """Merge and serialize the derived names, then write the file or print the YAML."""
+        document = self._load()
+        store = self._section(self._section(document, _STORES, _STORES), DEFAULT_STORE, _STORE_PATH)
+        backend = store.setdefault(BACKEND_KEY, SQLALCHEMY_BACKEND)
+        if backend != SQLALCHEMY_BACKEND:
+            raise ConfigError(
+                f"{_STORE_PATH}.{BACKEND_KEY} must be {SQLALCHEMY_BACKEND} for a row-scoped schema"
+            )
+        schema = self._section(store, "schema", f"{_STORE_PATH}.schema")
+        conflicts = self._merge(schema, block, f"{_STORE_PATH}.schema")
+        if conflicts:
+            raise ConfigError(
+                "these names differ from the derived ones and were kept: " + ", ".join(conflicts)
+            )
+        try:
+            rendered = yaml.safe_dump(document, sort_keys=False)
+        except Exception as exc:
+            failure = type(exc).__name__
         else:
-            config.write_text(rendered)
-        return
-    raise ConfigError(f"could not serialize the config file: {failure}")
+            if self.path is None:
+                typer.echo(rendered, nl=False)
+            else:
+                self.path.write_text(rendered)
+            return
+        raise ConfigError(f"could not serialize the config file: {failure}")
 
-
-def _load(config: Path) -> dict[str, Any]:
-    """Read the config mapping and translate read or parse failures without file text."""
-    try:
-        loaded = yaml.safe_load(config.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except Exception as exc:
-        failure = parse_failure_detail(exc)
-    else:
-        if loaded is None:
+    def _load(self) -> dict[str, Any]:
+        """Read the config mapping and translate read or parse failures without file text."""
+        if self.path is None:
             return {}
-        if not isinstance(loaded, dict):
-            raise ConfigError("the config file must hold a mapping at its top level")
-        return loaded
-    raise ConfigError(f"could not read the config file: {failure}")
+        try:
+            loaded = yaml.safe_load(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except Exception as exc:
+            failure = parse_failure_detail(exc)
+        else:
+            if loaded is None:
+                return {}
+            if not isinstance(loaded, dict):
+                raise ConfigError("the config file must hold a mapping at its top level")
+            return loaded
+        raise ConfigError(f"could not read the config file: {failure}")
 
-
-def _section(parent: dict[str, Any], key: str, path: str) -> dict[str, Any]:
-    current = parent.get(key)
-    if current is None:
-        current = parent[key] = {}
-    if not isinstance(current, dict):
-        raise ConfigError(f"{path} must be a mapping")
-    return current
-
-
-def _block(name: str, names: SchemaNames) -> dict[str, Any]:
-    return {
-        "name": name,
-        "guard": names.guard,
-        "groups": {"readers": names.readers, "writers": names.writers},
-        "version_tables": {"structure": names.version_table, "data": names.data_version_table},
-    }
-
-
-def _merge(target: dict[str, Any], values: dict[str, Any], path: str) -> list[str]:
-    conflicts: list[str] = []
-    for key, value in values.items():
-        current = target.get(key)
+    @staticmethod
+    def _section(parent: dict[str, Any], key: str, path: str) -> dict[str, Any]:
+        current = parent.get(key)
         if current is None:
-            target[key] = value
-        elif isinstance(value, dict) and isinstance(current, dict):
-            conflicts += _merge(current, value, f"{path}.{key}")
-        elif current != value:
-            conflicts.append(f"{path}.{key}")
-    return conflicts
+            current = parent[key] = {}
+        if not isinstance(current, dict):
+            raise ConfigError(f"{path} must be a mapping")
+        return current
+
+    @classmethod
+    def _merge(cls, target: dict[str, Any], values: dict[str, Any], path: str) -> list[str]:
+        conflicts: list[str] = []
+        for key, value in values.items():
+            current = target.get(key)
+            if current is None:
+                target[key] = value
+            elif isinstance(value, dict) and isinstance(current, dict):
+                conflicts += cls._merge(current, value, f"{path}.{key}")
+            elif current != value:
+                conflicts.append(f"{path}.{key}")
+        return conflicts
 
 
 @schema_app.command("bootstrap")
@@ -160,17 +164,19 @@ def bootstrap(config: _ConfigOption = None) -> None:
     The superuser URL comes from ``LOOM_SUPERUSER_URL`` and the password of the
     migrator and of each database user with a login from ``LOOM_DB_PASSWORD_<USER>``.
     """
-    from loom.stores.sqlalchemy.rls import apply_bootstrap
+    from loom.stores.sqlalchemy.rls import GuardBootstrap
 
     try:
-        schema = _store_schema(config)
-        settings = schema.require_bootstrap("bootstraps")
+        command = _SchemaCommand.from_config(config)
+        settings = command.schema.require_bootstrap("bootstraps")
         logins = [settings.roles.migrator] + [
             name for name, user in settings.database_users.items() if user.login
         ]
-        passwords = {name: _env(DB_PASSWORD_PREFIX + name.upper()) for name in logins}
-        superuser = _login(schema, SUPERUSER_URL_VARIABLE)
-        asyncio.run(apply_bootstrap(superuser, settings, passwords))
+        passwords = {
+            name: command.required_env(DB_PASSWORD_PREFIX + name.upper()) for name in logins
+        }
+        superuser = command.login(SUPERUSER_URL_VARIABLE)
+        asyncio.run(GuardBootstrap(settings).apply(superuser, passwords))
     except ConfigError as exc:
         _fail(exc)
     typer.echo("guard is installed and configured")
@@ -184,26 +190,19 @@ def verify_schema(config: _ConfigOption = None) -> None:
     guard's configuration row needs a privileged reader. Audit partitions past
     the retention are listed, not counted as drift.
     """
-    from loom.stores.sqlalchemy.rls import verify
-
     try:
-        schema = _store_schema(config)
-        verifier = _login(schema, VERIFY_URL_VARIABLE, SUPERUSER_URL_VARIABLE)
-        report = asyncio.run(verify(verifier.url.reveal(), schema))
+        command = _SchemaCommand.from_config(config)
+        verifier = command.login(VERIFY_URL_VARIABLE, SUPERUSER_URL_VARIABLE)
+        report = asyncio.run(command.schema.verify(verifier.url.reveal()))
     except ConfigError as exc:
         _fail(exc)
-    _print_report(report)
-    if not report.ok:
-        raise typer.Exit(1)
-
-
-def _print_report(report: Report) -> None:
-    """One line per finding, then one per audit partition past the retention."""
     for finding in report.findings:
         subject = f"{finding.table} " if finding.table else ""
         typer.echo(f"{subject}{finding.check}: expected {finding.expected}, found {finding.actual}")
     for partition in report.expired_audit_partitions:
         typer.echo(f"expired audit partition: {partition}")
+    if not report.ok:
+        raise typer.Exit(1)
 
 
 @audit_app.command("drop-expired")
@@ -213,7 +212,7 @@ def drop_expired(config: _ConfigOption = None) -> None:
 
     try:
         dropped = asyncio.run(
-            _as_migrator(
+            _SchemaCommand.as_migrator(
                 config, lambda connection: AuditLog.on(connection).drop_expired_partition()
             )
         )
@@ -232,50 +231,58 @@ def ensure_partitions(config: _ConfigOption = None) -> None:
 
     try:
         created = asyncio.run(
-            _as_migrator(config, lambda connection: AuditLog.on(connection).ensure_partitions())
+            _SchemaCommand.as_migrator(
+                config, lambda connection: AuditLog.on(connection).ensure_partitions()
+            )
         )
     except ConfigError as exc:
         _fail(exc)
     typer.echo(f"created {created} audit partition(s)")
 
 
-async def _as_migrator(
-    config: list[Path] | None, action: Callable[[AsyncConnection], Awaitable[_T]]
-) -> _T:
-    """Run *action* in one transaction as the migrator (``LOOM_MIGRATOR_URL``).
+@dataclass(frozen=True, slots=True)
+class _SchemaCommand:
+    """Resolve the database logins of the schema selected by a CLI command."""
 
-    The migrator connects with the store's driver arguments.
-    """
+    schema: StoreSchema
 
-    from loom.stores.sqlalchemy.engine import connect_store
+    @classmethod
+    async def as_migrator(
+        cls, config: list[Path] | None, action: Callable[[AsyncConnection], Awaitable[_T]]
+    ) -> _T:
+        """Run *action* in one transaction as the migrator (``LOOM_MIGRATOR_URL``).
 
-    migrator = _login(_store_schema(config), MIGRATOR_URL_VARIABLE)
-    async with connect_store(migrator) as connection, connection.begin():
-        return await action(connection)
+        The migrator connects with the store's driver arguments.
+        """
 
+        from loom.stores.sqlalchemy.engine import connect_store
 
-def _store_schema(config: list[Path] | None) -> StoreSchema:
-    from loom.stores.sqlalchemy.alembic import StoreSchema
+        migrator = cls.from_config(config).login(MIGRATOR_URL_VARIABLE)
+        async with connect_store(migrator) as connection, connection.begin():
+            return await action(connection)
 
-    return StoreSchema.from_config(*config or ())
+    @classmethod
+    def from_config(cls, config: list[Path] | None) -> _SchemaCommand:
+        from loom.stores.sqlalchemy.alembic import StoreSchema
 
+        return cls(StoreSchema.from_config(*config or ()))
 
-def _login(schema: StoreSchema, *variables: str) -> DatabaseConfig:
-    """The store section at the URL of the first of *variables* that is set.
+    def login(self, *variables: str) -> DatabaseConfig:
+        """The store section at the URL of the first of *variables* that is set.
 
-    Raises:
-        ConfigError: When none is set, or the URL does not fit the section,
-            naming the variable.
-    """
-    variable = next((name for name in variables if loom_variable(name)), variables[-1])
-    return schema.database_at(_env(variable), source=variable)
+        Raises:
+            ConfigError: When none is set, or the URL does not fit the section,
+                naming the variable.
+        """
+        variable = next((name for name in variables if loom_variable(name)), variables[-1])
+        return self.schema.database_at(self.required_env(variable), source=variable)
 
-
-def _env(name: str) -> str:
-    value = loom_variable(name)
-    if not value:
-        raise ConfigError(f"set {name}")
-    return value
+    @staticmethod
+    def required_env(name: str) -> str:
+        value = loom_variable(name)
+        if not value:
+            raise ConfigError(f"set {name}")
+        return value
 
 
 def _fail(exc: Exception) -> NoReturn:

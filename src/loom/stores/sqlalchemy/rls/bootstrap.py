@@ -20,6 +20,7 @@ import hmac
 import json
 import os
 from collections.abc import Callable, Mapping
+from dataclasses import KW_ONLY, dataclass
 from typing import Any, Final
 
 from sqlalchemy import text
@@ -77,95 +78,92 @@ def scram_sha256_verifier(
     )
 
 
-async def apply_bootstrap(
-    superuser: DatabaseConfig,
-    config: BootstrapConfig,
-    passwords: Mapping[str, str],
-    *,
-    salt_factory: Callable[[], bytes] = lambda: os.urandom(16),
-    lock_timeout: str = DEFAULT_LOCK_TIMEOUT,
-    path: str = DEFAULT_STORE_PATH,
-    revisions: GuardRevisions = GUARD_REVISIONS,
-) -> None:
-    """Install or upgrade the guard of ``config.schema`` and configure it, in one transaction.
+@dataclass(frozen=True, slots=True)
+class GuardBootstrap:
+    """Install and configure an application schema's guard.
 
-    *superuser* is the store section at the superuser's URL
-    (:meth:`~loom.core.stores.database.DatabaseConfig.with_url`), so the
-    bootstrap connects with the store's driver arguments. *path* is the
-    dotted path of the store section *config* was read from
-    (``StoreSchema.path``), which a refused name or timeout names. *revisions*
-    are the guard revisions to install, all the released ones by default.
-
-    Raises:
-        ConfigError: When a name or the lock timeout is invalid, the server
-            refuses to create the event triggers (superuser or ``rds_superuser``
-            needed), the guard holds revisions this release does not know, or
-            the guard differs from the released one before commit.
+    Attributes:
+        config: The schema's guard declaration.
+        lock_timeout: How long to wait for the schema's lock.
+        path: The dotted store section named in validation errors.
+        revisions: The guard revisions to install, all the released ones by default.
+        salt_factory: Supplies a fresh salt for each password verifier.
     """
-    try:
-        config.validated()
-        validate_timeout(lock_timeout)
-    except ValueError as exc:
-        raise ConfigError(f"{path}.schema: {exc}") from exc
-    verifiers = {
-        user: scram_sha256_verifier(
-            password, salt=salt_factory(), iterations=config.scram_iterations
+
+    config: BootstrapConfig
+    _: KW_ONLY
+    lock_timeout: str = DEFAULT_LOCK_TIMEOUT
+    path: str = DEFAULT_STORE_PATH
+    revisions: GuardRevisions = GUARD_REVISIONS
+    salt_factory: Callable[[], bytes] = lambda: os.urandom(16)
+
+    async def apply(self, superuser: DatabaseConfig, passwords: Mapping[str, str]) -> None:
+        """Install or upgrade the schema's guard and configure it in one transaction.
+
+        *superuser* is the store section at the superuser's URL
+        (:meth:`~loom.core.stores.database.DatabaseConfig.with_url`), so the
+        bootstrap connects with the store's driver arguments.
+
+        Raises:
+            ConfigError: When a name or the lock timeout is invalid, the server
+                refuses to create the event triggers (superuser or ``rds_superuser``
+                needed), the guard holds revisions this release does not know, or
+                the guard differs from the released one before commit.
+        """
+        try:
+            self.config.validated()
+            validate_timeout(self.lock_timeout)
+        except ValueError as exc:
+            raise ConfigError(f"{self.path}.schema: {exc}") from exc
+        verifiers = {
+            user: scram_sha256_verifier(
+                password, salt=self.salt_factory(), iterations=self.config.scram_iterations
+            )
+            for user, password in passwords.items()
+        }
+        async with connect_store(superuser) as connection, connection.begin():
+            await connection.execute(_QUIET_LOGS)
+            await connection.execute(_LOCK_TIMEOUT, {"lock": self.lock_timeout})
+            await connection.execute(_SCHEMA_LOCK, {"schema": self.config.schema})
+            raw = await connection.get_raw_connection()
+            driver = raw.driver_connection
+            if driver is None:
+                raise ConfigError("the database connection exposes no driver connection")
+            await self._create_guard(driver)
+            await self._install(driver, verifiers)
+            await self._reverify(connection)
+
+    async def _create_guard(self, driver: Any) -> None:
+        await driver.execute(preflight_sql())
+        try:
+            await driver.execute(CREATE_GUARD, self.config.names.guard, MIN_SERVER_VERSION_NUM)
+        except Exception as exc:
+            if _needs_superuser(exc):
+                raise ConfigError(
+                    f"bootstrap of {self.config.schema} needs superuser or rds_superuser: {exc}"
+                ) from exc
+            raise
+
+    async def _install(self, driver: Any, verifiers: Mapping[str, str]) -> None:
+        await driver.execute(INSTALL_PATH, self.config.names.guard)
+        applied = {row["n"]: row["sha256"] for row in await driver.fetch(APPLIED_REVISIONS)}
+        for revision in self.revisions.pending(applied):
+            await driver.execute(revision.sql())
+            await driver.execute(RECORD_REVISION, revision.number, revision.sha256)
+        await driver.execute(CONFIGURE, json.dumps(self.config.document()))
+        for user, verifier in verifiers.items():
+            await driver.execute(SET_PASSWORD, user, verifier)
+
+    async def _reverify(self, connection: AsyncConnection) -> None:
+        guard = self.config.names.guard
+        installer = str((await connection.execute(_INSTALLER)).scalar())
+        catalog = await GuardCatalog.read(connection, guard)
+        problems = catalog.problems(
+            owner=self.config.roles.owner, installer=installer, revisions=self.revisions
         )
-        for user, password in passwords.items()
-    }
-    async with connect_store(superuser) as connection, connection.begin():
-        await connection.execute(_QUIET_LOGS)
-        await connection.execute(_LOCK_TIMEOUT, {"lock": lock_timeout})
-        await connection.execute(_SCHEMA_LOCK, {"schema": config.schema})
-        driver = await _driver(connection)
-        await _create_guard(driver, config)
-        await _install(driver, config, verifiers, revisions)
-        await _reverify(connection, config, revisions)
-
-
-async def _create_guard(driver: Any, config: BootstrapConfig) -> None:
-    await driver.execute(preflight_sql())
-    try:
-        await driver.execute(CREATE_GUARD, config.names.guard, MIN_SERVER_VERSION_NUM)
-    except Exception as exc:
-        if _needs_superuser(exc):
-            raise ConfigError(
-                f"bootstrap of {config.schema} needs superuser or rds_superuser: {exc}"
-            ) from exc
-        raise
-
-
-async def _install(
-    driver: Any, config: BootstrapConfig, verifiers: Mapping[str, str], revisions: GuardRevisions
-) -> None:
-    await driver.execute(INSTALL_PATH, config.names.guard)
-    applied = {row["n"]: row["sha256"] for row in await driver.fetch(APPLIED_REVISIONS)}
-    for revision in revisions.pending(applied):
-        await driver.execute(revision.sql())
-        await driver.execute(RECORD_REVISION, revision.number, revision.sha256)
-    await driver.execute(CONFIGURE, json.dumps(config.document()))
-    for user, verifier in verifiers.items():
-        await driver.execute(SET_PASSWORD, user, verifier)
-
-
-async def _reverify(
-    connection: AsyncConnection, config: BootstrapConfig, revisions: GuardRevisions
-) -> None:
-    guard = config.names.guard
-    installer = str((await connection.execute(_INSTALLER)).scalar())
-    catalog = await GuardCatalog.read(connection, guard)
-    problems = catalog.problems(owner=config.roles.owner, installer=installer, revisions=revisions)
-    if problems:
-        details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
-        raise ConfigError(f"the guard {guard} differs from the released one: {details}")
-
-
-async def _driver(connection: AsyncConnection) -> Any:
-    raw = await connection.get_raw_connection()
-    driver = raw.driver_connection
-    if driver is None:
-        raise ConfigError("the database connection exposes no driver connection")
-    return driver
+        if problems:
+            details = "; ".join(f"{p.check} {p.subject}: {p.actual}" for p in problems)
+            raise ConfigError(f"the guard {guard} differs from the released one: {details}")
 
 
 def _needs_superuser(exc: Exception) -> bool:
