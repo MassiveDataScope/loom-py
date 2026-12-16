@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Final, TypeVar, overload
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, TypeVar, overload
 
 from loom.composition.project import Project
-from loom.core.config import ConfigError, ConfigResolver
-from loom.core.config.keys import FASTAPI_ENTRY
+from loom.core.config import ConfigResolver
 from loom.core.environment import Environment
 
 if TYPE_CHECKING:
@@ -86,30 +85,4 @@ def create_app(
         caller="create_app",
         installed=installed,
     )
-    return project.serve(runtime if runtime is not None else _runtime_from_entry(project))
-
-
-def _fastapi() -> Runtime[object]:
-    from loom.http.fastapi.runtime import FastAPIRuntime
-
-    return FastAPIRuntime()
-
-
-def _lambda(function: str | None = None) -> Runtime[object]:
-    from loom.serverless.aws.lambda_.handler import LambdaRuntime
-
-    return LambdaRuntime(function=function)
-
-
-_BUILTIN_ENTRIES: Final[Mapping[str, Callable[[], Runtime[object]]]] = {
-    FASTAPI_ENTRY: _fastapi,
-    "lambda": _lambda,
-}
-
-
-def _runtime_from_entry(project: Project) -> Runtime[object]:
-    entry = project.app.entry
-    if entry is None:
-        raise ConfigError("create_app needs runtime= or app.entry")
-    builtin = _BUILTIN_ENTRIES.get(entry)
-    return builtin() if builtin is not None else _lambda(entry)
+    return project.serve(runtime if runtime is not None else project._runtime_from_entry())

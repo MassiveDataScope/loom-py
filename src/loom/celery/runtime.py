@@ -50,7 +50,7 @@ from celery.signals import (  # type: ignore[import-untyped]
     worker_shutdown,
 )
 
-from loom.celery.config import CeleryConfig, CeleryRuntimeConfig, create_celery_app
+from loom.celery.config import CeleryConfig, CeleryRuntimeConfig
 from loom.celery.event import CeleryEvent
 from loom.celery.runner import (
     REDELIVERY,
@@ -391,7 +391,7 @@ class CeleryRuntime:
         declared = self._declared
 
         process_bridge = self._build_process_bridge(declared.celery.runtime, application.jobs)
-        celery_app = create_celery_app(declared.celery)
+        celery_app = declared.celery._create_app()
         self._register_tasks(celery_app, declared, application, process_bridge)
         _WorkerLifecycle(application, process_bridge).connect_signals()
         return celery_app

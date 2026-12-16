@@ -4,6 +4,10 @@
 
 ## 💥 Breaking
 
+- **testing:** Replace `loom.testing.build_repository_harness(...)` with
+  `loom.testing.RepositoryIntegrationHarness.from_models(...)` using the same
+  keyword arguments.
+
 - **testing:** The `loom_sqlite` pytest plugin starts transactions at
   the first statement on every SQLite SQLAlchemy engine so released
   savepoints roll back with their outer transaction. Concurrent sessions

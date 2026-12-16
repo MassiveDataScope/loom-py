@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from ipaddress import ip_address
 from types import MappingProxyType
@@ -28,6 +28,7 @@ from loom.ai.inference import OUTPUT_MODES, InferenceTarget
 from loom.ai.pricing import ModelPrice
 from loom.ai.registry import ENGINE_ENTRY_POINT_GROUP, engine_plugin_from
 from loom.ai.remote_auth import is_strategy_registered, registered_strategy_names
+from loom.core.config.keys import ConfigSection
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.plugins.entrypoints import (
@@ -570,6 +571,14 @@ class AiConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     max_state_bytes: int = 65536
     health_cache_ttl_ms: int = 5000
     max_agent_depth: int = 1
+
+    def _endpoint_keys(self) -> Iterator[str]:
+        """The keys of this configuration that would serve an agent over HTTP or A2A."""
+        for name, endpoint in self.endpoints.items():
+            if endpoint.enabled:
+                yield f"{ConfigSection.AI}.endpoints.{name}.enabled"
+        if self.a2a is not None:
+            yield f"{ConfigSection.AI}.a2a.expose"
 
     def resolve_engine_plugin(self, *, installed: InstalledEntryPoints) -> AgentEnginePlugin:
         """Resolve the engine plugin ``ai.engine`` names from *installed*.

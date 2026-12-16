@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Final, Protocol
 
 from loom.composition import CompositionErrorCode, CompositionStateError, Recipe
 from loom.core.checks import CheckScope
-from loom.core.config import ConfigError
+from loom.core.config import ConfigError, ConfigSection
 from loom.core.errors import MalformedJobMessage
 from loom.core.identity import ON_BEHALF_OF_ATTRIBUTE, Identity
 from loom.core.identity.wire import Delegation
@@ -32,8 +32,9 @@ from loom.serverless.aws.lambda_._jobs import (
 )
 from loom.serverless.aws.lambda_._refusals import (
     COMPONENT,
-    check_resolved_ai,
-    refuse_unserved_config,
+    LambdaUnservedConfigError,
+    _refuse_stdio,
+    _written_transports,
 )
 from loom.serverless.aws.lambda_.functions import (
     EventTrigger,
@@ -53,14 +54,16 @@ from loom.serverless.aws.lambda_.triggers import (
     sns,
 )
 from loom.serverless.aws.lambda_.triggers.sqs import QueueSource, SQSBatch
-from loom.serverless.event import ServerlessEvent
+from loom.serverless.event import ServerlessEvent, ServerlessKey
 
 if TYPE_CHECKING:
+    from loom.ai.config import AiConfig
     from loom.composition import Application, Project
     from loom.core.engine.execution_observer import ExecutionObserver
     from loom.core.job.job import Job
 
 _log = logging.getLogger(__name__)
+_refusal_log = logging.getLogger("loom.serverless.aws.lambda_._refusals")
 _DIRECT: Final[Mapping[str, Decoder]] = {
     "eventbridge": eventbridge.decode,
     "s3": s3.decode,
@@ -136,7 +139,7 @@ class LambdaRuntime:
             raise CompositionStateError(
                 CompositionErrorCode.RUNTIME_ALREADY_COMPOSED.issue(component=COMPONENT)
             )
-        refuse_unserved_config(project)
+        self._refuse_unserved_config(project)
         name, trigger = LambdaConfig.declared_in(project.config).served_trigger(
             self._function, project.app.entry
         )
@@ -164,7 +167,7 @@ class LambdaRuntime:
             raise CompositionStateError(
                 CompositionErrorCode.RUNTIME_ALREADY_COMPOSED.issue(component=COMPONENT)
             )
-        check_resolved_ai(application.ai.config)
+        self._check_resolved_ai(application.ai.config)
         self._handler = self._bind(application)
         return self._handler
 
@@ -172,6 +175,50 @@ class LambdaRuntime:
         """Close the bound handler, as :meth:`LambdaHandler.close` does."""
         if self._handler is not None:
             self._handler.close()
+
+    @staticmethod
+    def _refuse_unserved_config(project: Project) -> None:
+        """Refuse, from the configuration alone, what no Lambda function serves.
+
+        Runs before discovery: a metrics scrape and an MCP server spoken to over
+        stdio. The ``ai`` section is read as written, so a transport given by an
+        interpolation is not seen here: :meth:`_check_resolved_ai` refuses it at Init.
+
+        Args:
+            project: What the entry point composes from.
+
+        Raises:
+            LambdaUnservedConfigError: When metrics are enabled or an MCP server
+                declares ``transport: stdio``.
+        """
+        if project.observability_config.prometheus.enabled:
+            raise LambdaUnservedConfigError(
+                "observability.prometheus.enabled",
+                "a Lambda function serves no metrics scrape. Disable it for this entry point.",
+            )
+        _refuse_stdio(_written_transports(project.config.raw(f"{ConfigSection.AI}.mcp_servers")))
+
+    @staticmethod
+    def _check_resolved_ai(config: AiConfig | None) -> None:
+        """Refuse and warn, once at Init, on the ``ai`` section as resolved.
+
+        Catches a stdio transport given by an interpolation, which
+        :meth:`_refuse_unserved_config` cannot see, and logs one warning per agent
+        endpoint key, ignored because a Lambda function serves no agent endpoint.
+
+        Args:
+            config: The decoded ``ai`` section, or ``None`` when it is absent.
+
+        Raises:
+            LambdaUnservedConfigError: When an MCP server resolves to ``transport: stdio``.
+        """
+        if config is None:
+            return
+        _refuse_stdio({name: server.transport for name, server in config.mcp_servers.items()})
+        for key in config._endpoint_keys():
+            _refusal_log.warning(
+                ServerlessEvent.AGENT_ENDPOINT_IGNORED, extra={ServerlessKey.CONFIG_KEY: key}
+            )
 
     def _compose_http(self, project: Project, name: str | None) -> tuple[Recipe, _Bind]:
         if self._jobs or self._execution_observer is not None:

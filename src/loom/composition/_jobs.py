@@ -78,11 +78,10 @@ def _celery_config(ctx: ConfigContext) -> CeleryConfig:
 
 
 def _celery_transport(context: JobTransportContext, celery_cfg: CeleryConfig) -> _Built:
-    from loom.celery.config import create_celery_app
     from loom.celery.service import CeleryJobTransport
 
     try:
-        app = create_celery_app(celery_cfg)
+        app = celery_cfg._create_app()
     except ValueError as exc:
         raise JobTransportError(f"the celery section is invalid: {exc}") from exc
     service = CeleryJobTransport(
@@ -169,7 +168,8 @@ def _routed(
     served = tuple(
         job for job in context.jobs if context.settings.options_for(job).queue not in queues
     )
-    transport, resources = _transport(default, replace(context, jobs=served))
+    default_context: JobTransportContext = replace(context, jobs=served)
+    transport, resources = _transport(default, default_context)
     if not queues:
         return transport, {}, resources
     celery, closers = _celery_transport(context, celery_cfg)
