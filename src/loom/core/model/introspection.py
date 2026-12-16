@@ -207,36 +207,7 @@ class ModelKeys:
                 type has no canonical form.
             ConfigError: If it names a field the store fills.
         """
-        key = getattr(model, "__business_key__", None)
-        if key is None:
-            return None
-        prefix = f"{model.__name__}: __business_key__"
-        if not isinstance(key, BusinessKey):
-            raise InvalidType(f"{prefix} must be a BusinessKey, got {key!r}")
-        known = ModelDeclaration(model).column_fields
-        for name in key.fields:
-            info = known.get(name)
-            if info is None:
-                raise InvalidValue(f"{prefix} names unknown column {name!r}")
-            if info.field.is_store_filled:
-                from loom.core.config.errors import ConfigError
-
-                raise ConfigError(
-                    f"{model.__name__}.{name} is in __business_key__, but the store fills it "
-                    "(server_default, server_onupdate or autoincrement), so the key is unknown "
-                    "until the row is stored; let the application set it: "
-                    "ColumnField(default=<function returning the value>), or a field the "
-                    "command gives, such as observed_at; a UNIQUE that includes it is "
-                    "__unique__, not __business_key__"
-                )
-            if info.field.nullable:
-                raise InvalidValue(f"{prefix} field {name!r} is nullable; a business key never is")
-            if not is_canonical_type(info.python_type):
-                raise InvalidValue(
-                    f"{prefix} field {name!r} is {info.python_type.__name__}, "
-                    "which has no canonical form"
-                )
-        return key
+        return ModelDeclaration(model).read_business_key()
 
     @staticmethod
     def require_hashed_business_key(model: type, *, backend: str) -> None:
@@ -350,6 +321,43 @@ class ModelDeclaration:
             if isinstance(raw, dict):
                 merged.update(raw)
         return merged
+
+    def read_business_key(self) -> BusinessKey | None:
+        """Validate the current business-key declaration without caching the result.
+
+        Class creation can call this before decorators set or replace the key.
+        """
+        model = self.model
+        key = getattr(model, "__business_key__", None)
+        if key is None:
+            return None
+        prefix = f"{model.__name__}: __business_key__"
+        if not isinstance(key, BusinessKey):
+            raise InvalidType(f"{prefix} must be a BusinessKey, got {key!r}")
+        known = self.column_fields
+        for name in key.fields:
+            info = known.get(name)
+            if info is None:
+                raise InvalidValue(f"{prefix} names unknown column {name!r}")
+            if info.field.is_store_filled:
+                from loom.core.config.errors import ConfigError
+
+                raise ConfigError(
+                    f"{model.__name__}.{name} is in __business_key__, but the store fills it "
+                    "(server_default, server_onupdate or autoincrement), so the key is unknown "
+                    "until the row is stored; let the application set it: "
+                    "ColumnField(default=<function returning the value>), or a field the "
+                    "command gives, such as observed_at; a UNIQUE that includes it is "
+                    "__unique__, not __business_key__"
+                )
+            if info.field.nullable:
+                raise InvalidValue(f"{prefix} field {name!r} is nullable; a business key never is")
+            if not is_canonical_type(info.python_type):
+                raise InvalidValue(
+                    f"{prefix} field {name!r} is {info.python_type.__name__}, "
+                    "which has no canonical form"
+                )
+        return key
 
     @property
     def column_fields(self) -> dict[str, ColumnFieldInfo]:

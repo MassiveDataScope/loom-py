@@ -245,8 +245,8 @@ class TestKeyFor:
         "row",
         [
             {"external_id": "123", "portal": "idealista", "title": "x", "extra": 1},
-            AcmeListing(id="whatever", portal="idealista", external_id="123", title="y"),
-            msgspec.convert({"portal": "idealista", "external_id": "123"}, _ListingCommand),
+            make(AcmeListing, id="whatever", portal="idealista", external_id="123", title="y"),
+            make(_ListingCommand, portal="idealista", external_id="123"),
         ],
         ids=["mapping-with-extra-columns", "model-instance", "command"],
     )
@@ -258,7 +258,7 @@ class TestKeyFor:
     def test_the_getters_are_built_once_per_model(self) -> None:
         assert ModelKeys.derived_key(AcmeListing) is ModelKeys.derived_key(AcmeListing)
 
-    def test_a_model_cannot_have_a_field_namedderived_id(self, model_factory: ModelFactory) -> None:
+    def test_a_model_cannot_declare_key_for_as_a_field(self, model_factory: ModelFactory) -> None:
         with pytest.raises(TypeError, match="AcmeDraft.key_for cannot be a field"):
             model_factory(
                 __annotations__={"id": int, "key_for": str},
@@ -280,34 +280,63 @@ class TestBusinessKeyDeclaration:
     def test_a_model_without_one_has_none(self, model_factory: ModelFactory) -> None:
         assert ModelKeys.business_key(model_factory(id=ColumnField(primary_key=True))) is None
 
+    def test_first_lookup_reads_the_business_key_added_by_a_class_decorator(self) -> None:
+        def add_business_key(model: type[BaseModel]) -> type[BaseModel]:
+            model.__business_key__ = BusinessKey("reference")
+            return model
+
+        @add_business_key
+        class Order(BaseModel):
+            __tablename__ = "orders"
+            reference: str = ColumnField()
+
+        assert ModelKeys.business_key(Order) == BusinessKey("reference")
+
     @pytest.mark.parametrize(
-        ("declaration", "error", "reason"),
-        [
-            pytest.param(
-                BusinessKey("ghost"),
-                ValueError,
-                "AcmeDraft: __business_key__ names unknown column",
-                id="unknown",
-            ),
-            pytest.param(BusinessKey("portal"), ValueError, "'portal' is nullable", id="nullable"),
-            pytest.param(
-                BusinessKey("ratio"),
-                ValueError,
-                "'ratio' is float, which has no canonical form",
-                id="noncanonical",
-            ),
-            pytest.param(("portal",), InvalidType, "must be a BusinessKey", id="wrong-type"),
-        ],
+        ("key_tail", "key_hash"),
+        [((), None), (("stamp",), SHA256)],
+        ids=["sole-field", "before-store-fill"],
     )
-    def test_refuses_an_invalid_business_key(
-        self, model_factory: ModelFactory, declaration: object, error: type[Exception], reason: str
+    @pytest.mark.parametrize(
+        ("name", "reason"),
+        [
+            ("missing", "names unknown column 'missing'"),
+            ("portal", "field 'portal' is nullable; a business key never is"),
+            ("ratio", "field 'ratio' is float, which has no canonical form"),
+        ],
+        ids=["unknown", "nullable", "noncanonical"],
+    )
+    def test_refuses_the_first_invalid_business_key_field_at_declaration(
+        self,
+        model_factory: ModelFactory,
+        name: str,
+        reason: str,
+        key_tail: tuple[str, ...],
+        key_hash: KeyHash | None,
     ) -> None:
-        with pytest.raises(error, match=reason):
+        with pytest.raises(InvalidValue) as failure:
             model_factory(
-                __annotations__={"id": int, "portal": "str | None", "ratio": float},
-                id=ColumnField(primary_key=True),
-                __business_key__=declaration,
+                __annotations__={
+                    "id": str,
+                    "portal": str | None,
+                    "ratio": float,
+                    "stamp": datetime,
+                },
+                id=ColumnField(primary_key=True, derived=key_hash),
+                stamp=CreatedAtField(),
+                __business_key__=BusinessKey(name, *key_tail),
             )
+
+        assert str(failure.value) == f"AcmeDraft: __business_key__ {reason}"
+
+    def test_refuses_a_business_key_of_the_wrong_type(self, model_factory: ModelFactory) -> None:
+        with pytest.raises(InvalidType) as failure:
+            model_factory(__business_key__=("portal",))
+
+        assert (
+            str(failure.value)
+            == "AcmeDraft: __business_key__ must be a BusinessKey, got ('portal',)"
+        )
 
     def test_it_is_a_unique_constraint(self) -> None:
         assert make(ModelConstraints, model=AcmeSlot).unique() == (("portal", "slot"),)
@@ -336,94 +365,91 @@ class TestDerivedDeclaration:
         assert ModelKeys.derived_key(AcmeSlot) is None
 
     @pytest.mark.parametrize(
-        ("annotations", "key", "changes", "error", "reason"),
+        ("annotations", "key", "columns", "error", "reason"),
         [
-            pytest.param(
-                {}, None, {}, ValueError, "needs a __business_key__", id="no-business-key"
-            ),
-            pytest.param(
+            ({}, (), {}, InvalidValue, "'id' needs a __business_key__ to derive from"),
+            (
                 {"code": str},
-                "portal",
-                {"id": {"derived": None}, "code": {"derived": SHA256}},
-                ValueError,
-                "'code' must be the model's single primary-key",
-                id="not-primary",
+                ("portal",),
+                {"id": ColumnField(primary_key=True), "code": ColumnField(derived=SHA256)},
+                InvalidValue,
+                "'code' must be the model's single primary-key field",
             ),
-            pytest.param(
+            (
                 {"tenant": str},
-                "portal",
-                {"tenant": {"primary_key": True}},
-                ValueError,
-                "'id' must be the model's single primary-key",
-                id="composite-primary",
+                ("portal",),
+                {"tenant": ColumnField(primary_key=True)},
+                InvalidValue,
+                "'id' must be the model's single primary-key field",
             ),
-            pytest.param(
-                {"id": int}, "portal", {}, InvalidType, "must be annotated str", id="non-text"
-            ),
-            pytest.param(
-                {}, "id", {}, ValueError, "cannot be part of its own business key", id="self-key"
-            ),
-            pytest.param(
+            ({"id": int}, ("portal",), {}, InvalidType, "'id' must be annotated str"),
+            ({}, ("id",), {}, InvalidValue, "'id' cannot be part of its own business key"),
+            (
                 {"code": str, "other": str},
-                "portal",
+                ("portal",),
                 {
-                    "id": {"derived": None},
-                    "code": {"derived": SHA256},
-                    "other": {"derived": SHA256},
+                    "id": ColumnField(primary_key=True),
+                    "code": ColumnField(derived=SHA256),
+                    "other": ColumnField(derived=SHA256),
                 },
-                ValueError,
-                "only one field derives",
-                id="two-derived-beside-a-plain-id",
+                InvalidValue,
+                "is declared on code, other; only one field derives",
             ),
+            (
+                {"code": int},
+                ("portal",),
+                {
+                    "id": ColumnField(primary_key=True, derived=UUID5),
+                    "code": ColumnField(derived=SHA256),
+                },
+                InvalidType,
+                "'code' must be annotated str",
+            ),
+            (
+                {"code": str},
+                ("portal", "code"),
+                {
+                    "id": ColumnField(primary_key=True, derived=UUID5),
+                    "code": ColumnField(derived=SHA256),
+                },
+                InvalidValue,
+                "'code' cannot be part of its own business key",
+            ),
+        ],
+        ids=[
+            "no-business-key",
+            "not-primary",
+            "composite-primary",
+            "non-text",
+            "self-key",
+            "two-derived-beside-a-plain-id",
+            "not-text-companion",
+            "companion-inside-its-own-key",
         ],
     )
     def test_refuses_an_invalid_derived_field(
         self,
         model_factory: ModelFactory,
         annotations: dict[str, type],
-        key: str | None,
-        changes: dict[str, dict[str, object]],
+        key: tuple[str, ...],
+        columns: dict[str, object],
         error: type[Exception],
         reason: str,
     ) -> None:
-        columns: dict[str, object] = {"id": ColumnField(primary_key=True, derived=SHA256)}
-        for name, options in changes.items():
-            columns[name] = ColumnField(
-                **({"primary_key": True} if name == "id" else {}), **options
-            )
-        if key is not None:
-            columns["__business_key__"] = BusinessKey(key)
-        model = model_factory(__annotations__={"id": str, "portal": str, **annotations}, **columns)
-
-        with pytest.raises(error, match=reason):
-            ModelKeys.derived_key(model)
-
-    @pytest.mark.parametrize(
-        ("annotation", "key", "error", "message"),
-        [
-            (int, ("portal",), InvalidType, "'code' must be annotated str"),
-            (str, ("portal", "code"), ValueError, "'code' cannot be part of its own business key"),
-        ],
-        ids=["not-text", "inside-its-own-key"],
-    )
-    def test_a_field_derived_beside_the_id_follows_the_rules_of_the_id(
-        self,
-        model_factory: ModelFactory,
-        annotation: type,
-        key: tuple[str, ...],
-        error: type[Exception],
-        message: str,
-    ) -> None:
         model = model_factory(
-            __annotations__={"id": str, "code": annotation, "portal": str},
-            id=ColumnField(primary_key=True, derived=UUID5),
-            code=ColumnField(derived=SHA256),
-            portal=ColumnField(),
-            __business_key__=BusinessKey(*key),
+            __annotations__={"id": str, "portal": str, **annotations},
+            __business_key__=BusinessKey(*key) if key else None,
+            **{
+                "id": ColumnField(primary_key=True, derived=SHA256),
+                "portal": ColumnField(),
+                **columns,
+            },
         )
 
-        with pytest.raises(error, match=message):
+        with pytest.raises(error) as failure:
             ModelKeys.derived_key(model)
+
+        assert str(failure.value) == f"AcmeDraft: derived key {reason}"
 
     @pytest.mark.parametrize("on_update", [ServerOnUpdate.NOW, " NOW "], ids=["enum", "string"])
     def test_a_derived_companion_cannot_declare_an_automatic_update(
@@ -821,6 +847,14 @@ class TestModelStoresTheTextItHashes:
 
 
 class TestServerSetKeyFields:
+    _STORE_FILL_ERROR = (
+        "AcmeDraft.{name} is in __business_key__, but the store fills it (server_default, "
+        "server_onupdate or autoincrement), so the key is unknown until the row is stored; "
+        "let the application set it: ColumnField(default=<function returning the value>), "
+        "or a field the command gives, such as observed_at; "
+        "a UNIQUE that includes it is __unique__, not __business_key__"
+    )
+
     @pytest.mark.parametrize(
         "key_hash",
         [SHA256, None],
@@ -840,15 +874,7 @@ class TestServerSetKeyFields:
     def test_a_store_filled_field_cannot_feed_the_key(
         self, model_factory: ModelFactory, annotation: Any, spec: Any, key_hash: KeyHash | None
     ) -> None:
-        message = (
-            "AcmeDraft.stamp is in __business_key__, but the store fills it (server_default, "
-            "server_onupdate or autoincrement), so the key is unknown until the row is stored; "
-            "let the application set it: ColumnField(default=<function returning the value>), "
-            "or a field the command gives, such as observed_at; "
-            "a UNIQUE that includes it is __unique__, not __business_key__"
-        )
-
-        with pytest.raises(ConfigError, match=f"^{re.escape(message)}$"):
+        with pytest.raises(ConfigError) as failure:
             model_factory(
                 __annotations__={"id": str, "stamp": annotation},
                 id=ColumnField(primary_key=True, derived=key_hash),
@@ -856,26 +882,19 @@ class TestServerSetKeyFields:
                 __business_key__=BusinessKey("stamp"),
             )
 
+        assert str(failure.value) == self._STORE_FILL_ERROR.format(name="stamp")
+
     def test_an_autoincrement_primary_key_cannot_feed_the_key(
         self, model_factory: ModelFactory
     ) -> None:
-        with pytest.raises(ConfigError, match=r"AcmeDraft\.id is in __business_key__"):
+        with pytest.raises(ConfigError) as failure:
             model_factory(
                 __annotations__={"id": int},
                 id=ColumnField(primary_key=True, autoincrement=True),
                 __business_key__=BusinessKey("id"),
             )
 
-    def test_an_unknown_field_precedes_a_later_store_filled_field(
-        self, model_factory: ModelFactory
-    ) -> None:
-        with pytest.raises(InvalidValue, match="__business_key__ names unknown column 'missing'"):
-            model_factory(
-                __annotations__={"id": str, "stamp": datetime},
-                id=ColumnField(primary_key=True, derived=SHA256),
-                stamp=CreatedAtField(),
-                __business_key__=BusinessKey("missing", "stamp"),
-            )
+        assert str(failure.value) == self._STORE_FILL_ERROR.format(name="id")
 
     def test_a_business_time_field_the_application_sets_is_accepted(self) -> None:
         assert ModelKeys.derived_key(AcmeObserved) is not None

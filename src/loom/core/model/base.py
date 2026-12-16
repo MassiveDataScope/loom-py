@@ -115,10 +115,10 @@ class LoomStructMeta(msgspec.StructMeta):
                     annotations.resolve(hint) if isinstance(hint, str) else hint
                 ) | UnsetType
 
-        derives_here = any(spec.field.derived is not None for spec in columns.values())
-        derives_inherited = any(getattr(base, _DERIVES_KEY, False) for base in bases)
+        has_local_key_derivation = any(spec.field.derived is not None for spec in columns.values())
+        has_inherited_key_derivation = any(getattr(base, _DERIVES_KEY, False) for base in bases)
         own_post_init = namespace.get("__post_init__")
-        if derives_here or (derives_inherited and own_post_init is not None):
+        if has_local_key_derivation or (has_inherited_key_derivation and own_post_init is not None):
             namespace["__post_init__"] = LoomStructMeta._deriving_post_init(
                 own_post_init or LoomStructMeta._inherited_post_init(bases)
             )
@@ -129,12 +129,12 @@ class LoomStructMeta(msgspec.StructMeta):
         struct_cls.__loom_columns__ = columns
         struct_cls.__loom_relations__ = relations
         struct_cls.__loom_projections__ = projections
-        setattr(struct_cls, _DERIVES_KEY, derives_here or derives_inherited)
+        setattr(struct_cls, _DERIVES_KEY, has_local_key_derivation or has_inherited_key_derivation)
         struct_cls.__loom_column_names__ = ColumnNames(struct_cls)
         with suppress(NameError):
             ModelDeclaration.column_sources(struct_cls)
             with suppress(LookupError):
-                ModelKeys.business_key(struct_cls)
+                ModelDeclaration(struct_cls).read_business_key()
         return struct_cls
 
     @property

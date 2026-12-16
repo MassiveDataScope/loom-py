@@ -1331,12 +1331,21 @@
   - `scalar_column_annotations(model)` → `ModelDeclaration(model).scalar_column_annotations()`
   - Import `Annotation` from `loom.core.model.inference` and `ModelDeclaration` from `loom.core.model`.
 
-- **model:** Loom validates `__business_key__` when the model declaration resolves.
-  `loom check --deploy` retries discovered declarations that were deferred.
-  A key field the store fills (`server_default`, `server_onupdate` or
-  `autoincrement`) raises `ConfigError`. An unknown field before a store-filled
-  field in a derived composite key now raises `InvalidValue` for the unknown
-  field. Let the application set the value with `ColumnField(default=<function>)`.
+- **model:** Loom validates `__business_key__` at class creation when the
+  declaration resolves. The first lookup sees a key set or replaced by a class
+  decorator. `loom check --deploy` retries deferred declarations on discovered
+  models. A key field the store fills (`server_default`, `server_onupdate` or
+  `autoincrement`) raises `ConfigError` for both supplied and derived IDs. The
+  diagnostic identifies the field and explains that the key is unknown until
+  storage. Set the value in the application with `ColumnField(default=<function>)`
+  or pass it in the command. Use `__unique__` for a uniqueness constraint that
+  includes a store-filled field.
+  Derived composite keys now report the first invalid field in key order. The
+  former store-fill pre-pass could report a later field first. If an unknown,
+  nullable or noncanonical field comes before a store-filled field, Loom raises
+  `InvalidValue` and names the earlier field. The diagnostic says the column
+  is unknown, the field is nullable, or the field's type has no canonical form,
+  respectively.
 
 - **model (keys):** A derived companion field cannot declare `server_onupdate`. Derived-key validation raises `InvalidValue` with "`<Model>.<field>: a derived field cannot declare server_onupdate`".
 
