@@ -19,8 +19,14 @@ from sqlalchemy.pool import NullPool
 
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.rls import verify
+from loom.testing import make
 from tests.integration.agnosticism import ledger, notes
-from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
+from tests.integration.rls.conftest import (
+    BootstrapFactory,
+    ScopedDatabase,
+    UserConnection,
+    application_for,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -75,14 +81,9 @@ REGISTERED_QUAL = (
 
 async def _skip_below_postgres_16(uri: str) -> None:
     """Skip a case whose GRANT ... WITH INHERIT syntax arrived in Postgres 16."""
-    engine = create_async_engine(uri)
-    try:
-        async with engine.connect() as connection:
-            version = await connection.scalar(
-                text("SELECT current_setting('server_version_num')::int")
-            )
-    finally:
-        await engine.dispose()
+    version = await make(UserConnection, url=uri).scalar(
+        "SELECT current_setting('server_version_num')::int"
+    )
     if version < 160000:
         pytest.skip("GRANT ... WITH INHERIT needs Postgres 16")
 
