@@ -6,18 +6,12 @@ import pytest
 
 from loom.core.di.container import LoomContainer
 from loom.core.di.errors import DependencyUnresolvable
-from loom.core.di.graph import (
-    LENIENT_REFUSALS,
-    REFUSALS,
-    ClassNode,
-    DependencyGraphError,
-    KeyNode,
-    refuse_unmapped_repository,
-)
+from loom.core.di.graph import ClassNode, DependencyGraphError, KeyNode
 from loom.core.di.scope import Scope
 from loom.core.model import LoomStruct
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.repository.registration import classify_key
+from loom.testing import make
 from tests.unit.core.di.doubles import AcmeTakesInput
 from tests.unit.core.di.graph import acme
 from tests.unit.core.di.graph.acme import AcmeCaller
@@ -67,7 +61,7 @@ class TestGraphRefusals:
     def test_refusal_1_an_unmapped_repository_of_a_node_the_rule_names(self) -> None:
         graph = LoomContainer(classify_key=classify_key).graph
         root = ClassNode(AcmeSettlement)
-        rules = (*REFUSALS, refuse_unmapped_repository({root}))
+        rules = (*graph.refusals, graph.refuse_unmapped_repository({root}))
 
         with pytest.raises(
             DependencyGraphError,
@@ -77,7 +71,7 @@ class TestGraphRefusals:
 
     def test_an_unmapped_repository_of_a_node_the_rule_does_not_name_is_left_alone(self) -> None:
         graph = LoomContainer(classify_key=classify_key).graph
-        rules = (*REFUSALS, refuse_unmapped_repository(set()))
+        rules = (*graph.refusals, graph.refuse_unmapped_repository(set()))
 
         analysis = graph.analyse([ClassNode(AcmeSettlement)], rules)
 
@@ -85,8 +79,9 @@ class TestGraphRefusals:
         assert analysis.reachable == {ClassNode(AcmeSettlement)}
 
     def test_refusal_1_a_reached_key_with_no_binding(self) -> None:
+        built = acme.container()
         with pytest.raises(DependencyGraphError, match="AcmeClock: no binding is registered"):
-            acme.analysed(acme.container(), AcmeLedger)
+            acme.analysed(built, AcmeLedger)
 
     def test_refusal_2_a_cycle(self) -> None:
         built = acme.container()
@@ -118,20 +113,23 @@ class TestGraphRefusals:
         assert acme.analysed(built, AcmeAuditorAudit).warnings == ()
 
     def test_refusal_5_a_refused_declaration_in_a_constructor(self) -> None:
+        built = acme.container()
         with pytest.raises(
             DependencyGraphError, match=r"payload: AcmeInput\(\) belongs to execute"
         ):
-            acme.analysed(acme.container(), AcmeTakesInput)
+            acme.analysed(built, AcmeTakesInput)
 
     def test_refusal_6_an_unresolvable_required_parameter_of_a_root(self) -> None:
+        built = acme.container()
         with pytest.raises(
             DependencyGraphError, match=r"names: tuple\[str, \.\.\.\] names nothing"
         ):
-            acme.analysed(acme.container(), AcmeTakesNames)
+            acme.analysed(built, AcmeTakesNames)
 
     def test_an_unannotated_root_parameter_is_named_as_such(self) -> None:
+        built = acme.container()
         with pytest.raises(DependencyGraphError, match="AcmeUnannotated: names has no annotation"):
-            acme.analysed(acme.container(), AcmeUnannotated)
+            acme.analysed(built, AcmeUnannotated)
 
     def test_refusal_6_an_unresolvable_parameter_of_a_reached_binding(self) -> None:
         built = acme.container()
@@ -151,7 +149,8 @@ class TestGraphRefusals:
         built = acme.container()
         built.register(AcmeNamesLedger, AcmeNamesLedger)
 
-        analysis = built.graph.analyse([ClassNode(AcmeNamesReport)], LENIENT_REFUSALS)
+        graph = built.graph
+        analysis = graph.analyse([ClassNode(AcmeNamesReport)], graph.lenient_refusals)
 
         (warning,) = analysis.warnings
         assert isinstance(warning, DependencyUnresolvable)
@@ -160,6 +159,6 @@ class TestGraphRefusals:
     def test_the_lenient_rules_leave_a_missing_binding_alone(self) -> None:
         graph = acme.container().graph
 
-        analysis = graph.analyse([ClassNode(AcmeLedger)], LENIENT_REFUSALS)
+        analysis = graph.analyse([ClassNode(AcmeLedger)], graph.lenient_refusals)
 
-        assert KeyNode(AcmeClock) in analysis.reachable
+        assert make(KeyNode, key=AcmeClock) in analysis.reachable

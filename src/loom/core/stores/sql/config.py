@@ -22,7 +22,7 @@ from typing import Literal, NoReturn
 
 import msgspec
 
-from loom.core.config import ConfigContext, ConfigSection, reject_retired_keys
+from loom.core.config import ConfigContext, ConfigSection
 from loom.core.config.errors import ConfigError
 from loom.core.connections.clickhouse import ClickHouseConnection
 from loom.core.errors import InvalidValue
@@ -409,4 +409,4 @@ def reject_retired_sql_keys(raw: object, path: str = "sql") -> None:
     if not isinstance(connections, Mapping):
         return
     for name, connection in connections.items():
-        reject_retired_keys(connection, f"{path}.connections.{name}", SqlConnectionConfig)
+        SqlConnectionConfig.reject_retired(connection, f"{path}.connections.{name}")

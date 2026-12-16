@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 
 import msgspec
 
-from loom.core.config import reject_retired_keys
 from loom.core.config.convert import convert_config
 from loom.core.connections import (
     AwsClientConfig,
@@ -536,7 +535,7 @@ _ENGINE_SECTIONS: Final[Mapping[str, type[ConnectionSettings]]] = {
 def _refuse_retired_keys(raw: Mapping[str, Any]) -> None:
     """Name the replacement of a key the engine sections no longer take."""
     for section, connection in _ENGINE_SECTIONS.items():
-        reject_retired_keys(raw.get(section), f"storage.{section}", connection)
+        connection.reject_retired(raw.get(section), f"storage.{section}")
     dynamodb = raw.get("dynamodb")
     if isinstance(dynamodb, Mapping) and "enabled" in dynamodb:
         raise ConfigError(

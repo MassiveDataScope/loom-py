@@ -37,7 +37,7 @@ class ConnectionSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unk
     hides them. ``_RETIRED_KEYS`` maps each key the engine's sections no
     longer take to the key path replacing it, and ``_RETIRED_HINTS`` adds a
     note to the error of a retired key whose replacement needs one (a change
-    of unit), for :func:`loom.core.config.reject_retired_keys`.
+    of unit), for :meth:`reject_retired`.
     """
 
     _RETIRED_KEYS: ClassVar[Mapping[str, str]] = MappingProxyType({})
@@ -52,6 +52,31 @@ class ConnectionSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unk
     def retired_hints(cls) -> Mapping[str, str]:
         """Return the note added to the error of each retired key that needs one."""
         return cls._RETIRED_HINTS
+
+    @classmethod
+    def reject_retired(cls, data: object, path: str) -> None:
+        """Fail when *data*, read from *path*, holds a key this connection no longer takes.
+
+        msgspec would refuse the key as unknown; this names the replacement
+        instead, at startup.
+
+        Args:
+            data: The section as written; anything but a mapping is left to the decoder.
+            path: Dotted path the section was read from.
+
+        Raises:
+            ConfigError: Naming the retired key and its ``<path>.<key>`` replacement,
+                with the connection's hint for that key when it has one.
+        """
+        if not isinstance(data, Mapping):
+            return
+        from loom.core.config.errors import ConfigError
+
+        hints = cls.retired_hints()
+        for retired, replacement in cls.retired_keys().items():
+            if retired in data:
+                hint = f" ({hints[retired]})" if retired in hints else ""
+                raise ConfigError(f"{path}.{retired} was removed; use {path}.{replacement}{hint}")
 
     def reserved_option_names(
         self, built: Mapping[str, Any], reserved: Collection[str] = ()

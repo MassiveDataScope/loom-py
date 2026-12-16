@@ -30,7 +30,6 @@ from loom.core.config import (
     ConfigContext,
     ConfigError,
     ConfigSection,
-    reject_retired_keys,
     reject_retired_sections,
 )
 from loom.core.config.loader import convert_section
@@ -304,7 +303,7 @@ class StoreSpec:
                 resolve or fails validation, naming the store's path.
         """
         if isinstance(target, type) and issubclass(target, ConnectionSettings):
-            reject_retired_keys(self._resolved, self.path, target)
+            target.reject_retired(self._resolved, self.path)
         return convert_section(self._resolved, self.path, target)
 
 
