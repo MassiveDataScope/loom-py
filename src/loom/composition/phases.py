@@ -337,6 +337,7 @@ class Composition:
                 replaces a framework-owned key.
             BootstrapError: Wrapping any other failure of a module or of a use
                 case's compilation.
+            TypeError: When the authorization entry supplies a value that is not an AuthzProduct.
             JobTransportError: When the job transport is unknown or its extra is
                 missing. Raised as is.
             SQSQueueConfigError: When SQS serves a job it cannot route. Raised as is.
@@ -347,7 +348,8 @@ class Composition:
         configure_delegation(
             ctx.positive_seconds("identity.max_delegation_seconds", DEFAULT_MAX_DELEGATION_SECONDS)
         )
-        sink = ScopedElevationSink.from_wirings(stores.wirings)
+        product = project.authz_product
+        sink = ScopedElevationSink.from_wirings(stores.wirings, product)
         factories = stores.factories
         coordinator = (
             OrderedCommits(
@@ -371,7 +373,7 @@ class Composition:
             AwsClients: recipe.aws,
         }
         with seeded_container(
-            KernelRecipe.container(),
+            KernelRecipe.container(product),
             seeds,
             modules=(*(installer.install for installer in installers), *recipe.overrides),
             reserved=reserved_keys(catalog.specs),

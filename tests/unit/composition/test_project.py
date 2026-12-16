@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Callable
 from functools import partial
 from importlib.metadata import EntryPoint
 from pathlib import Path
@@ -26,8 +27,11 @@ from loom.core.stores.profile import (
 )
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.testing import make
+from tests.helpers.call_counts import CallCounter
 from tests.helpers.composition import ExecutorCommits, ProjectFactory
 from tests.helpers.deploy_checks import BILLING, ONLY_BILLING
+from tests.helpers.elevation import Product
 from tests.helpers.store_plugins import NO_PLUGIN, FakePlugin
 from tests.unit.composition.conftest import RecordingStores
 
@@ -182,6 +186,44 @@ class TestTransportFreeComposition:
             ConfigError, match="stores.settings.rollback_timeout must be a finite number above zero"
         ):
             Project.load(project, environment="test").compose(adapter)
+
+
+class TestAuthzProduct:
+    def test_no_entry_means_no_product(self, authz_project: Project) -> None:
+        project = dataclasses.replace(
+            authz_project, installed=make(InstalledEntryPoints, entries=())
+        )
+
+        assert project.authz_product is None
+
+    @pytest.mark.parametrize("as_factory", [False, True], ids=["object", "factory"])
+    def test_returns_and_caches_the_entry_product(
+        self,
+        authz_project: Project,
+        elevation_product: Product,
+        project_with_authz: Callable[[Project, object], Project],
+        as_factory: bool,
+    ) -> None:
+        def factory() -> Product:
+            return elevation_product
+
+        project = project_with_authz(authz_project, factory if as_factory else elevation_product)
+
+        with CallCounter(factory.__code__) as calls:
+            first, second = project.authz_product, project.authz_product
+
+        assert first is second is elevation_product
+        assert len(calls.receivers) == int(as_factory)
+
+    def test_an_entry_of_the_wrong_type_is_refused(
+        self, authz_project: Project, project_with_authz: Callable[[Project, object], Project]
+    ) -> None:
+        project = project_with_authz(authz_project, object())
+
+        with pytest.raises(
+            TypeError, match="an authz entry point does not provide an AuthzProduct"
+        ):
+            _ = project.authz_product
 
 
 class TestInstalledEntryPoints:
