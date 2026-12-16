@@ -1331,6 +1331,22 @@
   - `scalar_column_annotations(model)` → `ModelDeclaration(model).scalar_column_annotations()`
   - Import `Annotation` from `loom.core.model.inference` and `ModelDeclaration` from `loom.core.model`.
 
+- **model:** Loom validates `__business_key__` at class creation when the
+  declaration resolves. The first lookup sees a key set or replaced by a class
+  decorator. `loom check --deploy` retries deferred declarations on discovered
+  models. A key field the store fills (`server_default`, `server_onupdate` or
+  `autoincrement`) raises `ConfigError` for both supplied and derived IDs. The
+  diagnostic identifies the field and explains that the key is unknown until
+  storage. Set the value in the application with `ColumnField(default=<function>)`
+  or pass it in the command. Use `__unique__` for a uniqueness constraint that
+  includes a store-filled field.
+  Derived composite keys now report the first invalid field in key order. The
+  former store-fill pre-pass could report a later field first. If an unknown,
+  nullable or noncanonical field comes before a store-filled field, Loom raises
+  `InvalidValue` and names the earlier field. The diagnostic says the column
+  is unknown, the field is nullable, or the field's type has no canonical form,
+  respectively.
+
 - **model (keys):** A derived companion field cannot declare `server_onupdate`. Derived-key validation raises `InvalidValue` with "`<Model>.<field>: a derived field cannot declare server_onupdate`".
 
 - **model (keys):** an empty business-key part counts as no value on a model with a derived key, as `None` does: `""`, or an `Enum` whose value is `""` (one wrapping such an `Enum` included). `Model.key_for`, `ModelKeys.verify` and every repository `create` and `create_many` given a struct (the model or a command) refuse it with `BoundaryValidationError` "`<Model>: the business key field '<name>' has no value`", and a model built with it leaves its derived id unset. Two rows that left a key part empty derived the same id and merged under `ON CONFLICT`. The refusal names the first business-key field, in key order, without a value or a canonical form, so a row with an empty part before a naive `datetime` now names the empty part. A plain `dict` given to the SQLAlchemy repository's `create` or `create_many` is not checked yet. Whitespace is text and still hashed as given; `canonical_form("")` is unchanged. A model whose primary key does not derive is unchanged.

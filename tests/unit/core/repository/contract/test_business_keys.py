@@ -10,6 +10,7 @@ import pytest
 
 from loom.core.config import ConfigError
 from loom.core.errors import Conflict, InvalidUse, InvalidValue, UnsupportedQuery
+from loom.core.model import ColumnField
 from loom.core.stores.repository import (
     BulkCreatable,
     Creatable,
@@ -351,6 +352,24 @@ class TestContractUniqueBusinessKey:
 
 class TestContractIgnoreBusinessKey:
     """``IGNORE_BUSINESS_KEY`` skips by business key where the store enforces one."""
+
+    async def test_callable_column_default_feeds_the_business_key(
+        self, case: BackendCase, open_repository: OpenRepository
+    ) -> None:
+        case.require_unique_business_keys()
+
+        class DefaultSlot(AcmeContractSlot):
+            __tablename__ = "contract_default_slots"
+            slot: int = ColumnField(default=lambda: 1)
+
+        async with open_repository(DefaultSlot) as slots:
+            await slots.create({"id": "first", "portal": "north"})
+            skipped = await slots.create_many(
+                [{"id": "second", "portal": "north"}], on_conflict=OnConflict.IGNORE_BUSINESS_KEY
+            )
+            stored = await slots.get_by_id("first")
+
+        assert (stored.slot, skipped) == (1, ())
 
     async def test_skips_a_row_whose_business_key_is_stored(
         self, case: BackendCase, open_repository: OpenRepository
