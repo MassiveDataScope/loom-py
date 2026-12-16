@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, cast
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.expression import ClauseElement
 
+from loom.core.errors import InvalidValue
 from loom.core.stores.repository.cursor import Cursor, CursorCodec, require_cursor_sort
 from loom.core.stores.repository.query import (
     CursorResult,
@@ -20,9 +22,22 @@ from loom.core.stores.repository.query import (
 )
 from loom.stores.sqlalchemy.query_compiler.cursor import _column_value, _read_path
 from loom.stores.sqlalchemy.query_compiler.errors import UnsafeFilterError
-from loom.stores.sqlalchemy.query_compiler.filters import _apply_op
 from loom.stores.sqlalchemy.query_compiler.paths import resolve_column
 from loom.stores.sqlalchemy.query_compiler.subquery import compile_exists, compile_not_exists
+from loom.stores.sqlalchemy.values import to_comparison_value
+
+_SIMPLE_OPS: dict[FilterOp, Callable[[Any, Any], Any]] = {
+    FilterOp.EQ: lambda col, value: col == value,
+    FilterOp.NE: lambda col, value: col != value,
+    FilterOp.GT: lambda col, value: col > value,
+    FilterOp.GTE: lambda col, value: col >= value,
+    FilterOp.LT: lambda col, value: col < value,
+    FilterOp.LTE: lambda col, value: col <= value,
+    FilterOp.IN: lambda col, value: col.in_(value),
+    FilterOp.LIKE: lambda col, value: col.like(value),
+    FilterOp.ILIKE: lambda col, value: col.ilike(value),
+    FilterOp.IS_NULL: lambda col, _value: col.is_(None),
+}
 
 
 class QuerySpecCompiler:
@@ -150,7 +165,31 @@ class QuerySpecCompiler:
             return compile_not_exists(self._sa_model, spec.field)
 
         col = resolve_column(self._sa_model, spec.field)
-        return _apply_op(col, spec.op, spec.value)
+        return self._apply_op(col, spec.op, spec.value)
+
+    @staticmethod
+    def _apply_op(col: Any, op: FilterOp, value: Any) -> Any:
+        """Apply *op*, converting *value* as the repository converts a value it writes.
+
+        A ``time`` whose offset the column cannot take is refused, as
+        :func:`to_comparison_value` refuses it. A SQLAlchemy expression, and an
+        ``IN`` value that is a string or not iterable, reach SQLAlchemy as they
+        are.
+
+        Raises:
+            InvalidValue: If *op* is not a supported operator.
+            BoundaryValidationError: ``query_validation``, for a refused ``time``.
+        """
+        handler = _SIMPLE_OPS.get(op)
+        if handler is None:
+            raise InvalidValue("op is not a supported FilterOp")
+        if isinstance(value, ClauseElement):
+            return handler(col, value)
+        if op is not FilterOp.IN:
+            return handler(col, to_comparison_value(col, value))
+        if isinstance(value, str | bytes) or not isinstance(value, Iterable):
+            return handler(col, value)
+        return handler(col, [to_comparison_value(col, item) for item in value])
 
     def _compile_order_by(self, sort: tuple[SortSpec, ...]) -> list[Any]:
         """Compile a sequence of :class:`SortSpec` into SQLAlchemy ORDER BY clauses.
