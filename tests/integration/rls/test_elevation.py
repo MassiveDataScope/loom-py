@@ -2,29 +2,27 @@
 
 from __future__ import annotations
 
-import secrets
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from sqlalchemy import CursorResult, text
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
-from loom.core.authz import Decision, Grant, Scope
+from loom.core.authz import ElevableScope, Scope
 from loom.core.authz.elevation import ElevationFrame
 from loom.core.identity import Identity, reset_identity, set_identity
-from loom.stores.sqlalchemy.rls import DeferredScopedSettings, elevate
+from loom.stores.sqlalchemy.rls import DeferredScopedSettings
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
+    DECISION,
     FLAG,
     U1,
     BootstrapFactory,
+    NestedObservation,
     application_for,
     seed_notes,
 )
@@ -47,12 +45,7 @@ class TestElevationFlag:
                 application.scoped
             ),
         )
-        decision = make(
-            Decision,
-            is_allowed=True,
-            grant=make(Grant, subject=U1, role="admin", scope=Scope.from_segments(U1)),
-        )
-        identity = set_identity(Identity(subject=U1))
+        identity = set_identity(make(Identity, subject=U1))
         try:
             async with SQLAlchemyUnitOfWork(manager):
                 session = manager.active_session
@@ -63,7 +56,9 @@ class TestElevationFlag:
                     assert (await session.execute(text("SELECT count(*) FROM notes"))).scalar() == 2
                     assert (await session.execute(text(FLAG))).scalar() == ""
 
-                    await elevate("editor", decision, at=Scope.from_segments(U1))
+                    await make(ElevableScope, scope="editor").elevate(
+                        DECISION, at=Scope.from_segments(U1)
+                    )
 
                     assert (await session.execute(text(FLAG))).scalar() == "on"
                     update = text("UPDATE notes SET body = 'edited' WHERE editor = 'bob'")
@@ -92,15 +87,12 @@ class TestElevationFlag:
                 application.scoped
             ),
         )
-        decision = make(
-            Decision,
-            is_allowed=True,
-            grant=make(Grant, subject=U1, role="admin", scope=Scope.from_segments(U1)),
-        )
-        identity = set_identity(Identity(subject=U1))
+        identity = set_identity(make(Identity, subject=U1))
         try:
             async with ElevationFrame.open(owns_transaction=True, sink=sink_for(manager, "editor")):
-                await elevate("editor", decision, at=Scope.from_segments(U1))
+                await make(ElevableScope, scope="editor").elevate(
+                    DECISION, at=Scope.from_segments(U1)
+                )
                 async with manager.session() as session:
                     assert (await session.execute(text(FLAG))).scalar() == "on"
         finally:
@@ -108,88 +100,19 @@ class TestElevationFlag:
             await manager.close()
 
 
-_PID = "SELECT pg_backend_pid()"
-_BODIES = "SELECT body FROM {schema}.notes WHERE owner_id = '" + U1 + "' ORDER BY body"
-
-
-@dataclass(frozen=True)
-class _Nested:
-    """What the outer transaction saw around a nested execution that elevated."""
-
-    flag_inside: str
-    flag_after: str
-    pid_before: int
-    pid_after: int
-    bodies: tuple[str, ...]
-
-
-async def _bodies(url: str, schema: str) -> tuple[str, ...]:
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        async with engine.connect() as conn:
-            return tuple((await conn.execute(text(_BODIES.format(schema=schema)))).scalars())
-    finally:
-        await engine.dispose()
-
-
-@pytest.fixture
-async def nested(scoped_database: BootstrapFactory, tmp_path: Path) -> _Nested:
-    schema = f"notes_nested_{secrets.token_hex(3)}"
-    database = await scoped_database(schema)
-    application = application_for(notes, database, tmp_path, schema=schema)
-    await application.create_tables(database.migrator)
-    manager = open_session_manager_at(
-        database.write,
-        session_settings=DeferredScopedSettings.from_schema(application).provider(
-            application.scoped
-        ),
-    )
-    decision = make(
-        Decision,
-        is_allowed=True,
-        grant=make(Grant, subject=U1, role="admin", scope=Scope.from_segments(U1)),
-    )
-    identity = set_identity(Identity(subject=U1))
-    try:
-        sink = sink_for(manager, "editor")
-        insert = "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
-        async with (
-            ElevationFrame.open(owns_transaction=True, sink=sink),
-            SQLAlchemyUnitOfWork(manager),
-        ):
-            session = manager.active_session
-            assert session is not None
-            await session.execute(text(insert), {"body": "before nested"})
-            pid_before = (await session.execute(text(_PID))).scalar_one()
-            async with ElevationFrame.open(owns_transaction=False, sink=sink):
-                await elevate("editor", decision, at=Scope.from_segments(U1))
-                flag_inside = (await session.execute(text(FLAG))).scalar_one()
-            flag_after = (await session.execute(text(FLAG))).scalar_one()
-            pid_after = (await session.execute(text(_PID))).scalar_one()
-            await session.execute(text(insert), {"body": "after nested"})
-    finally:
-        reset_identity(identity)
-        await manager.close()
-    return _Nested(
-        flag_inside=flag_inside,
-        flag_after=flag_after,
-        pid_before=pid_before,
-        pid_after=pid_after,
-        bodies=await _bodies(database.bypass, schema),
-    )
-
-
 class TestANestedExecutionThatElevates:
     """F1: clearing a nested frame's flag must never invalidate the outer invocation's session."""
 
-    def test_its_flag_is_on_inside_the_nested_frame(self, nested: _Nested) -> None:
+    def test_its_flag_is_on_inside_the_nested_frame(self, nested: NestedObservation) -> None:
         assert nested.flag_inside == "on"
 
-    def test_its_flag_is_cleared_when_the_nested_frame_closes(self, nested: _Nested) -> None:
+    def test_its_flag_is_cleared_when_the_nested_frame_closes(
+        self, nested: NestedObservation
+    ) -> None:
         assert nested.flag_after == ""
 
-    def test_the_outer_transaction_keeps_its_connection(self, nested: _Nested) -> None:
+    def test_the_outer_transaction_keeps_its_connection(self, nested: NestedObservation) -> None:
         assert nested.pid_after == nested.pid_before
 
-    def test_the_writes_before_and_after_it_both_commit(self, nested: _Nested) -> None:
+    def test_the_writes_before_and_after_it_both_commit(self, nested: NestedObservation) -> None:
         assert nested.bodies == ("after nested", "before nested")

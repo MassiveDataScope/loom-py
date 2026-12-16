@@ -4,14 +4,19 @@
 
 ## 💥 Breaking
 
-- **authz:** Replace `elevation_scope` with `ElevationFrame.open`,
-  `elevate_scope` with `ElevationFrame.current().elevate(...)`, and
-  `elevated_scopes` with `ElevationFrame.active_scopes()`. Replace
-  `in_execution_frame` with a call to `ElevationFrame.current()`, which raises
-  `InvalidUse` outside an open frame. A closed frame exposes an empty `scopes`
-  set. `ElevationFrame.elevate` takes the permission from the registered product's
-  `elevations` mapping and no longer accepts `permission=`. A read-only
-  execution raises `ReadOnlyElevation` before product or scope lookup.
+- **authz:** Declare each write scope a use case may elevate with
+  `clerk: ElevableScope = Elevable("clerk")` in the constructor, then call
+  `clerk.elevate(decision, at=at)`. An `Elevable` declaration in `execute()`
+  raises `CompilationError`. This replaces the
+  removed `loom.stores.sqlalchemy.rls.elevate` and `elevate_scope` functions.
+  `ElevationFrame` is internal to loom. The legacy frame helpers
+  `elevation_scope`, `elevated_scopes`, and `in_execution_frame` are removed.
+  Elevation takes the permission from the registered product's `elevations`
+  mapping and no longer accepts `permission=`. A read-only use case declaring
+  `Elevable` directly in its constructor raises `DependencyGraphError` at
+  startup. A read-only execution and
+  its nested frames raise `ReadOnlyElevation` before product or scope lookup.
+  Missing-frame and read-only errors now name `ElevableScope.elevate`.
   A decision refusal raises `PermissionError` with the shape
   `scope 'x' cannot be elevated: <reason>`. The reasons are
   `the decision is denied`, `role '<role>' lacks Permission(name='<permission>')`,

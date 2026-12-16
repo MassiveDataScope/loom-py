@@ -332,28 +332,44 @@ one-store rule applies. It remains available for programmatic use.
 
 ## Elevating a write scope
 
-A [row-scoped table](postgres-rls.md#row-scoped-tables) can declare a write-only,
-elevable scope: callers read every row within the boundary but modify only their own.
-When the product's authorizer allows more, for example an administrator editing other
-users' rows, {func}`~loom.stores.sqlalchemy.rls.elevate` turns that decision,
-and only that decision, into the session flag `loom.scope.<scope>.any` for the rest of
-the current execution. In this example, `grants` contains a `supervisor` grant covering
-`account_id`, and the executor has opened a frame for the use case.
+For a table configured with an elevable, write-only owner scope, the boundary
+might be an account. Everyone inside the boundary can read every row, and each
+caller can modify only their own rows. When the product's authorization returns
+a `Decision` allowing broader writes, the use case can ask loom to let this
+execution write other owners' rows within that boundary. See [Row-scoped tables](postgres-rls.md#row-scoped-tables).
+
+Declare each write scope the use case may elevate with `Elevable` in its constructor.
+In this example, `grants` contains a supervisor grant covering `account_id`. The injected
+{class}`~loom.core.authz.ElevableScope` uses that decision to set
+`loom.scope.clerk.any` for the execution.
 
 ```python
-from loom.core.authz import Scope, SubjectGrants
-from loom.stores.sqlalchemy.rls import elevate
+from uuid import UUID
 
-at = Scope.from_segments(account_id)
-decision = SubjectGrants(CATALOG, grants).decide(EDIT_ANY, at)
-if not decision:
-    raise PermissionError("not allowed to edit other clerks' entries")
-await elevate("clerk", decision, at=at)
+from loom.core.authz import ElevableScope, Scope, SubjectGrants
+from loom.core.use_case import Elevable, UseCase
+
+
+class EditOthersEntries(UseCase[Entry, None]):
+    def __init__(self, clerk: ElevableScope = Elevable("clerk")) -> None:
+        self._clerk = clerk
+
+    async def execute(self, account_id: UUID) -> None:
+        at = Scope.from_segments(account_id)
+        decision = SubjectGrants(CATALOG, grants).decide(EDIT_ANY, at)
+        await self._clerk.elevate(decision, at=at)
 ```
 
-`elevate(scope, decision, *, at, catalog=None)` has one error per cause and sets nothing
-when it raises. Outside an execution it raises `InvalidUse` before checking anything
-else:
+`Elevable` is constructor-only. The declaration makes the elevation visible in
+the signature. Authorization comes from the `Decision` and the permission the
+product maps to that scope.
+
+Startup raises `DependencyGraphError` if a read-only use case declares an
+elevation directly in its constructor. If a read-only execution reaches an
+elevation through another service, or the invocation forces read-only,
+`ElevableScope.elevate` raises `ReadOnlyElevation` at call time.
+
+`ElevableScope.elevate(decision, *, at, catalog=None)` can raise the following errors.
 
 | Error | Cause |
 |---|---|
@@ -382,9 +398,10 @@ lives:
   `modules`. Elevating from a task other than the execution's own (a `gather` child)
   while the scope's store is enlisted raises
   {class}`~loom.core.errors.ScopeOwnershipError` and elevates nothing;
-- an elevation is never inherited: invoking another use case after `elevate` in the same
-  execution raises {class}`~loom.core.errors.NestedElevation`; elevate inside the
-  nested use case instead, or dispatch a job, which runs after the execution ends;
+- an elevation is never inherited. Invoking another use case after calling
+  `ElevableScope.elevate` in the same execution raises
+  {class}`~loom.core.errors.NestedElevation`. Call the method inside the nested use
+  case or dispatch a job, which runs after the execution ends.
 - a nested execution that elevates clears on exit what it added; when that clearing
   fails, the session is invalidated and the nested execution raises the failure (the
   invalidation's own, chained from it, when that fails too). The invocation then commits
@@ -395,13 +412,10 @@ lives:
 - post-commit actions and the next execution on the same pooled connection are not
   elevated.
 
-{meth}`~loom.core.authz.elevation.ElevationFrame.active_scopes` returns the scopes
-elevated in the current context, empty outside an execution.
-
 ### Elevate only at the boundary
 
-`elevate` checks that the decision's grant covers `at`. It does not check that `at` is
-the boundary the session is filtered by, and the flag opens every row of the elevable
-scope within that boundary. Call `elevate` only with a decision evaluated at the scope of
-the boundary (obligation P2); a decision taken on a narrower scope would open more than
-it justifies.
+{meth}`~loom.core.authz.ElevableScope.elevate` checks that the decision's grant
+covers `at`. The flag opens every row of the elevable scope within the session's
+boundary. Call `ElevableScope.elevate` only with a decision evaluated at the scope
+of that boundary (obligation P2). A decision taken on a narrower scope would open
+more than it justifies.

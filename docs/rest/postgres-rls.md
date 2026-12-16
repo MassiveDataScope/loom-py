@@ -1676,7 +1676,8 @@ unmarked table pays nothing.
   [Adding users and upgrading loom](#adding-users-and-upgrading-loom).
 - **Process-wide registries.** Scope sources and the authorization product are
   registered per process, not per application.
-- **`elevate` inputs.** `elevate` trusts the `catalog=` it receives and does not
+- **Elevation inputs.** {meth}`~loom.core.authz.ElevableScope.elevate` trusts the
+  `catalog=` it receives and does not
   check the decision's subject or expiry; the product evaluates the decision for
   the current identity just before elevating.
 - **Test aids.** `register_authz_product` and `clear_authz_product` exist for tests;
@@ -1721,10 +1722,25 @@ non-bypass user sees zero rows.
 
 ### Elevation and the boundary
 
-`elevate` checks that the decision's grant covers `at`; it does not check that `at` is
-the boundary of the current session. The flag opens every row of the elevable scope
-within the boundary, so call `elevate` only with a decision evaluated at the boundary
-scope (obligation P2). See [Elevating a write scope](authorization.md#elevating-a-write-scope).
+For a table configured with an elevable, write-only owner scope, the boundary
+might be an account. Everyone inside it can read every row, and each caller can
+modify only their own rows. When the product's authorization returns a `Decision`
+allowing broader writes, the use case can let this execution write other owners'
+rows within that boundary. Declare the scope in the use case constructor as
+`clerk: ElevableScope = Elevable("clerk")`, then call
+`await self._clerk.elevate(decision, at=at)`.
+
+`Elevable` is constructor-only. The declaration makes the elevation visible in
+the signature. Authorization comes from the `Decision` and the permission the
+product maps to that scope. Startup rejects direct constructor declarations on
+read-only use cases. A read-only execution that reaches elevation through another
+service or is forced read-only per call raises `ReadOnlyElevation` when it calls
+`elevate`.
+
+{meth}`~loom.core.authz.ElevableScope.elevate` checks that the decision's grant
+covers `at`. The flag opens every row of the elevable scope within the current
+session's boundary. Call `ElevableScope.elevate` only with a decision evaluated at
+that boundary (obligation P2). See [Elevating a write scope](authorization.md#elevating-a-write-scope).
 
 ## Out of scope
 
@@ -1759,7 +1775,7 @@ loom cannot enforce these; the product must.
 | | Obligation |
 |---|---|
 | P1 | Bind every scope in `stores.default.schema.scopes` and register every `request.<name>` source before startup |
-| P2 | Call `elevate` only with a decision evaluated at the scope of the boundary |
+| P2 | Call {meth}`~loom.core.authz.ElevableScope.elevate` only with a decision evaluated at the scope of the boundary |
 | P3 | Before applying an edit to a custom role that is already granted, call {meth}`~loom.core.authz.SubjectGrants.can_grant` for every holder's grant and refuse on any failure |
 | P4 | Put data revisions in `alembic/data` with `data_migration = True`, apply them with the bypass user's URL, and run cross-boundary jobs on a second `SessionManager` with that URL |
 | P5 | Forbid `set_config(` and `SET loom.` outside loom with a product lint |

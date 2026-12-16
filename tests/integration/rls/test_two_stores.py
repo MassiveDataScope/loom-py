@@ -22,7 +22,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
-from loom.core.authz import Scope
+from loom.core.authz import ElevableScope, Scope
 from loom.core.authz.elevation import ElevationFrame, ElevationSink
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
@@ -42,8 +42,8 @@ from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.rls import elevate
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -528,7 +528,7 @@ class TestTwoStores:
     ) -> Any:
         """Elevate ``editor`` with *elevated*'s wired sink once both stores' transactions began.
 
-        Both transactions are open before ``elevate()``, so the flag can reach
+        Both transactions are open before ``ElevableScope.elevate()``, so the flag can reach
         them only through the sink, never through the session-settings provider.
         """
         async with (
@@ -538,7 +538,9 @@ class TestTwoStores:
             for store in stores.values():
                 await _active(store).execute(OWNER)
             async with ElevationFrame.open(owns_transaction=True, sink=stores[elevated].sink):
-                await elevate("editor", DECISION, at=Scope.from_segments(U1))
+                await make(ElevableScope, scope="editor").elevate(
+                    DECISION, at=Scope.from_segments(U1)
+                )
                 return {
                     key: (await _active(store).execute(EDITOR_FLAG)).scalar_one()
                     for key, store in stores.items()
@@ -549,7 +551,7 @@ class TestTwoStores:
     ) -> str:
         """Elevate ``editor`` before *elevated*'s transaction begins; read its flag.
 
-        No transaction is open at ``elevate()``, so the sink sets nothing and the
+        No transaction is open at ``ElevableScope.elevate()``, so the sink sets nothing and the
         flag can only come from the session-settings provider when it begins.
         """
         async with (
@@ -557,7 +559,7 @@ class TestTwoStores:
             scope.frame(Frame(elevated)),
             ElevationFrame.open(owns_transaction=True, sink=stores[elevated].sink),
         ):
-            await elevate("editor", DECISION, at=Scope.from_segments(U1))
+            await make(ElevableScope, scope="editor").elevate(DECISION, at=Scope.from_segments(U1))
             return str((await _active(stores[elevated]).execute(EDITOR_FLAG)).scalar_one())
 
     @pytest.mark.parametrize("elevated", STORES)

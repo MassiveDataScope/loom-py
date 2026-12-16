@@ -1,6 +1,6 @@
 """Elevation frames: which scopes an execution may write beyond its own rows.
 
-A frame lives exactly as long as one use-case execution. ``ElevationFrame.elevate``
+A frame lives exactly as long as one use-case execution. :meth:`ElevationFrame.elevate`
 records a scope in the open frame after checking the decision that justifies
 it, and asks the sink to flag the open transaction when there is one; the
 session-settings provider reads ``ElevationFrame.active_scopes`` for every later
@@ -48,7 +48,7 @@ _FLAG_STEP_TIMEOUT_S = 30.0
 
 
 class ReadOnlyElevation(RuntimeError):
-    """``elevate`` was called in a read-only execution.
+    """:meth:`ElevableScope.elevate` was called in a read-only execution.
 
     Elevable scopes are write-only; a read-only execution cannot write, and
     its per-call sessions would autocommit with the flag on.
@@ -60,7 +60,7 @@ class ReadOnlyElevation(RuntimeError):
     def __init__(self, scope: str) -> None:
         super().__init__(
             f"scope {scope!r} cannot be elevated in a read-only execution; "
-            "elevate in the use case that writes"
+            "call ElevableScope.elevate in the use case that writes"
         )
 
 
@@ -85,7 +85,24 @@ class ElevationSink(Protocol):
         ...
 
 
-_NO_FRAME = "elevate requires an open execution frame"
+_NO_FRAME = "ElevableScope.elevate requires an open execution frame"
+
+
+@dataclass(frozen=True, slots=True)
+class ElevableScope:
+    """A declared write scope that a use case may elevate during execution.
+
+    Args:
+        scope: The name of the write scope as declared by the product.
+    """
+
+    scope: str
+
+    async def elevate(
+        self, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
+    ) -> None:
+        """Elevate this scope for the current execution using a decision at the boundary."""
+        await ElevationFrame.current().elevate(self.scope, decision, at=at, catalog=catalog)
 
 
 @dataclass(slots=True)
@@ -131,7 +148,7 @@ class ElevationFrame:
         """Open an empty frame for one execution and clear its added flags on exit.
 
         A nested frame starts with no scopes and leaves its parent's scopes
-        intact. A read-only frame refuses every elevation.
+        intact. A read-only frame and its children refuse every elevation.
         """
         parent = cls._current_or_none()
         inherited = parent._sink if parent is not None else None
@@ -139,7 +156,7 @@ class ElevationFrame:
             _owns_transaction=owns_transaction,
             _sink=sink or inherited,
             _parent=parent,
-            _read_only=read_only,
+            _read_only=read_only or (parent is not None and parent._read_only),
         )
         token = _elevation.set(frame)
         try:

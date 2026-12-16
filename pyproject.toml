@@ -372,6 +372,7 @@ select = [
 extend-immutable-calls = [
     "Agent",
     "Caller",
+    "Elevable",
     "Delivery",
     "Exists",
     "Input",
@@ -381,6 +382,7 @@ extend-immutable-calls = [
     "Query",
     "loom.core.use_case.Agent",
     "loom.core.use_case.Caller",
+    "loom.core.use_case.Elevable",
     "loom.core.use_case.Delivery",
     "loom.core.use_case.Exists",
     "loom.core.use_case.Input",
@@ -390,6 +392,7 @@ extend-immutable-calls = [
     "loom.core.use_case.Query",
     "loom.core.use_case.markers.Agent",
     "loom.core.use_case.markers.Caller",
+    "loom.core.use_case.markers.Elevable",
     "loom.core.use_case.markers.Delivery",
     "loom.core.use_case.markers.Exists",
     "loom.core.use_case.markers.Input",

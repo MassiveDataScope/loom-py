@@ -8,8 +8,6 @@ from typing import Final, cast
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.authz import Decision, RoleCatalog, Scope
-from loom.core.authz.elevation import ElevationFrame
 from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.rls.provider import elevation_setting
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -58,10 +56,3 @@ class SQLAlchemyStoreElevation:
 
     def _open_session(self) -> AsyncSession:
         return cast("AsyncSession", self._session_manager.active_session)
-
-
-async def elevate(
-    scope: str, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
-) -> None:
-    """Elevate ``scope`` for the current execution via :meth:`ElevationFrame.elevate`."""
-    await ElevationFrame.current().elevate(scope, decision, at=at, catalog=catalog)

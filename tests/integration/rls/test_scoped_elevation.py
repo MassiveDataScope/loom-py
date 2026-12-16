@@ -5,7 +5,7 @@ checkout is the connection that held the flag. Flags set and cleared by a
 nested execution are pinned in ``test_elevation.py``; here:
 
 - the composition wires one ``ScopedElevationSink``;
-- ``elevate`` from a ``gather`` child is refused and elevates nothing;
+- ``ElevableScope.elevate`` from a ``gather`` child is refused and elevates nothing;
 - a failed clearing, or a timeout once the flag was sent, commits nothing,
   even when the parent catches the error, and leaves no flag in the pool.
 """

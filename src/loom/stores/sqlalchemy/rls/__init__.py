@@ -19,7 +19,7 @@ from loom.stores.sqlalchemy.rls.config import (
     DatabaseRoles,
     DatabaseUser,
 )
-from loom.stores.sqlalchemy.rls.elevate import SQLAlchemyStoreElevation, elevate
+from loom.stores.sqlalchemy.rls.elevate import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.rls.findings import Finding
 from loom.stores.sqlalchemy.rls.partitions import PartitionRun
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
@@ -39,7 +39,6 @@ __all__ = [
     "SQLAlchemyStoreElevation",
     "SchemaNames",
     "apply_bootstrap",
-    "elevate",
     "install_pool_reset",
     "register_scope_source",
     "validate_elevations",
