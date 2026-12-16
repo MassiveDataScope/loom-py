@@ -11,6 +11,7 @@ from loom.composition.errors import ApplicationAlreadyOpenError
 from loom.core.job.config import JobSettings
 from loom.core.job.service import JobService
 from loom.core.resources import Resource, in_opening_order
+from loom.core.stores.repository.catalog import RepositoryCatalog
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -72,6 +73,16 @@ class Application:
         """
         service: JobService = self.kernel.container.resolve(JobService)
         return service
+
+    @property
+    def repositories(self) -> RepositoryCatalog:
+        """The repository of every model the application's stores serve.
+
+        ``application.repositories[Order]`` is the repository composition bound
+        for ``Order``, the one its use cases receive.
+        """
+        catalog: RepositoryCatalog = self.kernel.container.resolve(RepositoryCatalog)
+        return catalog
 
     @property
     def is_open(self) -> bool:
