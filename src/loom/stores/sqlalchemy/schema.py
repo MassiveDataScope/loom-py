@@ -71,7 +71,7 @@ from loom.core.projection.loaders import (
     find_relation_name_for_loader,
     is_projection_descriptor,
 )
-from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
+from loom.core.projection.plan import ProjectionPlan, ProjectionStep
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
 from loom.core.stores.catalog import StoreKey, StoreModels, store_of
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
@@ -138,7 +138,7 @@ class SqlCompilation:
 
     @contextmanager
     def _batch(self) -> Generator[SqlCompilation, None, None]:
-        candidate = replace(
+        candidate: SqlCompilation = replace(
             self,
             compiled=self.compiled.copy(),
             model_tables=self.model_tables.copy(),
@@ -945,7 +945,7 @@ class _ProfileCompilation:
             plans[profile] = CoreProfilePlan(
                 columns=self.columns,
                 relation_steps=profile_steps,
-                projection_plan=build_projection_plan_from_steps(projection_steps),
+                projection_plan=ProjectionPlan.from_steps(projection_steps),
                 id_attr=declaration.id_attribute,
             )
         self._refuse_composite_key_loads(declaration.id_attributes, plans)

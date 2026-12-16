@@ -39,11 +39,7 @@ from loom.core.projection.loaders import (
     find_relation_name_for_loader,
     is_projection_descriptor,
 )
-from loom.core.projection.plan import (
-    ProjectionPlan,
-    build_projection_plan,
-    execute_projection_plan,
-)
+from loom.core.projection.plan import ProjectionPlan
 from loom.core.stores.repository import (
     BulkCreatable,
     Creatable,
@@ -255,9 +251,8 @@ class InMemoryRepository(
         if plan is None:
             return entities
 
-        projection_values = await execute_projection_plan(
-            plan,
-            objs=entities,
+        projection_values = await plan.execute(
+            entities,
             id_attr=self._key.names[0],
             backend_context=None,
         )
@@ -346,7 +341,7 @@ class InMemoryRepository(
             return None
 
         resolved = self._resolve_memory_loaders(active)
-        compiled = build_projection_plan(resolved)
+        compiled = ProjectionPlan.from_projections(resolved)
         self._projection_plans[profile] = compiled
         return compiled
 
@@ -373,9 +368,8 @@ class InMemoryRepository(
         if plan is None:
             return entity
 
-        result = await execute_projection_plan(
-            plan,
-            objs=[entity],
+        result = await plan.execute(
+            [entity],
             id_attr=self._key.names[0],
             backend_context=None,
         )

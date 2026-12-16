@@ -1,24 +1,27 @@
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from graphlib import CycleError
 from typing import Any
 
 import msgspec
 import pytest
 
-from loom.core.model.projection import (
-    PROJECTION_DEFAULT_MISSING,
-    Projection,
-)
-from loom.core.projection.plan import build_projection_plan, execute_projection_plan
+from loom.core.errors import InternalError, InvalidType
+from loom.core.model.projection import Projection
+from loom.core.projection.plan import ProjectionPlan, ProjectionStep
+from loom.testing import make
+
+_SCORE = "score"
+_ID = "id"
+_BASE = "base"
+_DERIVED = "derived"
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class _Obj:
     id: int
-    value: int
     rel: list[int]
 
 
@@ -27,162 +30,147 @@ class _StructObj(msgspec.Struct):
     rel: list[int]
 
 
-@dataclass(frozen=True, slots=True)
 class _BackendLoader:
     async def load_many(
-        self,
-        backend_context: Any,
-        parent_ids: Sequence[object],
+        self, backend_context: dict[object, Any], parent_ids: Sequence[object]
     ) -> dict[object, Any]:
-        await asyncio.sleep(0)
-        _ = backend_context
-        result: dict[object, Any] = {}
-        for parent_id in parent_ids:
-            assert isinstance(parent_id, int)
-            result[parent_id] = parent_id * 2
-        return result
+        return {key: backend_context[key] for key in parent_ids if key in backend_context}
 
 
-@dataclass(frozen=True, slots=True)
-class _EmptyBackendLoader:
-    async def load_many(
-        self,
-        backend_context: Any,
-        parent_ids: Sequence[object],
-    ) -> dict[object, Any]:
-        await asyncio.sleep(0)
-        _ = backend_context
-        _ = parent_ids
-        return {}
-
-
-@dataclass(frozen=True, slots=True)
 class _MemoryDependsOnBackend:
-    relation: str = "rel"
+    def load_from_object(self, obj: _Obj, context: Mapping[str, Any]) -> int:
+        return int(context[_BASE]) + len(obj.rel)
 
-    def load_from_object(
+
+class _HybridLoader(_BackendLoader):
+    def load_from_object(self, obj: _Obj | _StructObj, _context: Mapping[str, Any]) -> int:
+        return 10 + len(obj.rel)
+
+
+class TestProjectionPlan:
+    @pytest.mark.parametrize("dependency", ["projection:base", "base"], ids=["prefixed", "bare"])
+    @pytest.mark.asyncio
+    async def test_memory_reads_backend_values(self, dependency: str) -> None:
+        plan = ProjectionPlan.from_projections(
+            {
+                _DERIVED: make(
+                    Projection, loader=_MemoryDependsOnBackend(), depends_on=(dependency,)
+                ),
+                _BASE: make(Projection, loader=_BackendLoader()),
+            }
+        )
+        objs = [make(_Obj, id=1, rel=[1, 2]), make(_Obj, id=2, rel=[1])]
+
+        values = await plan.execute(objs, id_attr=_ID, backend_context={1: 2, 2: 4})
+
+        assert values == {0: {_BASE: 2, _DERIVED: 4}, 1: {_BASE: 4, _DERIVED: 5}}
+
+    @pytest.mark.asyncio
+    async def test_backend_runs_before_memory_in_the_same_level(self) -> None:
+        plan = ProjectionPlan.from_projections(
+            {
+                _DERIVED: make(Projection, loader=_MemoryDependsOnBackend()),
+                _BASE: make(Projection, loader=_BackendLoader()),
+            }
+        )
+
+        values = await plan.execute(
+            [make(_Obj, id=1, rel=[])],
+            id_attr=_ID,
+            backend_context={1: 2},
+        )
+
+        assert values == {0: {_BASE: 2, _DERIVED: 2}}
+
+    @pytest.mark.parametrize(
+        ("projection_fields", "rows", "expected"),
+        [
+            ({}, {}, {}),
+            ({"default": 3}, {}, {_SCORE: 3}),
+            ({"default": 3}, {1: None}, {_SCORE: None}),
+        ],
+        ids=["omit", "default", "explicit-null"],
+    )
+    @pytest.mark.asyncio
+    async def test_backend_merges_missing_and_returned_values(
         self,
-        obj: Any,
-        context: dict[str, Any] | None = None,
-    ) -> int:
-        if context is None:
-            return -1
-        backend_value = int(context["base"])
-        return backend_value + len(getattr(obj, self.relation))
+        projection_fields: dict[str, Any],
+        rows: dict[int, Any],
+        expected: dict[str, Any],
+    ) -> None:
+        plan = ProjectionPlan.from_projections(
+            {_SCORE: make(Projection, loader=_BackendLoader(), **projection_fields)}
+        )
 
+        values = await plan.execute([make(_Obj, id=1)], id_attr=_ID, backend_context=rows)
 
-@dataclass(frozen=True, slots=True)
-class _HybridLoader:
-    relation: str = "rel"
+        assert values[0] == expected
 
-    async def load_many(
+    @pytest.mark.parametrize(
+        ("loader_type", "error", "message"),
+        [
+            (_HybridLoader, CycleError, "cycle"),
+            (object, InvalidType, "Projection 'a': loader must implement"),
+        ],
+        ids=["cycle", "invalid-loader"],
+    )
+    def test_build_reports_invalid_loader_before_cycle(
         self,
-        backend_context: Any,
-        parent_ids: Sequence[object],
-    ) -> dict[object, Any]:
-        await asyncio.sleep(0)
-        _ = backend_context
-        result: dict[object, Any] = {}
-        for parent_id in parent_ids:
-            assert isinstance(parent_id, int)
-            result[parent_id] = 100 + parent_id
-        return result
-
-    def load_from_object(
-        self,
-        obj: Any,
-        context: dict[str, Any] | None = None,
-    ) -> int:
-        _ = context
-        return 10 + len(getattr(obj, self.relation))
-
-
-class TestProjectionRuntime:
-    @pytest.mark.asyncio
-    async def test_runtime_respects_projection_dependencies(self) -> None:
+        loader_type: type,
+        error: type[Exception],
+        message: str,
+    ) -> None:
         projections = {
-            "base": Projection(loader=_BackendLoader()),
-            "derived": Projection(
-                loader=_MemoryDependsOnBackend(),
-                depends_on=("projection:base",),
-            ),
+            "a": make(Projection, loader=loader_type(), depends_on=("projection:b",)),
+            "b": make(Projection, loader=_HybridLoader(), depends_on=("projection:a",)),
         }
-        plan = build_projection_plan(projections)
+        with pytest.raises(error, match=message):
+            ProjectionPlan.from_projections(projections)
 
-        values = await execute_projection_plan(
-            plan,
-            objs=[_Obj(id=1, value=10, rel=[1, 2]), _Obj(id=2, value=20, rel=[1])],
-            id_attr="id",
-            backend_context=object(),
-        )
-
-        assert values[0]["base"] == 2
-        assert values[0]["derived"] == 4
-        assert values[1]["base"] == 4
-        assert values[1]["derived"] == 5
-
-    @pytest.mark.asyncio
-    async def test_runtime_omits_value_when_default_not_defined(self) -> None:
+    def test_acyclic_plan_reports_first_invalid_loader_in_dependency_order(self) -> None:
         projections = {
-            "score": Projection(
-                loader=_EmptyBackendLoader(),
-                default=PROJECTION_DEFAULT_MISSING,
-            )
-        }
-        plan = build_projection_plan(projections)
-        values = await execute_projection_plan(
-            plan,
-            objs=[_Obj(id=1, value=0, rel=[])],
-            id_attr="id",
-            backend_context=object(),
-        )
-        assert "score" not in values[0]
-
-    def test_runtime_detects_projection_cycles(self) -> None:
-        projections = {
-            "a": Projection(
-                loader=_MemoryDependsOnBackend(),
-                depends_on=("projection:b",),
-            ),
-            "b": Projection(
-                loader=_MemoryDependsOnBackend(),
-                depends_on=("projection:a",),
-            ),
+            "a": make(Projection, loader=object(), depends_on=("b",)),
+            "b": make(Projection, loader=object()),
         }
 
-        with pytest.raises(ValueError, match="cycle"):
-            build_projection_plan(projections)
+        with pytest.raises(InvalidType, match="Projection 'b': loader must implement"):
+            ProjectionPlan.from_projections(projections)
+
+    def test_prebuilt_steps_use_mapping_keys_as_dependency_names(self) -> None:
+        projection = make(Projection, depends_on=("b",))
+        steps = {
+            "a": make(ProjectionStep, name="b", projection=projection),
+            "b": ProjectionStep.from_projection("c", make(Projection, loader=_HybridLoader())),
+        }
+
+        plan = ProjectionPlan.from_steps(steps)
+
+        assert plan.levels == ((steps["b"],), (steps["a"],))
 
     @pytest.mark.asyncio
-    async def test_runtime_backend_loader_requires_backend_context(self) -> None:
-        plan = build_projection_plan({"base": Projection(loader=_BackendLoader())})
-        objs = [_Obj(id=1, value=0, rel=[])]
-        with pytest.raises(RuntimeError, match="requires backend context"):
-            await execute_projection_plan(
-                plan,
-                objs=objs,
-                id_attr="id",
-                backend_context=None,
-            )
-
-    @pytest.mark.asyncio
-    async def test_runtime_memory_loader_used_when_load_from_object_present(self) -> None:
-        plan = build_projection_plan({"score": Projection(loader=_HybridLoader())})
-        values = await execute_projection_plan(
-            plan,
-            objs=[_Obj(id=1, value=0, rel=[1, 2])],
-            id_attr="id",
-            backend_context=object(),
+    async def test_backend_requires_context_before_running_memory(self) -> None:
+        plan = ProjectionPlan.from_projections(
+            {
+                _DERIVED: make(Projection, loader=_MemoryDependsOnBackend()),
+                _BASE: make(Projection, loader=_BackendLoader()),
+            }
         )
-        assert values[0]["score"] == 12
+        objs = [make(_Obj, id=1)]
 
+        with pytest.raises(InternalError, match="Projection 'base' requires backend context"):
+            await plan.execute(objs, id_attr=_ID, backend_context=None)
+
+    @pytest.mark.parametrize("obj_type", [_Obj, _StructObj], ids=["dataclass", "struct"])
     @pytest.mark.asyncio
-    async def test_runtime_memory_loader_works_for_msgspec_struct(self) -> None:
-        plan = build_projection_plan({"score": Projection(loader=_HybridLoader())})
-        values = await execute_projection_plan(
-            plan,
-            objs=[_StructObj(id=1, rel=[1, 2])],
-            id_attr="id",
-            backend_context=object(),
+    async def test_hybrid_loader_prefers_memory(
+        self, obj_type: type[_Obj] | type[_StructObj]
+    ) -> None:
+        plan = ProjectionPlan.from_projections({_SCORE: make(Projection, loader=_HybridLoader())})
+
+        values = await plan.execute(
+            [make(obj_type, id=1, rel=[1, 2])],
+            id_attr=_ID,
+            backend_context={1: 101},
         )
-        assert values[0]["score"] == 12
+
+        assert values == {0: {_SCORE: 12}}

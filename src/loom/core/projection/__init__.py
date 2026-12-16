@@ -3,13 +3,7 @@ from loom.core.projection.loaders import (
     ExistsLoader,
     JoinFieldsLoader,
 )
-from loom.core.projection.plan import (
-    ProjectionPlan,
-    ProjectionStep,
-    build_projection_plan,
-    build_projection_plan_from_steps,
-    execute_projection_plan,
-)
+from loom.core.projection.plan import ProjectionPlan, ProjectionStep
 
 __all__ = [
     "CountLoader",
@@ -17,7 +11,4 @@ __all__ = [
     "JoinFieldsLoader",
     "ProjectionPlan",
     "ProjectionStep",
-    "build_projection_plan",
-    "build_projection_plan_from_steps",
-    "execute_projection_plan",
 ]

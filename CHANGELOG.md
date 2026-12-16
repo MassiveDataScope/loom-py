@@ -4,6 +4,11 @@
 
 ## 💥 Breaking
 
+- **projection:** Build plans with `ProjectionPlan.from_projections` or
+  `ProjectionPlan.from_steps` and run them with `plan.execute`. When a
+  projection declaration has both an invalid loader and a dependency cycle,
+  plan construction reports the invalid loader first.
+
 - **testing:** The `loom_sqlite` pytest plugin starts transactions at
   the first statement on every SQLite SQLAlchemy engine so released
   savepoints roll back with their outer transaction. Concurrent sessions
