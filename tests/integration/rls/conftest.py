@@ -39,7 +39,7 @@ from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import Dsn
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.database import DatabaseConfig
 from loom.core.use_case.invoker import AppInvoker
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
