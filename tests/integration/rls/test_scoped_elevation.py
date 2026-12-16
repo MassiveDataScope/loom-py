@@ -28,6 +28,7 @@ from loom.composition import Project
 from loom.core.authz.elevation import ElevationSink
 from loom.core.errors import ScopeOwnershipError
 from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.use_case.invoker import AppInvoker
 from loom.http.fastapi.runtime import FastAPIRuntime
@@ -69,7 +70,9 @@ class Composed:
 
 
 @pytest.fixture
-async def composed(scoped_database: BootstrapFactory, tmp_path: Path) -> AsyncIterator[Composed]:
+async def composed(
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_installed: InstalledEntryPoints
+) -> AsyncIterator[Composed]:
     schema = f"notes_sink_{secrets.token_hex(3)}"
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
@@ -80,7 +83,9 @@ async def composed(scoped_database: BootstrapFactory, tmp_path: Path) -> AsyncIt
     document["stores"]["default"]["pool"] = {"size": 1, "max_overflow": 0}
     document["stores"]["settings"] = {"cursors": {"signing": "ephemeral"}}
     (tmp_path / "app.yaml").write_text(yaml.safe_dump(document))
-    built = Project.load(str(tmp_path / "app.yaml"), environment="test").compose(FastAPIRuntime())
+    built = Project.load(
+        str(tmp_path / "app.yaml"), environment="test", installed=notes_installed
+    ).compose(FastAPIRuntime())
     FLAGS.clear()
     identity = set_identity(Identity(subject=U1))
     try:

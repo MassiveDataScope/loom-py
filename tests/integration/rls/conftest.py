@@ -34,9 +34,10 @@ from sqlalchemy.pool import NullPool
 
 from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import ElevationFrame
-from loom.core.authz.product import clear_authz_product, register_authz_product
+from loom.core.authz.product import ENTRY_POINT_GROUP
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.model.redaction import Dsn
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
@@ -47,6 +48,7 @@ from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
 from tests.helpers.elevation import sink_for
+from tests.helpers.installed import LoadedEntryPoint
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes, rosters
 
@@ -404,15 +406,27 @@ class NotesProduct:
 
 
 @pytest.fixture
+def notes_product() -> NotesProduct:
+    return make(NotesProduct)
+
+
+@pytest.fixture
+def notes_installed(
+    installed: InstalledEntryPoints, notes_product: NotesProduct
+) -> InstalledEntryPoints:
+    entry = LoadedEntryPoint("notes", ENTRY_POINT_GROUP, notes_product)
+    return installed.with_entries(entry)
+
+
+@pytest.fixture
 def notes_wiring() -> Iterator[None]:
-    """Register the ``editor`` scope source and :class:`NotesProduct` for one test."""
+    """Register the editor scope source for one test."""
     clear_scope_sources()
-    clear_authz_product()
     register_scope_source("editor", lambda: "ana")
-    register_authz_product(NotesProduct())
-    yield
-    clear_scope_sources()
-    clear_authz_product()
+    try:
+        yield
+    finally:
+        clear_scope_sources()
 
 
 async def seed_notes(bypass_url: str) -> None:
@@ -642,7 +656,9 @@ class NestedObservation:
 
 
 @pytest.fixture
-async def nested(scoped_database: BootstrapFactory, tmp_path: Path) -> NestedObservation:
+async def nested(
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_product: NotesProduct
+) -> NestedObservation:
     """Observe the outer transaction before and after a nested elevation."""
     pid = text("SELECT pg_backend_pid()")
     schema = f"notes_nested_{secrets.token_hex(3)}"
@@ -668,7 +684,7 @@ async def nested(scoped_database: BootstrapFactory, tmp_path: Path) -> NestedObs
             await session.execute(text(insert), {"body": "before nested"})
             pid_before = (await session.execute(pid)).scalar_one()
             async with ElevationFrame.open(owns_transaction=False, sink=sink):
-                await make(ElevableScope, scope="editor").elevate(
+                await make(ElevableScope, scope="editor", product=notes_product).elevate(
                     DECISION, at=Scope.from_segments(U1)
                 )
                 flag_inside = (await session.execute(text(FLAG))).scalar_one()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import cast
 
-from loom.core.authz import ElevableScope
+from loom.core.authz import AuthzProduct, ElevableScope
 from loom.core.execution import ExecutionKinds, ExecutionResolver, Kind, execution_identity
 from loom.core.identity import Identity
 from loom.core.use_case.markers import (
@@ -48,11 +48,14 @@ class CallerResolver(ExecutionResolver):
 class ElevableResolver(ExecutionResolver):
     """Resolve an elevation declaration to its scope for later use."""
 
-    __slots__ = ()
+    __slots__ = ("_product",)
+
+    def __init__(self, product: AuthzProduct | None) -> None:
+        self._product = product
 
     def resolve(self, declaration: object, annotation: object) -> ElevableScope:
         """Return the declared scope, which looks up its frame when called."""
-        return ElevableScope(cast(_ElevableMarker, declaration).scope)
+        return ElevableScope(cast(_ElevableMarker, declaration).scope, self._product)
 
 
 def declare_kinds(kinds: ExecutionKinds) -> None:
@@ -67,7 +70,7 @@ def declare_kinds(kinds: ExecutionKinds) -> None:
         kinds: The registry to declare on.
 
     Raises:
-        RuntimeError: When *kinds* already has a resolver for a core kind.
+        RuntimeError: When *kinds* already has a caller resolver.
     """
     kinds.declare_type(_CallerMarker, CALLER)
     kinds.declare_type(_ElevableMarker, ELEVABLE)
@@ -76,4 +79,3 @@ def declare_kinds(kinds: ExecutionKinds) -> None:
     for marker in _INPUT_MARKERS:
         kinds.refuse(marker, f"{marker.spelling} declares an input of execute(), not a dependency")
     kinds.register(CALLER, CallerResolver())
-    kinds.register(ELEVABLE, ElevableResolver())

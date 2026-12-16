@@ -6,7 +6,7 @@ import time
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
-from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
+from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import ElevationFrame
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
@@ -356,8 +356,11 @@ DECISION = make(
 
 
 class AcmeElevating(UseCase[Any, list[str]]):
+    def __init__(self, editor: ElevableScope) -> None:
+        self.editor = editor
+
     async def execute(self, value: str) -> list[str]:
-        await ElevationFrame.current().elevate("editor", DECISION, at=BOUNDARY, catalog=CATALOG)
+        await self.editor.elevate(DECISION, at=BOUNDARY, catalog=CATALOG)
         return sorted(ElevationFrame.active_scopes())
 
 

@@ -28,6 +28,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope as DiScope
 from loom.core.errors import ScopeOwnershipError, StoresNotCommittedError, UndeclaredStoreWrite
 from loom.core.identity import Identity
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_binding
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.uow.coordinator import Committed, RolledBack
@@ -245,7 +246,7 @@ class TwoStores:
     default: ScopedDatabase
     audit: ScopedDatabase
 
-    def compose(self) -> Application:
+    def compose(self, installed: InstalledEntryPoints) -> Application:
         stores = {
             DEFAULT_STORE: store_section(self.default, notes.SCOPE_BINDINGS),
             AUDIT: store_section(self.audit, memos.SCOPE_BINDINGS),
@@ -255,7 +256,9 @@ class TwoStores:
                 "stores": {**stores, "settings": {"cursors": {"signing": "ephemeral"}}},
             }
         )
-        project = composition_project(ctx, app=AppConfig(name="two_stores_composed"))
+        project = composition_project(
+            ctx, app=AppConfig(name="two_stores_composed"), installed=installed
+        )
         adapter = Serving(notes.Note, memos.Memo, use_cases=_USE_CASES)
         return project.compose(WithOverrides(adapter, _sessions_module))
 
@@ -295,8 +298,10 @@ async def two_stores(notes_wiring: None, create_store: StoreFactory, tmp_path: P
 
 
 @pytest.fixture
-async def application(two_stores: TwoStores) -> AsyncIterator[Application]:
-    application = two_stores.compose()
+async def application(
+    two_stores: TwoStores, notes_installed: InstalledEntryPoints
+) -> AsyncIterator[Application]:
+    application = two_stores.compose(notes_installed)
     async with application.running():
         yield application
 

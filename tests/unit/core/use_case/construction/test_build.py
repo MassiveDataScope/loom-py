@@ -18,7 +18,7 @@ from loom.core.execution import ExecutionRequired, ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import ELEVABLE, ElevableResolver, declare_kinds
 from loom.core.use_case.markers import Caller, Elevable
 from loom.core.use_case.use_case import UseCase
 from loom.testing import make
@@ -118,7 +118,9 @@ class TestElevable:
 
     async def test_standalone_executor_builds_elevable_dependencies_with_its_factory(self) -> None:
         executor = UseCaseExecutor(UseCaseCompiler())
-        factory = UseCaseFactory(KernelRecipe.container())
+        container = KernelRecipe.container()
+        container.kinds.register(ELEVABLE, ElevableResolver(None))
+        factory = UseCaseFactory(container)
 
         assert await executor.run(EditScopes, factory=factory) == ("editor", "clerk")
 

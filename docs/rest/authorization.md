@@ -317,17 +317,18 @@ returns it:
 ledger = "ledger.authz:LedgerAuthz"
 ```
 
-{func}`~loom.core.authz.product.load_authz_product` returns the product, or `None` when
-none is registered; {func}`~loom.core.authz.product.register_authz_product` installs one
-for the process ahead of the entry point, which is what tests use.
-{func}`~loom.stores.sqlalchemy.rls.validate_elevations` raises `ConfigError` when
+{attr}`~loom.composition.project.Project.authz_product` loads the first entry once per
+project. Composition validates that product through its store elevation sink, when
+present, and gives each injected `ElevableScope` the same product. Tests can supply an entry with
+`InstalledEntryPoints.with_entries(...)` and pass the result to `Project.load(installed=...)`.
+{meth}`~loom.core.stores.elevation.ScopedElevationSink.validate_elevations` raises `ConfigError` when
 `elevations` names a scope that no compiled model declares, or one that is not elevable.
 It also raises `ElevableScopeInSeveralStores`
 (`ElevationErrorCode.ELEVABLE_SCOPE_IN_SEVERAL_STORES`) when a scope that is elevable, or
 named in `elevations`, is declared by two or more stores: an elevation must reach exactly
 one store. A shared scope that is never elevated stays allowed. The composition calls it
 at startup with the compiled scoped tables of every store whose `schema.mode` is
-`external` on Postgres, with or without a registered product: without one, only the
+`external` on Postgres, with or without a configured product: without one, only the
 one-store rule applies. It remains available for programmatic use.
 
 ## Elevating a write scope
@@ -375,7 +376,7 @@ elevation through another service, or the invocation forces read-only,
 |---|---|
 | `InvalidUse` | no use-case execution is running |
 | `ReadOnlyElevation` | the execution is read-only: elevable scopes are write-only; a read-only execution cannot write, and its per-call sessions would autocommit with the flag on |
-| `ConfigError` | no product is registered, or `scope` is not in `AuthzProduct.elevations` |
+| `ConfigError` | no product is configured, or `scope` is not in `AuthzProduct.elevations` |
 | `PermissionError` | the decision is denied, its grant's role is not in `catalog.roles_with(elevations[scope])`, or its grant's scope does not cover `at` |
 
 `catalog` defaults to `AuthzProduct.catalog`; a product with custom roles passes its

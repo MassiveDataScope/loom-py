@@ -53,6 +53,7 @@ from tests.integration.rls.conftest import (
     OWNER_SETTING,
     U1,
     U2,
+    NotesProduct,
     ScopedDatabase,
     StoreFactory,
     execute,
@@ -524,7 +525,7 @@ class TestTwoStores:
         assert before == {key: sum(map(len, SEEDS[key].values())) for key in STORES}
 
     async def _flags_after_elevating(
-        self, stores: Mapping[StoreKey, Store], elevated: StoreKey
+        self, stores: Mapping[StoreKey, Store], elevated: StoreKey, notes_product: NotesProduct
     ) -> Any:
         """Elevate ``editor`` with *elevated*'s wired sink once both stores' transactions began.
 
@@ -538,7 +539,7 @@ class TestTwoStores:
             for store in stores.values():
                 await _active(store).execute(OWNER)
             async with ElevationFrame.open(owns_transaction=True, sink=stores[elevated].sink):
-                await make(ElevableScope, scope="editor").elevate(
+                await make(ElevableScope, scope="editor", product=notes_product).elevate(
                     DECISION, at=Scope.from_segments(U1)
                 )
                 return {
@@ -547,7 +548,7 @@ class TestTwoStores:
                 }
 
     async def _provider_flag_after_elevating(
-        self, stores: Mapping[StoreKey, Store], elevated: StoreKey
+        self, stores: Mapping[StoreKey, Store], elevated: StoreKey, notes_product: NotesProduct
     ) -> str:
         """Elevate ``editor`` before *elevated*'s transaction begins; read its flag.
 
@@ -559,15 +560,19 @@ class TestTwoStores:
             scope.frame(Frame(elevated)),
             ElevationFrame.open(owns_transaction=True, sink=stores[elevated].sink),
         ):
-            await make(ElevableScope, scope="editor").elevate(DECISION, at=Scope.from_segments(U1))
+            await make(ElevableScope, scope="editor", product=notes_product).elevate(
+                DECISION, at=Scope.from_segments(U1)
+            )
             return str((await _active(stores[elevated]).execute(EDITOR_FLAG)).scalar_one())
 
     @pytest.mark.parametrize("elevated", STORES)
     async def test_an_elevation_flag_is_set_on_its_own_store_s_session_only(
-        self, two_servers: TwoServers, elevated: StoreKey
+        self, two_servers: TwoServers, elevated: StoreKey, notes_product: NotesProduct
     ) -> None:
         async with _started(two_servers.context()) as stores:
-            flags = await _as(U1, lambda: self._flags_after_elevating(stores, elevated))
+            flags = await _as(
+                U1, lambda: self._flags_after_elevating(stores, elevated, notes_product)
+            )
             residue = {key: await _residue(store) for key, store in stores.items()}
 
         assert flags == {elevated: "on", OTHER[elevated]: ""}
@@ -575,10 +580,12 @@ class TestTwoStores:
 
     @pytest.mark.parametrize("elevated", STORES)
     async def test_an_elevation_before_the_transaction_arrives_through_the_provider(
-        self, two_servers: TwoServers, elevated: StoreKey
+        self, two_servers: TwoServers, elevated: StoreKey, notes_product: NotesProduct
     ) -> None:
         async with _started(two_servers.context()) as stores:
-            flag = await _as(U1, lambda: self._provider_flag_after_elevating(stores, elevated))
+            flag = await _as(
+                U1, lambda: self._provider_flag_after_elevating(stores, elevated, notes_product)
+            )
 
         assert flag == "on"
 

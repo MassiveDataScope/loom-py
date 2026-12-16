@@ -7,6 +7,7 @@ from collections.abc import Iterable
 
 from loom.connections.aws import AwsClients
 from loom.core.authz.elevation import ElevationSink
+from loom.core.authz.product import AuthzProduct
 from loom.core.bootstrap.kernel import KERNEL_KEYS
 from loom.core.di.container import BindingKey
 from loom.core.observability.observability import Observability
@@ -21,6 +22,7 @@ _RESERVED: tuple[BindingKey, ...] = (
     StoreCatalog,
     RepositoryCatalog,
     ElevationSink,
+    AuthzProduct,
     AwsClients,
     *KERNEL_KEYS,
 )

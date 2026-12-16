@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from loom.core.authz.elevation import ElevationSink
+from loom.core.authz.product import AuthzProduct
 from loom.core.bootstrap.bootstrap import BootstrapError
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.errors import describe_key
@@ -32,7 +33,7 @@ from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.uow.coordinator import Coordinator
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.invoker import AppInvoker, ApplicationInvoker
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import ELEVABLE, ElevableResolver, declare_kinds
 from loom.core.use_case.registry import UseCaseRegistry
 
 _log = logging.getLogger(__name__)
@@ -277,6 +278,9 @@ class KernelRecipe:
             CompilationError: When a use case does not compile.
         """
         compiler, factory = self._install_use_cases(container)
+        container.kinds.register(
+            ELEVABLE, ElevableResolver(container.resolve_or_none(AuthzProduct))
+        )
         executor = UseCaseExecutor(
             compiler,
             coordinator=self.coordinator,

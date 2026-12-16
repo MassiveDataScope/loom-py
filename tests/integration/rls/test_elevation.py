@@ -23,6 +23,7 @@ from tests.integration.rls.conftest import (
     U1,
     BootstrapFactory,
     NestedObservation,
+    NotesProduct,
     application_for,
     seed_notes,
 )
@@ -32,7 +33,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("notes_wiring")]
 
 class TestElevationFlag:
     async def test_read_then_authorize_sets_the_flag_on_the_open_transaction_and_commit_ends_it(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, notes_product: NotesProduct
     ) -> None:
         database = await scoped_database(notes.SCHEMA)
         application = application_for(notes, database, tmp_path)
@@ -56,7 +57,7 @@ class TestElevationFlag:
                     assert (await session.execute(text("SELECT count(*) FROM notes"))).scalar() == 2
                     assert (await session.execute(text(FLAG))).scalar() == ""
 
-                    await make(ElevableScope, scope="editor").elevate(
+                    await make(ElevableScope, scope="editor", product=notes_product).elevate(
                         DECISION, at=Scope.from_segments(U1)
                     )
 
@@ -74,7 +75,7 @@ class TestElevationFlag:
             await manager.close()
 
     async def test_elevation_without_an_open_transaction_arrives_with_the_next_one(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, scoped_database: BootstrapFactory, tmp_path: Path, notes_product: NotesProduct
     ) -> None:
         database = await scoped_database("notes_later")
         application = application_for(notes, database, tmp_path, schema="notes_later")
@@ -90,7 +91,7 @@ class TestElevationFlag:
         identity = set_identity(make(Identity, subject=U1))
         try:
             async with ElevationFrame.open(owns_transaction=True, sink=sink_for(manager, "editor")):
-                await make(ElevableScope, scope="editor").elevate(
+                await make(ElevableScope, scope="editor", product=notes_product).elevate(
                     DECISION, at=Scope.from_segments(U1)
                 )
                 async with manager.session() as session:

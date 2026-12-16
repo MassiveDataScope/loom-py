@@ -26,6 +26,7 @@ import yaml
 from loom.composition import Application, Project
 from loom.core.errors import NestedElevation, NestedIdentityMismatch, UndeclaredStoreWrite
 from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.use_case.invoker import AppInvoker
 from loom.http.fastapi.runtime import FastAPIRuntime
 from tests.integration.agnosticism import notes
@@ -63,14 +64,18 @@ def _config(tmp_path: Path, schema: str) -> str:
 
 
 @pytest.fixture
-async def composed(scoped_database: BootstrapFactory, tmp_path: Path) -> AsyncIterator[Application]:
+async def composed(
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_installed: InstalledEntryPoints
+) -> AsyncIterator[Application]:
     """The composed application, running against a fresh seeded schema."""
     schema = f"notes_ident_{secrets.token_hex(3)}"
     database = await scoped_database(schema)
     application = application_for(notes, database, tmp_path, schema=schema)
     await application.create_tables(database.migrator)
     await seed_notes(database.bypass)
-    running = Project.load(_config(tmp_path, schema), environment="test").compose(FastAPIRuntime())
+    running = Project.load(
+        _config(tmp_path, schema), environment="test", installed=notes_installed
+    ).compose(FastAPIRuntime())
     async with running.running():
         yield running
 

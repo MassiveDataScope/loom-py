@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Unpack
 
 import pytest
 
+from loom.core.authz import ElevableScope
 from loom.core.checks import UNSCOPED, CheckRun, CheckScope, DeployReport
 from loom.core.config import ConfigContext
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -67,15 +68,15 @@ def unreadable_config(request: pytest.FixtureRequest, tmp_path: Path) -> Iterato
 
 
 @pytest.fixture
-def elevation_product() -> Iterator[Product]:
-    """Register the permissions mapped by the unit elevation scenarios."""
-    from loom.core.authz.product import clear_authz_product, register_authz_product
+def elevation_product() -> Product:
+    """The permissions mapped by the unit elevation scenarios."""
     from tests.helpers.elevation import Product
     from tests.unit.core.authz._elevation_doubles import CATALOG, WRITE
 
-    product = make(Product, catalog=CATALOG, elevations={"editor": WRITE}, delegate=WRITE)
-    register_authz_product(product)
-    try:
-        yield product
-    finally:
-        clear_authz_product()
+    return make(Product, catalog=CATALOG, elevations={"editor": WRITE}, delegate=WRITE)
+
+
+@pytest.fixture
+def editor_scope(elevation_product: Product) -> ElevableScope:
+    """An editor scope resolved with the unit tests' authorization product."""
+    return make(ElevableScope, scope="editor", product=elevation_product)

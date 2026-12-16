@@ -443,15 +443,16 @@ standard SQLAlchemy backend:
 - exposes {class}`~loom.stores.sqlalchemy.rls.SQLAlchemyStoreElevation` as the
   store's `elevation`, which sets and clears flags on that store's transaction only.
 
-The composition then validates the registered product's `elevations` against every such
-store with {func}`~loom.stores.sqlalchemy.rls.validate_elevations`, and registers
+With any such stores, composition validates the product's `elevations` against their
+compiled scopes using
+{meth}`~loom.core.stores.elevation.ScopedElevationSink.validate_elevations`. It registers
 one {class}`~loom.core.stores.elevation.ScopedElevationSink` over them as the
 `ElevationSink`, which the kernel hands to the executor.
 
-A kernel built by hand registers an `ElevationSink` through one of its `modules`, for
-example `ScopedElevationSink({DEFAULT_STORE: SQLAlchemyStoreElevation(manager)},
-{DEFAULT_STORE: frozenset({"editor"})})`. In `create_all` mode, or on another dialect, the
-backend installs none of this.
+For a kernel built by hand, a module registers the product under `AuthzProduct` and
+the sink under `ElevationSink`. Pass the same product to
+`ScopedElevationSink({DEFAULT_STORE: SQLAlchemyStoreElevation(manager)}, product)`.
+In `create_all` mode, or on another dialect, the backend supplies no sink.
 
 The provider never returns `None`. In every outer transaction it emits every declared
 key: the value or `''` for each scope, `'on'` or `''` for each elevation flag. A residue on
@@ -1674,14 +1675,16 @@ unmarked table pays nothing.
 - **Removed users.** Removing a user from `database_users` revokes what it held but
   leaves its role in place; see
   [Adding users and upgrading loom](#adding-users-and-upgrading-loom).
-- **Process-wide registries.** Scope sources and the authorization product are
-  registered per process, not per application.
+- **Process-wide scope sources.** Scope sources are registered per process.
+  Each application gets its own authorization product from its project's
+  `loom.authz` entry point.
 - **Elevation inputs.** {meth}`~loom.core.authz.ElevableScope.elevate` trusts the
   `catalog=` it receives and does not
   check the decision's subject or expiry; the product evaluates the decision for
   the current identity just before elevating.
-- **Test aids.** `register_authz_product` and `clear_authz_product` exist for tests;
-  production code publishes the product through the `loom.authz` entry point.
+- **Test aids.** Supply the application's `loom.authz` entry point with
+  `InstalledEntryPoints.with_entries(...)` and pass the result to
+  `Project.load(installed=...)`.
 - **`database.schema` as a string.** loom 2.11 ignored a scalar `database.schema`;
   from 2.12 the key is a section, so a string value fails at startup with a
   `ConfigError`. Move a schema name to `database.schema.name`.

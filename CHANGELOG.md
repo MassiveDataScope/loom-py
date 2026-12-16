@@ -4,6 +4,16 @@
 
 ## 💥 Breaking
 
+- **authz:** Composition loads the `loom.authz` entry once per project and injects
+  the validated product into every `ElevableScope`. Composition reserves the
+  `AuthzProduct` container key. The process-wide
+  `register_authz_product`, `clear_authz_product`, `load_authz_product`, and
+  `require_authz_product` functions are removed. Tests can supply an entry
+  through `Project.load(installed=...)`. Store validation moves to
+  `ScopedElevationSink.validate_elevations`. Register services with an `Elevable`
+  dependency during installer callbacks and resolve them after kernel installation,
+  when the resolver is bound.
+
 - **authz:** Declare each write scope a use case may elevate with
   `clerk: ElevableScope = Elevable("clerk")` in the constructor, then call
   `clerk.elevate(decision, at=at)`. An `Elevable` declaration in `execute()`
@@ -11,7 +21,7 @@
   removed `loom.stores.sqlalchemy.rls.elevate` and `elevate_scope` functions.
   `ElevationFrame` is internal to loom. The legacy frame helpers
   `elevation_scope`, `elevated_scopes`, and `in_execution_frame` are removed.
-  Elevation takes the permission from the registered product's `elevations`
+  Elevation takes the permission from the configured product's `elevations`
   mapping and no longer accepts `permission=`. A read-only use case declaring
   `Elevable` directly in its constructor raises `DependencyGraphError` at
   startup. A read-only execution and

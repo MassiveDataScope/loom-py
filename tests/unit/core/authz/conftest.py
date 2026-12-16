@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
 import pytest
 
 from loom.core.authz import CompositionRules, Permission
-from loom.core.authz.product import clear_authz_product
 from loom.testing import make
 from tests.helpers.elevation import Product
 from tests.unit.core.authz._elevation_doubles import WRITE
@@ -31,11 +28,3 @@ def composition_rules() -> CompositionRules:
             make(Permission, name=name) for name in ("catalog.read", "query.run", "etl.operate")
         ),
     )
-
-
-@pytest.fixture
-def no_authz_product() -> Iterator[None]:
-    """Isolate cases that control authorization product registration."""
-    clear_authz_product()
-    yield
-    clear_authz_product()

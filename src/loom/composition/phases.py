@@ -23,6 +23,7 @@ from loom.composition.errors import ReservedBindingError
 from loom.composition.recipe import Recipe
 from loom.connections.aws import AwsClients
 from loom.core.authz.elevation import ElevationSink
+from loom.core.authz.product import AuthzProduct
 from loom.core.bootstrap import BootstrapError, Kernel
 from loom.core.bootstrap.kernel import KernelRecipe, seeded_container
 from loom.core.cache.wiring import CacheGateways, cache_module_for
@@ -347,7 +348,8 @@ class Composition:
         configure_delegation(
             ctx.positive_seconds("identity.max_delegation_seconds", DEFAULT_MAX_DELEGATION_SECONDS)
         )
-        sink = ScopedElevationSink.from_wirings(stores.wirings)
+        product = project.authz_product
+        sink = ScopedElevationSink.from_wirings(stores.wirings, product)
         factories = stores.factories
         coordinator = (
             OrderedCommits(
@@ -381,6 +383,8 @@ class Composition:
             cache(container)
             if sink is not None:
                 container.register_instance(ElevationSink, sink)
+            if product is not None:
+                container.register_instance(AuthzProduct, product)
             kernel = KernelRecipe(
                 recipe.discovered.compilables,
                 execution_observer=execution_observer,

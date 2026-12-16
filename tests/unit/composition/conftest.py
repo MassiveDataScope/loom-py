@@ -588,3 +588,8 @@ def audit_project(tmp_path: Path) -> Project:
     return composition_project(
         ConfigContext.from_dict({"stores": stores}), app=make(AppConfig, name="audit")
     )
+
+
+@pytest.fixture
+def authz_project(fixture_project: ProjectFactory, installed: InstalledEntryPoints) -> Project:
+    return Project.load(fixture_project(), environment="test", installed=installed)

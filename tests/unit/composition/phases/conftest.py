@@ -11,6 +11,7 @@ import pytest
 from aiocache import caches
 
 from loom.composition import Application, Project, Recipe, Runtime
+from loom.core.authz.product import ENTRY_POINT_GROUP
 from loom.core.config import ConfigContext
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.graph import DependencyGraph, GraphAnalysis
@@ -28,6 +29,7 @@ from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.testing import make
 from loom.testing.overrides import Override
 from tests.helpers.composition import Serving, composition_project
+from tests.helpers.elevation import Product
 from tests.helpers.installed import LoadedEntryPoint
 from tests.unit.composition.phases import components
 from tests.unit.composition.phases.components import AcmeJob, AcmePing, AcmeRecord
@@ -310,8 +312,11 @@ def store_elevation() -> RecordingStoreElevation:
 
 
 @pytest.fixture
-def elevation_project(project: Project, store_elevation: RecordingStoreElevation) -> Project:
+def elevation_project(
+    project: Project, store_elevation: RecordingStoreElevation, elevation_product: Product
+) -> Project:
     entry = LoadedEntryPoint(
         "sqlalchemy", PLUGIN_ENTRY_POINT_GROUP, partial(ElevatingStorePlugin, store_elevation)
     )
-    return replace(project, installed=project.installed.with_entries(entry))
+    product = LoadedEntryPoint("product", ENTRY_POINT_GROUP, elevation_product)
+    return replace(project, installed=project.installed.with_entries(entry, product))
