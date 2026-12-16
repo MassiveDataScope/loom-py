@@ -7,7 +7,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.elevation import elevate_scope, elevated_scopes
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope as DiScope
@@ -34,6 +34,7 @@ from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.kinds import declare_kinds
 from loom.core.use_case.markers import Agent, Caller, Exists, Input, Load, LoadById, Mcp, OnMissing
 from loom.core.use_case.use_case import UseCase
+from loom.testing import make
 
 from ...uow._coordinator_fakes import Ledger, NonTransactionalStore, PhasedStore
 from .._lifecycle_doubles import Body, Run
@@ -349,13 +350,15 @@ class AcmeAudited(Run):
 WRITE = Permission("rows.write")
 CATALOG = RoleCatalog((WRITE,), (Role("editor", (WRITE,)),))
 BOUNDARY = Scope.from_segments("b1")
-DECISION = Decision(allowed=True, grant=Grant(subject="ana", role="editor", scope=BOUNDARY))
+DECISION = make(
+    Decision, is_allowed=True, grant=make(Grant, subject="ana", role="editor", scope=BOUNDARY)
+)
 
 
 class AcmeElevating(UseCase[Any, list[str]]):
     async def execute(self, value: str) -> list[str]:
-        await elevate_scope("editor", DECISION, at=BOUNDARY, permission=WRITE, catalog=CATALOG)
-        return sorted(elevated_scopes())
+        await ElevationFrame.current().elevate("editor", DECISION, at=BOUNDARY, catalog=CATALOG)
+        return sorted(ElevationFrame.active_scopes())
 
 
 class AcmeSeesElevation(PhasedStore):
@@ -370,11 +373,11 @@ class AcmeSeesElevation(PhasedStore):
         self.seen: dict[str, list[str]] = {}
 
     async def flush(self) -> None:
-        self.seen["flush"] = sorted(elevated_scopes())
+        self.seen["flush"] = sorted(ElevationFrame.active_scopes())
         await super().flush()
 
     async def commit(self) -> None:
-        self.seen["commit"] = sorted(elevated_scopes())
+        self.seen["commit"] = sorted(ElevationFrame.active_scopes())
         await super().commit()
 
 

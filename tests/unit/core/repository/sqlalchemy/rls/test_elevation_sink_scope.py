@@ -16,12 +16,13 @@ from typing import Any, ClassVar
 import pytest
 
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.elevation import elevate_scope, elevation_scope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import OrderedCommits, PhysicalStore
 from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import SessionManagerAt
 
@@ -97,6 +98,54 @@ class _PhasedUnitOfWork:
     async def __aexit__(self, *exc: object) -> None:
         return None
 
+    async def nested_elevation(self, *, hold: bool = False) -> None:
+        """An outer execution owning the transaction, and a nested one that elevates ``editor``.
+
+        With ``hold`` the nested execution waits, to be cancelled, before it returns.
+        """
+        decision = make(
+            Decision,
+            is_allowed=True,
+            grant=make(Grant, subject="ana", role="editor", scope=BOUNDARY),
+        )
+        sink = sink_for(self.owner, "editor")
+        unit_of_work: Any = self
+        coordinator = OrderedCommits({DEFAULT_STORE: _Given(unit_of_work)})
+        async with (
+            ElevationFrame.open(owns_transaction=True, sink=sink),
+            InvocationScope.open(coordinator) as scope,
+            scope.frame(Frame(DEFAULT_STORE)),
+            ElevationFrame.open(owns_transaction=False, sink=sink),
+        ):
+            await ElevationFrame.current().elevate("editor", decision, at=BOUNDARY, catalog=CATALOG)
+            if hold:
+                self.session.elevated.set()
+                await asyncio.sleep(10)
+
+    async def cancelled_twice_while_clearing(self) -> tuple[bool, list[Mapping[str, str]]]:
+        """Cancel the execution, then again while its flag is being cleared; release the clearing.
+
+        Returns:
+            Whether the execution was still unwinding before the release, and the
+            settings recorded by then.
+        """
+        task = asyncio.create_task(self.nested_elevation(hold=True))
+        async with asyncio.timeout(1):
+            await self.session.elevated.wait()
+        task.cancel()
+        async with asyncio.timeout(1):
+            await self.session.clearing.wait()
+        task.cancel()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        unwinding = not task.done()
+        seen = list(self.session.settings)
+        assert self.session.release is not None
+        self.session.release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return unwinding, seen
+
 
 @dataclass(frozen=True)
 class _Given:
@@ -111,80 +160,29 @@ def manager(session_manager_at: SessionManagerAt) -> SessionManager:
     return session_manager_at()
 
 
-def _decision() -> Decision:
-    return Decision(allowed=True, grant=Grant(subject="ana", role="editor", scope=BOUNDARY))
-
-
-async def _nested_elevation(
-    manager: SessionManager, session: _RecordingSession, *, hold: bool = False
-) -> None:
-    """An outer execution owning the transaction, and a nested one that elevates ``editor``.
-
-    With ``hold`` the nested execution waits, to be cancelled, before it returns.
-    """
-    sink = sink_for(manager, "editor")
-    unit_of_work: Any = _PhasedUnitOfWork(manager, session)
-    coordinator = OrderedCommits({DEFAULT_STORE: _Given(unit_of_work)})
-    async with (
-        elevation_scope(owns_transaction=True, sink=sink),
-        InvocationScope.open(coordinator) as scope,
-        scope.frame(Frame(DEFAULT_STORE)),
-        elevation_scope(owns_transaction=False, sink=sink),
-    ):
-        await elevate_scope("editor", _decision(), at=BOUNDARY, permission=WRITE, catalog=CATALOG)
-        if hold:
-            session.elevated.set()
-            await asyncio.sleep(10)
-
-
+@pytest.mark.usefixtures("elevation_product")
 class TestClosingANestedFrame:
     async def test_it_clears_the_flag_on_the_owner_s_session(self, manager: SessionManager) -> None:
         session = _RecordingSession()
 
-        await _nested_elevation(manager, session)
+        await _PhasedUnitOfWork(manager, session).nested_elevation()
 
         assert session.settings == [ON, CLEARED]
 
     async def test_it_never_invalidates_the_owner_s_session(self, manager: SessionManager) -> None:
         session = _RecordingSession()
 
-        await _nested_elevation(manager, session)
+        await _PhasedUnitOfWork(manager, session).nested_elevation()
 
         assert session.invalidated == 0
 
 
-async def _cancelled_twice_while_clearing(
-    manager: SessionManager, session: _RecordingSession
-) -> tuple[bool, list[Mapping[str, str]]]:
-    """Cancel the execution, then again while its flag is being cleared; release the clearing.
-
-    Returns:
-        Whether the execution was still unwinding before the release, and the
-        settings recorded by then.
-    """
-    task = asyncio.create_task(_nested_elevation(manager, session, hold=True))
-    async with asyncio.timeout(1):
-        await session.elevated.wait()
-    task.cancel()
-    async with asyncio.timeout(1):
-        await session.clearing.wait()
-    task.cancel()
-    for _ in range(5):
-        await asyncio.sleep(0)
-    unwinding = not task.done()
-    seen = list(session.settings)
-    assert session.release is not None
-    session.release.set()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    return unwinding, seen
-
-
+@pytest.mark.usefixtures("elevation_product")
 class TestASecondCancellationWhileClearing:
     async def test_the_execution_waits_for_the_clearing(self, manager: SessionManager) -> None:
         session = _RecordingSession(release=asyncio.Event())
 
-        unwinding, _ = await _cancelled_twice_while_clearing(manager, session)
+        unwinding, _ = await _PhasedUnitOfWork(manager, session).cancelled_twice_while_clearing()
 
         assert unwinding is True
 
@@ -193,22 +191,23 @@ class TestASecondCancellationWhileClearing:
     ) -> None:
         session = _RecordingSession(release=asyncio.Event())
 
-        _, seen = await _cancelled_twice_while_clearing(manager, session)
+        _, seen = await _PhasedUnitOfWork(manager, session).cancelled_twice_while_clearing()
 
         assert seen == [ON]
 
     async def test_the_flag_is_cleared_once_it_ends(self, manager: SessionManager) -> None:
         session = _RecordingSession(release=asyncio.Event())
 
-        await _cancelled_twice_while_clearing(manager, session)
+        await _PhasedUnitOfWork(manager, session).cancelled_twice_while_clearing()
 
         assert session.settings == [ON, CLEARED]
 
 
+@pytest.mark.usefixtures("elevation_product")
 class TestAClearingThatFailsWhileCancelled:
     async def test_the_session_is_invalidated(self, manager: SessionManager) -> None:
         session = _RecordingSession(release=asyncio.Event(), fail_clearing=True)
 
-        await _cancelled_twice_while_clearing(manager, session)
+        await _PhasedUnitOfWork(manager, session).cancelled_twice_while_clearing()
 
         assert session.invalidated == 1

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from loom.composition import Project
 from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap.kernel import Kernel
@@ -26,6 +28,7 @@ class AcmeSinkUser:
         container.register(cls, cls, scope=Scope.APPLICATION)
 
 
+@pytest.mark.usefixtures("elevation_product")
 class TestElevationSink:
     async def _executing_sink(self, kernel: Kernel) -> object:
         with CallCounter(ScopedElevationSink.set_flag.__code__) as calls:

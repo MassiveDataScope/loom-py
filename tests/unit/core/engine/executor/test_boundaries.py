@@ -18,7 +18,7 @@ from typing import Any, cast
 
 import pytest
 
-from loom.core.authz.elevation import elevated_scopes
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.events import EventKind
 from loom.core.engine.executor import UseCaseExecutor
@@ -42,6 +42,7 @@ from loom.core.stores.uow.coordinator import (
 from loom.core.stores.uow.scope import InvocationScope, current_scope
 from loom.core.use_case import Joined, UseCase
 from loom.core.use_case.errors import JoinedAutocommitStore
+from loom.testing import make
 
 from ...authz._elevation_doubles import FakeSink
 from ...uow._coordinator_fakes import (
@@ -824,11 +825,12 @@ class TestWithoutAUnitOfWork:
         assert raised.value.committed is False
 
 
+@pytest.mark.usefixtures("elevation_product")
 class TestElevationFrame:
     """Each execution runs in an elevation frame that wraps its flush and commit."""
 
     async def test_an_execution_runs_inside_a_frame_that_closes_with_it(self) -> None:
-        sink = FakeSink(open=True)
+        sink = make(FakeSink, is_open=True)
         executor = UseCaseExecutor(
             UseCaseCompiler(),
             coordinator=OrderedCommits({DEFAULT_STORE: StubUnitOfWorkFactory(Log())}),
@@ -838,8 +840,8 @@ class TestElevationFrame:
         result = await executor.execute(AcmeElevating(), params={"value": "x"})  # type: ignore[arg-type]
 
         assert result == ["editor"]
-        assert sink.set == ["editor"]
-        assert elevated_scopes() == frozenset()
+        assert sink.flagged == ["editor"]
+        assert ElevationFrame.active_scopes() == frozenset()
 
     async def test_without_a_sink_the_frame_still_exists_and_elevation_waits_for_the_provider(
         self,
@@ -849,7 +851,7 @@ class TestElevationFrame:
         result = await executor.execute(AcmeElevating(), params={"value": "x"})  # type: ignore[arg-type]
 
         assert result == ["editor"]
-        assert elevated_scopes() == frozenset()
+        assert ElevationFrame.active_scopes() == frozenset()
 
     @pytest.mark.parametrize(
         "phase",

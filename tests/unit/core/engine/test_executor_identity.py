@@ -10,7 +10,7 @@ from typing import Any, ClassVar, cast
 import pytest
 
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.elevation import ReadOnlyElevation, elevate_scope, elevated_scopes
+from loom.core.authz.elevation import ElevationFrame, ReadOnlyElevation
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.observation import UseCaseEvent
@@ -29,6 +29,7 @@ from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.invoker import AppInvoker
 from loom.core.use_case.registry import UseCaseRegistry
+from loom.testing import make
 from tests.helpers.delegation import acting_as
 from tests.helpers.jobs import InlineServiceFixture
 from tests.helpers.loggers import CapturedLog
@@ -40,7 +41,9 @@ BOB = Identity(subject="bob", mechanism="test")
 WRITE = Permission("rows.write")
 CATALOG = RoleCatalog((WRITE,), (Role("editor", (WRITE,)),))
 BOUNDARY = Scope.from_segments("b1")
-DECISION = Decision(allowed=True, grant=Grant(subject="ana", role="editor", scope=BOUNDARY))
+DECISION = make(
+    Decision, is_allowed=True, grant=make(Grant, subject="ana", role="editor", scope=BOUNDARY)
+)
 REFUSED_JOIN = "Child would join the open unit of work as another identity"
 
 
@@ -75,7 +78,7 @@ class _Factory:
 
 
 async def _elevate() -> None:
-    await elevate_scope("editor", DECISION, at=BOUNDARY, permission=WRITE, catalog=CATALOG)
+    await ElevationFrame.current().elevate("editor", DECISION, at=BOUNDARY, catalog=CATALOG)
 
 
 async def _whoami() -> Identity:
@@ -92,7 +95,7 @@ async def _caught(call: Body) -> BaseException | None:
 
 @pytest.fixture
 def sink() -> FakeSink:
-    return FakeSink(open=True)
+    return make(FakeSink, is_open=True)
 
 
 @pytest.fixture
@@ -307,6 +310,7 @@ class TestNestedIdentity:
         assert await executor.execute(Parent(body), identity=ANA) == [BOB]
 
 
+@pytest.mark.usefixtures("elevation_product")
 class TestNestedElevation:
     """No execution nests under one that elevated a scope."""
 
@@ -358,16 +362,16 @@ class TestNestedElevation:
     ) -> None:
         async def elevating() -> frozenset[str]:
             await _elevate()
-            return elevated_scopes()
+            return ElevationFrame.active_scopes()
 
         call = _child_call(executor, Child(elevating), None)
 
         async def body() -> tuple[frozenset[str], frozenset[str]]:
-            return await call(), elevated_scopes()
+            return await call(), ElevationFrame.active_scopes()
 
         inner, after = await executor.execute(Parent(body))
 
-        assert (inner, after, sink.cleared) == ({"editor"}, frozenset(), [{"editor"}])
+        assert (inner, after, sink.cleared_batches) == ({"editor"}, frozenset(), [{"editor"}])
 
     @pytest.mark.parametrize("nested", [True, False], ids=["nested", "top-level"])
     async def test_a_read_only_execution_cannot_elevate(
@@ -379,4 +383,4 @@ class TestNestedElevation:
         with pytest.raises(ReadOnlyElevation, match="'editor'"):
             await executor.execute(run)
 
-        assert sink.set == []
+        assert sink.flagged == []

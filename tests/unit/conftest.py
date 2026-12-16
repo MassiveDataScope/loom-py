@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Unpack
+from typing import TYPE_CHECKING, Unpack
 
 import pytest
 
@@ -13,6 +13,9 @@ from loom.core.config import ConfigContext
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.testing import make
 from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory, DeployRunOverrides
+
+if TYPE_CHECKING:
+    from tests.helpers.elevation import Product
 
 
 @pytest.fixture
@@ -61,3 +64,18 @@ def unreadable_config(request: pytest.FixtureRequest, tmp_path: Path) -> Iterato
         yield config
     finally:
         locked.chmod(original_mode)
+
+
+@pytest.fixture
+def elevation_product() -> Iterator[Product]:
+    """Register the permissions mapped by the unit elevation scenarios."""
+    from loom.core.authz.product import clear_authz_product, register_authz_product
+    from tests.helpers.elevation import Product
+    from tests.unit.core.authz._elevation_doubles import CATALOG, WRITE
+
+    product = make(Product, catalog=CATALOG, elevations={"editor": WRITE}, delegate=WRITE)
+    register_authz_product(product)
+    try:
+        yield product
+    finally:
+        clear_authz_product()

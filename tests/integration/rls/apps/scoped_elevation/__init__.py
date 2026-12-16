@@ -8,16 +8,19 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.authz import Decision, Grant, Scope
-from loom.core.authz.elevation import elevated_scopes
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy.rls import elevate
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import FLAG, U1
 
-DECISION = Decision(
-    allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
+DECISION = make(
+    Decision,
+    is_allowed=True,
+    grant=make(Grant, subject=U1, role="admin", scope=Scope.from_segments(U1)),
 )
 _INSERT = f"INSERT INTO notes (owner_id, editor, body) VALUES ('{U1}', 'ana', 'outer')"
 FLAGS: list[str] = []
@@ -67,4 +70,4 @@ class ElevateFromGatherChild(UseCase[notes.Note, tuple[object, frozenset[str], s
         elevation = elevate("editor", DECISION, at=Scope.from_segments(U1))
         (refused,) = await asyncio.gather(elevation, return_exceptions=True)
         flag = (await _session(self._session_manager).execute(text(FLAG))).scalar_one()
-        return refused, elevated_scopes(), flag
+        return refused, ElevationFrame.active_scopes(), flag
