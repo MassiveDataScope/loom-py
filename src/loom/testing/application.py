@@ -1,0 +1,190 @@
+"""A test application composed the way production composes, on a fresh SQLite file per run."""
+
+from __future__ import annotations
+
+import base64
+import copy
+import secrets
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, ClassVar, Final
+
+from loom.composition.application import Application
+from loom.composition.project import Project
+from loom.composition.recipe import Recipe
+from loom.core.config import ConfigContext
+from loom.core.config.application import AppConfig
+from loom.core.discovery.base import AppComponents
+from loom.core.environment import Environment
+from loom.core.errors import InvalidUse
+from loom.core.observability.config import ObservabilityConfig
+from loom.core.observability.observability import Observability
+from loom.core.plugins.entrypoints import InstalledEntryPoints
+from loom.core.stores.profile import SERVER_PROFILE
+from loom.testing.data import make
+
+_OWNED_STORE_KEYS: Final = frozenset({"backend", "url"})
+_CURSOR_KEY_BYTES: Final = 32
+
+
+@dataclass(frozen=True, slots=True)
+class _Seed:
+    model: type[Any]
+    fields: Mapping[str, Any]
+
+    def row(self) -> Any:
+        return make(self.model, **self.fields)
+
+
+@dataclass(frozen=True, slots=True, init=False)
+class TestApp:
+    """The application a test runs: the classes it composes and the rows it starts with.
+
+    Declare it once and open it per test with :meth:`running`, which composes the
+    real application through :meth:`Project.compose`, starts it on a fresh SQLite
+    file and creates the seed rows through the real repositories. Every run
+    starts from exactly the seed, so what one test writes no other test sees.
+    Each ``with_`` method returns a modified copy; the original is unchanged.
+
+    Example::
+
+        SHOP = TestApp(TagProduct).with_seed(Category, id=1, name="tools")
+
+        @pytest.fixture
+        async def app(tmp_path):
+            async with SHOP.running(tmp_path) as app:
+                yield app
+
+    Args:
+        *classes: Models, use cases and jobs, grouped as discovery groups them.
+    """
+
+    __test__: ClassVar[bool] = False
+
+    classes: tuple[type[Any], ...]
+    seeds: tuple[_Seed, ...]
+    store_config: Mapping[str, Any]
+    installed: InstalledEntryPoints
+
+    def __init__(self, *classes: type[Any]) -> None:
+        object.__setattr__(self, "classes", tuple(dict.fromkeys(classes)))
+        object.__setattr__(self, "seeds", ())
+        object.__setattr__(self, "store_config", MappingProxyType({}))
+        object.__setattr__(self, "installed", InstalledEntryPoints.read())
+
+    def with_seed(self, model: type[Any], **fields: Any) -> TestApp:
+        """Return a copy that also starts with one row of *model*.
+
+        The row is built with :func:`~loom.testing.make` from *fields*, so only
+        the fields that matter are given; rows are created in the order they are
+        declared, parents of a foreign key first. *model* is composed too.
+        """
+        seed = _Seed(model, MappingProxyType(copy.deepcopy(fields)))
+        return self._with(classes=(*self.classes, model), seeds=(*self.seeds, seed))
+
+    def with_components(self, *classes: type[Any]) -> TestApp:
+        """Return a copy that also composes *classes*."""
+        return self._with(classes=(*self.classes, *classes))
+
+    def with_store_config(self, **settings: Any) -> TestApp:
+        """Return a copy whose store section also holds *settings*, such as ``schema``.
+
+        Raises:
+            InvalidUse: When *settings* names ``backend`` or ``url``, which the
+                test application owns.
+        """
+        owned = sorted(_OWNED_STORE_KEYS & settings.keys())
+        if owned:
+            raise InvalidUse(f"TestApp owns the store's {', '.join(owned)}; set other keys")
+        merged = {**self.store_config, **copy.deepcopy(settings)}
+        return self._with(store_config=MappingProxyType(merged))
+
+    @asynccontextmanager
+    async def running(self, directory: Path) -> AsyncIterator[Application]:
+        """Compose and start the application in *directory*, seed it, and yield it.
+
+        Args:
+            directory: Where the database and its cursor key live; pytest's
+                ``tmp_path``. Each run takes files of its own there.
+
+        Raises:
+            Exception: What composition, start-up or a seed row raised, with a
+                note naming the classes this application composes. What the
+                test body raises passes through unchanged.
+        """
+        workspace = Path(directory) / f"loom-test-app-{secrets.token_hex(4)}"
+        workspace.mkdir()
+        async with AsyncExitStack() as stack:
+            try:
+                application = self._project(workspace).compose(self)
+                running = await stack.enter_async_context(application.running())
+                for seed in self.seeds:
+                    await running.repositories[seed.model].create(seed.row())
+            except Exception as exc:
+                composed = ", ".join(cls.__qualname__ for cls in self.classes)
+                exc.add_note(f"TestApp composing {composed} did not start")
+                raise
+            yield running
+
+    def recipe(self, project: Project) -> Recipe:
+        """Compose exactly the declared classes, as a server would."""
+        del project
+        return Recipe(profile=SERVER_PROFILE, discovered=AppComponents.from_classes(self.classes))
+
+    def mount(self, application: Application) -> Application:
+        """Serve no transport: tests reach the application directly."""
+        return application
+
+    def _with(
+        self,
+        *,
+        classes: tuple[type[Any], ...] | None = None,
+        seeds: tuple[_Seed, ...] | None = None,
+        store_config: Mapping[str, Any] | None = None,
+    ) -> TestApp:
+        copied = object.__new__(TestApp)
+        object.__setattr__(
+            copied, "classes", self.classes if classes is None else tuple(dict.fromkeys(classes))
+        )
+        object.__setattr__(copied, "seeds", self.seeds if seeds is None else seeds)
+        object.__setattr__(
+            copied, "store_config", self.store_config if store_config is None else store_config
+        )
+        object.__setattr__(copied, "installed", self.installed)
+        return copied
+
+    def _project(self, workspace: Path) -> Project:
+        key = workspace / "cursor.key"
+        key.write_text(base64.b64encode(secrets.token_bytes(_CURSOR_KEY_BYTES)).decode())
+        config = ConfigContext.from_dict(
+            {
+                "app": {"name": "test-app", "job_service": "inline"},
+                "stores": {
+                    "default": {
+                        **self.store_config,
+                        "backend": "sqlalchemy",
+                        "url": f"sqlite+aiosqlite:///{workspace / 'app.sqlite'}",
+                    },
+                    "settings": {
+                        "cursors": {
+                            "signing": "signed",
+                            "current_key_id": "test",
+                            "keys": {"test": {"path": str(key)}},
+                        }
+                    },
+                },
+            }
+        )
+        return Project(
+            config=config,
+            environment=Environment.TEST,
+            code_path=workspace,
+            config_root=workspace,
+            app=config.section("app", AppConfig),
+            observability=Observability.noop(),
+            observability_config=ObservabilityConfig(),
+            installed=self.installed,
+        )
