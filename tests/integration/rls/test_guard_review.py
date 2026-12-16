@@ -71,13 +71,11 @@ async def _state(url: str, *statements: str) -> str:
     return "none"
 
 
-async def _drop_event_triggers(url: str, *schemas: str) -> None:
-    await make(UserConnection, url=url).execute(
-        *(
-            f"DROP EVENT TRIGGER IF EXISTS loom_guard_{schema}{suffix}"
-            for schema in schemas
-            for suffix in ("_ddl", "_drop")
-        ),
+def _event_trigger_drops(*schemas: str) -> tuple[str, ...]:
+    return tuple(
+        f"DROP EVENT TRIGGER IF EXISTS loom_guard_{schema}{suffix}"
+        for schema in schemas
+        for suffix in ("_ddl", "_drop")
     )
 
 
@@ -242,7 +240,7 @@ class TestGuardReview:
             verified = await _verify_checks(admin, application)
             started = await _startup_checks(check_store, database.write, application)
         finally:
-            await _drop_event_triggers(admin, schema)
+            await make(UserConnection, url=admin).execute(*_event_trigger_drops(schema))
 
         assert {"assertion", "registry"} <= verified
         assert "table.policies" in started
@@ -302,7 +300,7 @@ class TestGuardReview:
                 f"GRANT SELECT ON {b}.other TO {b}_readers",
             )
         finally:
-            await _drop_event_triggers(broken.superuser, a)
+            await make(UserConnection, url=broken.superuser).execute(*_event_trigger_drops(a))
 
         assert created == "none"
         assert granted == "LG002"
@@ -344,7 +342,7 @@ class TestGuardReview:
             f"OR has_schema_privilege('{bypass}', '{schema}', 'USAGE')"
         )
         assert await make(UserConnection, url=database_uri).scalar(held) is False
-        await _drop_event_triggers(database_uri, schema)
+        await make(UserConnection, url=database_uri).execute(*_event_trigger_drops(schema))
 
     async def test_arch8_startup_refuses_an_owner_trigger_outside_the_guard(
         self, scoped_database: BootstrapFactory, tmp_path: Path, check_store: CheckStoreAt
@@ -366,7 +364,7 @@ class TestGuardReview:
         try:
             started = await _startup_checks(check_store, database.write, application)
         finally:
-            await _drop_event_triggers(admin, schema)
+            await make(UserConnection, url=admin).execute(*_event_trigger_drops(schema))
 
         assert "table.owner_trigger" in started
 
@@ -433,7 +431,7 @@ class TestGuardReview:
             )
             == 1
         )
-        await _drop_event_triggers(database_uri, schema)
+        await make(UserConnection, url=database_uri).execute(*_event_trigger_drops(schema))
 
     async def test_n7_the_bootstrap_quiets_logging_before_anything_else(
         self,

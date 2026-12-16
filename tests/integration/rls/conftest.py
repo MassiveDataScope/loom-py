@@ -68,13 +68,17 @@ class UserConnection:
         async with self._engine() as engine, engine.connect() as conn:
             return (await conn.execute(text(sql), params)).scalar()
 
-    async def execute(self, *statements: str, autocommit: bool = False) -> None:
-        """Run statements in one committed transaction or with AUTOCOMMIT."""
-        async with self._engine("AUTOCOMMIT" if autocommit else None) as engine:
-            connect = engine.connect if autocommit else engine.begin
-            async with connect() as conn:
-                for statement in statements:
-                    await conn.execute(text(statement))
+    async def execute(self, *statements: str) -> None:
+        """Run statements in one transaction, committed when all succeed."""
+        async with self._engine() as engine, engine.begin() as conn:
+            for statement in statements:
+                await conn.execute(text(statement))
+
+    async def execute_autocommit(self, *statements: str) -> None:
+        """Run statements outside a transaction, as database and role DDL requires."""
+        async with self._engine("AUTOCOMMIT") as engine, engine.connect() as conn:
+            for statement in statements:
+                await conn.execute(text(statement))
 
     async def problem(self) -> str | None:
         """Return a description of a failed connection probe, or None on success."""
@@ -111,12 +115,12 @@ def _fresh_database(admin_uri: str, created_roles: set[str]) -> Iterator[str]:
     """Create a database on the server of *admin_uri*; drop it and *created_roles* after."""
     admin = make(UserConnection, url=admin_uri)
     name = f"loom_rls_{secrets.token_hex(4)}"
-    asyncio.run(admin.execute(f'CREATE DATABASE "{name}"', autocommit=True))
+    asyncio.run(admin.execute_autocommit(f'CREATE DATABASE "{name}"'))
     uri = make_url(admin_uri).set(database=name).render_as_string(hide_password=False)
     try:
         yield uri
     finally:
-        asyncio.run(admin.execute(f'DROP DATABASE "{name}" WITH (FORCE)', autocommit=True))
+        asyncio.run(admin.execute_autocommit(f'DROP DATABASE "{name}" WITH (FORCE)'))
         # Every bootstrap also claims ``<schema>_auditor``; derive it from the owner role.
         auditors = {
             role.removesuffix("_owner") + "_auditor"
@@ -125,7 +129,7 @@ def _fresh_database(admin_uri: str, created_roles: set[str]) -> Iterator[str]:
         }
         drops = tuple(f'DROP ROLE IF EXISTS "{role}"' for role in sorted(created_roles | auditors))
         if drops:
-            asyncio.run(admin.execute(*drops, autocommit=True))
+            asyncio.run(admin.execute_autocommit(*drops))
 
 
 @pytest.fixture(scope="session")
