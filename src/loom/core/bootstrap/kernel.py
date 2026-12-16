@@ -4,7 +4,7 @@ A :class:`Kernel` holds the container, compiler, factory, executor, registry
 and invoker. Transport adapters (REST, Celery, CLI) consume the same kernel
 without duplicating bootstrap logic.
 
-:func:`create_kernel` is the public entry point. :func:`seeded_container`
+:func:`create_kernel` is the public entry point. :meth:`ContainerRecipe.fill`
 and :meth:`KernelRecipe.install` are its steps.
 """
 
@@ -19,7 +19,6 @@ from typing import Any
 from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap.bootstrap import BootstrapError
 from loom.core.di.container import BindingKey, LoomContainer
-from loom.core.di.errors import describe_key
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.execution_observer import ExecutionObserver
@@ -145,7 +144,10 @@ def create_kernel(
             directly, naming the module, when a module binds a key of
             :data:`KERNEL_KEYS`.
     """
-    seeds = {type(config): config, Environment: resolve_environment(environment)}
+    seeds: dict[BindingKey, object] = {
+        type(config): config,
+        Environment: resolve_environment(environment),
+    }
     recipe = KernelRecipe(
         use_cases,
         execution_observer=execution_observer,
@@ -154,9 +156,8 @@ def create_kernel(
         agent_resolver=agent_resolver,
         mcp_resolver=mcp_resolver,
     )
-    with seeded_container(
-        KernelRecipe.container(), seeds, modules=modules, reserved=KERNEL_KEYS
-    ) as container:
+    filling = ContainerRecipe(seeds=seeds, modules=modules, reserved=KERNEL_KEYS)
+    with filling.fill(KernelRecipe.container()) as container:
         kernel = recipe.install(container)
         container.validate()
         kernel.factory.verify()
@@ -165,64 +166,72 @@ def create_kernel(
     return kernel
 
 
-def _kernel_key_bound(module: Callable[..., object], key: BindingKey) -> BootstrapError:
-    name = getattr(module, "__qualname__", None) or repr(module)
-    return BootstrapError(f"{name} binds {describe_key(key)}, a key the kernel binds itself")
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ContainerRecipe:
+    """The seeds and modules used to fill a container before kernel installation.
 
-
-@contextmanager
-def seeded_container(
-    container: LoomContainer,
-    seeds: Mapping[BindingKey, object],
-    *,
-    modules: Sequence[Callable[[LoomContainer], None]],
-    reserved: Collection[BindingKey] = (),
-    error: Callable[[Callable[..., object], BindingKey], BootstrapError] = _kernel_key_bound,
-) -> Generator[LoomContainer]:
-    """*container* with each of *seeds* bound under its key, then filled by *modules*.
-
-    The seeds are bound at ``APPLICATION`` scope before any module runs, so a
-    module can resolve them. The caller finishes the container inside the
-    ``with`` block.
-
-    Args:
-        container: The container to fill.
+    Attributes:
         seeds: Instances bound under their key before any module runs.
         modules: DI modules run in order.
         reserved: Keys no module may bind or replace.
         error: Builds the error raised for a module and the reserved key it bound.
-
-    Raises:
-        BootstrapError: Built by *error* when a module binds or replaces a
-            key of *reserved*; wrapping any other failure of a module, naming
-            it, or of the ``with`` block, cause chained. A ``BootstrapError``
-            passes through.
     """
-    try:
-        _log.info(BootstrapEvent.CONTAINER_BUILD_STARTED)
-        for key, seed in seeds.items():
-            container.register_instance(key, seed)
-        view = container.bindings()
-        for module in modules:
-            name = getattr(module, "__qualname__", None) or repr(module)
-            before = {key: view.get(key) for key in reserved}
-            try:
-                module(container)
-            except BootstrapError:
-                raise
-            except Exception as exc:
-                raise BootstrapError(
-                    f"Bootstrap failed in {name}: {ErrorSummary.message_for(exc)}"
-                ) from exc
-            for key in reserved:
-                if view.get(key) is not before[key]:
-                    raise error(module, key)
-            _log.info(BootstrapEvent.MODULE_REGISTERED, extra={BootstrapKey.MODULE: name})
-        yield container
-    except BootstrapError:
-        raise
-    except Exception as exc:
-        raise BootstrapError(f"Bootstrap failed: {ErrorSummary.message_for(exc)}") from exc
+
+    seeds: Mapping[BindingKey, object]
+    modules: Sequence[Callable[[LoomContainer], None]] = ()
+    reserved: Collection[BindingKey] = ()
+    error: Callable[[Callable[..., object], BindingKey], BootstrapError] = (
+        BootstrapError.for_kernel_key
+    )
+
+    @contextmanager
+    def fill(self, container: LoomContainer) -> Generator[LoomContainer]:
+        """Fill and yield the container for the caller to finish inside the block.
+
+        Seeds are bound at ``APPLICATION`` scope before any module runs. Each
+        module is checked against the bindings it received before the next
+        module runs. The caller receives the same container.
+
+        Raises:
+            BootstrapError: Built by ``error`` when a module binds or replaces a
+                reserved key. Other exceptions from filling or from the caller's
+                block are wrapped with their cause. A ``BootstrapError`` passes
+                through.
+        """
+        try:
+            _log.info(BootstrapEvent.CONTAINER_BUILD_STARTED)
+            for key, seed in self.seeds.items():
+                container.register_instance(key, seed)
+            view = container.bindings()
+            for module in self.modules:
+                self._run(module, container, view)
+            yield container
+        except BootstrapError:
+            raise
+        except Exception as exc:
+            raise BootstrapError(f"Bootstrap failed: {ErrorSummary.message_for(exc)}") from exc
+
+    def _run(
+        self,
+        module: Callable[[LoomContainer], None],
+        container: LoomContainer,
+        view: Mapping[BindingKey, object],
+    ) -> None:
+        """Run one module and compare reserved binding identities in the live view."""
+        name = getattr(module, "__qualname__", None) or repr(module)
+        before = {key: view.get(key) for key in self.reserved}
+        try:
+            module(container)
+        except BootstrapError:
+            raise
+        except Exception as exc:
+            raise BootstrapError(
+                f"Bootstrap failed in {name}: {ErrorSummary.message_for(exc)}"
+            ) from exc
+        for key in self.reserved:
+            if view.get(key) is not before[key]:
+                raise self.error(module, key)
+        _log.info(BootstrapEvent.MODULE_REGISTERED, extra={BootstrapKey.MODULE: name})
 
 
 @dataclass(frozen=True)

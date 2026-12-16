@@ -11,9 +11,13 @@ import pytest
 from aiocache import caches
 
 from loom.composition import Application, Project, Recipe, Runtime
+from loom.composition._reserved import reserved_keys
+from loom.composition.errors import ReservedBindingError
+from loom.core.bootstrap.kernel import ContainerRecipe
 from loom.core.config import ConfigContext
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.graph import DependencyGraph, GraphAnalysis
+from loom.core.di.scope import Scope
 from loom.core.discovery.base import AppComponents
 from loom.core.engine.execution_observer import ExecutionObserver, FanOutExecutionObserver
 from loom.core.logger.identity import LogRuntime
@@ -22,8 +26,9 @@ from loom.core.model.privilege import READ_WRITE
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.observability.observability import Observability
 from loom.core.stores import SERVER_PROFILE, StorePluginContext, StoreWiring
-from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP
+from loom.core.stores.catalog import DEFAULT_STORE, PLUGIN_ENTRY_POINT_GROUP
 from loom.core.stores.repository import CursorCodec, Listable
+from loom.core.stores.sql import SqlQueryService
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.testing import make
 from loom.testing.overrides import Override
@@ -266,6 +271,40 @@ class Overridden:
 @pytest.fixture
 def overridden(project: Project) -> Overridden:
     return Overridden(project)
+
+
+@pytest.fixture
+def empty_container() -> LoomContainer:
+    return LoomContainer()
+
+
+@pytest.fixture
+def sql_bound(empty_container: LoomContainer) -> LoomContainer:
+    empty_container.register(SqlQueryService, object, scope=Scope.APPLICATION)
+    return empty_container
+
+
+@pytest.fixture(params=["empty_container", "sql_bound"], ids=["added", "replaced"])
+def container_before_sql_binding(request: pytest.FixtureRequest) -> LoomContainer:
+    return request.getfixturevalue(request.param)
+
+
+@pytest.fixture
+def fill_with() -> Callable[[Module, LoomContainer], None]:
+    reserved = reserved_keys((DEFAULT_STORE,))
+
+    def fill(module: Module, container: LoomContainer) -> None:
+        recipe = make(
+            ContainerRecipe,
+            seeds={},
+            modules=(module,),
+            reserved=reserved,
+            error=ReservedBindingError.for_key,
+        )
+        with recipe.fill(container):
+            pass
+
+    return fill
 
 
 class RecordingStoreElevation:
