@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from loom.core.authz.elevation import ReadOnlyElevation
 from loom.core.schema_names import SchemaNames
-from loom.core.stores.elevation import validate_elevations
 from loom.stores.sqlalchemy.rls.bootstrap import (
     MIN_SERVER_VERSION_NUM,
     apply_bootstrap,
@@ -19,7 +18,7 @@ from loom.stores.sqlalchemy.rls.config import (
     DatabaseRoles,
     DatabaseUser,
 )
-from loom.stores.sqlalchemy.rls.elevate import SQLAlchemyStoreElevation, elevate
+from loom.stores.sqlalchemy.rls.elevate import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.rls.findings import Finding
 from loom.stores.sqlalchemy.rls.partitions import PartitionRun
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
@@ -39,9 +38,7 @@ __all__ = [
     "SQLAlchemyStoreElevation",
     "SchemaNames",
     "apply_bootstrap",
-    "elevate",
     "install_pool_reset",
     "register_scope_source",
-    "validate_elevations",
     "verify",
 ]

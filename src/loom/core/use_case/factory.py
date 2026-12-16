@@ -10,7 +10,7 @@ reflection.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any, NamedTuple, TypeVar
+from typing import Any, NamedTuple, TypeVar, cast
 
 from loom.core.di.container import LoomContainer
 from loom.core.di.graph import BINDING_REFUSALS, ClassNode, DependencyGraphError
@@ -21,8 +21,11 @@ from loom.core.di.introspection import (
     no_implicit_dependencies,
 )
 from loom.core.errors import InvalidUse
+from loom.core.execution import ExecutionBinding
 from loom.core.stores.repository.registration import classify_key, is_standard_capability
 from loom.core.use_case.errors import UnservedModelError
+from loom.core.use_case.kinds import ELEVABLE
+from loom.core.use_case.markers import _ElevableMarker
 from loom.core.use_case.use_case import UseCase
 
 ResultT = TypeVar("ResultT")
@@ -123,8 +126,10 @@ class UseCaseFactory:
 
         Raises:
             ~loom.core.di.graph.DependencyGraphError: Naming the path to a
-                dependency the container cannot provide.
+                dependency the container cannot provide, or when a read-only
+                class declares an elevation.
         """
+        self._refuse_read_only_elevation(ClassNode(use_case_type))
         return self._container.compiled(use_case_type)()
 
     def register(self, use_case_type: type[Any]) -> None:
@@ -139,11 +144,11 @@ class UseCaseFactory:
                 ``Job`` subclasses.
 
         Raises:
-            ~loom.core.di.graph.DependencyGraphError: When a required
-                parameter names nothing the container can serve, naming the
-                class and the parameter.
+            ~loom.core.di.graph.DependencyGraphError: When a required parameter names
+                nothing the container can serve or a read-only class declares an elevation.
         """
         root = ClassNode(use_case_type)
+        self._refuse_read_only_elevation(root)
         reason = next(self.graph.unresolvable(root), None)
         if reason is not None:
             raise DependencyGraphError(f"{root}: {reason}")
@@ -175,6 +180,16 @@ class UseCaseFactory:
         self.graph.analyse(map(ClassNode, self._registered), BINDING_REFUSALS)
         for use_case_type in self._registered:
             self._container.compiled(use_case_type)
+
+    def _refuse_read_only_elevation(self, root: ClassNode) -> None:
+        if not getattr(root.cls, "read_only", False):
+            return
+        for _, dependency in self.graph.constructor(root):
+            if isinstance(dependency, ExecutionBinding) and dependency.kind is ELEVABLE:
+                scope = cast(_ElevableMarker, dependency.declaration).scope
+                raise DependencyGraphError(
+                    f"{root} is read-only and declares elevation for scope {scope!r}"
+                )
 
     def _main_repository_reads(self) -> list[ModelRead]:
         return [

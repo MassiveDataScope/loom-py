@@ -15,20 +15,11 @@ real Postgres with ``schema.mode: external``.
 
 from __future__ import annotations
 
-import secrets
-from collections.abc import AsyncIterator, Iterator
-from pathlib import Path
-from typing import Any, cast
-
 import pytest
-import yaml
 
-from loom.composition import Application, Project
+from loom.composition import Application
 from loom.core.errors import NestedElevation, NestedIdentityMismatch, UndeclaredStoreWrite
-from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.use_case.invoker import AppInvoker
-from loom.http.fastapi.runtime import FastAPIRuntime
-from tests.integration.agnosticism import notes
 from tests.integration.rls.apps.nested_identity import (
     ANA,
     ElevateThenDispatch,
@@ -45,54 +36,9 @@ from tests.integration.rls.apps.nested_identity import (
 from tests.integration.rls.conftest import (
     U1,
     U2,
-    BootstrapFactory,
-    application_for,
-    seed_notes,
 )
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("notes_wiring")]
-
-
-def _config(tmp_path: Path, schema: str) -> str:
-    document: dict[str, Any] = yaml.safe_load((tmp_path / f"{schema}.yaml").read_text())
-    document["app"]["packages"].append("tests.integration.rls.apps.nested_identity")
-    document["stores"]["settings"] = {"cursors": {"signing": "ephemeral"}}
-    path = tmp_path / "app.yaml"
-    path.write_text(yaml.safe_dump(document))
-    return str(path)
-
-
-@pytest.fixture
-async def composed(scoped_database: BootstrapFactory, tmp_path: Path) -> AsyncIterator[Application]:
-    """The composed application, running against a fresh seeded schema."""
-    schema = f"notes_ident_{secrets.token_hex(3)}"
-    database = await scoped_database(schema)
-    application = application_for(notes, database, tmp_path, schema=schema)
-    await application.create_tables(database.migrator)
-    await seed_notes(database.bypass)
-    running = Project.load(_config(tmp_path, schema), environment="test").compose(FastAPIRuntime())
-    async with running.running():
-        yield running
-
-
-@pytest.fixture
-def app(composed: Application) -> AppInvoker:
-    """The running application's invoker."""
-    return cast(AppInvoker, composed.kernel.invoker)
-
-
-@pytest.fixture
-def ambient(request: pytest.FixtureRequest) -> Iterator[None]:
-    """Install the ambient identity the way the REST middleware does; ``None`` installs none."""
-    subject: str | None = request.param
-    if subject is None:
-        yield
-        return
-    token = set_identity(Identity(subject=subject))
-    try:
-        yield
-    finally:
-        reset_identity(token)
 
 
 # --------------------------------------------------------------------- H1
@@ -102,21 +48,21 @@ class TestNestedIdentity:
     @pytest.mark.parametrize("ambient", [U1], indirect=True)
     @pytest.mark.usefixtures("ambient")
     async def test_h1_a_nested_execution_after_an_elevation_is_refused(
-        self, app: AppInvoker
+        self, identity_invoker: AppInvoker
     ) -> None:
         with pytest.raises(NestedElevation, match="ProbeRls cannot run inside an execution"):
-            await app.invoke(ElevateThenNest)
+            await identity_invoker.invoke(ElevateThenNest)
 
     @pytest.mark.parametrize("ambient", [U1], indirect=True)
     @pytest.mark.usefixtures("ambient")
     async def test_h1_the_next_execution_after_a_refused_nesting_is_not_elevated(
         self,
-        app: AppInvoker,
+        identity_invoker: AppInvoker,
     ) -> None:
         with pytest.raises(NestedElevation):
-            await app.invoke(ElevateThenNest)
+            await identity_invoker.invoke(ElevateThenNest)
 
-        seen: Seen = await app.invoke(ProbeRls)
+        seen: Seen = await identity_invoker.invoke(ProbeRls)
 
         assert (seen.editor_any, seen.bob_rows_writable, seen.bodies) == ("", 0, ("a", "b"))
 
@@ -124,20 +70,20 @@ class TestNestedIdentity:
     @pytest.mark.usefixtures("ambient")
     async def test_h1_a_nested_execution_may_elevate_itself_and_clears_the_flag(
         self,
-        app: AppInvoker,
+        identity_invoker: AppInvoker,
     ) -> None:
-        child, parent_flag = await app.invoke(NestElevatingChild)
+        child, parent_flag = await identity_invoker.invoke(NestElevatingChild)
 
         assert (child.editor_any, child.bob_rows_writable, parent_flag) == ("on", 1, "")
 
     @pytest.mark.parametrize("ambient", [U1], indirect=True)
     @pytest.mark.usefixtures("ambient")
     async def test_h1_a_job_dispatched_after_an_elevation_runs_without_the_flag(
-        self, app: AppInvoker, composed: Application
+        self, identity_invoker: AppInvoker, identity_app: Application
     ) -> None:
-        handle = await app.invoke(ElevateThenDispatch)
+        handle = await identity_invoker.invoke(ElevateThenDispatch)
 
-        await composed.jobs.wait_until_idle()
+        await identity_app.jobs.wait_until_idle()
 
         seen: Seen = handle.wait()
         assert (seen.editor_any, seen.bob_rows_writable, seen.owner_setting) == ("", 0, U1)
@@ -148,16 +94,18 @@ class TestNestedIdentity:
         "ambient", [U2, None], ids=["ambient-U2", "ambient-none"], indirect=True
     )
     @pytest.mark.usefixtures("ambient")
-    async def test_h2_rls_follows_the_identity_the_executor_received(self, app: AppInvoker) -> None:
-        seen: Seen = await app.for_identity(ANA).invoke(ProbeRlsAsCaller)
+    async def test_h2_rls_follows_the_identity_the_executor_received(
+        self, identity_invoker: AppInvoker
+    ) -> None:
+        seen: Seen = await identity_invoker.for_identity(ANA).invoke(ProbeRlsAsCaller)
 
         assert (seen.caller, seen.owner_setting, seen.bodies) == (U1, U1, ("a", "b"))
 
     async def test_h2_joining_the_parents_unit_of_work_as_another_identity_is_refused(
         self,
-        app: AppInvoker,
+        identity_invoker: AppInvoker,
     ) -> None:
-        refused, owner = await app.for_identity(ANA).invoke(NestAsZoe)
+        refused, owner = await identity_invoker.for_identity(ANA).invoke(NestAsZoe)
 
         assert isinstance(refused, NestedIdentityMismatch)
         assert "ProbeRlsAsCaller would join the open unit of work" in refused.message
@@ -165,17 +113,17 @@ class TestNestedIdentity:
 
     async def test_h2_joining_the_parents_unit_of_work_as_the_same_identity_is_allowed(
         self,
-        app: AppInvoker,
+        identity_invoker: AppInvoker,
     ) -> None:
-        seen: Seen = await app.for_identity(ANA).invoke(NestAsSelf)
+        seen: Seen = await identity_invoker.for_identity(ANA).invoke(NestAsSelf)
 
         assert (seen.caller, seen.owner_setting, seen.bodies) == (U1, U1, ("a", "b"))
 
     async def test_h2_a_writing_child_of_a_read_only_parent_is_refused_as_any_identity(
         self,
-        app: AppInvoker,
+        identity_invoker: AppInvoker,
     ) -> None:
-        caller = app.for_identity(ANA)
+        caller = identity_invoker.for_identity(ANA)
 
         with pytest.raises(UndeclaredStoreWrite, match="the enclosing execution is read-only"):
             await caller.invoke(ReadThenWriteAsZoe)
@@ -184,10 +132,15 @@ class TestNestedIdentity:
 
     @pytest.mark.parametrize("dispatch", [False, True], ids=["run", "dispatch"])
     async def test_h3_an_inline_job_runs_as_the_invokers_identity(
-        self, app: AppInvoker, composed: Application, dispatch: bool
+        self,
+        identity_invoker: AppInvoker,
+        identity_app: Application,
+        dispatch: bool,
     ) -> None:
-        result = await app.for_identity(ANA).invoke(RunOrDispatchJob, params={"dispatch": dispatch})
+        result = await identity_invoker.for_identity(ANA).invoke(
+            RunOrDispatchJob, params={"dispatch": dispatch}
+        )
 
-        await composed.jobs.wait_until_idle()
+        await identity_app.jobs.wait_until_idle()
 
         assert (result.wait() if dispatch else result) == U1

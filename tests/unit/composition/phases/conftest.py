@@ -33,6 +33,7 @@ from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.testing import make
 from loom.testing.overrides import Override
 from tests.helpers.composition import Serving, composition_project
+from tests.helpers.elevation import Product
 from tests.helpers.installed import LoadedEntryPoint
 from tests.unit.composition.phases import components
 from tests.unit.composition.phases.components import AcmeJob, AcmePing, AcmeRecord
@@ -349,8 +350,15 @@ def store_elevation() -> RecordingStoreElevation:
 
 
 @pytest.fixture
-def elevation_project(project: Project, store_elevation: RecordingStoreElevation) -> Project:
+def elevation_project(
+    project: Project,
+    store_elevation: RecordingStoreElevation,
+    elevation_product: Product,
+    project_with_authz: Callable[[Project, object], Project],
+) -> Project:
     entry = LoadedEntryPoint(
         "sqlalchemy", PLUGIN_ENTRY_POINT_GROUP, partial(ElevatingStorePlugin, store_elevation)
     )
-    return replace(project, installed=project.installed.with_entries(entry))
+    return project_with_authz(
+        replace(project, installed=project.installed.with_entries(entry)), elevation_product
+    )
