@@ -15,7 +15,7 @@ from loom.core.model import BaseModel, Bytes, ColumnField, ModelDeclaration, Pos
 from loom.core.model.types import Integer
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
+from loom.stores.sqlalchemy.schema import SqlCompilation, compile_all, get_metadata, reset_registry
 from loom.testing import make
 
 
@@ -64,7 +64,9 @@ class TestBinaryValueRoundTrip:
     ) -> None:
         compile_all(Device)
         repository: SQLAlchemyRepository[Device, int] = SQLAlchemyRepository(
-            session_manager=cast(Any, SimpleNamespace(metadata=get_metadata())),
+            session_manager=cast(
+                Any, SimpleNamespace(compilation=SqlCompilation.for_metadata(get_metadata()))
+            ),
             model=Device,
             cursor_codec=ephemeral_cursor_codec,
         )

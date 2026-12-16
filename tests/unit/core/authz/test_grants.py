@@ -14,19 +14,24 @@ from loom.core.authz import (
     Role,
     RoleCatalog,
     Scope,
-    evaluate,
+    SubjectGrants,
 )
+from loom.testing import make
 
-ADA_VIEWER = Grant("ada", "viewer", Scope.from_segments("T"))
-BOB_ADMIN = Grant("bob", "admin", Scope.root())
+ROOT = make(Scope, path=())
+TENANT = make(Scope, path=("T",))
+ADA_VIEWER = make(Grant, subject="ada", role="viewer", scope=TENANT)
+BOB_ADMIN = make(Grant, subject="bob", role="admin", scope=ROOT)
 
 
 class TestGrant:
     @pytest.mark.parametrize(
-        ("subject", "role"), [("", "viewer"), ("ada", ""), ("ada", "two words")]
+        ("subject", "role"),
+        [("", "viewer"), ("ada", ""), ("ada", "two words")],
+        ids=["empty-subject", "empty-role", "role-with-space"],
     )
     def test_rejects_empty_subject_or_invalid_role(self, subject: str, role: str) -> None:
-        scope = Scope.root()
+        scope = ROOT
 
         with pytest.raises(ValueError):
             Grant(subject, role, scope)
@@ -36,14 +41,14 @@ class TestGrant:
             Grant("ada", "viewer", "/T")  # type: ignore[arg-type]
 
     def test_rejects_a_naive_expiry(self) -> None:
-        scope = Scope.root()
+        scope = ROOT
         naive = datetime(2030, 1, 1)
 
         with pytest.raises(ValueError, match="timezone-aware"):
             Grant("ada", "viewer", scope, naive)
 
     def test_rejects_an_expiry_that_is_not_a_datetime(self) -> None:
-        scope = Scope.root()
+        scope = ROOT
 
         with pytest.raises(TypeError, match="datetime"):
             Grant("ada", "viewer", scope, "2030-01-01")  # type: ignore[arg-type]
@@ -54,16 +59,29 @@ class TestGrant:
     def test_expiry_takes_part_in_equality_and_hashing(self) -> None:
         utc = datetime(2030, 1, 1, 12, tzinfo=UTC)
         madrid = utc.astimezone(timezone(timedelta(hours=2)))
-        expiring = Grant("ada", "viewer", Scope.from_segments("T"), utc)
+        expiring = make(Grant, subject="ada", role="viewer", scope=TENANT, expires_at=utc)
 
-        assert expiring == Grant("ada", "viewer", Scope.from_segments("T"), madrid)
-        assert hash(expiring) == hash(Grant("ada", "viewer", Scope.from_segments("T"), madrid))
+        local_expiry = make(Grant, subject="ada", role="viewer", scope=TENANT, expires_at=madrid)
+        assert expiring == local_expiry
+        assert hash(expiring) == hash(local_expiry)
         assert expiring != ADA_VIEWER
         assert len({expiring, ADA_VIEWER}) == 2
 
     def test_orders_grants_that_differ_only_in_expiry(self) -> None:
-        early = Grant("ada", "viewer", Scope.from_segments("T"), datetime(2030, 1, 1, tzinfo=UTC))
-        late = Grant("ada", "viewer", Scope.from_segments("T"), datetime(2031, 1, 1, tzinfo=UTC))
+        early = make(
+            Grant,
+            subject="ada",
+            role="viewer",
+            scope=TENANT,
+            expires_at=datetime(2030, 1, 1, tzinfo=UTC),
+        )
+        late = make(
+            Grant,
+            subject="ada",
+            role="viewer",
+            scope=TENANT,
+            expires_at=datetime(2031, 1, 1, tzinfo=UTC),
+        )
 
         assert sorted([late, ADA_VIEWER, early]) == [ADA_VIEWER, early, late]
         assert sorted([early, late, ADA_VIEWER]) == [ADA_VIEWER, early, late]
@@ -71,15 +89,23 @@ class TestGrant:
         assert late > early >= early > ADA_VIEWER
 
     def test_orders_by_subject_role_and_scope_before_expiry(self) -> None:
-        expiring = Grant(
-            "ada", "viewer", Scope.from_segments("T"), datetime(2030, 1, 1, tzinfo=UTC)
+        expiring = make(
+            Grant,
+            subject="ada",
+            role="viewer",
+            scope=TENANT,
+            expires_at=datetime(2030, 1, 1, tzinfo=UTC),
         )
 
         assert expiring < BOB_ADMIN
-        assert Grant("ada", "admin", Scope.from_segments("Z")) < expiring
-        assert expiring < Grant("ada", "viewer", Scope.from_segments("U"))
+        assert make(Grant, subject="ada", role="admin", scope=make(Scope, path=("Z",))) < expiring
+        assert expiring < make(Grant, subject="ada", role="viewer", scope=make(Scope, path=("U",)))
 
-    @pytest.mark.parametrize("compare", [operator.lt, operator.le, operator.gt, operator.ge])
+    @pytest.mark.parametrize(
+        "compare",
+        [operator.lt, operator.le, operator.gt, operator.ge],
+        ids=["lt", "le", "gt", "ge"],
+    )
     def test_does_not_order_against_other_types(
         self, compare: Callable[[object, object], bool]
     ) -> None:
@@ -89,21 +115,27 @@ class TestGrant:
     async def test_in_memory_source_filters_by_subject_keeping_order_without_duplicates(
         self,
     ) -> None:
-        ada_admin = Grant("ada", "admin", Scope.root())
+        ada_admin = make(Grant, subject="ada", role="admin", scope=ROOT)
         source = InMemoryGrantSource([ada_admin, BOB_ADMIN, ADA_VIEWER, ada_admin])
 
         assert await source.grants_for("ada") == (ada_admin, ADA_VIEWER)
         assert await source.grants_for("nobody") == ()
 
-    async def test_source_feeds_the_evaluator(self) -> None:
-        read = Permission("catalog.read")
-        catalog = RoleCatalog([read], [Role("viewer", {read}), Role("admin", {read})])
+    async def test_source_feeds_subject_grants(self) -> None:
+        read = make(Permission, name="catalog.read")
+        catalog = RoleCatalog(
+            [read],
+            [
+                make(Role, name="viewer", permissions={read}),
+                make(Role, name="admin", permissions={read}),
+            ],
+        )
         source = InMemoryGrantSource([ADA_VIEWER, BOB_ADMIN])
 
-        assert evaluate(
-            catalog, await source.grants_for("ada"), read, Scope.from_segments("T", "x")
-        )
-        assert not evaluate(catalog, await source.grants_for("ada"), read, Scope.from_segments("U"))
+        subject = SubjectGrants(catalog, await source.grants_for("ada"))
+
+        assert subject.decide(read, make(Scope, path=("T", "x")))
+        assert not subject.decide(read, make(Scope, path=("U",)))
 
 
 class _TableSource:
@@ -116,24 +148,26 @@ class _BrokenSource:
         raise ConnectionError("grants store unreachable")
 
 
-async def _load(source: GrantSource, subject: str) -> Collection[Grant]:
-    return await source.grants_for(subject)
-
-
 class TestGrantSource:
     async def test_any_class_with_grants_for_is_a_source(self) -> None:
-        assert list(await _load(_TableSource(), "ada")) == [ADA_VIEWER]
+        source: GrantSource = _TableSource()
+
+        assert list(await source.grants_for("ada")) == [ADA_VIEWER]
 
     async def test_source_errors_propagate(self) -> None:
-        source = _BrokenSource()
+        source: GrantSource = _BrokenSource()
 
         with pytest.raises(ConnectionError, match="unreachable"):
-            await _load(source, "ada")
+            await source.grants_for("ada")
 
     def test_expiry_is_stored_in_utc(self) -> None:
         tokyo = timezone(timedelta(hours=9))
-        grant = Grant(
-            "ada", "viewer", Scope.from_segments("T"), datetime(2026, 1, 1, 9, tzinfo=tokyo)
+        grant = make(
+            Grant,
+            subject="ada",
+            role="viewer",
+            scope=TENANT,
+            expires_at=datetime(2026, 1, 1, 9, tzinfo=tokyo),
         )
 
         assert grant.expires_at == datetime(2026, 1, 1, tzinfo=UTC)

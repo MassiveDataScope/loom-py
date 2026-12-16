@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, ClassVar, TypeAlias
 
-from loom.core.authz.elevation import ElevationSink, elevated_scopes, elevation_scope
+from loom.core.authz.elevation import ElevationFrame, ElevationSink
 from loom.core.engine.observation import StartedExecution
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.engine.post_commit import (
@@ -193,10 +193,10 @@ class Boundaries:
             opens=not boundary.owns_transaction and PostCommitChannel.active_channel() is None,
         )
         try:
-            elevated = elevated_scopes()
-            if elevated:
-                raise NestedElevation.opening(started.use_case_name, elevated)
-            async with elevation_scope(
+            elevated_scopes = ElevationFrame.active_scopes()
+            if elevated_scopes:
+                raise NestedElevation.opening(started.use_case_name, elevated_scopes)
+            async with ElevationFrame.open(
                 owns_transaction=boundary.owns_transaction,
                 sink=self._sink,
                 read_only=boundary.read_only,

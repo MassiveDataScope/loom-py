@@ -10,13 +10,16 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
+from loom.testing import make
 from tests.integration.agnosticism import bookkeeping
-from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
+from tests.integration.rls.conftest import (
+    BootstrapFactory,
+    ScopedDatabase,
+    UserConnection,
+    application_for,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -43,32 +46,13 @@ async def _database(factory: BootstrapFactory, tmp_path: Path) -> tuple[ScopedDa
     await application_for(bookkeeping, database, tmp_path, schema=SCHEMA).create_tables(
         database.migrator
     )
-    engine = create_async_engine(database.superuser, poolclass=NullPool)
-    try:
-        async with engine.begin() as connection:
-            await connection.execute(text(f"INSERT INTO {SCHEMA}.memos (body) VALUES ('seed')"))
-            partition = (
-                await connection.execute(
-                    text(
-                        "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
-                        f"WHERE i.inhparent = '{SCHEMA}.audit_log'::regclass ORDER BY 1 LIMIT 1"
-                    )
-                )
-            ).scalar_one()
-    finally:
-        await engine.dispose()
+    await database.superuser_user.execute(f"INSERT INTO {SCHEMA}.memos (body) VALUES ('seed')")
+    partition = await database.superuser_user.scalar(
+        "SELECT c.relname FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
+        f"WHERE i.inhparent = '{SCHEMA}.audit_log'::regclass ORDER BY 1 LIMIT 1"
+    )
+    assert partition is not None
     return database, f"{SCHEMA}.{partition}"
-
-
-async def _run(url: str, statement: str, *, role: str | None = None) -> None:
-    engine = create_async_engine(url, poolclass=NullPool)
-    try:
-        async with engine.begin() as connection:
-            if role is not None:
-                await connection.execute(text(f"SET LOCAL ROLE {role}"))
-            await connection.execute(text(statement))
-    finally:
-        await engine.dispose()
 
 
 class TestAuditReader:
@@ -89,14 +73,14 @@ class TestAuditReader:
                     if who == "migrator" and operation == "insert":
                         continue  # the schema's owner is trusted to insert; see below
                     try:
-                        await _run(url, statement.format(rel=rel))
+                        await make(UserConnection, url=url).execute(statement.format(rel=rel))
                     except DBAPIError:
                         continue
                     accepted.append(f"{who} {operation} {rel}")
             for operation, statement in WRITES.items():
                 try:
-                    await _run(
-                        database.superuser, statement.format(rel=rel), role=f"{SCHEMA}_auditor"
+                    await database.superuser_user.execute(
+                        f"SET LOCAL ROLE {SCHEMA}_auditor", statement.format(rel=rel)
                     )
                 except DBAPIError:
                     continue
@@ -118,10 +102,10 @@ class TestAuditReader:
                 "bypass": database.bypass,
             }.items():
                 with pytest.raises(DBAPIError, match="permission denied"):
-                    await _run(url, statement)
+                    await make(UserConnection, url=url).execute(statement)
                 refused.append(who)
-            await _run(database.superuser, statement, role=f"{SCHEMA}_auditor")
-            await _run(database.migrator, statement)
+            await database.superuser_user.execute(f"SET LOCAL ROLE {SCHEMA}_auditor", statement)
+            await database.migrator_user.execute(statement)
 
         assert len(refused) == 6
 
@@ -150,7 +134,7 @@ class TestAuditReader:
         )
 
         with pytest.raises(DBAPIError, match="loom_guard"):
-            await _run(database.migrator, sql)
+            await database.migrator_user.execute(sql)
 
     @pytest.mark.parametrize(
         ("statement", "reason"),
@@ -175,4 +159,4 @@ class TestAuditReader:
         sql = statement.format(schema=SCHEMA)
 
         with pytest.raises(DBAPIError, match=reason):
-            await _run(database.migrator, sql)
+            await database.migrator_user.execute(sql)
