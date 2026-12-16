@@ -1,6 +1,6 @@
 """Elevation frames: which scopes an execution may write beyond its own rows.
 
-A frame lives exactly as long as one use-case execution. ``ElevationFrame.elevate``
+A frame lives exactly as long as one use-case execution. :meth:`ElevationFrame.elevate`
 records a scope in the open frame after checking the decision that justifies
 it, and asks the sink to flag the open transaction when there is one; the
 session-settings provider reads ``ElevationFrame.active_scopes`` for every later
@@ -48,7 +48,7 @@ _FLAG_STEP_TIMEOUT_S = 30.0
 
 
 class ReadOnlyElevation(RuntimeError):
-    """``elevate`` was called in a read-only execution.
+    """:meth:`ElevationFrame.elevate` was called in a read-only execution.
 
     Elevable scopes are write-only; a read-only execution cannot write, and
     its per-call sessions would autocommit with the flag on.
@@ -60,7 +60,7 @@ class ReadOnlyElevation(RuntimeError):
     def __init__(self, scope: str) -> None:
         super().__init__(
             f"scope {scope!r} cannot be elevated in a read-only execution; "
-            "elevate in the use case that writes"
+            "call ElevationFrame.elevate in the use case that writes"
         )
 
 
@@ -85,7 +85,7 @@ class ElevationSink(Protocol):
         ...
 
 
-_NO_FRAME = "elevate requires an open execution frame"
+_NO_FRAME = "ElevationFrame.elevate requires an open execution frame"
 
 
 @dataclass(slots=True)

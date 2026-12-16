@@ -4,6 +4,10 @@
 
 ## 💥 Breaking
 
+- **authz:** Replace the removed `loom.stores.sqlalchemy.rls.elevate` function
+  with `loom.core.authz.ElevationFrame.current().elevate(...)`. The errors for
+  missing frames and read-only executions now name `ElevationFrame.elevate`.
+
 - **authz:** Replace `elevation_scope` with `ElevationFrame.open`,
   `elevate_scope` with `ElevationFrame.current().elevate(...)`, and
   `elevated_scopes` with `ElevationFrame.active_scopes()`. Replace

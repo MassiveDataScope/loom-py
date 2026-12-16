@@ -5,16 +5,17 @@ import logging
 
 import pytest
 
-from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
+from loom.core.authz import Decision, ElevationFrame, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import (
     ElevationEvent,
-    ElevationFrame,
     ElevationKey,
     ReadOnlyElevation,
 )
-from loom.core.authz.product import clear_authz_product
+from loom.core.authz.product import clear_authz_product, load_authz_product, register_authz_product
+from loom.core.config import ConfigError
 from loom.core.errors import InvalidUse
 from loom.testing import make
+from tests.helpers.elevation import MANAGE, Product
 from tests.unit.core.authz._elevation_doubles import FakeSink
 
 WRITE = Permission("rows.write")
@@ -25,6 +26,18 @@ BOUNDARY = Scope.from_segments("b1")
 
 class ElevationInterrupt(BaseException):
     """Stands in for a driver interruption outside the Exception hierarchy."""
+
+
+class TestElevationAPI:
+    def test_authz_exports_the_frame(self) -> None:
+        from loom.core import authz
+
+        assert authz.ElevationFrame is ElevationFrame
+
+    def test_rls_has_no_elevation_shortcut(self) -> None:
+        from loom.stores.sqlalchemy import rls
+
+        assert not callable(getattr(rls, "elevate", None))
 
 
 @pytest.mark.usefixtures("elevation_product")
@@ -78,7 +91,9 @@ class TestElevationFrame:
     async def test_read_only_refusal_precedes_product_lookup(self) -> None:
         clear_authz_product()
         async with ElevationFrame.open(owns_transaction=True, read_only=True):
-            with pytest.raises(ReadOnlyElevation, match="read-only execution"):
+            with pytest.raises(
+                ReadOnlyElevation, match=r"read-only execution; call ElevationFrame\.elevate"
+            ):
                 await self._elevate()
 
     async def test_without_an_open_transaction_the_flag_is_left_to_the_provider(self) -> None:
@@ -310,12 +325,68 @@ class TestElevationFrame:
     async def test_elevate_outside_an_execution_raises_invalid_use_even_without_a_product(
         self,
     ) -> None:
-        from loom.stores.sqlalchemy.rls import elevate
-
         clear_authz_product()
 
         allowed_decision = self._allowed()
 
-        with pytest.raises(InvalidUse, match="execution frame") as refusal:
-            await elevate("editor", allowed_decision, at=BOUNDARY)
+        with pytest.raises(
+            InvalidUse, match=r"ElevationFrame\.elevate requires an open execution frame"
+        ) as refusal:
+            await ElevationFrame.current().elevate("editor", allowed_decision, at=BOUNDARY)
         assert type(refusal.value) is InvalidUse
+
+
+@pytest.mark.usefixtures("no_authz_product")
+class TestElevationProduct:
+    _catalog = RoleCatalog(
+        (WRITE, MANAGE), (Role("editor", (WRITE,)), Role("admin", (WRITE, MANAGE)))
+    )
+    _admin_decision = make(
+        Decision, is_allowed=True, grant=make(Grant, role="admin", scope=BOUNDARY)
+    )
+    _editor_decision = make(
+        Decision, is_allowed=True, grant=make(Grant, role="editor", scope=BOUNDARY)
+    )
+
+    def test_no_product_is_registered_by_default(self) -> None:
+        assert load_authz_product() is None
+
+    def test_a_registered_product_is_what_the_loader_returns(self) -> None:
+        product = make(Product, catalog=self._catalog)
+        register_authz_product(product)
+
+        assert load_authz_product() is product
+
+    async def test_elevate_without_a_product_is_a_configuration_error(self) -> None:
+        async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
+            with pytest.raises(ConfigError, match="loom.authz"):
+                await ElevationFrame.current().elevate("editor", self._admin_decision, at=BOUNDARY)
+
+    async def test_elevate_refuses_a_scope_the_product_did_not_map(self) -> None:
+        register_authz_product(make(Product, catalog=self._catalog))
+        async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
+            with pytest.raises(ConfigError, match="holder"):
+                await ElevationFrame.current().elevate("holder", self._admin_decision, at=BOUNDARY)
+
+    async def test_elevate_requires_the_mapped_permission_on_the_grant_role(self) -> None:
+        register_authz_product(make(Product, catalog=self._catalog))
+        async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
+            with pytest.raises(PermissionError, match="editor"):
+                await ElevationFrame.current().elevate("editor", self._editor_decision, at=BOUNDARY)
+            await ElevationFrame.current().elevate("editor", self._admin_decision, at=BOUNDARY)
+            assert ElevationFrame.active_scopes() == frozenset({"editor"})
+
+    async def test_elevate_outside_an_execution_is_a_programming_error(self) -> None:
+        register_authz_product(make(Product, catalog=self._catalog))
+        with pytest.raises(InvalidUse, match="frame") as refusal:
+            await ElevationFrame.current().elevate("editor", self._admin_decision, at=BOUNDARY)
+        assert type(refusal.value) is InvalidUse
+
+    async def test_an_explicit_catalog_overrides_the_product_catalog(self) -> None:
+        register_authz_product(make(Product, catalog=self._catalog))
+        narrower = RoleCatalog((WRITE, MANAGE), (Role("admin", (WRITE,)),))
+        async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
+            with pytest.raises(PermissionError):
+                await ElevationFrame.current().elevate(
+                    "editor", self._admin_decision, at=BOUNDARY, catalog=narrower
+                )

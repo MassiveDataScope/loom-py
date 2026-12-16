@@ -335,25 +335,24 @@ one-store rule applies. It remains available for programmatic use.
 A [row-scoped table](postgres-rls.md#row-scoped-tables) can declare a write-only,
 elevable scope: callers read every row within the boundary but modify only their own.
 When the product's authorizer allows more, for example an administrator editing other
-users' rows, {func}`~loom.stores.sqlalchemy.rls.elevate` turns that decision,
+users' rows, {meth}`~loom.core.authz.ElevationFrame.elevate` turns that decision,
 and only that decision, into the session flag `loom.scope.<scope>.any` for the rest of
 the current execution. In this example, `grants` contains a `supervisor` grant covering
 `account_id`, and the executor has opened a frame for the use case.
 
 ```python
-from loom.core.authz import Scope, SubjectGrants
-from loom.stores.sqlalchemy.rls import elevate
+from loom.core.authz import ElevationFrame, Scope, SubjectGrants
 
 at = Scope.from_segments(account_id)
 decision = SubjectGrants(CATALOG, grants).decide(EDIT_ANY, at)
 if not decision:
     raise PermissionError("not allowed to edit other clerks' entries")
-await elevate("clerk", decision, at=at)
+await ElevationFrame.current().elevate("clerk", decision, at=at)
 ```
 
-`elevate(scope, decision, *, at, catalog=None)` has one error per cause and sets nothing
-when it raises. Outside an execution it raises `InvalidUse` before checking anything
-else:
+`ElevationFrame.elevate(scope, decision, *, at, catalog=None)` has one error per
+cause and sets nothing when it raises. Outside an execution,
+`ElevationFrame.current()` raises `InvalidUse` before the method is called.
 
 | Error | Cause |
 |---|---|
@@ -382,9 +381,10 @@ lives:
   `modules`. Elevating from a task other than the execution's own (a `gather` child)
   while the scope's store is enlisted raises
   {class}`~loom.core.errors.ScopeOwnershipError` and elevates nothing;
-- an elevation is never inherited: invoking another use case after `elevate` in the same
-  execution raises {class}`~loom.core.errors.NestedElevation`; elevate inside the
-  nested use case instead, or dispatch a job, which runs after the execution ends;
+- an elevation is never inherited. Invoking another use case after calling
+  `ElevationFrame.elevate` in the same execution raises
+  {class}`~loom.core.errors.NestedElevation`. Call the method inside the nested use
+  case or dispatch a job, which runs after the execution ends.
 - a nested execution that elevates clears on exit what it added; when that clearing
   fails, the session is invalidated and the nested execution raises the failure (the
   invalidation's own, chained from it, when that fails too). The invocation then commits
@@ -395,13 +395,13 @@ lives:
 - post-commit actions and the next execution on the same pooled connection are not
   elevated.
 
-{meth}`~loom.core.authz.elevation.ElevationFrame.active_scopes` returns the scopes
+{meth}`~loom.core.authz.ElevationFrame.active_scopes` returns the scopes
 elevated in the current context, empty outside an execution.
 
 ### Elevate only at the boundary
 
-`elevate` checks that the decision's grant covers `at`. It does not check that `at` is
-the boundary the session is filtered by, and the flag opens every row of the elevable
-scope within that boundary. Call `elevate` only with a decision evaluated at the scope of
-the boundary (obligation P2); a decision taken on a narrower scope would open more than
-it justifies.
+{meth}`~loom.core.authz.ElevationFrame.elevate` checks that the decision's grant
+covers `at`. The flag opens every row of the elevable scope within the session's
+boundary. Call `ElevationFrame.elevate` only with a decision evaluated at the scope
+of that boundary (obligation P2). A decision taken on a narrower scope would open
+more than it justifies.

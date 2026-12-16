@@ -7,11 +7,9 @@ import asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.authz import Decision, Grant, Scope
-from loom.core.authz.elevation import ElevationFrame
+from loom.core.authz import Decision, ElevationFrame, Grant, Scope
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.use_case import UseCase
-from loom.stores.sqlalchemy.rls import elevate
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
 from tests.integration.agnosticism import notes
@@ -38,7 +36,7 @@ class EditBobElevated(UseCase[notes.Note, None]):
         self._session_manager = session_manager
 
     async def execute(self) -> None:
-        await elevate("editor", DECISION, at=Scope.from_segments(U1))
+        await ElevationFrame.current().elevate("editor", DECISION, at=Scope.from_segments(U1))
         session = _session(self._session_manager)
         FLAGS.append((await session.execute(text(FLAG))).scalar_one())
         await session.execute(text("UPDATE notes SET body = 'edited' WHERE editor = 'bob'"))
@@ -67,7 +65,7 @@ class ElevateFromGatherChild(UseCase[notes.Note, tuple[object, frozenset[str], s
         self._session_manager = session_manager
 
     async def execute(self) -> tuple[object, frozenset[str], str]:
-        elevation = elevate("editor", DECISION, at=Scope.from_segments(U1))
+        elevation = ElevationFrame.current().elevate("editor", DECISION, at=Scope.from_segments(U1))
         (refused,) = await asyncio.gather(elevation, return_exceptions=True)
         flag = (await _session(self._session_manager).execute(text(FLAG))).scalar_one()
         return refused, ElevationFrame.active_scopes(), flag

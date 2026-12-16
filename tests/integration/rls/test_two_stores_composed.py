@@ -21,7 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.composition import AppConfig, Application
-from loom.core.authz import Scope
+from loom.core.authz import ElevationFrame, Scope
 from loom.core.command import Command
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
@@ -34,7 +34,6 @@ from loom.core.stores.uow.coordinator import Committed, RolledBack
 from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case import Input, Joined, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
-from loom.stores.sqlalchemy.rls import elevate
 from loom.stores.sqlalchemy.rls.verify import verify
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.composition import Serving, WithOverrides, composition_project
@@ -167,7 +166,7 @@ class _ElevateEditor(UseCase[notes.Note, dict[StoreKey, str]]):
 
     async def execute(self) -> dict[StoreKey, str]:
         await self.sessions.owners()
-        await elevate("editor", DECISION, at=Scope.from_segments(U1))
+        await ElevationFrame.current().elevate("editor", DECISION, at=Scope.from_segments(U1))
         return {
             key: str((await self.sessions.session_for(key).execute(EDITOR_FLAG)).scalar_one())
             for key in _STORES

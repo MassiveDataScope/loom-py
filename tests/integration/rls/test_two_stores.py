@@ -22,8 +22,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
-from loom.core.authz import Scope
-from loom.core.authz.elevation import ElevationFrame, ElevationSink
+from loom.core.authz import ElevationFrame, Scope
+from loom.core.authz.elevation import ElevationSink
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.errors import UndeclaredStoreWrite
@@ -42,7 +42,6 @@ from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.rls import elevate
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
@@ -538,7 +537,9 @@ class TestTwoStores:
             for store in stores.values():
                 await _active(store).execute(OWNER)
             async with ElevationFrame.open(owns_transaction=True, sink=stores[elevated].sink):
-                await elevate("editor", DECISION, at=Scope.from_segments(U1))
+                await ElevationFrame.current().elevate(
+                    "editor", DECISION, at=Scope.from_segments(U1)
+                )
                 return {
                     key: (await _active(store).execute(EDITOR_FLAG)).scalar_one()
                     for key, store in stores.items()
@@ -557,7 +558,7 @@ class TestTwoStores:
             scope.frame(Frame(elevated)),
             ElevationFrame.open(owns_transaction=True, sink=stores[elevated].sink),
         ):
-            await elevate("editor", DECISION, at=Scope.from_segments(U1))
+            await ElevationFrame.current().elevate("editor", DECISION, at=Scope.from_segments(U1))
             return str((await _active(stores[elevated]).execute(EDITOR_FLAG)).scalar_one())
 
     @pytest.mark.parametrize("elevated", STORES)

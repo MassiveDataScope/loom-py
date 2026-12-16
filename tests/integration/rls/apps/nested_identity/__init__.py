@@ -7,7 +7,7 @@ from typing import Any, cast
 
 from sqlalchemy import CursorResult, text
 
-from loom.core.authz import Decision, Grant, Scope
+from loom.core.authz import Decision, ElevationFrame, Grant, Scope
 from loom.core.errors import NestedIdentityMismatch
 from loom.core.identity import Identity
 from loom.core.job.job import Job
@@ -15,7 +15,6 @@ from loom.core.job.service import JobService
 from loom.core.use_case.invoker import AppInvoker, ApplicationInvoker
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
-from loom.stores.sqlalchemy.rls import elevate
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
 from tests.integration.agnosticism import notes
@@ -86,7 +85,7 @@ class ElevateThenNest(UseCase[notes.Note, Seen]):
         self._app = app
 
     async def execute(self) -> Seen:
-        await elevate("editor", DECISION, at=Scope.from_segments(U1))
+        await ElevationFrame.current().elevate("editor", DECISION, at=Scope.from_segments(U1))
         return cast(Seen, await self._app.invoke(ProbeRls))
 
 
@@ -136,7 +135,7 @@ class ElevatingChild(UseCase[notes.Note, Seen]):
         self._session_manager = session_manager
 
     async def execute(self) -> Seen:
-        await elevate("editor", DECISION, at=Scope.from_segments(U1))
+        await ElevationFrame.current().elevate("editor", DECISION, at=Scope.from_segments(U1))
         return await _observe(self._session_manager, None)
 
 
@@ -174,7 +173,7 @@ class ElevateThenDispatch(UseCase[notes.Note, Any]):
         self._jobs = jobs
 
     async def execute(self) -> Any:
-        await elevate("editor", DECISION, at=Scope.from_segments(U1))
+        await ElevationFrame.current().elevate("editor", DECISION, at=Scope.from_segments(U1))
         return self._jobs.dispatch_after_commit(ProbeJob)
 
 

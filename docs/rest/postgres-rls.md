@@ -1676,7 +1676,8 @@ unmarked table pays nothing.
   [Adding users and upgrading loom](#adding-users-and-upgrading-loom).
 - **Process-wide registries.** Scope sources and the authorization product are
   registered per process, not per application.
-- **`elevate` inputs.** `elevate` trusts the `catalog=` it receives and does not
+- **Elevation inputs.** {meth}`~loom.core.authz.ElevationFrame.elevate` trusts the
+  `catalog=` it receives and does not
   check the decision's subject or expiry; the product evaluates the decision for
   the current identity just before elevating.
 - **Test aids.** `register_authz_product` and `clear_authz_product` exist for tests;
@@ -1721,10 +1722,10 @@ non-bypass user sees zero rows.
 
 ### Elevation and the boundary
 
-`elevate` checks that the decision's grant covers `at`; it does not check that `at` is
-the boundary of the current session. The flag opens every row of the elevable scope
-within the boundary, so call `elevate` only with a decision evaluated at the boundary
-scope (obligation P2). See [Elevating a write scope](authorization.md#elevating-a-write-scope).
+{meth}`~loom.core.authz.ElevationFrame.elevate` checks that the decision's grant
+covers `at`. The flag opens every row of the elevable scope within the current
+session's boundary. Call `ElevationFrame.elevate` only with a decision evaluated at
+that boundary (obligation P2). See [Elevating a write scope](authorization.md#elevating-a-write-scope).
 
 ## Out of scope
 
@@ -1759,7 +1760,7 @@ loom cannot enforce these; the product must.
 | | Obligation |
 |---|---|
 | P1 | Bind every scope in `stores.default.schema.scopes` and register every `request.<name>` source before startup |
-| P2 | Call `elevate` only with a decision evaluated at the scope of the boundary |
+| P2 | Call {meth}`~loom.core.authz.ElevationFrame.elevate` only with a decision evaluated at the scope of the boundary |
 | P3 | Before applying an edit to a custom role that is already granted, call {meth}`~loom.core.authz.SubjectGrants.can_grant` for every holder's grant and refuse on any failure |
 | P4 | Put data revisions in `alembic/data` with `data_migration = True`, apply them with the bypass user's URL, and run cross-boundary jobs on a second `SessionManager` with that URL |
 | P5 | Forbid `set_config(` and `SET loom.` outside loom with a product lint |
