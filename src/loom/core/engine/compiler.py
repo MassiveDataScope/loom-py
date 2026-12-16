@@ -47,6 +47,7 @@ from loom.core.use_case.markers import (
     _AgentMarker,
     _CallerMarker,
     _DeliveryMarker,
+    _ElevableMarker,
     _ExistsMarker,
     _InputMarker,
     _LoadByIdMarker,
@@ -161,6 +162,8 @@ class UseCaseCompiler:
         )
 
         bindings = self._inspect_execute(use_case_type)
+        read_only = bool(getattr(use_case_type, "read_only", False))
+        declaration = _UseCaseDeclaration(use_case_type)
         compute_steps = tuple(CommandStep.from_callable(fn) for fn in use_case_type.computes)
         rule_steps = tuple(CommandStep.from_callable(fn) for fn in use_case_type.rules)
 
@@ -184,7 +187,6 @@ class UseCaseCompiler:
             ExecutionEvent(kind=EventKind.COMPILE_DONE, use_case_name=uc_name)
         )
 
-        declaration = _UseCaseDeclaration(use_case_type)
         primary = declaration.primary_store
         plan = ExecutionPlan(
             use_case_type=use_case_type,
@@ -194,7 +196,7 @@ class UseCaseCompiler:
             exists_steps=tuple(bindings.exists_steps),
             compute_steps=compute_steps,
             rule_steps=rule_steps,
-            read_only=bool(getattr(use_case_type, "read_only", False)),
+            read_only=read_only,
             caller_binding=bindings.caller_binding,
             delivery_binding=bindings.delivery_binding,
             execution_bindings=tuple(bindings.execution_bindings),
@@ -251,6 +253,12 @@ class UseCaseCompiler:
         if isinstance(marker, _McpMarker):
             self._collect_execution(ExecutionBinding(name, MCP, marker, annotation), bindings)
             return
+
+        if isinstance(marker, _ElevableMarker):
+            raise CompilationError(
+                "declare Elevable(...) in the constructor: "
+                "an elevation is a dependency, not an input"
+            )
 
         if isinstance(marker, _LoadByIdMarker):
             bindings.load_steps.append(self._build_load_by_id_step(name, marker))
@@ -435,7 +443,7 @@ _REPOSITORY_CONTRACTS: Final = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class _UseCaseDeclaration:
-    """The store declaration of a use case or job."""
+    """The store declarations of a use case or job."""
 
     use_case_type: type[Compilable]
 

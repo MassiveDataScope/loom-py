@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy.engine import make_url
 
 from tests.integration.agnosticism import rosters
-from tests.integration.rls.conftest import BootstrapFactory, application_for, scalar
+from tests.integration.rls.conftest import BootstrapFactory, application_for
 
 pytestmark = pytest.mark.integration
 
@@ -115,14 +115,14 @@ class TestModelConstraints:
             "SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint "
             "WHERE connamespace = 'rosters'::regnamespace"
         )
-        assert await scalar(database.superuser, constraints) == (
+        assert await database.superuser_user.scalar(constraints) == (
             "ck_seats_status_code,fk_seats_tenant_id_roster_id,pk_rosters,pk_seats,uq_rosters_tenant_id_code"
         )
         indexes = (
             "SELECT string_agg(indexname, ',' ORDER BY indexname) FROM pg_indexes "
             "WHERE schemaname = 'rosters' AND tablename = 'seats'"
         )
-        assert await scalar(database.superuser, indexes) == (
+        assert await database.superuser_user.scalar(indexes) == (
             "ix_seats_active,ix_seats_tenant_id_status_code,pk_seats,uq_seats_owner"
         )
         async with _connect(database.write) as conn:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
 
 import asyncpg
 import msgspec
@@ -20,8 +19,6 @@ from tests.integration.rls.conftest import (
     BootstrapFactory,
     ScopedDatabase,
     application_for,
-    execute,
-    scalar,
 )
 
 pytestmark = pytest.mark.integration
@@ -64,16 +61,6 @@ def _one(table: str) -> str:
     return f"INSERT INTO {table} ({COLUMNS}) VALUES ('acme', 1, 'Ana', 'a', 0, 'EUR', true, '', '')"
 
 
-async def _log(database: ScopedDatabase) -> list[dict[str, Any]]:
-    engine = create_async_engine(database.superuser, poolclass=NullPool)
-    try:
-        async with engine.connect() as connection:
-            result = await connection.execute(text(LOG.format(schema=database.schema)))
-            return [dict(row._mapping) for row in result]
-    finally:
-        await engine.dispose()
-
-
 CDC_COPY = (
     "INSERT INTO {schema}.audit_log (at, txid, schema_name, table_name, row_key, op, changed, "
     "subject, mechanism, on_behalf_of, elevated, scopes, trace_id, db_user, origin) "
@@ -98,16 +85,16 @@ class TestAudit:
         guard = "loom_guard_ledger_setup"
         audited = f"SELECT array_agg(rel::text ORDER BY rel::text) FROM {guard}.audited_table"
         partitions = f"SELECT count(*) FROM {guard}.audit_partition"
-        assert await scalar(database.superuser, audited) == [
+        assert await database.superuser_user.scalar(audited) == [
             "ledger_setup.accounts",
             "ledger_setup.memos",
         ]
-        assert await scalar(database.superuser, partitions) == 13  # this month and twelve ahead
+        assert await database.superuser_user.scalar(partitions) == 13  # this month and twelve ahead
         triggers = (
             "SELECT count(*) FROM pg_trigger WHERE tgname = 'loom_audit_record' "
             "AND tgrelid = 'ledger_setup.drafts'::regclass"
         )
-        assert await scalar(database.superuser, triggers) == 0
+        assert await database.superuser_user.scalar(triggers) == 0
 
     async def test_insert_update_and_delete_record_the_person_the_request_and_the_change(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -128,7 +115,9 @@ class TestAudit:
         )
         await _as_person(database.write, f"DELETE FROM {table} WHERE id = 1", trace="t-3")
 
-        inserted, updated, deleted = await _log(database)
+        inserted, updated, deleted = await database.superuser_user.mappings(
+            LOG.format(schema=database.schema)
+        )
         assert inserted["op"] == "I"
         assert inserted["row_key"] == {"tenant": "acme", "id": 1}
         assert inserted["changed"]["name"] == {"new": "Ana"}
@@ -163,7 +152,10 @@ class TestAudit:
 
         await _as_person(database.write, f"UPDATE {table} SET name = 'Ana' WHERE id = 1")
 
-        assert [row["op"] for row in await _log(database)] == ["I"]
+        assert [
+            row["op"]
+            for row in await database.superuser_user.mappings(LOG.format(schema=database.schema))
+        ] == ["I"]
 
     async def test_a_change_to_a_secret_column_alone_is_recorded_as_redacted(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -177,7 +169,7 @@ class TestAudit:
 
         await _as_person(database.write, f"UPDATE {table} SET api_token = 'rotated' WHERE id = 1")
 
-        rotation = (await _log(database))[-1]
+        rotation = (await database.superuser_user.mappings(LOG.format(schema=database.schema)))[-1]
         assert rotation["changed"] == {"api_token": {"redacted": True}}
         assert "rotated" not in json.dumps(rotation, default=str)
 
@@ -189,7 +181,7 @@ class TestAudit:
         await _as_person(database.write, "INSERT INTO ledger_memo.memos (body) VALUES ('hello')")
         await _as_person(database.write, "INSERT INTO ledger_memo.drafts (body) VALUES ('free')")
 
-        (memo,) = await _log(database)
+        (memo,) = await database.superuser_user.mappings(LOG.format(schema=database.schema))
         assert (memo["table_name"], memo["scopes"], memo["changed"]["body"]) == (
             "memos",
             {},
@@ -206,7 +198,7 @@ class TestAudit:
             "WHERE i.inhparent = 'ledger_fail.audit_log'::regclass "
             "AND c.relname = 'audit_log_p' || to_char(now(), 'YYYYMM')"
         )
-        partition = await scalar(database.superuser, current)
+        partition = await database.superuser_user.scalar(current)
         engine = create_async_engine(database.superuser, poolclass=NullPool)
         detach = text(f"ALTER TABLE ledger_fail.audit_log DETACH PARTITION ledger_fail.{partition}")
         write = text(_one("ledger_fail.accounts"))
@@ -221,17 +213,23 @@ class TestAudit:
         finally:
             await engine.dispose()
 
-        assert await scalar(database.superuser, "SELECT count(*) FROM ledger_fail.accounts") == 0
-        assert await scalar(database.superuser, "SELECT count(*) FROM ledger_fail.audit_log") == 0
+        assert (
+            await database.superuser_user.scalar("SELECT count(*) FROM ledger_fail.accounts") == 0
+        )
+        assert (
+            await database.superuser_user.scalar("SELECT count(*) FROM ledger_fail.audit_log") == 0
+        )
 
     async def test_write_outside_loom_is_recorded_without_actor(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await _ledger(scoped_database, tmp_path, "ledger_direct")
 
-        await execute(database.bypass, "INSERT INTO ledger_direct.memos (body) VALUES ('by hand')")
+        await database.bypass_user.execute(
+            "INSERT INTO ledger_direct.memos (body) VALUES ('by hand')"
+        )
 
-        (row,) = await _log(database)
+        (row,) = await database.superuser_user.mappings(LOG.format(schema=database.schema))
         assert (row["subject"], row["mechanism"], row["trace_id"]) == ("", "", "")
         assert row["db_user"] == "ledger_direct_ops"
 
@@ -246,7 +244,7 @@ class TestAudit:
             subject="ceo",
         )
 
-        (row,) = await _log(database)
+        (row,) = await database.superuser_user.mappings(LOG.format(schema=database.schema))
         assert (row["subject"], row["db_user"]) == ("ceo", "ledger_spoof_ops")
 
     async def test_unmarking_and_disabling_stop_the_audit_and_keep_the_history(
@@ -264,7 +262,7 @@ class TestAudit:
             key: table for key, table in application.audited.items() if key[1] != "memos"
         }
         await replace(application, audited=without_memo).create_tables(database.migrator)
-        assert await scalar(database.superuser, audited) == [f"{schema}.accounts"]
+        assert await database.superuser_user.scalar(audited) == [f"{schema}.accounts"]
         await _as_person(
             database.write, f"INSERT INTO {schema}.memos (body) VALUES ('not audited')"
         )
@@ -278,25 +276,28 @@ class TestAudit:
             database=msgspec.structs.replace(application.database, schema=schema_config),
         )
         await disabled.create_tables(database.migrator)
-        assert await scalar(database.superuser, audited) is None
+        assert await database.superuser_user.scalar(audited) is None
         triggers = (
             "SELECT count(*) FROM pg_trigger WHERE tgname = 'loom_audit_record' "
             f"AND tgrelid::regclass::text LIKE '{schema}.%'"
         )
-        assert await scalar(database.superuser, triggers) == 0
+        assert await database.superuser_user.scalar(triggers) == 0
 
         await application.create_tables(database.migrator)
-        assert await scalar(database.superuser, audited) == [
+        assert await database.superuser_user.scalar(audited) == [
             f"{schema}.accounts",
             f"{schema}.memos",
         ]
-        assert [row["changed"]["body"]["new"] for row in await _log(database)] == ["kept"]
+        assert [
+            row["changed"]["body"]["new"]
+            for row in await database.superuser_user.mappings(LOG.format(schema=database.schema))
+        ] == ["kept"]
 
     async def test_the_application_and_bypass_users_cannot_become_auditors(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await _ledger(scoped_database, tmp_path, "ledger_member")
-        await execute(database.superuser, "GRANT ledger_member_auditor TO ledger_member_rw")
+        await database.superuser_user.execute("GRANT ledger_member_auditor TO ledger_member_rw")
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="unexpected role memberships"):
             await scoped_database("ledger_member")
@@ -307,7 +308,7 @@ class TestAudit:
         database = await _ledger(scoped_database, tmp_path, "ledger_cdc")
         schema = database.schema
         await _as_person(database.write, _one(f"{schema}.accounts"))
-        await execute(database.migrator, CDC_COPY.format(schema=schema))
+        await database.migrator_user.execute(CDC_COPY.format(schema=schema))
 
         engine = create_async_engine(database.superuser, poolclass=NullPool)
         try:

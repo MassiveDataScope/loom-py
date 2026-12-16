@@ -2469,6 +2469,7 @@ streaming = [
     { name = "uvloop", marker = "sys_platform != 'win32'" },
 ]
 testing = [
+    { name = "aiosqlite" },
     { name = "httpx" },
     { name = "polyfactory" },
     { name = "pytest" },
@@ -2551,6 +2552,7 @@ requires-dist = [
     { name = "a2a-sdk", marker = "extra == 'ai-a2a'", specifier = ">=1.1,<2" },
     { name = "aiocache", specifier = ">=0.12,<1.0" },
     { name = "aiocache", marker = "extra == 'cache'", specifier = ">=0.12,<1.0" },
+    { name = "aiosqlite", marker = "extra == 'testing'", specifier = ">=0.20.0" },
     { name = "alembic", marker = "extra == 'sqlalchemy'", specifier = ">=1.13,<2" },
     { name = "anyio", marker = "extra == 'streaming'", specifier = ">=4.0,<5.0" },
     { name = "boto3", marker = "extra == 'aws'", specifier = ">=1.35" },

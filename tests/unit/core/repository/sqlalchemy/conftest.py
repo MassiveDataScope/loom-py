@@ -26,7 +26,7 @@ from loom.core.stores.repository.query import FilterParams, PageParams
 from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
+from loom.stores.sqlalchemy.schema import SqlCompilation, compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import SessionSettings, install_session_settings
 from loom.stores.sqlalchemy.transactional import transactional
@@ -102,7 +102,7 @@ def settings_session(sqlite_engine: Engine) -> Callable[[SessionSettings], Sessi
 
 
 class MockSessionManager:
-    metadata = get_metadata()
+    compilation = SqlCompilation.for_metadata(get_metadata())
     store = DEFAULT_STORE
     engine = SimpleNamespace(url=make_url("sqlite+aiosqlite://"), sync_engine=object())
 

@@ -8,14 +8,8 @@ from typing import Final, cast
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.authz import Decision, RoleCatalog, Scope
-from loom.core.authz.elevation import elevate_scope, in_execution_frame
-from loom.core.authz.product import load_authz_product
-from loom.core.config import ConfigError
-from loom.core.errors import InvalidUse
 from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.rls.provider import elevation_setting
-from loom.stores.sqlalchemy.schema import scoped_tables
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import SET_SETTINGS, settings_parameters
 
@@ -42,7 +36,7 @@ class SQLAlchemyStoreElevation:
         self._session_manager = session_manager
 
     def scoped_tables(self) -> ScopedTables:
-        return scoped_tables(self._session_manager.metadata)
+        return self._session_manager.compilation.scoped
 
     def in_transaction(self) -> bool:
         session = self._session_manager.active_session
@@ -62,27 +56,3 @@ class SQLAlchemyStoreElevation:
 
     def _open_session(self) -> AsyncSession:
         return cast("AsyncSession", self._session_manager.active_session)
-
-
-async def elevate(
-    scope: str, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
-) -> None:
-    """Elevate ``scope`` for the current execution after checking ``decision``.
-
-    Raises:
-        InvalidUse: Outside an execution frame.
-        ConfigError: Without a product, or when the product did not map ``scope``.
-        ReadOnlyElevation: In a read-only execution.
-        PermissionError: When the decision does not justify the elevation.
-    """
-    if not in_execution_frame():
-        raise InvalidUse("elevate requires an open execution frame")
-    product = load_authz_product()
-    if product is None:
-        raise ConfigError("no authorization product is registered under the loom.authz entry point")
-    permission = product.elevations.get(scope)
-    if permission is None:
-        raise ConfigError(f"scope {scope!r} is not declared in AuthzProduct.elevations")
-    await elevate_scope(
-        scope, decision, at=at, permission=permission, catalog=catalog or product.catalog
-    )
