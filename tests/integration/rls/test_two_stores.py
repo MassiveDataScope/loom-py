@@ -527,7 +527,7 @@ class TestTwoStores:
     ) -> Any:
         """Elevate ``editor`` with *elevated*'s wired sink once both stores' transactions began.
 
-        Both transactions are open before ``elevate()``, so the flag can reach
+        Both transactions are open before ``ElevationFrame.elevate()``, so the flag can reach
         them only through the sink, never through the session-settings provider.
         """
         async with (
@@ -550,7 +550,7 @@ class TestTwoStores:
     ) -> str:
         """Elevate ``editor`` before *elevated*'s transaction begins; read its flag.
 
-        No transaction is open at ``elevate()``, so the sink sets nothing and the
+        No transaction is open at ``ElevationFrame.elevate()``, so the sink sets nothing and the
         flag can only come from the session-settings provider when it begins.
         """
         async with (
