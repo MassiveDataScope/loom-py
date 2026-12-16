@@ -190,7 +190,8 @@ jobs:
       # its coverage comes from here, in an environment with nothing but the
       # 'testing' extra: the model must not lean on a development dependency.
       # The suite-wide conftest and addopts load development plugins, so the
-      # lane stops conftest lookup at the model tests and clears addopts.
+      # lane stops conftest lookup at the model tests and clears addopts. It
+      # also verifies pytest plugin discovery without SQLAlchemy installed.
       - name: Run the model tests with coverage
         if: ${{ matrix.python == '3.14' }}
         shell: bash
@@ -200,7 +201,7 @@ jobs:
           set -euo pipefail
           UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/uv-ci-model" \
             uv run --frozen --no-default-groups --extra testing \
-            --with "pytest-cov==7.1.0" pytest tests/unit/core/model \
+            --with "pytest-cov==7.1.0" pytest tests/unit/core/model tests/minimal \
             --confcutdir=tests/unit/core/model -o addopts="" --cov --cov-report=
 
       - name: Store fast lane results

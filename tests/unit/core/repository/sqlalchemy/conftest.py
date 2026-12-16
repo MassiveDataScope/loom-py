@@ -26,7 +26,7 @@ from loom.core.stores.repository.query import FilterParams, PageParams
 from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
-from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
+from loom.stores.sqlalchemy.schema import SqlCompilation, compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import SessionSettings, install_session_settings
 from loom.stores.sqlalchemy.transactional import transactional
@@ -34,6 +34,7 @@ from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
 from loom.testing import make
 from tests.helpers.composition import SQLITE_STORE, Serving, composition_project, store_context
 from tests.helpers.persistence import SessionManagerAt, build_backend
+from tests.unit.core._doubles import SQLiteStatementRecorder
 from tests.unit.core.conftest import SessionManagerFactory
 
 from ...conftest import RecordingSession, RecordingSessionManager
@@ -75,6 +76,19 @@ def sqlite_engine() -> Iterator[Engine]:
     engine.dispose()
 
 
+@pytest.fixture(params=[":memory:", "savepoint.db"], ids=["memory", "file"])
+def sqlite_savepoint_engine(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Engine]:
+    """Open a plain SQLAlchemy engine for each SQLite storage mode."""
+    database = request.param if request.param == ":memory:" else tmp_path / request.param
+    engine = create_engine(f"sqlite:///{database}")
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("CREATE TABLE orders (id INTEGER PRIMARY KEY)")
+        yield engine
+    finally:
+        engine.dispose()
+
+
 @pytest.fixture
 def settings_session(sqlite_engine: Engine) -> Callable[[SessionSettings], Session]:
     """Open a session with its own settings listener."""
@@ -88,7 +102,7 @@ def settings_session(sqlite_engine: Engine) -> Callable[[SessionSettings], Sessi
 
 
 class MockSessionManager:
-    metadata = get_metadata()
+    compilation = SqlCompilation.for_metadata(get_metadata())
     store = DEFAULT_STORE
     engine = SimpleNamespace(url=make_url("sqlite+aiosqlite://"), sync_engine=object())
 
@@ -305,17 +319,8 @@ async def bulk_session_manager(sqlite_manager_for: SessionManagerFactory) -> Ses
 
 @pytest.fixture
 def statements(bulk_session_manager: SessionManager) -> Iterator[list[str]]:
-    captured: list[str] = []
-
-    def _capture(
-        conn: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
-    ) -> None:
-        captured.append(statement)
-
-    sync_engine = bulk_session_manager.engine.sync_engine
-    event.listen(sync_engine, "before_cursor_execute", _capture)
-    yield captured
-    event.remove(sync_engine, "before_cursor_execute", _capture)
+    with SQLiteStatementRecorder().record(bulk_session_manager.engine.sync_engine) as captured:
+        yield captured
 
 
 @pytest.fixture

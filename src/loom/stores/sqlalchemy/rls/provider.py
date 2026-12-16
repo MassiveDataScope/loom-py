@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Final
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from loom.core.authz.elevation import elevated_scopes
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.identity.context import current_identity
@@ -66,7 +66,7 @@ class _ScopedProvider:
         self._product = product
 
     def __call__(self) -> Mapping[str, str]:
-        active = elevated_scopes()
+        active = ElevationFrame.active_scopes()
         settings = dict(self._product_settings())
         for scope, elevable in self._scopes.items():
             value = self._sources[scope]()

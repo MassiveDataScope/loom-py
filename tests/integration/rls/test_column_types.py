@@ -13,7 +13,7 @@ from loom.stores.sqlalchemy.rls import DeferredScopedSettings
 from loom.stores.sqlalchemy.schema import compile_all, reset_registry
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import devices
-from tests.integration.rls.conftest import BootstrapFactory, application_for, scalar
+from tests.integration.rls.conftest import BootstrapFactory, application_for
 
 pytestmark = pytest.mark.integration
 
@@ -70,6 +70,6 @@ class TestColumnTypes:
         assert hidden is None
         stored = "SELECT encode(fingerprint, 'hex') || ' ' || host(address) FROM devices.devices"
         assert (
-            await scalar(database.bypass, f"{stored} WHERE id = {host.id}")
+            await database.bypass_user.scalar(f"{stored} WHERE id = {host.id}")
             == "00ff6c6f6f6d80 10.1.2.3"
         )
