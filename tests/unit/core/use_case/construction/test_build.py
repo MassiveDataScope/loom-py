@@ -130,11 +130,12 @@ class TestElevable:
             "declare Elevable(...) in the constructor: an elevation is a dependency, not an input"
         )
 
-    def test_read_only_use_case_cannot_declare_elevation(self) -> None:
+    @pytest.mark.parametrize("entry", ["register", "build"])
+    def test_read_only_use_case_cannot_declare_elevation(self, entry: str) -> None:
         factory = UseCaseFactory(KernelRecipe.container())
 
         with pytest.raises(DependencyGraphError) as refusal:
-            factory.register(ReadOnlyEditScopes)
+            getattr(factory, entry)(ReadOnlyEditScopes)
 
         assert (
             str(refusal.value)

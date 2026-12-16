@@ -126,8 +126,10 @@ class UseCaseFactory:
 
         Raises:
             ~loom.core.di.graph.DependencyGraphError: Naming the path to a
-                dependency the container cannot provide.
+                dependency the container cannot provide, or when a read-only
+                class declares an elevation.
         """
+        self._refuse_read_only_elevation(ClassNode(use_case_type))
         return self._container.compiled(use_case_type)()
 
     def register(self, use_case_type: type[Any]) -> None:
@@ -146,13 +148,7 @@ class UseCaseFactory:
                 nothing the container can serve or a read-only class declares an elevation.
         """
         root = ClassNode(use_case_type)
-        if getattr(use_case_type, "read_only", False):
-            for _, dependency in self.graph.constructor(root):
-                if isinstance(dependency, ExecutionBinding) and dependency.kind is ELEVABLE:
-                    scope = cast(_ElevableMarker, dependency.declaration).scope
-                    raise DependencyGraphError(
-                        f"{root} is read-only and declares elevation for scope {scope!r}"
-                    )
+        self._refuse_read_only_elevation(root)
         reason = next(self.graph.unresolvable(root), None)
         if reason is not None:
             raise DependencyGraphError(f"{root}: {reason}")
@@ -184,6 +180,16 @@ class UseCaseFactory:
         self.graph.analyse(map(ClassNode, self._registered), BINDING_REFUSALS)
         for use_case_type in self._registered:
             self._container.compiled(use_case_type)
+
+    def _refuse_read_only_elevation(self, root: ClassNode) -> None:
+        if not getattr(root.cls, "read_only", False):
+            return
+        for _, dependency in self.graph.constructor(root):
+            if isinstance(dependency, ExecutionBinding) and dependency.kind is ELEVABLE:
+                scope = cast(_ElevableMarker, dependency.declaration).scope
+                raise DependencyGraphError(
+                    f"{root} is read-only and declares elevation for scope {scope!r}"
+                )
 
     def _main_repository_reads(self) -> list[ModelRead]:
         return [

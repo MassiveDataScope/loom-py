@@ -336,7 +336,11 @@ class TestElevationFrame:
 @pytest.mark.usefixtures("no_authz_product")
 class TestElevationProduct:
     _catalog = RoleCatalog(
-        (WRITE, MANAGE), (Role("editor", (WRITE,)), Role("admin", (WRITE, MANAGE)))
+        (WRITE, MANAGE),
+        (
+            make(Role, name="editor", permissions=(WRITE,)),
+            make(Role, name="admin", permissions=(WRITE, MANAGE)),
+        ),
     )
     _admin_decision = make(
         Decision, is_allowed=True, grant=make(Grant, role="admin", scope=BOUNDARY)
