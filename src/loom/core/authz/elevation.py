@@ -108,14 +108,18 @@ class ElevableScope:
 
         Raises:
             ConfigError: Without a product, or when it does not map this scope.
-            PermissionError: When the decision does not grant the mapped permission at *at*.
+            PermissionError: When the decision does not grant the mapped permission at *at*;
+                the message names the scope.
         """
         if self.product is None:
             raise ConfigError("this application was built without an authorization product")
         permission = self.product.elevations.get(self.scope)
         if permission is None:
             raise ConfigError(f"scope {self.scope!r} is not declared in AuthzProduct.elevations")
-        decision.require(permission, at=at, catalog=catalog or self.product.catalog)
+        try:
+            decision.require(permission, at=at, catalog=catalog or self.product.catalog)
+        except PermissionError as exc:
+            raise PermissionError(f"scope {self.scope!r} cannot be elevated: {exc}") from None
 
     async def elevate(
         self, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
@@ -211,10 +215,7 @@ class ElevationFrame:
         scope = elevable.scope
         if self._read_only:
             raise ReadOnlyElevation(scope)
-        try:
-            elevable.authorize(decision, at=at, catalog=catalog)
-        except PermissionError as exc:
-            raise PermissionError(f"scope {scope!r} cannot be elevated: {exc}") from None
+        elevable.authorize(decision, at=at, catalog=catalog)
         if scope in self._scopes:
             return
         self._scopes.add(scope)

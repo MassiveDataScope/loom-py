@@ -41,7 +41,6 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
 from loom.core.stores.database import DatabaseConfig
 from loom.core.use_case.invoker import AppInvoker
-from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
 from loom.stores.sqlalchemy.rls import DatabaseRoles, DeferredScopedSettings, register_scope_source
@@ -684,7 +683,7 @@ async def nested(
     )
     identity = set_identity(make(Identity, subject=U1))
     try:
-        sink = sink_for(manager, "editor")
+        sink = sink_for(manager, "editor", product=notes_product)
         insert = "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
         async with (
             ElevationFrame.open(owns_transaction=True, sink=sink),
@@ -737,6 +736,8 @@ async def identity_app(
     document["stores"]["settings"] = {"cursors": {"signing": "ephemeral"}}
     path = tmp_path / "app.yaml"
     path.write_text(yaml.safe_dump(document))
+    from loom.http.fastapi.runtime import FastAPIRuntime
+
     running = Project.load(str(path), environment="test", installed=notes_installed).compose(
         FastAPIRuntime()
     )
@@ -793,6 +794,8 @@ async def elevation_app(
     document["stores"]["default"]["pool"] = {"size": 1, "max_overflow": 0}
     document["stores"]["settings"] = {"cursors": {"signing": "ephemeral"}}
     (tmp_path / "app.yaml").write_text(yaml.safe_dump(document))
+    from loom.http.fastapi.runtime import FastAPIRuntime
+
     built = Project.load(
         str(tmp_path / "app.yaml"), environment="test", installed=notes_installed
     ).compose(FastAPIRuntime())

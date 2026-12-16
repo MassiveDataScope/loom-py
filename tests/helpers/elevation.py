@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from loom.core.authz import Permission, RoleCatalog
+from loom.core.authz import AuthzProduct, Permission, RoleCatalog
 from loom.core.model.privilege import READ_WRITE
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.stores.elevation import ScopedElevationSink
@@ -40,6 +40,8 @@ def declaring(manager: SessionManager, *elevable: str) -> SQLAlchemyStoreElevati
     return _Declaring(manager, elevable)
 
 
-def sink_for(manager: SessionManager, *elevable: str) -> ScopedElevationSink:
+def sink_for(
+    manager: SessionManager, *elevable: str, product: AuthzProduct | None = None
+) -> ScopedElevationSink:
     """The sink of an application whose one store is ``manager``'s, declaring ``elevable``."""
-    return ScopedElevationSink({manager.store: declaring(manager, *elevable)}, None)
+    return ScopedElevationSink({manager.store: declaring(manager, *elevable)}, product)

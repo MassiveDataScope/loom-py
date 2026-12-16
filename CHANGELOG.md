@@ -16,7 +16,8 @@
   The process-wide `register_authz_product`, `clear_authz_product`,
   `loom.core.authz.load_authz_product`, and `require_authz_product` functions
   are removed. `loom.stores.sqlalchemy.rls.validate_elevations` moves to
-  `ScopedElevationSink.validate_elevations`.
+  `ScopedElevationSink.validate_elevations`. `loom.core.authz.product.ENTRY_POINT_GROUP`
+  is renamed `AUTHZ_ENTRY_POINT_GROUP`.
 
 - **authz:** Declare each write scope a use case may elevate with
   `clerk: ElevableScope = Elevable("clerk")` in the constructor, then call
