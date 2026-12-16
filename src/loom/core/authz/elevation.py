@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import NoReturn, Protocol
 
-from loom.core.authz._decide import Decision, _PermissionRefusal
+from loom.core.authz._decide import Decision
 from loom.core.authz._roles import RoleCatalog
 from loom.core.authz._scope import Scope
 from loom.core.authz.product import require_authz_product
@@ -175,8 +175,8 @@ class ElevationFrame:
             raise ReadOnlyElevation(scope)
         try:
             decision.require(permission, at=at, catalog=catalog)
-        except _PermissionRefusal as exc:
-            raise PermissionError(exc.elevation_message(scope)) from None
+        except PermissionError as exc:
+            raise PermissionError(f"scope {scope!r} cannot be elevated: {exc}") from None
         if scope in self._scopes:
             return
         self._scopes.add(scope)
@@ -190,7 +190,7 @@ class ElevationFrame:
             raise
         if not open_now:
             return
-        settled = await _Settled.of(lambda: sink.set_flag(scope))
+        settled = await _StepOutcome.of(lambda: sink.set_flag(scope))
         failure, cancelled = settled.failure, settled.cancelled
         if failure is None and cancelled is None:
             return
@@ -214,7 +214,7 @@ class ElevationFrame:
         if not added or not self._sink.in_transaction(added):
             return
         sink = self._sink
-        settled = await _Settled.of(lambda: sink.clear_flags(added))
+        settled = await _StepOutcome.of(lambda: sink.clear_flags(added))
         failure, cancelled = settled.failure, settled.cancelled
         if failure is not None:
             await self._fail_closed(sink, added, failure, cancelled)
@@ -240,7 +240,7 @@ class ElevationFrame:
             extra={ElevationKey.SCOPES: sorted(scopes)},
             exc_info=failure,
         )
-        settled = await _Settled.of(lambda: sink.invalidate(scopes, failure))
+        settled = await _StepOutcome.of(lambda: sink.invalidate(scopes, failure))
         invalidation, cancelled_again = settled.failure, settled.cancelled
         cancelled = cancelled or cancelled_again
         if invalidation is not None:
@@ -256,12 +256,12 @@ _elevation: ContextVar[ElevationFrame | None] = ContextVar("_elevation", default
 
 
 @dataclass(frozen=True, slots=True)
-class _Settled:
+class _StepOutcome:
     failure: BaseException | None
     cancelled: asyncio.CancelledError | None
 
     @classmethod
-    async def of(cls, call: Callable[[], Awaitable[object]]) -> _Settled:
+    async def of(cls, call: Callable[[], Awaitable[object]]) -> _StepOutcome:
         """Settle a call before propagating cancellation.
 
         ``call`` itself runs here, in the caller's task, where the sink finds the

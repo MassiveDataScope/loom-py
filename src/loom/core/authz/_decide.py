@@ -2,21 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
 from loom.core.authz._grants import Grant, require_aware
 from loom.core.authz._roles import Permission, RoleCatalog
 from loom.core.authz._scope import Scope
-
-
-class _PermissionRefusal(PermissionError):
-    """A decision refusal with wording for callers that name an elevation."""
-
-    def __init__(self, message: str, elevation_message: Callable[[str], str]) -> None:
-        super().__init__(message)
-        self.elevation_message = elevation_message
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,23 +33,19 @@ class Decision:
         return self.allowed
 
     def require(self, permission: Permission, *, at: Scope, catalog: RoleCatalog) -> None:
-        """Raise PermissionError unless this decision's grant allows the permission at the scope."""
+        """Raise PermissionError unless this decision's grant holds *permission* over *at*.
+
+        Raises:
+            PermissionError: Naming why: the decision is denied, its grant's role
+                lacks *permission*, or its grant does not cover *at*.
+        """
         grant = self.grant
         if not self or grant is None:
-            raise _PermissionRefusal(
-                "the decision is denied",
-                lambda scope: f"scope {scope!r} cannot be elevated on a denied decision",
-            )
+            raise PermissionError("the decision is denied")
         if grant.role not in catalog.roles_with(permission):
-            message = f"role {grant.role!r} lacks {permission}"
-            raise _PermissionRefusal(
-                message, lambda scope: f"{message} and cannot elevate scope {scope!r}"
-            )
+            raise PermissionError(f"role {grant.role!r} lacks {permission}")
         if not grant.scope.covers(at):
-            message = f"grant on {grant.scope} does not cover {at}"
-            raise _PermissionRefusal(
-                message, lambda scope: f"{message}; scope {scope!r} stays unelevated"
-            )
+            raise PermissionError(f"grant on {grant.scope} does not cover {at}")
 
 
 @dataclass(frozen=True, slots=True)
