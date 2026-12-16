@@ -20,7 +20,7 @@ from loom.core.authz._roles import (
 )
 from loom.core.authz._scope import Scope
 from loom.core.authz.elevation import ElevableScope
-from loom.core.authz.product import AuthzProduct, load_authz_product
+from loom.core.authz.product import AuthzProduct
 
 __all__ = [
     "AuthzProduct",
@@ -39,5 +39,4 @@ __all__ = [
     "SubjectGrants",
     "UnknownPermissionError",
     "UnknownRoleError",
-    "load_authz_product",
 ]

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import secrets
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +28,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope as DiScope
 from loom.core.errors import ScopeOwnershipError, StoresNotCommittedError, UndeclaredStoreWrite
 from loom.core.identity import Identity
+from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_binding
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.uow.coordinator import Committed, RolledBack
@@ -243,7 +244,7 @@ class TwoStores:
     default: ScopedDatabase
     audit: ScopedDatabase
 
-    def compose(self) -> Application:
+    def compose(self, installed: InstalledEntryPoints) -> Application:
         stores = {
             DEFAULT_STORE: store_section(self.default, notes.SCOPE_BINDINGS),
             AUDIT: store_section(self.audit, memos.SCOPE_BINDINGS),
@@ -253,7 +254,9 @@ class TwoStores:
                 "stores": {**stores, "settings": {"cursors": {"signing": "ephemeral"}}},
             }
         )
-        project = composition_project(ctx, app=AppConfig(name="two_stores_composed"))
+        project = composition_project(
+            ctx, app=AppConfig(name="two_stores_composed"), installed=installed
+        )
         adapter = Serving(notes.Note, memos.Memo, use_cases=_USE_CASES)
         return project.compose(WithOverrides(adapter, _sessions_module))
 
@@ -290,13 +293,6 @@ async def two_stores(notes_wiring: None, create_store: StoreFactory, tmp_path: P
     return TwoStores(default, audit)
 
 
-@pytest.fixture
-async def application(two_stores: TwoStores) -> AsyncIterator[Application]:
-    application = two_stores.compose()
-    async with application.running():
-        yield application
-
-
 def _as(application: Application, subject: str) -> Any:
     identity = Identity(subject=subject, attributes={"tenant": TENANT[subject]})
     return application.kernel.invoker.for_identity(identity)
@@ -324,16 +320,16 @@ class TestTwoStoresComposed:
     @pytest.mark.parametrize("use_case", [_ReadBoth, _GatherBoth], ids=["sequential", "gather"])
     @pytest.mark.parametrize("subject", [U1, U2])
     async def test_a_read_only_execution_reads_each_store_as_its_caller(
-        self, application: Application, use_case: type[_ReadBoth], subject: str
+        self, two_store_app: Application, use_case: type[_ReadBoth], subject: str
     ) -> None:
-        counts = await _as(application, subject).invoke(use_case)
+        counts = await _as(two_store_app, subject).invoke(use_case)
 
         assert counts == (len(NOTES[subject]), len(MEMOS[TENANT[subject]]))
 
     async def test_a_gather_child_may_not_touch_the_stores_of_a_writing_execution(
-        self, application: Application, two_stores: TwoStores
+        self, two_store_app: Application, two_stores: TwoStores
     ) -> None:
-        caller = _as(application, U1)
+        caller = _as(two_store_app, U1)
 
         with pytest.raises(ScopeOwnershipError):
             await caller.invoke(_GatherWhileWriting)
@@ -341,9 +337,9 @@ class TestTwoStoresComposed:
         assert await two_stores.rows() == (("a1", "a2", "a3"), ("b1", "b2", "b3"))
 
     async def test_a_nested_execution_on_the_other_store_keeps_the_caller_and_commits_on_b_only(
-        self, application: Application, two_stores: TwoStores
+        self, two_store_app: Application, two_stores: TwoStores
     ) -> None:
-        owners = await _as(application, U1).invoke(_NoteThenNestedMemo)
+        owners = await _as(two_store_app, U1).invoke(_NoteThenNestedMemo)
         notes_on_a, memos_on_b = await two_stores.rows()
         memos_on_a = await two_stores.default.bypass_user.scalar(
             f"SELECT to_regclass('{two_stores.default.schema}.memos')"
@@ -358,9 +354,9 @@ class TestTwoStoresComposed:
 
     @pytest.mark.parametrize("store", [DEFAULT_STORE, AUDIT])
     async def test_a_write_in_a_read_only_execution_is_refused_on_either_store(
-        self, application: Application, two_stores: TwoStores, store: StoreKey
+        self, two_store_app: Application, two_stores: TwoStores, store: StoreKey
     ) -> None:
-        caller = _as(application, U1)
+        caller = _as(two_store_app, U1)
 
         with pytest.raises(UndeclaredStoreWrite, match="is read-only"):
             await caller.invoke(_WriteInRead, params={"store": store})
@@ -369,17 +365,20 @@ class TestTwoStoresComposed:
 
     async def test_an_elevation_flags_only_the_store_that_declares_the_scope(
         self,
-        application: Application,
+        two_store_app: Application,
     ) -> None:
-        flags = await _as(application, U1).invoke(_ElevateEditor)
+        flags = await _as(two_store_app, U1).invoke(_ElevateEditor)
 
         assert flags == {DEFAULT_STORE: "on", AUDIT: ""}
 
     async def test_a_split_commit_raises_and_runs_only_the_committed_store_s_actions(
-        self, audit_refuses_at_commit: None, application: Application, two_stores: TwoStores
+        self,
+        audit_refuses_at_commit: None,
+        two_store_app: Application,
+        two_stores: TwoStores,
     ) -> None:
-        sessions = application.kernel.container.resolve(_Sessions)
-        caller = _as(application, U1)
+        sessions = two_store_app.kernel.container.resolve(_Sessions)
+        caller = _as(two_store_app, U1)
 
         with pytest.raises(StoresNotCommittedError) as raised:
             await caller.invoke(_SplitCommit)

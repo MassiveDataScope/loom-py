@@ -5,9 +5,9 @@ from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import Any
 
-from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.elevation import ElevationFrame
-from loom.core.engine.executor import UseCaseExecutor
+from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
+from loom.core.bootstrap.kernel import Kernel
+from loom.core.use_case.markers import Elevable
 from loom.core.use_case.use_case import UseCase
 from loom.testing import make
 
@@ -76,15 +76,18 @@ class FakeSink:
         self.invalidation_count += 1
         return _refused() if self.fail_on_invalidate else _done()
 
-    async def elevations_through(self, executor: UseCaseExecutor) -> list[str]:
+    async def elevations_through(self, kernel: Kernel) -> list[str]:
         """Return the scopes flagged while the executor runs an elevating execution."""
         self.is_open = True
-        await executor.execute(ElevatesEditor())
+        await kernel.executor.run(ElevatesEditor, factory=kernel.factory)
         return self.flagged
 
 
 class ElevatesEditor(UseCase[Any, None]):
     """Elevates the ``editor`` scope once, through whatever sink its executor holds."""
 
+    def __init__(self, editor: ElevableScope = Elevable("editor")) -> None:
+        self.editor = editor
+
     async def execute(self) -> None:
-        await ElevationFrame.current().elevate("editor", _DECISION, at=_BOUNDARY, catalog=CATALOG)
+        await self.editor.elevate(_DECISION, at=_BOUNDARY)

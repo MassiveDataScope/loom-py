@@ -7,7 +7,7 @@ from typing import Protocol
 import pytest
 from sqlalchemy import MetaData
 
-from loom.core.authz import Decision, Grant, Scope
+from loom.core.authz import Decision, ElevableScope, Grant, Scope
 from loom.core.authz.elevation import ElevationFrame
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
@@ -160,9 +160,9 @@ class TestScopeSources:
             "loom.trace_id": "",
         }
 
-    @pytest.mark.usefixtures("elevation_product")
     async def test_the_provider_emits_the_resolved_values_and_the_elevation_flags(
         self,
+        editor_scope: ElevableScope,
         scope_provider: ScopeProvider,
     ) -> None:
         register_scope_source("editor", lambda: "ana")
@@ -172,7 +172,7 @@ class TestScopeSources:
         token = set_identity(Identity(subject="sub-1", attributes={"region": "7"}))
         try:
             async with ElevationFrame.open(owns_transaction=True):
-                await ElevationFrame.current().elevate("editor", decision, at=scope)
+                await editor_scope.elevate(decision, at=scope)
                 assert provider() == {
                     "loom.scope.holder": "sub-1",
                     "loom.scope.editor": "ana",

@@ -4,6 +4,21 @@
 
 ## 💥 Breaking
 
+- **authz:** Serial startup loads the first `loom.authz` entry once per project and
+  supplies the validated product to each `ElevableScope(scope, product)` and
+  `ScopedElevationSink(stores, product)`. An entry with the wrong type raises
+  `TypeError` on every composition startup, including applications without
+  elevation-capable stores. Tests can supply an entry through
+  `Project.load(installed=...)`. Hand-built kernels no longer read the entry point
+  and accept the product through `create_kernel(authz_product=...)`. Elevation
+  without a supplied product raises `ConfigError` with the message
+  “this application was built without an authorization product”.
+  The process-wide `register_authz_product`, `clear_authz_product`,
+  `loom.core.authz.load_authz_product`, and `require_authz_product` functions
+  are removed. `loom.stores.sqlalchemy.rls.validate_elevations` moves to
+  `ScopedElevationSink.validate_elevations`. `loom.core.authz.product.ENTRY_POINT_GROUP`
+  is renamed `AUTHZ_ENTRY_POINT_GROUP`.
+
 - **authz:** Declare each write scope a use case may elevate with
   `clerk: ElevableScope = Elevable("clerk")` in the constructor, then call
   `clerk.elevate(decision, at=at)`. An `Elevable` declaration in `execute()`
@@ -11,7 +26,7 @@
   removed `loom.stores.sqlalchemy.rls.elevate` and `elevate_scope` functions.
   `ElevationFrame` is internal to loom. The legacy frame helpers
   `elevation_scope`, `elevated_scopes`, and `in_execution_frame` are removed.
-  Elevation takes the permission from the registered product's `elevations`
+  Elevation takes the permission from the configured product's `elevations`
   mapping and no longer accepts `permission=`. A read-only use case declaring
   `Elevable` directly in its constructor raises `DependencyGraphError` at
   startup. A read-only execution and

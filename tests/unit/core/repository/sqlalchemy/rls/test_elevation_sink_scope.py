@@ -15,7 +15,7 @@ from typing import Any, ClassVar
 
 import pytest
 
-from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
+from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import ElevationFrame
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.abc import UnitOfWork
@@ -72,9 +72,12 @@ class _PhasedUnitOfWork:
     is_transactional: ClassVar[bool] = True
     is_phased: ClassVar[bool] = True
 
-    def __init__(self, owner: SessionManager, session: _RecordingSession) -> None:
+    def __init__(
+        self, owner: SessionManager, session: _RecordingSession, editor_scope: ElevableScope
+    ) -> None:
         self.owner = owner
         self.session = session
+        self.editor_scope = editor_scope
         self.physical = PhysicalStore(backend="sqlalchemy", target="recording")
 
     async def begin(self) -> None:
@@ -117,7 +120,7 @@ class _PhasedUnitOfWork:
             scope.frame(Frame(DEFAULT_STORE)),
             ElevationFrame.open(owns_transaction=False, sink=sink),
         ):
-            await ElevationFrame.current().elevate("editor", decision, at=BOUNDARY, catalog=CATALOG)
+            await self.editor_scope.elevate(decision, at=BOUNDARY, catalog=CATALOG)
             if hold:
                 self.session.elevated.set()
                 await asyncio.sleep(10)
@@ -160,54 +163,65 @@ def manager(session_manager_at: SessionManagerAt) -> SessionManager:
     return session_manager_at()
 
 
-@pytest.mark.usefixtures("elevation_product")
 class TestClosingANestedFrame:
-    async def test_it_clears_the_flag_on_the_owner_s_session(self, manager: SessionManager) -> None:
+    async def test_it_clears_the_flag_on_the_owner_s_session(
+        self, manager: SessionManager, editor_scope: ElevableScope
+    ) -> None:
         session = _RecordingSession()
 
-        await _PhasedUnitOfWork(manager, session).nested_elevation()
+        await _PhasedUnitOfWork(manager, session, editor_scope).nested_elevation()
 
         assert session.settings == [ON, CLEARED]
 
-    async def test_it_never_invalidates_the_owner_s_session(self, manager: SessionManager) -> None:
+    async def test_it_never_invalidates_the_owner_s_session(
+        self, manager: SessionManager, editor_scope: ElevableScope
+    ) -> None:
         session = _RecordingSession()
 
-        await _PhasedUnitOfWork(manager, session).nested_elevation()
+        await _PhasedUnitOfWork(manager, session, editor_scope).nested_elevation()
 
         assert session.invalidated == 0
 
 
-@pytest.mark.usefixtures("elevation_product")
 class TestASecondCancellationWhileClearing:
-    async def test_the_execution_waits_for_the_clearing(self, manager: SessionManager) -> None:
+    async def test_the_execution_waits_for_the_clearing(
+        self, manager: SessionManager, editor_scope: ElevableScope
+    ) -> None:
         session = _RecordingSession(release=asyncio.Event())
 
-        unwinding, _ = await _PhasedUnitOfWork(manager, session).cancelled_twice_while_clearing()
+        unwinding, _ = await _PhasedUnitOfWork(
+            manager, session, editor_scope
+        ).cancelled_twice_while_clearing()
 
         assert unwinding is True
 
     async def test_nothing_is_cleared_until_the_statement_is_released(
-        self, manager: SessionManager
+        self, manager: SessionManager, editor_scope: ElevableScope
     ) -> None:
         session = _RecordingSession(release=asyncio.Event())
 
-        _, seen = await _PhasedUnitOfWork(manager, session).cancelled_twice_while_clearing()
+        _, seen = await _PhasedUnitOfWork(
+            manager, session, editor_scope
+        ).cancelled_twice_while_clearing()
 
         assert seen == [ON]
 
-    async def test_the_flag_is_cleared_once_it_ends(self, manager: SessionManager) -> None:
+    async def test_the_flag_is_cleared_once_it_ends(
+        self, manager: SessionManager, editor_scope: ElevableScope
+    ) -> None:
         session = _RecordingSession(release=asyncio.Event())
 
-        await _PhasedUnitOfWork(manager, session).cancelled_twice_while_clearing()
+        await _PhasedUnitOfWork(manager, session, editor_scope).cancelled_twice_while_clearing()
 
         assert session.settings == [ON, CLEARED]
 
 
-@pytest.mark.usefixtures("elevation_product")
 class TestAClearingThatFailsWhileCancelled:
-    async def test_the_session_is_invalidated(self, manager: SessionManager) -> None:
+    async def test_the_session_is_invalidated(
+        self, manager: SessionManager, editor_scope: ElevableScope
+    ) -> None:
         session = _RecordingSession(release=asyncio.Event(), fail_clearing=True)
 
-        await _PhasedUnitOfWork(manager, session).cancelled_twice_while_clearing()
+        await _PhasedUnitOfWork(manager, session, editor_scope).cancelled_twice_while_clearing()
 
         assert session.invalidated == 1

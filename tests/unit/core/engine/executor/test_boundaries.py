@@ -18,6 +18,7 @@ from typing import Any, cast
 
 import pytest
 
+from loom.core.authz import ElevableScope
 from loom.core.authz.elevation import ElevationFrame
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.events import EventKind
@@ -825,11 +826,12 @@ class TestWithoutAUnitOfWork:
         assert raised.value.committed is False
 
 
-@pytest.mark.usefixtures("elevation_product")
 class TestElevationFrame:
     """Each execution runs in an elevation frame that wraps its flush and commit."""
 
-    async def test_an_execution_runs_inside_a_frame_that_closes_with_it(self) -> None:
+    async def test_an_execution_runs_inside_a_frame_that_closes_with_it(
+        self, editor_scope: ElevableScope
+    ) -> None:
         sink = make(FakeSink, is_open=True)
         executor = UseCaseExecutor(
             UseCaseCompiler(),
@@ -837,7 +839,7 @@ class TestElevationFrame:
             elevation_sink=sink,
         )
 
-        result = await executor.execute(AcmeElevating(), params={"value": "x"})  # type: ignore[arg-type]
+        result = await executor.execute(AcmeElevating(editor_scope), params={"value": "x"})  # type: ignore[arg-type]
 
         assert result == ["editor"]
         assert sink.flagged == ["editor"]
@@ -845,10 +847,11 @@ class TestElevationFrame:
 
     async def test_without_a_sink_the_frame_still_exists_and_elevation_waits_for_the_provider(
         self,
+        editor_scope: ElevableScope,
     ) -> None:
         executor = UseCaseExecutor(UseCaseCompiler())
 
-        result = await executor.execute(AcmeElevating(), params={"value": "x"})  # type: ignore[arg-type]
+        result = await executor.execute(AcmeElevating(editor_scope), params={"value": "x"})  # type: ignore[arg-type]
 
         assert result == ["editor"]
         assert ElevationFrame.active_scopes() == frozenset()
@@ -865,13 +868,13 @@ class TestElevationFrame:
         ],
     )
     async def test_the_elevated_scopes_are_still_visible_when_the_coordinator_finishes(
-        self, phase: str
+        self, phase: str, editor_scope: ElevableScope
     ) -> None:
         store = AcmeSeesElevation()
         executor = UseCaseExecutor(
             UseCaseCompiler(), coordinator=OrderedCommits({DEFAULT_STORE: Factory(store)})
         )
 
-        await executor.execute(AcmeElevating(), params={"value": "x"})  # type: ignore[arg-type]
+        await executor.execute(AcmeElevating(editor_scope), params={"value": "x"})  # type: ignore[arg-type]
 
         assert store.seen[phase] == ["editor"]

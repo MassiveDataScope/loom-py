@@ -22,6 +22,7 @@ from loom.core.use_case.kinds import declare_kinds
 from loom.core.use_case.markers import Caller, Elevable
 from loom.core.use_case.use_case import UseCase
 from loom.testing import make
+from loom.testing.golden import GoldenHarness
 
 
 class AcmeBuildSession:
@@ -121,6 +122,11 @@ class TestElevable:
         factory = UseCaseFactory(KernelRecipe.container())
 
         assert await executor.run(EditScopes, factory=factory) == ("editor", "clerk")
+
+    async def test_golden_harness_builds_elevable_dependencies(self) -> None:
+        result = await GoldenHarness().run(EditScopes)
+
+        assert result == ("editor", "clerk")
 
     def test_execute_cannot_declare_elevation(self) -> None:
         with pytest.raises(CompilationError) as refusal:

@@ -23,7 +23,8 @@ from typing import NoReturn, Protocol
 from loom.core.authz._decide import Decision
 from loom.core.authz._roles import RoleCatalog
 from loom.core.authz._scope import Scope
-from loom.core.authz.product import require_authz_product
+from loom.core.authz.product import AuthzProduct
+from loom.core.config.errors import ConfigError
 from loom.core.errors.base import InvalidUse
 from loom.core.log_names import LogEvent, LogKey, ValueKind
 
@@ -94,15 +95,37 @@ class ElevableScope:
 
     Args:
         scope: The name of the write scope as declared by the product.
+        product: The composition's authorization product, if configured.
     """
 
     scope: str
+    product: AuthzProduct | None
+
+    def authorize(
+        self, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
+    ) -> None:
+        """Require the mapped permission in the decision at the given boundary.
+
+        Raises:
+            ConfigError: Without a product, or when it does not map this scope.
+            PermissionError: When the decision does not grant the mapped permission at *at*;
+                the message names the scope.
+        """
+        if self.product is None:
+            raise ConfigError("this application was built without an authorization product")
+        permission = self.product.elevations.get(self.scope)
+        if permission is None:
+            raise ConfigError(f"scope {self.scope!r} is not declared in AuthzProduct.elevations")
+        try:
+            decision.require(permission, at=at, catalog=catalog or self.product.catalog)
+        except PermissionError as exc:
+            raise PermissionError(f"scope {self.scope!r} cannot be elevated: {exc}") from None
 
     async def elevate(
         self, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
     ) -> None:
         """Elevate this scope for the current execution using a decision at the boundary."""
-        await ElevationFrame.current().elevate(self.scope, decision, at=at, catalog=catalog)
+        await ElevationFrame.current().elevate(self, decision, at=at, catalog=catalog)
 
 
 @dataclass(slots=True)
@@ -169,11 +192,16 @@ class ElevationFrame:
                 _elevation.reset(token)
 
     async def elevate(
-        self, scope: str, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
+        self,
+        elevable: ElevableScope,
+        decision: Decision,
+        *,
+        at: Scope,
+        catalog: RoleCatalog | None = None,
     ) -> None:
         """Record a declared scope as elevated for the rest of the execution.
 
-        The registered product maps the scope to the required permission.
+        The composition's product maps the scope to the required permission.
 
         Raises:
             InvalidUse: When this frame is not the current open frame.
@@ -184,19 +212,10 @@ class ElevationFrame:
         """
         if self._current_or_none() is not self:
             raise InvalidUse(_NO_FRAME)
+        scope = elevable.scope
         if self._read_only:
             raise ReadOnlyElevation(scope)
-        product = require_authz_product()
-        permission = product.elevations.get(scope)
-        if permission is None:
-            from loom.core.config.errors import ConfigError
-
-            raise ConfigError(f"scope {scope!r} is not declared in AuthzProduct.elevations")
-        catalog = catalog or product.catalog
-        try:
-            decision.require(permission, at=at, catalog=catalog)
-        except PermissionError as exc:
-            raise PermissionError(f"scope {scope!r} cannot be elevated: {exc}") from None
+        elevable.authorize(decision, at=at, catalog=catalog)
         if scope in self._scopes:
             return
         self._scopes.add(scope)
