@@ -13,46 +13,14 @@ Example::
 
 from __future__ import annotations
 
+import functools
 from typing import Any
 
-from loom.connections.aws._resolver_client import build_resolver_client
+from loom.connections.aws._resolver_client import ResolverClient
 from loom.connections.aws.clients import AwsClients
 from loom.core.config.errors import ConfigError
 from loom.core.config.resolution import resolve_cached
 from loom.core.connections.aws import AwsClientSource, aws_error_code
-
-
-def _fetch_secret(client: Any, name: str, *, label: str) -> str:
-    """Fetch a string secret value from AWS Secrets Manager.
-
-    Args:
-        client: Boto3 secretsmanager client.
-        name: Secret name or short ARN, with ``%VAR%`` tokens already
-            expanded. ARN-style names are supported for plain fetches but
-            not for dot-notation JSON navigation.
-        label: Key as written in the configuration (unexpanded); used only
-            in error messages so that they never carry expanded values.
-
-    Returns:
-        The secret value as a string.
-
-    Raises:
-        ConfigError: When the secret is binary, or on any API error. An API
-            error message carries the AWS error code (or the exception type
-            name when absent), never the expanded *name*; its chained cause
-            may carry the expanded *name*.
-    """
-    try:
-        result = client.get_secret_value(SecretId=name)
-    except Exception as exc:
-        raise ConfigError(
-            f"Failed to fetch Secrets Manager secret {label!r}: {aws_error_code(exc)}"
-        ) from exc
-    if "SecretString" not in result:
-        raise ConfigError(
-            f"Secrets Manager secret {label!r} is binary — only string secrets are supported"
-        )
-    return str(result["SecretString"])
 
 
 class SecretsManagerResolver:
@@ -93,8 +61,9 @@ class SecretsManagerResolver:
     def __init__(
         self, region: str | None = None, *, clients: AwsClientSource | None = None
     ) -> None:
-        self._clients = clients or AwsClients()
-        self._region = region
+        self._client = ResolverClient(
+            clients or AwsClients(), "secretsmanager", region, "SecretsManagerResolver"
+        )
         self._unbound: dict[Any, Any] = {}
 
     @property
@@ -140,15 +109,41 @@ class SecretsManagerResolver:
             name=self.name,
             label="Secrets Manager",
             unbound=self._unbound,
-            client=lambda: build_resolver_client(
-                self._clients,
-                "secretsmanager",
-                self._region,
-                resolver="SecretsManagerResolver",
-                root=_root_,
-            ),
-            fetch=_fetch_secret,
+            client=functools.partial(self._client.build, _root_),
+            fetch=self._fetch_secret,
         )
+
+    def _fetch_secret(self, client: Any, name: str, *, label: str) -> str:
+        """Fetch a string secret value from AWS Secrets Manager.
+
+        Args:
+            client: Boto3 secretsmanager client.
+            name: Secret name or short ARN, with ``%VAR%`` tokens already
+                expanded. ARN-style names are supported for plain fetches but
+                not for dot-notation JSON navigation.
+            label: Key as written in the configuration (unexpanded); used only
+                in error messages so that they never carry expanded values.
+
+        Returns:
+            The secret value as a string.
+
+        Raises:
+            ConfigError: When the secret is binary, or on any API error. An API
+                error message carries the AWS error code (or the exception type
+                name when absent), never the expanded *name*; its chained cause
+                may carry the expanded *name*.
+        """
+        try:
+            result = client.get_secret_value(SecretId=name)
+        except Exception as exc:
+            raise ConfigError(
+                f"Failed to fetch Secrets Manager secret {label!r}: {aws_error_code(exc)}"
+            ) from exc
+        if "SecretString" not in result:
+            raise ConfigError(
+                f"Secrets Manager secret {label!r} is binary — only string secrets are supported"
+            )
+        return str(result["SecretString"])
 
 
 __all__ = ["SecretsManagerResolver"]

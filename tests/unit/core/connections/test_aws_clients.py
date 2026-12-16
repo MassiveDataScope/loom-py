@@ -7,26 +7,23 @@ from threading import Barrier
 from typing import Any
 
 import pytest
+from omegaconf import OmegaConf
 
 from loom.connections.aws import AwsClients
-from loom.connections.aws._resolver_client import build_resolver_client
+from loom.connections.aws._resolver_client import ResolverClient
 from loom.connections.aws.loader import aws_island
 from loom.core.connections.aws import AwsClientConfig, AwsPool
 from loom.core.model.redaction import Dsn
 from loom.core.plugins.optional import MissingExtraError
 from loom.serverless.aws.lambda_ import _jobs
+from loom.testing import make
 from tests.helpers.aws import OTHER_REGION, REGION
 from tests.helpers.aws_island import FakeAwsIsland, FakeSdkError
 
 _THREADS = 8
 
 
-_CONFIG = AwsClientConfig(region=OTHER_REGION)
-
-
-@pytest.fixture
-def clients() -> AwsClients:
-    return AwsClients()
+_CONFIG = make(AwsClientConfig, region=OTHER_REGION)
 
 
 class TestFakeIsland:
@@ -47,7 +44,7 @@ class TestClientCache:
         first = clients.client("dynamodb", _CONFIG)
 
         assert clients.client("dynamodb", _CONFIG) is first
-        assert clients.client("dynamodb", AwsClientConfig(region=OTHER_REGION)) is first
+        assert clients.client("dynamodb", make(AwsClientConfig, region=OTHER_REGION)) is first
         assert len(island.built) == 1
 
     def test_another_service_gives_another_client(
@@ -58,11 +55,12 @@ class TestClientCache:
     @pytest.mark.parametrize(
         "other",
         [
-            AwsClientConfig(region=REGION),
-            AwsClientConfig(region=OTHER_REGION, url=Dsn("http://localhost:4566")),
-            AwsClientConfig(region=OTHER_REGION, pool=AwsPool(size=2)),
-            AwsClientConfig(region=OTHER_REGION, read_timeout=30),
+            make(AwsClientConfig, region=REGION),
+            make(AwsClientConfig, region=OTHER_REGION, url=Dsn("http://localhost:4566")),
+            make(AwsClientConfig, region=OTHER_REGION, pool=make(AwsPool, size=2)),
+            make(AwsClientConfig, region=OTHER_REGION, read_timeout=30),
         ],
+        ids=["region", "url", "pool", "timeout"],
     )
     def test_other_settings_give_another_client(
         self, island: FakeAwsIsland, clients: AwsClients, other: AwsClientConfig
@@ -75,17 +73,17 @@ class TestClientCache:
         class Queued(AwsClientConfig, frozen=True, kw_only=True):
             queues: dict[str, str]
 
-        base = clients.client("sqs", AwsClientConfig(region=OTHER_REGION))
+        base = clients.client("sqs", make(AwsClientConfig, region=OTHER_REGION))
 
-        assert clients.client("sqs", Queued(region=OTHER_REGION, queues={"a": "u"})) is base
+        assert clients.client("sqs", make(Queued, region=OTHER_REGION, queues={"a": "u"})) is base
 
     def test_one_session_serves_every_client_of_a_profile(
         self, island: FakeAwsIsland, clients: AwsClients
     ) -> None:
         clients.client("dynamodb", _CONFIG)
         clients.client("sqs", _CONFIG)
-        clients.client("sqs", AwsClientConfig(region=REGION))
-        clients.client("sns", AwsClientConfig(profile="dev"))
+        clients.client("sqs", make(AwsClientConfig, region=REGION))
+        clients.client("sns", make(AwsClientConfig, profile="dev"))
 
         assert island.sessions == [None, "dev"]
 
@@ -114,42 +112,9 @@ class TestConcurrentFirstCalls:
         assert all(answer is answers[0] for answer in answers)
 
 
-class _PooledClient:
-    """Holds a pooled connection from its first call until it is closed."""
-
-    def __init__(self) -> None:
-        self.connected = False
-        self.closes = 0
-
-    def call(self) -> None:
-        self.connected = True
-
-    def close(self) -> None:
-        self.connected = False
-        self.closes += 1
-
-
-class _PooledIsland(FakeAwsIsland):
-    def __init__(self) -> None:
-        super().__init__()
-        self.pooled: list[_PooledClient] = []
-
-    def build_aws_client(self, session: object, service: str, config: Any) -> Any:
-        super().build_aws_client(session, service, config)
-        client = _PooledClient()
-        self.pooled.append(client)
-        return client
-
-
 class TestClose:
-    @pytest.fixture
-    def pooled(self, monkeypatch: pytest.MonkeyPatch) -> _PooledIsland:
-        island = _PooledIsland()
-        monkeypatch.setattr("loom.connections.aws.clients.aws_island", lambda: island)
-        return island
-
     def test_a_reopened_client_is_the_same_and_the_second_close_releases_its_connection(
-        self, pooled: _PooledIsland, clients: AwsClients
+        self, pooled: FakeAwsIsland, clients: AwsClients
     ) -> None:
         client = clients.client("dynamodb", _CONFIG)
         client.call()
@@ -162,7 +127,7 @@ class TestClose:
 
         assert reopened is client
         assert (client.connected, client.closes) == (False, 2)
-        assert len(pooled.pooled) == 1
+        assert len(pooled.built) == 1
 
     def test_close_keeps_the_sessions(self, island: FakeAwsIsland, clients: AwsClients) -> None:
         clients.client("dynamodb", _CONFIG)
@@ -186,7 +151,7 @@ class TestClose:
 
 class TestRealIslandPath:
     def test_the_region_and_endpoint_of_the_settings_reach_boto3(self, mocked_aws: None) -> None:
-        settings = AwsClientConfig(region=OTHER_REGION, url=Dsn("http://localhost:4566"))
+        settings = make(AwsClientConfig, region=OTHER_REGION, url=Dsn("http://localhost:4566"))
 
         client = AwsClients().client("sqs", settings)
 
@@ -194,13 +159,17 @@ class TestRealIslandPath:
         assert client.meta.endpoint_url == "http://localhost:4566"
 
 
-class TestWithoutAContainer:
-    def test_the_resolver_path_builds_its_client_from_the_clients_it_is_given(
-        self, mocked_aws: None
+class TestResolverClient:
+    def test_build_uses_the_service_and_region(
+        self, mocked_aws: None, resolver_client: ResolverClient
     ) -> None:
-        client = build_resolver_client(
-            AwsClients(), "ssm", "eu-west-3", resolver="SsmResolver", root=None
-        )
+        metadata = resolver_client.build(None).meta
 
-        assert client.meta.service_model.service_name == "ssm"
-        assert client.meta.region_name == "eu-west-3"
+        assert (metadata.service_model.service_name, metadata.region_name) == ("ssm", "eu-west-3")
+
+    @pytest.mark.usefixtures("island")
+    def test_a_list_root_is_rejected(self, resolver_client: ResolverClient) -> None:
+        root = OmegaConf.create([])
+
+        with pytest.raises(ValueError, match="masked_copy is only supported for DictConfig"):
+            resolver_client.build(root)
