@@ -21,8 +21,6 @@ from tests.integration.rls.conftest import (
     BootstrapFactory,
     ScopedDatabase,
     application_for,
-    execute,
-    scalar,
 )
 from tests.integration.rls.test_audit import ACTOR
 
@@ -64,8 +62,7 @@ async def _months_covered(database: ScopedDatabase) -> int | None:
 
 
 async def _partitions(database: ScopedDatabase) -> list[str]:
-    names = await scalar(
-        database.superuser,
+    names = await database.superuser_user.scalar(
         "SELECT string_agg(c.relname, ',' ORDER BY c.relname) FROM pg_inherits i "
         "JOIN pg_class c ON c.oid = i.inhrelid "
         f"WHERE i.inhparent = '{database.schema}.audit_log'::regclass",
@@ -80,8 +77,7 @@ async def _with_old_partitions(
     await application_for(bookkeeping, database, tmp_path, schema=schema).create_tables(
         database.migrator
     )
-    await execute(
-        database.migrator,
+    await database.migrator_user.execute(
         *(f"SELECT create_audit_partition('{low} 00:00:00+00')" for _, low, _ in OLD),
     )
     return database
@@ -95,8 +91,8 @@ class TestAuditPartitions:
 
         assert await _drop_expired(database.migrator) is None
         with pytest.raises(DBAPIError, match="no audit retention is configured"):
-            await execute(
-                database.migrator, "SELECT drop_expired_audit_partition('audit_log_p202401')"
+            await database.migrator_user.execute(
+                "SELECT drop_expired_audit_partition('audit_log_p202401')"
             )
         assert "audit_log_p202401" in await _partitions(database)
 
@@ -112,7 +108,9 @@ class TestAuditPartitions:
 
         listed = (await verify(database.superuser, application)).expired_audit_partitions
         with pytest.raises(DBAPIError, match="within the 12-month retention"):
-            await execute(database.migrator, f"SELECT drop_expired_audit_partition('{current}')")
+            await database.migrator_user.execute(
+                f"SELECT drop_expired_audit_partition('{current}')"
+            )
         first = await _drop_expired(database.migrator)
         after_first = await _partitions(database)
         second = await _drop_expired(database.migrator)
@@ -130,8 +128,7 @@ class TestAuditPartitions:
         database = await _with_old_partitions(scoped_database, tmp_path, "books_detach")
 
         with pytest.raises(DBAPIError, match="audit"):
-            await execute(
-                database.migrator,
+            await database.migrator_user.execute(
                 "SELECT detach_partition("
                 "'books_detach.audit_log'::regclass, 'audit_log_p202401', true)",
             )
@@ -161,8 +158,7 @@ class TestAuditPartitions:
         )
         partition = f"entries_p{today:%Y%m}"
 
-        triggers = await scalar(
-            database.superuser,
+        triggers = await database.superuser_user.scalar(
             "SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'loom_audit_record%' "
             f"AND tgrelid = '{journal.SCHEMA}.{partition}'::regclass",
         )
@@ -177,8 +173,7 @@ class TestAuditPartitions:
                 )
         finally:
             await engine.dispose()
-        recorded = await scalar(
-            database.superuser,
+        recorded = await database.superuser_user.scalar(
             f"SELECT count(*) FROM {journal.SCHEMA}.audit_log WHERE table_name = 'entries'",
         )
 
@@ -209,7 +204,7 @@ class TestAuditPartitions:
         )
 
         async def ensure_two_years() -> None:
-            await execute(database.migrator, "SELECT ensure_audit_partitions(24)")
+            await database.migrator_user.execute("SELECT ensure_audit_partitions(24)")
 
         await asyncio.gather(ensure_two_years(), ensure_two_years())
 
@@ -224,13 +219,11 @@ class TestAuditPartitions:
             database.migrator
         )
 
-        await execute(
-            database.migrator,
+        await database.migrator_user.execute(
             "SET TIME ZONE 'Pacific/Kiritimati'",
             "SELECT create_audit_partition('2030-05-01 00:00:00+00')",
         )
-        bounds = await scalar(
-            database.superuser,
+        bounds = await database.superuser_user.scalar(
             "SELECT lower_bound = '2030-05-01 00:00:00+00' AND "
             "upper_bound = '2030-06-01 00:00:00+00' "
             f"FROM loom_guard_{schema}.audit_partition p "
@@ -239,6 +232,6 @@ class TestAuditPartitions:
 
         assert bounds is True
         with pytest.raises(DBAPIError, match="is not the start of a UTC month"):
-            await execute(
-                database.migrator, "SELECT create_audit_partition('2030-07-01 00:00:00+14')"
+            await database.migrator_user.execute(
+                "SELECT create_audit_partition('2030-07-01 00:00:00+14')"
             )
