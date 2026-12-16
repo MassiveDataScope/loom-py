@@ -104,8 +104,9 @@ class SubjectGrants:
         """Decide whether the subject holds *permission* on *scope*.
 
         A live grant allows access when its role holds the permission and its
-        scope covers *scope*. Of the grants that allow access, the decision
-        names the one with the lowest :attr:`Grant.precedence`.
+        scope covers *scope*; a grant whose role the catalog does not declare
+        allows nothing. Of the grants that allow access, the decision names the
+        one with the lowest :attr:`Grant.precedence`, whatever their order.
 
         Raises:
             UnknownPermissionError: When *permission* is not declared in the catalog.

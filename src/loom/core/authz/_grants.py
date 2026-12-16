@@ -79,7 +79,11 @@ class Grant:
 
     @property
     def precedence(self) -> tuple[int, str, str, float]:
-        """Return the decision sort key, favoring depth, role, subject and lifetime."""
+        """Return the key that picks the winning grant of a decision; lowest wins.
+
+        The deepest scope wins, then the first role name, then the first
+        subject, then the grant that lives longest, with no expiry longest of all.
+        """
         lifetime = _FOREVER if self.expires_at is None else -self.expires_at.timestamp()
         return (-len(self.scope.path), self.role, self.subject, lifetime)
 

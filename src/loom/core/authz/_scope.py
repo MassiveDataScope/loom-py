@@ -32,8 +32,7 @@ class Scope:
     never ``Scope.from_segments("globex")`` nor the root.
 
     ``str(scope)`` and :meth:`parse` are inverse and stable, so the text form
-    is safe to store. Use :meth:`is_outermost_in` to find scopes without a
-    covering ancestor in a collection.
+    is safe to store.
 
     Attributes:
         path: Segments from the root down; empty for the root.
