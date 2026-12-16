@@ -7,7 +7,12 @@
 - **authz:** Looking up the current elevation frame outside an execution now
   raises `InvalidUse`, a subclass of `RuntimeError`. The public
   `loom.stores.sqlalchemy.rls.elevate` entry point already raised `InvalidUse`
-  in that case.
+  in that case. Construct `SubjectGrants(catalog, grants, now=...)` before
+  checking access, listing reachable scopes, or checking delegation. Its
+  `decide`, `scopes_with`, `can_grant`, and `can_revoke` methods replace
+  the module-level functions. Time validation now raises at construction.
+  `Decision.allowed` and `GrantCheck.allowed` are now `is_allowed`, and
+  `GrantCheck.missing` is now `missing_permissions`.
 
 - **testing:** The `loom_sqlite` pytest plugin starts transactions at
   the first statement on every SQLite SQLAlchemy engine so released

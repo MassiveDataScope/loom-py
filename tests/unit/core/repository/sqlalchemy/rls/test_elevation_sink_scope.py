@@ -22,6 +22,7 @@ from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import OrderedCommits, PhysicalStore
 from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import SessionManagerAt
 
@@ -102,6 +103,11 @@ class _PhasedUnitOfWork:
 
         With ``hold`` the nested execution waits, to be cancelled, before it returns.
         """
+        decision = make(
+            Decision,
+            is_allowed=True,
+            grant=make(Grant, subject="ana", role="editor", scope=BOUNDARY),
+        )
         sink = sink_for(self.owner, "editor")
         unit_of_work: Any = self
         coordinator = OrderedCommits({DEFAULT_STORE: _Given(unit_of_work)})
@@ -111,9 +117,7 @@ class _PhasedUnitOfWork:
             scope.frame(Frame(DEFAULT_STORE)),
             ElevationFrame.open(owns_transaction=False, sink=sink),
         ):
-            await ElevationFrame.current().elevate(
-                "editor", _decision(), at=BOUNDARY, catalog=CATALOG
-            )
+            await ElevationFrame.current().elevate("editor", decision, at=BOUNDARY, catalog=CATALOG)
             if hold:
                 self.session.elevated.set()
                 await asyncio.sleep(10)
@@ -154,10 +158,6 @@ class _Given:
 @pytest.fixture
 def manager(session_manager_at: SessionManagerAt) -> SessionManager:
     return session_manager_at()
-
-
-def _decision() -> Decision:
-    return Decision(allowed=True, grant=Grant(subject="ana", role="editor", scope=BOUNDARY))
 
 
 @pytest.mark.usefixtures("elevation_product")

@@ -17,13 +17,16 @@ from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy.rls import elevate
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import FLAG, U1, U2
 
 ANA = Identity(subject=U1)
 ZOE = Identity(subject=U2)
-DECISION = Decision(
-    allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
+DECISION = make(
+    Decision,
+    is_allowed=True,
+    grant=make(Grant, subject=U1, role="admin", scope=Scope.from_segments(U1)),
 )
 
 _OWNER = "SELECT coalesce(current_setting('loom.scope.owner', true), '')"

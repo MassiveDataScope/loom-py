@@ -416,8 +416,10 @@ class TestSingleStoreCharacterisation:
         two_stores: _TwoStores,
     ) -> None:
         first, second, _, _ = two_stores
-        decision = Decision(
-            allowed=True, grant=Grant(subject="ana", role="editor", scope=_BOUNDARY)
+        decision = make(
+            Decision,
+            is_allowed=True,
+            grant=make(Grant, subject="ana", role="editor", scope=_BOUNDARY),
         )
 
         async with (

@@ -34,6 +34,7 @@ from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.kinds import declare_kinds
 from loom.core.use_case.markers import Agent, Caller, Exists, Input, Load, LoadById, Mcp, OnMissing
 from loom.core.use_case.use_case import UseCase
+from loom.testing import make
 
 from ...uow._coordinator_fakes import Ledger, NonTransactionalStore, PhasedStore
 from .._lifecycle_doubles import Body, Run
@@ -349,7 +350,9 @@ class AcmeAudited(Run):
 WRITE = Permission("rows.write")
 CATALOG = RoleCatalog((WRITE,), (Role("editor", (WRITE,)),))
 BOUNDARY = Scope.from_segments("b1")
-DECISION = Decision(allowed=True, grant=Grant(subject="ana", role="editor", scope=BOUNDARY))
+DECISION = make(
+    Decision, is_allowed=True, grant=make(Grant, subject="ana", role="editor", scope=BOUNDARY)
+)
 
 
 class AcmeElevating(UseCase[Any, list[str]]):

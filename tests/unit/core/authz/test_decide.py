@@ -13,32 +13,30 @@ from loom.core.authz import (
     Role,
     RoleCatalog,
     Scope,
+    SubjectGrants,
     UnknownPermissionError,
     UnknownRoleError,
-    can_grant,
-    can_revoke,
-    evaluate,
-    scopes_with,
 )
+from loom.testing import make
 
-READ = Permission("catalog.read")
-OPERATE = Permission("etl.operate")
-MANAGE = Permission("members.manage")
-UNDECLARED = Permission("billing.pay")
+READ = make(Permission, name="catalog.read")
+OPERATE = make(Permission, name="etl.operate")
+MANAGE = make(Permission, name="members.manage")
+UNDECLARED = make(Permission, name="billing.pay")
 
 CATALOG = RoleCatalog(
     [READ, OPERATE, MANAGE],
     [
-        Role("viewer", {READ}),
-        Role("operator", {READ, OPERATE}),
-        Role("admin", {READ, OPERATE, MANAGE}),
-        Role("member_manager", {READ, MANAGE}),
+        make(Role, name="viewer", permissions={READ}),
+        make(Role, name="operator", permissions={READ, OPERATE}),
+        make(Role, name="admin", permissions={READ, OPERATE, MANAGE}),
+        make(Role, name="member_manager", permissions={READ, MANAGE}),
     ],
 )
 
-ROOT = Scope.root()
-T = Scope.from_segments("T")
-U = Scope.from_segments("U")
+ROOT = make(Scope, path=())
+T = make(Scope, path=("T",))
+U = make(Scope, path=("U",))
 R = T.child("sales", "orders")
 R_SIBLING = T.child("sales", "customers")
 
@@ -48,280 +46,319 @@ TICK = timedelta(microseconds=1)
 NAIVE = datetime(2030, 6, 1, 12)
 
 
-def _grants(role: str, scope: Scope, subject: str = "ada") -> list[Grant]:
-    return [Grant(subject, role, scope)]
+VIEWER_ON_T = make(Grant, subject="ada", role="viewer", scope=T)
+ROOT_VIEWER = make(Grant, role="viewer", scope=ROOT)
+ADMIN_ON_T = make(Grant, role="admin", scope=T)
+ROOT_ADMIN = make(Grant, role="admin", scope=ROOT)
+MEMBER_MANAGER_ON_T = make(Grant, role="member_manager", scope=T)
 
 
-def _expiring(role: str, scope: Scope, expires_at: datetime, subject: str = "ada") -> list[Grant]:
-    return [Grant(subject, role, scope, expires_at)]
-
-
-class TestEvaluate:
+class TestDecide:
     def test_no_grants_denies(self) -> None:
-        assert evaluate(CATALOG, [], READ, T) == Decision(False, None)
+        assert SubjectGrants(CATALOG, []).decide(READ, T) == make(
+            Decision, is_allowed=False, grant=None
+        )
 
     def test_grant_on_the_scope_allows(self) -> None:
-        grants = _grants("viewer", T)
+        grants = [VIEWER_ON_T]
 
-        assert evaluate(CATALOG, grants, READ, T) == Decision(True, grants[0])
+        assert SubjectGrants(CATALOG, grants).decide(READ, T) == make(
+            Decision, is_allowed=True, grant=grants[0]
+        )
 
     def test_grant_covers_everything_below(self) -> None:
-        assert evaluate(CATALOG, _grants("viewer", T), READ, R)
+        assert SubjectGrants(CATALOG, [VIEWER_ON_T]).decide(READ, R)
 
     def test_grant_below_does_not_cover_above_or_siblings(self) -> None:
-        grants = _grants("viewer", R)
+        grants = [make(Grant, role="viewer", scope=R)]
+        subject = SubjectGrants(CATALOG, grants)
 
-        assert not evaluate(CATALOG, grants, READ, T)
-        assert not evaluate(CATALOG, grants, READ, R_SIBLING)
+        assert not subject.decide(READ, T)
+        assert not subject.decide(READ, R_SIBLING)
 
     def test_root_grant_covers_any_scope(self) -> None:
-        assert evaluate(CATALOG, _grants("viewer", ROOT), READ, U)
+        assert SubjectGrants(CATALOG, [ROOT_VIEWER]).decide(READ, U)
 
     def test_grant_does_not_cross_to_another_branch(self) -> None:
-        assert not evaluate(CATALOG, _grants("viewer", T), READ, U)
+        assert not SubjectGrants(CATALOG, [VIEWER_ON_T]).decide(READ, U)
 
     def test_roles_add_up(self) -> None:
-        grants = [Grant("ada", "viewer", T), Grant("ada", "operator", R)]
+        grants = [
+            VIEWER_ON_T,
+            make(Grant, subject="ada", role="operator", scope=R),
+        ]
+        subject = SubjectGrants(CATALOG, grants)
 
-        assert evaluate(CATALOG, grants, OPERATE, R)
-        assert not evaluate(CATALOG, grants, OPERATE, T)
-        assert evaluate(CATALOG, grants, READ, T)
+        assert subject.decide(OPERATE, R)
+        assert not subject.decide(OPERATE, T)
+        assert subject.decide(READ, T)
 
     def test_decision_names_the_most_specific_grant_whatever_the_order(self) -> None:
-        broad = Grant("ada", "admin", ROOT)
-        middle = Grant("ada", "viewer", T)
-        narrow = Grant("ada", "operator", R)
+        broad = make(Grant, subject="ada", role="admin", scope=ROOT)
+        middle = VIEWER_ON_T
+        narrow = make(Grant, subject="ada", role="operator", scope=R)
 
         for order in ([broad, middle, narrow], [narrow, broad, middle], [middle, narrow, broad]):
-            assert evaluate(CATALOG, order, READ, R).grant == narrow
+            assert SubjectGrants(CATALOG, order).decide(READ, R).grant == narrow
 
     def test_ties_on_depth_resolve_by_role_name(self) -> None:
-        grants = [Grant("ada", "viewer", T), Grant("ada", "operator", T)]
+        grants = [
+            VIEWER_ON_T,
+            make(Grant, subject="ada", role="operator", scope=T),
+        ]
 
-        assert evaluate(CATALOG, grants, READ, T).grant == Grant("ada", "operator", T)
+        assert SubjectGrants(CATALOG, grants).decide(READ, T).grant == make(
+            Grant, subject="ada", role="operator", scope=T
+        )
 
     def test_permission_outside_the_role_denies(self) -> None:
-        assert not evaluate(CATALOG, _grants("viewer", ROOT), OPERATE, T)
+        assert not SubjectGrants(CATALOG, [ROOT_VIEWER]).decide(OPERATE, T)
 
     def test_stale_role_grants_nothing(self) -> None:
-        assert not evaluate(CATALOG, _grants("retired", ROOT), READ, T)
+        assert not SubjectGrants(CATALOG, [make(Grant, role="retired", scope=ROOT)]).decide(READ, T)
 
     def test_undeclared_permission_is_a_programming_error(self) -> None:
-        grants = _grants("admin", ROOT)
+        grants = [ROOT_ADMIN]
 
         with pytest.raises(UnknownPermissionError, match="billing.pay"):
-            evaluate(CATALOG, grants, UNDECLARED, T)
+            SubjectGrants(CATALOG, grants).decide(UNDECLARED, T)
 
     def test_accepts_a_one_shot_iterable(self) -> None:
-        assert evaluate(CATALOG, iter(_grants("viewer", T)), READ, R)
+        assert SubjectGrants(CATALOG, iter([VIEWER_ON_T])).decide(READ, R)
 
 
-class TestEvaluateWithExpiry:
+class TestDecideWithExpiry:
     def test_alive_until_one_microsecond_before_expiry(self) -> None:
-        grants = _expiring("viewer", T, NOW + TICK)
+        grants = [make(Grant, role="viewer", scope=T, expires_at=NOW + TICK)]
 
-        assert evaluate(CATALOG, grants, READ, T, now=NOW) == Decision(True, grants[0])
+        assert SubjectGrants(CATALOG, grants, now=NOW).decide(READ, T) == make(
+            Decision, is_allowed=True, grant=grants[0]
+        )
 
     def test_expired_at_the_instant_of_expiry(self) -> None:
-        assert not evaluate(CATALOG, _expiring("viewer", T, NOW), READ, T, now=NOW)
+        assert not SubjectGrants(
+            CATALOG, [make(Grant, role="viewer", scope=T, expires_at=NOW)], now=NOW
+        ).decide(READ, T)
 
     def test_expired_after_expiry(self) -> None:
-        assert not evaluate(CATALOG, _expiring("admin", ROOT, NOW - TICK), READ, T, now=NOW)
+        assert not SubjectGrants(
+            CATALOG, [make(Grant, role="admin", scope=ROOT, expires_at=NOW - TICK)], now=NOW
+        ).decide(READ, T)
 
     def test_expired_grant_counts_as_absent_among_live_ones(self) -> None:
-        lasting = Grant("ada", "viewer", T)
-        expired = Grant("ada", "operator", R, NOW)
+        lasting = VIEWER_ON_T
+        expired = make(Grant, subject="ada", role="operator", scope=R, expires_at=NOW)
 
-        assert evaluate(CATALOG, [expired, lasting], READ, R, now=NOW).grant == lasting
-        assert not evaluate(CATALOG, [expired, lasting], OPERATE, R, now=NOW)
+        assert SubjectGrants(CATALOG, [expired, lasting], now=NOW).decide(READ, R).grant == lasting
+        assert not SubjectGrants(CATALOG, [expired, lasting], now=NOW).decide(OPERATE, R)
 
     def test_compares_instants_across_timezones(self) -> None:
         later_elsewhere = (NOW + TICK).astimezone(timezone(timedelta(hours=-5)))
 
-        assert evaluate(CATALOG, _expiring("viewer", T, later_elsewhere), READ, T, now=NOW)
+        assert SubjectGrants(
+            CATALOG, [make(Grant, role="viewer", scope=T, expires_at=later_elsewhere)], now=NOW
+        ).decide(READ, T)
 
     def test_grants_without_expiry_never_need_now(self) -> None:
-        assert evaluate(CATALOG, _grants("viewer", T), READ, T)
+        assert SubjectGrants(CATALOG, [VIEWER_ON_T]).decide(READ, T)
 
-    def test_expiry_without_now_fails_closed(self) -> None:
-        grants = [Grant("ada", "viewer", T), Grant("ada", "operator", U, NOW)]
+    def test_construction_rejects_expiry_without_now(self) -> None:
+        grants = [
+            VIEWER_ON_T,
+            make(Grant, subject="ada", role="operator", scope=U, expires_at=NOW),
+        ]
 
         with pytest.raises(ValueError, match="now"):
-            evaluate(CATALOG, grants, READ, T)
+            SubjectGrants(CATALOG, grants)
 
     def test_naive_now_is_rejected_even_without_expiry(self) -> None:
-        grants = _grants("viewer", T)
+        grants = [VIEWER_ON_T]
 
         with pytest.raises(ValueError, match="timezone-aware"):
-            evaluate(CATALOG, grants, READ, T, now=NAIVE)
+            SubjectGrants(CATALOG, grants, now=NAIVE).decide(READ, T)
 
     def test_now_must_be_a_datetime(self) -> None:
         with pytest.raises(TypeError, match="datetime"):
-            evaluate(CATALOG, [], READ, T, now="2030-06-01")  # type: ignore[arg-type]
+            SubjectGrants(CATALOG, [], now="2030-06-01").decide(READ, T)  # type: ignore[arg-type]
 
     def test_ties_resolve_to_the_longest_lived_grant_whatever_the_order(self) -> None:
-        lasting = Grant("ada", "viewer", T)
-        short = Grant("ada", "viewer", T, NOW + TICK)
-        longer = Grant("ada", "viewer", T, NOW + 2 * TICK)
+        lasting = VIEWER_ON_T
+        short = make(Grant, subject="ada", role="viewer", scope=T, expires_at=NOW + TICK)
+        longer = make(Grant, subject="ada", role="viewer", scope=T, expires_at=NOW + 2 * TICK)
 
         for order in ([lasting, short, longer], [short, longer, lasting], [longer, lasting, short]):
-            assert evaluate(CATALOG, order, READ, T, now=NOW).grant == lasting
+            assert SubjectGrants(CATALOG, order, now=NOW).decide(READ, T).grant == lasting
         for order in ([short, longer], [longer, short]):
-            assert evaluate(CATALOG, order, READ, T, now=NOW).grant == longer
+            assert SubjectGrants(CATALOG, order, now=NOW).decide(READ, T).grant == longer
 
 
 class TestScopesWith:
     def test_returns_the_minimal_cover(self) -> None:
         other = U.child("x")
         grants = [
-            Grant("ada", "viewer", T),
-            Grant("ada", "operator", R),
-            Grant("ada", "viewer", other),
+            VIEWER_ON_T,
+            make(Grant, subject="ada", role="operator", scope=R),
+            make(Grant, subject="ada", role="viewer", scope=other),
         ]
+        subject = SubjectGrants(CATALOG, grants)
 
-        assert scopes_with(CATALOG, grants, READ) == frozenset({T, other})
-        assert scopes_with(CATALOG, grants, OPERATE) == frozenset({R})
+        assert subject.scopes_with(READ) == frozenset({T, other})
+        assert subject.scopes_with(OPERATE) == frozenset({R})
 
     def test_root_absorbs_everything(self) -> None:
-        grants = [Grant("ada", "viewer", ROOT), Grant("ada", "viewer", T)]
+        grants = [
+            make(Grant, subject="ada", role="viewer", scope=ROOT),
+            VIEWER_ON_T,
+        ]
 
-        assert scopes_with(CATALOG, grants, READ) == frozenset({ROOT})
+        assert SubjectGrants(CATALOG, grants).scopes_with(READ) == frozenset({ROOT})
 
     def test_without_the_permission_is_empty(self) -> None:
-        assert scopes_with(CATALOG, _grants("viewer", T), MANAGE) == frozenset()
+        assert SubjectGrants(CATALOG, [VIEWER_ON_T]).scopes_with(MANAGE) == frozenset()
 
     def test_undeclared_permission_is_a_programming_error(self) -> None:
         with pytest.raises(UnknownPermissionError):
-            scopes_with(CATALOG, [], UNDECLARED)
+            SubjectGrants(CATALOG, []).scopes_with(UNDECLARED)
 
     def test_ignores_expired_grants(self) -> None:
         grants = [
-            Grant("ada", "viewer", ROOT, NOW),
-            Grant("ada", "viewer", T, NOW + TICK),
-            Grant("ada", "viewer", U),
+            make(Grant, subject="ada", role="viewer", scope=ROOT, expires_at=NOW),
+            make(Grant, subject="ada", role="viewer", scope=T, expires_at=NOW + TICK),
+            make(Grant, subject="ada", role="viewer", scope=U),
         ]
 
-        assert scopes_with(CATALOG, grants, READ, now=NOW) == frozenset({T, U})
-        assert scopes_with(CATALOG, grants, READ, now=NOW - TICK) == frozenset({ROOT})
+        assert SubjectGrants(CATALOG, grants, now=NOW).scopes_with(READ) == frozenset({T, U})
+        assert SubjectGrants(CATALOG, grants, now=NOW - TICK).scopes_with(READ) == frozenset({ROOT})
 
     def test_expiry_without_now_fails_closed(self) -> None:
-        grants = _expiring("operator", T, NOW)
+        grants = [make(Grant, role="operator", scope=T, expires_at=NOW)]
 
         with pytest.raises(ValueError, match="now"):
-            scopes_with(CATALOG, grants, READ)
+            SubjectGrants(CATALOG, grants).scopes_with(READ)
 
     def test_naive_now_is_rejected(self) -> None:
         with pytest.raises(ValueError, match="timezone-aware"):
-            scopes_with(CATALOG, [], READ, now=NAIVE)
+            SubjectGrants(CATALOG, [], now=NAIVE).scopes_with(READ)
 
 
 class TestCanGrant:
     def test_may_grant_what_it_holds_on_that_scope(self) -> None:
-        check = can_grant(CATALOG, _grants("admin", T), "admin", T, delegate=MANAGE)
+        check = SubjectGrants(CATALOG, [ADMIN_ON_T]).can_grant("admin", T, delegate=MANAGE)
 
-        assert check == GrantCheck(True, frozenset())
+        assert check == make(GrantCheck, is_allowed=True, missing_permissions=frozenset())
 
     def test_may_grant_below_its_scope(self) -> None:
-        assert can_grant(CATALOG, _grants("admin", T), "operator", R, delegate=MANAGE)
+        assert SubjectGrants(CATALOG, [ADMIN_ON_T]).can_grant("operator", R, delegate=MANAGE)
 
     def test_may_not_grant_elsewhere_or_above(self) -> None:
-        grants = _grants("admin", T)
+        grants = [ADMIN_ON_T]
+        subject = SubjectGrants(CATALOG, grants)
 
-        assert not can_grant(CATALOG, grants, "admin", U, delegate=MANAGE)
-        assert not can_grant(CATALOG, grants, "admin", ROOT, delegate=MANAGE)
+        assert not subject.can_grant("admin", U, delegate=MANAGE)
+        assert not subject.can_grant("admin", ROOT, delegate=MANAGE)
 
     def test_lists_the_missing_permissions(self) -> None:
-        check = can_grant(CATALOG, _grants("member_manager", T), "admin", T, delegate=MANAGE)
+        check = SubjectGrants(CATALOG, [MEMBER_MANAGER_ON_T]).can_grant("admin", T, delegate=MANAGE)
 
-        assert check == GrantCheck(False, frozenset({OPERATE}))
+        assert check == make(GrantCheck, is_allowed=False, missing_permissions=frozenset({OPERATE}))
 
     def test_holding_the_role_is_not_enough_without_the_delegate_permission(self) -> None:
-        check = can_grant(CATALOG, _grants("operator", T), "viewer", T, delegate=MANAGE)
+        check = SubjectGrants(CATALOG, [make(Grant, role="operator", scope=T)]).can_grant(
+            "viewer", T, delegate=MANAGE
+        )
 
-        assert check == GrantCheck(False, frozenset({MANAGE}))
+        assert check == make(GrantCheck, is_allowed=False, missing_permissions=frozenset({MANAGE}))
 
     def test_root_holder_may_grant_anywhere(self) -> None:
-        assert can_grant(CATALOG, _grants("admin", ROOT), "admin", U, delegate=MANAGE)
+        assert SubjectGrants(CATALOG, [ROOT_ADMIN]).can_grant("admin", U, delegate=MANAGE)
 
     def test_unknown_role_is_a_programming_error(self) -> None:
-        grants = _grants("admin", ROOT)
+        grants = [ROOT_ADMIN]
 
         with pytest.raises(UnknownRoleError, match="ghost"):
-            can_grant(CATALOG, grants, "ghost", T, delegate=MANAGE)
+            SubjectGrants(CATALOG, grants).can_grant("ghost", T, delegate=MANAGE)
 
     def test_expired_delegate_grant_grants_nothing(self) -> None:
-        grants = [Grant("ada", "viewer", T), Grant("ada", "admin", T, NOW)]
-        check = can_grant(CATALOG, grants, "viewer", T, delegate=MANAGE, now=NOW)
+        grants = [
+            VIEWER_ON_T,
+            make(Grant, subject="ada", role="admin", scope=T, expires_at=NOW),
+        ]
+        check = SubjectGrants(CATALOG, grants, now=NOW).can_grant("viewer", T, delegate=MANAGE)
 
-        assert check == GrantCheck(False, frozenset({MANAGE}))
+        assert check == make(GrantCheck, is_allowed=False, missing_permissions=frozenset({MANAGE}))
 
     def test_live_delegate_grant_allows(self) -> None:
-        grants = _expiring("admin", T, NOW + TICK)
+        grants = [make(Grant, role="admin", scope=T, expires_at=NOW + TICK)]
 
-        assert can_grant(CATALOG, grants, "operator", R, delegate=MANAGE, now=NOW)
+        assert SubjectGrants(CATALOG, grants, now=NOW).can_grant("operator", R, delegate=MANAGE)
 
     def test_expiring_delegate_grant_without_now_fails_closed(self) -> None:
-        grants = _expiring("admin", T, NOW)
+        grants = [make(Grant, role="admin", scope=T, expires_at=NOW)]
 
         with pytest.raises(ValueError, match="now"):
-            can_grant(CATALOG, grants, "viewer", T, delegate=MANAGE)
+            SubjectGrants(CATALOG, grants).can_grant("viewer", T, delegate=MANAGE)
 
     def test_naive_now_is_rejected(self) -> None:
-        grants = _grants("admin", T)
+        grants = [ADMIN_ON_T]
 
         with pytest.raises(ValueError, match="timezone-aware"):
-            can_grant(CATALOG, grants, "viewer", T, delegate=MANAGE, now=NAIVE)
+            SubjectGrants(CATALOG, grants, now=NAIVE).can_grant("viewer", T, delegate=MANAGE)
 
 
 class TestCanRevoke:
     def test_may_revoke_what_it_could_grant(self) -> None:
-        target = Grant("bob", "operator", R)
+        target = make(Grant, subject="bob", role="operator", scope=R)
 
-        assert can_revoke(CATALOG, _grants("admin", T), target, delegate=MANAGE)
+        assert SubjectGrants(CATALOG, [ADMIN_ON_T]).can_revoke(target, delegate=MANAGE)
 
     def test_may_not_revoke_what_it_could_not_grant(self) -> None:
-        target = Grant("bob", "operator", T)
-        check = can_revoke(CATALOG, _grants("member_manager", T), target, delegate=MANAGE)
+        target = make(Grant, subject="bob", role="operator", scope=T)
+        check = SubjectGrants(CATALOG, [MEMBER_MANAGER_ON_T]).can_revoke(target, delegate=MANAGE)
 
-        assert check == GrantCheck(False, frozenset({OPERATE}))
+        assert check == make(GrantCheck, is_allowed=False, missing_permissions=frozenset({OPERATE}))
 
     def test_a_stale_role_needs_only_the_delegate_permission(self) -> None:
-        stale = Grant("bob", "retired", T)
+        stale = make(Grant, subject="bob", role="retired", scope=T)
 
-        assert can_revoke(CATALOG, _grants("member_manager", T), stale, delegate=MANAGE)
-        assert not can_revoke(CATALOG, _grants("viewer", T), stale, delegate=MANAGE)
-        assert not can_revoke(CATALOG, _grants("admin", U), stale, delegate=MANAGE)
+        assert SubjectGrants(CATALOG, [MEMBER_MANAGER_ON_T]).can_revoke(stale, delegate=MANAGE)
+        assert not SubjectGrants(CATALOG, [VIEWER_ON_T]).can_revoke(stale, delegate=MANAGE)
+        assert not SubjectGrants(CATALOG, [make(Grant, role="admin", scope=U)]).can_revoke(
+            stale, delegate=MANAGE
+        )
 
     def test_expired_delegate_grant_grants_nothing(self) -> None:
-        target = Grant("bob", "viewer", T)
-        grants = [Grant("ada", "viewer", T), Grant("ada", "admin", T, NOW)]
-        check = can_revoke(CATALOG, grants, target, delegate=MANAGE, now=NOW)
+        target = make(Grant, subject="bob", role="viewer", scope=T)
+        grants = [
+            VIEWER_ON_T,
+            make(Grant, subject="ada", role="admin", scope=T, expires_at=NOW),
+        ]
+        check = SubjectGrants(CATALOG, grants, now=NOW).can_revoke(target, delegate=MANAGE)
 
-        assert check == GrantCheck(False, frozenset({MANAGE}))
+        assert check == make(GrantCheck, is_allowed=False, missing_permissions=frozenset({MANAGE}))
 
     def test_expiry_of_the_target_does_not_matter(self) -> None:
-        target = Grant("bob", "operator", R, NOW - TICK)
-        granter = _grants("admin", T)
+        target = make(Grant, subject="bob", role="operator", scope=R, expires_at=NOW - TICK)
+        granter = [ADMIN_ON_T]
 
-        assert can_revoke(CATALOG, granter, target, delegate=MANAGE)
-        assert can_revoke(CATALOG, granter, target, delegate=MANAGE, now=NOW)
-        assert not can_revoke(CATALOG, _grants("member_manager", T), target, delegate=MANAGE)
+        assert SubjectGrants(CATALOG, granter).can_revoke(target, delegate=MANAGE)
+        assert SubjectGrants(CATALOG, granter, now=NOW).can_revoke(target, delegate=MANAGE)
+        assert not SubjectGrants(CATALOG, [MEMBER_MANAGER_ON_T]).can_revoke(target, delegate=MANAGE)
 
     def test_expiring_delegate_grant_without_now_fails_closed(self) -> None:
-        target = Grant("bob", "viewer", T)
+        target = make(Grant, subject="bob", role="viewer", scope=T)
 
-        grants = _expiring("admin", T, NOW)
+        grants = [make(Grant, role="admin", scope=T, expires_at=NOW)]
 
         with pytest.raises(ValueError, match="now"):
-            can_revoke(CATALOG, grants, target, delegate=MANAGE)
+            SubjectGrants(CATALOG, grants).can_revoke(target, delegate=MANAGE)
 
     def test_naive_now_is_rejected(self) -> None:
-        target = Grant("bob", "viewer", T)
+        target = make(Grant, subject="bob", role="viewer", scope=T)
 
-        grants = _grants("admin", T)
+        grants = [ADMIN_ON_T]
 
         with pytest.raises(ValueError, match="timezone-aware"):
-            can_revoke(CATALOG, grants, target, delegate=MANAGE, now=NAIVE)
+            SubjectGrants(CATALOG, grants, now=NAIVE).can_revoke(target, delegate=MANAGE)
 
 
 class TestOutcomes:
@@ -329,9 +366,15 @@ class TestOutcomes:
         "build",
         [
             lambda: Decision(True, None),
-            lambda: Decision(False, Grant("ada", "viewer", ROOT)),
+            lambda: Decision(False, make(Grant, subject="ada", role="viewer", scope=ROOT)),
             lambda: GrantCheck(True, frozenset({READ})),
             lambda: GrantCheck(False, frozenset()),
+        ],
+        ids=[
+            "allowed-without-grant",
+            "denied-with-grant",
+            "allowed-with-missing",
+            "denied-without-missing",
         ],
     )
     def test_outcomes_cannot_contradict_themselves(self, build: Callable[[], object]) -> None:

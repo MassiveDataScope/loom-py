@@ -29,16 +29,6 @@ def require_aware(name: str, moment: datetime) -> None:
         raise ValueError(f"{name} must be timezone-aware.")
 
 
-def _require_subject(subject: str) -> None:
-    if not subject:
-        raise ValueError("A grant needs a subject.")
-
-
-def _require_scope(scope: object) -> None:
-    if not isinstance(scope, Scope):
-        raise TypeError(f"A grant scope must be a Scope, not {type(scope).__name__}.")
-
-
 def _utc_or_none(name: str, moment: datetime | None) -> datetime | None:
     if moment is None:
         return None
@@ -47,6 +37,7 @@ def _utc_or_none(name: str, moment: datetime | None) -> datetime | None:
 
 
 _NEVER = (0,)
+_FOREVER = float("-inf")
 
 
 @functools.total_ordering
@@ -55,7 +46,8 @@ class Grant:
     """An assignment of a role to a subject on a scope, possibly until a moment.
 
     Grants order by subject, role, scope and then expiry, with grants that
-    never expire before those that do, soonest first.
+    never expire before those that do, soonest first. Access decisions use
+    :attr:`precedence` and only consider grants for which :meth:`is_alive_at` is true.
 
     Attributes:
         subject: Opaque identifier of the holder, such as an identity subject
@@ -74,10 +66,22 @@ class Grant:
 
     def __post_init__(self) -> None:
         """Reject a grant with no holder, an unusable role name, no scope or a naive expiry."""
-        _require_subject(self.subject)
+        if not self.subject:
+            raise ValueError("A grant needs a subject.")
         require_name("role", self.role)
-        _require_scope(self.scope)
+        if not isinstance(self.scope, Scope):
+            raise TypeError(f"A grant scope must be a Scope, not {type(self.scope).__name__}.")
         object.__setattr__(self, "expires_at", _utc_or_none("A grant expiry", self.expires_at))
+
+    def is_alive_at(self, now: datetime | None) -> bool:
+        """Report whether this grant has no expiry or expires after *now*."""
+        return self.expires_at is None or (now is not None and now < self.expires_at)
+
+    @property
+    def precedence(self) -> tuple[int, str, str, float]:
+        """Return the decision sort key, favoring depth, role, subject and lifetime."""
+        lifetime = _FOREVER if self.expires_at is None else -self.expires_at.timestamp()
+        return (-len(self.scope.path), self.role, self.subject, lifetime)
 
     @property
     def _sort_key(self) -> tuple[str, str, Scope, tuple[int] | tuple[int, datetime]]:

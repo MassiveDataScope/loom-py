@@ -17,6 +17,7 @@ from loom.core.authz.elevation import ElevationFrame
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.stores.sqlalchemy.rls import DeferredScopedSettings, elevate
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
+from loom.testing import make
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes
@@ -46,8 +47,10 @@ class TestElevationFlag:
                 application.scoped
             ),
         )
-        decision = Decision(
-            allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
+        decision = make(
+            Decision,
+            is_allowed=True,
+            grant=make(Grant, subject=U1, role="admin", scope=Scope.from_segments(U1)),
         )
         identity = set_identity(Identity(subject=U1))
         try:
@@ -89,8 +92,10 @@ class TestElevationFlag:
                 application.scoped
             ),
         )
-        decision = Decision(
-            allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
+        decision = make(
+            Decision,
+            is_allowed=True,
+            grant=make(Grant, subject=U1, role="admin", scope=Scope.from_segments(U1)),
         )
         identity = set_identity(Identity(subject=U1))
         try:
@@ -139,8 +144,10 @@ async def nested(scoped_database: BootstrapFactory, tmp_path: Path) -> _Nested:
             application.scoped
         ),
     )
-    decision = Decision(
-        allowed=True, grant=Grant(subject=U1, role="admin", scope=Scope.from_segments(U1))
+    decision = make(
+        Decision,
+        is_allowed=True,
+        grant=make(Grant, subject=U1, role="admin", scope=Scope.from_segments(U1)),
     )
     identity = set_identity(Identity(subject=U1))
     try:

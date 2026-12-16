@@ -9,11 +9,14 @@ from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scop
 from loom.core.authz.elevation import ElevationFrame
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.use_case.use_case import UseCase
+from loom.testing import make
 
 WRITE = Permission("rows.write")
 CATALOG = RoleCatalog((WRITE,), (Role("editor", (WRITE,)),))
 _BOUNDARY = Scope.from_segments("b1")
-_DECISION = Decision(allowed=True, grant=Grant(subject="ana", role="editor", scope=_BOUNDARY))
+_DECISION = make(
+    Decision, is_allowed=True, grant=make(Grant, subject="ana", role="editor", scope=_BOUNDARY)
+)
 
 
 async def _done() -> None:

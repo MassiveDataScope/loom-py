@@ -168,7 +168,7 @@ class TestScopeSources:
         register_scope_source("editor", lambda: "ana")
         provider = scope_provider()
         scope = Scope.from_segments("sub-1")
-        decision = make(Decision, allowed=True, grant=make(Grant, role="editor", scope=scope))
+        decision = make(Decision, is_allowed=True, grant=make(Grant, role="editor", scope=scope))
         token = set_identity(Identity(subject="sub-1", attributes={"region": "7"}))
         try:
             async with ElevationFrame.open(owns_transaction=True):

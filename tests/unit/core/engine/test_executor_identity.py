@@ -29,6 +29,7 @@ from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.invoker import AppInvoker
 from loom.core.use_case.registry import UseCaseRegistry
+from loom.testing import make
 from tests.helpers.delegation import acting_as
 from tests.helpers.jobs import InlineServiceFixture
 from tests.helpers.loggers import CapturedLog
@@ -40,7 +41,9 @@ BOB = Identity(subject="bob", mechanism="test")
 WRITE = Permission("rows.write")
 CATALOG = RoleCatalog((WRITE,), (Role("editor", (WRITE,)),))
 BOUNDARY = Scope.from_segments("b1")
-DECISION = Decision(allowed=True, grant=Grant(subject="ana", role="editor", scope=BOUNDARY))
+DECISION = make(
+    Decision, is_allowed=True, grant=make(Grant, subject="ana", role="editor", scope=BOUNDARY)
+)
 REFUSED_JOIN = "Child would join the open unit of work as another identity"
 
 

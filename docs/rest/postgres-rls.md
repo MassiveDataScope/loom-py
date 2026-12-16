@@ -1760,7 +1760,7 @@ loom cannot enforce these; the product must.
 |---|---|
 | P1 | Bind every scope in `stores.default.schema.scopes` and register every `request.<name>` source before startup |
 | P2 | Call `elevate` only with a decision evaluated at the scope of the boundary |
-| P3 | Before applying an edit to a custom role that is already granted, run `can_grant` for every holder's grant and refuse on any failure |
+| P3 | Before applying an edit to a custom role that is already granted, call {meth}`~loom.core.authz.SubjectGrants.can_grant` for every holder's grant and refuse on any failure |
 | P4 | Put data revisions in `alembic/data` with `data_migration = True`, apply them with the bypass user's URL, and run cross-boundary jobs on a second `SessionManager` with that URL |
 | P5 | Forbid `set_config(` and `SET loom.` outside loom with a product lint |
 

@@ -29,7 +29,7 @@ class ElevationInterrupt(BaseException):
 class TestElevationFrame:
     @staticmethod
     def _allowed(role: str = "editor", scope: Scope = BOUNDARY) -> Decision:
-        return make(Decision, allowed=True, grant=make(Grant, role=role, scope=scope))
+        return make(Decision, is_allowed=True, grant=make(Grant, role=role, scope=scope))
 
     async def _elevate(
         self, decision: Decision | None = None, *, at: Scope = BOUNDARY, scope: str = "editor"
@@ -97,7 +97,7 @@ class TestElevationFrame:
 
     async def test_a_denied_decision_cannot_elevate(self) -> None:
         sink = make(FakeSink)
-        denied = make(Decision, allowed=False, grant=None)
+        denied = make(Decision, is_allowed=False, grant=None)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             with pytest.raises(PermissionError):
                 await self._elevate(denied)

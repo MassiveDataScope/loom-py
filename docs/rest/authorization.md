@@ -79,19 +79,20 @@ there are no negative permissions, and holding two roles gives their union.
 ## Deciding
 
 ```python
-from loom.core.authz import Grant, Scope, evaluate, scopes_with
+from loom.core.authz import Grant, Scope, SubjectGrants
 
 grants = [
     Grant("ada", "viewer", Scope.from_segments("acme")),
     Grant("ada", "operator", Scope.from_segments("acme", "billing")),
 ]
 
-evaluate(CATALOG, grants, READ, Scope.from_segments("acme", "billing", "invoices"))  # allowed
-evaluate(CATALOG, grants, RUN, Scope.from_segments("acme"))  # denied
-evaluate(CATALOG, grants, READ, Scope.from_segments("globex"))  # denied
+subject = SubjectGrants(CATALOG, grants)
+subject.decide(READ, Scope.from_segments("acme", "billing", "invoices"))  # allowed
+subject.decide(RUN, Scope.from_segments("acme"))  # denied
+subject.decide(READ, Scope.from_segments("globex"))  # denied
 ```
 
-{func}`~loom.core.authz.evaluate` never touches a database or reads a clock. It denies unless
+{meth}`~loom.core.authz.SubjectGrants.decide` never touches a database or reads a clock. It denies unless
 some grant names a role that includes the permission on a covering scope. The
 {class}`~loom.core.authz.Decision` it returns names that grant for your audit log; when
 several grants allow, it names the one on the deepest scope (then the first by role name
@@ -101,7 +102,7 @@ A stored grant whose role the code does not declare allows nothing.
 To filter a listing, ask once for the outermost scopes and test each item by prefix:
 
 ```python
-reachable = scopes_with(CATALOG, grants, READ)  # frozenset({Scope.from_segments("acme")})
+reachable = subject.scopes_with(READ)  # frozenset({Scope.from_segments("acme")})
 visible = [item for item in items if any(scope.covers(item.scope) for scope in reachable)]
 ```
 
@@ -109,7 +110,7 @@ visible = [item for item in items if any(scope.covers(item.scope) for scope in r
 
 Privileged and temporary access, such as an on-call operator or a contractor, should end
 on its own rather than wait for someone to remember to revoke it. Give the grant a
-timezone-aware `expires_at` and pass the decision instant as `now=`:
+timezone-aware `expires_at` and pass the decision instant as `now=` when constructing {class}`~loom.core.authz.SubjectGrants`:
 
 ```python
 from datetime import UTC, datetime, timedelta
@@ -119,47 +120,46 @@ on_call = [
     Grant("ada", "operator", Scope.from_segments("acme"), expires_at=now + timedelta(hours=8))
 ]
 
-evaluate(CATALOG, on_call, RUN, Scope.from_segments("acme"), now=now)  # allowed
-evaluate(CATALOG, on_call, RUN, Scope.from_segments("acme"), now=now + timedelta(hours=8))  # denied
+at = Scope.from_segments("acme")
+SubjectGrants(CATALOG, on_call, now=now).decide(RUN, at)  # allowed
+SubjectGrants(CATALOG, on_call, now=now + timedelta(hours=8)).decide(RUN, at)  # denied
 ```
 
 A grant is alive while `now` is before `expires_at`; from that instant on it counts as
-absent: it allows nothing, {func}`~loom.core.authz.scopes_with` leaves its scope out, and
-{func}`~loom.core.authz.can_grant` and {func}`~loom.core.authz.can_revoke` give the
+absent: it allows nothing, {meth}`~loom.core.authz.SubjectGrants.scopes_with` leaves its scope out, and
+{meth}`~loom.core.authz.SubjectGrants.can_grant` and {meth}`~loom.core.authz.SubjectGrants.can_revoke` give the
 granter no power through it. loom still reads no clock, so the caller chooses `now` and a
 test can pin it. Grants without `expires_at` never need `now`; if any grant passed in
-can expire and `now` is missing, the call raises `ValueError` instead of guessing, and a
-naive `expires_at` or `now` raises too. Revoking a grant that has already expired
+can expire and `now` is missing, constructing `SubjectGrants` raises `ValueError`.
+A naive `expires_at` or `now` also raises `ValueError`. Revoking a grant that has already expired
 follows the usual rules.
 
 ## Nobody grants more than they hold
 
-{func}`~loom.core.authz.can_grant` takes the permission that allows assigning roles at all
+{meth}`~loom.core.authz.SubjectGrants.can_grant` takes the permission that allows assigning roles at all
 (`delegate=`, here `members.manage`) and requires two things on the target scope: the
 granter holds `delegate`, and the granter holds every permission of the role being handed
 out. The answer lists whatever is missing.
 
 ```python
-from loom.core.authz import can_grant, can_revoke
+from loom.core.authz import SubjectGrants
 
-manager = [Grant("bob", "admin", Scope.from_segments("acme"))]
-can_grant(
-    CATALOG, manager, "operator", Scope.from_segments("acme", "billing"), delegate=MANAGE
-)  # allowed
-can_grant(CATALOG, manager, "admin", Scope.root(), delegate=MANAGE)  # denied
+manager = SubjectGrants(CATALOG, [Grant("bob", "admin", Scope.from_segments("acme"))])
+manager.can_grant("operator", Scope.from_segments("acme", "billing"), delegate=MANAGE)  # allowed
+manager.can_grant("admin", Scope.root(), delegate=MANAGE)  # denied
 
-support = [Grant("eve", "helpdesk", Scope.from_segments("acme"))]
-can_grant(CATALOG, support, "admin", Scope.from_segments("acme"), delegate=MANAGE).missing
+support = SubjectGrants(CATALOG, [Grant("eve", "helpdesk", Scope.from_segments("acme"))])
+support.can_grant("admin", Scope.from_segments("acme"), delegate=MANAGE).missing_permissions
 # frozenset({Permission("jobs.run")})
 
-operator = [Grant("ola", "operator", Scope.from_segments("acme"))]
-can_grant(CATALOG, operator, "viewer", Scope.from_segments("acme"), delegate=MANAGE).missing
+operator = SubjectGrants(CATALOG, [Grant("ola", "operator", Scope.from_segments("acme"))])
+operator.can_grant("viewer", Scope.from_segments("acme"), delegate=MANAGE).missing_permissions
 # frozenset({Permission("members.manage")})
 ```
 
 Holding `members.manage`, as `helpdesk` does, is not enough to promote someone to `admin`,
 and holding a role is not enough to hand it out. Revoking needs exactly what granting
-would ({func}`~loom.core.authz.can_revoke`); a stored grant of a role the code does not
+would ({meth}`~loom.core.authz.SubjectGrants.can_revoke`); a stored grant of a role the code does not
 declare allows nothing, so removing it needs `delegate` only. Asking to grant an
 undeclared role raises {class}`~loom.core.authz.UnknownRoleError`.
 
@@ -171,10 +171,11 @@ loom does not store, cache or invalidate grants; that is your product's policy.
 {class}`~loom.core.authz.InMemoryGrantSource` serves tests and examples.
 
 ```python
-from loom.core.authz import InMemoryGrantSource
+from loom.core.authz import InMemoryGrantSource, SubjectGrants
 
 source = InMemoryGrantSource(grants)
-decision = evaluate(CATALOG, await source.grants_for(identity.require_subject()), READ, scope)
+subject = SubjectGrants(CATALOG, await source.grants_for(identity.require_subject()))
+decision = subject.decide(READ, scope)
 ```
 
 ## Roles as data
@@ -237,13 +238,14 @@ The ceiling is the creator's effective permissions at the scope where the role i
 created, so nobody defines a role above what they hold:
 
 ```python
-from loom.core.authz import CompositionRules, RoleSpec, Scope, evaluate
+from loom.core.authz import CompositionRules, RoleSpec, Scope, SubjectGrants
 
 at = Scope.from_segments("acme")
+creator = SubjectGrants(CATALOG, creator_grants)
 ceiling = frozenset(
     permission
     for permission in CATALOG.permissions
-    if evaluate(CATALOG, creator_grants, permission, at)
+    if creator.decide(permission, at)
 )
 rules = CompositionRules(
     custom_prefix="custom:",
@@ -282,19 +284,20 @@ allows. Before applying the edit, check every holder's grant against the new cat
 with the editor's grants, and refuse on any failure (obligation P3):
 
 ```python
-from loom.core.authz import can_grant
+from loom.core.authz import SubjectGrants
 
+editor = SubjectGrants(new_catalog, editor_grants)
 for grant in holders_of_role:
-    check = can_grant(new_catalog, editor_grants, grant.role, grant.scope, delegate=MANAGE)
+    check = editor.can_grant(grant.role, grant.scope, delegate=MANAGE)
     if not check:
-        raise PermissionError(f"edit refused on {grant.scope}: missing {sorted(check.missing)}")
+        raise PermissionError(f"edit refused on {grant.scope}: missing {sorted(check.missing_permissions)}")
 ```
 
 ## The product declaration
 
 A product publishes what loom needs to decide, delegate and elevate as an
 {class}`~loom.core.authz.product.AuthzProduct`: `catalog`, `delegate` (the permission
-{func}`~loom.core.authz.can_grant` and {func}`~loom.core.authz.can_revoke` require of a
+{meth}`~loom.core.authz.SubjectGrants.can_grant` and {meth}`~loom.core.authz.SubjectGrants.can_revoke` require of a
 granter) and `elevations` (elevable scope name to permission):
 
 ```python
@@ -338,11 +341,11 @@ and only that decision, into the session flag `loom.scope.<scope>.any` for the r
 the current execution:
 
 ```python
-from loom.core.authz import Scope, evaluate
+from loom.core.authz import Scope, SubjectGrants
 from loom.stores.sqlalchemy.rls import elevate
 
 at = Scope.from_segments(account_id)
-decision = evaluate(CATALOG, grants, EDIT_ANY, at)
+decision = SubjectGrants(CATALOG, grants).decide(EDIT_ANY, at)
 if not decision:
     raise PermissionError("not allowed to edit other clerks' entries")
 await elevate("clerk", decision, at=at)
