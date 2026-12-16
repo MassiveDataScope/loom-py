@@ -6,6 +6,7 @@ import asyncio
 import importlib
 import sys
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from dataclasses import replace
 from importlib.metadata import EntryPoint
 from importlib.util import find_spec
 from pathlib import Path
@@ -31,6 +32,7 @@ from tests.helpers.composition import (
     composition_project,
 )
 from tests.helpers.deploy_checks import BILLING
+from tests.helpers.installed import LoadedEntryPoint
 from tests.helpers.jobs import BROKER
 from tests.helpers.lambda_jobs import jobs_queue, jobs_trigger
 from tests.helpers.loops import event_loops
@@ -588,3 +590,18 @@ def audit_project(tmp_path: Path) -> Project:
     return composition_project(
         ConfigContext.from_dict({"stores": stores}), app=make(AppConfig, name="audit")
     )
+
+
+@pytest.fixture
+def authz_project(fixture_project: ProjectFactory, installed: InstalledEntryPoints) -> Project:
+    return Project.load(fixture_project(), environment="test", installed=installed)
+
+
+@pytest.fixture
+def project_with_authz() -> Callable[[Project, object], Project]:
+    """Build a fresh project with the supplied object or factory entry."""
+
+    def with_authz(project: Project, target: object) -> Project:
+        return replace(project, installed=LoadedEntryPoint.with_authz(project.installed, target))
+
+    return with_authz

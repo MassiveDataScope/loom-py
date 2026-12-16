@@ -27,7 +27,7 @@ from loom.stores.sqlalchemy._pool_metrics import instrumented_pool_class
 from loom.stores.sqlalchemy.engine import create_store_engine
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
-from loom.stores.sqlalchemy.schema import get_metadata
+from loom.stores.sqlalchemy.schema import SqlCompilation, get_metadata
 from loom.stores.sqlalchemy.session_settings import (
     SessionSettings,
     install_session_settings,
@@ -172,6 +172,11 @@ class SessionManager:
     def metadata(self) -> MetaData:
         """The metadata this store's models are compiled into."""
         return self._metadata
+
+    @property
+    def compilation(self) -> SqlCompilation:
+        """The compiled models of this store, held in :attr:`metadata`."""
+        return SqlCompilation.for_metadata(self._metadata)
 
     def current_settings(self) -> Mapping[str, str]:
         """The settings a transaction opened now would start with; empty without a provider."""

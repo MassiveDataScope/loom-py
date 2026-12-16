@@ -7,8 +7,6 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import NullPool
 
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.stores.database import PoolConfig
@@ -20,12 +18,10 @@ from loom.stores.sqlalchemy.rls import (
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes
-from tests.integration.rls.conftest import BootstrapFactory, application_for
+from tests.integration.rls.conftest import U1, U2, BootstrapFactory, application_for, seed_notes
 
 pytestmark = pytest.mark.integration
 
-U1 = "11111111-1111-1111-1111-111111111111"
-U2 = "22222222-2222-2222-2222-222222222222"
 FLAG = "SELECT coalesce(current_setting('loom.scope.editor.any', true), '')"
 
 
@@ -37,20 +33,6 @@ def _editor_source() -> Iterator[None]:
     clear_scope_sources()
 
 
-async def _seed(bypass_url: str) -> None:
-    engine = create_async_engine(bypass_url, poolclass=NullPool)
-    try:
-        async with engine.begin() as conn:
-            await conn.execute(
-                text(
-                    "INSERT INTO notes (owner_id, editor, body) VALUES "
-                    f"('{U1}', 'ana', 'a'), ('{U1}', 'bob', 'b'), ('{U2}', 'zoe', 'z')"
-                )
-            )
-    finally:
-        await engine.dispose()
-
-
 class TestPoolResidue:
     async def test_every_key_is_re_emitted_and_reset_all_runs_when_the_connection_returns(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -58,7 +40,7 @@ class TestPoolResidue:
         database = await scoped_database(notes.SCHEMA)
         application = application_for(notes, database, tmp_path)
         await application.create_tables(database.migrator)
-        await _seed(database.bypass)
+        await seed_notes(database.bypass)
 
         manager = open_session_manager_at(
             database.write,

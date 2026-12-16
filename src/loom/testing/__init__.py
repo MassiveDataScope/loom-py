@@ -23,6 +23,7 @@ from loom.testing.runner import (
 from loom.testing.serverless import TEST_QUEUE, LambdaEvent
 
 if TYPE_CHECKING:
+    from loom.testing.application import TestApp
     from loom.testing.data import SampleFactory, make
     from loom.testing.http_harness import HttpTestHarness
     from loom.testing.jwt_auth import JwtTestAuth, jwt_test_auth
@@ -55,6 +56,7 @@ __all__ = [
     "RepositoryIntegrationHarness",
     "ScenarioDict",
     "SqlGrantHandleDouble",
+    "TestApp",
     "UseCaseTest",
     "agent_engine_contract_suite",
     "jwt_test_auth",
@@ -112,6 +114,11 @@ _REPOSITORY_HARNESS = _LazyExport(
     "Install loom-kernel[sqlalchemy] to use repository integration harnesses.",
 )
 _JWT = _LazyExport(("loom.testing.jwt_auth",))
+_TEST_APP = _LazyExport(
+    ("loom.testing.application",),
+    ("polyfactory", "sqlalchemy", "aiosqlite"),
+    "{name} requires loom-kernel[testing,sqlalchemy] to run a test application.",
+)
 _LAZY_EXPORTS: Final = {
     "HttpTestHarness": _LazyExport(
         ("loom.testing.http_harness",),
@@ -126,6 +133,7 @@ _LAZY_EXPORTS: Final = {
         "Install loom-kernel[lambda,testing] to test Lambda HTTP functions.",
     ),
     "LambdaWorker": _LazyExport(("loom.testing.lambda_jobs",)),
+    "TestApp": _TEST_APP,
     **dict.fromkeys(("SampleFactory", "make"), _DATA),
     **dict.fromkeys(("JwtTestAuth", "jwt_test_auth"), _JWT),
     **dict.fromkeys(("RepositoryIntegrationHarness", "ScenarioDict"), _REPOSITORY_HARNESS),
