@@ -52,3 +52,13 @@ def load_authz_product() -> AuthzProduct | None:
     if not isinstance(product, AuthzProduct):
         raise TypeError("an authz entry point does not provide an AuthzProduct")
     return product
+
+
+def require_authz_product() -> AuthzProduct:
+    """Return the registered or discovered product, or raise ConfigError if absent."""
+    product = load_authz_product()
+    if product is None:
+        from loom.core.config.errors import ConfigError
+
+        raise ConfigError("no authorization product is registered under the loom.authz entry point")
+    return product

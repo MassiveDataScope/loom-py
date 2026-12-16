@@ -16,6 +16,10 @@ def _modules() -> list[Path]:
 
 
 _OWN = "loom.core.authz"
+_EXECUTION_ERRORS = {
+    "elevation.py": frozenset({"loom.core.config.errors", "loom.core.errors.base"}),
+    "product.py": frozenset({"loom.core.config.errors"}),
+}
 
 
 def _imported(tree: ast.AST) -> set[str]:
@@ -44,12 +48,12 @@ def _is_allowed(name: str) -> bool:
 
 
 class TestAuthorisationImportContainment:
-    def test_imports_only_the_standard_library(self) -> None:
+    def test_imports_only_the_allowed_modules(self) -> None:
         foreign = {
             (path.name, name)
             for path in _modules()
             for name in _imported(parsed(path))
-            if not _is_allowed(name)
+            if not _is_allowed(name) and name not in _EXECUTION_ERRORS.get(path.name, ())
         }
 
         assert foreign == set()

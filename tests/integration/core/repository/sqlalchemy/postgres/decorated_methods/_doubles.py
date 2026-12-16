@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import Table, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from loom.core.authz.elevation import elevation_scope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.cache import CachedRepository
 from loom.core.cache.decorators import cache_query
 from loom.core.engine.compiler import UseCaseCompiler
@@ -624,7 +624,7 @@ class RestrictedNotes(DecoratedRepository[RestrictedNote, tuple[str, int]]):
         self, session: AsyncSession, sink: ScopedElevationSink
     ) -> tuple[ElevationRead, ...]:
         before = await self.inspect_read()
-        async with elevation_scope(owns_transaction=False, sink=sink):
+        async with ElevationFrame.open(owns_transaction=False, sink=sink):
             await self.grant()
             during = await self.inspect_read()
         return before, during, await self.inspect_read()

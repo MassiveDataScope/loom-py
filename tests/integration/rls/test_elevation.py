@@ -13,10 +13,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.authz import Decision, Grant, Scope
-from loom.core.authz.elevation import elevation_scope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.stores.sqlalchemy.rls import DeferredScopedSettings, elevate
-from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from tests.helpers.elevation import sink_for
 from tests.helpers.persistence import open_session_manager_at
@@ -55,7 +54,9 @@ class TestElevationFlag:
             async with SQLAlchemyUnitOfWork(manager):
                 session = manager.active_session
                 assert session is not None
-                async with elevation_scope(owns_transaction=True, sink=sink_for(manager, "editor")):
+                async with ElevationFrame.open(
+                    owns_transaction=True, sink=sink_for(manager, "editor")
+                ):
                     assert (await session.execute(text("SELECT count(*) FROM notes"))).scalar() == 2
                     assert (await session.execute(text(FLAG))).scalar() == ""
 
@@ -93,7 +94,7 @@ class TestElevationFlag:
         )
         identity = set_identity(Identity(subject=U1))
         try:
-            async with elevation_scope(owns_transaction=True, sink=sink_for(manager, "editor")):
+            async with ElevationFrame.open(owns_transaction=True, sink=sink_for(manager, "editor")):
                 await elevate("editor", decision, at=Scope.from_segments(U1))
                 async with manager.session() as session:
                     assert (await session.execute(text(FLAG))).scalar() == "on"
@@ -115,29 +116,6 @@ class _Nested:
     pid_before: int
     pid_after: int
     bodies: tuple[str, ...]
-
-
-async def _nested_elevation(
-    manager: SessionManager, decision: Decision
-) -> tuple[str, str, int, int]:
-    """Write, run a nested execution that elevates ``editor``, write again; one unit of work."""
-    sink = sink_for(manager, "editor")
-    insert = "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
-    async with (
-        elevation_scope(owns_transaction=True, sink=sink),
-        SQLAlchemyUnitOfWork(manager),
-    ):
-        session = manager.active_session
-        assert session is not None
-        await session.execute(text(insert), {"body": "before nested"})
-        pid_before = (await session.execute(text(_PID))).scalar_one()
-        async with elevation_scope(owns_transaction=False, sink=sink):
-            await elevate("editor", decision, at=Scope.from_segments(U1))
-            flag_inside = (await session.execute(text(FLAG))).scalar_one()
-        flag_after = (await session.execute(text(FLAG))).scalar_one()
-        pid_after = (await session.execute(text(_PID))).scalar_one()
-        await session.execute(text(insert), {"body": "after nested"})
-    return flag_inside, flag_after, pid_before, pid_after
 
 
 async def _bodies(url: str, schema: str) -> tuple[str, ...]:
@@ -166,7 +144,22 @@ async def nested(scoped_database: BootstrapFactory, tmp_path: Path) -> _Nested:
     )
     identity = set_identity(Identity(subject=U1))
     try:
-        flag_inside, flag_after, pid_before, pid_after = await _nested_elevation(manager, decision)
+        sink = sink_for(manager, "editor")
+        insert = "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
+        async with (
+            ElevationFrame.open(owns_transaction=True, sink=sink),
+            SQLAlchemyUnitOfWork(manager),
+        ):
+            session = manager.active_session
+            assert session is not None
+            await session.execute(text(insert), {"body": "before nested"})
+            pid_before = (await session.execute(text(_PID))).scalar_one()
+            async with ElevationFrame.open(owns_transaction=False, sink=sink):
+                await elevate("editor", decision, at=Scope.from_segments(U1))
+                flag_inside = (await session.execute(text(FLAG))).scalar_one()
+            flag_after = (await session.execute(text(FLAG))).scalar_one()
+            pid_after = (await session.execute(text(_PID))).scalar_one()
+            await session.execute(text(insert), {"body": "after nested"})
     finally:
         reset_identity(identity)
         await manager.close()

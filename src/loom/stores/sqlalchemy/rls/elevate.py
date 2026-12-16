@@ -9,10 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loom.core.authz import Decision, RoleCatalog, Scope
-from loom.core.authz.elevation import elevate_scope, in_execution_frame
-from loom.core.authz.product import load_authz_product
-from loom.core.config import ConfigError
-from loom.core.errors import InvalidUse
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.rls.provider import elevation_setting
 from loom.stores.sqlalchemy.schema import scoped_tables
@@ -75,14 +72,4 @@ async def elevate(
         ReadOnlyElevation: In a read-only execution.
         PermissionError: When the decision does not justify the elevation.
     """
-    if not in_execution_frame():
-        raise InvalidUse("elevate requires an open execution frame")
-    product = load_authz_product()
-    if product is None:
-        raise ConfigError("no authorization product is registered under the loom.authz entry point")
-    permission = product.elevations.get(scope)
-    if permission is None:
-        raise ConfigError(f"scope {scope!r} is not declared in AuthzProduct.elevations")
-    await elevate_scope(
-        scope, decision, at=at, permission=permission, catalog=catalog or product.catalog
-    )
+    await ElevationFrame.current().elevate(scope, decision, at=at, catalog=catalog)

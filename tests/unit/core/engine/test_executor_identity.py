@@ -10,7 +10,7 @@ from typing import Any, ClassVar, cast
 import pytest
 
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.elevation import ReadOnlyElevation, elevate_scope, elevated_scopes
+from loom.core.authz.elevation import ElevationFrame, ReadOnlyElevation
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.observation import UseCaseEvent
@@ -75,7 +75,7 @@ class _Factory:
 
 
 async def _elevate() -> None:
-    await elevate_scope("editor", DECISION, at=BOUNDARY, permission=WRITE, catalog=CATALOG)
+    await ElevationFrame.current().elevate("editor", DECISION, at=BOUNDARY, catalog=CATALOG)
 
 
 async def _whoami() -> Identity:
@@ -307,6 +307,7 @@ class TestNestedIdentity:
         assert await executor.execute(Parent(body), identity=ANA) == [BOB]
 
 
+@pytest.mark.usefixtures("elevation_product")
 class TestNestedElevation:
     """No execution nests under one that elevated a scope."""
 
@@ -358,12 +359,12 @@ class TestNestedElevation:
     ) -> None:
         async def elevating() -> frozenset[str]:
             await _elevate()
-            return elevated_scopes()
+            return ElevationFrame.active_scopes()
 
         call = _child_call(executor, Child(elevating), None)
 
         async def body() -> tuple[frozenset[str], frozenset[str]]:
-            return await call(), elevated_scopes()
+            return await call(), ElevationFrame.active_scopes()
 
         inner, after = await executor.execute(Parent(body))
 

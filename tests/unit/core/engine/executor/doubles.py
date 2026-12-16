@@ -7,7 +7,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.elevation import elevate_scope, elevated_scopes
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope as DiScope
@@ -354,8 +354,8 @@ DECISION = Decision(allowed=True, grant=Grant(subject="ana", role="editor", scop
 
 class AcmeElevating(UseCase[Any, list[str]]):
     async def execute(self, value: str) -> list[str]:
-        await elevate_scope("editor", DECISION, at=BOUNDARY, permission=WRITE, catalog=CATALOG)
-        return sorted(elevated_scopes())
+        await ElevationFrame.current().elevate("editor", DECISION, at=BOUNDARY, catalog=CATALOG)
+        return sorted(ElevationFrame.active_scopes())
 
 
 class AcmeSeesElevation(PhasedStore):
@@ -370,11 +370,11 @@ class AcmeSeesElevation(PhasedStore):
         self.seen: dict[str, list[str]] = {}
 
     async def flush(self) -> None:
-        self.seen["flush"] = sorted(elevated_scopes())
+        self.seen["flush"] = sorted(ElevationFrame.active_scopes())
         await super().flush()
 
     async def commit(self) -> None:
-        self.seen["commit"] = sorted(elevated_scopes())
+        self.seen["commit"] = sorted(ElevationFrame.active_scopes())
         await super().commit()
 
 

@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from loom.composition import Application
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
-from loom.core.authz.elevation import elevate_scope, elevated_scopes, elevation_scope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
 from loom.core.engine.post_commit import PostCommitChannel
@@ -410,6 +410,7 @@ class TestSingleStoreCharacterisation:
             with pytest.raises(ForeignSessionError, match="cannot join the active session"):
                 sink.in_transaction(editor)
 
+    @pytest.mark.usefixtures("elevation_product")
     async def test_an_elevation_refused_by_another_store_leaves_the_scope_unelevated(
         self,
         two_stores: _TwoStores,
@@ -421,13 +422,13 @@ class TestSingleStoreCharacterisation:
 
         async with (
             SQLAlchemyUnitOfWork(first),
-            elevation_scope(owns_transaction=False, sink=sink_for(second, "editor")),
+            ElevationFrame.open(owns_transaction=False, sink=sink_for(second, "editor")),
         ):
             with pytest.raises(ForeignSessionError, match="cannot join the active session"):
-                await elevate_scope(
-                    "editor", decision, at=_BOUNDARY, permission=_WRITE, catalog=_CATALOG
+                await ElevationFrame.current().elevate(
+                    "editor", decision, at=_BOUNDARY, catalog=_CATALOG
                 )
-            assert elevated_scopes() == frozenset()
+            assert ElevationFrame.active_scopes() == frozenset()
 
     @pytest.mark.xfail(strict=True, raises=AssertionError, reason=_FAULT_B)
     async def test_a_write_outside_the_active_session_does_not_commit_on_its_own(

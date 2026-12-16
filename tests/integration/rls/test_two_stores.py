@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
 from loom.core.authz import Scope
-from loom.core.authz.elevation import ElevationSink, elevated_scopes, elevation_scope
+from loom.core.authz.elevation import ElevationFrame, ElevationSink
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.errors import UndeclaredStoreWrite
@@ -323,43 +323,6 @@ def _both(stores: Mapping[StoreKey, Store]) -> OrderedCommits:
     return OrderedCommits({key: f for key, f in factories.items() if f is not None})
 
 
-async def _flags_after_elevating(stores: Mapping[StoreKey, Store], elevated: StoreKey) -> Any:
-    """Elevate ``editor`` with *elevated*'s wired sink once both stores' transactions began.
-
-    Both transactions are open before ``elevate()``, so the flag can reach
-    them only through the sink, never through the session-settings provider.
-    """
-    async with (
-        InvocationScope.open(_both(stores)) as scope,
-        scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
-    ):
-        for store in stores.values():
-            await _active(store).execute(OWNER)
-        async with elevation_scope(owns_transaction=True, sink=stores[elevated].sink):
-            await elevate("editor", DECISION, at=Scope.from_segments(U1))
-            return {
-                key: (await _active(store).execute(EDITOR_FLAG)).scalar_one()
-                for key, store in stores.items()
-            }
-
-
-async def _provider_flag_after_elevating(
-    stores: Mapping[StoreKey, Store], elevated: StoreKey
-) -> str:
-    """Elevate ``editor`` before *elevated*'s transaction begins; read its flag.
-
-    No transaction is open at ``elevate()``, so the sink sets nothing and the
-    flag can only come from the session-settings provider when it begins.
-    """
-    async with (
-        InvocationScope.open(_both(stores)) as scope,
-        scope.frame(Frame(elevated)),
-        elevation_scope(owns_transaction=True, sink=stores[elevated].sink),
-    ):
-        await elevate("editor", DECISION, at=Scope.from_segments(U1))
-        return str((await _active(stores[elevated]).execute(EDITOR_FLAG)).scalar_one())
-
-
 async def _session_setting_left_behind(store: Store) -> tuple[int, str]:
     """Leave a session-level setting on the unit of work's connection; its pid and the value."""
     await store.manager.engine.dispose()
@@ -502,7 +465,7 @@ class TestTwoStores:
         assert checked_out == {DEFAULT_STORE: 0, AUDIT: 0}
         assert residue == {DEFAULT_STORE: "", AUDIT: ""}
         assert context == (None, ANONYMOUS)
-        assert elevated_scopes() == frozenset()
+        assert ElevationFrame.active_scopes() == frozenset()
 
     async def test_concurrent_invocations_with_different_identities_share_no_settings_or_sessions(
         self,
@@ -560,12 +523,49 @@ class TestTwoStores:
         assert await two_servers.row_counts() == before
         assert before == {key: sum(map(len, SEEDS[key].values())) for key in STORES}
 
+    async def _flags_after_elevating(
+        self, stores: Mapping[StoreKey, Store], elevated: StoreKey
+    ) -> Any:
+        """Elevate ``editor`` with *elevated*'s wired sink once both stores' transactions began.
+
+        Both transactions are open before ``elevate()``, so the flag can reach
+        them only through the sink, never through the session-settings provider.
+        """
+        async with (
+            InvocationScope.open(_both(stores)) as scope,
+            scope.frame(Frame(DEFAULT_STORE, frozenset({AUDIT}))),
+        ):
+            for store in stores.values():
+                await _active(store).execute(OWNER)
+            async with ElevationFrame.open(owns_transaction=True, sink=stores[elevated].sink):
+                await elevate("editor", DECISION, at=Scope.from_segments(U1))
+                return {
+                    key: (await _active(store).execute(EDITOR_FLAG)).scalar_one()
+                    for key, store in stores.items()
+                }
+
+    async def _provider_flag_after_elevating(
+        self, stores: Mapping[StoreKey, Store], elevated: StoreKey
+    ) -> str:
+        """Elevate ``editor`` before *elevated*'s transaction begins; read its flag.
+
+        No transaction is open at ``elevate()``, so the sink sets nothing and the
+        flag can only come from the session-settings provider when it begins.
+        """
+        async with (
+            InvocationScope.open(_both(stores)) as scope,
+            scope.frame(Frame(elevated)),
+            ElevationFrame.open(owns_transaction=True, sink=stores[elevated].sink),
+        ):
+            await elevate("editor", DECISION, at=Scope.from_segments(U1))
+            return str((await _active(stores[elevated]).execute(EDITOR_FLAG)).scalar_one())
+
     @pytest.mark.parametrize("elevated", STORES)
     async def test_an_elevation_flag_is_set_on_its_own_store_s_session_only(
         self, two_servers: TwoServers, elevated: StoreKey
     ) -> None:
         async with _started(two_servers.context()) as stores:
-            flags = await _as(U1, lambda: _flags_after_elevating(stores, elevated))
+            flags = await _as(U1, lambda: self._flags_after_elevating(stores, elevated))
             residue = {key: await _residue(store) for key, store in stores.items()}
 
         assert flags == {elevated: "on", OTHER[elevated]: ""}
@@ -576,7 +576,7 @@ class TestTwoStores:
         self, two_servers: TwoServers, elevated: StoreKey
     ) -> None:
         async with _started(two_servers.context()) as stores:
-            flag = await _as(U1, lambda: _provider_flag_after_elevating(stores, elevated))
+            flag = await _as(U1, lambda: self._provider_flag_after_elevating(stores, elevated))
 
         assert flag == "on"
 

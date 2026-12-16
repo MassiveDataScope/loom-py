@@ -4,6 +4,11 @@
 
 ## 💥 Breaking
 
+- **authz:** Looking up the current elevation frame outside an execution now
+  raises `InvalidUse`, a subclass of `RuntimeError`. The public
+  `loom.stores.sqlalchemy.rls.elevate` entry point already raised `InvalidUse`
+  in that case.
+
 - **testing:** The `loom_sqlite` pytest plugin starts transactions at
   the first statement on every SQLite SQLAlchemy engine so released
   savepoints roll back with their outer transaction. Concurrent sessions

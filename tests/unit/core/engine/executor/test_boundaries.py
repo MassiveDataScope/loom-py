@@ -18,7 +18,7 @@ from typing import Any, cast
 
 import pytest
 
-from loom.core.authz.elevation import elevated_scopes
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.events import EventKind
 from loom.core.engine.executor import UseCaseExecutor
@@ -824,6 +824,7 @@ class TestWithoutAUnitOfWork:
         assert raised.value.committed is False
 
 
+@pytest.mark.usefixtures("elevation_product")
 class TestElevationFrame:
     """Each execution runs in an elevation frame that wraps its flush and commit."""
 
@@ -839,7 +840,7 @@ class TestElevationFrame:
 
         assert result == ["editor"]
         assert sink.set == ["editor"]
-        assert elevated_scopes() == frozenset()
+        assert ElevationFrame.active_scopes() == frozenset()
 
     async def test_without_a_sink_the_frame_still_exists_and_elevation_waits_for_the_provider(
         self,
@@ -849,7 +850,7 @@ class TestElevationFrame:
         result = await executor.execute(AcmeElevating(), params={"value": "x"})  # type: ignore[arg-type]
 
         assert result == ["editor"]
-        assert elevated_scopes() == frozenset()
+        assert ElevationFrame.active_scopes() == frozenset()
 
     @pytest.mark.parametrize(
         "phase",
