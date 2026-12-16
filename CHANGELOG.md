@@ -4,6 +4,23 @@
 
 ## 💥 Breaking
 
+- **Dependency graph.** Replace these names from `loom.core.di.graph` with
+  attributes and methods on a `DependencyGraph` instance (`graph`).
+  - `REFUSALS` → `graph.refusals`
+  - `LENIENT_REFUSALS` → `graph.lenient_refusals`
+  - `UNREACHED_REFUSALS` → `graph.unreached_refusals`
+  - `BINDING_REFUSALS` → `graph.binding_refusals`
+  - `refuse_unbound(kinds, skip=...)` → `graph.refuse_unbound(kinds, skip=...)`
+  - `refuse_unmapped_repository(nodes)` → `graph.refuse_unmapped_repository(nodes)`
+
+  Custom `Refusal` callbacks change from `(node, path, graph)` to `(graph, path)`.
+  Read the node from `path.end`. `graph.analyse` passes the graph being traversed
+  to every refusal, including callbacks supplied by another graph's policy tuple.
+
+- **Connection configuration.** Replace
+  `loom.core.config.reject_retired_keys(data, path, connection)` with
+  `connection.reject_retired(data, path)`.
+
 - **authz:** Serial startup loads the first `loom.authz` entry once per project and
   supplies the validated product to each `ElevableScope(scope, product)` and
   `ScopedElevationSink(stores, product)`. An entry with the wrong type raises

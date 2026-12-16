@@ -119,8 +119,8 @@ class GraphAnalysis:
     graph: DependencyGraph
 
 
-Refusal = Callable[[DependencyPath], str | None]
-"""Explain why the node ending a dependency path is refused, or return ``None``."""
+Refusal = Callable[["DependencyGraph", DependencyPath], str | None]
+"""Explain why the traversed graph refuses the end of a path, or return ``None``."""
 
 
 class DependencyGraph:
@@ -245,35 +245,39 @@ class DependencyGraph:
     def _construction_refusals(self) -> tuple[Refusal, ...]:
         """Checks common to the strict, lenient and unreached walks."""
         return (
-            self._refuse_cycle,
-            self._refuse_captive,
-            self._refuse_unsafe_kind,
-            self._refuse_declaration,
+            DependencyGraph._refuse_cycle,
+            DependencyGraph._refuse_captive,
+            DependencyGraph._refuse_unsafe_kind,
+            DependencyGraph._refuse_declaration,
         )
 
     @property
     def lenient_refusals(self) -> tuple[Refusal, ...]:
         """Construction checks and unresolvable parameters at roots."""
-        return (*self._construction_refusals, self._refuse_unresolvable_root)
+        return (*self._construction_refusals, DependencyGraph._refuse_unresolvable_root)
 
     @property
     def unreached_refusals(self) -> tuple[Refusal, ...]:
         """Construction checks and execution kinds that no root grants."""
-        return (*self._construction_refusals, self._refuse_ungranted_kind)
+        return (*self._construction_refusals, DependencyGraph._refuse_ungranted_kind)
 
     @property
     def binding_refusals(self) -> tuple[Refusal, ...]:
         """Missing bindings, construction cycles and unserved repository contracts."""
-        return (self._refuse_missing_binding, self._refuse_cycle, self._refuse_unserved_contract)
+        return (
+            DependencyGraph._refuse_missing_binding,
+            DependencyGraph._refuse_cycle,
+            DependencyGraph._refuse_unserved_contract,
+        )
 
     @property
     def refusals(self) -> tuple[Refusal, ...]:
         """Structural refusals in the order they win."""
         return (
-            self._refuse_missing_binding,
+            DependencyGraph._refuse_missing_binding,
             *self._construction_refusals,
-            self._refuse_unresolvable,
-            self._refuse_unserved_contract,
+            DependencyGraph._refuse_unresolvable,
+            DependencyGraph._refuse_unserved_contract,
         )
 
     def _refuse_missing_binding(self, path: DependencyPath) -> str | None:
@@ -283,8 +287,7 @@ class DependencyGraph:
                 return "no binding is registered for it"
         return None
 
-    @staticmethod
-    def _refuse_cycle(path: DependencyPath) -> str | None:
+    def _refuse_cycle(self, path: DependencyPath) -> str | None:
         """The construction since the last call edge reaches a node it already holds."""
         return "dependency cycle" if path.has_revisit() else None
 
@@ -320,7 +323,8 @@ class DependencyGraph:
         """A required parameter names nothing the container serves, at a root only."""
         return None if path.edges else self._refuse_unresolvable(path)
 
-    def refuse_unmapped_repository(self, nodes: Collection[Node]) -> Refusal:
+    @staticmethod
+    def refuse_unmapped_repository(nodes: Collection[Node]) -> Refusal:
         """Refuse a constructor of one of *nodes* that asks for an unmapped model's repository.
 
         Only *nodes* are checked, so a caller that reports an unmapped repository
@@ -333,20 +337,21 @@ class DependencyGraph:
             The refusal.
         """
 
-        def refuse(path: DependencyPath) -> str | None:
+        def refuse(graph: DependencyGraph, path: DependencyPath) -> str | None:
             if path.end not in nodes:
                 return None
             unmapped = (
                 f"{name}: no repository mapping is registered for {dependency.model.__qualname__}"
-                for name, dependency in self.constructor(path.end)
+                for name, dependency in graph.constructor(path.end)
                 if isinstance(dependency, RepoDependency)
-                and self.repository(dependency.model) is None
+                and graph.repository(dependency.model) is None
             )
             return next(unmapped, None)
 
         return refuse
 
-    def refuse_unbound(self, kinds: ExecutionKinds, skip: Collection[Kind] = ()) -> Refusal:
+    @staticmethod
+    def refuse_unbound(kinds: ExecutionKinds, skip: Collection[Kind] = ()) -> Refusal:
         """Refuse a singleton that declares a kind of *kinds* no resolver is bound for.
 
         Only ``APPLICATION`` bindings: seal builds them, while a per-execution
@@ -360,12 +365,12 @@ class DependencyGraph:
             The refusal.
         """
 
-        def refuse(path: DependencyPath) -> str | None:
-            if self.scope(path.end) is not Scope.APPLICATION:
+        def refuse(graph: DependencyGraph, path: DependencyPath) -> str | None:
+            if graph.scope(path.end) is not Scope.APPLICATION:
                 return None
             unbound = (
                 f"{name}: {UnboundKind(dependency.kind)}"
-                for name, dependency in self.constructor(path.end)
+                for name, dependency in graph.constructor(path.end)
                 if isinstance(dependency, ExecutionBinding)
                 and dependency.kind not in skip
                 and not kinds.is_bound(dependency.kind)
@@ -411,7 +416,8 @@ class DependencyGraph:
 
         Args:
             roots: The nodes the walk starts from.
-            refusals: The refusals run on each node reached, defaulting to :attr:`refusals`.
+            refusals: The checks called with this graph and each path, defaulting to
+                :attr:`refusals`.
 
         Returns:
             The roots, what they reach and the warnings.
@@ -430,7 +436,7 @@ class DependencyGraph:
             if state in checked:
                 return
             for refusal in checks:
-                reason = refusal(path)
+                reason = refusal(self, path)
                 if reason is not None:
                     raise DependencyGraphError(f"{path}: {reason}")
             if state in entered and path.edges[-1].call_edge:
