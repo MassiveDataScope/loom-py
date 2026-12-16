@@ -179,17 +179,19 @@ class ScopedElevationSink:
         )
 
     def set_flag(self, scope: str) -> Awaitable[object]:
-        return _together(self._stores[k].set_flag(scope) for k in self._open(frozenset({scope})))
+        return self._together(
+            self._stores[k].set_flag(scope) for k in self._open(frozenset({scope}))
+        )
 
     def clear_flags(self, scopes: frozenset[str]) -> Awaitable[object]:
-        return _together(self._stores[k].clear_flags(o) for k, o in self._open(scopes).items())
+        return self._together(self._stores[k].clear_flags(o) for k, o in self._open(scopes).items())
 
     def invalidate(self, scopes: frozenset[str], cause: BaseException) -> Awaitable[object]:
         open_stores = self._open(scopes)
         invocation = current_scope()
         if invocation is not None:
             invocation.poison(open_stores, cause)
-        return _together(self._stores[key].invalidate() for key in open_stores)
+        return self._together(self._stores[key].invalidate() for key in open_stores)
 
     def _open(self, scopes: frozenset[str]) -> dict[StoreKey, frozenset[str]]:
         """Each store declaring some of ``scopes`` with a transaction open: the ones it declares."""
@@ -199,42 +201,43 @@ class ScopedElevationSink:
             if scopes & elevable and self._stores[key].in_transaction()
         }
 
+    @staticmethod
+    def _together(steps: Iterable[Awaitable[object]]) -> Awaitable[None]:
+        """Make every store's driver call now, in the calling task, and await them in turn.
 
-def _together(steps: Iterable[Awaitable[object]]) -> Awaitable[None]:
-    """Make every store's driver call now, in the calling task, and await them in turn.
+        When a call raises here, the calls already made are closed unawaited
+        before the error propagates.
+        """
+        made: list[Awaitable[object]] = []
+        try:
+            made.extend(steps)
+        except BaseException:
+            ScopedElevationSink._close(made)
+            raise
+        return ScopedElevationSink._in_turn(made)
 
-    When a call raises here, the calls already made are closed unawaited
-    before the error propagates.
-    """
-    made: list[Awaitable[object]] = []
-    try:
-        made.extend(steps)
-    except BaseException:
-        _close(made)
-        raise
-    return _in_turn(made)
+    @staticmethod
+    async def _in_turn(steps: list[Awaitable[object]]) -> None:
+        """Await each step after the previous one; the first failure is raised once all have run."""
+        failure: Exception | None = None
+        pending = iter(steps)
+        try:
+            for step in pending:
+                try:
+                    await step
+                except Exception as exc:
+                    failure = failure or exc
+        finally:
+            ScopedElevationSink._close(pending)
+        if failure is not None:
+            raise failure
 
-
-async def _in_turn(steps: list[Awaitable[object]]) -> None:
-    """Await each step after the previous one; the first failure is raised once all have run."""
-    failure: Exception | None = None
-    pending = iter(steps)
-    try:
-        for step in pending:
-            try:
-                await step
-            except Exception as exc:
-                failure = failure or exc
-    finally:
-        _close(pending)
-    if failure is not None:
-        raise failure
-
-
-def _close(steps: Iterable[Awaitable[object]]) -> None:
-    for step in steps:
-        if inspect.iscoroutine(step):
-            step.close()
+    @staticmethod
+    def _close(steps: Iterable[Awaitable[object]]) -> None:
+        """Close the steps not yet awaited, so none is left unawaited."""
+        for step in steps:
+            if inspect.iscoroutine(step):
+                step.close()
 
 
 __all__ = [
