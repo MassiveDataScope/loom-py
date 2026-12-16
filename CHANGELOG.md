@@ -4,6 +4,26 @@
 
 ## 💥 Breaking
 
+- **rls:** Replace `audit_state(conn, schema, guard)` and
+  `audit_shape_findings(conn, schema)` with
+  `AuditLog.on(conn, schema=schema).state(guard)` and
+  `AuditLog.on(conn, schema=schema).shape_findings()`. Replace
+  `audit_findings(state, active)` with `state.findings(active)` and
+  `audit_privilege_findings(acl, state, bootstrap)` with
+  `SchemaPrivileges(acl, bootstrap).audit_findings(state)`. These four
+  functions are removed from `loom.stores.sqlalchemy.rls.audit_verify` and
+  from any incidental imports through `loom.stores.sqlalchemy.rls.verify`.
+  Import `SchemaPrivileges` from `audit_verify` and import `AuditLog`,
+  `AUDIT_RELATIONS`, `AUDIT_REGISTRY`, `AUDIT_SHAPE`, `AUDIT_SUPPORTED`,
+  `EXPIRED_AUDIT_PARTITIONS`, and `audit_shape_problems` from the sibling
+  module `integrity`. `WRITES`, `USAGE`, `RELATION_ACL`, `SERIALS`, and
+  `FOREIGN_KEYS` move from `verify` to `audit_verify`.
+  Rename the `AuditState.supported` attribute and constructor keyword to
+  `is_supported`. `AuditLog.state()` on a guard with audit support and
+  `AuditLog.shape_findings()` require an explicit schema. Omitting it
+  raises `InvalidUse` with the message “the audit log's startup checks name
+  their schema: build it with AuditLog.on(connection, schema=...)”.
+
 - **authz:** Serial startup loads the first `loom.authz` entry once per project and
   supplies the validated product to each `ElevableScope(scope, product)` and
   `ScopedElevationSink(stores, product)`. An entry with the wrong type raises

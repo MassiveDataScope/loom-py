@@ -18,9 +18,7 @@ members of the auditor role. Partitions past the retention are listed in
 from __future__ import annotations
 
 import json
-import operator
 from collections import defaultdict
-from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -28,51 +26,17 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from loom.core.model.introspection import ModelDeclaration
-from loom.core.model.privilege import READ_WRITE, Privilege
-from loom.core.model.scoped import ScopedTables
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls.audit_verify import (
-    audit_findings,
-    audit_privilege_findings,
-    audit_shape_findings,
-    audit_state,
-)
-from loom.stores.sqlalchemy.rls.config import BYPASS_VERSION_PRIVILEGES, BootstrapConfig
-from loom.stores.sqlalchemy.rls.findings import Acl, Finding
-from loom.stores.sqlalchemy.rls.findings import diff as _diff
-from loom.stores.sqlalchemy.rls.integrity import GuardCatalog, Problem
+from loom.stores.sqlalchemy.rls.audit_verify import SchemaPrivileges
+from loom.stores.sqlalchemy.rls.config import BootstrapConfig
+from loom.stores.sqlalchemy.rls.findings import Finding, diff
+from loom.stores.sqlalchemy.rls.integrity import AuditLog, GuardCatalog
 from loom.stores.sqlalchemy.rls.registry import GuardRegistry
 from loom.stores.sqlalchemy.scoped_ddl import GuardSearchPath
 
 if TYPE_CHECKING:
     from loom.stores.sqlalchemy.alembic import StoreSchema
 
-WRITES: Final = frozenset({Privilege.INSERT, Privilege.UPDATE, Privilege.DELETE})
-USAGE: Final = frozenset({"USAGE"})
-
-RELATION_ACL: Final = (
-    "SELECT c.relname, c.relkind::text AS relkind, coalesce(r.rolname, 'PUBLIC') AS grantee, "
-    "a.privilege_type "
-    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, "
-    "LATERAL aclexplode(coalesce(c.relacl, "
-    "acldefault((CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END)::\"char\", c.relowner))) a "
-    "LEFT JOIN pg_roles r ON r.oid = a.grantee "
-    "WHERE n.nspname = :schema AND c.relkind IN ('r', 'p', 'S') AND a.grantee <> c.relowner"
-)
-SERIALS: Final = (
-    "SELECT t.relname AS table_name, s.relname AS sequence_name "
-    "FROM pg_depend d JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S' "
-    "JOIN pg_class t ON t.oid = d.refobjid JOIN pg_namespace n ON n.oid = t.relnamespace "
-    "WHERE n.nspname = :schema AND d.deptype = 'a'"
-)
-FOREIGN_KEYS: Final = (
-    "SELECT c.relname AS child, p.relname AS parent, "
-    "con.confdeltype::text AS on_delete, con.confupdtype::text AS on_update "
-    "FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid "
-    "JOIN pg_class p ON p.oid = con.confrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
-    "WHERE con.contype = 'f' AND n.nspname = :schema"
-)
 GUARD_CONFIG: Final = (
     "SELECT app_schema, owner_role, migrator_role, readers_role, writers_role, version_table, "
     "data_version_table, installer, users::text AS users, "
@@ -85,9 +49,6 @@ MEMBERS: Final = (
     "FROM pg_auth_members am JOIN pg_roles m ON m.oid = am.member "
     "JOIN pg_roles r ON r.oid = am.roleid"
 )
-_RELATION_ACL: Final = text(RELATION_ACL)
-_SERIALS: Final = text(SERIALS)
-_FOREIGN_KEYS: Final = text(FOREIGN_KEYS)
 _GUARD_CONFIG: Final = text(GUARD_CONFIG)
 _MEMBERS: Final = text(MEMBERS)
 
@@ -105,334 +66,223 @@ class Report:
     expired_audit_partitions: tuple[str, ...] = ()
 
 
-async def verify(url: str, schema: StoreSchema) -> Report:
-    """Compare the database with the application's declaration.
+@dataclass(frozen=True, slots=True)
+class _StoreVerifier:
+    """Compare a connected store with its declaration and bootstrap policy."""
 
-    *url* is a privileged reader's, connected with the store's driver arguments.
+    connection: AsyncConnection
+    schema: StoreSchema
+    bootstrap: BootstrapConfig
+    path: GuardSearchPath
 
-    Raises:
-        ConfigError: When *url* does not fit the store section.
-    """
-    bootstrap = schema.bootstrap
-    if bootstrap is None:
-        return Report(ok=True, findings=())
-    path = GuardSearchPath.from_bootstrap(bootstrap)
-    database = schema.database_at(url, source="url")
-    async with connect_store(database) as connection:
-        await connection.run_sync(path.put_guard_first)
-        row = (await connection.execute(_GUARD_CONFIG)).one_or_none()
-        catalog = await GuardCatalog.read(connection, bootstrap.names.guard)
-        findings = _guard_integrity(row, catalog, bootstrap)
-        audit = await audit_state(connection, bootstrap.schema, bootstrap.names.guard)
-        findings += audit_findings(audit, schema.recording_audit_tables)
-        if audit.relations or schema.audited:
-            findings += await audit_shape_findings(connection, bootstrap.schema)
-        findings += await _registry(connection, schema.scoped, bootstrap)
-        findings += await _protection(connection, catalog, schema.scoped, bootstrap)
-        findings += await _assertion(connection, path)
-        await connection.run_sync(path.put_guard_first)
-        acl, sequences = await _acl(connection, bootstrap.schema)
-        findings += _group_privileges(acl, schema.scoped, bootstrap)
-        findings += await _sequence_usage(connection, acl, schema.scoped, bootstrap)
-        findings += audit_privilege_findings(acl, audit, bootstrap)
-        findings += _bypass_privileges(acl, sequences, bootstrap, audit.relations)
-        findings += _global_privileges(acl, schema, bootstrap)
-        findings += await _global_parent_findings(connection, acl, schema.scoped, bootstrap)
-        findings += await _memberships(connection, bootstrap)
-    return Report(ok=not findings, findings=tuple(findings), expired_audit_partitions=audit.expired)
+    @classmethod
+    async def verify(cls, url: str, schema: StoreSchema) -> Report:
+        """Compare the database with the application's declaration.
 
+        The privileged reader's URL uses the store's driver arguments.
 
-def _finding(problem: Problem, table: str | None = None) -> Finding:
-    return Finding(
-        table,
-        problem.check,
-        f"{problem.subject}: {problem.expected}",
-        f"{problem.subject}: {problem.actual}",
-    )
+        Raises:
+            ConfigError: When the URL does not fit the store section.
+        """
+        bootstrap = schema.bootstrap
+        if bootstrap is None:
+            return Report(ok=True, findings=())
+        path = GuardSearchPath.from_bootstrap(bootstrap)
+        database = schema.database_at(url, source="url")
+        async with connect_store(database) as connection:
+            return await cls(connection, schema, bootstrap, path)._inspect()
 
+    async def _inspect(self) -> Report:
+        await self.connection.run_sync(self.path.put_guard_first)
+        row = (await self.connection.execute(_GUARD_CONFIG)).one_or_none()
+        catalog = await GuardCatalog.read(self.connection, self.bootstrap.names.guard)
+        findings = self._guard_integrity(row, catalog)
+        log = AuditLog.on(self.connection, schema=self.bootstrap.schema)
+        audit = await log.state(self.bootstrap.names.guard)
+        findings += audit.findings(self.schema.recording_audit_tables)
+        if audit.relations or self.schema.audited:
+            findings += await log.shape_findings()
+        findings += await self._registry()
+        findings += await self._protection(catalog)
+        findings += await self._assertion()
+        await self.connection.run_sync(self.path.put_guard_first)
+        privileges = await SchemaPrivileges.read(self.connection, self.bootstrap)
+        findings += privileges.group_findings(self.schema.scoped)
+        findings += await privileges.sequence_findings(self.connection, self.schema.scoped)
+        findings += privileges.audit_findings(audit)
+        findings += privileges.bypass_findings(audit.relations)
+        findings += privileges.global_findings(self.schema.models)
+        findings += await privileges.global_parent_findings(self.connection, self.schema.scoped)
+        memberships = await _RoleMemberships.read(self.connection, self.bootstrap)
+        findings += memberships.findings()
+        return Report(
+            ok=not findings, findings=tuple(findings), expired_audit_partitions=audit.expired
+        )
 
-def _guard_integrity(row: Any, catalog: GuardCatalog, bootstrap: BootstrapConfig) -> list[Finding]:
-    installer = None if row is None else str(row.installer)
-    problems = catalog.problems(owner=bootstrap.roles.owner, installer=installer)
-    return [_finding(problem) for problem in problems] + _config_findings(row, bootstrap)
+    def _guard_integrity(self, row: Any, catalog: GuardCatalog) -> list[Finding]:
+        installer = None if row is None else str(row.installer)
+        problems = catalog.problems(owner=self.bootstrap.roles.owner, installer=installer)
+        return [Finding.from_problem(problem) for problem in problems] + self._config_findings(row)
 
+    def _config_findings(self, row: Any) -> list[Finding]:
+        names = self.bootstrap.names
+        expected = (
+            self.bootstrap.schema,
+            self.bootstrap.roles.owner,
+            self.bootstrap.roles.migrator,
+            names.readers,
+            names.writers,
+            names.version_table,
+            names.data_version_table,
+            _users(self.bootstrap.document()["users"]),
+        )
+        actual = None if row is None else (*row[:7], _users(json.loads(row.users)))
+        findings: list[Finding] = []
+        if actual != expected:
+            findings.append(Finding(None, "guard.config", str(expected), str(actual)))
+        return findings + self._audit_config_findings(row)
 
-def _config_findings(row: Any, bootstrap: BootstrapConfig) -> list[Finding]:
-    names = bootstrap.names
-    expected = (
-        bootstrap.schema,
-        bootstrap.roles.owner,
-        bootstrap.roles.migrator,
-        names.readers,
-        names.writers,
-        names.version_table,
-        names.data_version_table,
-        _users(bootstrap.document()["users"]),
-    )
-    actual = None if row is None else (*row[:7], _users(json.loads(row.users)))
-    findings: list[Finding] = []
-    if actual != expected:
-        findings.append(Finding(None, "guard.config", str(expected), str(actual)))
-    return findings + _audit_config_findings(row, bootstrap)
+    def _audit_config_findings(self, row: Any) -> list[Finding]:
+        """The guard's auditor role and retention are the declared ones; nothing without a row."""
+        if row is None:
+            return []
+        audit = (self.bootstrap.auditor_role, self.bootstrap.audit_retention_months)
+        held = (row.auditor_role, row.retention_months)
+        if held == audit:
+            return []
+        return [Finding(None, "guard.audit_config", str(audit), str(held))]
 
+    async def _registry(self) -> list[Finding]:
+        """Every scoped model table is registered, and nothing else but their partitions.
 
-def _audit_config_findings(row: Any, bootstrap: BootstrapConfig) -> list[Finding]:
-    """The guard's auditor role and retention are the declared ones; nothing without a row."""
-    if row is None:
+        A partition is not in the model: it counts when its parent is a
+        partitioned scoped table of the model, and must carry its parent's scopes
+        and privileges.
+        """
+        registry = await self.connection.run_sync(GuardRegistry.read, schema=self.bootstrap.schema)
+        drift = registry.drift(self.schema.scoped)
+        findings = [
+            Finding(table.name, "partition.registration", f"scopes of {table.parent}", "different")
+            for table in registry.tables
+            if table.name not in drift.registered and not table.as_parent
+        ]
+        if drift:
+            findings.append(
+                diff(None, "registry", "registered tables", drift.expected, drift.registered)
+            )
+        return findings
+
+    async def _protection(self, catalog: GuardCatalog) -> list[Finding]:
+        problems = await catalog.table_problems(
+            self.connection, schema=self.bootstrap.schema, scoped=self.schema.scoped
+        )
+        return [Finding.from_problem(problem, table=problem.subject) for problem in problems]
+
+    async def _assertion(self) -> list[Finding]:
+        try:
+            await self.connection.run_sync(self.path.assert_schema)
+        except DBAPIError as exc:
+            await self.connection.rollback()
+            return [Finding(None, "assertion", "passes", str(exc.orig))]
         return []
-    audit = (bootstrap.auditor_role, bootstrap.audit_retention_months)
-    held = (row.auditor_role, row.retention_months)
-    if held == audit:
+
+
+@dataclass(frozen=True, slots=True)
+class _RoleMemberships:
+    """Role memberships and inheritance compared against one bootstrap policy."""
+
+    rows: list[Any]
+    roles_by_member: dict[str, set[str]]
+    inheritance: dict[tuple[str, str], bool]
+    bypass_roles: set[str]
+    bootstrap: BootstrapConfig
+
+    @classmethod
+    async def read(
+        cls, connection: AsyncConnection, bootstrap: BootstrapConfig
+    ) -> _RoleMemberships:
+        rows = list(await connection.execute(_MEMBERS))
+        roles_by_member: dict[str, set[str]] = defaultdict(set)
+        inheritance: dict[tuple[str, str], bool] = {}
+        for row in rows:
+            member, role = str(row.member), str(row.role)
+            roles_by_member[member].add(role)
+            inheritance[member, role] = bool(row.inherits)
+        bypass_roles = {str(row.role) for row in rows if row.rolbypassrls}
+        return cls(rows, roles_by_member, inheritance, bypass_roles, bootstrap)
+
+    def findings(self) -> list[Finding]:
+        """Report access, undeclared roles, inheritance, bypass and auditor drift in order."""
+        return (
+            self._access_memberships()
+            + self._undeclared_members()
+            + self._migrator_inherits()
+            + self._privileged_bypass()
+            + self._auditor_members()
+        )
+
+    def _access_memberships(self) -> list[Finding]:
+        readers, writers = self.bootstrap.names.readers, self.bootstrap.names.writers
+        by_access = {"read": {readers}, "write": {readers, writers}, "bypass": set()}
+        findings: list[Finding] = []
+        for user, spec in self.bootstrap.database_users.items():
+            wanted = by_access[spec.access]
+            actual = self.roles_by_member[user] & {readers, writers}
+            if actual != wanted:
+                findings.append(diff(None, "membership.access", user, wanted, actual))
+        return findings
+
+    def _undeclared_members(self) -> list[Finding]:
+        groups = {self.bootstrap.names.readers, self.bootstrap.names.writers}
+        declared = {
+            user for user, spec in self.bootstrap.database_users.items() if spec.access != "bypass"
+        }
+        undeclared = {
+            f"{row.member} in {row.role}"
+            for row in self.rows
+            if str(row.role) in groups and str(row.member) not in declared and not row.rolsuper
+        }
+        if undeclared:
+            return [diff(None, "membership.undeclared", "group members", set(), undeclared)]
         return []
-    return [Finding(None, "guard.audit_config", str(audit), str(held))]
+
+    def _migrator_inherits(self) -> list[Finding]:
+        """The migrator acts as the schema's owner only through SET ROLE, never by inheritance."""
+        owner, migrator = self.bootstrap.roles.owner, self.bootstrap.roles.migrator
+        if not self.inheritance.get((migrator, owner), False):
+            return []
+        return [
+            Finding(
+                None, "migrator.inherit", f"{migrator} inherits nothing from {owner}", "inherits"
+            )
+        ]
+
+    def _privileged_bypass(self) -> list[Finding]:
+        """Neither the schema's owner nor the migrator belongs to a role that bypasses RLS."""
+        return [
+            diff(None, "bypass.membership", role, set(), held)
+            for role in (self.bootstrap.roles.owner, self.bootstrap.roles.migrator)
+            if (held := self.roles_by_member[role] & self.bypass_roles)
+        ]
+
+    def _auditor_members(self) -> list[Finding]:
+        """No login the application or the deploy uses can read the audit log."""
+        auditor = self.bootstrap.auditor_role
+        forbidden = {
+            self.bootstrap.roles.owner,
+            self.bootstrap.roles.migrator,
+            *self.bootstrap.database_users,
+        }
+        members = {
+            member for member, roles in self.roles_by_member.items() if auditor in roles
+        } & forbidden
+        if not members:
+            return []
+        return [diff(None, "auditor.membership", auditor, set(), members)]
 
 
 def _users(users: Any) -> list[tuple[str, bool, str]]:
     return sorted((str(u["name"]), bool(u["login"]), str(u["access"])) for u in users)
 
 
-async def _registry(
-    connection: AsyncConnection, scoped: ScopedTables, bootstrap: BootstrapConfig
-) -> list[Finding]:
-    """Every scoped model table is registered, and nothing else but their partitions.
-
-    A partition is not in the model: it counts when its parent is a
-    partitioned scoped table of the model, and must carry its parent's scopes
-    and privileges.
-    """
-    registry = await connection.run_sync(GuardRegistry.read, schema=bootstrap.schema)
-    drift = registry.drift(scoped)
-    findings = [
-        Finding(table.name, "partition.registration", f"scopes of {table.parent}", "different")
-        for table in registry.tables
-        if table.name not in drift.registered and not table.as_parent
-    ]
-    if drift:
-        findings.append(
-            _diff(None, "registry", "registered tables", drift.expected, drift.registered)
-        )
-    return findings
-
-
-async def _protection(
-    connection: AsyncConnection,
-    catalog: GuardCatalog,
-    scoped: ScopedTables,
-    bootstrap: BootstrapConfig,
-) -> list[Finding]:
-    problems = await catalog.table_problems(connection, schema=bootstrap.schema, scoped=scoped)
-    return [_finding(problem, problem.subject) for problem in problems]
-
-
-async def _assertion(connection: AsyncConnection, path: GuardSearchPath) -> list[Finding]:
-    try:
-        await connection.run_sync(path.assert_schema)
-    except DBAPIError as exc:
-        await connection.rollback()
-        return [Finding(None, "assertion", "passes", str(exc.orig))]
-    return []
-
-
-async def _acl(connection: AsyncConnection, schema: str) -> tuple[Acl, frozenset[str]]:
-    acl: Acl = defaultdict(lambda: defaultdict(set))
-    sequences: set[str] = set()
-    rows = await connection.execute(_RELATION_ACL, {"schema": schema})
-    for row in rows:
-        acl[str(row.relname)][str(row.grantee)].add(str(row.privilege_type))
-        if row.relkind == "S":
-            sequences.add(str(row.relname))
-    return acl, frozenset(sequences)
-
-
-def _group_privileges(acl: Acl, scoped: ScopedTables, bootstrap: BootstrapConfig) -> list[Finding]:
-    names = bootstrap.names
-    findings: list[Finding] = []
-    for table in scoped.values():
-        expected = {
-            names.readers: {p.value for p in table.privileges if p is Privilege.SELECT},
-            names.writers: {p.value for p in table.privileges if p in WRITES},
-        }
-        for group, wanted in expected.items():
-            actual = acl[table.name].get(group, set())
-            if actual != wanted:
-                findings.append(_diff(table.name, "group.privileges", group, wanted, actual))
-    return findings
-
-
-async def _sequence_usage(
-    connection: AsyncConnection,
-    acl: Acl,
-    scoped: ScopedTables,
-    bootstrap: BootstrapConfig,
-) -> list[Finding]:
-    inserting = scoped.names_granting(Privilege.INSERT)
-    writers = bootstrap.names.writers
-    findings: list[Finding] = []
-    for row in await connection.execute(_SERIALS, {"schema": bootstrap.schema}):
-        table_name, sequence = str(row.table_name), str(row.sequence_name)
-        if table_name not in inserting:
-            continue
-        actual = acl[sequence].get(writers, set())
-        if actual != USAGE:
-            findings.append(_diff(table_name, "sequence.usage", writers, USAGE, actual))
-    return findings
-
-
-def _bypass_privileges(
-    acl: Acl,
-    sequences: frozenset[str],
-    bootstrap: BootstrapConfig,
-    audit_relations: frozenset[str] = frozenset(),
-) -> list[Finding]:
-    findings: list[Finding] = []
-    for relname, grants in acl.items():
-        if relname in audit_relations:
-            continue
-        check, wanted, enough = _bypass_expectation(relname, sequences, bootstrap)
-        for user in bootstrap.bypass_users:
-            actual = grants.get(user, set())
-            if not enough(wanted, actual):
-                findings.append(_diff(relname, check, user, wanted, actual))
-    return findings
-
-
-def _bypass_expectation(
-    relname: str, sequences: frozenset[str], bootstrap: BootstrapConfig
-) -> tuple[str, set[str], Callable[[set[str], set[str]], bool]]:
-    """The check a bypass user's grants on *relname* answer, what it wants, and how to compare.
-
-    The version table wants exactly its privileges; a sequence and any other
-    relation want at least theirs.
-    """
-    if relname == bootstrap.names.version_table:
-        return "bypass.version_table", set(BYPASS_VERSION_PRIVILEGES), operator.eq
-    if relname in sequences:
-        return "bypass.sequence_usage", set(USAGE), operator.le
-    return "bypass.privileges", {p.value for p in READ_WRITE}, operator.le
-
-
-def _global_privileges(acl: Acl, schema: StoreSchema, bootstrap: BootstrapConfig) -> list[Finding]:
-    groups = {"readers": bootstrap.names.readers, "writers": bootstrap.names.writers}
-    findings: list[Finding] = []
-    for model in schema.models:
-        if ModelDeclaration(model).is_row_scoped:
-            continue
-        table = ModelDeclaration(model).table_name
-        declared = ModelDeclaration(model).privileges
-        for group, role in groups.items():
-            wanted = {p.value for p in declared.get(group, frozenset())}
-            actual = acl[table].get(role, set())
-            if actual != wanted:
-                findings.append(_diff(table, "global.privileges", role, wanted, actual))
-    return findings
-
-
-async def _global_parent_findings(
-    connection: AsyncConnection,
-    acl: Acl,
-    scoped: ScopedTables,
-    bootstrap: BootstrapConfig,
-) -> list[Finding]:
-    scoped_names = scoped.names
-    groups = (bootstrap.names.readers, bootstrap.names.writers)
-    findings: list[Finding] = []
-    for row in await connection.execute(_FOREIGN_KEYS, {"schema": bootstrap.schema}):
-        child, parent = str(row.child), str(row.parent)
-        if child in scoped_names and parent not in scoped_names:
-            findings.extend(_action_findings(child, (str(row.on_delete), str(row.on_update))))
-            findings.extend(_parent_write_findings(parent, acl, groups))
-    return findings
-
-
-def _action_findings(child: str, actions: tuple[str, str]) -> list[Finding]:
-    return [
-        Finding(child, "c9.action", "RESTRICT or NO ACTION", action)
-        for action in actions
-        if action not in ("r", "a")
-    ]
-
-
-def _parent_write_findings(parent: str, acl: Acl, groups: tuple[str, str]) -> list[Finding]:
-    return [
-        _diff(parent, "c9.group_write", group, set(), held)
-        for group in groups
-        if (held := acl[parent].get(group, set()) & {"UPDATE", "DELETE"})
-    ]
-
-
-async def _memberships(connection: AsyncConnection, bootstrap: BootstrapConfig) -> list[Finding]:
-    rows = list(await connection.execute(_MEMBERS))
-    memberships: dict[str, set[str]] = defaultdict(set)
-    inherits: dict[tuple[str, str], bool] = {}
-    for row in rows:
-        member, role = str(row.member), str(row.role)
-        memberships[member].add(role)
-        inherits[(member, role)] = bool(row.inherits)
-    bypass_roles = {str(row.role) for row in rows if row.rolbypassrls}
-    findings = _access_memberships(memberships, bootstrap)
-    findings += _undeclared_members(rows, bootstrap)
-    findings += _migrator_inherits(inherits, bootstrap)
-    findings += _privileged_bypass(memberships, bypass_roles, bootstrap)
-    return findings + _auditor_members(memberships, bootstrap)
-
-
-def _migrator_inherits(
-    inherits: Mapping[tuple[str, str], bool], bootstrap: BootstrapConfig
-) -> list[Finding]:
-    """The migrator acts as the schema's owner only through SET ROLE, never by inheritance."""
-    owner, migrator = bootstrap.roles.owner, bootstrap.roles.migrator
-    if not inherits.get((migrator, owner), False):
-        return []
-    return [
-        Finding(None, "migrator.inherit", f"{migrator} inherits nothing from {owner}", "inherits")
-    ]
-
-
-def _privileged_bypass(
-    memberships: Mapping[str, set[str]], bypass_roles: set[str], bootstrap: BootstrapConfig
-) -> list[Finding]:
-    """Neither the schema's owner nor the migrator belongs to a role that bypasses RLS."""
-    return [
-        _diff(None, "bypass.membership", role, set(), held)
-        for role in (bootstrap.roles.owner, bootstrap.roles.migrator)
-        if (held := memberships[role] & bypass_roles)
-    ]
-
-
-def _auditor_members(
-    memberships: Mapping[str, set[str]], bootstrap: BootstrapConfig
-) -> list[Finding]:
-    """No login the application or the deploy uses can read the audit log."""
-    auditor = bootstrap.auditor_role
-    forbidden = {bootstrap.roles.owner, bootstrap.roles.migrator, *bootstrap.database_users}
-    members = {member for member, roles in memberships.items() if auditor in roles} & forbidden
-    if not members:
-        return []
-    return [_diff(None, "auditor.membership", auditor, set(), members)]
-
-
-def _access_memberships(
-    memberships: Mapping[str, set[str]], bootstrap: BootstrapConfig
-) -> list[Finding]:
-    readers, writers = bootstrap.names.readers, bootstrap.names.writers
-    by_access = {"read": {readers}, "write": {readers, writers}, "bypass": set()}
-    findings: list[Finding] = []
-    for user, spec in bootstrap.database_users.items():
-        wanted = by_access[spec.access]
-        actual = memberships[user] & {readers, writers}
-        if actual != wanted:
-            findings.append(_diff(None, "membership.access", user, wanted, actual))
-    return findings
-
-
-def _undeclared_members(rows: list[Any], bootstrap: BootstrapConfig) -> list[Finding]:
-    groups = {bootstrap.names.readers, bootstrap.names.writers}
-    declared = {user for user, spec in bootstrap.database_users.items() if spec.access != "bypass"}
-    undeclared = {
-        f"{row.member} in {row.role}"
-        for row in rows
-        if str(row.role) in groups and str(row.member) not in declared and not row.rolsuper
-    }
-    if undeclared:
-        return [_diff(None, "membership.undeclared", "group members", set(), undeclared)]
-    return []
+verify = _StoreVerifier.verify
