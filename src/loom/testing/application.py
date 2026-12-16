@@ -6,7 +6,7 @@ import base64
 import copy
 import functools
 import secrets
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -103,7 +103,7 @@ class TestApp:
         return self._with(store_config=MappingProxyType(merged))
 
     @asynccontextmanager
-    async def running(self, directory: Path) -> AsyncIterator[Application]:
+    async def running(self, directory: Path) -> AsyncGenerator[Application]:
         """Compose and start the application in *directory*, seed it, and yield it.
 
         Args:
