@@ -1,14 +1,14 @@
 """Declarative construction and process-wide caching of Prometheus instruments.
 
 Internal module.  Each adapter in :mod:`loom.prometheus` declares a table of
-:class:`InstrumentSpec` values and asks :func:`cached_instruments` for the
-matching instruments::
+:class:`InstrumentSpec` values and resolves that table through the
+shared instrument cache::
 
     _REQUESTS = counter_spec("loom_usecase_requests", "Executions by outcome.", "usecase")
     _SPECS = (_REQUESTS,)
 
-    instruments = cached_instruments(registry, _SPECS)
-    requests_total = instruments[_REQUESTS]  # typed as Counter
+    instruments = instrument_cache.for_registry(registry, _SPECS)
+    requests_total = instruments[_REQUESTS]
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ class InstrumentSpec(Generic[_InstrumentT]):
     documentation: str
     labelnames: tuple[str, ...]
 
-    def _resolved(
+    def _resolve(
         self,
         cache: dict[str, MetricWrapperBase],
         registry: CollectorRegistry,
@@ -161,39 +161,46 @@ class InstrumentSet:
         return cast("_InstrumentT", self._instruments[spec])
 
 
-_CACHE_BY_REGISTRY: WeakKeyDictionary[CollectorRegistry, dict[str, MetricWrapperBase]] = (
-    WeakKeyDictionary()
-)
-_CACHE_LOCK = Lock()
+class InstrumentCache:
+    """Share one instrument per metric name and live registry."""
+
+    def __init__(self) -> None:
+        self._by_registry: WeakKeyDictionary[CollectorRegistry, dict[str, MetricWrapperBase]] = (
+            WeakKeyDictionary()
+        )
+        self._lock = Lock()
+
+    def for_registry(
+        self,
+        registry: CollectorRegistry | None,
+        specs: Sequence[InstrumentSpec[Any]],
+    ) -> InstrumentSet:
+        """Return the instruments for *specs* bound to *registry*.
+
+        Every registry holds at most one instrument per metric name, built on first
+        request and reused afterwards, so several adapters sharing a registry share
+        its instruments instead of colliding on duplicate collectors.  Passing the
+        global default registry explicitly is the same registry as passing ``None``.
+        Registries keep separate instruments from each other, and a
+        garbage-collected registry releases its own.  The first spec to claim a name
+        fixes its documentation.
+
+        Args:
+            registry: Target ``CollectorRegistry``, or ``None`` for the global
+                default registry.
+            specs: Instrument table to build.
+
+        Returns:
+            Set of instruments, addressable by the specs in *specs*.
+
+        Raises:
+            InvalidValue: If a spec asks for a metric name the registry already holds
+                as a different instrument kind or with different label names.
+        """
+        target = registry if registry is not None else REGISTRY
+        with self._lock:
+            cache = self._by_registry.setdefault(target, {})
+            return InstrumentSet({spec: spec._resolve(cache, target) for spec in specs})
 
 
-def cached_instruments(
-    registry: CollectorRegistry | None,
-    specs: Sequence[InstrumentSpec[Any]],
-) -> InstrumentSet:
-    """Return the instruments for *specs* bound to *registry*.
-
-    Every registry holds at most one instrument per metric name, built on first
-    request and reused afterwards, so several adapters sharing a registry share
-    its instruments instead of colliding on duplicate collectors.  Passing the
-    global default registry explicitly is the same registry as passing ``None``.
-    Registries keep separate instruments from each other, and a
-    garbage-collected registry releases its own.  The first spec to claim a name
-    fixes its documentation.
-
-    Args:
-        registry: Target ``CollectorRegistry``, or ``None`` for the global
-            default registry.
-        specs: Instrument table to build.
-
-    Returns:
-        Set of instruments, addressable by the specs in *specs*.
-
-    Raises:
-        ValueError: If a spec asks for a metric name the registry already holds
-            as a different instrument kind or with different label names.
-    """
-    target = registry if registry is not None else REGISTRY
-    with _CACHE_LOCK:
-        cache = _CACHE_BY_REGISTRY.setdefault(target, {})
-        return InstrumentSet({spec: spec._resolved(cache, target) for spec in specs})
+instrument_cache = InstrumentCache()
