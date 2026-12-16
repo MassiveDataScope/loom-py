@@ -385,8 +385,25 @@ class SqlConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fiel
     @classmethod
     def declared_in(cls, ctx: ConfigContext) -> SqlConfig | None:
         """Read and validate the optional ``sql:`` section."""
-        reject_retired_sql_keys(ctx.raw(ConfigSection.SQL))
+        cls.reject_retired(ctx.raw(ConfigSection.SQL))
         return ctx.section_optional(ConfigSection.SQL, cls)
+
+    @staticmethod
+    def reject_retired(raw: object, path: str = "sql") -> None:
+        """Fail when a connection in the written SQL section holds a retired key.
+
+        Error messages name the connection under *path*.
+
+        Raises:
+            ConfigError: Naming the retired key and its replacement.
+        """
+        if not isinstance(raw, Mapping):
+            return
+        connections = raw.get("connections")
+        if not isinstance(connections, Mapping):
+            return
+        for name, connection in connections.items():
+            SqlConnectionConfig.reject_retired(connection, f"{path}.connections.{name}")
 
     def mounted_endpoints(self) -> tuple[str, ...]:
         """Name the connections whose endpoint is mounted: enabled, with an explicit ``auth``."""
@@ -395,18 +412,3 @@ class SqlConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fiel
             for name, connection in self.connections.items()
             if connection.sql_endpoint.is_mounted
         )
-
-
-def reject_retired_sql_keys(raw: object, path: str = "sql") -> None:
-    """Fail when a connection of the ``sql`` section *raw*, read from *path*, holds a retired key.
-
-    Raises:
-        ConfigError: Naming the retired key and its replacement.
-    """
-    if not isinstance(raw, Mapping):
-        return
-    connections = raw.get("connections")
-    if not isinstance(connections, Mapping):
-        return
-    for name, connection in connections.items():
-        SqlConnectionConfig.reject_retired(connection, f"{path}.connections.{name}")

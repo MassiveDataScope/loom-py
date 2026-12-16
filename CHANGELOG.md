@@ -19,7 +19,16 @@
 
 - **Connection configuration.** Replace
   `loom.core.config.reject_retired_keys(data, path, connection)` with
-  `connection.reject_retired(data, path)`.
+  `connection.reject_retired(data, path)`. Replace
+  `loom.core.config.reject_retired_sections(ctx)` with
+  `ctx.reject_retired_sections()` and
+  `loom.core.stores.sql.config.reject_retired_sql_keys(raw, path)` with
+  `SqlConfig.reject_retired(raw, path)`.
+
+- **Store configuration.** Replace `load_database_config(ctx, store, installed=...)`
+  from `loom.core.stores` or `loom.core.stores.database` with
+  `DatabaseConfig.load(ctx, store, installed=...)`. Replace
+  `loom.core.stores.catalog.store_of(model)` with `ModelDeclaration(model).store`.
 
 - **authz:** Serial startup loads the first `loom.authz` entry once per project and
   supplies the validated product to each `ElevableScope(scope, product)` and

@@ -19,24 +19,24 @@ the rest of its section, and its capabilities, the first time they are read.
 from __future__ import annotations
 
 import functools
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, Generic, NewType, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast
 
-from loom.core.config import (
-    ConfigContext,
-    ConfigError,
-    ConfigSection,
-    reject_retired_sections,
-)
+from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.loader import convert_section
 from loom.core.connections import ConnectionSettings
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.model import BaseModel
-from loom.core.model.introspection import ModelDeclaration
+from loom.core.model.introspection import (
+    DEFAULT_STORE,
+    SETTINGS_KEY,
+    ModelDeclaration,
+    StoreKey,
+    store_key,
+)
 from loom.core.plugins.entrypoints import (
     EntryPointNotFoundError,
     InstalledEntryPoints,
@@ -53,20 +53,11 @@ ModelType = TypeVar("ModelType", bound=type)
 PLUGIN_ENTRY_POINT_GROUP: Final = "loom.stores.plugins"
 """Entry point group store plugins register under."""
 
-StoreKey = NewType("StoreKey", str)
-"""Name of a store: the ``<name>`` of its ``stores.<name>`` section."""
-
-DEFAULT_STORE: Final = StoreKey("default")
-"""The store of every model that declares no ``__store__``."""
-
 DEFAULT_STORE_PATH: Final = f"{ConfigSection.STORES}.{DEFAULT_STORE}"
 """Dotted path of the default store's section, for messages about a store none names."""
 
 BACKEND_KEY: Final = "backend"
 """The key of a store section naming its plugin."""
-
-SETTINGS_KEY: Final = "settings"
-"""The reserved store name holding the shared settings, and the key of a store's own settings."""
 
 SQLALCHEMY_BACKEND: Final = "sqlalchemy"
 """The plugin whose stores hold a relational database section."""
@@ -79,9 +70,6 @@ NONE_BACKEND: Final = "none"
 
 CONNECTION_ONLY_BACKENDS: Final = frozenset({CLICKHOUSE_BACKEND})
 """Store kinds that only hold a connection: no model, no repository, no unit of work."""
-
-_RETIRED_ATTRIBUTE: Final = "__database__"
-_KEY_PATTERN: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
 
 
 class StoreSetting(StrEnum):
@@ -353,7 +341,7 @@ class StoreCatalog:
                 connection-only, ``stores.settings`` holds a key that is no store
                 setting, or a store declares its own ``settings``.
         """
-        reject_retired_sections(ctx)
+        ctx.reject_retired_sections()
         written = ctx.raw(ConfigSection.STORES)
         if written is None:
             return cls(specs={}, installed=installed)
@@ -364,7 +352,7 @@ class StoreCatalog:
             if name == SETTINGS_KEY:
                 StoreSetting.check_section(section)
                 continue
-            key = _store_key(name, owner=f"{ConfigSection.STORES} key")
+            key = store_key(name, owner=f"{ConfigSection.STORES} key")
             if not isinstance(section, Mapping):
                 raise ConfigError(
                     f"{_path(key)} must be a mapping holding the store's backend and connection"
@@ -455,7 +443,7 @@ class StoreCatalog:
         """
         groups: dict[StoreKey, list[type[BaseModel]]] = {DEFAULT_STORE: []}
         for model in models:
-            key = store_of(model)
+            key = ModelDeclaration(model).store
             if key != DEFAULT_STORE:
                 spec = self.require(key, purpose=f"model {model.__name__}")
                 if not spec.capabilities.can_serve_models:
@@ -494,7 +482,7 @@ class StoreModels(Generic[ModelType]):
     def require_membership(self) -> None:
         """Refuse a model outside this compilation's supplied store."""
         for model in self.models:
-            model_store = store_of(model)
+            model_store = ModelDeclaration(model).store
             if model_store != self.store:
                 raise InvalidType(
                     f"{model.__name__} belongs to store {model_store!r}, "
@@ -512,24 +500,6 @@ class StoreModels(Generic[ModelType]):
                 )
 
 
-def store_of(model: type[Any]) -> StoreKey:
-    """Return the store *model* belongs to: its ``__store__``, else :data:`DEFAULT_STORE`.
-
-    A use case or job without a main model declares its primary store the same way.
-
-    Raises:
-        ConfigError: When the model declares the retired ``__database__``, or
-            a ``__store__`` that is not a valid store key.
-    """
-    if hasattr(model, _RETIRED_ATTRIBUTE):
-        raise ConfigError(
-            f"{model.__name__} declares {_RETIRED_ATTRIBUTE}, which was removed; "
-            f"declare {ModelDeclaration.STORE_ATTRIBUTE} instead"
-        )
-    declared = getattr(model, ModelDeclaration.STORE_ATTRIBUTE, DEFAULT_STORE)
-    return _store_key(declared, owner=f"{model.__name__}.{ModelDeclaration.STORE_ATTRIBUTE}")
-
-
 def store_binding(binding: type[Any], key: StoreKey) -> object:
     """The DI key of store *key*'s *binding*: *binding* itself for the default store.
 
@@ -542,25 +512,6 @@ def store_binding(binding: type[Any], key: StoreKey) -> object:
 def _path(key: str) -> str:
     """Dotted path of the section of store *key*."""
     return f"{ConfigSection.STORES}.{key}"
-
-
-def _store_key(value: object, *, owner: str) -> StoreKey:
-    """Return *value*, which *owner* declares, when it is a valid store key.
-
-    Raises:
-        ConfigError: Naming the owner and the value otherwise.
-    """
-    if not isinstance(value, str) or not _KEY_PATTERN.fullmatch(value):
-        raise ConfigError(
-            f"{owner} {value!r} is not a store key: "
-            "use letters, digits and underscores, not starting with a digit"
-        )
-    if value == SETTINGS_KEY:
-        raise ConfigError(
-            f"{owner} {value!r} is reserved: {ConfigSection.STORES_SETTINGS} holds the shared "
-            "settings, so no store can take that name"
-        )
-    return StoreKey(value)
 
 
 __all__ = [
@@ -582,5 +533,4 @@ __all__ = [
     "StoreSetting",
     "StoreSpec",
     "store_binding",
-    "store_of",
 ]
