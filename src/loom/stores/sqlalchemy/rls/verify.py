@@ -65,6 +65,11 @@ class Report:
     findings: tuple[Finding, ...]
     expired_audit_partitions: tuple[str, ...] = ()
 
+    @property
+    def failed_checks(self) -> frozenset[str]:
+        """The names of the checks that found a difference."""
+        return frozenset(finding.check for finding in self.findings)
+
 
 @dataclass(frozen=True, slots=True)
 class _StoreVerifier:

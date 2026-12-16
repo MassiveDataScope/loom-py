@@ -178,7 +178,7 @@ class TestBootstrapConfig:
 
         with pytest.raises(ConfigError, match=r"stores\.default\.schema:.*identifier"):
             await make(GuardBootstrap, config=config).apply(
-                DatabaseConfig(url=Dsn("postgresql+asyncpg://nobody@127.0.0.1:1/none")), {}
+                make(DatabaseConfig, url=Dsn("postgresql+asyncpg://nobody@127.0.0.1:1/none")), {}
             )
 
     def test_the_scram_verifier_has_the_postgres_shape_and_hides_the_password(self) -> None:

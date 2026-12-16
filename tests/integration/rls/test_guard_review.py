@@ -139,11 +139,6 @@ async def _startup_checks(
     return {problem.check for problem in problems}
 
 
-async def _verify_checks(url: str, schema: StoreSchema) -> set[str]:
-    report = await schema.verify(url)
-    return {finding.check for finding in report.findings}
-
-
 class TestGuardReview:
     @pytest.mark.parametrize("stolen", ["migrator", "login user"])
     async def test_n1_a_bootstrap_never_adopts_a_role_of_another_schema(
@@ -238,7 +233,7 @@ class TestGuardReview:
             f"ALTER EVENT TRIGGER {guard}_ddl ENABLE ALWAYS",
         )
         try:
-            verified = await _verify_checks(admin, application)
+            verified = (await application.verify(admin)).failed_checks
             started = await _startup_checks(check_store, database.write, application)
         finally:
             await make(UserConnection, url=admin).execute(*_event_trigger_drops(schema))

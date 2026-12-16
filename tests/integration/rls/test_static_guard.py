@@ -83,11 +83,6 @@ async def installed(scoped_database: BootstrapFactory, tmp_path: Path) -> AsyncI
     )
 
 
-async def _checks(product: Installed) -> set[str]:
-    report = await product.application.verify(product.database.superuser)
-    return {finding.check for finding in report.findings}
-
-
 async def _startup_checks(check_store: CheckStoreAt, product: Installed) -> set[str]:
     schema = make(SchemaConfig, guard=product.guard)
     store = check_store(schema=schema, url=product.database.write)
@@ -116,8 +111,10 @@ class TestStaticGuard:
                 for product in (first, second)
             ]
             assert [tuple(row) for row in sources[0]] == [tuple(row) for row in sources[1]]
-            assert await _checks(first) == set()
-            assert await _checks(second) == set()
+            assert (await first.application.verify(first.database.superuser)).failed_checks == set()
+            assert (
+                await second.application.verify(second.database.superuser)
+            ).failed_checks == set()
         finally:
             for product in (first, second):
                 await _run(
@@ -312,7 +309,10 @@ class TestStaticGuard:
         }
         await _run(installed.database.superuser, *(s.format(**values) for s in statements))
 
-        assert check in await _checks(installed)
+        assert (
+            check
+            in (await installed.application.verify(installed.database.superuser)).failed_checks
+        )
         if visible_at_startup:
             assert check in await _startup_checks(check_store, installed)
 

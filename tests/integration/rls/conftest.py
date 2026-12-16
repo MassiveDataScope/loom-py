@@ -298,7 +298,7 @@ def bootstrap_factory(database_uri: str, created_roles: set[str]) -> BootstrapFa
             }
         )
         await make(GuardBootstrap, config=config, revisions=revisions).apply(
-            DatabaseConfig(url=Dsn(database_uri)), passwords
+            make(DatabaseConfig, url=Dsn(database_uri)), passwords
         )
         base = ScopedDatabase(
             schema=schema,

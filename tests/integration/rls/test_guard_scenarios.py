@@ -89,7 +89,7 @@ def guarded(module_database_uri: str, module_created_roles: set[str]) -> Guarded
         module_created_roles.update(f"{schema}_{suffix}" for suffix in suffixes)
         asyncio.run(
             make(GuardBootstrap, config=_config(schema)).apply(
-                DatabaseConfig(url=Dsn(module_database_uri)), passwords={}
+                make(DatabaseConfig, url=Dsn(module_database_uri)), passwords={}
             )
         )
     module_created_roles.add("notes_new")

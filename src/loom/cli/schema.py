@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, NoReturn, TypeVar
+from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 
 import typer
 import yaml
@@ -178,7 +178,8 @@ def bootstrap(config: _ConfigOption = None) -> None:
         superuser = command.login(SUPERUSER_URL_VARIABLE)
         asyncio.run(GuardBootstrap(settings).apply(superuser, passwords))
     except ConfigError as exc:
-        _fail(exc)
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
     typer.echo("guard is installed and configured")
 
 
@@ -195,7 +196,8 @@ def verify_schema(config: _ConfigOption = None) -> None:
         verifier = command.login(VERIFY_URL_VARIABLE, SUPERUSER_URL_VARIABLE)
         report = asyncio.run(command.schema.verify(verifier.url.reveal()))
     except ConfigError as exc:
-        _fail(exc)
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
     for finding in report.findings:
         subject = f"{finding.table} " if finding.table else ""
         typer.echo(f"{subject}{finding.check}: expected {finding.expected}, found {finding.actual}")
@@ -217,7 +219,8 @@ def drop_expired(config: _ConfigOption = None) -> None:
             )
         )
     except ConfigError as exc:
-        _fail(exc)
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
     typer.echo(f"dropped {dropped}" if dropped else "no audit partition is past the retention")
 
 
@@ -236,7 +239,8 @@ def ensure_partitions(config: _ConfigOption = None) -> None:
             )
         )
     except ConfigError as exc:
-        _fail(exc)
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
     typer.echo(f"created {created} audit partition(s)")
 
 
@@ -283,8 +287,3 @@ class _SchemaCommand:
         if not value:
             raise ConfigError(f"set {name}")
         return value
-
-
-def _fail(exc: Exception) -> NoReturn:
-    typer.echo(str(exc), err=True)
-    raise typer.Exit(1) from exc

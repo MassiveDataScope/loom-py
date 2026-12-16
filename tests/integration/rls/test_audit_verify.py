@@ -40,10 +40,6 @@ async def _drift(database: ScopedDatabase, statement: str) -> None:
     await database.superuser_user.execute(f"ALTER EVENT TRIGGER {ddl} ENABLE ALWAYS")
 
 
-def _checks(report: object) -> set[str]:
-    return {finding.check for finding in report.findings}  # type: ignore[attr-defined]
-
-
 class TestAuditVerify:
     async def test_an_audited_schema_verifies_clean(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -76,7 +72,7 @@ class TestAuditVerify:
         finally:
             await _drift(database, "REVOKE INSERT ON books_drift.audit_log FROM books_drift_ops")
 
-        assert "audit.privileges" in _checks(report)
+        assert "audit.privileges" in report.failed_checks
 
     async def test_a_model_that_audits_other_tables_or_excludes_other_columns_is_drift(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -94,7 +90,7 @@ class TestAuditVerify:
 
         report = await drifted.verify(database.superuser)
 
-        assert {"audit.registry", "audit.excluded"} <= _checks(report)
+        assert {"audit.registry", "audit.excluded"} <= report.failed_checks
 
     async def test_history_alone_is_still_verified(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -110,7 +106,7 @@ class TestAuditVerify:
                 database, "REVOKE INSERT ON books_history.audit_log FROM books_history_ops"
             )
 
-        assert "audit.privileges" in _checks(report)
+        assert "audit.privileges" in report.failed_checks
 
     async def test_an_operator_login_that_is_a_member_of_the_auditor_role_is_drift(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -120,4 +116,4 @@ class TestAuditVerify:
 
         report = await application.verify(database.superuser)
 
-        assert "auditor.membership" in _checks(report)
+        assert "auditor.membership" in report.failed_checks

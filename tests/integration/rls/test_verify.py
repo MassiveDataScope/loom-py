@@ -66,11 +66,6 @@ async def products(
     return built
 
 
-async def _checks(url: str, schema: StoreSchema) -> set[str]:
-    report = await schema.verify(url)
-    return {finding.check for finding in report.findings}
-
-
 HATCH = "SELECT loom_guard_notes.open_hatch()"
 REGISTERED_QUAL = (
     "SELECT qual FROM loom_guard_notes.scoped_policy "
@@ -175,7 +170,7 @@ class TestVerify:
 
         await _run(database.superuser, mutate)
         try:
-            checks = await _checks(database.superuser, application)
+            checks = (await application.verify(database.superuser)).failed_checks
         finally:
             await _run(database.superuser, revert)
 
@@ -212,7 +207,7 @@ class TestVerify:
 
         await _run(database.superuser, mutate)
         try:
-            checks = await _checks(database.superuser, application)
+            checks = (await application.verify(database.superuser)).failed_checks
         finally:
             await _run(database.superuser, revert)
 
@@ -258,7 +253,7 @@ class TestVerify:
 
         await _run(database.superuser, [drift])
         try:
-            checks = await _checks(database.superuser, application)
+            checks = (await application.verify(database.superuser)).failed_checks
         finally:
             await _run(database.superuser, [restore])
 
