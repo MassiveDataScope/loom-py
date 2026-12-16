@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from loom.core.authz import ElevableScope
 from loom.core.bootstrap import BootstrapError, create_kernel
 from loom.core.bootstrap.kernel import KernelRecipe
 from loom.core.di.container import LoomContainer
@@ -19,11 +20,12 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.environment import Environment
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Identity
-from loom.core.use_case import Caller, Input
+from loom.core.use_case import Caller, Elevable, Input
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.core.use_case.registry import UseCaseRegistry
 from loom.core.use_case.use_case import UseCase
+from loom.testing import make
 from tests.unit.core.bootstrap.kernel.components import AcmeConfig, AcmePing
 
 
@@ -42,6 +44,11 @@ class AcmeUnbuildable:
 class AcmeCallerHolder:
     def __init__(self, caller: Identity = Caller()) -> None:
         self.caller = caller
+
+
+class AcmeEditorHolder:
+    def __init__(self, editor: ElevableScope = Elevable("editor")) -> None:
+        self.editor = editor
 
 
 def _reads_the_holder_early(container: LoomContainer) -> None:
@@ -118,9 +125,33 @@ class TestKernelContainer:
 
         assert executors == [kernel.executor]
 
-    def test_installing_raises_a_compilation_error_as_is(self) -> None:
-        recipe = KernelRecipe([AcmeUncompilable])
+    def test_install_can_retry_after_a_compilation_failure(self) -> None:
         container = KernelRecipe.container()
-
         with pytest.raises(CompilationError, match="AcmeUncompilable.execute"):
-            recipe.install(container)
+            make(KernelRecipe, use_cases=[AcmeUncompilable]).install(container)
+
+        kernel = make(KernelRecipe, use_cases=[AcmePing]).install(container)
+
+        assert kernel.container is container
+
+    def test_install_can_run_twice_on_the_same_container(self) -> None:
+        container = KernelRecipe.container()
+        recipe = make(KernelRecipe, use_cases=[AcmePing])
+        recipe.install(container)
+
+        kernel = recipe.install(container)
+
+        assert container.resolve(UseCaseExecutor) is kernel.executor
+
+    def test_a_module_can_resolve_elevable_before_kernel_install(self) -> None:
+        holders: list[AcmeEditorHolder] = []
+
+        def resolve_during_registration(container: LoomContainer) -> None:
+            container.register(AcmeEditorHolder, AcmeEditorHolder)
+            holders.append(container.resolve(AcmeEditorHolder))
+
+        create_kernel(
+            config=AcmeConfig(), use_cases=[AcmePing], modules=[resolve_during_registration]
+        )
+
+        assert [holder.editor.scope for holder in holders] == ["editor"]
