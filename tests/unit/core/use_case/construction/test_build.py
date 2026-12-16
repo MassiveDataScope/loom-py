@@ -6,16 +6,22 @@ from typing import Any
 
 import pytest
 
+from loom.core import authz
+from loom.core.authz import Decision, ElevableScope
 from loom.core.bootstrap.kernel import KernelRecipe
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
+from loom.core.engine.compiler import UseCaseCompiler
+from loom.core.engine.errors import CompilationError
 from loom.core.execution import ExecutionRequired, ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.kinds import declare_kinds
-from loom.core.use_case.markers import Caller
+from loom.core.use_case.markers import Caller, Elevable
+from loom.core.use_case.use_case import UseCase
 from loom.testing import make
+from tests.helpers.elevation import ElevateEditor
 
 
 class AcmeBuildSession:
@@ -83,3 +89,38 @@ class TestConstructionBuild:
             built: Any = factory.build(AcmeAsCaller)
 
         assert built.caller is acme
+
+
+class EditScopes(UseCase[object, tuple[str, str, str]]):
+    def __init__(
+        self, editor: ElevableScope = Elevable("editor"), clerk: ElevableScope = Elevable("clerk")
+    ) -> None:
+        self.editor, self.clerk = editor, clerk
+
+    async def execute(self, reviewer: ElevableScope = Elevable("reviewer")) -> tuple[str, str, str]:
+        return self.editor.scope, self.clerk.scope, reviewer.scope
+
+
+class ReadOnlyEditScopes(EditScopes):
+    read_only = True
+
+
+class TestElevable:
+    async def test_a_use_case_runs_with_a_fake_scope(self) -> None:
+        class RefusingScope(ElevableScope):
+            async def elevate(self, *args: object, **kwargs: object) -> None:
+                raise PermissionError("fake refused")
+
+        with pytest.raises(PermissionError, match="fake refused"):
+            await ElevateEditor(make(RefusingScope, scope="editor")).execute(
+                make(Decision, is_allowed=False, grant=None), authz.Scope.from_segments("account")
+            )
+
+    async def test_each_declared_scope_is_resolved(self) -> None:
+        kernel = make(KernelRecipe, use_cases=(EditScopes,)).install(KernelRecipe.container())
+        scopes = await kernel.invoker.for_identity(ANONYMOUS).invoke(EditScopes)
+        assert scopes == ("editor", "clerk", "reviewer")
+
+    def test_read_only_use_case_cannot_declare_elevation(self) -> None:
+        with pytest.raises(CompilationError, match="ReadOnlyEditScopes.*read-only.*'editor'"):
+            UseCaseCompiler().compile(ReadOnlyEditScopes)

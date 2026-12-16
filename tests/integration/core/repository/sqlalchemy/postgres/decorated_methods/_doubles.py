@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import Table, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from loom.core.authz import ElevationFrame
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.cache import CachedRepository
 from loom.core.cache.decorators import cache_query
 from loom.core.engine.compiler import UseCaseCompiler
@@ -42,6 +42,7 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWorkFactory
 from loom.testing import ManualTimer, make
+from tests.helpers.elevation import ElevateEditor
 from tests.integration.rls.conftest import DECISION
 from tests.integration.support.scope_doubles import BusinessError, Run
 from tests.unit.core.cache._doubles import CountingCacheStore
@@ -631,7 +632,7 @@ class RestrictedNotes(DecoratedRepository[RestrictedNote, tuple[str, int]]):
     @staticmethod
     async def grant() -> None:
         assert DECISION.grant is not None
-        await ElevationFrame.current().elevate("editor", DECISION, at=DECISION.grant.scope)
+        await ElevateEditor.declared().execute(DECISION, DECISION.grant.scope)
 
 
 class CacheReads:

@@ -110,6 +110,19 @@ def marks_caller(default: object) -> bool:
     return isinstance(default, _CallerMarker)
 
 
+class _ElevableMarker(_ExecutionMarker):
+    """Declares a write scope a use case may elevate."""
+
+    __slots__ = ("scope",)
+    spelling: ClassVar[str] = "Elevable()"
+
+    def __init__(self, scope: str) -> None:
+        self.scope = scope
+
+    def __repr__(self) -> str:
+        return f"Elevable({self.scope!r})"
+
+
 class _DeliveryMarker:
     """Marks a parameter as the delivery a job runs under.
 
@@ -313,6 +326,22 @@ def Caller() -> Any:
             return await self._reports.for_owner(caller.require_subject(), query)
     """
     return _CallerMarker()
+
+
+def Elevable(scope: str) -> Any:
+    """Declare the write scope injected as an :class:`~loom.core.authz.ElevableScope`.
+
+    Use as a parameter default in a use-case constructor or ``execute()``.
+
+    Args:
+        scope: The name of the write scope the use case may elevate.
+
+    Example::
+
+        def __init__(self, clerk: ElevableScope = Elevable("clerk")) -> None:
+            self._clerk = clerk
+    """
+    return _ElevableMarker(scope)
 
 
 def Delivery() -> Any:

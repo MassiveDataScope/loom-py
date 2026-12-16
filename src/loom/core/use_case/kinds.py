@@ -1,13 +1,17 @@
-"""The use-case execution kinds: ``Caller()``, ``Agent()``, ``Mcp()``, and the refused inputs."""
+"""The use-case execution kinds and the markers refused in constructors."""
 
 from __future__ import annotations
 
+from typing import cast
+
+from loom.core.authz import ElevableScope
 from loom.core.execution import ExecutionKinds, ExecutionResolver, Kind, execution_identity
 from loom.core.identity import Identity
 from loom.core.use_case.markers import (
     _AgentMarker,
     _CallerMarker,
     _DeliveryMarker,
+    _ElevableMarker,
     _ExistsMarker,
     _InputMarker,
     _LoadByIdMarker,
@@ -17,6 +21,7 @@ from loom.core.use_case.markers import (
 )
 
 CALLER = Kind("caller", singleton_safe=False, spelling=_CallerMarker.spelling)
+ELEVABLE = Kind("elevable", spelling=_ElevableMarker.spelling)
 AGENT = Kind("agent", spelling=_AgentMarker.spelling)
 MCP = Kind("mcp", spelling=_McpMarker.spelling)
 
@@ -40,12 +45,21 @@ class CallerResolver(ExecutionResolver):
         return execution_identity()
 
 
-def declare_kinds(kinds: ExecutionKinds) -> None:
-    """Declare ``Caller()``, ``Agent()`` and ``Mcp()`` on *kinds*.
+class ElevableResolver(ExecutionResolver):
+    """Resolve an elevation declaration to its scope for later use."""
 
-    Register ``Caller()`` and refuse inputs.
+    __slots__ = ()
+
+    def resolve(self, declaration: object, annotation: object) -> ElevableScope:
+        """Return the declared scope, which looks up its frame when called."""
+        return ElevableScope(cast(_ElevableMarker, declaration).scope)
+
+
+def declare_kinds(kinds: ExecutionKinds) -> None:
+    """Declare the use-case markers on *kinds* and refuse inputs in constructors.
 
     ``Caller()`` is :data:`CALLER`, resolved by :class:`CallerResolver`;
+    ``Elevable()`` is :data:`ELEVABLE`, resolved by :class:`ElevableResolver`.
     ``Agent()`` is :data:`AGENT` and ``Mcp()`` is :data:`MCP`, whose resolvers
     the AI runtime binds. A constructor declaring an input marker is refused.
 
@@ -53,11 +67,13 @@ def declare_kinds(kinds: ExecutionKinds) -> None:
         kinds: The registry to declare on.
 
     Raises:
-        RuntimeError: When *kinds* already has a ``Caller()`` resolver.
+        RuntimeError: When *kinds* already has a resolver for a core kind.
     """
     kinds.declare_type(_CallerMarker, CALLER)
+    kinds.declare_type(_ElevableMarker, ELEVABLE)
     kinds.declare_type(_AgentMarker, AGENT)
     kinds.declare_type(_McpMarker, MCP)
     for marker in _INPUT_MARKERS:
         kinds.refuse(marker, f"{marker.spelling} declares an input of execute(), not a dependency")
     kinds.register(CALLER, CallerResolver())
+    kinds.register(ELEVABLE, ElevableResolver())

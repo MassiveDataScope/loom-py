@@ -12,12 +12,13 @@ from sqlalchemy import CursorResult, text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.core.authz import Decision, ElevationFrame, Grant, Scope
+from loom.core.authz import Decision, Grant, Scope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.identity import Identity, reset_identity, set_identity
 from loom.stores.sqlalchemy.rls import DeferredScopedSettings
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
-from tests.helpers.elevation import sink_for
+from tests.helpers.elevation import ElevateEditor, sink_for
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -62,9 +63,7 @@ class TestElevationFlag:
                     assert (await session.execute(text("SELECT count(*) FROM notes"))).scalar() == 2
                     assert (await session.execute(text(FLAG))).scalar() == ""
 
-                    await ElevationFrame.current().elevate(
-                        "editor", decision, at=Scope.from_segments(U1)
-                    )
+                    await ElevateEditor.declared().execute(decision, Scope.from_segments(U1))
 
                     assert (await session.execute(text(FLAG))).scalar() == "on"
                     update = text("UPDATE notes SET body = 'edited' WHERE editor = 'bob'")
@@ -101,9 +100,7 @@ class TestElevationFlag:
         identity = set_identity(Identity(subject=U1))
         try:
             async with ElevationFrame.open(owns_transaction=True, sink=sink_for(manager, "editor")):
-                await ElevationFrame.current().elevate(
-                    "editor", decision, at=Scope.from_segments(U1)
-                )
+                await ElevateEditor.declared().execute(decision, Scope.from_segments(U1))
                 async with manager.session() as session:
                     assert (await session.execute(text(FLAG))).scalar() == "on"
         finally:
@@ -165,9 +162,7 @@ async def nested(scoped_database: BootstrapFactory, tmp_path: Path) -> _Nested:
             await session.execute(text(insert), {"body": "before nested"})
             pid_before = (await session.execute(text(_PID))).scalar_one()
             async with ElevationFrame.open(owns_transaction=False, sink=sink):
-                await ElevationFrame.current().elevate(
-                    "editor", decision, at=Scope.from_segments(U1)
-                )
+                await ElevateEditor.declared().execute(decision, Scope.from_segments(U1))
                 flag_inside = (await session.execute(text(FLAG))).scalar_one()
             flag_after = (await session.execute(text(FLAG))).scalar_one()
             pid_after = (await session.execute(text(_PID))).scalar_one()

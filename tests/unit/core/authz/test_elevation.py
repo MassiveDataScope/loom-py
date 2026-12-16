@@ -5,9 +5,10 @@ import logging
 
 import pytest
 
-from loom.core.authz import Decision, ElevationFrame, Grant, Permission, Role, RoleCatalog, Scope
+from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import (
     ElevationEvent,
+    ElevationFrame,
     ElevationKey,
     ReadOnlyElevation,
 )
@@ -80,8 +81,16 @@ class TestElevationFrame:
         clear_authz_product()
         async with ElevationFrame.open(owns_transaction=True, read_only=True):
             with pytest.raises(
-                ReadOnlyElevation, match=r"read-only execution; call ElevationFrame\.elevate"
+                ReadOnlyElevation, match=r"read-only execution; call ElevableScope\.elevate"
             ):
+                await self._elevate()
+
+    async def test_a_child_frame_inherits_the_read_only_refusal(self) -> None:
+        async with (
+            ElevationFrame.open(owns_transaction=True, read_only=True),
+            ElevationFrame.open(owns_transaction=False),
+        ):
+            with pytest.raises(ReadOnlyElevation, match="'editor'"):
                 await self._elevate()
 
     async def test_without_an_open_transaction_the_flag_is_left_to_the_provider(self) -> None:
@@ -318,7 +327,7 @@ class TestElevationFrame:
         allowed_decision = self._allowed()
 
         with pytest.raises(
-            InvalidUse, match=r"ElevationFrame\.elevate requires an open execution frame"
+            InvalidUse, match=r"ElevableScope\.elevate requires an open execution frame"
         ) as refusal:
             await ElevationFrame.current().elevate("editor", allowed_decision, at=BOUNDARY)
         assert type(refusal.value) is InvalidUse

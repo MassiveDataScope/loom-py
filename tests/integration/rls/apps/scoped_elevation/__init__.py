@@ -7,8 +7,10 @@ import asyncio
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loom.core.authz import Decision, ElevationFrame, Grant, Scope
+from loom.core.authz import Decision, ElevableScope, Grant, Scope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.use_case.invoker import ApplicationInvoker
+from loom.core.use_case.markers import Elevable
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.testing import make
@@ -32,11 +34,14 @@ def _session(session_manager: SessionManager) -> AsyncSession:
 
 
 class EditBobElevated(UseCase[notes.Note, None]):
-    def __init__(self, session_manager: SessionManager) -> None:
+    def __init__(
+        self, session_manager: SessionManager, editor: ElevableScope = Elevable("editor")
+    ) -> None:
+        self._editor = editor
         self._session_manager = session_manager
 
     async def execute(self) -> None:
-        await ElevationFrame.current().elevate("editor", DECISION, at=Scope.from_segments(U1))
+        await self._editor.elevate(DECISION, at=Scope.from_segments(U1))
         session = _session(self._session_manager)
         FLAGS.append((await session.execute(text(FLAG))).scalar_one())
         await session.execute(text("UPDATE notes SET body = 'edited' WHERE editor = 'bob'"))
@@ -61,11 +66,14 @@ class WriteAndNest(UseCase[notes.Note, None]):
 
 
 class ElevateFromGatherChild(UseCase[notes.Note, tuple[object, frozenset[str], str]]):
-    def __init__(self, session_manager: SessionManager) -> None:
+    def __init__(
+        self, session_manager: SessionManager, editor: ElevableScope = Elevable("editor")
+    ) -> None:
+        self._editor = editor
         self._session_manager = session_manager
 
     async def execute(self) -> tuple[object, frozenset[str], str]:
-        elevation = ElevationFrame.current().elevate("editor", DECISION, at=Scope.from_segments(U1))
+        elevation = self._editor.elevate(DECISION, at=Scope.from_segments(U1))
         (refused,) = await asyncio.gather(elevation, return_exceptions=True)
         flag = (await _session(self._session_manager).execute(text(FLAG))).scalar_one()
         return refused, ElevationFrame.active_scopes(), flag
