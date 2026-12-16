@@ -5,9 +5,10 @@ from __future__ import annotations
 import time
 from collections.abc import ItemsView
 from threading import Condition, Event, Lock
-from typing import Any, override
+from typing import Any
 
 import polars as pl
+from typing_extensions import override
 
 
 class FakeDynamoDBClient:
