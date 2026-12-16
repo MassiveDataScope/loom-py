@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import functools
 import secrets
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -24,10 +25,11 @@ from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.profile import SERVER_PROFILE
+from loom.core.stores.repository.cursor import MIN_KEY_BYTES
 from loom.testing.data import make
 
 _OWNED_STORE_KEYS: Final = frozenset({"backend", "url"})
-_CURSOR_KEY_BYTES: Final = 32
+_installed_entry_points: Final = functools.cache(InstalledEntryPoints.read)
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,17 +67,15 @@ class TestApp:
     __test__: ClassVar[bool] = False
 
     classes: tuple[type[Any], ...]
-    seeds: tuple[_Seed, ...]
-    store_config: Mapping[str, Any]
-    installed: InstalledEntryPoints
+    _seeds: tuple[_Seed, ...]
+    _store_config: Mapping[str, Any]
 
     def __init__(self, *classes: type[Any]) -> None:
         object.__setattr__(self, "classes", tuple(dict.fromkeys(classes)))
-        object.__setattr__(self, "seeds", ())
-        object.__setattr__(self, "store_config", MappingProxyType({}))
-        object.__setattr__(self, "installed", InstalledEntryPoints.read())
+        object.__setattr__(self, "_seeds", ())
+        object.__setattr__(self, "_store_config", MappingProxyType({}))
 
-    def with_seed(self, model: type[Any], **fields: Any) -> TestApp:
+    def with_seed(self, model: type[Any], /, **fields: Any) -> TestApp:
         """Return a copy that also starts with one row of *model*.
 
         The row is built with :func:`~loom.testing.make` from *fields*, so only
@@ -83,7 +83,7 @@ class TestApp:
         declared, parents of a foreign key first. *model* is composed too.
         """
         seed = _Seed(model, MappingProxyType(copy.deepcopy(fields)))
-        return self._with(classes=(*self.classes, model), seeds=(*self.seeds, seed))
+        return self._with(classes=(*self.classes, model), seeds=(*self._seeds, seed))
 
     def with_components(self, *classes: type[Any]) -> TestApp:
         """Return a copy that also composes *classes*."""
@@ -99,7 +99,7 @@ class TestApp:
         owned = sorted(_OWNED_STORE_KEYS & settings.keys())
         if owned:
             raise InvalidUse(f"TestApp owns the store's {', '.join(owned)}; set other keys")
-        merged = {**self.store_config, **copy.deepcopy(settings)}
+        merged = copy.deepcopy({**self._store_config, **settings})
         return self._with(store_config=MappingProxyType(merged))
 
     @asynccontextmanager
@@ -113,7 +113,8 @@ class TestApp:
         Raises:
             Exception: What composition, start-up or a seed row raised, with a
                 note naming the classes this application composes. What the
-                test body raises passes through unchanged.
+                test body raises passes through without a note, unless closing
+                the application fails too.
         """
         workspace = Path(directory) / f"loom-test-app-{secrets.token_hex(4)}"
         workspace.mkdir()
@@ -121,7 +122,7 @@ class TestApp:
             try:
                 application = self._project(workspace).compose(self)
                 running = await stack.enter_async_context(application.running())
-                for seed in self.seeds:
+                for seed in self._seeds:
                     await running.repositories[seed.model].create(seed.row())
             except Exception as exc:
                 composed = ", ".join(cls.__qualname__ for cls in self.classes)
@@ -145,26 +146,22 @@ class TestApp:
         seeds: tuple[_Seed, ...] | None = None,
         store_config: Mapping[str, Any] | None = None,
     ) -> TestApp:
-        copied = object.__new__(TestApp)
+        copied = TestApp(*(self.classes if classes is None else classes))
+        object.__setattr__(copied, "_seeds", self._seeds if seeds is None else seeds)
         object.__setattr__(
-            copied, "classes", self.classes if classes is None else tuple(dict.fromkeys(classes))
+            copied, "_store_config", self._store_config if store_config is None else store_config
         )
-        object.__setattr__(copied, "seeds", self.seeds if seeds is None else seeds)
-        object.__setattr__(
-            copied, "store_config", self.store_config if store_config is None else store_config
-        )
-        object.__setattr__(copied, "installed", self.installed)
         return copied
 
     def _project(self, workspace: Path) -> Project:
         key = workspace / "cursor.key"
-        key.write_text(base64.b64encode(secrets.token_bytes(_CURSOR_KEY_BYTES)).decode())
+        key.write_text(base64.b64encode(secrets.token_bytes(MIN_KEY_BYTES)).decode())
         config = ConfigContext.from_dict(
             {
                 "app": {"name": "test-app", "job_service": "inline"},
                 "stores": {
                     "default": {
-                        **self.store_config,
+                        **copy.deepcopy(dict(self._store_config)),
                         "backend": "sqlalchemy",
                         "url": f"sqlite+aiosqlite:///{workspace / 'app.sqlite'}",
                     },
@@ -186,5 +183,5 @@ class TestApp:
             app=config.section("app", AppConfig),
             observability=Observability.noop(),
             observability_config=ObservabilityConfig(),
-            installed=self.installed,
+            installed=_installed_entry_points(),
         )

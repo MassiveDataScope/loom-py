@@ -4,12 +4,21 @@ from pathlib import Path
 
 import pytest
 
-from loom.core.errors import InvalidUse
+from loom.core.errors import Conflict, InvalidUse
+from loom.core.model import BaseModel, ColumnField
 from loom.testing import TestApp
 from tests.integration.fake_repo.product.category.model import Category
 from tests.integration.fake_repo.product.model import Product
 from tests.integration.fake_repo.product.relations import ProductCategoryLink
 from tests.integration.fake_repo.product.review.model import ProductReview
+
+
+class _Device(BaseModel):
+    __tablename__ = "test_app_devices"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    model: str = ColumnField(length=40)
+
 
 CATALOG = TestApp(Category).with_seed(Category, id=1, name="tools")
 SHOP = (
@@ -46,7 +55,7 @@ class TestRunning:
     async def test_a_seed_that_fails_names_the_composed_classes(self, tmp_path: Path) -> None:
         clashing = CATALOG.with_seed(Category, id=1, name="again")
 
-        with pytest.raises(Exception) as raised:
+        with pytest.raises(Conflict) as raised:
             async with clashing.running(tmp_path):
                 pass
 
@@ -67,7 +76,23 @@ class TestCopies:
         seeded = empty.with_seed(Category, name="tools")
 
         assert (empty.classes, seeded.classes) == ((), (Category,))
-        assert len(seeded.seeds) == 1
+
+    async def test_a_seed_may_set_a_field_named_model(self, tmp_path: Path) -> None:
+        labelled = TestApp().with_seed(_Device, id=1, model="X-1")
+
+        async with labelled.running(tmp_path) as app:
+            assert (await app.repositories[_Device].get_by_id(1)).model == "X-1"
+
+    async def test_a_copy_does_not_share_nested_store_config(self, tmp_path: Path) -> None:
+        convention = {"pk": "pk_%(table_name)s"}
+        parent = CATALOG.with_store_config(schema={"naming_convention": convention})
+        convention["pk"] = "changed_%(table_name)s"
+        parent.with_store_config(schema={"naming_convention": {"pk": "child_%(table_name)s"}})
+
+        async with parent.running(tmp_path) as app:
+            metadata = app.repositories[Category].session_manager.metadata
+
+            assert metadata.naming_convention["pk"] == "pk_%(table_name)s"
 
     def test_with_components_adds_each_class_once(self) -> None:
         assert CATALOG.with_components(Category, Product).classes == (Category, Product)
