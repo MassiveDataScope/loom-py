@@ -1722,12 +1722,20 @@ non-bypass user sees zero rows.
 
 ### Elevation and the boundary
 
-A scoped table has a boundary, such as an account. Everyone inside it can read every
-row, and each caller can modify only their own rows. If the product's authorization
-returns a `Decision` allowing broader writes, the use case can let this one execution
-write other owners' rows inside the same boundary. Declare the scope in the use case
-constructor as `clerk: ElevableScope = Elevable("clerk")`, then call
+For a table configured with an elevable, write-only owner scope, the boundary
+might be an account. Everyone inside it can read every row, and each caller can
+modify only their own rows. When the product's authorization returns a `Decision`
+allowing broader writes, the use case can let this execution write other owners'
+rows within that boundary. Declare the scope in the use case constructor as
+`clerk: ElevableScope = Elevable("clerk")`, then call
 `await self._clerk.elevate(decision, at=at)`.
+
+`Elevable` is constructor-only. The declaration makes the elevation visible in
+the signature. Authorization comes from the `Decision` and the permission the
+product maps to that scope. Startup rejects direct constructor declarations on
+read-only use cases. A read-only execution that reaches elevation through another
+service or is forced read-only per call raises `ReadOnlyElevation` when it calls
+`elevate`.
 
 {meth}`~loom.core.authz.ElevableScope.elevate` checks that the decision's grant
 covers `at`. The flag opens every row of the elevable scope within the current

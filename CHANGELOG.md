@@ -5,14 +5,16 @@
 ## 💥 Breaking
 
 - **authz:** Declare each write scope a use case may elevate with
-  `clerk: ElevableScope = Elevable("clerk")` in the constructor or
-  `execute()`, then call `clerk.elevate(decision, at=at)`. This replaces the
+  `clerk: ElevableScope = Elevable("clerk")` in the constructor, then call
+  `clerk.elevate(decision, at=at)`. An `Elevable` declaration in `execute()`
+  raises `CompilationError`. This replaces the
   removed `loom.stores.sqlalchemy.rls.elevate` and `elevate_scope` functions.
   `ElevationFrame` is internal to loom. The legacy frame helpers
   `elevation_scope`, `elevated_scopes`, and `in_execution_frame` are removed.
   Elevation takes the permission from the registered product's `elevations`
   mapping and no longer accepts `permission=`. A read-only use case declaring
-  `Elevable` raises `CompilationError` at startup. A read-only execution and
+  `Elevable` directly in its constructor raises `DependencyGraphError` at
+  startup. A read-only execution and
   its nested frames raise `ReadOnlyElevation` before product or scope lookup.
   Missing-frame and read-only errors now name `ElevableScope.elevate`.
   A decision refusal raises `PermissionError` with the shape

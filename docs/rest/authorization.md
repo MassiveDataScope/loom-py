@@ -332,14 +332,14 @@ one-store rule applies. It remains available for programmatic use.
 
 ## Elevating a write scope
 
-A [row-scoped table](postgres-rls.md#row-scoped-tables) has a boundary, such as an
-account. Everyone inside the boundary can read every row, and each caller can modify
-only the rows they own. When the product's authorization returns a `Decision` allowing
-more, the use case can ask loom to let this execution write other owners' rows inside
-that same boundary.
+For a table configured with an elevable, write-only owner scope, the boundary
+might be an account. Everyone inside the boundary can read every row, and each
+caller can modify only their own rows. When the product's authorization returns
+a `Decision` allowing broader writes, the use case can ask loom to let this
+execution write other owners' rows within that boundary. See [Row-scoped tables](postgres-rls.md#row-scoped-tables).
 
-Declare each write scope the use case may elevate with `Elevable`. In this example,
-`grants` contains a supervisor grant covering `account_id`. The injected
+Declare each write scope the use case may elevate with `Elevable` in its constructor.
+In this example, `grants` contains a supervisor grant covering `account_id`. The injected
 {class}`~loom.core.authz.ElevableScope` uses that decision to set
 `loom.scope.clerk.any` for the execution.
 
@@ -360,8 +360,15 @@ class EditOthersEntries(UseCase[Entry, None]):
         await self._clerk.elevate(decision, at=at)
 ```
 
-`Elevable` also works as an `execute()` parameter default. A use case declared
-read-only fails compilation if it declares any elevation. Calling
+`Elevable` is constructor-only. The declaration makes the elevation visible in
+the signature. Authorization comes from the `Decision` and the permission the
+product maps to that scope.
+
+Startup raises `DependencyGraphError` if a read-only use case declares an
+elevation directly in its constructor. If a read-only execution reaches an
+elevation through another service, or the invocation forces read-only,
+`ElevableScope.elevate` raises `ReadOnlyElevation` at call time.
+
 `ElevableScope.elevate(decision, *, at, catalog=None)` can raise the following errors.
 
 | Error | Cause |

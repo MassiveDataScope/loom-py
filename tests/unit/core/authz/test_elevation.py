@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
+from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import (
     ElevationEvent,
     ElevationFrame,
@@ -370,7 +370,7 @@ class TestElevationProduct:
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
             with pytest.raises(PermissionError, match="editor"):
                 await ElevationFrame.current().elevate("editor", self._editor_decision, at=BOUNDARY)
-            await ElevationFrame.current().elevate("editor", self._admin_decision, at=BOUNDARY)
+            await make(ElevableScope, scope="editor").elevate(self._admin_decision, at=BOUNDARY)
             assert ElevationFrame.active_scopes() == frozenset({"editor"})
 
     async def test_elevate_outside_an_execution_is_a_programming_error(self) -> None:
@@ -381,9 +381,9 @@ class TestElevationProduct:
 
     async def test_an_explicit_catalog_overrides_the_product_catalog(self) -> None:
         register_authz_product(make(Product, catalog=self._catalog))
-        narrower = RoleCatalog((WRITE, MANAGE), (Role("admin", (WRITE,)),))
+        narrower = RoleCatalog((WRITE, MANAGE), (make(Role, name="admin", permissions=(WRITE,)),))
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
             with pytest.raises(PermissionError):
-                await ElevationFrame.current().elevate(
-                    "editor", self._admin_decision, at=BOUNDARY, catalog=narrower
+                await make(ElevableScope, scope="editor").elevate(
+                    self._admin_decision, at=BOUNDARY, catalog=narrower
                 )

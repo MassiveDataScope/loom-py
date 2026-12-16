@@ -4,31 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from loom.core.authz import Decision, ElevableScope, Permission, RoleCatalog, Scope
-from loom.core.bootstrap.kernel import KernelRecipe
+from loom.core.authz import Permission, RoleCatalog
 from loom.core.model.privilege import READ_WRITE
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.stores.elevation import ScopedElevationSink
-from loom.core.use_case import Elevable, UseCase
-from loom.core.use_case.factory import UseCaseFactory
 from loom.stores.sqlalchemy.rls import SQLAlchemyStoreElevation
 from loom.stores.sqlalchemy.session_manager import SessionManager
 
 MANAGE = Permission("members.manage")
-
-
-class ElevateEditor(UseCase[object, None]):
-    """Elevate within the transaction and frame managed by a persistence test."""
-
-    def __init__(self, editor: ElevableScope = Elevable("editor")) -> None:
-        self._editor = editor
-
-    @classmethod
-    def declared(cls) -> ElevateEditor:
-        return UseCaseFactory(KernelRecipe.container()).build(cls)
-
-    async def execute(self, decision: Decision, at: Scope) -> None:
-        await self._editor.elevate(decision, at=at)
 
 
 @dataclass

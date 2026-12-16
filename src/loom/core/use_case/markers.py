@@ -331,7 +331,7 @@ def Caller() -> Any:
 def Elevable(scope: str) -> Any:
     """Declare the write scope injected as an :class:`~loom.core.authz.ElevableScope`.
 
-    Use as a parameter default in a use-case constructor or ``execute()``.
+    Use as a parameter default in a use-case constructor.
 
     Args:
         scope: The name of the write scope the use case may elevate.

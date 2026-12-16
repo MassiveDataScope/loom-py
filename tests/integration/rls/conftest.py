@@ -32,17 +32,22 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
-from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
+from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.authz.product import clear_authz_product, register_authz_product
+from loom.core.identity import Identity, reset_identity, set_identity
 from loom.core.model.redaction import Dsn
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
-from loom.stores.sqlalchemy.rls import DatabaseRoles, register_scope_source
+from loom.stores.sqlalchemy.rls import DatabaseRoles, DeferredScopedSettings, register_scope_source
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.sources import clear_scope_sources
+from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 from loom.testing import make
+from tests.helpers.elevation import sink_for
+from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import notes, rosters
 
 URI_ENV_VAR = "LOOM_PG_IT_URI"
@@ -623,3 +628,68 @@ def streamed_results() -> StreamedResults:
             event.remove(Engine, "engine_connect", streamed)
 
     return block
+
+
+@dataclass(frozen=True)
+class NestedObservation:
+    """What the outer transaction saw around a nested execution that elevated."""
+
+    flag_inside: str
+    flag_after: str
+    pid_before: int
+    pid_after: int
+    bodies: tuple[str, ...]
+
+
+@pytest.fixture
+async def nested(scoped_database: BootstrapFactory, tmp_path: Path) -> NestedObservation:
+    """Observe the outer transaction before and after a nested elevation."""
+    pid = text("SELECT pg_backend_pid()")
+    schema = f"notes_nested_{secrets.token_hex(3)}"
+    database = await scoped_database(schema)
+    application = application_for(notes, database, tmp_path, schema=schema)
+    await application.create_tables(database.migrator)
+    manager = open_session_manager_at(
+        database.write,
+        session_settings=DeferredScopedSettings.from_schema(application).provider(
+            application.scoped
+        ),
+    )
+    identity = set_identity(make(Identity, subject=U1))
+    try:
+        sink = sink_for(manager, "editor")
+        insert = "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
+        async with (
+            ElevationFrame.open(owns_transaction=True, sink=sink),
+            SQLAlchemyUnitOfWork(manager),
+        ):
+            session = manager.active_session
+            assert session is not None
+            await session.execute(text(insert), {"body": "before nested"})
+            pid_before = (await session.execute(pid)).scalar_one()
+            async with ElevationFrame.open(owns_transaction=False, sink=sink):
+                await make(ElevableScope, scope="editor").elevate(
+                    DECISION, at=Scope.from_segments(U1)
+                )
+                flag_inside = (await session.execute(text(FLAG))).scalar_one()
+            flag_after = (await session.execute(text(FLAG))).scalar_one()
+            pid_after = (await session.execute(pid)).scalar_one()
+            await session.execute(text(insert), {"body": "after nested"})
+    finally:
+        reset_identity(identity)
+        await manager.close()
+    engine = create_async_engine(database.bypass, poolclass=NullPool)
+    try:
+        async with engine.connect() as conn:
+            query = text(f"SELECT body FROM {schema}.notes WHERE owner_id = :owner ORDER BY body")
+            bodies = tuple((await conn.execute(query, {"owner": U1})).scalars())
+    finally:
+        await engine.dispose()
+    return make(
+        NestedObservation,
+        flag_inside=flag_inside,
+        flag_after=flag_after,
+        pid_before=pid_before,
+        pid_after=pid_after,
+        bodies=bodies,
+    )
