@@ -1,7 +1,11 @@
-"""Characterization of the compile-order sort used by ``compile_all``."""
+"""SqlCompilation: its public batch compile and the compile-order sort it uses."""
 
 from __future__ import annotations
 
+from sqlalchemy import MetaData
+
+from loom.core.model import BaseModel, ColumnField
+from loom.core.stores.catalog import DEFAULT_STORE
 from loom.stores.sqlalchemy.schema import SqlCompilation
 
 
@@ -51,3 +55,32 @@ class TestCompileOrder:
 
     def test_an_empty_input_yields_an_empty_order(self) -> None:
         assert SqlCompilation._compile_order([], {}) == []
+
+
+class _Shelf(BaseModel):
+    __tablename__ = "compilation_shelves"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+
+
+class _Book(BaseModel):
+    __tablename__ = "compilation_books"
+
+    id: int = ColumnField(primary_key=True, autoincrement=True)
+    shelf_id: int = ColumnField(foreign_key="compilation_shelves.id")
+
+
+class TestCompileAll:
+    def test_compiles_every_model_of_the_batch_for_its_store(self) -> None:
+        compilation = SqlCompilation.for_metadata(MetaData())
+
+        compilation.compile_all(_Book, _Shelf, store=DEFAULT_STORE)
+
+        assert compilation.sa_model(_Book) is not None
+        assert compilation.sa_model(_Shelf) is not None
+        assert compilation.core_model(_Book) is not None
+
+    def test_an_uncompiled_model_has_no_mapping(self) -> None:
+        compilation = SqlCompilation.for_metadata(MetaData())
+
+        assert (compilation.sa_model(_Book), compilation.core_model(_Book)) == (None, None)
