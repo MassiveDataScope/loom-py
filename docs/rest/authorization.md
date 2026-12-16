@@ -318,15 +318,15 @@ ledger = "ledger.authz:LedgerAuthz"
 {func}`~loom.core.authz.product.load_authz_product` returns the product, or `None` when
 none is registered; {func}`~loom.core.authz.product.register_authz_product` installs one
 for the process ahead of the entry point, which is what tests use.
-{func}`~loom.stores.sqlalchemy.rls.validate_elevations` raises `ConfigError` when
+{class}`~loom.core.stores.elevation.ScopedElevationSink` raises `ConfigError` when
 `elevations` names a scope that no compiled model declares, or one that is not elevable.
 It also raises `ElevableScopeInSeveralStores`
 (`ElevationErrorCode.ELEVABLE_SCOPE_IN_SEVERAL_STORES`) when a scope that is elevable, or
 named in `elevations`, is declared by two or more stores: an elevation must reach exactly
-one store. A shared scope that is never elevated stays allowed. The composition calls it
-at startup with the compiled scoped tables of every store whose `schema.mode` is
-`external` on Postgres, with or without a registered product: without one, only the
-one-store rule applies. It remains available for programmatic use.
+one store. A shared scope that is never elevated stays allowed. The sink runs these
+checks at startup against the compiled scoped tables of every store that carries
+elevation flags, such as Postgres stores with `schema.mode: external`. Without a
+registered product, only the one-store rule applies.
 
 ## Elevating a write scope
 

@@ -1,7 +1,7 @@
 """Elevation across stores: each elevable scope belongs to one store.
 
 An elevation flag is set on the transaction of the store whose tables declare
-its scope, and on no other. :func:`validate_elevations` refuses at startup a
+its scope, and on no other. :class:`StoreScopes` refuses at startup a
 scope that would make that store ambiguous, and :class:`ScopedElevationSink`
 routes the frame's requests to the store that declares each scope.
 """
@@ -9,7 +9,8 @@ routes the frame's requests to the store that declares each scope.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Iterable, Mapping
+from collections.abc import Awaitable, Iterable, KeysView, Mapping
+from dataclasses import dataclass
 from enum import unique
 from typing import TYPE_CHECKING, Protocol
 
@@ -52,6 +53,62 @@ class ElevableScopeInSeveralStores(ConfigError):
         self.issue = issue
 
 
+@dataclass(frozen=True, slots=True)
+class StoreScopes:
+    """The scopes each store's compiled tables declare.
+
+    Attributes:
+        tables: Each store's scoped tables.
+    """
+
+    tables: Mapping[StoreKey, ScopedTables]
+
+    def check_elevations(self, product: AuthzProduct | None) -> None:
+        """Fail at startup when an elevation cannot reach exactly one store.
+
+        Checks the union of every store's scoped tables. A scope named in
+        ``product.elevations`` must be declared and elevable. A scope that is
+        elevable, or named there, must be declared by one store only; a shared
+        scope that is never elevated stays allowed. Without a product, only
+        that last rule applies.
+
+        Args:
+            product: The registered authorization product, if any.
+
+        Raises:
+            ConfigError: When ``product.elevations`` names an unknown scope, or one
+                no store declares elevable.
+            ElevableScopeInSeveralStores: When an elevated scope is declared by
+                two or more stores.
+        """
+        declared = {key: tables.declared_scopes.keys() for key, tables in self.tables.items()}
+        elevable = frozenset().union(*(tables.elevable_scopes for tables in self.tables.values()))
+        elevations = {} if product is None else product.elevations
+        for scope in elevations:
+            if not any(scope in scopes for scopes in declared.values()):
+                raise ConfigError(f"AuthzProduct.elevations names unknown scope {scope!r}")
+            if scope not in elevable:
+                raise ConfigError(
+                    f"AuthzProduct.elevations names scope {scope!r}, which is not elevable"
+                )
+        for scope in sorted(elevable | elevations.keys()):
+            stores = self._stores_declaring(scope, declared)
+            if len(stores) > 1:
+                issue = ElevationErrorCode.ELEVABLE_SCOPE_IN_SEVERAL_STORES.issue(
+                    scope=scope, stores=stores
+                )
+                raise ElevableScopeInSeveralStores(issue)
+
+    @property
+    def elevable(self) -> dict[StoreKey, frozenset[str]]:
+        """Return the elevable scopes of each store in store order."""
+        return {key: tables.elevable_scopes for key, tables in self.tables.items()}
+
+    @staticmethod
+    def _stores_declaring(scope: str, declared: Mapping[StoreKey, KeysView[str]]) -> list[StoreKey]:
+        return sorted(key for key, scopes in declared.items() if scope in scopes)
+
+
 class StoreElevation(Protocol):
     """How one store's open transaction gets its elevation flags.
 
@@ -85,20 +142,20 @@ class ScopedElevationSink:
     gets ``ScopeOwnershipError``. An invalidation first forbids each store's
     invocation to commit. Build it once every store's models are prepared:
     it reads each store's elevable scopes then, and checks them, and the
-    registered product's elevations if any, with :func:`validate_elevations`.
+    registered product's elevations if any, with :meth:`StoreScopes.check_elevations`.
 
     Args:
         stores: How each store's open transaction gets its flags.
 
     Raises:
-        ConfigError: See :func:`validate_elevations`.
+        ConfigError: See :meth:`StoreScopes.check_elevations`.
     """
 
     def __init__(self, stores: Mapping[StoreKey, StoreElevation]) -> None:
-        scoped = {key: store.scoped_tables() for key, store in stores.items()}
-        validate_elevations(load_authz_product(), scoped)
+        scopes = StoreScopes({key: store.scoped_tables() for key, store in stores.items()})
+        scopes.check_elevations(load_authz_product())
         self._stores = stores
-        self._elevable = {key: tables.elevable_scopes for key, tables in scoped.items()}
+        self._elevable = scopes.elevable
 
     @classmethod
     def from_wirings(cls, wirings: Mapping[StoreKey, StoreWiring]) -> ScopedElevationSink | None:
@@ -111,7 +168,7 @@ class ScopedElevationSink:
             The sink, or ``None`` when no store carries elevation flags.
 
         Raises:
-            ConfigError: See :func:`validate_elevations`.
+            ConfigError: See :meth:`StoreScopes.check_elevations`.
         """
         stores = {key: w.elevation for key, w in wirings.items() if w.elevation is not None}
         return cls(stores) if stores else None
@@ -180,50 +237,10 @@ def _close(steps: Iterable[Awaitable[object]]) -> None:
             step.close()
 
 
-def validate_elevations(
-    product: AuthzProduct | None, scoped: Mapping[StoreKey, ScopedTables]
-) -> None:
-    """Fail at startup when an elevation cannot reach exactly one store.
-
-    Checks the union of every store's scoped tables. A scope named in
-    ``product.elevations`` must be declared and elevable. A scope that is
-    elevable, or named there, must be declared by one store only; a shared
-    scope that is never elevated stays allowed. Without a product, only
-    that last rule applies.
-
-    Args:
-        product: The registered authorization product, if any.
-        scoped: Each store's compiled scoped tables.
-
-    Raises:
-        ConfigError: When ``product.elevations`` names an unknown scope, or one
-            no store declares elevable.
-        ElevableScopeInSeveralStores: When an elevated scope is declared by
-            two or more stores.
-    """
-    declared = {key: tables.declared_scopes.keys() for key, tables in scoped.items()}
-    elevable = frozenset().union(*(tables.elevable_scopes for tables in scoped.values()))
-    elevations = {} if product is None else product.elevations
-    for scope in elevations:
-        if not any(scope in scopes for scopes in declared.values()):
-            raise ConfigError(f"AuthzProduct.elevations names unknown scope {scope!r}")
-        if scope not in elevable:
-            raise ConfigError(
-                f"AuthzProduct.elevations names scope {scope!r}, which is not elevable"
-            )
-    for scope in sorted(elevable | elevations.keys()):
-        stores = sorted(key for key, scopes in declared.items() if scope in scopes)
-        if len(stores) > 1:
-            issue = ElevationErrorCode.ELEVABLE_SCOPE_IN_SEVERAL_STORES.issue(
-                scope=scope, stores=stores
-            )
-            raise ElevableScopeInSeveralStores(issue)
-
-
 __all__ = [
     "ElevableScopeInSeveralStores",
     "ElevationErrorCode",
     "ScopedElevationSink",
     "StoreElevation",
-    "validate_elevations",
+    "StoreScopes",
 ]

@@ -443,15 +443,14 @@ standard SQLAlchemy backend:
 - exposes {class}`~loom.stores.sqlalchemy.rls.SQLAlchemyStoreElevation` as the
   store's `elevation`, which sets and clears flags on that store's transaction only.
 
-The composition then validates the registered product's `elevations` against every such
-store with {func}`~loom.stores.sqlalchemy.rls.validate_elevations`, and registers
-one {class}`~loom.core.stores.elevation.ScopedElevationSink` over them as the
-`ElevationSink`, which the kernel hands to the executor.
+The composition creates one
+{class}`~loom.core.stores.elevation.ScopedElevationSink` over these stores. At startup,
+the sink checks the registered product's `elevations` against their compiled scoped
+tables. The composition registers it as the `ElevationSink` for the kernel's executor.
 
 A kernel built by hand registers an `ElevationSink` through one of its `modules`, for
-example `ScopedElevationSink({DEFAULT_STORE: SQLAlchemyStoreElevation(manager)},
-{DEFAULT_STORE: frozenset({"editor"})})`. In `create_all` mode, or on another dialect, the
-backend installs none of this.
+example `ScopedElevationSink({DEFAULT_STORE: SQLAlchemyStoreElevation(manager)})`.
+In `create_all` mode, or on another dialect, the backend installs none of this.
 
 The provider never returns `None`. In every outer transaction it emits every declared
 key: the value or `''` for each scope, `'on'` or `''` for each elevation flag. A residue on

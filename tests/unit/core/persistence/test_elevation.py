@@ -4,50 +4,49 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 
 import pytest
 
-from loom.core.authz import Permission, Role, RoleCatalog
-from loom.core.authz.product import clear_authz_product, register_authz_product
-from loom.core.config import ConfigError
-from loom.core.model.privilege import READ_WRITE
-from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
+from loom.core.authz import Permission
+from loom.core.authz.product import register_authz_product
+from loom.core.config import ConfigContext, ConfigError
+from loom.core.model.scoped import ScopedTables
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.elevation import (
     ElevableScopeInSeveralStores,
     ElevationErrorCode,
     ScopedElevationSink,
-    validate_elevations,
+    StoreScopes,
 )
+from loom.core.stores.none import NullStorePlugin
+from loom.testing import make
 from tests.helpers.elevation import MANAGE, Product
 from tests.helpers.issue_catalogue import IssueCall, check_renders, issue_calls
+from tests.helpers.persistence import build_backend
 
 pytestmark = pytest.mark.timeout(10)
 
-CATALOG = RoleCatalog((MANAGE,), (Role("admin", (MANAGE,)),))
 AUDIT = StoreKey("audit")
-HOLDER = ScopeColumn("holder", "owner_id", "both", elevable=False)
-EDITOR = ScopeColumn("editor", "editor", "write", elevable=True)
-EDITOR_NOT_ELEVABLE = ScopeColumn("editor", "editor", "write", elevable=False)
-REVIEWER = ScopeColumn("reviewer", "reviewer", "write", elevable=True)
+EDITOR = "editor"
+REVIEWER = "reviewer"
+BOTH_SCOPES = frozenset({EDITOR, REVIEWER})
 
 
-def _store(*columns: ScopeColumn, table: str = "rows") -> ScopedTables:
-    return ScopedTables((ScopedTable(None, table, (HOLDER, *columns), READ_WRITE),))
+class TestStoreScopes:
+    @staticmethod
+    def _check(product: Product, tables: dict[StoreKey, ScopedTables]) -> None:
+        scopes = make(StoreScopes, tables=tables)
+        scopes.check_elevations(product)
 
-
-@pytest.fixture(autouse=True)
-def _no_product() -> Iterator[None]:
-    clear_authz_product()
-    yield
-    clear_authz_product()
-
-
-class TestValidateElevations:
-    def test_an_elevable_scope_named_by_the_product_is_accepted(self) -> None:
-        validate_elevations(Product(CATALOG), {DEFAULT_STORE: _store(), AUDIT: _store(EDITOR)})
+    def test_an_elevable_scope_named_by_the_product_is_accepted(
+        self, elevation_product: Product, elevation_tables: dict[str, ScopedTables]
+    ) -> None:
+        self._check(
+            elevation_product,
+            {DEFAULT_STORE: elevation_tables["boundary"], AUDIT: elevation_tables[EDITOR]},
+        )
 
     @pytest.mark.parametrize(
         ("elevations", "message"),
@@ -58,27 +57,35 @@ class TestValidateElevations:
         ids=["unknown", "not-elevable"],
     )
     def test_a_scope_the_product_cannot_elevate_is_refused(
-        self, elevations: dict[str, Permission], message: str
+        self,
+        elevations: dict[str, Permission],
+        message: str,
+        elevation_product: Product,
+        elevation_tables: dict[str, ScopedTables],
     ) -> None:
-        product = Product(CATALOG, elevations)
-        stores = {DEFAULT_STORE: _store(EDITOR)}
+        product = make(Product, catalog=elevation_product.catalog, elevations=elevations)
+        editor_tables = elevation_tables[EDITOR]
 
         with pytest.raises(ConfigError, match=message):
-            validate_elevations(product, stores)
+            self._check(product, {DEFAULT_STORE: editor_tables, AUDIT: editor_tables})
 
-    def test_an_elevated_scope_declared_by_two_stores_is_refused(self) -> None:
-        product = Product(CATALOG)
-        stores = {DEFAULT_STORE: _store(EDITOR), AUDIT: _store(EDITOR_NOT_ELEVABLE, table="e")}
+    def test_an_elevated_scope_declared_by_two_stores_is_refused(
+        self, elevation_product: Product, elevation_tables: dict[str, ScopedTables]
+    ) -> None:
+        stores = {DEFAULT_STORE: elevation_tables[EDITOR], AUDIT: elevation_tables["viewer"]}
 
-        with pytest.raises(ElevableScopeInSeveralStores) as refused:
-            validate_elevations(product, stores)
+        message = "stores audit, default all declare it"
+        with pytest.raises(ElevableScopeInSeveralStores, match=message) as refused:
+            self._check(elevation_product, stores)
 
         assert refused.value.issue.code is ElevationErrorCode.ELEVABLE_SCOPE_IN_SEVERAL_STORES
-        assert "stores audit, default all declare it" in str(refused.value)
 
-    def test_a_shared_scope_that_is_never_elevated_is_allowed(self) -> None:
-        validate_elevations(
-            Product(CATALOG), {DEFAULT_STORE: _store(EDITOR), AUDIT: _store(table="e")}
+    def test_a_shared_scope_that_is_never_elevated_is_allowed(
+        self, elevation_product: Product, elevation_tables: dict[str, ScopedTables]
+    ) -> None:
+        self._check(
+            elevation_product,
+            {DEFAULT_STORE: elevation_tables[EDITOR], AUDIT: elevation_tables["boundary"]},
         )
 
 
@@ -113,49 +120,57 @@ class _Store:
 
     def set_flag(self, scope: str) -> Awaitable[object]:
         self.calls.append(("set", frozenset({scope})))
-        return _done()
+        return self._done()
 
     def clear_flags(self, scopes: frozenset[str]) -> Awaitable[object]:
         self.calls.append(("clear", scopes))
-        step = _done() if self.clearing is None else self.clearing()
+        step = self._done() if self.clearing is None else self.clearing()
         if inspect.iscoroutine(step):
             self.made.append(step)
         return step
 
     def invalidate(self) -> Awaitable[object]:
         self.calls.append(("invalidate", frozenset()))
-        return _done()
+        return self._done()
+
+    @staticmethod
+    async def _done() -> None:
+        return None
 
 
 class _RefusingStore(_Store):
     """A store whose checkpoint refuses the call itself, before any statement is built."""
 
-    def clear_flags(self, scopes: frozenset[str]) -> Awaitable[object]:
+    def clear_flags(self, _scopes: frozenset[str]) -> Awaitable[object]:
         raise RuntimeError("refused before any statement")
 
 
-async def _done() -> None:
-    return None
-
-
-def _sink(default: _Store, audit: _Store) -> ScopedElevationSink:
-    return ScopedElevationSink({DEFAULT_STORE: default, AUDIT: audit})
-
-
+@pytest.mark.usefixtures("no_elevation_product")
 class TestScopedElevationSink:
-    async def test_each_store_gets_only_the_scopes_it_declares(self) -> None:
-        default, audit = _Store(_store(EDITOR)), _Store(_store(REVIEWER, table="e"))
-        sink = _sink(default, audit)
+    @staticmethod
+    def _sink(default: _Store, audit: _Store) -> ScopedElevationSink:
+        return ScopedElevationSink({DEFAULT_STORE: default, AUDIT: audit})
 
-        await sink.set_flag("reviewer")
-        await sink.clear_flags(frozenset({"editor", "reviewer"}))
+    async def test_each_store_gets_only_the_scopes_it_declares(
+        self, elevation_tables: dict[str, ScopedTables]
+    ) -> None:
+        default, audit = (
+            make(_Store, tables=elevation_tables[EDITOR]),
+            make(_Store, tables=elevation_tables[REVIEWER]),
+        )
+        sink = self._sink(default, audit)
+
+        await sink.set_flag(REVIEWER)
+        await sink.clear_flags(BOTH_SCOPES)
 
         assert (default.calls, audit.calls) == (
             [("clear", frozenset({"editor"}))],
             [("set", frozenset({"reviewer"})), ("clear", frozenset({"reviewer"}))],
         )
 
-    async def test_a_failing_store_is_raised_once_every_store_finished(self) -> None:
+    async def test_a_failing_store_is_raised_once_every_store_finished(
+        self, elevation_tables: dict[str, ScopedTables]
+    ) -> None:
         finished: list[str] = []
 
         async def fails_fast() -> None:
@@ -163,18 +178,20 @@ class TestScopedElevationSink:
 
         async def slow() -> None:
             await asyncio.sleep(0.01)
-            finished.append("audit")
+            finished.append(AUDIT)
 
-        default = _Store(_store(EDITOR), clearing=fails_fast)
-        audit = _Store(_store(REVIEWER, table="e"), clearing=slow)
-        clearing = _sink(default, audit).clear_flags(frozenset({"editor", "reviewer"}))
+        default = make(_Store, tables=elevation_tables[EDITOR], clearing=fails_fast)
+        audit = make(_Store, tables=elevation_tables[REVIEWER], clearing=slow)
+        clearing = self._sink(default, audit).clear_flags(BOTH_SCOPES)
 
         with pytest.raises(RuntimeError, match="clearing refused"):
             await clearing
 
         assert finished == ["audit"]
 
-    async def test_stores_are_cleared_one_after_another(self) -> None:
+    async def test_stores_are_cleared_one_after_another(
+        self, elevation_tables: dict[str, ScopedTables]
+    ) -> None:
         running: list[str] = []
         overlapped: list[bool] = []
 
@@ -187,33 +204,50 @@ class TestScopedElevationSink:
 
             return clear
 
-        default = _Store(_store(EDITOR), clearing=clearing("default"))
-        audit = _Store(_store(REVIEWER, table="e"), clearing=clearing("audit"))
+        default = make(_Store, tables=elevation_tables[EDITOR], clearing=clearing("default"))
+        audit = make(_Store, tables=elevation_tables[REVIEWER], clearing=clearing(AUDIT))
 
-        await _sink(default, audit).clear_flags(frozenset({"editor", "reviewer"}))
+        await self._sink(default, audit).clear_flags(BOTH_SCOPES)
 
         assert overlapped == [False, False]
 
-    def test_a_store_refusing_at_call_time_closes_the_calls_already_made(self) -> None:
-        default = _Store(_store(EDITOR))
-        audit = _RefusingStore(_store(REVIEWER, table="e"))
-        sink = _sink(default, audit)
-        scopes = frozenset({"editor", "reviewer"})
+    def test_a_store_refusing_at_call_time_closes_the_calls_already_made(
+        self, elevation_tables: dict[str, ScopedTables]
+    ) -> None:
+        default = make(_Store, tables=elevation_tables[EDITOR])
+        audit = make(_RefusingStore, tables=elevation_tables[REVIEWER])
+        sink = self._sink(default, audit)
 
         with pytest.raises(RuntimeError, match="refused before any statement"):
-            sink.clear_flags(scopes)
+            sink.clear_flags(BOTH_SCOPES)
 
         assert [inspect.getcoroutinestate(step) for step in default.made] == [inspect.CORO_CLOSED]
 
-    def test_an_elevable_scope_of_two_stores_is_refused_without_a_product(self) -> None:
-        default, audit = _Store(_store(EDITOR)), _Store(_store(EDITOR, table="e"))
+    def test_an_elevable_scope_of_two_stores_is_refused_without_a_product(
+        self, elevation_tables: dict[str, ScopedTables]
+    ) -> None:
+        default, audit = (
+            make(_Store, tables=elevation_tables[EDITOR]),
+            make(_Store, tables=elevation_tables[EDITOR]),
+        )
 
         with pytest.raises(ElevableScopeInSeveralStores):
-            _sink(default, audit)
+            self._sink(default, audit)
 
-    def test_it_checks_the_registered_product_against_every_store(self) -> None:
-        register_authz_product(Product(CATALOG))
-        default, audit = _Store(_store(EDITOR)), _Store(_store(EDITOR, table="e"))
+    def test_it_checks_the_registered_product_against_every_store(
+        self, elevation_product: Product, elevation_tables: dict[str, ScopedTables]
+    ) -> None:
+        register_authz_product(elevation_product)
+        default, audit = (
+            make(_Store, tables=elevation_tables[EDITOR]),
+            make(_Store, tables=elevation_tables[EDITOR]),
+        )
 
         with pytest.raises(ElevableScopeInSeveralStores):
-            _sink(default, audit)
+            self._sink(default, audit)
+
+    def test_wirings_without_elevation_flags_need_no_sink(self, elevation_product: Product) -> None:
+        register_authz_product(elevation_product)
+        wiring = build_backend(NullStorePlugin(), ConfigContext.from_dict({}))
+
+        assert ScopedElevationSink.from_wirings({DEFAULT_STORE: wiring}) is None

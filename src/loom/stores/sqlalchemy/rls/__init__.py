@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from loom.core.authz.elevation import ReadOnlyElevation
 from loom.core.schema_names import SchemaNames
-from loom.core.stores.elevation import validate_elevations
 from loom.stores.sqlalchemy.rls.bootstrap import (
     MIN_SERVER_VERSION_NUM,
     apply_bootstrap,
@@ -42,6 +41,5 @@ __all__ = [
     "elevate",
     "install_pool_reset",
     "register_scope_source",
-    "validate_elevations",
     "verify",
 ]

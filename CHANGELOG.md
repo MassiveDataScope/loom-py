@@ -4,6 +4,10 @@
 
 ## 💥 Breaking
 
+- **stores:** `StoreScopes.check_elevations(product)` replaces the standalone
+  elevation validation function. `ScopedElevationSink` runs the same checks
+  when it starts.
+
 - **testing:** The `loom_sqlite` pytest plugin starts transactions at
   the first statement on every SQLite SQLAlchemy engine so released
   savepoints roll back with their outer transaction. Concurrent sessions
