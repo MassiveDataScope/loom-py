@@ -24,7 +24,7 @@ from loom.core.engine.compilable import Compilable
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.execution_observer import ExecutionObserver
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.environment import Environment, resolve_environment
+from loom.core.environment import Environment
 from loom.core.errors.summary import ErrorSummary
 from loom.core.execution import ExecutionResolver
 from loom.core.log_names import LogEvent, LogField, LogKey
@@ -121,7 +121,7 @@ def create_kernel(
         repo_resolver: Optional repository resolver used by marker-based loads.
             Defaults to ``container.resolve_repo``.
         environment: Environment of the application, resolved like
-            :func:`~loom.core.environment.resolve_environment` when ``None``.
+            :meth:`~loom.core.environment.Environment.resolve` when ``None``.
             Registered at ``APPLICATION`` scope before the modules run, so a
             module's service or a use case can inject
             :class:`~loom.core.environment.Environment`.
@@ -145,7 +145,7 @@ def create_kernel(
             directly, naming the module, when a module binds a key of
             :data:`KERNEL_KEYS`.
     """
-    seeds = {type(config): config, Environment: resolve_environment(environment)}
+    seeds = {type(config): config, Environment: Environment.resolve(environment)}
     recipe = KernelRecipe(
         use_cases,
         execution_observer=execution_observer,

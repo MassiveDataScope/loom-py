@@ -8,11 +8,10 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from loom.core.errors.summary import ErrorSummary
-from loom.core.job.callback import CallbackOutcome, JobCallback, notify
+from loom.core.job.callback import CallbackOutcome, JobCallback
 from loom.core.job.context import add_pending_dispatch
 from loom.core.job.delivery import JobDelivery
 from loom.core.job.dispatch import JobDispatch
-from loom.core.job.envelope import resumed_delegation
 from loom.core.job.handle import InlineOutcome, JobHandle
 from loom.core.job.outcome import Abandoned, Failed, JobOutcome, Postponed, Succeeded
 from loom.core.job.policy import Countdown, Redelivery
@@ -140,7 +139,7 @@ class InlineJobTransport:
 
     async def _run(self, pending: _PendingDispatch) -> None:
         dispatch = pending.dispatch
-        with resumed_delegation(dispatch.delegation, dispatch.envelope.trace_id):
+        with dispatch.delegation.resumed(dispatch.envelope.trace_id):
             await self._settle(pending, await self._runner.run(pending.delivery))
 
     async def _settle(self, pending: _PendingDispatch, outcome: JobOutcome) -> None:
@@ -178,10 +177,9 @@ class InlineJobTransport:
         if callback is None:
             return None
         try:
-            await notify(
+            await CallbackOutcome.SUCCESS.notify(
                 self._factory,
                 callback,
-                CallbackOutcome.SUCCESS,
                 job_id=pending.dispatch.envelope.task_id,
                 result=result,
                 **(pending.dispatch.envelope.payload or {}),
@@ -195,10 +193,9 @@ class InlineJobTransport:
         callback = pending.dispatch.on_failure
         if callback is not None:
             summary = ErrorSummary.of(error)
-            await notify(
+            await CallbackOutcome.FAILURE.notify(
                 self._factory,
                 callback,
-                CallbackOutcome.FAILURE,
                 job_id=pending.dispatch.envelope.task_id,
                 exc_type=summary.type,
                 exc_code=summary.code,

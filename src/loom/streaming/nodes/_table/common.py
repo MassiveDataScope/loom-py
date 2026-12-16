@@ -51,7 +51,7 @@ Config example (streaming.sinks.<name>)::
 SQLAlchemy example::
 
     from loom.core.config import ConfigContext
-    from loom.core.stores import STREAMING_PROFILE, load_database_config
+    from loom.core.stores import DatabaseConfig, STREAMING_PROFILE
     from loom.stores.sqlalchemy import SessionManager
     from loom.streaming.nodes._table import SqlAlchemySinkConfig
 
@@ -60,7 +60,7 @@ SQLAlchemy example::
         ctx.section("streaming.sinks.orders_sink", dict),
         default_table="orders",
     )
-    db_cfg = load_database_config(ctx, sink_cfg.store)
+    db_cfg = DatabaseConfig.load(ctx, sink_cfg.store)
     session_manager = SessionManager.build(db_cfg, STREAMING_PROFILE, database=sink_cfg.store)
 
 Delta example::

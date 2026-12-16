@@ -16,7 +16,7 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.connections import AwsClientConfig, ClickHouseConnection, MongoConnection
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.database import load_database_config
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.etl.storage._config import (
     StorageConfig,
@@ -151,7 +151,7 @@ class TestDatabaseSchemaSection:
         )
 
         with pytest.raises(ConfigError, match="guard_name"):
-            load_database_config(ctx, DEFAULT_STORE)
+            DatabaseConfig.load(ctx, DEFAULT_STORE)
 
     def test_database_schema_carries_every_key_its_readers_use(self) -> None:
         schema = {
@@ -177,7 +177,7 @@ class TestDatabaseSchemaSection:
             }
         )
 
-        decoded = load_database_config(ctx, DEFAULT_STORE).schema
+        decoded = DatabaseConfig.load(ctx, DEFAULT_STORE).schema
 
         assert decoded.roles is not None
         assert decoded.groups is not None

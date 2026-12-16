@@ -29,7 +29,6 @@ from loom.core.stores.repository import (
     QuerySpec,
     SortSpec,
 )
-from loom.core.stores.repository.cursor import register_cursor_codec
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
 
@@ -89,7 +88,7 @@ def _encode(
 
 
 def _at(*keys: object, tie_breaker: object = 1, backend: str = _BACKEND) -> Cursor:
-    return Cursor(backend=backend, keys=keys, tie_breaker=tie_breaker)
+    return make(Cursor, backend=backend, keys=keys, tie_breaker=tie_breaker)
 
 
 def _filtered(value: object) -> QuerySpec:
@@ -99,16 +98,6 @@ def _filtered(value: object) -> QuerySpec:
         sort=_QUERY.sort,
         pagination=PaginationMode.CURSOR,
     )
-
-
-@pytest.fixture
-def codec() -> CursorCodec:
-    return _signed(current=_key())
-
-
-@pytest.fixture
-def unsigned() -> CursorCodec:
-    return CursorCodec(signing="unsigned")
 
 
 class TestRoundTrip:
@@ -259,8 +248,9 @@ class TestStrictDecoding:
         issuer = _signed(current=key)
         token = _encode(issuer, _at(1, "a"))
 
+        verifier = _signed(current=key)
         with pytest.raises(UnsupportedQuery) as excinfo:
-            _decode(_signed(current=key), token)
+            _decode(verifier, token)
 
         assert excinfo.value.reason == "cursor token does not match the sort"
 
@@ -411,8 +401,9 @@ class TestSignature:
         raw = bytearray(_unb64(tag))
         raw[-1] ^= 0x01
 
+        forged = f"{payload}.{_b64(bytes(raw))}"
         with pytest.raises(UnsupportedQuery) as excinfo:
-            _decode(codec, f"{payload}.{_b64(bytes(raw))}")
+            _decode(codec, forged)
 
         assert excinfo.value.reason == _INVALID
 
@@ -481,8 +472,9 @@ class TestRotation:
         key = _key()
         token = _encode(_signed(gone=key), _at(1))
 
+        verifier = _signed(current=key)
         with pytest.raises(UnsupportedQuery) as excinfo:
-            _decode(_signed(current=key), token)
+            _decode(verifier, token)
 
         assert excinfo.value.reason == _INVALID
 
@@ -499,8 +491,9 @@ class TestBinding:
     def test_a_cursor_bound_to_one_filter_is_refused_with_another(self, codec: CursorCodec) -> None:
         token = _encode(codec, _at(1), query=_filtered("open"))
 
+        closed = _filtered("closed")
         with pytest.raises(UnsupportedQuery) as excinfo:
-            _decode(codec, token, query=_filtered("closed"))
+            _decode(codec, token, query=closed)
 
         assert excinfo.value.reason == _INVALID
 
@@ -596,8 +589,9 @@ class TestValuesATokenCannotCarry:
     def test_issuing_the_next_token_is_an_unsupported_query(
         self, codec: CursorCodec, value: object
     ) -> None:
+        cursor = _at(value)
         with pytest.raises(UnsupportedQuery) as excinfo:
-            _encode(codec, _at(value))
+            _encode(codec, cursor)
 
         assert excinfo.value.code == ErrorCode.UNSUPPORTED_QUERY
         assert excinfo.value.backend == _BACKEND
@@ -619,17 +613,18 @@ class TestOneCodecPerProcess:
     def test_the_same_codec_registers_twice(self, codec: CursorCodec) -> None:
         container = LoomContainer()
 
-        register_cursor_codec(container, codec)
-        register_cursor_codec(container, codec)
+        codec.register_in(container)
+        codec.register_in(container)
 
         assert container.resolve(CursorCodec) is codec
 
     def test_a_second_codec_is_refused(self, codec: CursorCodec) -> None:
         container = LoomContainer()
-        register_cursor_codec(container, codec)
+        codec.register_in(container)
 
+        second = CursorCodec(signing="ephemeral")
         with pytest.raises(ConfigError, match="one codec per application"):
-            register_cursor_codec(container, CursorCodec(signing="ephemeral"))
+            second.register_in(container)
 
 
 class TestOptOutsInADeployedEnvironment:
@@ -641,14 +636,15 @@ class TestOptOutsInADeployedEnvironment:
         container.register_instance(Environment, environment)
         return container
 
-    @pytest.mark.parametrize("signing", ["unsigned", "ephemeral"])
+    @pytest.mark.parametrize("signing", ["unsigned", "ephemeral"], ids=str)
     def test_an_opt_out_built_in_code_is_refused(
         self, signing: Literal["unsigned", "ephemeral"]
     ) -> None:
         container = self._container(Environment.PRODUCTION)
 
+        codec = CursorCodec(signing=signing)
         with pytest.raises(ConfigError, match=r"loom\.cursors\.E001"):
-            register_cursor_codec(container, CursorCodec(signing=signing))
+            codec.register_in(container)
 
     def test_without_a_registered_environment_the_process_environment_decides(
         self, monkeypatch: pytest.MonkeyPatch
@@ -656,8 +652,9 @@ class TestOptOutsInADeployedEnvironment:
         monkeypatch.delenv(ENVIRONMENT_VARIABLE, raising=False)
         codec = CursorCodec(signing="unsigned")
 
+        container = LoomContainer()
         with pytest.raises(ConfigError, match=r"'production'"):
-            register_cursor_codec(LoomContainer(), codec)
+            codec.register_in(container)
 
     def test_an_opt_out_whose_configuration_silences_the_check_registers(self) -> None:
         ctx = ConfigContext.from_dict(
@@ -669,21 +666,21 @@ class TestOptOutsInADeployedEnvironment:
         container = self._container(Environment.STAGING)
         codec = CursorCodec.from_context(ctx)
 
-        register_cursor_codec(container, codec)
+        codec.register_in(container)
 
         assert container.resolve(CursorCodec) is codec
 
     def test_the_disabled_codec_registers_in_a_deployed_environment(self) -> None:
         container = self._container(Environment.PRODUCTION)
 
-        register_cursor_codec(container, CursorCodec.disabled())
+        CursorCodec.disabled().register_in(container)
 
         assert container.resolve(CursorCodec) is CursorCodec.disabled()
 
     def test_an_opt_out_registers_outside_a_deployed_environment(self) -> None:
         container = self._container(Environment.DEVELOPMENT)
 
-        register_cursor_codec(container, CursorCodec(signing="unsigned"))
+        CursorCodec(signing="unsigned").register_in(container)
 
         assert container.resolve(CursorCodec).signing == "unsigned"
 
@@ -694,7 +691,7 @@ class TestModes:
 
         assert _decode(unsigned, token) == _at(3, tie_breaker=9)
 
-    @pytest.mark.parametrize("signing", ["unsigned", "ephemeral"])
+    @pytest.mark.parametrize("signing", ["unsigned", "ephemeral"], ids=str)
     def test_a_weakened_mode_warns_when_built(
         self, caplog: pytest.LogCaptureFixture, signing: Literal["unsigned", "ephemeral"]
     ) -> None:
@@ -712,16 +709,19 @@ class TestModes:
     def test_two_ephemeral_codecs_do_not_share_a_key(self) -> None:
         token = _encode(CursorCodec(signing="ephemeral"), _at(1))
 
+        verifier = CursorCodec(signing="ephemeral")
         with pytest.raises(UnsupportedQuery):
-            _decode(CursorCodec(signing="ephemeral"), token)
+            _decode(verifier, token)
 
     def test_a_short_key_is_refused(self) -> None:
+        short_key = secrets.token_bytes(31)
         with pytest.raises(ConfigError, match="32 bytes"):
-            _signed(current=secrets.token_bytes(31))
+            _signed(current=short_key)
 
     def test_a_signed_codec_needs_its_current_key(self) -> None:
+        keys = {"old": _key()}
         with pytest.raises(ConfigError, match="current_key_id"):
-            CursorCodec(signing="signed", keys={"old": _key()}, current_key_id="new")
+            CursorCodec(signing="signed", keys=keys, current_key_id="new")
 
     def test_a_signed_codec_without_keys_is_refused(self) -> None:
         with pytest.raises(ConfigError, match=r"stores\.settings\.cursors\.signing: ephemeral"):

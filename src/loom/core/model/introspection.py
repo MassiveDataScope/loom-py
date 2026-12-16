@@ -7,7 +7,7 @@ from dataclasses import field as dataclass_field
 from datetime import date, datetime, time
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, ClassVar, Final, NewType, cast, get_type_hints
 
 import msgspec
 
@@ -40,6 +40,43 @@ from loom.core.schema_names import sql_identifier
 
 if TYPE_CHECKING:
     from loom.core.model.base import BaseModel
+
+
+_CAMEL_BOUNDARY = re.compile(r"(?<!^)(?=[A-Z])")
+_ENTITY_KEY_CACHE: dict[type[Any], str] = {}
+_RETIRED_ATTRIBUTE: Final = "__database__"
+_KEY_PATTERN: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
+
+StoreKey = NewType("StoreKey", str)
+"""Name of a store: the ``<name>`` of its ``stores.<name>`` section."""
+
+DEFAULT_STORE: Final = StoreKey("default")
+"""The store of every model that declares no ``__store__``."""
+
+SETTINGS_KEY: Final = "settings"
+"""The reserved store name holding the shared settings, and the key of a store's own settings."""
+
+
+def store_key(value: object, *, owner: str) -> StoreKey:
+    """Return *value*, which *owner* declares, when it is a valid store key.
+
+    Raises:
+        ConfigError: Naming the owner and the value otherwise.
+    """
+    from loom.core.config.errors import ConfigError
+    from loom.core.config.keys import ConfigSection
+
+    if not isinstance(value, str) or not _KEY_PATTERN.fullmatch(value):
+        raise ConfigError(
+            f"{owner} {value!r} is not a store key: "
+            "use letters, digits and underscores, not starting with a digit"
+        )
+    if value == SETTINGS_KEY:
+        raise ConfigError(
+            f"{owner} {value!r} is reserved: {ConfigSection.STORES_SETTINGS} holds the shared "
+            "settings, so no store can take that name"
+        )
+    return StoreKey(value)
 
 
 class PartialKind(StrEnum):
@@ -631,6 +668,45 @@ class ModelDeclaration:
         if isinstance(item, str) and item in Privilege.__members__:
             return Privilege[item]
         raise InvalidValue(f"{self.model.__name__}: {item!r} is not a row privilege")
+
+    @property
+    def store(self) -> StoreKey:
+        """Return the store this model belongs to: its ``__store__``, else :data:`DEFAULT_STORE`.
+
+        A use case or job without a main model declares its primary store the same way.
+
+        Raises:
+            ConfigError: When the model declares the retired ``__database__``, or
+                a ``__store__`` that is not a valid store key.
+        """
+        model = self.model
+        if hasattr(model, _RETIRED_ATTRIBUTE):
+            from loom.core.config.errors import ConfigError
+
+            raise ConfigError(
+                f"{model.__name__} declares {_RETIRED_ATTRIBUTE}, which was removed; "
+                f"declare {self.STORE_ATTRIBUTE} instead"
+            )
+        declared = getattr(model, self.STORE_ATTRIBUTE, DEFAULT_STORE)
+        return store_key(declared, owner=f"{model.__name__}.{self.STORE_ATTRIBUTE}")
+
+    @property
+    def entity_key(self) -> str:
+        """Return the model's canonical entity key.
+
+        Result is cached — the mapping from class to key is deterministic and
+        computed at most once per model type.
+
+        Example:
+            ``ProductReview -> "product_review"``
+        """
+        model = self.model
+        cached = _ENTITY_KEY_CACHE.get(model)
+        if cached is not None:
+            return cached
+        key = _CAMEL_BOUNDARY.sub("_", model.__name__).lower()
+        _ENTITY_KEY_CACHE[model] = key
+        return key
 
 
 @dataclass(frozen=True, slots=True)

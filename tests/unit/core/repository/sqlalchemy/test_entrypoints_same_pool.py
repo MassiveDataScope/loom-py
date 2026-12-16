@@ -10,7 +10,7 @@ from loom.composition import AppConfig
 from loom.core.config import ConfigContext
 from loom.core.model import LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.database import load_database_config
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.profile import SERVER_PROFILE, STREAMING_PROFILE
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -90,7 +90,7 @@ class TestEntrypointsSamePool:
         store = {"backend": "sqlalchemy", **database}
         ctx = ConfigContext.from_dict({"stores": {"default": store, "warehouse": store}})
 
-        assert load_database_config(ctx, "default") == load_database_config(ctx, "warehouse")
+        assert DatabaseConfig.load(ctx, "default") == DatabaseConfig.load(ctx, "warehouse")
 
     def test_without_a_pool_the_api_takes_the_server_profile(self) -> None:
         assert _pool_settings(_api_manager({"url": _POSTGRES})) == (5, 5, 10, 1800, True)

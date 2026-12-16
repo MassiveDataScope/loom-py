@@ -27,7 +27,7 @@ from loom.core.log_names import LogEvent, LogField, LogKey, ValueKind
 from loom.core.model import loom_type
 from loom.core.model.inference import resolve_type_hints
 from loom.core.model.introspection import ModelDeclaration
-from loom.core.stores.catalog import StoreKey, store_of
+from loom.core.stores.catalog import StoreKey
 from loom.core.stores.repository.capabilities import (
     BulkCreatable,
     Countable,
@@ -448,13 +448,13 @@ class _UseCaseDeclaration:
         """
         model = getattr(self.use_case_type, "__loom_main_model__", None)
         if model is None:
-            return store_of(self.use_case_type)
+            return ModelDeclaration(self.use_case_type).store
         if hasattr(self.use_case_type, "__store__"):
             raise CompilationError(
                 f"{self.use_case_type.__qualname__} declares __store__ but writes to the store of "
                 f"its main model {model.__name__}; remove __store__"
             )
-        return store_of(model)
+        return ModelDeclaration(model).store
 
     def resolve_joined_stores(self) -> frozenset[StoreKey]:
         """The stores of the ``Joined[...]`` repositories the constructor injects.
@@ -482,5 +482,5 @@ class _UseCaseDeclaration:
                     "must wrap a repository annotation naming its model, such as "
                     "Joined[RepoFor[Model]]"
                 )
-            stores.add(store_of(model))
+            stores.add(ModelDeclaration(model).store)
         return frozenset(stores)

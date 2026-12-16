@@ -1,7 +1,7 @@
 """Acceptance table: every log output against the logging requirements.
 
 Each test is one cell: an output loom writes to, crossed with one requirement,
-driven through the real pipeline (``configure_logging``, the real formatters, the
+driven through the real pipeline (``LogSettings.install``, the real formatters, the
 OpenTelemetry Logs API handler and exporters).
 
 The Lambda row uses a stand-in for the runtime's handler, because ``awslambdaric``

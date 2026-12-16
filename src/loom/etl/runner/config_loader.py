@@ -82,7 +82,7 @@ def _load_context(
         resolvers: Resolvers for ``${name:key}`` placeholders, registered
             before the built-in ``secrets`` and ``ssm`` defaults.
         environment: Environment picking the overlay of a directory,
-            resolved like :func:`~loom.core.environment.resolve_environment`
+            resolved like :meth:`~loom.core.environment.Environment.resolve`
             when ``None``.
 
     Returns:

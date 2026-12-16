@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import Self
@@ -241,6 +242,16 @@ class LifecycleEvent(LoomFrozenStruct, frozen=True, kw_only=True):
             span.add_event("exception", dict(self.failure.fields(LogField.EXCEPTION_TYPE)))
             return
         span.set_status(StatusCode.OK)
+
+    def log_level(self) -> int:
+        """Return the logging level for this phase and scope."""
+        if self.kind is EventKind.ERROR:
+            return logging.WARNING if self.scope is Scope.TRANSPORT else logging.ERROR
+        if self.scope is Scope.TRANSPORT:
+            return logging.DEBUG
+        if self.kind is EventKind.END or self.scope is Scope.PIPELINE:
+            return logging.INFO
+        return logging.DEBUG
 
 
 __all__ = [

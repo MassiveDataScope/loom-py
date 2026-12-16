@@ -44,7 +44,7 @@ variable (`LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`,
 
 - `Environment(StrEnum)`: `production`, `staging`, `development`, `test`.
   `is_deployed` is true for production and staging.
-- `resolve_environment(explicit=None)`: the explicit argument, else `LOOM_ENV`,
+- `Environment.resolve(explicit=None)`: the explicit argument, else `LOOM_ENV`,
   else `production`. An unknown value, an empty `LOOM_ENV` included, raises
   `ConfigError` naming the valid values. It never falls back.
   `parse_environment(raw, source=...)` applies the same rules to a value that

@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 from loom.core.checks import CheckRun, CheckScope
 from loom.core.config import ConfigContext, ConfigResolver, ConfigSection
 from loom.core.config.convert import convert_config
-from loom.core.environment import Environment, resolve_environment
+from loom.core.environment import Environment
 from loom.core.observability.observability import Observability
 from loom.core.observability.protocol import LifecycleObserver
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -146,7 +146,7 @@ class ETLRunner:
             installed = InstalledEntryPoints.read()
         engine = config.run_engine(spark)
         config.validate(engine)
-        resolved_environment = resolve_environment(environment)
+        resolved_environment = Environment.resolve(environment)
         resolved_obs_config = obs_config or ETLObservabilityConfig()
         observability = Observability.from_config(
             resolved_obs_config, environment=resolved_environment
@@ -307,7 +307,7 @@ class ETLRunner:
         """
         if installed is None:
             installed = InstalledEntryPoints.read()
-        resolved_environment = resolve_environment(environment)
+        resolved_environment = Environment.resolve(environment)
         context = _load_context(path, resolvers=resolvers, environment=resolved_environment)
         _log.debug(EtlEvent.YAML_LOADED, extra={EtlKey.URI: path})
         storage_config, obs_config = _parse_sections(context)

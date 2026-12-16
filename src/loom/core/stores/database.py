@@ -309,6 +309,37 @@ class DatabaseConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkno
             if (value := getattr(self, field)) is not None
         }
 
+    @classmethod
+    def load(
+        cls, ctx: ConfigContext, store: str, *, installed: InstalledEntryPoints | None = None
+    ) -> Self:
+        """Read and decode the relational section of the store *store* of *ctx*.
+
+        For a caller outside a composition; a composition decodes the store of
+        its own catalog with :meth:`~loom.core.stores.catalog.StoreSpec.decode`.
+
+        Args:
+            ctx: The application configuration.
+            store: Key of the store, declared under ``stores.<store>``.
+            installed: The entry points plugins resolve from; read from the environment when
+                omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
+                An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
+                store plugins and check sets are entry points too and are not added.
+                Each call without it reads the environment: a process that calls this
+                repeatedly, such as a warm Lambda, reads once and passes ``installed``.
+
+        Raises:
+            ConfigError: When the catalog does not load, the store is not
+                declared, its backend is not ``sqlalchemy``, or its section
+                fails :func:`decode_database_config`.
+        """
+        if installed is None:
+            installed = InstalledEntryPoints.read()
+        spec = StoreCatalog.from_config(ctx, installed=installed).require(
+            store, backend=SQLALCHEMY_BACKEND, purpose="a relational database"
+        )
+        return spec.decode(cls)
+
 
 def decode_database_config(data: Mapping[str, Any], *, path: str) -> DatabaseConfig:
     """Decode a resolved relational store mapping read from *path*.
@@ -328,37 +359,6 @@ def decode_database_config(data: Mapping[str, Any], *, path: str) -> DatabaseCon
     """
     reject_retired_keys(data, path, DatabaseConfig)
     return convert_section(dict(data), path, DatabaseConfig)
-
-
-def load_database_config(
-    ctx: ConfigContext, store: str, *, installed: InstalledEntryPoints | None = None
-) -> DatabaseConfig:
-    """Read and decode the relational section of the store *store* of *ctx*.
-
-    For a caller outside a composition; a composition decodes the store of
-    its own catalog with :meth:`~loom.core.stores.catalog.StoreSpec.decode`.
-
-    Args:
-        ctx: The application configuration.
-        store: Key of the store, declared under ``stores.<store>``.
-        installed: The entry points plugins resolve from; read from the environment when
-            omitted. Add entries with ``InstalledEntryPoints.read().with_entries(...)``.
-            An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
-            store plugins and check sets are entry points too and are not added.
-            Each call without it reads the environment: a process that calls this
-            repeatedly, such as a warm Lambda, reads once and passes ``installed``.
-
-    Raises:
-        ConfigError: When the catalog does not load, the store is not
-            declared, its backend is not ``sqlalchemy``, or its section
-            fails :func:`decode_database_config`.
-    """
-    if installed is None:
-        installed = InstalledEntryPoints.read()
-    spec = StoreCatalog.from_config(ctx, installed=installed).require(
-        store, backend=SQLALCHEMY_BACKEND, purpose="a relational database"
-    )
-    return spec.decode(DatabaseConfig)
 
 
 _T = TypeVar("_T")
@@ -389,6 +389,5 @@ __all__ = [
     "SchemaUser",
     "SchemaVersionTables",
     "decode_database_config",
-    "load_database_config",
     "require_schema_key",
 ]

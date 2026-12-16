@@ -34,8 +34,9 @@ from sqlalchemy.pool import NullPool
 
 from loom.core.authz import Decision, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.product import clear_authz_product, register_authz_product
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import Dsn
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.migrations import ENV_TEMPLATE_PATH, alembic_config
@@ -368,7 +369,7 @@ def create_store(
 
     async def create(server: StoreKey, product: ModuleType, schema: str) -> ScopedDatabase:
         database = await servers[server](schema)
-        store = store_of(product.MODELS[0])
+        store = make(ModelDeclaration, model=product.MODELS[0]).store
         application = application_for(product, database, tmp_path, schema=schema, store=store)
         await application.create_tables(database.migrator)
         return database

@@ -7,7 +7,7 @@ from typing import Final
 
 from loom.core.log_names import LogField, LogKey, ValueKind
 from loom.core.observability.diagnostic import ObservabilityEvent
-from loom.core.observability.event import EventKind, LifecycleEvent, Scope
+from loom.core.observability.event import EventKind, LifecycleEvent
 
 _log = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ class LogLifecycleObserver:
         Args:
             event: Lifecycle event to log.
         """
-        level = _level_of(event)
+        level = event.log_level()
         if not _log.isEnabledFor(level):
             return
         fields: dict[str, object] = {
@@ -66,16 +66,6 @@ class LogLifecycleObserver:
             fields[LogField.TRACE_ID] = event.trace_id
         fields |= {LifecycleKey.META.of(key): value for key, value in event.meta.items()}
         _log.log(level, _EVENTS[event.kind], extra=fields)
-
-
-def _level_of(event: LifecycleEvent) -> int:
-    if event.kind is EventKind.ERROR:
-        return logging.WARNING if event.scope is Scope.TRANSPORT else logging.ERROR
-    if event.scope is Scope.TRANSPORT:
-        return logging.DEBUG
-    if event.kind is EventKind.END or event.scope is Scope.PIPELINE:
-        return logging.INFO
-    return logging.DEBUG
 
 
 __all__ = ["LogLifecycleObserver"]

@@ -13,7 +13,6 @@ from loom.core.stores.database import (
     IsolationLevel,
     PoolConfig,
     decode_database_config,
-    load_database_config,
 )
 from loom.core.stores.profile import (
     LAMBDA_PROFILE,
@@ -174,13 +173,13 @@ class TestDatabaseConfig:
             {"stores": {"default": {"backend": "sqlalchemy", "url": _URL, "pool": {"size": 4}}}}
         )
 
-        assert load_database_config(ctx, DEFAULT_STORE).pool.size == 4
+        assert DatabaseConfig.load(ctx, DEFAULT_STORE).pool.size == 4
 
     def test_load_resolves_the_store_plugins_from_the_given_entry_points(self) -> None:
         ctx = ConfigContext.from_dict({"stores": {"default": {"backend": "sqlalchemy"}}})
 
         with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
-            load_database_config(ctx, DEFAULT_STORE, installed=NO_PLUGIN)
+            DatabaseConfig.load(ctx, DEFAULT_STORE, installed=NO_PLUGIN)
 
     def test_load_reports_retired_keys_from_the_context_too(self) -> None:
         ctx = ConfigContext.from_dict(
@@ -188,7 +187,7 @@ class TestDatabaseConfig:
         )
 
         with pytest.raises(ConfigError, match=r"stores\.default\.pool\.size"):
-            load_database_config(ctx, DEFAULT_STORE)
+            DatabaseConfig.load(ctx, DEFAULT_STORE)
 
 
 class TestIsolationLevel:

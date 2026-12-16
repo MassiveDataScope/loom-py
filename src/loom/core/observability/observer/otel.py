@@ -12,6 +12,7 @@ that owns one lexical scope covering both ends of a unit of work.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from importlib import import_module
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
@@ -36,6 +37,7 @@ from loom.core.plugins.optional import MissingExtraError
 if TYPE_CHECKING:
     from opentelemetry.sdk._logs import LoggerProvider
     from opentelemetry.sdk._logs.export import LogRecordExporter
+    from opentelemetry.sdk.trace.sampling import Sampler
 
 _OTEL_EXTRA: Final = "etl-otel"
 _ERR_MISSING_SDK = (
@@ -138,7 +140,7 @@ class OtelExport:
         except ImportError as exc:
             raise ImportError(_ERR_MISSING_SDK) from exc
 
-        from loom.core.observability.otel_ids import LoomMessageIdGenerator, build_sampler
+        from loom.core.observability.otel_ids import LoomMessageIdGenerator
 
         resource_attrs = {
             SERVICE_NAME: self.service_name,
@@ -147,7 +149,7 @@ class OtelExport:
         provider = TracerProvider(
             resource=Resource.create(resource_attrs),
             id_generator=LoomMessageIdGenerator(),
-            sampler=build_sampler(config),
+            sampler=self.sampler(),
         )
         provider.add_span_processor(
             BatchSpanProcessor(exporter, **reveal_for_driver(config.span_processor_kwargs))
@@ -202,7 +204,7 @@ class OtelExport:
 
         Like Loom's tracer provider, the logger provider is private to the handler and never
         installed globally. The handler is not attached to the root logger: pass it to
-        :func:`~loom.core.logger.install.configure_logging`, which attaches it.
+        :meth:`~loom.core.logger.settings.LogSettings.install`, which attaches it.
 
         Args:
             identity: The process the records come from; its service, version and environment
@@ -258,6 +260,35 @@ class OtelExport:
         if protocol == "grpc":
             kwargs["insecure"] = config.insecure
         return cast("LogRecordExporter", exporter_cls(**kwargs))
+
+    def sampler(self) -> Sampler:
+        """Build the sampler for Loom's own tracer provider.
+
+        The ratio samplers decide on the low bits of the trace id, and the trace id
+        is the message's — stable from the Kafka header through every node to the
+        terminal span and across services. The decision is therefore identical at
+        every hop: complete traces for a sampled subset, never partial traces for
+        all.
+
+        Returns:
+            The sampler named by ``config.sampler``.
+        """
+        from opentelemetry.sdk.trace.sampling import (
+            ALWAYS_OFF,
+            ALWAYS_ON,
+            ParentBased,
+            TraceIdRatioBased,
+        )
+
+        builders: dict[str, Callable[[float], Sampler]] = {
+            "always_on": lambda _: ALWAYS_ON,
+            "always_off": lambda _: ALWAYS_OFF,
+            "traceidratio": TraceIdRatioBased,
+            "parentbased_always_on": lambda _: ParentBased(ALWAYS_ON),
+            "parentbased_always_off": lambda _: ParentBased(ALWAYS_OFF),
+            "parentbased_traceidratio": lambda ratio: ParentBased(TraceIdRatioBased(ratio)),
+        }
+        return builders[self.config.sampler](self.config.sampler_ratio)
 
 
 class OtelLogHandler(logging.Handler):

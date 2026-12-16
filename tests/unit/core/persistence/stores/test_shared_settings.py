@@ -8,11 +8,12 @@ import pytest
 
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.model import BaseModel, ColumnField, Integer
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
     StoreCatalog,
-    store_of,
 )
+from loom.testing import make
 from tests.helpers.persistence import catalog_of
 
 _STORE: dict[str, Any] = {"backend": "sqlalchemy", "url": "sqlite+aiosqlite:///:memory:"}
@@ -43,8 +44,10 @@ class TestSharedSettings:
             __store__ = "settings"
             id: int = ColumnField(Integer, primary_key=True)
 
+        declaration = make(ModelDeclaration, model=AcmeSettingsRecord)
+
         with pytest.raises(ConfigError, match=r"'settings' is reserved"):
-            store_of(AcmeSettingsRecord)
+            _ = declaration.store
 
     def test_an_unknown_shared_setting_is_refused(self) -> None:
         with pytest.raises(ConfigError, match=r"stores\.settings\.pool is not a store setting"):

@@ -16,7 +16,6 @@ from loom.core.environment_variables import LAMBDA_FUNCTION_VARIABLE
 from loom.core.log_names import SubKey
 from loom.core.logger.formats import RecordFields
 from loom.core.logger.identity import LogIdentity
-from loom.core.logger.install import configure_logging
 from loom.core.logger.levels import QUIET_LIBRARIES
 from loom.core.logger.settings import LogSettings
 from loom.core.logger.subject import SubjectHasher
@@ -90,7 +89,7 @@ def configured(
         service_name=service_name,
         service_version=service_version,
     )
-    configure_logging(settings, identity, extra_handlers=extra_handlers, stream=stream)
+    settings.install(identity, extra_handlers=extra_handlers, stream=stream)
     return identity
 
 

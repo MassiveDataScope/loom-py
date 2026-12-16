@@ -16,10 +16,12 @@ closed instead of running as a partially decoded caller.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from typing import Any, NamedTuple
 
 from loom.core.identity.identity import Identity
+from loom.core.tracing import active_trace_id
 
 _SUBJECT = "subject"
 _ROLES = "roles"
@@ -137,6 +139,29 @@ class Delegation(NamedTuple):
         except OverflowError:
             return EXPIRED
         return deadline if math.isfinite(deadline) else EXPIRED
+
+    @contextmanager
+    def resumed(self, trace_id: str | None) -> Generator[Identity | None]:
+        """Act as this delegation's caller until its deadline, in *trace_id*, then restore both.
+
+        A caller with no deadline gets ``now + identity.max_delegation_seconds``.
+        A deadline already past refuses the execution.
+
+        Args:
+            trace_id: The dispatch's trace. An empty or absent value leaves the
+                current trace in place.
+
+        Yields:
+            The dispatcher, or ``None`` for a dispatch without a caller.
+        """
+        from loom.core.identity.context import reset_identity, set_identity
+
+        token = set_identity(self.caller, until=self.until)
+        try:
+            with active_trace_id(trace_id or None):
+                yield self.caller
+        finally:
+            reset_identity(token)
 
 
 NO_DELEGATION = Delegation(None, None)

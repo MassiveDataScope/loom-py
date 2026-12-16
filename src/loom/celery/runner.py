@@ -39,9 +39,9 @@ from loom.core.async_bridge import AsyncBridge
 from loom.core.errors import InvalidType, InvalidUse
 from loom.core.execution import ExecutionScope
 from loom.core.identity import Acting, Delegation, current_caller
-from loom.core.job.callback import CallbackOutcome, notify
+from loom.core.job.callback import CallbackOutcome
 from loom.core.job.config import JobSettings
-from loom.core.job.envelope import JobEnvelope, resumed_delegation
+from loom.core.job.envelope import JobEnvelope
 from loom.core.job.outcome import (
     Abandoned,
     Failed,
@@ -398,13 +398,12 @@ def _make_callback_task(
         exc_code: str | None,
     ) -> None:
         with (
-            resumed_delegation(Delegation.decoded(identity), trace_id),
+            Delegation.decoded(identity).resumed(trace_id),
             runtime.span(Scope.JOB, name, trace_id=trace_id, id=job_id, callback=outcome.value),
         ):
-            await notify(
+            await outcome.notify(
                 factory,
                 callback_type,
-                outcome,
                 **{**context, "job_id": job_id, **details(job_result, exc_type, exc_code)},
             )
 
@@ -429,7 +428,7 @@ def _make_callback_task(
             )
             return
         with (
-            resumed_delegation(Delegation.decoded(identity), trace_id),
+            Delegation.decoded(identity).resumed(trace_id),
             runtime.span(Scope.JOB, name, trace_id=trace_id, id=job_id, callback=outcome.value),
         ):
             arguments = {

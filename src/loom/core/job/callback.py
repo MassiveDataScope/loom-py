@@ -61,6 +61,7 @@ class JobCallback:
         """
 
 
+_NOTIFY_PARAMETERS = frozenset({"factory", "callback_type", "outcome"})
 _HOOK_ARGUMENTS = frozenset({"job_id", "result", "exc_type", "exc_code"})
 
 
@@ -81,6 +82,32 @@ class CallbackOutcome(StrEnum):
         """
         hook: Callable[..., Any] = getattr(callback, f"on_{self}")
         return hook
+
+    async def notify(
+        self, factory: UseCaseFactory, callback_type: type[Any], /, **arguments: Any
+    ) -> None:
+        """Run this outcome's callback in an execution as the acting caller.
+
+        With no caller, a constructor ``Caller()`` and a handle fail closed.
+
+        Args:
+            factory: Builds the callback with its dependencies.
+            callback_type: The :class:`JobCallback` class to build.
+            **arguments: The hook's keyword arguments: ``job_id``, then
+                ``result`` or ``exc_type`` and ``exc_code``, then the dispatch
+                payload.
+
+        Raises:
+            DelegationExpired: Past the caller's deadline.
+            TypeError: A forwarded keyword duplicates an invocation argument.
+        """
+        for name in arguments:
+            if name in _NOTIFY_PARAMETERS:
+                raise TypeError(f"notify() got multiple values for argument {name!r}")
+        with ExecutionScope(current_caller(), what=callback_type.__qualname__):
+            reply = self.hook(factory.build(callback_type))(**arguments)
+            if reply is not None and inspect.isawaitable(reply):
+                await reply
 
 
 class DispatchableCallbacks:
@@ -144,27 +171,3 @@ class _AnyCallbacks(DispatchableCallbacks):
 
 ANY_CALLBACKS = _AnyCallbacks()
 """The callbacks of a service built by hand: any class may be attached."""
-
-
-async def notify(
-    factory: UseCaseFactory, callback_type: type[Any], outcome: CallbackOutcome, **arguments: Any
-) -> None:
-    """Build *callback_type* and call its hook for *outcome* in one execution as the caller acting.
-
-    With no caller, a constructor ``Caller()`` and a handle fail closed.
-
-    Args:
-        factory: Builds the callback with its dependencies.
-        callback_type: The :class:`JobCallback` class to build.
-        outcome: How the job ended.
-        **arguments: The hook's keyword arguments: ``job_id``, then
-            ``result`` or ``exc_type`` and ``exc_code``, then the dispatch
-            payload.
-
-    Raises:
-        DelegationExpired: Past the caller's deadline.
-    """
-    with ExecutionScope(current_caller(), what=callback_type.__qualname__):
-        reply = outcome.hook(factory.build(callback_type))(**arguments)
-        if reply is not None and inspect.isawaitable(reply):
-            await reply
