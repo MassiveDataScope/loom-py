@@ -840,7 +840,7 @@ class TestElevationFrame:
         result = await executor.execute(AcmeElevating(), params={"value": "x"})  # type: ignore[arg-type]
 
         assert result == ["editor"]
-        assert sink.set == ["editor"]
+        assert sink.flagged == ["editor"]
         assert ElevationFrame.active_scopes() == frozenset()
 
     async def test_without_a_sink_the_frame_still_exists_and_elevation_waits_for_the_provider(

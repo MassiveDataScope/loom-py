@@ -41,8 +41,8 @@ class FakeSink:
     """
 
     is_open: bool = False
-    set: list[str] = field(default_factory=list)
-    cleared: list[frozenset[str]] = field(default_factory=list)
+    flagged: list[str] = field(default_factory=list)
+    cleared_batches: list[frozenset[str]] = field(default_factory=list)
     fail_on_set: bool = False
     set_gate: asyncio.Event | None = None
     """``set_flag``'s statement finishes only once the gate opens."""
@@ -51,7 +51,7 @@ class FakeSink:
     refuse_clear: bool = False
     """``clear_flags`` raises when called, as a sink refused by the scope checkpoint does."""
     fail_on_invalidate: bool = False
-    invalidated: int = 0
+    invalidation_count: int = 0
 
     def in_transaction(self, scopes: frozenset[str]) -> bool:
         del scopes
@@ -60,7 +60,7 @@ class FakeSink:
     def set_flag(self, scope: str) -> Awaitable[object]:
         if self.fail_on_set:
             return _refused()
-        self.set.append(scope)
+        self.flagged.append(scope)
         return _done() if self.set_gate is None else _after(self.set_gate)
 
     def clear_flags(self, scopes: frozenset[str]) -> Awaitable[object]:
@@ -68,19 +68,19 @@ class FakeSink:
             raise RuntimeError("refused before any statement")
         if self.clear_raises is not None:
             return _refused(self.clear_raises)
-        self.cleared.append(scopes)
+        self.cleared_batches.append(scopes)
         return _done()
 
     def invalidate(self, scopes: frozenset[str], cause: BaseException) -> Awaitable[object]:
         del scopes, cause
-        self.invalidated += 1
+        self.invalidation_count += 1
         return _refused() if self.fail_on_invalidate else _done()
 
     async def elevations_through(self, executor: UseCaseExecutor) -> list[str]:
         """Return the scopes flagged while the executor runs an elevating execution."""
         self.is_open = True
         await executor.execute(ElevatesEditor())
-        return self.set
+        return self.flagged
 
 
 class ElevatesEditor(UseCase[Any, None]):

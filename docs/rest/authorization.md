@@ -65,8 +65,9 @@ CATALOG = RoleCatalog(
     [
         Role("viewer", {READ}),
         Role("operator", {READ, RUN}),
-        Role("admin", {READ, RUN, MANAGE, EDIT_ANY}),
+        Role("admin", {READ, RUN, MANAGE}),
         Role("helpdesk", {READ, MANAGE}),
+        Role("supervisor", {READ, EDIT_ANY}),
     ],
 )
 ```
@@ -188,7 +189,7 @@ extends. {meth}`~loom.core.authz.RoleCatalog.from_specs` flattens the extensions
 ```python
 from loom.core.authz import RoleCatalog, RoleSpec
 
-CATALOG = RoleCatalog.from_specs(
+SPEC_CATALOG = RoleCatalog.from_specs(
     [READ, RUN, MANAGE],
     {
         "viewer": RoleSpec(permissions=frozenset({"catalog.read"})),
@@ -336,7 +337,7 @@ elevable scope: callers read every row within the boundary but modify only their
 When the product's authorizer allows more, for example an administrator editing other
 users' rows, {func}`~loom.stores.sqlalchemy.rls.elevate` turns that decision,
 and only that decision, into the session flag `loom.scope.<scope>.any` for the rest of
-the current execution. In this example, `grants` contains an `admin` grant covering
+the current execution. In this example, `grants` contains a `supervisor` grant covering
 `account_id`, and the executor has opened a frame for the use case.
 
 ```python

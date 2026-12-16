@@ -371,7 +371,7 @@ class TestNestedElevation:
 
         inner, after = await executor.execute(Parent(body))
 
-        assert (inner, after, sink.cleared) == ({"editor"}, frozenset(), [{"editor"}])
+        assert (inner, after, sink.cleared_batches) == ({"editor"}, frozenset(), [{"editor"}])
 
     @pytest.mark.parametrize("nested", [True, False], ids=["nested", "top-level"])
     async def test_a_read_only_execution_cannot_elevate(
@@ -383,4 +383,4 @@ class TestNestedElevation:
         with pytest.raises(ReadOnlyElevation, match="'editor'"):
             await executor.execute(run)
 
-        assert sink.set == []
+        assert sink.flagged == []

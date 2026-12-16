@@ -85,13 +85,13 @@ class TestElevationFrame:
         sink = make(FakeSink, is_open=False)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             await self._elevate()
-        assert sink.set == []
+        assert sink.flagged == []
 
     async def test_with_an_open_transaction_the_flag_is_set_immediately(self) -> None:
         sink = make(FakeSink, is_open=True)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             await self._elevate()
-        assert sink.set == ["editor"]
+        assert sink.flagged == ["editor"]
 
     async def test_a_failing_sink_invalidates_leaves_the_scope_unelevated_and_re_raises(
         self,
@@ -101,13 +101,13 @@ class TestElevationFrame:
             with pytest.raises(RuntimeError, match="database says no"):
                 await self._elevate()
             assert ElevationFrame.active_scopes() == frozenset()
-        assert sink.invalidated == 1
+        assert sink.invalidation_count == 1
 
     async def test_a_cancellation_once_the_flag_was_sent_invalidates_the_session(self) -> None:
         sink = make(FakeSink, is_open=True, set_gate=asyncio.Event())
         assert sink.set_gate is not None
         task = asyncio.create_task(self._nested_elevation(sink))
-        while not sink.set:
+        while not sink.flagged:
             await asyncio.sleep(0)
         task.cancel()
         await asyncio.sleep(0)
@@ -115,7 +115,7 @@ class TestElevationFrame:
 
         with pytest.raises(asyncio.CancelledError):
             await task
-        assert (sink.invalidated, sink.cleared) == (1, [])
+        assert (sink.invalidation_count, sink.cleared_batches) == (1, [])
 
     async def test_a_clearing_interrupted_by_a_base_exception_invalidates_the_session(self) -> None:
         sink = make(FakeSink, is_open=True, clear_raises=ElevationInterrupt())
@@ -123,7 +123,7 @@ class TestElevationFrame:
         with pytest.raises(ElevationInterrupt):
             await self._nested_elevation(sink)
 
-        assert sink.invalidated == 1
+        assert sink.invalidation_count == 1
 
     async def test_a_denied_decision_cannot_elevate(self) -> None:
         sink = make(FakeSink)
@@ -176,7 +176,7 @@ class TestElevationFrame:
             async with ElevationFrame.open(owns_transaction=False, sink=sink):
                 await self._elevate(scope="second")
             assert ElevationFrame.active_scopes() == frozenset({"editor"})
-        assert sink.cleared == [frozenset({"second"})]
+        assert sink.cleared_batches == [frozenset({"second"})]
 
     async def test_a_nested_frame_elevating_an_already_elevated_scope_does_not_downgrade_it(
         self,
@@ -187,13 +187,13 @@ class TestElevationFrame:
             async with ElevationFrame.open(owns_transaction=False, sink=sink):
                 await self._elevate()
             assert ElevationFrame.active_scopes() == frozenset({"editor"})
-        assert sink.cleared == []
+        assert sink.cleared_batches == []
 
     async def test_an_owning_frame_never_clears_flags_the_commit_ends_them(self) -> None:
         sink = make(FakeSink, is_open=True)
         async with ElevationFrame.open(owns_transaction=True, sink=sink):
             await self._elevate()
-        assert sink.cleared == []
+        assert sink.cleared_batches == []
 
     async def test_a_task_spawned_inside_the_frame_loses_elevation_when_the_frame_closes(
         self,
@@ -233,7 +233,7 @@ class TestElevationFrame:
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert ElevationFrame.active_scopes() == frozenset()
-        assert (sink.cleared, sink.invalidated) == ([frozenset({"editor"})], 0)
+        assert (sink.cleared_batches, sink.invalidation_count) == ([frozenset({"editor"})], 0)
 
     async def _nested_elevation(
         self, sink: FakeSink, elevated: asyncio.Event | None = None
@@ -264,7 +264,7 @@ class TestElevationFrame:
         with pytest.raises(RuntimeError, match=message):
             await self._nested_elevation(sink)
 
-        assert sink.invalidated == 1
+        assert sink.invalidation_count == 1
 
     async def test_a_failed_invalidation_after_a_failed_clear_is_raised_and_logged(
         self,
@@ -305,7 +305,7 @@ class TestElevationFrame:
 
         with pytest.raises(RuntimeError, match="database says no"):
             await task
-        assert sink.invalidated == 1
+        assert sink.invalidation_count == 1
 
     async def test_elevate_outside_an_execution_raises_invalid_use_even_without_a_product(
         self,
