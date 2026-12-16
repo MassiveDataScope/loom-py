@@ -466,17 +466,21 @@ class AuditLog:
         return None if covered is None else int(covered)
 
     async def state(self, guard: str) -> AuditState:
-        """Read the audit log's relations, registry, partition coverage and expired partitions."""
+        """Read the audit state, or return an empty state for an older guard.
+
+        Raises:
+            InvalidUse: When the guard supports audit and no schema was supplied.
+        """
         from loom.stores.sqlalchemy.rls.audit_verify import AuditState
 
         if not (await self.connection.execute(_AUDIT_SUPPORTED, {"guard": guard})).scalar():
             return AuditState()
-        in_schema = {_SCHEMA_PARAM: self.schema}
+        in_schema = {_SCHEMA_PARAM: self._named_schema}
         relations = list(await self.connection.execute(_AUDIT_RELATIONS, in_schema))
         registry = await self.connection.execute(_AUDIT_REGISTRY, in_schema)
         expired = await self.connection.execute(_EXPIRED)
         return AuditState(
-            supported=True,
+            is_supported=True,
             relations=frozenset(str(row.relname) for row in relations),
             sequences=frozenset(str(row.relname) for row in relations if row.relkind == "S"),
             registry={str(row.relname): frozenset(row.excluded or ()) for row in registry},
@@ -485,17 +489,15 @@ class AuditLog:
         )
 
     async def shape_findings(self) -> list[Finding]:
-        """The audit log's columns, constraints and indexes are the pinned ones."""
-        parameters = {_SCHEMA_PARAM: self.schema}
-        shape = await self.connection.execute(_AUDIT_SHAPE, parameters)
-        lines = [str(row.line) for row in shape]
+        """Compare the audit log's columns, constraints and indexes with the pinned shape.
+
+        Raises:
+            InvalidUse: When no schema was supplied.
+        """
+        parameters = {_SCHEMA_PARAM: self._named_schema}
+        lines = [str(row.line) for row in await self.connection.execute(_AUDIT_SHAPE, parameters)]
         return [
-            Finding(
-                AUDIT_LOG,
-                problem.check,
-                f"{problem.subject}: {problem.expected}",
-                f"{problem.subject}: {problem.actual}",
-            )
+            Finding.from_problem(problem, table=AUDIT_LOG)
             for problem in audit_shape_problems(lines)
         ]
 
@@ -530,7 +532,7 @@ class AuditLog:
 
     @property
     def _named_schema(self) -> str:
-        """The schema the startup reads name; they never fall back to ``current_schema()``.
+        """The explicit schema required by catalog checks.
 
         Raises:
             InvalidUse: When the log was built without ``schema``.
