@@ -207,7 +207,7 @@ class FromTable:
         """Return a new ``FromTable`` with the given predicates added.
 
         Args:
-            *predicates: One or more :data:`~loom.etl.declarative.expr.ExprNode`
+            *predicates: One or more :data:`~loom.core.expr.nodes.ExprNode`
                 expressions built with the column / param operator DSL.
 
         Returns:

@@ -1,6 +1,6 @@
 """Predicate AST → Polars expression converter.
 
-Translates a :data:`~loom.etl.declarative.expr._predicate.ExprNode` tree into a
+Translates a :data:`~loom.core.expr.nodes.ExprNode` tree into a
 ``polars.Expr`` so it can be passed to ``LazyFrame.filter()``.
 
 Polars' lazy optimizer then pushes the filter into the PyArrow dataset

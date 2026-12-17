@@ -1,6 +1,6 @@
 """SQL rendering of a predicate AST, and the partition predicate both engines share.
 
-One predicate AST (`declarative/expr/_predicate.py`) renders to a SQL string
+One predicate AST (`loom.core.expr.nodes`) renders to a SQL string
 (`predicate_to_sql`). Distinct partition rows render to a SQL predicate
 (`partition_predicate`), and so do the partition values a run's params name
 (`partition_values_predicate`).

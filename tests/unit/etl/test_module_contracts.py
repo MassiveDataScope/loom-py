@@ -10,6 +10,8 @@ from types import ModuleType
 
 import pytest
 
+from loom.core.expr.nodes import EqExpr
+
 
 def _reload_module(name: str) -> ModuleType:
     return importlib.reload(importlib.import_module(name))
@@ -97,14 +99,12 @@ class TestReloadedModuleUsage:
         modules = _reload_modules(
             "loom.etl.compiler._errors",
             "loom.etl.declarative.target",
-            "loom.etl.declarative.expr._predicate",
             "loom.etl.declarative.expr._predicate_dialect",
             "loom.etl.engines._predicate",
         )
 
         compiler_errors = modules["loom.etl.compiler._errors"]
         target_variants = modules["loom.etl.declarative.target"]
-        predicate_nodes = modules["loom.etl.declarative.expr._predicate"]
         predicate_dialect = modules["loom.etl.declarative.expr._predicate_dialect"]
         predicate_utils = modules["loom.etl.engines._predicate"]
 
@@ -154,7 +154,7 @@ class TestReloadedModuleUsage:
             def not_(self, operand: str) -> str:
                 return f"(not {operand})"
 
-        node = predicate_nodes.EqExpr(left=1, right=1)
+        node = EqExpr(left=1, right=1)
         rendered = predicate_dialect.fold_predicate(node, object(), _Dialect())
         assert rendered == "lit:1=lit:1"
         assert callable(predicate_utils.predicate_to_sql)
