@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TypeAlias
+from typing import TYPE_CHECKING, TypeAlias
 
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.routing import LogicalRef
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.schema import ModelTable
+
+if TYPE_CHECKING:
+    from loom.etl.declarative.expr._params import ParamExpr
 
 TableDeclaration: TypeAlias = str | LogicalRef | TableRef | type[BaseModel]
 """What a builder accepts to name a table: a reference, or a model that names its own."""
@@ -67,3 +70,8 @@ class ModelBoundSpec:
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
         """The model columns this spec names, by the argument that names them."""
         return {}
+
+    @property
+    def declared_params(self) -> tuple[ParamExpr, ...]:
+        """The run parameter references this spec names."""
+        return ()
