@@ -3,23 +3,28 @@
 from __future__ import annotations
 
 import hmac
+import json
 import logging
+import shlex
 import traceback
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import Any, TextIO, TypeVar
+from dataclasses import dataclass
+from typing import Any, TextIO, TypedDict, TypeVar
 
 import pytest
+from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
 
 from loom.core.environment import Environment
 from loom.core.environment_variables import LAMBDA_FUNCTION_VARIABLE
-from loom.core.log_names import SubKey
+from loom.core.log_names import LogField, SubKey
 from loom.core.logger.formats import RecordFields
 from loom.core.logger.identity import LogIdentity
-from loom.core.logger.levels import QUIET_LIBRARIES
-from loom.core.logger.settings import LogSettings
+from loom.core.logger.levels import QUIET_LIBRARIES, LogLevel
+from loom.core.logger.settings import LogFormatName, LogSettings
 from loom.core.logger.subject import SubjectHasher
 from loom.core.model.redaction import Secret
+from loom.core.observability.observer.otel import OtelLogHandler
 from loom.testing import make
 
 ErrorT = TypeVar("ErrorT", bound=BaseException)
@@ -157,6 +162,9 @@ class LambdaLoggerHandler(CapturingHandler):
         self.frames.append(getattr(record, "_frame_type", None))
         super().emit(record)
 
+    def read(self) -> str:
+        return "".join(self.lines)
+
 
 @pytest.fixture
 def runtime_handler(monkeypatch: pytest.MonkeyPatch) -> LambdaLoggerHandler:
@@ -292,3 +300,48 @@ __all__ = [
     "raised",
     "root_logger_kept",
 ]
+
+
+class _AcceptanceService(TypedDict):
+    service_name: str
+    service_version: str
+
+
+APP: _AcceptanceService = {"service_name": "billing", "service_version": "2.4.0"}
+JSON_SETTINGS = make(LogSettings, format=LogFormatName.JSON, level=LogLevel.INFO)
+TEXT_SETTINGS = make(LogSettings, format=LogFormatName.TEXT, level=LogLevel.INFO)
+LAMBDA_SETTINGS = make(LogSettings, format=LogFormatName.LAMBDA, level=LogLevel.INFO)
+
+
+def logfmt_fields(line: str) -> dict[str, object]:
+    """The ``key=value`` tokens of a text line after its time, level, logger and message."""
+    return dict(token.split("=", 1) for token in shlex.split(line)[4:])
+
+
+@dataclass(frozen=True, slots=True)
+class Output:
+    """Text and structured fields captured from one logging destination."""
+
+    read: Callable[[], str]
+    parse: Callable[[str], dict[str, object]] = json.loads
+
+    def read_fields(self) -> str:
+        if self.parse is logfmt_fields:
+            return "\n".join(
+                line for line in self.read().splitlines() if not line.startswith("  | ")
+            )
+        entries = [json.loads(line) for line in self.read().splitlines() if line.strip()]
+        for entry in entries:
+            entry.pop(LogField.EXCEPTION_STACKTRACE, None)
+        return "\n".join(json.dumps(entry) for entry in entries)
+
+    def fields(self) -> dict[str, object]:
+        return self.parse(self.read_fields().splitlines()[-1])
+
+
+@dataclass(frozen=True, slots=True)
+class CapturedOtelLogs:
+    """The export of the test: its handler and what it exported."""
+
+    handler: OtelLogHandler
+    exporter: InMemoryLogRecordExporter

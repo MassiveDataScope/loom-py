@@ -38,6 +38,7 @@ class TestMaintenanceFlow:
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
+        maintenance_config: MagicMock,
     ) -> None:
         events: list[str] = []
         storage_config = MagicMock()
@@ -50,11 +51,12 @@ class TestMaintenanceFlow:
             side_effect=lambda config, **_kw: events.append("configure") or runtime
         )
 
-        monkeypatch.setattr(
-            _maintenance, "_load_context", lambda path, **_kw: events.append("load")
+        maintenance_config.return_value.parse_sections.return_value = (
+            storage_config,
+            observability_config,
         )
-        monkeypatch.setattr(
-            _maintenance, "_parse_sections", lambda context: (storage_config, observability_config)
+        maintenance_config.side_effect = lambda *a, **k: (
+            events.append("load") or maintenance_config.return_value
         )
         monkeypatch.setattr(_maintenance.Observability, "from_config", configure)
         monkeypatch.setattr(_maintenance.MaintenanceRunner, "from_config", lambda config: runner)
@@ -71,6 +73,7 @@ class TestMaintenanceFlow:
         self,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
+        maintenance_config: MagicMock,
     ) -> None:
         span_events: list[str] = []
         report = MaintenanceReport(
@@ -89,10 +92,6 @@ class TestMaintenanceFlow:
                 raise
 
         runtime.span.side_effect = record_span
-        monkeypatch.setattr(_maintenance, "_load_context", lambda path, **_kw: MagicMock())
-        monkeypatch.setattr(
-            _maintenance, "_parse_sections", lambda context: (MagicMock(), MagicMock())
-        )
         monkeypatch.setattr(
             _maintenance.Observability,
             "from_config",

@@ -38,11 +38,8 @@ class TestLogSettings:
             msgspec.convert({"renderer": "console"}, LogSettings)
 
 
+@pytest.mark.usefixtures("outside_lambda")
 class TestFormatFor:
-    @pytest.fixture(autouse=True)
-    def _outside_lambda(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv(_LAMBDA, raising=False)
-
     @pytest.mark.parametrize(
         ("environment", "expected"),
         [
@@ -51,6 +48,7 @@ class TestFormatFor:
             (Environment.DEVELOPMENT, "text"),
             (Environment.TEST, "text"),
         ],
+        ids=["production-json", "staging-json", "development-text", "test-text"],
     )
     def test_the_environment_picks_json_or_text(
         self, environment: Environment, expected: str

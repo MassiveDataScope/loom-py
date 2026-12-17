@@ -15,7 +15,7 @@ from celery.contrib.testing.worker import start_worker  # type: ignore[import-un
 from celery.exceptions import Ignore, Reject  # type: ignore[import-untyped]
 from celery.result import AsyncResult  # type: ignore[import-untyped]
 
-from loom.celery.runner import _CeleryProcessBridge, _WorkerTasks
+from loom.celery.runner import _CeleryProcessBridge
 from loom.core.job.callback import CallbackOutcome
 from loom.core.job.config import JobConfig, JobOptions, JobSettings, RetryConfig
 from loom.core.job.job import Job
@@ -85,28 +85,18 @@ class Workbench:
         if max_attempts is not None:
             config = make(JobConfig, retry=make(RetryConfig, max_attempts=max_attempts))
             settings = make(JobSettings, jobs={job_type: JobOptions.resolve(job_type, config)})
-        task = self._registered_tasks(runtime or self._runtime, settings).register_job(job_type)
+        task = self.kernel.worker_tasks(self.app, runtime or self._runtime, settings).register_job(
+            job_type
+        )
         self.tasks[job_type] = task
         return task
 
     def callback_tasks(self, callback_type: type[Any]) -> None:
         """Register the tasks running *callback_type*'s ``on_success`` and ``on_failure``."""
         self.kernel.factory.register(callback_type)
-        tasks = self._registered_tasks(self._runtime, make(JobSettings))
+        tasks = self.kernel.worker_tasks(self.app, self._runtime)
         for outcome in CallbackOutcome:
             tasks.register_callback(callback_type, outcome)
-
-    def _registered_tasks(
-        self, bridge: _CeleryProcessBridge, settings: JobSettings
-    ) -> _WorkerTasks:
-        return make(
-            _WorkerTasks,
-            celery_app=self.app,
-            factory=self.kernel.factory,
-            executor=self.kernel.executor,
-            bridge=bridge,
-            settings=settings,
-        )
 
     @contextmanager
     def worker(self) -> Generator[None]:

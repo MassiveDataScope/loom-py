@@ -39,7 +39,7 @@ from loom.etl.ports.contracts import (
 )
 from loom.etl.runner._agents import UnservedAgents
 from loom.etl.runner._engines import EtlEngines
-from loom.etl.runner.config_loader import _load_context, _parse_sections, config_dir
+from loom.etl.runner.config_loader import ETLConfig, config_dir
 from loom.etl.storage._config import (
     StorageConfig,
     StorageEngine,
@@ -308,9 +308,10 @@ class ETLRunner:
         if installed is None:
             installed = InstalledEntryPoints.read()
         resolved_environment = Environment.resolve(environment)
-        context = _load_context(path, resolvers=resolvers, environment=resolved_environment)
+        config = ETLConfig.from_yaml(path, resolvers=resolvers, environment=resolved_environment)
+        context = config.context
         _log.debug(EtlEvent.YAML_LOADED, extra={EtlKey.URI: path})
-        storage_config, obs_config = _parse_sections(context)
+        storage_config, obs_config = config.parse_sections()
         engine = storage_config.run_engine(spark)
         storage_config.validate(engine)
         observability = Observability.from_config(obs_config, environment=resolved_environment)

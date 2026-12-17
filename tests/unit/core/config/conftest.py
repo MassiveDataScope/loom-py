@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from omegaconf import OmegaConf
 
+from loom.core.config import ConfigContext
+from loom.core.stores.profile import SERVER_PROFILE
+from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
+from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.call_counts import CallCounter
+from tests.helpers.persistence import build_backend
 from tests.unit.core.config.doubles import YamlTree
+
+if TYPE_CHECKING:
+    from tests.unit.core.config.test_aws_section import _Built
 
 
 @pytest.fixture(autouse=True)
@@ -84,3 +93,16 @@ def diamond_reads(
         "/cfg/common.yaml",
         CallCounter(memfs.open.__code__, argument="path"),
     )
+
+
+@pytest.fixture
+def store(island: FakeAwsIsland) -> Callable[[dict[str, Any]], _Built]:
+    """Build the dynamodb store of a configuration and report what it asked the island for."""
+
+    from tests.unit.core.config.test_aws_section import _Built
+
+    def build(config: dict[str, Any]) -> _Built:
+        build_backend(DynamoDBStorePlugin(), ConfigContext.from_dict(config), (), SERVER_PROFILE)
+        return _Built(island)
+
+    return build

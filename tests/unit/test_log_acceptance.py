@@ -14,36 +14,33 @@ from __future__ import annotations
 import io
 import json
 import logging
-import shlex
-from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 import pytest
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from loom.core.config.observability import OtelConfig
-from loom.core.environment import Environment
 from loom.core.environment_variables import LAMBDA_LOG_FORMAT_VARIABLE
 from loom.core.errors.base import DomainError
 from loom.core.errors.codes import ErrorCode
 from loom.core.log_names import LogField
 from loom.core.logger import log_context
 from loom.core.logger.formats import JsonFormatter
-from loom.core.logger.identity import LogIdentity
-from loom.core.logger.install import HANDLER_NAME
-from loom.core.logger.levels import LogLevel
-from loom.core.logger.settings import LogFormatName, LogSettings
 from loom.core.model.redaction import MASK, Dsn, RedactedMap, Secret
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
-from loom.core.observability.observer.log import LogLifecycleObserver
-from loom.core.observability.observer.otel import OtelExport, OtelLogHandler
 from loom.core.tracing.context import active_trace_id
 from loom.testing import make
-from tests.helpers.loggers import LambdaLoggerHandler, configured, raised
+from tests.helpers.loggers import (
+    APP,
+    JSON_SETTINGS,
+    LAMBDA_SETTINGS,
+    CapturedOtelLogs,
+    LambdaLoggerHandler,
+    Output,
+    configured,
+    raised,
+)
 
 CANARY = "CANARY-ROW-VALUE-4711"
 """Data a driver puts in an exception message: it must not become a field loom writes."""
@@ -56,11 +53,6 @@ _LOGGER = logging.getLogger("acceptance")
 
 pytestmark = pytest.mark.filterwarnings("error::DeprecationWarning")
 
-_APP = {"service_name": "billing", "service_version": "2.4.0"}
-_JSON = make(LogSettings, format=LogFormatName.JSON, level=LogLevel.INFO)
-_TEXT = make(LogSettings, format=LogFormatName.TEXT, level=LogLevel.INFO)
-_LAMBDA = make(LogSettings, format=LogFormatName.LAMBDA, level=LogLevel.INFO)
-
 
 @dataclass(frozen=True, slots=True)
 class _Card:
@@ -72,148 +64,14 @@ def _failure() -> DomainError:
     return raised(DomainError(f"row {CANARY} rejected", code=ErrorCode.NOT_FOUND))
 
 
-def _logfmt_fields(line: str) -> dict[str, object]:
-    """The ``key=value`` tokens of a text line after its time, level, logger and message."""
-    return dict(token.split("=", 1) for token in shlex.split(line)[4:])
-
-
-@dataclass(frozen=True, slots=True)
-class Output:
-    """One place loom's records end up.
-
-    Attributes:
-        read: Everything written so far.
-        read_fields: The same without the traceback, which is the standard
-            one and may quote the messages of a chain.
-        parse: Reads the fields back from one line of ``read_fields``.
-    """
-
-    read: Callable[[], str]
-    read_fields: Callable[[], str]
-    parse: Callable[[str], dict[str, object]] = json.loads
-
-    def fields(self) -> dict[str, object]:
-        """The fields of the last record, parsed back from the output."""
-        return self.parse(self.read_fields().splitlines()[-1])
-
-
-def _json_fields(text: str) -> str:
-    entries = [json.loads(line) for line in text.splitlines() if line.strip()]
-    return "\n".join(
-        json.dumps({k: v for k, v in entry.items() if k != LogField.EXCEPTION_STACKTRACE})
-        for entry in entries
-    )
-
-
-def _text_fields(text: str) -> str:
-    return "\n".join(line for line in text.splitlines() if not line.startswith("  | "))
-
-
-def _loom_stream() -> io.StringIO:
-    """Point loom's stdout handler at a buffer the test reads."""
-    stream = io.StringIO()
-    (handler,) = [h for h in logging.getLogger().handlers if h.get_name() == HANDLER_NAME]
-    assert isinstance(handler, logging.StreamHandler)
-    handler.setStream(stream)
-    return stream
-
-
-@pytest.fixture
-def stdout_json() -> Output:
-    configured(_JSON, **_APP)
-    stream = _loom_stream()
-    return Output(stream.getvalue, lambda: _json_fields(stream.getvalue()))
-
-
-@pytest.fixture
-def stdout_text() -> Output:
-    configured(_TEXT, environment=Environment.DEVELOPMENT, **_APP)
-    stream = _loom_stream()
-    return Output(stream.getvalue, lambda: _text_fields(stream.getvalue()), _logfmt_fields)
-
-
-def _lambda_output(runtime_handler: LambdaLoggerHandler) -> Output:
-    configured(_LAMBDA, **_APP)
-
-    def read() -> str:
-        return "".join(runtime_handler.lines)
-
-    return Output(read, lambda: _json_fields(read()))
-
-
-@pytest.fixture
-def lambda_text(runtime_handler: LambdaLoggerHandler, monkeypatch: pytest.MonkeyPatch) -> Output:
-    monkeypatch.setenv(LAMBDA_LOG_FORMAT_VARIABLE, "Text")
-    return _lambda_output(runtime_handler)
-
-
-@pytest.fixture
-def lambda_json(runtime_handler: LambdaLoggerHandler, monkeypatch: pytest.MonkeyPatch) -> Output:
-    monkeypatch.setenv(LAMBDA_LOG_FORMAT_VARIABLE, "JSON")
-    return _lambda_output(runtime_handler)
-
-
-@dataclass(frozen=True, slots=True)
-class CapturedOtelLogs:
-    """The export of the test: its handler and what it exported."""
-
-    handler: OtelLogHandler
-    exporter: InMemoryLogRecordExporter
-
-
-@pytest.fixture
-def otel_handler() -> Iterator[CapturedOtelLogs]:
-    exporter = InMemoryLogRecordExporter()
-    identity = make(LogIdentity, environment=Environment.PRODUCTION, **_APP)
-    handler = OtelExport(
-        make(OtelConfig, endpoint=None), service_name=_APP["service_name"]
-    ).build_log_export(
-        identity,
-        exporter=exporter,
-    )
-    yield make(CapturedOtelLogs, handler=handler, exporter=exporter)
-    logging.getLogger().removeHandler(handler)
-    handler.close()
-
-
-@pytest.fixture
-def otel_export(otel_handler: CapturedOtelLogs) -> Output:
-    configured(_JSON, extra_handlers=[otel_handler.handler], **_APP)
-    _loom_stream()
-    exporter = otel_handler.exporter
-
-    def attributes(*, with_stack: bool) -> str:
-        otel_handler.handler.flush()
-        return "\n".join(
-            json.dumps(
-                {
-                    **item.resource.attributes,
-                    **{
-                        k: v
-                        for k, v in dict(item.log_record.attributes or {}).items()
-                        if with_stack or k != LogField.EXCEPTION_STACKTRACE
-                    },
-                },
-                default=str,
-            )
-            for item in exporter.get_finished_logs()
-        )
-
-    return Output(lambda: attributes(with_stack=True), lambda: attributes(with_stack=False))
-
-
-OUTPUTS = ("stdout_json", "stdout_text", "lambda_text", "lambda_json", "otel_export")
-
-
-@pytest.fixture
-def output(request: pytest.FixtureRequest) -> Output:
-    return request.getfixturevalue(request.param)
+OUTPUT_NAMES = ("stdout_json", "stdout_text", "lambda_text", "lambda_json", "otel_export")
+OUTPUTS = pytest.mark.parametrize("output", OUTPUT_NAMES, ids=OUTPUT_NAMES, indirect=True)
 
 
 class TestFieldsSurvive:
     """Requirement 1: a record's fields reach every output."""
 
-    @pytest.mark.parametrize("output", OUTPUTS, indirect=True)
+    @OUTPUTS
     def test_a_field_reaches_the_output(self, output: Output) -> None:
         _LOGGER.info("order_accepted", extra={LogField.ATTEMPT: 3})
 
@@ -223,7 +81,7 @@ class TestFieldsSurvive:
 class TestContextDerivedAtWrite:
     """Requirement 4: every output derives the context, trace and identity itself."""
 
-    @pytest.mark.parametrize("output", OUTPUTS, indirect=True)
+    @OUTPUTS
     def test_a_record_carries_the_running_context_the_trace_and_the_identity(
         self, output: Output
     ) -> None:
@@ -242,7 +100,7 @@ class TestContextDerivedAtWrite:
     def test_reconfiguring_twice_does_not_duplicate_the_export(
         self, otel_export: Output, otel_handler: CapturedOtelLogs
     ) -> None:
-        configured(_JSON, extra_handlers=[otel_handler.handler], **_APP)
+        configured(JSON_SETTINGS, extra_handlers=[otel_handler.handler], **APP)
 
         _LOGGER.info("order_accepted")
 
@@ -253,7 +111,7 @@ class TestContextDerivedAtWrite:
 class TestValuesRendered:
     """Requirement 1: a value reaches every output rendered, a secret from any carrier none."""
 
-    @pytest.mark.parametrize("output", OUTPUTS, indirect=True)
+    @OUTPUTS
     @pytest.mark.parametrize(
         ("secret", "shown"),
         [
@@ -272,7 +130,7 @@ class TestValuesRendered:
         assert output.fields()[LogField.ATTEMPT] == shown
         assert CANARY not in output.read()
 
-    @pytest.mark.parametrize("output", OUTPUTS, indirect=True)
+    @OUTPUTS
     def test_an_object_is_its_type_name_never_its_repr(self, output: Output) -> None:
         _LOGGER.info("order_accepted", extra={LogField.ATTEMPT: make(_Card, number=CANARY)})
 
@@ -329,8 +187,7 @@ class TestDeveloperHandlers:
         before.setFormatter(attempt_repr)
         after.setFormatter(attempt_repr)
         logging.getLogger().addHandler(before)
-        configured(_JSON)
-        _loom_stream()
+        configured(JSON_SETTINGS, stream=io.StringIO())
         logging.getLogger().addHandler(after)
 
         _LOGGER.info("order_accepted", extra={LogField.ATTEMPT: card})
@@ -357,7 +214,7 @@ class TestJsonFormatterAlone:
 class TestFailureIdentity:
     """Requirement 2: a failure's type and code are written."""
 
-    @pytest.mark.parametrize("output", OUTPUTS, indirect=True)
+    @OUTPUTS
     def test_the_type_and_the_code_of_a_loom_error_are_written(self, output: Output) -> None:
         _LOGGER.error("order_failed", exc_info=_failure())
 
@@ -369,8 +226,10 @@ class TestLambdaFrames:
     """Under the JSON log format the runtime's handler frames each record as JSON."""
 
     def test_every_record_states_the_json_frame_of_its_level(
-        self, runtime_handler: LambdaLoggerHandler, lambda_json: Output
+        self, runtime_handler: LambdaLoggerHandler, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(LAMBDA_LOG_FORMAT_VARIABLE, "JSON")
+        configured(LAMBDA_SETTINGS, **APP)
         _LOGGER.info("order_accepted")
         _LOGGER.log(25, "order_noticed")
         _LOGGER.error("order_failed", exc_info=_failure())
@@ -383,21 +242,19 @@ class TestLambdaFrames:
         assert all(line.endswith("}\n") for line in runtime_handler.lines)
 
     def test_under_text_the_runtime_keeps_its_text_frames(
-        self, runtime_handler: LambdaLoggerHandler, lambda_text: Output
+        self, runtime_handler: LambdaLoggerHandler, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        monkeypatch.setenv(LAMBDA_LOG_FORMAT_VARIABLE, "Text")
+        configured(LAMBDA_SETTINGS, **APP)
         _LOGGER.info("order_accepted")
 
         assert runtime_handler.frames == [None]
 
 
 class TestStackOnce:
-    """Requirement 2: a record writes its failure's stack once.
+    """A failure writes one traceback at the handler that catches it."""
 
-    Once per record: loom passes ``exc_info`` only where it stops the exception,
-    so one failure is one record.
-    """
-
-    @pytest.mark.parametrize("output", OUTPUTS, indirect=True)
+    @OUTPUTS
     def test_a_failure_writes_one_stack(self, output: Output) -> None:
         _LOGGER.error("order_failed", exc_info=_failure())
 
@@ -407,21 +264,11 @@ class TestStackOnce:
 class TestNoMessageField:
     """Requirement 3: loom never writes an exception's message as a field of its own."""
 
-    @pytest.mark.parametrize("output", OUTPUTS, indirect=True)
+    @OUTPUTS
     def test_the_message_of_a_failure_is_not_a_field(self, output: Output) -> None:
         _LOGGER.error("order_failed", exc_info=_failure())
 
         assert CANARY not in output.read_fields()
-
-
-@pytest.fixture
-def traced() -> Iterator[tuple[Observability, InMemorySpanExporter]]:
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider()
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    tracer = provider.get_tracer("acceptance")
-    yield Observability([LogLifecycleObserver()], tracer=tracer), exporter
-    provider.shutdown()
 
 
 def _fail_a_scope(observability: Observability) -> None:

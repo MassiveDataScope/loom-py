@@ -292,6 +292,7 @@ class TestFrameworkImporters:
             ),
             pytest.param(("fasta2a",), "loom.http.fastapi.a2a", [], id="fasta2a"),
         ],
+        ids=["fastapi", "fasta2a"],
     )
     def test_outside_its_adapter_only_the_named_modules_import_a_framework(
         self, frameworks: tuple[str, ...], adapter: str, named: list[str]

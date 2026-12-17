@@ -21,7 +21,7 @@ import pytest
 from celery import Celery  # type: ignore[import-untyped]
 from celery.exceptions import Retry  # type: ignore[import-untyped]
 
-from loom.celery.runner import _CeleryProcessBridge, _WorkerTasks
+from loom.celery.runner import _CeleryProcessBridge
 from loom.celery.service import CeleryJobTransport
 from loom.connections.aws import AwsClients
 from loom.core.identity import Delegation
@@ -233,14 +233,7 @@ class CeleryDriver:
         postponements: int = 0,
     ) -> Settlement:
         self._kernel.factory.register(job_type)
-        task = make(
-            _WorkerTasks,
-            celery_app=self._app,
-            factory=self._kernel.factory,
-            executor=self._kernel.executor,
-            bridge=self._runtime,
-            settings=make(JobSettings),
-        ).register_job(job_type)
+        task = self._kernel.worker_tasks(self._app, self._runtime).register_job(job_type)
         return await asyncio.to_thread(self._run, task, attempt, postponements)
 
     @staticmethod

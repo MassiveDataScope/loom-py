@@ -4,15 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import Coroutine, Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
-from celery import Celery
 
-from loom.celery.runner import _CeleryProcessBridge, _WorkerTasks
 from loom.composition import create_app
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
@@ -20,7 +18,6 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.execution import current_execution
 from loom.core.identity import ANONYMOUS, Identity, current_identity, reset_identity, set_identity
-from loom.core.job.callback import CallbackOutcome
 from loom.core.job.config import JobSettings
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.use_case.factory import UseCaseFactory
@@ -38,6 +35,9 @@ from .doubles import (
     CallbackLog,
     probe_factory,
 )
+
+if TYPE_CHECKING:
+    from loom.celery.runner import _WorkerTasks
 
 
 @pytest.fixture(autouse=True)
@@ -136,36 +136,22 @@ class _ContextFreeBridge:
 
 
 @pytest.fixture
-def celery_app() -> Celery:
+def worker_tasks(factory: UseCaseFactory, executor: UseCaseExecutor) -> _WorkerTasks:
+    pytest.importorskip("celery")
+    from celery import Celery
+
+    from loom.celery.runner import _CeleryProcessBridge, _WorkerTasks
+
     app = Celery("acme", set_as_current=False)
     app.conf.task_always_eager = True
-    return app
-
-
-@pytest.fixture
-def worker_tasks(
-    celery_app: Celery, factory: UseCaseFactory, executor: UseCaseExecutor
-) -> _WorkerTasks:
     return make(
         _WorkerTasks,
-        celery_app=celery_app,
+        celery_app=app,
         factory=factory,
         executor=executor,
         bridge=make(_CeleryProcessBridge),
         settings=make(JobSettings),
     )
-
-
-@pytest.fixture
-def succeed(worker_tasks: _WorkerTasks) -> Callable[[type[Any]], Any]:
-    """Register the success callback task of a callback class and apply it eagerly."""
-
-    def apply(callback: type[Any], **link: Any) -> Any:
-        task = worker_tasks.register_callback(callback, CallbackOutcome.SUCCESS)
-        kwargs = {"job_id": "acme-job", "context": {}, **link}
-        return task.apply(args=("acme-result",), kwargs=kwargs)
-
-    return apply
 
 
 @pytest.fixture(params=["portal", "context-free"], ids=["portal", "context-free"])
@@ -175,7 +161,7 @@ def bridged_tasks(
     """Run callbacks on an anyio portal or on a bridge that starts in an empty context."""
     bridge = worker_tasks.bridge
     if request.param == "context-free":
-        bridge = make(_CeleryProcessBridge, _bridge=_ContextFreeBridge())
+        bridge = replace(bridge, _bridge=_ContextFreeBridge())
     bridge.initialize()
     try:
         yield replace(worker_tasks, bridge=bridge)

@@ -33,7 +33,6 @@ from tests.helpers.aws import ACCOUNT, FAKE_KEY, REGION, drop_sdk_overrides, is_
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.extras import BOTO3_ISLAND, without_extra
 from tests.helpers.installed import environment_entry_points
-from tests.helpers.jobs import JobActivity
 from tests.helpers.loggers import (  # noqa: F401
     keyless_subject_hasher,
     rendering,
@@ -46,6 +45,7 @@ if TYPE_CHECKING:
     from loom.core.stores.repository import CursorCodec
     from loom.stores.sqlalchemy.plugin import _Store
     from loom.stores.sqlalchemy.session_manager import SessionManager
+    from tests.helpers.jobs import JobActivity
     from tests.helpers.package_writer import ScanPackage
     from tests.helpers.persistence import CheckStoreAt, SessionManagerAt
     from tests.unit.core.repository.contract._doubles import BackendCase
@@ -255,6 +255,8 @@ def jobs() -> JobTestData:
 @pytest.fixture
 def activity() -> JobActivity:
     """Return the record the jobs of a test write to; register it in their kernel."""
+    from tests.helpers.jobs import JobActivity
+
     return JobActivity()
 
 

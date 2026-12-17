@@ -90,6 +90,7 @@ class TestDeployedEnvironments:
             (Environment.DEVELOPMENT, False),
             (Environment.TEST, False),
         ],
+        ids=["production-True", "staging-True", "development-False", "test-False"],
     )
     def test_production_and_staging_are_the_deployed_environments(
         self, environment: Environment, deployed: bool
@@ -110,7 +111,9 @@ class TestOverrideVariables:
 
 class TestEnvironmentImportsInAFreshInterpreter:
     @pytest.mark.parametrize(
-        "module", ["loom.core.environment", "loom.core.config.overrides", "loom.core.checks"]
+        "module",
+        ["loom.core.environment", "loom.core.config.overrides", "loom.core.checks"],
+        ids=str,
     )
     def test_each_module_imports_first_in_a_fresh_interpreter(self, module: str) -> None:
         src = Path(__file__).resolve().parents[3] / "src"

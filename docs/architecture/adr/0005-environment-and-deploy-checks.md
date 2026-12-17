@@ -47,7 +47,7 @@ variable (`LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`,
 - `Environment.resolve(explicit=None)`: the explicit argument, else `LOOM_ENV`,
   else `production`. An unknown value, an empty `LOOM_ENV` included, raises
   `ConfigError` naming the valid values. It never falls back.
-  `parse_environment(raw, source=...)` applies the same rules to a value that
+  `Environment.parse(raw, source=...)` applies the same rules to a value that
   names an environment without selecting the running one.
 - Every entry point resolves it once and passes it on: to the logger, to the
   deploy checks, and into the container (`create_kernel` registers it at
@@ -60,7 +60,7 @@ variable (`LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`,
 - Prefect: the flow parameter `env` and the keys of `environments` are
   `Environment` values; an unknown key or value fails. A run resolves the
   process environment (`LOOM_ENV`, else production) and `env` only confirms
-  it (`confirm_environment`): a run whose `env` differs fails before anything
+  it (`Environment.confirm`): a run whose `env` differs fails before anything
   runs, so a run parameter cannot turn a production worker into a
   development one. `deploy_flow` and `discover_and_deploy_etls` resolve `env`
   like the factories, pick `environments.<env>`, and record the environment

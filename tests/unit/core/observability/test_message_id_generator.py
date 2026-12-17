@@ -66,6 +66,7 @@ class TestParseOtelTraceId:
     @pytest.mark.parametrize(
         "value",
         [None, "", "job-42", "not-hex-not-hex-not-hex-not-hexx", "abc", "0" * 32],
+        ids=str,
     )
     def test_anything_not_a_valid_otel_trace_id_is_rejected(self, value: str | None) -> None:
         assert parse_otel_trace_id(value) is None

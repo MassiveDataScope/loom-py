@@ -287,6 +287,26 @@ class JobKernel:
     def invoke_envelope(self) -> Callable[[JobDelivery], Awaitable[Any]]:
         return EnvelopeInvocation(self.factory, self.executor, Observability.noop())
 
+    def worker_tasks(
+        self,
+        app: Any,
+        bridge: _CeleryProcessBridge,
+        settings: JobSettings | None = None,
+        *,
+        observability: Observability | None = None,
+        execution_observer: ExecutionObserver | None = None,
+    ) -> _WorkerTasks:
+        return make(
+            _WorkerTasks,
+            celery_app=app,
+            factory=self.factory,
+            executor=self.executor,
+            bridge=bridge,
+            settings=settings or make(JobSettings),
+            observability=observability or Observability.noop(),
+            execution_observer=execution_observer,
+        )
+
 
 class CeleryWorker:
     """The Celery tasks of jobs and callbacks over the in-memory broker, run as a worker runs them.
@@ -338,14 +358,11 @@ class CeleryWorker:
         return self._tasks().register_callback(callback_type, outcome)
 
     def _tasks(self, observability: Observability | None = None) -> _WorkerTasks:
-        return make(
-            _WorkerTasks,
-            celery_app=self.broker.app,
-            factory=self.kernel.factory,
-            executor=self.kernel.executor,
-            bridge=self.runtime,
-            settings=self._settings,
-            observability=observability or Observability.noop(),
+        return self.kernel.worker_tasks(
+            self.broker.app,
+            self.runtime,
+            self._settings,
+            observability=observability,
             execution_observer=self.execution_observer,
         )
 
