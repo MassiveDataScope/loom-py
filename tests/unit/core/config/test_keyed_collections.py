@@ -7,7 +7,8 @@ from typing import Protocol
 import pytest
 from omegaconf import OmegaConf
 
-from loom.core.config import ConfigContext, ConfigError, load_config
+from loom.core.config import ConfigContext, ConfigError
+from loom.core.config.loader import load_config
 from tests.helpers.call_counts import CallCounter
 from tests.unit.core.config.doubles import YamlTree
 

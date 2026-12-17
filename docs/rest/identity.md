@@ -273,7 +273,7 @@ matching config and a token minter.
 
 The configurator resolves the key; these settings only judge it. Any placeholder works:
 `${file:...}` reads a local file or a cloud object (`s3://`, `gs://`, `abfss://`, the
-same paths `load_config` reads), and `${secrets:...}` or `${ssm:...}` read AWS. A secret
+same paths `ConfigContext.from_yaml` reads), and `${secrets:...}` or `${ssm:...}` read AWS. A secret
 lands in a `Secret`, which no repr, log or dump shows. The raw configuration tree still
 holds the resolved text before it is typed, so never dump it whole (for example with
 `OmegaConf.to_yaml(cfg, resolve=True)`): dump typed sections with `dump_config`.

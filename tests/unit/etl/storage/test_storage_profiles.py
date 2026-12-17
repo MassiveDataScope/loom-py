@@ -8,7 +8,8 @@ from typing import Any
 import msgspec
 import pytest
 
-from loom.core.config import ConfigError, load_config
+from loom.core.config import ConfigError
+from loom.core.config.loader import load_config
 from loom.core.model.redaction import RedactedMap
 from loom.etl.runner.core import ETLRunner
 from loom.etl.storage import (

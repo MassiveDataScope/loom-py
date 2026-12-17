@@ -12,7 +12,8 @@ import pytest
 from typing_extensions import ReadOnly
 
 from loom.connections.aws import SsmResolver
-from loom.core.config import ConfigContext, ConfigError, load_config
+from loom.core.config import ConfigContext, ConfigError
+from loom.core.config.loader import load_config
 from loom.core.connections.aws import AwsClientConfig, AwsInheritance
 from loom.core.model.redaction import reveal_for_driver
 from loom.core.stores.profile import SERVER_PROFILE

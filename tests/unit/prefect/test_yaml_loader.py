@@ -1,5 +1,5 @@
 """Tests for ``loom.prefect._flow_yaml.read_yaml`` (delegates to
-``loom.core.config.load_config``).
+``loom.core.config.loader.load_config``).
 """
 
 from __future__ import annotations

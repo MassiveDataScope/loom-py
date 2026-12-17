@@ -17,7 +17,7 @@ from sqlalchemy import Connection, text
 from loom.core.config import ConfigError
 from loom.core.model.audited import AuditedTables
 from loom.core.schema_names import schema_identifier, sql_identifier
-from loom.stores.sqlalchemy.engine import connect_store
+from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls.catalog import CATALOG, catalog_lines, catalog_parameters
 from loom.stores.sqlalchemy.rls.guard_manifest import FUNCTIONS, GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import (
@@ -205,7 +205,7 @@ class SchemaGuard:
         Raises:
             ConfigError: As :meth:`require_matching_registry`.
         """
-        async with connect_store(database) as connection:
+        async with StoreEngine(database).connect() as connection:
             await connection.run_sync(self.require_matching_registry)
 
     def require_matching_registry(self, connection: Connection) -> None:

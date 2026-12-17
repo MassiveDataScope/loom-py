@@ -6,9 +6,11 @@ by fetching values from AWS Secrets Manager at parse time.
 Example::
 
     from loom.connections.aws import SecretsManagerResolver
-    from loom.core.config import load_config
+    from loom.core.config import ConfigContext
 
-    cfg = load_config("config/prod.yaml", resolvers=[SecretsManagerResolver("eu-west-1")])
+    config = ConfigContext.from_yaml(
+        "config/prod.yaml", resolvers=[SecretsManagerResolver("eu-west-1")]
+    )
 """
 
 from __future__ import annotations
@@ -24,7 +26,9 @@ from loom.core.connections.aws import AwsClientSource, aws_error_code
 
 
 class SecretsManagerResolver:
-    """Resolves AWS Secrets Manager paths for use with :func:`~loom.core.config.load_config`.
+    """Resolve AWS Secrets Manager paths in YAML configuration.
+
+    Pass an instance to :meth:`~loom.core.config.ConfigContext.from_yaml`.
 
     Fetches secret values from AWS Secrets Manager. The boto3 client is
     created on first use, once per configuration.

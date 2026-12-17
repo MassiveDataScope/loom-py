@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.core.config import ConfigError
 from loom.core.model.partition import PartitionInterval, PartitionRange
-from loom.stores.sqlalchemy.engine import connect_store
+from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
 from loom.stores.sqlalchemy.scoped_ddl import DEFAULT_LOCK_TIMEOUT, GuardTable, validate_timeout
@@ -144,7 +144,7 @@ class PartitionRun:
         if isinstance(target, AsyncConnection):
             return await target.run_sync(self._in_callers_transaction, call)
         database = self.guard.store.database_at(target, source="target")
-        async with connect_store(database) as connection, connection.begin():
+        async with StoreEngine(database).connect() as connection, connection.begin():
             return await connection.run_sync(self._in_own_transaction, call)
 
     def _in_callers_transaction(
