@@ -170,9 +170,9 @@ def load_application_config(
             (``database``, ``persistence``, ...), naming its
             ``stores`` replacement.
     """
+    config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
     from omegaconf import OmegaConf
 
-    config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
     resolved = Environment.resolve(environment)
     variables = process_variables.override_variables()
     written = OmegaConf.to_container(config, resolve=False)
@@ -211,7 +211,6 @@ class _VariableOverride:
     name: str
     key: str
     value: str = field(repr=False)
-    written: Any = field(repr=False, compare=False)
 
     @classmethod
     def from_variable(cls, name: str, value: str, written: Any) -> Self:
@@ -232,7 +231,7 @@ class _VariableOverride:
                 f"{name} targets {key!r}, which the files declare as a structure; an override "
                 "sets one leaf value"
             )
-        return cls(name, key, value, written)
+        return cls(name, key, value)
 
     @staticmethod
     def _parse_override_levels(name: str) -> list[str]:
