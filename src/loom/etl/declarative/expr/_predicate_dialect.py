@@ -9,6 +9,7 @@ from typing import Any, Protocol, TypeVar
 from loom.core.errors import InvalidType
 from loom.core.expr.nodes import (
     AndExpr,
+    BoolOps,
     EqExpr,
     ExprNode,
     GeExpr,
@@ -100,26 +101,28 @@ def _fold(node: object, params_instance: Any, dialect: PredicateDialect[T]) -> T
 def _column(term: Any, dialect: PredicateDialect[T]) -> T:
     if not isinstance(term, UnboundColumnRef):
         raise InvalidType(
-            f"where(): the left side of a comparison must be col(...), got {type(term).__name__}"
+            f"predicate: the left side of a comparison must be col(...), got {term!r}"
         )
     return dialect.column(term.name)
 
 
-def _value(term: Any, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    if isinstance(term, UnboundColumnRef):
-        raise InvalidType(
-            f"where(): col({term.name!r}) compares with a value, not with another column; "
-            "compare columns in the step"
-        )
+def _resolved(term: Any, params_instance: Any) -> Any:
     if isinstance(term, ParamExpr):
-        return dialect.literal(term.resolve(params_instance))
-    return dialect.literal(term)
+        return term.resolve(params_instance)
+    if isinstance(term, BoolOps):
+        raise InvalidType(
+            f"predicate: the right side of a comparison must be a value or params.x, "
+            f"got {term!r}; compare columns in the step"
+        )
+    return term
+
+
+def _value(term: Any, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+    return dialect.literal(_resolved(term, params_instance))
 
 
 def _in_values(values: Any, params_instance: Any) -> tuple[Any, ...]:
-    if isinstance(values, ParamExpr):
-        return tuple(values.resolve(params_instance))
-    return tuple(values)
+    return tuple(_resolved(item, params_instance) for item in _resolved(values, params_instance))
 
 
 def _binary(
@@ -178,9 +181,8 @@ def _(node: LeExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
 
 @_fold.register(InExpr)
 def _(node: InExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    values = _in_values(node.values, params_instance)
     ref = _column(node.ref, dialect)
-    return dialect.in_(ref, values)
+    return dialect.in_(ref, _in_values(node.values, params_instance))
 
 
 @_fold.register(AndExpr)
