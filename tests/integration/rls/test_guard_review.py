@@ -24,8 +24,7 @@ from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
     DatabaseUser,
-    apply_bootstrap,
-    verify,
+    GuardBootstrap,
 )
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
@@ -140,11 +139,6 @@ async def _startup_checks(
     return {problem.check for problem in problems}
 
 
-async def _verify_checks(url: str, schema: StoreSchema) -> set[str]:
-    report = await verify(url, schema)
-    return {finding.check for finding in report.findings}
-
-
 class TestGuardReview:
     @pytest.mark.parametrize("stolen", ["migrator", "login user"])
     async def test_n1_a_bootstrap_never_adopts_a_role_of_another_schema(
@@ -170,8 +164,8 @@ class TestGuardReview:
             victim_url = victim.write
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
-            await apply_bootstrap(
-                DatabaseConfig(url=Dsn(database_uri)), config, {foreign: "taken-over"}
+            await make(GuardBootstrap, config=config).apply(
+                DatabaseConfig(url=Dsn(database_uri)), {foreign: "taken-over"}
             )
 
         assert await make(UserConnection, url=victim_url).scalar("SELECT 1") == 1
@@ -201,7 +195,9 @@ class TestGuardReview:
         )
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
-            await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), config, {})
+            await make(GuardBootstrap, config=config).apply(
+                DatabaseConfig(url=Dsn(database_uri)), {}
+            )
 
     async def test_n2_unprotect_and_a_hand_policy_fail_at_commit(
         self,
@@ -237,7 +233,7 @@ class TestGuardReview:
             f"ALTER EVENT TRIGGER {guard}_ddl ENABLE ALWAYS",
         )
         try:
-            verified = await _verify_checks(admin, application)
+            verified = (await application.verify(admin)).failed_checks
             started = await _startup_checks(check_store, database.write, application)
         finally:
             await make(UserConnection, url=admin).execute(*_event_trigger_drops(schema))
@@ -328,13 +324,13 @@ class TestGuardReview:
         created_roles.update({writer, bypass, *(f"{schema}_{s}" for s in ("owner", "migrator"))})
         created_roles.update({f"{schema}_{s}" for s in ("readers", "writers", "ro", "rw", "ops")})
         extra = {writer: DatabaseUser(True, "write"), bypass: DatabaseUser(True, "bypass")}
-        await apply_bootstrap(
-            DatabaseConfig(url=Dsn(database_uri)),
-            _config(schema, database_users=_users(schema, **extra)),
-            {},
-        )
+        await make(
+            GuardBootstrap, config=_config(schema, database_users=_users(schema, **extra))
+        ).apply(DatabaseConfig(url=Dsn(database_uri)), {})
 
-        await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), _config(schema), {})
+        await make(GuardBootstrap, config=_config(schema)).apply(
+            DatabaseConfig(url=Dsn(database_uri)), {}
+        )
 
         held = (
             f"SELECT pg_has_role('{writer}', '{schema}_readers', 'MEMBER') "
@@ -399,11 +395,8 @@ class TestGuardReview:
         needs_a_newer_guard = replace(GUARD_REVISIONS.as_of(2), minimum_compatible=3)
 
         with pytest.raises(ConfigError, match="guard.revision"):
-            await apply_bootstrap(
-                DatabaseConfig(url=Dsn(database_uri)),
-                _config(schema),
-                {f"{schema}_ro": secrets.token_urlsafe(12)},
-                revisions=needs_a_newer_guard,
+            await make(GuardBootstrap, config=_config(schema), revisions=needs_a_newer_guard).apply(
+                DatabaseConfig(url=Dsn(database_uri)), {f"{schema}_ro": secrets.token_urlsafe(12)}
             )
 
     async def test_n7_scram_iterations_reach_the_stored_verifier(
@@ -414,10 +407,8 @@ class TestGuardReview:
         created_roles.update({f"{schema}_{s}" for s in ("ro", "rw", "ops")})
         password = secrets.token_urlsafe(12)
 
-        await apply_bootstrap(
-            DatabaseConfig(url=Dsn(database_uri)),
-            _config(schema, scram_iterations=8192),
-            {f"{schema}_ro": password},
+        await make(GuardBootstrap, config=_config(schema, scram_iterations=8192)).apply(
+            DatabaseConfig(url=Dsn(database_uri)), {f"{schema}_ro": password}
         )
 
         stored = f"SELECT rolpassword FROM pg_authid WHERE rolname = '{schema}_ro'"
@@ -467,4 +458,6 @@ class TestGuardReview:
         )
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="configured for another"):
-            await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), config, {})
+            await make(GuardBootstrap, config=config).apply(
+                DatabaseConfig(url=Dsn(database_uri)), {}
+            )

@@ -1,6 +1,6 @@
 """Verify what the guard's assertion cannot require: presence, not only absence.
 
-The assertion forbids excess at every DDL; ``verify`` additionally requires
+The assertion forbids excess at every DDL; ``StoreSchema.verify`` additionally requires
 that every group, bypass user and global table holds exactly what the model
 and the declaration say, that memberships match each user's access and no
 undeclared role is a member of a group, that every scoped model table is
@@ -55,7 +55,7 @@ _MEMBERS: Final = text(MEMBERS)
 
 @dataclass(frozen=True, slots=True)
 class Report:
-    """The outcome of ``verify``; ``ok`` when nothing differs.
+    """The outcome of ``StoreSchema.verify``; ``ok`` when nothing differs.
 
     ``expired_audit_partitions`` names the audit log's partitions past the
     configured retention, which ``loom schema audit drop-expired`` may drop.
@@ -64,6 +64,11 @@ class Report:
     ok: bool
     findings: tuple[Finding, ...]
     expired_audit_partitions: tuple[str, ...] = ()
+
+    @property
+    def failed_checks(self) -> frozenset[str]:
+        """The names of the checks that found a difference."""
+        return frozenset(finding.check for finding in self.findings)
 
 
 @dataclass(frozen=True, slots=True)
@@ -283,6 +288,3 @@ class _RoleMemberships:
 
 def _users(users: Any) -> list[tuple[str, bool, str]]:
     return sorted((str(u["name"]), bool(u["login"]), str(u["access"])) for u in users)
-
-
-verify = _StoreVerifier.verify

@@ -26,7 +26,8 @@ from loom.core.config import ConfigError
 from loom.core.model.redaction import RedactedMap
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.migrations import alembic_config
-from loom.stores.sqlalchemy.rls import PartitionRun, apply_bootstrap, verify
+from loom.stores.sqlalchemy.rls import GuardBootstrap, PartitionRun
+from loom.testing import make
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import ScopedDatabase, application_for
 
@@ -42,8 +43,8 @@ Site = Callable[[StoreSchema, str, Path], Awaitable[object]]
 async def _bootstrap(application: StoreSchema, url: str, config: Path) -> object:
     bootstrap = application.require_bootstrap("bootstrap")
     logins = [bootstrap.roles.migrator, *bootstrap.database_users]
-    return await apply_bootstrap(
-        application.database.with_url(url), bootstrap, dict.fromkeys(logins, "pw")
+    return await make(GuardBootstrap, config=bootstrap).apply(
+        application.database.with_url(url), dict.fromkeys(logins, "pw")
     )
 
 
@@ -68,7 +69,7 @@ async def _check(application: StoreSchema, url: str, config: Path) -> object:
 
 
 _SITES: dict[str, Site] = {
-    "verify": lambda application, url, config: verify(url, application),
+    "verify": lambda application, url, config: application.verify(url),
     "create_schema": lambda application, url, config: application.create_tables(url),
     "ensure_partitions": lambda application, url, config: PartitionRun.ensure_range_partitions(
         url, application, notes.NoteEvent, dt.date(2026, 1, 1), dt.date(2026, 2, 1)

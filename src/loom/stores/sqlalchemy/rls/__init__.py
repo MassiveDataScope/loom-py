@@ -11,7 +11,7 @@ from loom.core.authz.elevation import ReadOnlyElevation
 from loom.core.schema_names import SchemaNames
 from loom.stores.sqlalchemy.rls.bootstrap import (
     MIN_SERVER_VERSION_NUM,
-    apply_bootstrap,
+    GuardBootstrap,
 )
 from loom.stores.sqlalchemy.rls.config import (
     BootstrapConfig,
@@ -23,13 +23,14 @@ from loom.stores.sqlalchemy.rls.findings import Finding
 from loom.stores.sqlalchemy.rls.partitions import PartitionRun
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings, install_pool_reset
 from loom.stores.sqlalchemy.rls.sources import register_scope_source
-from loom.stores.sqlalchemy.rls.verify import Report, verify
+from loom.stores.sqlalchemy.rls.verify import Report
 
 __all__ = [
     "PartitionRun",
     "MIN_SERVER_VERSION_NUM",
     "BootstrapConfig",
     "Finding",
+    "GuardBootstrap",
     "Report",
     "DatabaseRoles",
     "DatabaseUser",
@@ -37,8 +38,6 @@ __all__ = [
     "ReadOnlyElevation",
     "SQLAlchemyStoreElevation",
     "SchemaNames",
-    "apply_bootstrap",
     "install_pool_reset",
     "register_scope_source",
-    "verify",
 ]

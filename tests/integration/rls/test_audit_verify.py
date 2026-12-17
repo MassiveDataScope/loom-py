@@ -9,7 +9,6 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.rls import verify
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import (
     BootstrapFactory,
@@ -41,17 +40,13 @@ async def _drift(database: ScopedDatabase, statement: str) -> None:
     await database.superuser_user.execute(f"ALTER EVENT TRIGGER {ddl} ENABLE ALWAYS")
 
 
-def _checks(report: object) -> set[str]:
-    return {finding.check for finding in report.findings}  # type: ignore[attr-defined]
-
-
 class TestAuditVerify:
     async def test_an_audited_schema_verifies_clean(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database, application = await _created(scoped_database, tmp_path, "books_clean")
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         assert report.findings == ()
         assert report.expired_audit_partitions == ()
@@ -73,11 +68,11 @@ class TestAuditVerify:
         database, application = await _created(scoped_database, tmp_path, "books_drift")
         await _drift(database, "GRANT INSERT ON books_drift.audit_log TO books_drift_ops")
         try:
-            report = await verify(database.superuser, application)
+            report = await application.verify(database.superuser)
         finally:
             await _drift(database, "REVOKE INSERT ON books_drift.audit_log FROM books_drift_ops")
 
-        assert "audit.privileges" in _checks(report)
+        assert "audit.privileges" in report.failed_checks
 
     async def test_a_model_that_audits_other_tables_or_excludes_other_columns_is_drift(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -93,9 +88,9 @@ class TestAuditVerify:
             audited={accounts: widened},
         )
 
-        report = await verify(database.superuser, drifted)
+        report = await drifted.verify(database.superuser)
 
-        assert {"audit.registry", "audit.excluded"} <= _checks(report)
+        assert {"audit.registry", "audit.excluded"} <= report.failed_checks
 
     async def test_history_alone_is_still_verified(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -105,13 +100,13 @@ class TestAuditVerify:
         await unmarked.create_tables(database.migrator)
         await _drift(database, "GRANT INSERT ON books_history.audit_log TO books_history_ops")
         try:
-            report = await verify(database.superuser, unmarked)
+            report = await unmarked.verify(database.superuser)
         finally:
             await _drift(
                 database, "REVOKE INSERT ON books_history.audit_log FROM books_history_ops"
             )
 
-        assert "audit.privileges" in _checks(report)
+        assert "audit.privileges" in report.failed_checks
 
     async def test_an_operator_login_that_is_a_member_of_the_auditor_role_is_drift(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -119,6 +114,6 @@ class TestAuditVerify:
         database, application = await _created(scoped_database, tmp_path, "books_member")
         await database.superuser_user.execute("GRANT books_member_auditor TO books_member_ops")
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
-        assert "auditor.membership" in _checks(report)
+        assert "auditor.membership" in report.failed_checks
