@@ -1,11 +1,13 @@
 """Golden testing utilities for Loom use cases.
 
-Provides deterministic :func:`serialize_plan` for snapshotting
-:class:`~loom.core.engine.plan.ExecutionPlan` objects, and
-:class:`GoldenHarness` for executing use cases in isolation with fake
-repositories, controlled error injection, and performance baselines.
+:class:`GoldenHarness` executes use cases in isolation with fake repositories,
+controlled error injection, and performance baselines. Use
+:meth:`~loom.core.engine.plan.ExecutionPlan.snapshot` to capture a compiled plan.
 
 Usage::
+
+    plan = UseCaseCompiler().compile(CreateProductUseCase)
+    snapshot = plan.snapshot()
 
     harness = GoldenHarness()
     harness.inject_repo(ProductRepo, FakeProductRepo(), model=Product)
@@ -27,82 +29,10 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.engine.plan import ExecutionPlan
 from loom.core.identity import Identity
-from loom.core.symbols import qualified_name
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.use_case import UseCase
 from loom.testing.runner import AgentHandleDouble, McpHandleDouble, _AgentDoubles, _McpDoubles
-
-
-def serialize_plan(plan: ExecutionPlan) -> dict[str, Any]:
-    """Produce a deterministic, JSON-serialisable snapshot of an ``ExecutionPlan``.
-
-    All keys are sorted alphabetically so the output is stable across runs
-    regardless of insertion order.  Types and callables are encoded as their
-    fully qualified ``module.qualname`` string.
-
-    Args:
-        plan: Compiled execution plan to serialise.
-
-    Returns:
-        Dictionary containing only JSON-primitive values (str, int, list,
-        dict, None).  Suitable for ``json.dumps`` comparison.
-
-    Example::
-
-        snapshot = serialize_plan(compiler.get_plan(MyUseCase))
-        assert snapshot["use_case"] == "my_app.use_cases.MyUseCase"
-    """
-    param_bindings = [
-        {"annotation": qualified_name(pb.annotation), "name": pb.name} for pb in plan.param_bindings
-    ]
-    input_binding = (
-        {
-            "command_type": qualified_name(plan.input_binding.command_type),
-            "name": plan.input_binding.name,
-        }
-        if plan.input_binding is not None
-        else None
-    )
-    load_steps = [
-        {
-            "against": ls.against,
-            "entity_type": qualified_name(ls.entity_type),
-            "lookup_kind": ls.lookup_kind.value,
-            "name": ls.name,
-            "on_missing": ls.on_missing.value,
-            "profile": ls.profile,
-            "source_kind": ls.source_kind.value,
-            "source_name": ls.source_name,
-        }
-        for ls in plan.load_steps
-    ]
-    exists_steps = [
-        {
-            "against": es.against,
-            "entity_type": qualified_name(es.entity_type),
-            "name": es.name,
-            "on_missing": es.on_missing.value,
-            "source_kind": es.source_kind.value,
-            "source_name": es.source_name,
-        }
-        for es in plan.exists_steps
-    ]
-    compute_steps = [{"fn": qualified_name(cs.fn)} for cs in plan.compute_steps]
-    rule_steps = [{"fn": qualified_name(rs.fn)} for rs in plan.rule_steps]
-    caller_binding = {"name": plan.caller_binding.name} if plan.caller_binding is not None else None
-
-    return {
-        "caller_binding": caller_binding,
-        "compute_steps": compute_steps,
-        "exists_steps": exists_steps,
-        "input_binding": input_binding,
-        "load_steps": load_steps,
-        "param_bindings": param_bindings,
-        "rule_steps": rule_steps,
-        "use_case": qualified_name(plan.use_case_type),
-    }
 
 
 class _ErrorProxy:
