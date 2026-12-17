@@ -4,6 +4,8 @@
 
 ## 💥 Breaking
 
+- **core:** internal helpers leave the package exports: `loom.core.config` (`merge_resolvers`, `with_default_resolvers`, `default_resolvers`, `expand_config_glob`, `is_cloud_uri`, `parse_failure_detail`), `loom.core.logger` (`current_log_fields`), `loom.core.stores.repository` (`get_repository_registration`, `require_cursor_sort`), and `loom.core.environment` exports only `Environment`. The reference now states which names are public, and marks `loom.streaming` provisional.
+
 - **authz:** Rename `AuthzProduct` to `AuthzPolicy`, the module
   `loom.core.authz.product` to `loom.core.authz.policy`,
   `Project.authz_product` to `Project.authz_policy`,

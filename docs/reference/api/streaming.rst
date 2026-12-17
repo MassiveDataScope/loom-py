@@ -1,6 +1,11 @@
 Streaming API
 =============
 
+.. important::
+
+   Provisional API: ``loom.streaming`` may change within the 12.x line. Pin
+   your loom version if you depend on it.
+
 Public authoring API
 --------------------
 

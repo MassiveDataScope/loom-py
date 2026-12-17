@@ -12,15 +12,9 @@ from omegaconf import OmegaConf
 from omegaconf.errors import InterpolationResolutionError
 
 from loom.connections.resolvers import built_in_resolvers, with_built_in_resolvers
-from loom.core.config import (
-    ConfigError,
-    ConfigResolver,
-    default_resolvers,
-    load_config,
-    merge_resolvers,
-    with_default_resolvers,
-)
+from loom.core.config import ConfigError, ConfigResolver, load_config
 from loom.core.config.event import ConfigEvent, ConfigKey
+from loom.core.config.resolver import default_resolvers, merge_resolvers, with_default_resolvers
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.loggers import CapturedLog
 

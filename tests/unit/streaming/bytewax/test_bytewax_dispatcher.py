@@ -16,7 +16,7 @@ from tests.helpers.version_limited_extras import require_bytewax
 require_bytewax()
 
 from loom.core.errors import InvalidType, InvalidValue, RuleViolationError  # noqa: E402
-from loom.core.logger import current_log_fields  # noqa: E402
+from loom.core.logger.context import current_log_fields  # noqa: E402
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope  # noqa: E402
 from loom.core.observability.observability import Observability  # noqa: E402
 from loom.streaming.bytewax._error_boundary import ErrorBoundary  # noqa: E402

@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 import typer
 import yaml
 
-from loom.core.config import ConfigError, parse_failure_detail
+from loom.core.config import ConfigError
+from loom.core.config._includes import parse_failure_detail
 from loom.core.config.keys import ConfigSection
 from loom.core.environment import loom_variable
 from loom.core.environment_variables import (
