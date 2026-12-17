@@ -14,10 +14,12 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from sqlalchemy.orm import Session
 
-from loom.composition import Application
-from loom.core.model import BaseModel, Field, Integer
+from loom.composition import AppConfig, Application
+from loom.core.config import ConfigContext
+from loom.core.model import BaseModel, Field, Integer, LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
-from loom.core.stores.plugin import StoreWiring
+from loom.core.stores.plugin import StorePlugin, StoreWiring
+from loom.core.stores.profile import SERVER_PROFILE, STREAMING_PROFILE
 from loom.core.stores.repository import (
     CursorCodec,
 )
@@ -31,9 +33,17 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.session_settings import SessionSettings, install_session_settings
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWorkFactory
+from loom.streaming.nodes._table import IntoTable
+from loom.streaming.nodes._table.config import resolve_sqlalchemy_table_config
 from loom.testing import make
-from tests.helpers.composition import SQLITE_STORE, Serving, composition_project, store_context
-from tests.helpers.persistence import SessionManagerAt, build_backend
+from tests.helpers.composition import (
+    SQLITE_STORE,
+    ExecutorCommits,
+    Serving,
+    composition_project,
+    store_context,
+)
+from tests.helpers.persistence import SessionManagerAt, build_backend, catalog_of
 from tests.unit.core._doubles import SQLiteStatementRecorder
 from tests.unit.core.conftest import SessionManagerFactory
 
@@ -538,3 +548,72 @@ def lookup_value(request: pytest.FixtureRequest) -> LookupValue:
         return page.items
 
     return lookup
+
+
+PoolManagerAt = Callable[[dict[str, Any]], SessionManager]
+PoolSettings = Callable[[SessionManager], tuple[Any, ...]]
+
+
+class _PoolRow(LoomStruct):
+    id: int
+
+
+@pytest.fixture
+def pool_settings() -> PoolSettings:
+    def read(manager: SessionManager) -> tuple[Any, ...]:
+        pool: Any = manager.engine.sync_engine.pool
+        return (pool.size(), pool._max_overflow, pool.timeout(), pool._recycle, pool._pre_ping)  # noqa: SLF001
+
+    return read
+
+
+@pytest.fixture
+def api_manager() -> PoolManagerAt:
+    def build(database: dict[str, Any]) -> SessionManager:
+        ctx = ConfigContext.from_dict(
+            {
+                "stores": {
+                    "default": {"backend": "sqlalchemy", **database},
+                    "settings": {"cursors": {"signing": "ephemeral"}},
+                },
+            }
+        )
+        wiring = build_backend(cast(StorePlugin, SQLAlchemyStorePlugin()), ctx, (), SERVER_PROFILE)
+        factory: Any = wiring.uow_factory
+        return factory._session_manager
+
+    return build
+
+
+@pytest.fixture
+def worker_manager() -> PoolManagerAt:
+    def build(database: dict[str, Any]) -> SessionManager:
+        pytest.importorskip("celery")
+        runtime = pytest.importorskip("loom.celery.runtime").CeleryRuntime()
+        celery = {"broker_url": "memory://", "result_backend": "cache+memory://"}
+        project = composition_project(
+            ConfigContext.from_dict(
+                {"stores": {"default": {"backend": "sqlalchemy", **database}}, "celery": celery}
+            ),
+            app=make(AppConfig, name="worker"),
+        )
+        factory: Any = ExecutorCommits.of(project.compose(runtime)).uow_factory()
+        return factory._session_manager
+
+    return build
+
+
+@pytest.fixture
+def streaming_manager() -> PoolManagerAt:
+    def build(database: dict[str, Any]) -> SessionManager:
+        ctx = ConfigContext.from_dict(
+            {
+                "stores": {"warehouse": {"backend": "sqlalchemy", **database}},
+                "streaming": {"sinks": {"orders_sink": {"store": "warehouse"}}},
+            }
+        )
+        node = IntoTable(payload=_PoolRow, table="orders", name="orders_sink")
+        resolved = resolve_sqlalchemy_table_config(node, ctx, catalog_of(ctx))
+        return SessionManager.build(resolved.database, STREAMING_PROFILE, database=DEFAULT_STORE)
+
+    return build

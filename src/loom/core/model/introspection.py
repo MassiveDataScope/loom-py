@@ -7,7 +7,7 @@ from dataclasses import field as dataclass_field
 from datetime import date, datetime, time
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Final, NewType, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast, get_type_hints
 
 import msgspec
 
@@ -37,44 +37,13 @@ from loom.core.model.relation import Relation
 from loom.core.model.scoped import ScopeColumn
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.schema_names import sql_identifier
+from loom.core.store_key import DEFAULT_STORE, StoreKey, store_key
 
 if TYPE_CHECKING:
     from loom.core.model.base import BaseModel
 
 
-StoreKey = NewType("StoreKey", str)
-"""Name of a store: the ``<name>`` of its ``stores.<name>`` section."""
-
-DEFAULT_STORE: Final = StoreKey("default")
-"""The store of every model that declares no ``__store__``."""
-
-SETTINGS_KEY: Final = "settings"
-"""The reserved store name holding the shared settings, and the key of a store's own settings."""
-
 _RETIRED_ATTRIBUTE: Final = "__database__"
-_KEY_PATTERN: Final = re.compile(r"[A-Za-z_]\w*", re.ASCII)
-
-
-def store_key(value: object, *, owner: str) -> StoreKey:
-    """Return *value*, which *owner* declares, when it is a valid store key.
-
-    Raises:
-        ConfigError: Naming the owner and the value otherwise.
-    """
-    from loom.core.config.errors import ConfigError
-    from loom.core.config.keys import ConfigSection
-
-    if not isinstance(value, str) or not _KEY_PATTERN.fullmatch(value):
-        raise ConfigError(
-            f"{owner} {value!r} is not a store key: "
-            "use letters, digits and underscores, not starting with a digit"
-        )
-    if value == SETTINGS_KEY:
-        raise ConfigError(
-            f"{owner} {value!r} is reserved: {ConfigSection.STORES_SETTINGS} holds the shared "
-            "settings, so no store can take that name"
-        )
-    return StoreKey(value)
 
 
 class PartialKind(StrEnum):

@@ -23,7 +23,8 @@
   `loom.core.config.reject_retired_sections(ctx)` with
   `ctx.reject_retired_sections()` and
   `loom.core.stores.sql.config.reject_retired_sql_keys(raw, path)` with
-  `SqlConfig.reject_retired(raw, path)`.
+  `SqlConfig.reject_retired(raw, path)`. `loom.core.config.retired` also no longer
+  exports `reject_retired_keys` or `reject_retired_sections`.
 
 - **Store configuration.** Replace `load_database_config(ctx, store, installed=...)`
   from `loom.core.stores` or `loom.core.stores.database` with

@@ -11,7 +11,7 @@ from loom.core.di.scope import Scope
 from loom.core.model import LoomStruct
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.repository.registration import classify_key
-from loom.testing import SampleFactory, make
+from loom.testing import make
 from tests.unit.core.di.doubles import AcmeTakesInput
 from tests.unit.core.di.graph import acme
 from tests.unit.core.di.graph.acme import AcmeCaller
@@ -52,19 +52,10 @@ class AcmeSettlement:
         self.trades = trades
 
 
-class ClassNodeFactory(SampleFactory[ClassNode]):
-    __set_as_default_factory_for_type__ = True
-
-    @classmethod
-    def build(cls, /, *_: object, **fields: type[object]) -> ClassNode:
-        """Forward the node's explicit ``cls`` field past Polyfactory's receiver."""
-        return cls.__model__(**fields)
-
-
 class TestGraphRefusals:
     def test_refusal_1_an_unmapped_repository_of_a_node_the_rule_names(self) -> None:
         graph = LoomContainer(classify_key=classify_key).graph
-        root = make(ClassNode, cls=AcmeSettlement)
+        root = ClassNode(AcmeSettlement)
         rules = (*graph.refusals, graph.refuse_unmapped_repository({root}))
 
         with pytest.raises(
@@ -75,7 +66,7 @@ class TestGraphRefusals:
 
     def test_an_unmapped_repository_of_a_node_the_rule_does_not_name_is_left_alone(self) -> None:
         graph = LoomContainer(classify_key=classify_key).graph
-        root = make(ClassNode, cls=AcmeSettlement)
+        root = ClassNode(AcmeSettlement)
         rules = (*graph.refusals, graph.refuse_unmapped_repository(set()))
 
         analysis = graph.analyse([root], rules)
@@ -167,7 +158,7 @@ class TestGraphRefusals:
         built.register(AcmeNamesLedger, AcmeNamesLedger)
 
         graph = built.graph
-        analysis = graph.analyse([make(ClassNode, cls=AcmeNamesReport)], graph.lenient_refusals)
+        analysis = graph.analyse([ClassNode(AcmeNamesReport)], graph.lenient_refusals)
 
         (warning,) = analysis.warnings
         assert isinstance(warning, DependencyUnresolvable)
@@ -176,6 +167,6 @@ class TestGraphRefusals:
     def test_the_lenient_rules_leave_a_missing_binding_alone(self) -> None:
         graph = acme.container().graph
 
-        analysis = graph.analyse([make(ClassNode, cls=AcmeLedger)], graph.lenient_refusals)
+        analysis = graph.analyse([ClassNode(AcmeLedger)], graph.lenient_refusals)
 
         assert make(KeyNode, key=AcmeClock) in analysis.reachable
