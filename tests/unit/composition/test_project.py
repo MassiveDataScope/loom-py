@@ -189,7 +189,7 @@ class TestTransportFreeComposition:
 
 
 class TestAuthzPolicy:
-    def test_no_entry_means_no_product(self, authz_project: Project) -> None:
+    def test_no_entry_means_no_policy(self, authz_project: Project) -> None:
         project = dataclasses.replace(
             authz_project, installed=make(InstalledEntryPoints, entries=())
         )

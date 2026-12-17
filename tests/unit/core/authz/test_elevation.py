@@ -79,7 +79,7 @@ class TestElevationFrame:
                 with pytest.raises(InvalidUse, match="execution frame"):
                     await parent.elevate(UNCONFIGURED_SCOPE, self._allowed(), at=BOUNDARY)
 
-    async def test_read_only_refusal_precedes_product_lookup(self) -> None:
+    async def test_read_only_refusal_precedes_policy_lookup(self) -> None:
         async with ElevationFrame.open(owns_transaction=True, read_only=True):
             with pytest.raises(
                 ReadOnlyElevation, match=r"read-only execution; call ElevableScope\.elevate"
@@ -336,14 +336,14 @@ class TestElevationPolicy:
         Decision, is_allowed=True, grant=make(Grant, role="editor", scope=BOUNDARY)
     )
 
-    async def test_elevate_without_a_product_is_a_configuration_error(self) -> None:
+    async def test_elevate_without_a_policy_is_a_configuration_error(self) -> None:
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
             with pytest.raises(
                 ConfigError, match="this application was built without an authorization policy"
             ):
                 await UNCONFIGURED_SCOPE.elevate(self._admin_decision, at=BOUNDARY)
 
-    async def test_elevate_refuses_a_scope_the_product_did_not_map(
+    async def test_elevate_refuses_a_scope_the_policy_did_not_map(
         self, policy_with_admin: EditorPolicy
     ) -> None:
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
@@ -370,7 +370,7 @@ class TestElevationPolicy:
 
             assert ElevationFrame.active_scopes() == frozenset({"editor"})
 
-    @pytest.mark.parametrize("configured", [False, True], ids=["without-product", "with-product"])
+    @pytest.mark.parametrize("configured", [False, True], ids=["without-policy", "with-policy"])
     async def test_elevating_outside_an_execution_is_a_programming_error(
         self, policy_with_admin: EditorPolicy, configured: bool
     ) -> None:
@@ -385,7 +385,7 @@ class TestElevationPolicy:
 
         assert type(refusal.value) is InvalidUse
 
-    async def test_an_explicit_catalog_overrides_the_product_catalog(
+    async def test_an_explicit_catalog_overrides_the_policy_catalog(
         self, policy_with_admin: EditorPolicy
     ) -> None:
         narrower = RoleCatalog((WRITE, MANAGE), (make(Role, name="admin", permissions=(WRITE,)),))

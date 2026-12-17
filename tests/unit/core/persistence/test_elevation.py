@@ -38,7 +38,7 @@ def _store(*columns: ScopeColumn, table: str = "rows") -> ScopedTables:
 
 
 class TestValidateElevations:
-    def test_an_elevable_scope_named_by_the_product_is_accepted(self) -> None:
+    def test_an_elevable_scope_named_by_the_policy_is_accepted(self) -> None:
         ScopedElevationSink.validate_elevations(
             make(EditorPolicy, catalog=CATALOG), {DEFAULT_STORE: _store(), AUDIT: _store(EDITOR)}
         )
@@ -51,7 +51,7 @@ class TestValidateElevations:
         ],
         ids=["unknown", "not-elevable"],
     )
-    def test_a_scope_the_product_cannot_elevate_is_refused(
+    def test_a_scope_the_policy_cannot_elevate_is_refused(
         self, elevations: dict[str, Permission], message: str
     ) -> None:
         policy = make(EditorPolicy, catalog=CATALOG, elevations=elevations)
@@ -201,13 +201,13 @@ class TestScopedElevationSink:
 
         assert [inspect.getcoroutinestate(step) for step in default.made] == [inspect.CORO_CLOSED]
 
-    def test_an_elevable_scope_of_two_stores_is_refused_without_a_product(self) -> None:
+    def test_an_elevable_scope_of_two_stores_is_refused_without_a_policy(self) -> None:
         default, audit = _Store(_store(EDITOR)), _Store(_store(EDITOR, table="e"))
 
         with pytest.raises(ElevableScopeInSeveralStores):
             _sink(default, audit)
 
-    def test_it_checks_the_configured_product_against_every_store(self) -> None:
+    def test_it_checks_the_configured_policy_against_every_store(self) -> None:
         policy = make(EditorPolicy, catalog=CATALOG)
         default, audit = _Store(_store(EDITOR)), _Store(_store(EDITOR, table="e"))
 
