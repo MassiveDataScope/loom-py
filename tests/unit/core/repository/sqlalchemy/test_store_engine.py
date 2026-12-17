@@ -6,7 +6,6 @@ from typing import Any
 
 import pytest
 from sqlalchemy import event
-from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.pool import NullPool
 
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
@@ -19,20 +18,6 @@ _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
 
 class _Connected(Exception):
     """Stops a connection attempt once the driver arguments are recorded."""
-
-
-async def _driver_arguments(engine: AsyncEngine) -> dict[str, Any]:
-    received: dict[str, Any] = {}
-
-    def record(dialect: Any, record: Any, cargs: Any, cparams: dict[str, Any]) -> None:
-        received.update(cparams)
-        raise _Connected
-
-    event.listen(engine.sync_engine, "do_connect", record)
-    with pytest.raises(_Connected):
-        await engine.connect()
-    await engine.dispose()
-    return received
 
 
 class TestStoreEngineCreate:
@@ -73,7 +58,16 @@ class TestStoreEngineCreate:
         database = make(DatabaseConfig, url=Dsn(_POSTGRES), **section)
         engine = make(StoreEngine, database=database).create()
 
-        received = await _driver_arguments(engine)
+        received: dict[str, Any] = {}
+
+        def record(dialect: Any, record: Any, cargs: Any, cparams: dict[str, Any]) -> None:
+            received.update(cparams)
+            raise _Connected
+
+        event.listen(engine.sync_engine, "do_connect", record)
+        with pytest.raises(_Connected):
+            await engine.connect()
+        await engine.dispose()
 
         assert expected.items() <= received.items()
 
