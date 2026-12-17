@@ -459,9 +459,8 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         streaming: bool,
     ) -> None:
         """Partition-value policy: resolve the row → check exists → create OR align → write."""
-        predicate = partition_predicate(
-            [spec.partition_row(params_instance)], spec.physical_partitions
-        )
+        row = spec.partition_row(params_instance)
+        predicate = partition_predicate([row], tuple(row))
         self._replace_matching(
             frame, table, spec, predicate, streaming, partitions=spec.physical_partitions
         )

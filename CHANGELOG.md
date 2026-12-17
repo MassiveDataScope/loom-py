@@ -21,8 +21,8 @@
 
 - **ETL:** `resolve_param_expr(expr, params)` is removed from
   `loom.etl.declarative.expr`; call `expr.resolve(params)` on the `ParamExpr`.
-  A params field named `resolve` can no longer be referenced as
-  `params.resolve`, like the existing `path`, `isin` and `between`.
+  A nested params field named `resolve` (`params.group.resolve`) now names the
+  method, like the existing `path`, `isin` and `between`.
 
 - **identity:** Import `IdentityContext` in place of `Acting`. Replace
   `current_identity()` with `IdentityContext.current().effective`,

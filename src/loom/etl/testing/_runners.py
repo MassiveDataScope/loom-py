@@ -413,9 +413,8 @@ class PolarsStepRunner:
             case ReplaceWhereSpec() as spec:
                 return predicate_to_sql(spec.replace_predicate, params_instance)
             case ReplacePartitionValuesSpec() as spec:
-                return partition_predicate(
-                    [spec.partition_row(params_instance)], spec.physical_partitions
-                )
+                row = spec.partition_row(params_instance)
+                return partition_predicate([row], tuple(row))
             case _:
                 return None
 

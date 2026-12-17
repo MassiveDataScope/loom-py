@@ -33,7 +33,7 @@ class ParamExpr(_ColOps):
             AttributeError: When a segment of the path is not an attribute.
         """
         value: Any = params
-        for segment in self._path:
+        for segment in self.path:
             value = getattr(value, segment)
         return value
 

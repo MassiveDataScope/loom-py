@@ -15,11 +15,6 @@ from loom.etl.declarative.expr._params import ParamExpr, _ParamProxy, params
 from tests.unit.etl.doubles import RunDateCountriesParams
 
 
-@pytest.fixture
-def run_params() -> RunDateCountriesParams:
-    return RunDateCountriesParams(run_date=date(2024, 1, 5), countries=("ES", "FR"))
-
-
 class TestParamsProxy:
     def test_params_singleton_proxy(self) -> None:
         assert isinstance(params, _ParamProxy)
@@ -31,6 +26,7 @@ class TestParamsProxy:
             (params.run_date.year, ("run_date", "year")),
             (params.a.b.c.d, ("a", "b", "c", "d")),
         ],
+        ids=["root", "nested", "deep"],
     )
     def test_attr_chain_builds_path(self, expr: ParamExpr, expected: tuple[str, ...]) -> None:
         assert isinstance(expr, ParamExpr)
@@ -42,6 +38,7 @@ class TestParamsProxy:
             (params.run_date.year == 2024, EqExpr),
             (params.countries.isin(("ES", "FR")), InExpr),
         ],
+        ids=["eq", "isin"],
     )
     def test_predicate_builders(self, expr: object, expected_type: type[object]) -> None:
         assert isinstance(expr, expected_type)
@@ -58,6 +55,7 @@ class TestParamsProxy:
             lambda: params._private,
             lambda: ParamExpr(("run_date",))._private,
         ],
+        ids=["proxy", "expr"],
     )
     def test_private_attr_raises(self, accessor: Callable[[], object]) -> None:
         with pytest.raises(AttributeError):
@@ -74,6 +72,7 @@ class TestResolveParamExpr:
             (ParamExpr(("run_date", "day")), 5),
             (ParamExpr(("countries",)), ("ES", "FR")),
         ],
+        ids=["date", "year", "month", "day", "tuple"],
     )
     def test_resolve_success(
         self,
