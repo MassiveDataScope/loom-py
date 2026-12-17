@@ -216,5 +216,5 @@ def served(
         yield bench
 
 
-JSON = pytest.mark.parametrize("served", ["json"], indirect=True)
+JSON = pytest.mark.parametrize("served", ["json"], indirect=True, ids=["json"])
 """For a test that does not depend on the result serializer."""

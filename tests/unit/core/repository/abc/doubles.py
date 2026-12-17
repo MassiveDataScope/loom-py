@@ -26,6 +26,11 @@ _UNTYPED: dict[str, Any] = {"created_at": Any, "updated_at": Any, "account_id": 
 class BoundCursorCodec(CursorCodec):
     """The real codec with the request defaults shared across these tests."""
 
+    @classmethod
+    def signed(cls, **keys: bytes) -> "BoundCursorCodec":
+        """A signing codec holding *keys*; the first one signs."""
+        return cls(signing="signed", keys=keys, current_key_id=next(iter(keys)))
+
     @override
     def encode(self, cursor: Cursor = _POSITION, **binding: Any) -> str:
         defaults: dict[str, Any] = {"model": _MODEL, "query": _QUERY, "scope": _SCOPE}

@@ -10,13 +10,11 @@ import traceback
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, TextIO, TypedDict, TypeVar
+from typing import TYPE_CHECKING, Any, TextIO, TypedDict, TypeVar
 
 import pytest
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
 
 from loom.core.environment import Environment
-from loom.core.environment_variables import LAMBDA_FUNCTION_VARIABLE
 from loom.core.log_names import LogField, SubKey
 from loom.core.logger.formats import RecordFields
 from loom.core.logger.identity import LogIdentity
@@ -24,8 +22,12 @@ from loom.core.logger.levels import QUIET_LIBRARIES, LogLevel
 from loom.core.logger.settings import LogFormatName, LogSettings
 from loom.core.logger.subject import SubjectHasher
 from loom.core.model.redaction import Secret
-from loom.core.observability.observer.otel import OtelLogHandler
 from loom.testing import make
+
+if TYPE_CHECKING:
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
+
+    from loom.core.observability.observer.otel import OtelLogHandler
 
 ErrorT = TypeVar("ErrorT", bound=BaseException)
 
@@ -37,19 +39,6 @@ def user_hash(subject: str) -> str:
     """The ``user.hash`` of *subject* under :data:`SUBJECT_KEY`, computed apart from loom."""
     subject_bytes = subject.encode("utf-8", "surrogatepass")
     return hmac.new(SUBJECT_KEY.encode(), subject_bytes, "sha256").hexdigest()[:32]
-
-
-@pytest.fixture(autouse=True)
-def keyless_subject_hasher() -> Iterator[None]:
-    """Start every test keyless and already warned, and give the process its hasher back.
-
-    A process that never installed one cannot be restored through the public API: it comes
-    back keyless.
-    """
-    process_hasher = SubjectHasher.installed()
-    SubjectHasher().install()
-    yield
-    process_hasher.install()
 
 
 def a_record(
@@ -136,14 +125,6 @@ class CapturingHandler(logging.Handler):
         return [fields for message, fields in self.rendered if message == event]
 
 
-@pytest.fixture
-def rendering() -> CapturingHandler:
-    """A handler on the root logger that keeps what reaches it, its fields rendered."""
-    handler = CapturingHandler()
-    logging.getLogger().addHandler(handler)
-    return handler
-
-
 class LambdaLoggerHandler(CapturingHandler):
     """Stand-in for the Lambda runtime's handler (awslambdaric 4.2.3), named like it.
 
@@ -164,15 +145,6 @@ class LambdaLoggerHandler(CapturingHandler):
 
     def read(self) -> str:
         return "".join(self.lines)
-
-
-@pytest.fixture
-def runtime_handler(monkeypatch: pytest.MonkeyPatch) -> LambdaLoggerHandler:
-    """The Lambda runtime's handler on the root logger, in a process that runs as a function."""
-    monkeypatch.setenv(LAMBDA_FUNCTION_VARIABLE, "billing-handler")
-    runtime = LambdaLoggerHandler()
-    logging.getLogger().addHandler(runtime)
-    return runtime
 
 
 class CapturedLog:

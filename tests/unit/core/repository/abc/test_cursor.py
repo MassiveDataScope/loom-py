@@ -48,10 +48,6 @@ def _key() -> bytes:
     return secrets.token_bytes(32)
 
 
-def _signed(**keys: bytes) -> BoundCursorCodec:
-    return BoundCursorCodec(signing="signed", keys=keys, current_key_id=next(iter(keys)))
-
-
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
@@ -197,10 +193,10 @@ class TestStrictDecoding:
 
     def test_a_signed_codec_applies_the_same_shape_checks(self) -> None:
         key = _key()
-        issuer = _signed(current=key)
+        issuer = BoundCursorCodec.signed(current=key)
         token = issuer.encode(make(Cursor, backend=_BACKEND, keys=(1, "a"), tie_breaker=1))
 
-        verifier = _signed(current=key)
+        verifier = BoundCursorCodec.signed(current=key)
         verifier.assert_refused(token, "cursor token does not match the sort")
 
 
@@ -222,10 +218,6 @@ _TYPED: dict[str, Any] = {
     "account_id": int,
     "id": int,
 }
-
-
-def _sorted_by(field: str) -> QuerySpec:
-    return make(QuerySpec, sort=(make(SortSpec, field=field),), pagination=PaginationMode.CURSOR)
 
 
 class TestTypedValues:
@@ -250,9 +242,13 @@ class TestTypedValues:
         ],
     )
     def test_a_sort_value_of_another_type_is_refused(
-        self, unsigned: BoundCursorCodec, field: str, value: object
+        self,
+        sorted_query: Callable[[str], QuerySpec],
+        unsigned: BoundCursorCodec,
+        field: str,
+        value: object,
     ) -> None:
-        query = _sorted_by(field)
+        query = sorted_query(field)
         token = unsigned.encode(
             make(Cursor, backend=_BACKEND, keys=(value,), tie_breaker=1), query=query
         )
@@ -267,9 +263,13 @@ class TestTypedValues:
         ids=["str-id", "composite", "null"],
     )
     def test_a_primary_key_value_of_another_type_is_refused(
-        self, unsigned: BoundCursorCodec, tie_breaker: object, primary_key: tuple[str, ...]
+        self,
+        sorted_query: Callable[[str], QuerySpec],
+        unsigned: BoundCursorCodec,
+        tie_breaker: object,
+        primary_key: tuple[str, ...],
     ) -> None:
-        query = _sorted_by("rank")
+        query = sorted_query("rank")
         token = unsigned.encode(
             make(Cursor, backend=_BACKEND, keys=(3,), tie_breaker=tie_breaker),
             query=query,
@@ -284,9 +284,9 @@ class TestTypedValues:
         )
 
     def test_a_validly_signed_token_of_another_type_is_refused(
-        self, codec: BoundCursorCodec
+        self, sorted_query: Callable[[str], QuerySpec], codec: BoundCursorCodec
     ) -> None:
-        query = _sorted_by("rank")
+        query = sorted_query("rank")
         token = codec.encode(
             make(Cursor, backend=_BACKEND, keys=("7",), tie_breaker=1), query=query
         )
@@ -294,8 +294,10 @@ class TestTypedValues:
         with pytest.raises(UnsupportedQuery):
             codec.decode(token, query=query, columns=_TYPED)
 
-    def test_a_sort_field_without_a_known_type_is_refused(self, unsigned: BoundCursorCodec) -> None:
-        query = _sorted_by("category.name")
+    def test_a_sort_field_without_a_known_type_is_refused(
+        self, sorted_query: Callable[[str], QuerySpec], unsigned: BoundCursorCodec
+    ) -> None:
+        query = sorted_query("category.name")
         token = unsigned.encode(
             make(Cursor, backend=_BACKEND, keys=("a",), tie_breaker=1), query=query
         )
@@ -321,9 +323,13 @@ class TestTypedValues:
         ],
     )
     def test_a_value_of_its_column_type_comes_back_as_issued(
-        self, codec: BoundCursorCodec, field: str, value: object
+        self,
+        sorted_query: Callable[[str], QuerySpec],
+        codec: BoundCursorCodec,
+        field: str,
+        value: object,
     ) -> None:
-        query = _sorted_by(field)
+        query = sorted_query(field)
 
         position = make(Cursor, backend=_BACKEND, keys=(value,), tie_breaker=1)
         token = codec.encode(position, query=query)
@@ -350,7 +356,7 @@ class TestSignature:
         codec.assert_refused(forged)
 
     def test_a_token_signed_with_another_key_is_refused(self, codec: BoundCursorCodec) -> None:
-        token = _signed(current=_key()).encode()
+        token = BoundCursorCodec.signed(current=_key()).encode()
 
         codec.assert_refused(token)
 
@@ -386,7 +392,7 @@ class TestSignature:
 class TestRotation:
     def test_a_token_from_a_retired_key_still_verifies(self) -> None:
         old, new = _key(), _key()
-        token = _signed(old=old).encode()
+        token = BoundCursorCodec.signed(old=old).encode()
         rotated = BoundCursorCodec(
             signing="signed", keys={"new": new, "old": old}, current_key_id="new"
         )
@@ -400,13 +406,13 @@ class TestRotation:
         )
         token = rotated.encode()
 
-        assert _signed(new=new).decode(token) == _POSITION
+        assert BoundCursorCodec.signed(new=new).decode(token) == _POSITION
 
     def test_a_token_naming_an_unknown_key_id_is_refused(self) -> None:
         key = _key()
-        token = _signed(gone=key).encode()
+        token = BoundCursorCodec.signed(gone=key).encode()
 
-        verifier = _signed(current=key)
+        verifier = BoundCursorCodec.signed(current=key)
         verifier.assert_refused(token, _INVALID)
 
 
@@ -634,7 +640,7 @@ class TestModes:
     def test_a_short_key_is_refused(self) -> None:
         short_key = secrets.token_bytes(31)
         with pytest.raises(ConfigError, match="32 bytes"):
-            _signed(current=short_key)
+            BoundCursorCodec.signed(current=short_key)
 
     def test_a_signed_codec_needs_its_current_key(self) -> None:
         keys = {"old": _key()}

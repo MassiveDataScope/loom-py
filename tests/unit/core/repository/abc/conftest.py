@@ -11,6 +11,7 @@ from loom.core.stores.repository import (
     FilterSpec,
     PaginationMode,
     QuerySpec,
+    SortSpec,
 )
 from loom.testing import make
 
@@ -46,5 +47,15 @@ def filtered_query() -> Callable[..., QuerySpec]:
 def status_query(filtered_query: Callable[..., QuerySpec]) -> Callable[[object], QuerySpec]:
     def query(value: object) -> QuerySpec:
         return filtered_query(make(FilterSpec, field="status", op=FilterOp.EQ, value=value))
+
+    return query
+
+
+@pytest.fixture
+def sorted_query() -> Callable[[str], QuerySpec]:
+    def query(field: str) -> QuerySpec:
+        return make(
+            QuerySpec, sort=(make(SortSpec, field=field),), pagination=PaginationMode.CURSOR
+        )
 
     return query

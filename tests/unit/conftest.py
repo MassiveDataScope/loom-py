@@ -10,10 +10,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Unpack
 
 import pytest
-from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from loom.core.authz import ElevableScope
 from loom.core.checks import UNSCOPED, CheckRun, CheckScope, DeployReport
@@ -24,7 +20,6 @@ from loom.core.environment_variables import LAMBDA_LOG_FORMAT_VARIABLE
 from loom.core.logger.identity import LogIdentity
 from loom.core.observability.observability import Observability
 from loom.core.observability.observer.log import LogLifecycleObserver
-from loom.core.observability.observer.otel import OtelExport
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.testing import make
 from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory, DeployRunOverrides
@@ -41,6 +36,8 @@ from tests.helpers.loggers import (
 )
 
 if TYPE_CHECKING:
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
     from tests.helpers.elevation import Product
 
 
@@ -109,6 +106,10 @@ def editor_scope(elevation_product: Product) -> ElevableScope:
 
 @pytest.fixture
 def otel_handler() -> Iterator[CapturedOtelLogs]:
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
+
+    from loom.core.observability.observer.otel import OtelExport
+
     exporter = InMemoryLogRecordExporter()
     identity = make(LogIdentity, environment=Environment.PRODUCTION, **APP)
     handler = OtelExport(
@@ -117,7 +118,7 @@ def otel_handler() -> Iterator[CapturedOtelLogs]:
         identity,
         exporter=exporter,
     )
-    yield make(CapturedOtelLogs, handler=handler, exporter=exporter)
+    yield CapturedOtelLogs(handler=handler, exporter=exporter)
     logging.getLogger().removeHandler(handler)
     handler.close()
 
@@ -167,6 +168,10 @@ def output(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> O
 
 @pytest.fixture
 def traced() -> Iterator[tuple[Observability, InMemorySpanExporter]]:
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
