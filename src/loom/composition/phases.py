@@ -25,7 +25,7 @@ from loom.connections.aws import AwsClients
 from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap import BootstrapError, Kernel
 from loom.core.bootstrap.kernel import ContainerRecipe, KernelRecipe
-from loom.core.cache.wiring import CacheGateways, cache_module_for
+from loom.core.cache.wiring import CacheGateways, CacheRegistration
 from loom.core.config import ConfigError, ConfigSection
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.di.graph import GraphAnalysis
@@ -344,7 +344,7 @@ class Composition:
         """
         project, recipe = self.project, self.recipe
         ctx, catalog, observability = project.config, project.catalog, project.observability
-        cache = cache_module_for(ctx)
+        cache = CacheRegistration.from_context(ctx)
         configure_delegation(
             ctx.positive_seconds("identity.max_delegation_seconds", DEFAULT_MAX_DELEGATION_SECONDS)
         )
