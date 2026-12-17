@@ -149,12 +149,16 @@ class TestMongoScan(ScanContract):
     """Cover MongoDB cursor scans."""
 
     @pytest.mark.usefixtures("zero_scan_budget")
-    def test_zero_callback_budget_skips_find(self, scan: SourceScan, engine: EngineType) -> None:
+    def test_zero_callback_budget_skips_find(
+        self, scan: SourceScan, engine: EngineType, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        caplog.set_level(logging.INFO)
         frame = scan.read(1)
 
         rows = frame.collect(engine=engine)
 
-        assert (rows.to_dicts(), scan.request_limits()) == ([], ())
+        [completed] = CapturedLog(caplog).named(EtlEvent.SOURCE_READ_COMPLETED)
+        assert (rows.to_dicts(), scan.request_limits(), completed[EtlKey.ROWS]) == ([], (), 0)
 
 
 @pytest.mark.parametrize("scan", ["dynamo"], indirect=True, ids=["dynamo"])

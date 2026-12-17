@@ -197,16 +197,18 @@ class MongoSourceReader:
         request: ScanRequest,
     ) -> Iterator[pl.DataFrame]:
         budget = request.row_budget(spec.limit)
-        if budget == 0:
-            return
         schema_overrides = declared_schema or registered_schema or None
-        cursor = self._open_cursor(collection, filter_dict, projection, spec.batch_size, budget)
+        cursor = (
+            None
+            if budget == 0
+            else self._open_cursor(collection, filter_dict, projection, spec.batch_size, budget)
+        )
         batches_yielded = 0
         total_rows = 0
         started = time.perf_counter()
         serialization_failures_mark = _serialization_stats.failures
         try:
-            documents = iter(cursor)
+            documents = iter(() if cursor is None else cursor)
             while True:
                 batch = [
                     normalize_bson_doc(doc, extended_json=spec.normalize_extended_json)
@@ -236,7 +238,8 @@ class MongoSourceReader:
                 )
                 yield request.shape(frame)
         finally:
-            cursor.close()
+            if cursor is not None:
+                cursor.close()
             serialization_failures = _serialization_stats.failures - serialization_failures_mark
             if serialization_failures:
                 _log.warning(
