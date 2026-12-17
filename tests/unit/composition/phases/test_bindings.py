@@ -30,10 +30,10 @@ _PATHS = [
     *(pytest.param(name, start, _DEFAULT, id=name) for name, start in paths.COMPOSED.items()),
     pytest.param("harness", paths.Composition.harness, _DEFAULT, id="harness"),
     pytest.param(
-        "create_kernel",
+        "kernel_create",
         paths.Composition.standalone_kernel,
         make(paths.Composition, use_cases=()),
-        id="create_kernel",
+        id="kernel_create",
     ),
 ]
 

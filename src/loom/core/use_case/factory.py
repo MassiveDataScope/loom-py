@@ -102,7 +102,7 @@ class UseCaseFactory:
         ):
             raise InvalidUse(
                 "UseCaseFactory needs a container that reads constructors as loom builds "
-                "a use case; build it with create_kernel or loom.composition.create_app"
+                "a use case; build it with Kernel.create or loom.composition.create_app"
             )
         self._container = container
         self.graph = container.graph

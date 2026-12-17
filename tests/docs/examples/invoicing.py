@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from loom.core.bootstrap import Kernel, create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.di.container import LoomContainer
 from loom.core.identity import Identity
 from loom.core.use_case import Caller, UseCase
@@ -60,15 +60,8 @@ class AcmeConfig:
 
 def invoicing_kernel(*modules: Callable[[LoomContainer], None]) -> Kernel:
     """Build a kernel serving ``IssueInvoice``, with ``invoicing_module`` and *modules* after it."""
-    return create_kernel(
+    return Kernel.create(
         config=AcmeConfig(),
         use_cases=[IssueInvoice],
         modules=[invoicing_module, *modules],
-    )
-
-
-async def issue_as(kernel: Kernel, caller: Identity, invoice_id: str) -> str:
-    """Run ``IssueInvoice`` as *caller*: an explicit identity for this call."""
-    return await kernel.invoker.for_identity(caller).invoke(
-        IssueInvoice, params={"invoice_id": invoice_id}
     )

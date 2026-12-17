@@ -4,7 +4,7 @@ A :class:`Kernel` holds the container, compiler, factory, executor, registry
 and invoker. Transport adapters (REST, Celery, CLI) consume the same kernel
 without duplicating bootstrap logic.
 
-:func:`create_kernel` is the public entry point. :meth:`ContainerRecipe.fill`
+:meth:`Kernel.create` is the public entry point. :meth:`ContainerRecipe.fill`
 and :meth:`KernelRecipe.install` are its steps.
 """
 
@@ -14,7 +14,7 @@ import logging
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self, TypeVar, overload
 
 from loom.core.authz.elevation import ElevationSink
 from loom.core.authz.policy import AuthzPolicy
@@ -88,88 +88,89 @@ class Kernel:
     invoker: AppInvoker
     execution_observer: ExecutionObserver | None = None
 
+    @classmethod
+    def create(
+        cls,
+        *,
+        config: object,
+        use_cases: Sequence[type[Compilable]],
+        modules: Sequence[Callable[[LoomContainer], None]] = (),
+        execution_observer: ExecutionObserver | None = None,
+        coordinator: Coordinator | None = None,
+        repo_resolver: Callable[[type[Any]], Any] | None = None,
+        environment: Environment | str | None = None,
+        agent_resolver: ExecutionResolver | None = None,
+        mcp_resolver: ExecutionResolver | None = None,
+        authz_policy: AuthzPolicy | None = None,
+    ) -> Self:
+        """Create the kernel of an application: the one way to build its core.
 
-def create_kernel(
-    *,
-    config: object,
-    use_cases: Sequence[type[Compilable]],
-    modules: Sequence[Callable[[LoomContainer], None]] = (),
-    execution_observer: ExecutionObserver | None = None,
-    coordinator: Coordinator | None = None,
-    repo_resolver: Callable[[type[Any]], Any] | None = None,
-    environment: Environment | str | None = None,
-    agent_resolver: ExecutionResolver | None = None,
-    mcp_resolver: ExecutionResolver | None = None,
-    authz_policy: AuthzPolicy | None = None,
-) -> Kernel:
-    """Create the kernel of an application: the one way to build its core.
+        Registers *config* and the environment in a new container, runs
+        *modules*, adds the kernel (:meth:`KernelRecipe.install`), validates
+        every ``APPLICATION`` binding and verifies the use cases
+        (:meth:`~loom.core.use_case.factory.UseCaseFactory.verify`). A module may
+        not bind a key of :data:`KERNEL_KEYS`. The container stays unsealed: a
+        key, the kernel's included, can still be registered once this returns.
+        The authorization policy is supplied explicitly.
 
-    Registers *config* and the environment in a new container, runs
-    *modules*, adds the kernel (:meth:`KernelRecipe.install`), validates
-    every ``APPLICATION`` binding and verifies the use cases
-    (:meth:`~loom.core.use_case.factory.UseCaseFactory.verify`). A module may
-    not bind a key of :data:`KERNEL_KEYS`. The container stays unsealed: a
-    key, the kernel's included, can still be registered once this returns.
-    The authorization policy is supplied explicitly.
+        Args:
+            config: Application config object registered in DI at ``APPLICATION``
+                scope under its concrete type.
+            use_cases: Compilable classes to compile at startup.
+            modules: Container registration modules, run in order.
+            execution_observer: Optional execution observer.
+            coordinator: Coordinator of the application's stores, which runs
+                each execution in their units of work; ``None`` runs without one.
+            repo_resolver: Optional repository resolver used by marker-based loads.
+                Defaults to ``container.resolve_repo``.
+            environment: Environment of the application, resolved like
+                :meth:`~loom.core.environment.Environment.resolve` when ``None``.
+                Registered at ``APPLICATION`` scope before the modules run, so a
+                module's service or a use case can inject
+                :class:`~loom.core.environment.Environment`.
+            agent_resolver: An :class:`~loom.core.execution.ExecutionResolver`
+                bound as by :meth:`~loom.core.engine.executor.UseCaseExecutor.bind_agent_resolver`.
+            mcp_resolver: An :class:`~loom.core.execution.ExecutionResolver`
+                bound as by :meth:`~loom.core.engine.executor.UseCaseExecutor.bind_mcp_resolver`.
+            authz_policy: Policy for elevation dependencies, available before modules run.
 
-    Args:
-        config: Application config object registered in DI at ``APPLICATION``
-            scope under its concrete type.
-        use_cases: Compilable classes to compile at startup.
-        modules: Container registration modules, run in order.
-        execution_observer: Optional execution observer.
-        coordinator: Coordinator of the application's stores, which runs
-            each execution in their units of work; ``None`` runs without one.
-        repo_resolver: Optional repository resolver used by marker-based loads.
-            Defaults to ``container.resolve_repo``.
-        environment: Environment of the application, resolved like
-            :meth:`~loom.core.environment.Environment.resolve` when ``None``.
-            Registered at ``APPLICATION`` scope before the modules run, so a
-            module's service or a use case can inject
-            :class:`~loom.core.environment.Environment`.
-        agent_resolver: An :class:`~loom.core.execution.ExecutionResolver`
-            bound as by :meth:`~loom.core.engine.executor.UseCaseExecutor.bind_agent_resolver`.
-        mcp_resolver: An :class:`~loom.core.execution.ExecutionResolver`
-            bound as by :meth:`~loom.core.engine.executor.UseCaseExecutor.bind_mcp_resolver`.
-        authz_policy: Policy for elevation dependencies, available before modules run.
+        Returns:
+            Fully built instance of the class this method was called on.
 
-    Returns:
-        Fully built :class:`Kernel`.
-
-    Raises:
-        ConfigError: When *environment* is not an environment; raised as is.
-        BootstrapError: Wrapping a module's failure, a use case's
-            compilation error, an ``APPLICATION`` binding that cannot be
-            built or a use case's dependency the container cannot provide
-            (:class:`~loom.core.di.graph.DependencyGraphError`, naming its
-            path, or :class:`~loom.core.use_case.errors.UnservedModelError` for a use
-            case whose main model has no repository), or an agent or MCP
-            resolver without ``resolve(declaration, annotation)``; raised
-            directly, naming the module, when a module binds a key of
-            :data:`KERNEL_KEYS`.
-    """
-    seeds: dict[BindingKey, object] = {
-        type(config): config,
-        Environment: Environment.resolve(environment),
-    }
-    recipe = KernelRecipe(
-        use_cases,
-        execution_observer=execution_observer,
-        coordinator=coordinator,
-        repo_resolver=repo_resolver,
-        agent_resolver=agent_resolver,
-        mcp_resolver=mcp_resolver,
-    )
-    filling = ContainerRecipe(
-        seeds=seeds, modules=modules, reserved=KERNEL_KEYS, authz_policy=authz_policy
-    )
-    with filling.fill() as container:
-        kernel = recipe.install(container)
-        container.validate()
-        kernel.factory.verify()
-        _log.info(BootstrapEvent.CONTAINER_VALIDATED)
-    _log.info(BootstrapEvent.KERNEL_COMPLETED)
-    return kernel
+        Raises:
+            ConfigError: When *environment* is not an environment; raised as is.
+            BootstrapError: Wrapping a module's failure, a use case's
+                compilation error, an ``APPLICATION`` binding that cannot be
+                built or a use case's dependency the container cannot provide
+                (:class:`~loom.core.di.graph.DependencyGraphError`, naming its
+                path, or :class:`~loom.core.use_case.errors.UnservedModelError` for a use
+                case whose main model has no repository), or an agent or MCP
+                resolver without ``resolve(declaration, annotation)``; raised
+                directly, naming the module, when a module binds a key of
+                :data:`KERNEL_KEYS`.
+        """
+        seeds: dict[BindingKey, object] = {
+            type(config): config,
+            Environment: Environment.resolve(environment),
+        }
+        recipe = KernelRecipe(
+            use_cases,
+            execution_observer=execution_observer,
+            coordinator=coordinator,
+            repo_resolver=repo_resolver,
+            agent_resolver=agent_resolver,
+            mcp_resolver=mcp_resolver,
+        )
+        filling = ContainerRecipe(
+            seeds=seeds, modules=modules, reserved=KERNEL_KEYS, authz_policy=authz_policy
+        )
+        with filling.fill() as container:
+            kernel = recipe.install(container, kernel_type=cls)
+            container.validate()
+            kernel.factory.verify()
+            _log.info(BootstrapEvent.CONTAINER_VALIDATED)
+        _log.info(BootstrapEvent.KERNEL_COMPLETED)
+        return kernel
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -245,6 +246,9 @@ class ContainerRecipe:
         _log.info(BootstrapEvent.MODULE_REGISTERED, extra={BootstrapKey.MODULE: name})
 
 
+_KernelT = TypeVar("_KernelT", bound=Kernel)
+
+
 @dataclass(frozen=True)
 class KernelRecipe:
     """The use cases a kernel compiles and the collaborators its executor runs with.
@@ -255,8 +259,8 @@ class KernelRecipe:
         coordinator: Coordinator of the application's stores; ``None`` runs without one.
         repo_resolver: Repository resolver of marker-based loads; defaults to
             the container's ``resolve_repo``.
-        agent_resolver: As :func:`create_kernel`'s.
-        mcp_resolver: As :func:`create_kernel`'s.
+        agent_resolver: As :meth:`Kernel.create`'s.
+        mcp_resolver: As :meth:`Kernel.create`'s.
     """
 
     use_cases: Sequence[type[Compilable]]
@@ -281,7 +285,13 @@ class KernelRecipe:
         declare_kinds(container.kinds, policy)
         return container
 
-    def install(self, container: LoomContainer) -> Kernel:
+    @overload
+    def install(self, container: LoomContainer) -> Kernel: ...
+
+    @overload
+    def install(self, container: LoomContainer, *, kernel_type: type[_KernelT]) -> _KernelT: ...
+
+    def install(self, container: LoomContainer, *, kernel_type: type[Kernel] = Kernel) -> Kernel:
         """Compile the use cases and register the kernel's keys in the filled *container*.
 
         Registers :class:`~loom.core.use_case.factory.UseCaseFactory`, one
@@ -292,6 +302,10 @@ class KernelRecipe:
         executor ``container.kinds``, that registry, the factory's ``build``
         as its builder, and the agent and MCP resolvers, if any. Validates
         nothing.
+
+        Args:
+            container: The filled container to install into.
+            kernel_type: The kernel class to construct.
 
         Raises:
             CompilationError: When a use case does not compile.
@@ -313,7 +327,7 @@ class KernelRecipe:
         container.register_instance(UseCaseExecutor, executor)
         container.register_instance(UseCaseRegistry, registry)
         container.register_instance(ApplicationInvoker, invoker)
-        return Kernel(
+        return kernel_type(
             container=container,
             compiler=compiler,
             factory=factory,

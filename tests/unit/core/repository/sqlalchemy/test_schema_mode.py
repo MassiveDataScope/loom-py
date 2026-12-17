@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from loom.composition import Application
 from loom.core.authz.elevation import ElevationSink
-from loom.core.bootstrap.kernel import create_kernel
+from loom.core.bootstrap.kernel import Kernel
 from loom.core.config import ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.di.container import LoomContainer
@@ -204,7 +204,7 @@ class TestSchemaMode:
         with pytest.raises(ConfigError, match="unregistered_source"):
             wiring.prepare_models((Scoped,))
 
-    async def test_create_kernel_keeps_the_elevation_sink_a_module_registered(
+    async def test_kernel_create_keeps_the_elevation_sink_a_module_registered(
         self, session_manager_at: SessionManagerAt
     ) -> None:
         config = convert_config({"url": "sqlite+aiosqlite://"}, DatabaseConfig, strict=True)
@@ -214,8 +214,8 @@ class TestSchemaMode:
         def register(container: LoomContainer) -> None:
             container.register_instance(ElevationSink, sink)
 
-        with_sink = create_kernel(config=config, use_cases=[], modules=[register])
-        without_sink = create_kernel(config=config, use_cases=[], modules=[])
+        with_sink = Kernel.create(config=config, use_cases=[], modules=[register])
+        without_sink = Kernel.create(config=config, use_cases=[], modules=[])
 
         assert with_sink.container.resolve(ElevationSink) is sink
         assert without_sink.container.resolve_or_none(ElevationSink) is None

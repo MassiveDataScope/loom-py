@@ -429,7 +429,7 @@ class LoomContainer:
             self.kinds.freeze(
                 "the container is sealed. Declare execution kinds and bind their resolvers "
                 "before the container is sealed: pass agent_resolver= and mcp_resolver= to "
-                "create_kernel, or bind them before the application seals it"
+                "Kernel.create, or bind them before the application seals it"
             )
             self._compile_reached(reached, strict=strict)
             buildable, unbuilt = self._buildable(reached)
