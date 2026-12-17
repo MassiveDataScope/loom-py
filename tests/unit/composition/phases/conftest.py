@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from functools import partial
 from importlib.metadata import EntryPoint
@@ -11,6 +11,9 @@ import pytest
 from aiocache import caches
 
 from loom.composition import Application, Project, Recipe, Runtime
+from loom.composition._reserved import reserved_keys
+from loom.composition.errors import ReservedBindingError
+from loom.core.bootstrap.kernel import ContainerRecipe
 from loom.core.config import ConfigContext
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.graph import DependencyGraph, GraphAnalysis
@@ -22,8 +25,9 @@ from loom.core.model.privilege import READ_WRITE
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.observability.observability import Observability
 from loom.core.stores import SERVER_PROFILE, StorePluginContext, StoreWiring
-from loom.core.stores.catalog import PLUGIN_ENTRY_POINT_GROUP
+from loom.core.stores.catalog import DEFAULT_STORE, PLUGIN_ENTRY_POINT_GROUP
 from loom.core.stores.repository import CursorCodec, Listable
+from loom.core.stores.sql import SqlQueryService
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.testing import make
 from loom.testing.overrides import Override
@@ -37,6 +41,7 @@ from tests.unit.composition.phases.paths import SQLITE
 __all__ = ["overridden"]
 
 Module = Callable[[LoomContainer], None]
+FillWith = Callable[[Module, Mapping[BindingKey, object]], LoomContainer]
 
 
 class ListingRepository(Listable[AcmeRecord]):
@@ -267,6 +272,36 @@ class Overridden:
 @pytest.fixture
 def overridden(project: Project) -> Overridden:
     return Overridden(project)
+
+
+@pytest.fixture
+def sql_seed() -> object:
+    return object()
+
+
+@pytest.fixture(params=[False, True], ids=["added", "replaced"])
+def seeds_before_sql_binding(
+    request: pytest.FixtureRequest, sql_seed: object
+) -> dict[BindingKey, object]:
+    return {SqlQueryService: sql_seed} if request.param else {}
+
+
+@pytest.fixture
+def fill_with() -> FillWith:
+    reserved = reserved_keys((DEFAULT_STORE,))
+
+    def fill(module: Module, seeds: Mapping[BindingKey, object]) -> LoomContainer:
+        recipe = make(
+            ContainerRecipe,
+            seeds=seeds,
+            modules=(module,),
+            reserved=reserved,
+            error=ReservedBindingError.for_key,
+        )
+        with recipe.fill() as container:
+            return container
+
+    return fill
 
 
 class RecordingStoreElevation:

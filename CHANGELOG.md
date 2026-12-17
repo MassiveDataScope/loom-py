@@ -4,6 +4,11 @@
 
 ## 💥 Breaking
 
+- **core:** `loom.core.bootstrap.kernel.seeded_container` is removed. Replace
+  `with seeded_container(container, seeds, modules=..., reserved=...) as filled:` with
+  `with ContainerRecipe(seeds=..., modules=..., reserved=..., authz_product=...).fill() as container:`;
+  the recipe creates the container itself.
+
 - **Dependency graph.** Replace these names from `loom.core.di.graph` with
   attributes and methods on a `DependencyGraph` instance (`graph`).
   - `REFUSALS` → `graph.refusals`
