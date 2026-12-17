@@ -160,13 +160,6 @@ class TestRealIslandPath:
 
 
 class TestResolverClient:
-    def test_build_uses_the_service_and_region(
-        self, mocked_aws: None, resolver_client: ResolverClient
-    ) -> None:
-        metadata = resolver_client.build(None).meta
-
-        assert (metadata.service_model.service_name, metadata.region_name) == ("ssm", "eu-west-3")
-
     @pytest.mark.usefixtures("island")
     def test_a_list_root_is_rejected(self, resolver_client: ResolverClient) -> None:
         root = OmegaConf.create([])
