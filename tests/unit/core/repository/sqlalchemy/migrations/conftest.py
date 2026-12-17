@@ -87,7 +87,13 @@ def connection() -> StatementRecorder:
 
 @pytest.fixture
 def session(connection: StatementRecorder) -> MigrationSession:
-    return MigrationSession(connection, SCHEMA, DEFAULT_LOCK_TIMEOUT, DEFAULT_STATEMENT_TIMEOUT)
+    return make(
+        MigrationSession,
+        connection=connection,
+        schema=SCHEMA,
+        lock_timeout=DEFAULT_LOCK_TIMEOUT,
+        statement_timeout=DEFAULT_STATEMENT_TIMEOUT,
+    )
 
 
 @pytest.fixture
@@ -128,7 +134,7 @@ def guard(build_store: StoreBuilder) -> SchemaGuard:
 
 @pytest.fixture
 def structure_line(build_store: StoreBuilder) -> StructureLine:
-    return StructureLine(build_store(), read_only=False)
+    return make(StructureLine, store=build_store(), read_only=False)
 
 
 @pytest.fixture

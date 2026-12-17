@@ -78,6 +78,9 @@ class TestMigrationHook:
             [OpenHatchOp, UnprotectScopedTableOp, ops.ModifyTableOps, ProtectScopedTableOp],
             [OpenHatchOp, UnprotectScopedTableOp, ops.ModifyTableOps, HandWrittenProtectOp],
         )
+        protect = scope_change.upgrade_ops.ops[-1]
+        assert isinstance(protect, ProtectScopedTableOp)
+        assert (protect.table, protect.scopes, protect.privileges) == ("notes", SCOPES, PRIVILEGES)
 
     def test_running_the_rendered_downgrade_unprotects_then_stops_for_the_hand_written_protect(
         self, scope_change: ops.MigrationScript
