@@ -81,10 +81,11 @@ class PrometheusExecutionObserver:
 
     Example::
 
+        from loom.core.bootstrap import Kernel
         from loom.prometheus import PrometheusExecutionObserver
 
         recorder = PrometheusExecutionObserver()
-        kernel = create_kernel(config=cfg, use_cases=[...], execution_observer=recorder)
+        kernel = Kernel.create(config=cfg, use_cases=[...], execution_observer=recorder)
     """
 
     def __init__(self, registry: CollectorRegistry | None = None) -> None:

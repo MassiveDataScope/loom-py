@@ -14,18 +14,13 @@ from __future__ import annotations
 
 import logging
 import random
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
 from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.abc.config import CacheConfig
-from loom.core.cache.calls import (
-    CachedCalls,
-    _ConfiguredCalls,
-    _log_abandoned_call,
-    _UnconfiguredCalls,
-)
+from loom.core.cache.calls import CachedCalls, _ConfiguredCalls, _UnconfiguredCalls
 from loom.core.cache.decorators import declares_cache_policy
 from loom.core.cache.dependency import GenerationalDependencyResolver
 from loom.core.cache.event import CacheEvent, CacheKey
@@ -95,27 +90,37 @@ _CALLS_SLOT = _CacheSlot(CachedCalls)
 _DECORATOR_SLOT = _CacheSlot(RepositoryDecorator)
 
 
-def cache_module(config: CacheConfig) -> Callable[[LoomContainer], None]:
-    """Build the container module for an enabled ``cache:`` section.
+class CacheRegistration:
+    """Install the cache bindings requested by a decoded ``cache:`` section.
 
-    The returned module applies *config* to aiocache before it builds any
-    gateway, opens the data and counter gateways, and registers them, the
-    resolver, the :class:`~loom.core.cache.calls.CachedCalls` binder that
-    caches ``@cache_call`` coroutines, and a
-    :class:`~loom.core.stores.repository.registration.RepositoryDecorator` that
-    wraps every ``@cached`` repository the registration module builds. A binder
-    or decorator a deployment registered first is kept, and ``loom.cache.binding_kept``
-    names it. All of it happens when the module runs against a container, so a
-    boot that fails earlier has not touched the global aiocache registry.
+    An absent or disabled section installs a pass-through binder and repository
+    decorator that announce marked calls and repositories. Either path keeps
+    any binder or decorator already registered by the deployment.
 
-    Args:
-        config: The decoded ``cache:`` section.
-
-    Returns:
-        A module to hand to the kernel or apply to a container.
+    The aiocache registry is updated only when an enabled registration runs
+    against a container.
     """
 
-    def register(container: LoomContainer) -> None:
+    def __init__(self, config: CacheConfig | None) -> None:
+        self._config = config
+
+    @classmethod
+    def from_context(cls, ctx: ConfigContext) -> CacheRegistration:
+        """Decode the optional cache section before container registration."""
+        return cls(ctx.section_optional(ConfigSection.CACHE, CacheConfig))
+
+    def __call__(self, container: LoomContainer) -> None:
+        """Register the gateways and wrappers, or the announcing pass-throughs.
+
+        The enabled path applies the aiocache configuration before opening
+        either gateway and shares the counter resolver with cached repositories.
+        """
+        config = self._config
+        if config is None or not config.enabled:
+            _CALLS_SLOT.claim(container, _UnconfiguredCalls())
+            _DECORATOR_SLOT.claim(container, _announce_uncached)
+            return
+
         CacheGateway.apply_config(config)
         data = CacheGateway(alias=config.aiocache_alias)
         counters = (
@@ -140,11 +145,9 @@ def cache_module(config: CacheConfig) -> Callable[[LoomContainer], None]:
         container.register_instance(CacheGateway, data)
         container.register_instance(GenerationalDependencyResolver, resolver)
         container.register_instance(CacheGateways, CacheGateways(data=data, counters=counters))
-        flight = SingleFlight(_log_abandoned_call)
+        flight = SingleFlight(_ConfiguredCalls._log_abandoned_call)
         _CALLS_SLOT.claim(container, _ConfiguredCalls(config, data, flight, random.Random()))
         _DECORATOR_SLOT.claim(container, decorate)
-
-    return register
 
 
 def _announce_uncached(repository: Any) -> Any:
@@ -159,26 +162,3 @@ def _announce_uncached(repository: Any) -> Any:
             extra={CacheKey.REPOSITORY: type(repository).__qualname__},
         )
     return repository
-
-
-def _announcing_module(container: LoomContainer) -> None:
-    """Claim the decorator and binder slots with the pass-throughs that announce."""
-    _CALLS_SLOT.claim(container, _UnconfiguredCalls())
-    _DECORATOR_SLOT.claim(container, _announce_uncached)
-
-
-def cache_module_for(ctx: ConfigContext) -> Callable[[LoomContainer], None]:
-    """Build the cache module a deployment's configuration asks for.
-
-    Args:
-        ctx: Loaded configuration; ``cache:`` is optional.
-
-    Returns:
-        :func:`cache_module` over the section when it is present and enabled;
-        otherwise a module whose decorator leaves every repository bare and
-        logs ``loom.cache.repository_not_configured`` for each marked class.
-    """
-    config = ctx.section_optional(ConfigSection.CACHE, CacheConfig)
-    if config is not None and config.enabled:
-        return cache_module(config)
-    return _announcing_module

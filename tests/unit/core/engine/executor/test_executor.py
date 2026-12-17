@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from loom.core.bootstrap.kernel import create_kernel
+from loom.core.bootstrap.kernel import Kernel
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import InvalidUse, UndeclaredStoreWrite
@@ -70,7 +70,7 @@ class TestRun:
         assert JOURNAL.entries == []
 
     async def test_the_kernel_executor_builds_with_its_factory(self) -> None:
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=AcmeSettings(), use_cases=[AcmeProbe], modules=[serves_session]
         )
 

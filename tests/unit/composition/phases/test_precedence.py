@@ -102,7 +102,7 @@ _SCENARIOS: dict[str, _Precedence] = {
         {"fastapi": ConfigError, "lambda_http": ConfigError},
         {"http": paths.HTTP},
     ),
-    # A caller module's ReservedBindingError (create_kernel) before configure_job_service's
+    # A caller module's ReservedBindingError (Kernel.create) before configure_job_service's
     # JobTransportError.
     "reserved-binding-and-job-transport": _Precedence(
         paths.Composition(overrides=(binds_sql_service,), config=_UNKNOWN_BACKEND),

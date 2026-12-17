@@ -1,4 +1,4 @@
-"""Stand-ins the ``create_kernel`` tests share."""
+"""Stand-ins the ``Kernel.create`` tests share."""
 
 from __future__ import annotations
 

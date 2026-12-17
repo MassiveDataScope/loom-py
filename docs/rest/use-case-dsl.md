@@ -1178,9 +1178,8 @@ committed a unit of work of its own:
 - `committed=True` — the execution owned a unit of work and it committed.
   A retry would repeat a write that already stands.
 - `committed=False` — the execution owned no unit of work (no
-  `uow_factory`), or the drain came from a hand-driven
-  `flush_pending_dispatches()` outside any execution. Nothing was written,
-  so the whole operation is safe to retry.
+  `uow_factory`). Nothing was written, so the whole operation is safe to
+  retry.
 
 ### Nesting
 
@@ -1279,15 +1278,6 @@ methods stay on the protocol. Closing is the context manager's job
   is reported separately. The same failure in an execution that owned no
   unit of work raises `PostCommitError(committed=False)`, which REST reports
   as `committed: false` and the Celery worker retries.
-- **`flush_pending_dispatches()` now raises `PostCommitError`** instead of
-  letting an individual dispatch's exception propagate directly, and
-  **raises `RuntimeError` when called inside an execution**: the executor
-  owns the post-commit channel and drains it after the unit of work closes.
-  Call it only outside an execution, as `JobService with InlineJobTransport` documents.
-  `clear_pending_dispatches()` discards the job dispatches and publishes the
-  running invocation queued, those of every store, so a hand-driven caller
-  cancelling dispatches inside an execution really cancels them; the cache
-  invalidations stay, since their writes may still commit.
 - **`UnitOfWork` is a runtime-checkable protocol with a data member**:
   `isinstance(x, UnitOfWork)` is `False` for an adapter that does not
   declare `is_transactional`, and `issubclass(X, UnitOfWork)` raises

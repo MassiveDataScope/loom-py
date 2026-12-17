@@ -18,7 +18,7 @@ import pytest
 
 from loom.composition import AppConfig, Application, Project, Recipe
 from loom.composition.recipe import Runtime
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
 from loom.core.engine.execution_observer import ExecutionObserver, FanOutExecutionObserver
@@ -127,7 +127,7 @@ class Composition:
 
     def standalone_kernel(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoomContainer:
         del tmp_path, monkeypatch
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=make(AppConfig, name="acme"),
             use_cases=self.use_cases,
             modules=self.overrides,
@@ -234,7 +234,7 @@ COMPOSED: dict[str, StartupPath] = {
 """The paths through ``Project.compose``, by name."""
 
 STANDALONE: dict[str, StartupPath] = {
-    "create_kernel": Composition.standalone_kernel,
+    "kernel_create": Composition.standalone_kernel,
 }
 """The paths calling the kernel directly, by name."""
 

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from loom.testing.agents import ContractScenario, FakeAgentEngine, agent_engine_contract_suite
-from loom.testing.golden import GoldenHarness, serialize_plan
+from loom.testing.golden import GoldenHarness
 from loom.testing.in_memory import InMemoryRepository
 from loom.testing.jobs import (
     DispatchedJob,
@@ -61,7 +61,6 @@ __all__ = [
     "agent_engine_contract_suite",
     "jwt_test_auth",
     "make",
-    "serialize_plan",
 ]
 
 

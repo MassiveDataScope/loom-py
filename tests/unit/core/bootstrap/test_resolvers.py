@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from loom.ai.abc import AgentHandle, McpHandle
-from loom.core.bootstrap import BootstrapError, create_kernel
+from loom.core.bootstrap import BootstrapError, Kernel
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.execution import ExecutionScope
@@ -42,7 +42,7 @@ def _binds(scope: Scope) -> object:
 
 class TestKernelResolvers:
     def test_a_per_execution_adapter_gets_handles_from_the_kernel_resolvers(self) -> None:
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=AcmeResolverConfig(),
             use_cases=(),
             modules=(_binds(Scope.REQUEST),),  # type: ignore[arg-type]
@@ -58,7 +58,7 @@ class TestKernelResolvers:
         assert repr(crm.triage[1]) == "Agent('acme-triage')"
 
     def test_a_singleton_holding_call_time_handles_is_built_at_startup(self) -> None:
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=AcmeResolverConfig(),
             use_cases=(),
             modules=(_binds(Scope.APPLICATION),),  # type: ignore[arg-type]
@@ -80,7 +80,7 @@ class TestKernelResolvers:
         modules = (_binds(Scope.APPLICATION),)
 
         with pytest.raises(BootstrapError) as caught:
-            create_kernel(
+            Kernel.create(
                 config=config,
                 use_cases=(),
                 modules=modules,  # type: ignore[arg-type]
