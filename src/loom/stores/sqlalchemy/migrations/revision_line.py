@@ -25,7 +25,7 @@ from loom.core.config import ConfigError
 from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
+from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.operations import GUARD_OPTION
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
@@ -226,7 +226,7 @@ class StructureLine(RevisionLine):
                 "target_metadata": self.store.metadata,
                 "compare_type": True,
                 "include_object": self.include_object,
-                "process_revision_directives": scope_protection_hook(self.store),
+                "process_revision_directives": ScopeProtectionRewriter(self.store),
                 "on_version_apply": partial(self.close_revision, guard),
                 GUARD_OPTION: guard.name,
             }

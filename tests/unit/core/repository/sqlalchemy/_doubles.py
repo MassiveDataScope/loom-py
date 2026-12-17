@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, time
 from enum import Enum, IntEnum, StrEnum
-from typing import Any
+from typing import Any, Protocol, TypeVar
 from uuid import UUID
 
 import msgspec
@@ -364,3 +364,12 @@ class _CreateTicket(Command, frozen=True):
 class _CreateTag(Command, frozen=True):
     ticket_id: int
     label_text: str
+
+
+RepositoryModel = TypeVar("RepositoryModel", bound=BaseModel)
+
+
+class TypedRepositoryFor(Protocol):
+    def __call__(
+        self, model: type[RepositoryModel], /
+    ) -> SQLAlchemyRepository[RepositoryModel, int]: ...

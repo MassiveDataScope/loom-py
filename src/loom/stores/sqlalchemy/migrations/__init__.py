@@ -12,7 +12,7 @@ from pathlib import Path
 
 from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.migrations.alembic_env import alembic_config
-from loom.stores.sqlalchemy.migrations.hook import scope_protection_hook
+from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine
 
 ENV_TEMPLATE_PATH = Path(__file__).with_name("env_template.py.txt")
@@ -21,6 +21,6 @@ __all__ = [
     "ENV_TEMPLATE_PATH",
     "RevisionKind",
     "RevisionLine",
+    "ScopeProtectionRewriter",
     "alembic_config",
-    "scope_protection_hook",
 ]
