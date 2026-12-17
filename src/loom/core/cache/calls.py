@@ -70,10 +70,13 @@ class CachedCalls(ABC):
         """Return the cached form of *func*, or *func* itself."""
         ...
 
-    @abstractmethod
     def wrap_methods(self, obj: object) -> list[AsyncCallable]:
-        """Return the public coroutine methods of *obj*, cached where declared."""
-        ...
+        """Wrap each public coroutine method of *obj* in declaration order.
+
+        Base class methods come first. Every public coroutine method is
+        included, so adding a public helper to a toolset publishes a tool.
+        """
+        return [self.wrap(method) for method in self._coroutine_methods(obj)]
 
     def _coroutine_methods(self, obj: object) -> list[AsyncCallable]:
         """Return the public coroutine methods of *obj*, base classes first.
@@ -463,20 +466,6 @@ class _ConfiguredCalls(CachedCalls):
         wrapper.__annotations__ = resolve_type_hints(func, include_extras=True)
         return wrapper
 
-    def wrap_methods(self, obj: object) -> list[AsyncCallable]:
-        """Return the public coroutine methods of *obj*, cached where declared.
-
-        Every public coroutine method is published, so adding a public helper
-        to a toolset class publishes a tool.
-
-        Args:
-            obj: Instance to publish.
-
-        Returns:
-            The bound methods, in declaration order, base class first.
-        """
-        return [self.wrap(method) for method in self._coroutine_methods(obj)]
-
     @staticmethod
     def _log_abandoned_call(key: str, error: BaseException) -> None:
         """Report a detached load that failed with no caller left to receive it.
@@ -615,14 +604,3 @@ class _UnconfiguredCalls(CachedCalls):
         if declares_cache_call(func) is not None:
             self._warn_once(CacheEvent.CALL_NOT_CONFIGURED, func)
         return func
-
-    def wrap_methods(self, obj: object) -> list[AsyncCallable]:
-        """Return the public coroutine methods of *obj*, all uncached.
-
-        Args:
-            obj: Instance to publish.
-
-        Returns:
-            The bound methods, in declaration order, base class first.
-        """
-        return [self.wrap(method) for method in self._coroutine_methods(obj)]

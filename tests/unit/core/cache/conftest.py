@@ -21,7 +21,7 @@ from loom.core.cache import (
 from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.calls import _ConfiguredCalls
 from loom.core.cache.decorators import cache_call
-from loom.core.cache.wiring import cache_module
+from loom.core.cache.wiring import CacheRegistration
 from loom.core.di.container import LoomContainer
 from loom.core.model.redaction import RedactedMap
 from loom.core.stores.catalog import DEFAULT_STORE
@@ -130,6 +130,11 @@ def repository_module(
 
 
 @pytest.fixture
+def capture_wiring_warnings(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger="loom.core.cache.wiring")
+
+
+@pytest.fixture
 def single_alias() -> CacheConfig:
     return make(CacheConfig, aiocache_config=RedactedMap({"default": dict(SERIALIZED_BACKEND)}))
 
@@ -141,7 +146,7 @@ def incomplete_repository_container(
 ) -> LoomContainer:
     container = LoomContainer()
     repository_module(container)
-    cache_module(single_alias)(container)
+    CacheRegistration(single_alias)(container)
     return container
 
 
@@ -277,7 +282,7 @@ def open_gateway() -> GatewayFactory:
 def booted_calls(single_alias: CacheConfig) -> CachedCalls:
     """The binder a booted container hands to a ``kind: python`` factory."""
     container = LoomContainer()
-    cache_module(single_alias)(container)
+    CacheRegistration(single_alias)(container)
     return CachedCalls.of(container)
 
 
