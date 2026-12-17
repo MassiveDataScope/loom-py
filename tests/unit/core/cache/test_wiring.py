@@ -299,6 +299,7 @@ class TestCachedCallsBinding:
         container = _container(CacheRegistration.from_context(ConfigContext.from_dict(raw)))
 
         assert isinstance(container.resolve(CachedCalls), _UnconfiguredCalls)
+        assert CachedCalls.of(container) is CachedCalls.of(container)
 
     def test_a_binder_registered_before_the_cache_module_is_kept(
         self, caplog: pytest.LogCaptureFixture, single_alias: CacheConfig
