@@ -5,6 +5,9 @@
 ## 💥 Breaking
 
 - **core:** internal helpers leave the package exports: `loom.core.config` (`merge_resolvers`, `with_default_resolvers`, `default_resolvers`, `expand_config_glob`, `is_cloud_uri`, `parse_failure_detail`), `loom.core.logger` (`current_log_fields`), `loom.core.stores.repository` (`get_repository_registration`, `require_cursor_sort`), and `loom.core.environment` exports only `Environment`. The reference now states which names are public, and marks `loom.streaming` provisional.
+- **AI HTTP:** `loom.http.fastapi.agents.response` and
+  `loom.http.fastapi.agents.streaming` are internal adapter modules and have been
+  removed from the public reference.
 
 - **authz:** Rename `AuthzProduct` to `AuthzPolicy`, the module
   `loom.core.authz.product` to `loom.core.authz.policy`,
@@ -2112,15 +2115,16 @@
   with `__use_defaults__ = True`.
 - **config:** the `ssm` and `secrets` resolvers leave the core. `SsmResolver`
   and `SecretsManagerResolver` are in `loom.connections.aws` (no longer
-  exported by `loom.core.config`), and `loom.core.config.default_resolvers()`
-  and `with_default_resolvers()` hold only the technology-free `file` resolver.
+  exported by `loom.core.config`). The core's internal defaults contain only
+  the technology-free `file` resolver.
   The composition, the ETL runner and the Bytewax runner register all three
   through `loom.connections.resolvers.built_in_resolvers()` and
   `with_built_in_resolvers()`; `loom check` still calls no resolver. Nothing
   under `loom.core` imports `loom.connections` now.
   **Migration:** `from loom.core.config import SsmResolver` becomes
   `from loom.connections.aws import SsmResolver`; a loader that relied on
-  `default_resolvers()` for `ssm` and `secrets` uses `built_in_resolvers()`.
+  `loom.core.config.default_resolvers()` for `ssm` and `secrets` uses
+  `loom.connections.resolvers.built_in_resolvers()`.
 - **testing:** `InMemoryRepository` declares the key capabilities (`Readable`,
   `Creatable`, `Updatable`, `Deletable`), so a harness that injects it binds
   those DI keys, and it behaves like a real repository on the contract the

@@ -18,7 +18,7 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.ipc as ipc
 
-from loom.core.environment import loom_variable
+from loom.core.environment import process_variables
 from loom.core.environment_variables import SPOOL_DIR_VARIABLE
 
 
@@ -30,7 +30,7 @@ class StreamingSpool(NamedTuple):
 def _resolve_spool_dir(spool_dir: str | os.PathLike[str] | None) -> str | None:
     if spool_dir is not None:
         return str(spool_dir)
-    env_dir = loom_variable(SPOOL_DIR_VARIABLE)
+    env_dir = process_variables.loom_variable(SPOOL_DIR_VARIABLE)
     return env_dir if env_dir else None
 
 

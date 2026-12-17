@@ -23,7 +23,7 @@ from opentelemetry.trace import Tracer
 from opentelemetry.util.types import Attributes
 
 from loom.core.config.observability import DEFAULT_SERVICE_NAME, OtelConfig, OtelLogVariable
-from loom.core.environment import configured_variable
+from loom.core.environment import process_variables
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
 from loom.core.logger.formats import RecordFields
@@ -247,7 +247,7 @@ class OtelExport:
         log_variables = {
             name.value: value
             for name in OtelLogVariable
-            if (value := configured_variable(name.value)) is not None
+            if (value := process_variables.configured_variable(name.value)) is not None
         }
         endpoint = config.log_endpoint(log_variables)
         if endpoint is not None:

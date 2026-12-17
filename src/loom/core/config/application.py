@@ -20,10 +20,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
 from loom.core.config.overrides import load_application_config
 from loom.core.config.resolver import ConfigResolver
-from loom.core.environment import (
-    Environment,
-    resolve_config_dir,
-)
+from loom.core.environment import Environment, process_variables
 from loom.core.locator import DEFAULT_CODE_PATH
 
 
@@ -113,7 +110,7 @@ class LoadedConfig:
 
         A file or cloud URI loads alone; a directory loads ``base.yaml`` then
         the overlay of *environment*, if present. With no source, the directory
-        :func:`~loom.core.environment.resolve_config_dir` returns is loaded.
+        :meth:`~loom.core.environment._ProcessVariables.resolve_config_dir` returns is loaded.
 
         Args:
             *sources: Configuration files, cloud URIs or directories, in merge order.
@@ -130,7 +127,7 @@ class LoadedConfig:
         resolved = Environment.resolve(environment)
         files = [
             file
-            for source in sources or (resolve_config_dir(),)
+            for source in sources or (process_variables.resolve_config_dir(),)
             for file in resolved.config_source_paths(source)
         ]
         return cls(

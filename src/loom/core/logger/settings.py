@@ -10,7 +10,7 @@ from typing import Final, TextIO, assert_never
 
 import msgspec
 
-from loom.core.environment import Environment, is_inside_lambda, lambda_writes_json_logs
+from loom.core.environment import Environment, process_variables
 from loom.core.logger.formats import JsonFormatter, LambdaFormatter, TextFormatter
 from loom.core.logger.identity import LogIdentity
 from loom.core.logger.install import EXPORT_HANDLER_NAME, HANDLER_NAME
@@ -57,7 +57,7 @@ class LogSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
         """The format name in effect for a process running in *environment*."""
         if self.format is not None:
             return self.format
-        if is_inside_lambda():
+        if process_variables.is_inside_lambda():
             return LogFormatName.LAMBDA
         return LogFormatName.JSON if environment.is_deployed else LogFormatName.TEXT
 
@@ -117,7 +117,7 @@ class LogSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
                     h for h in root.handlers if type(h).__name__.startswith(_LAMBDA_RUNTIME_HANDLER)
                 ]
                 formatter = LambdaFormatter(
-                    json_frames=lambda_writes_json_logs(), identity=identity
+                    json_frames=process_variables.lambda_writes_json_logs(), identity=identity
                 )
                 for handler in runtime:
                     handler.setFormatter(formatter)

@@ -14,7 +14,7 @@ import yaml
 from loom.core.config import ConfigError
 from loom.core.config._includes import parse_failure_detail
 from loom.core.config.keys import ConfigSection
-from loom.core.environment import loom_variable
+from loom.core.environment import process_variables
 from loom.core.environment_variables import (
     DB_PASSWORD_PREFIX,
     MIGRATOR_URL_VARIABLE,
@@ -279,12 +279,14 @@ class _SchemaCommand:
             ConfigError: When none is set, or the URL does not fit the section,
                 naming the variable.
         """
-        variable = next((name for name in variables if loom_variable(name)), variables[-1])
+        variable = next(
+            (name for name in variables if process_variables.loom_variable(name)), variables[-1]
+        )
         return self.schema.database_at(self.required_env(variable), source=variable)
 
     @staticmethod
     def required_env(name: str) -> str:
-        value = loom_variable(name)
+        value = process_variables.loom_variable(name)
         if not value:
             raise ConfigError(f"set {name}")
         return value
