@@ -9,7 +9,7 @@ from typing import Any, get_args
 import pytest
 
 import loom.core.stores.uow
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.abc import UnitOfWork, UnitOfWorkFactory
 from loom.core.stores.uow.coordinator import (
@@ -90,7 +90,7 @@ class TestKernelCoordinator:
         external = _ExternalCoordinator(
             {DEFAULT_STORE: Factory(PhasedStore(DEFAULT_STORE, ledger))}
         )
-        kernel = create_kernel(config=object(), use_cases=[_Noop], coordinator=external)
+        kernel = Kernel.create(config=object(), use_cases=[_Noop], coordinator=external)
 
         await kernel.invoker.invoke(_Noop)
 

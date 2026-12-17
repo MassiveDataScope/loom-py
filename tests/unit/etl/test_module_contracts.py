@@ -43,52 +43,48 @@ class TestModuleReloadContracts:
         assert modules["loom.etl.schema._schema"].ColumnSchema is not None
 
     @pytest.mark.parametrize(
-        ("module_name", "exported_symbol"),
+        "case",
         [
-            ("loom.etl", "FromTable"),
-            ("loom.etl.compiler", "ETLCompiler"),
-            ("loom.etl.executor", "ETLExecutor"),
-            ("loom.etl.declarative", "IntoTable"),
-            ("loom.etl.pipeline", "ETLStep"),
-            ("loom.etl.runner", "ETLRunner"),
-            ("loom.etl.schema", "ColumnSchema"),
-            ("loom.etl.storage", "StorageConfig"),
-            ("loom.etl.checkpoint", "CheckpointStore"),
-            ("loom.etl.testing", "PolarsStepRunner"),
-            ("loom.etl.compiler", "validate_plan_catalog"),
-            ("loom.etl.compiler", "filter_plan"),
-            ("loom.etl.compiler", "InvalidStageError"),
-            ("loom.etl.compiler", "iter_processes"),
-            ("loom.etl.compiler", "iter_steps_in_process"),
-            ("loom.etl.compiler", "iter_all_steps"),
-            ("loom.etl.lineage", "LineageConfig"),
-            ("loom.etl.lineage.sinks", "TableLineageStore"),
+            "loom.etl-FromTable",
+            "loom.etl.compiler-ETLCompiler",
+            "loom.etl.executor-ETLExecutor",
+            "loom.etl.declarative-IntoTable",
+            "loom.etl.pipeline-ETLStep",
+            "loom.etl.runner-ETLRunner",
+            "loom.etl.schema-ColumnSchema",
+            "loom.etl.storage-StorageConfig",
+            "loom.etl.checkpoint-CheckpointStore",
+            "loom.etl.testing-PolarsStepRunner",
+            "loom.etl.compiler-validate_plan_catalog",
+            "loom.etl.compiler-filter_plan",
+            "loom.etl.compiler-InvalidStageError",
+            "loom.etl.compiler-iter_processes",
+            "loom.etl.compiler-iter_steps_in_process",
+            "loom.etl.compiler-iter_all_steps",
+            "loom.etl.lineage-LineageConfig",
+            "loom.etl.lineage.sinks-TableLineageStore",
         ],
+        ids=str,
     )
-    def test_package_entrypoints_support_reload_contracts(
-        self,
-        module_name: str,
-        exported_symbol: str,
-    ) -> None:
+    def test_package_entrypoints_support_reload_contracts(self, case: str) -> None:
+        module_name, exported_symbol = case.split("-", 1)
         module = _reload_module(module_name)
         assert exported_symbol in module.__all__
 
     @pytest.mark.parametrize(
-        ("module_name", "attribute_name"),
+        "case",
         [
-            ("loom.etl.lineage._records", "RunContext"),
-            ("loom.core.observability.protocol", "LifecycleObserver"),
-            ("loom.etl.lineage.sinks._protocol", "LineageStore"),
-            ("loom.etl.pipeline._params", "ETLParams"),
-            ("loom.etl.ports.contracts", "TableDiscovery"),
-            ("loom.etl.lineage._config", "ETLObservabilityConfig"),
+            "loom.etl.lineage._records-RunContext",
+            "loom.core.observability.protocol-LifecycleObserver",
+            "loom.etl.lineage.sinks._protocol-LineageStore",
+            "loom.etl.pipeline._params-ETLParams",
+            "loom.etl.ports.contracts-TableDiscovery",
+            "loom.etl.lineage._config-ETLObservabilityConfig",
         ],
+        ids=str,
     )
-    def test_internal_protocol_and_event_modules_support_reload_contracts(
-        self,
-        module_name: str,
-        attribute_name: str,
-    ) -> None:
+    def test_internal_protocol_and_event_modules_support_reload_contracts(self, case: str) -> None:
+        module_name, attribute_name = case.split("-", 1)
         module = _reload_module(module_name)
         assert getattr(module, attribute_name) is not None
 
@@ -266,21 +262,21 @@ class TestReloadedModuleUsage:
             spark_temp_mod._probe_spark(unexpected, "/var/lib/loom/missing")
 
     @pytest.mark.parametrize(
-        ("module_name", "attribute_name"),
+        "case",
         [
-            ("loom.etl.declarative.target._history", "IntoHistory"),
-            ("loom.etl.runner.core", "ETLRunner"),
-            ("loom.etl.runner._engines", "EtlEngines"),
-            ("loom.etl.runner.config_loader", "_load_yaml"),
-            ("loom.etl.storage._locator", "StorageLocator"),
-            ("loom.etl.storage._file_locator", "MappingFileLocator"),
+            "loom.etl.declarative.target._history-IntoHistory",
+            "loom.etl.runner.core-ETLRunner",
+            "loom.etl.runner._engines-EtlEngines",
+            "loom.etl.runner.config_loader-_load_yaml",
+            "loom.etl.storage._locator-StorageLocator",
+            "loom.etl.storage._file_locator-MappingFileLocator",
         ],
+        ids=str,
     )
-    def test_runtime_modules_support_reload_contracts(
-        self,
-        module_name: str,
-        attribute_name: str,
-    ) -> None:
+    def test_runtime_modules_support_reload_contracts(self, case: str) -> None:
+        module_name, attribute_name = case.split("-", 1)
+        if attribute_name == "_load_yaml":
+            attribute_name = "ETLConfig"
         module = _reload_module(module_name)
         assert getattr(module, attribute_name) is not None
 

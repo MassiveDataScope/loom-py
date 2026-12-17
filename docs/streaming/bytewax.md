@@ -1,5 +1,11 @@
 # Bytewax Runtime
 
+```{admonition} Provisional API
+:class: important
+
+Provisional API: `loom.streaming` may change within the 12.x line. Pin your loom version if you depend on it.
+```
+
 `loom.streaming.bytewax` is the production adapter that turns a declarative
 `StreamFlow` into a real Bytewax dataflow.
 

@@ -26,7 +26,7 @@ from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls import PartitionRun, verify
+from loom.stores.sqlalchemy.rls import PartitionRun
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
@@ -37,8 +37,6 @@ from tests.integration.rls.conftest import (
     HandBuilt,
     ScopedDatabase,
     application_for,
-    execute,
-    scalar,
 )
 
 pytestmark = pytest.mark.integration
@@ -107,13 +105,13 @@ class TestPartitions:
             "JOIN pg_attribute a ON a.attrelid = p.partrelid AND a.attnum = p.partattrs[0] "
             f"WHERE p.partrelid = '{schema}.note_events'::regclass"
         )
-        assert await scalar(database.superuser, strategy) == "r:at"
+        assert await database.superuser_user.scalar(strategy) == "r:at"
         registered = (
             f"SELECT count(*) FROM loom_guard_{schema}.scoped_table "
             f"WHERE rel = '{schema}.note_events'::regclass"
         )
-        assert await scalar(database.superuser, registered) == 1
-        report = await verify(database.superuser, application)
+        assert await database.superuser_user.scalar(registered) == 1
+        report = await application.verify(database.superuser)
         assert report.ok, report.findings
 
     async def test_partitions_are_created_registered_and_protected_idempotently(
@@ -138,15 +136,15 @@ class TestPartitions:
             "WHERE t.scopes = p.scopes AND t.privileges = p.privileges "
             "AND c.relrowsecurity AND c.relforcerowsecurity"
         )
-        assert await scalar(database.superuser, inherited) == 3
+        assert await database.superuser_user.scalar(inherited) == 3
         bounds = (
             "SELECT pg_get_expr(relpartbound, oid) FROM pg_class "
             f"WHERE oid = '{schema}.{MONTHS[1]}'::regclass"
         )
-        assert await scalar(database.superuser, bounds) == (
+        assert await database.superuser_user.scalar(bounds) == (
             "FOR VALUES FROM ('2026-02-01 00:00:00+00') TO ('2026-03-01 00:00:00+00')"
         )
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
         assert report.ok, report.findings
 
     async def test_g5_scoped_reads_through_the_parent_and_a_partition_are_filtered(
@@ -156,8 +154,7 @@ class TestPartitions:
         await PartitionRun.ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
         )
-        await execute(
-            database.bypass,
+        await database.bypass_user.execute(
             f"INSERT INTO {schema}.note_events (owner_id, at, kind) VALUES "
             f"('{U1}', '2026-01-05', 'a'), ('{U1}', '2026-02-05', 'b'), "
             f"('{U2}', '2026-02-06', 'c')",
@@ -266,7 +263,7 @@ class TestPartitions:
         partitions = (
             f"SELECT count(*) FROM pg_inherits WHERE inhparent = '{schema}.note_events'::regclass"
         )
-        assert await scalar(database.superuser, partitions) == 0
+        assert await database.superuser_user.scalar(partitions) == 0
 
     async def test_a_python_error_mid_call_restores_the_path_of_the_callers_transaction(
         self, scoped_database: BootstrapFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -301,8 +298,7 @@ class TestPartitions:
         await PartitionRun.ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
         )
-        await execute(
-            database.bypass,
+        await database.bypass_user.execute(
             f"INSERT INTO {schema}.note_events (owner_id, at, kind) VALUES "
             f"('{U1}', '2026-01-05', 'a'), ('{U1}', '2026-02-05', 'b'), "
             f"('{U1}', '2026-03-05', 'c')",
@@ -325,19 +321,20 @@ class TestPartitions:
 
         assert (detached, dropped, repeated) == ((MONTHS[0],), (MONTHS[1],), ())
         assert await _scoped_count(database.write, f"{schema}.note_events", U1) == 1
-        assert await scalar(database.bypass, f"SELECT count(*) FROM {schema}.{MONTHS[0]}") == 1
+        assert await database.bypass_user.scalar(f"SELECT count(*) FROM {schema}.{MONTHS[0]}") == 1
         assert (
-            await scalar(database.superuser, f"SELECT to_regclass('{schema}.{MONTHS[1]}')") is None
+            await database.superuser_user.scalar(f"SELECT to_regclass('{schema}.{MONTHS[1]}')")
+            is None
         )
         assert await _sqlstate(database.read, f"SELECT 1 FROM {schema}.{MONTHS[0]}") == "42501"
         registered = f"SELECT count(*) FROM loom_guard_{schema}.scoped_table"
-        assert await scalar(database.superuser, registered) == 4
+        assert await database.superuser_user.scalar(registered) == 4
         february = dt.date(2026, 2, 1)
         with pytest.raises(DBAPIError, match="dropped by hand"):
             await PartitionRun.detach_range_partitions(
                 database.migrator, application, notes.NoteEvent, JAN, february, drop=True
             )
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
         assert report.ok, report.findings
 
     async def test_a_guard_without_partition_support_is_reported_as_pending(
@@ -361,7 +358,7 @@ class TestPartitions:
 
         revisions = f"SELECT string_agg(n::text, ',' ORDER BY n) FROM loom_guard_{schema}.revision"
         expected = ",".join(str(revision.number) for revision in GUARD_REVISIONS.released)
-        assert await scalar(database.superuser, revisions) == expected
+        assert await database.superuser_user.scalar(revisions) == expected
 
     async def test_partitions_are_created_once_the_guard_is_upgraded(
         self,
@@ -384,13 +381,12 @@ class TestPartitions:
         await PartitionRun.ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
         )
-        await execute(
-            database.superuser,
+        await database.superuser_user.execute(
             f"UPDATE loom_guard_{schema}.scoped_table SET privileges = ARRAY['SELECT', 'INSERT'] "
             f"WHERE rel = '{schema}.{MONTHS[0]}'::regclass",
         )
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         assert {(f.table, f.check) for f in report.findings} == {
             (MONTHS[0], "partition.registration")
@@ -410,8 +406,7 @@ async def foreign_parent(
     """
     schema, database, application = await _installed(scoped_database, tmp_path)
     registry = f"loom_guard_{schema}.scoped_table"
-    await execute(
-        database.superuser,
+    await database.superuser_user.execute(
         f"CREATE SCHEMA {schema}_other AUTHORIZATION {schema}_owner",
         f"SET LOCAL ROLE {schema}_owner",
         f"CREATE TABLE {schema}_other.note_events (at date NOT NULL) PARTITION BY RANGE (at)",
@@ -421,8 +416,8 @@ async def foreign_parent(
         f"INSERT INTO {registry} VALUES ('{schema}.stray'::regclass, '[]'::jsonb, '{{}}')",
     )
     yield database, application
-    await execute(
-        database.superuser, f"DELETE FROM {registry} WHERE rel = '{schema}.stray'::regclass"
+    await database.superuser_user.execute(
+        f"DELETE FROM {registry} WHERE rel = '{schema}.stray'::regclass"
     )
 
 
@@ -432,7 +427,7 @@ class TestForeignParent:
     ) -> None:
         database, application = foreign_parent
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         registry_checks = {"registry", "partition.registration"}
         assert [(f.check, f.actual) for f in report.findings if f.check in registry_checks] == [

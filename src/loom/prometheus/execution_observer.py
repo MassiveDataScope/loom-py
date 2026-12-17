@@ -15,7 +15,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from loom.core.engine.events import EventKind, ExecutionEvent
-from loom.prometheus._instruments import cached_instruments, counter_spec, histogram_spec
+from loom.prometheus._instruments import counter_spec, histogram_spec, instrument_cache
 
 if TYPE_CHECKING:
     from prometheus_client import CollectorRegistry
@@ -81,14 +81,15 @@ class PrometheusExecutionObserver:
 
     Example::
 
+        from loom.core.bootstrap import Kernel
         from loom.prometheus import PrometheusExecutionObserver
 
         recorder = PrometheusExecutionObserver()
-        kernel = create_kernel(config=cfg, use_cases=[...], execution_observer=recorder)
+        kernel = Kernel.create(config=cfg, use_cases=[...], execution_observer=recorder)
     """
 
     def __init__(self, registry: CollectorRegistry | None = None) -> None:
-        instruments = cached_instruments(registry, _INSTRUMENTS)
+        instruments = instrument_cache.for_registry(registry, _INSTRUMENTS)
         self._requests_total = instruments[_REQUESTS_TOTAL]
         self._duration_seconds = instruments[_DURATION_SECONDS]
         self._errors_total = instruments[_ERRORS_TOTAL]

@@ -11,7 +11,8 @@ import pytest
 from sqlalchemy import Table, select, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
-from loom.core.authz.elevation import elevation_scope
+from loom.core.authz import ElevableScope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.cache import CachedRepository
 from loom.core.cache.decorators import cache_query
 from loom.core.engine.compiler import UseCaseCompiler
@@ -37,13 +38,12 @@ from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
-from loom.stores.sqlalchemy.rls import elevate
 from loom.stores.sqlalchemy.schema import get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWorkFactory
 from loom.testing import ManualTimer, make
-from tests.integration.rls.conftest import DECISION
+from tests.integration.rls.conftest import DECISION, NotesPolicy
 from tests.integration.support.scope_doubles import BusinessError, Run
 from tests.unit.core.cache._doubles import CountingCacheStore
 
@@ -624,7 +624,7 @@ class RestrictedNotes(DecoratedRepository[RestrictedNote, tuple[str, int]]):
         self, session: AsyncSession, sink: ScopedElevationSink
     ) -> tuple[ElevationRead, ...]:
         before = await self.inspect_read()
-        async with elevation_scope(owns_transaction=False, sink=sink):
+        async with ElevationFrame.open(owns_transaction=False, sink=sink):
             await self.grant()
             during = await self.inspect_read()
         return before, during, await self.inspect_read()
@@ -632,7 +632,9 @@ class RestrictedNotes(DecoratedRepository[RestrictedNote, tuple[str, int]]):
     @staticmethod
     async def grant() -> None:
         assert DECISION.grant is not None
-        await elevate("editor", DECISION, at=DECISION.grant.scope)
+        await make(ElevableScope, scope="editor", policy=make(NotesPolicy)).elevate(
+            DECISION, at=DECISION.grant.scope
+        )
 
 
 class CacheReads:

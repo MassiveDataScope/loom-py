@@ -31,18 +31,15 @@ class TestLogSettings:
     def test_a_written_logger_level_wins_over_a_quiet_library(self) -> None:
         settings = make(LogSettings, named_levels={"botocore": LogLevel.DEBUG})
 
-        assert settings.logger_levels() == {**QUIET_LIBRARIES, "botocore": LogLevel.DEBUG}
+        assert settings.logger_levels == {**QUIET_LIBRARIES, "botocore": LogLevel.DEBUG}
 
     def test_an_unknown_key_is_refused_when_decoded(self) -> None:
         with pytest.raises(msgspec.ValidationError, match="renderer"):
             msgspec.convert({"renderer": "console"}, LogSettings)
 
 
+@pytest.mark.usefixtures("outside_lambda")
 class TestFormatFor:
-    @pytest.fixture(autouse=True)
-    def _outside_lambda(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.delenv(_LAMBDA, raising=False)
-
     @pytest.mark.parametrize(
         ("environment", "expected"),
         [
@@ -51,6 +48,7 @@ class TestFormatFor:
             (Environment.DEVELOPMENT, "text"),
             (Environment.TEST, "text"),
         ],
+        ids=["production-json", "staging-json", "development-text", "test-text"],
     )
     def test_the_environment_picks_json_or_text(
         self, environment: Environment, expected: str

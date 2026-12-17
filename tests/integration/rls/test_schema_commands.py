@@ -11,13 +11,13 @@ import yaml
 from typer.testing import CliRunner
 
 from loom.cli.app import app
+from loom.testing import make
 from tests.integration.agnosticism import bookkeeping
 from tests.integration.rls.conftest import (
     FIXTURE_USERS,
     ScopedDatabase,
+    UserConnection,
     application_for,
-    execute,
-    scalar,
 )
 
 pytestmark = pytest.mark.integration
@@ -88,7 +88,7 @@ class TestSchemaCommands:
         assert second[0] == 0, second[1]
         _set_retention(config, 6)
         assert (await _run("bootstrap", "--config", str(config)))[0] == 0
-        assert await scalar(database_uri, RETENTION) == 6
+        assert await make(UserConnection, url=database_uri).scalar(RETENTION) == 6
 
         # the migrator logs in with the password the command set
         await application_for(bookkeeping, database, tmp_path, schema=SCHEMA).create_tables(
@@ -98,22 +98,19 @@ class TestSchemaCommands:
 
         clean = await _run("verify", "--config", str(config))
         assert clean[0] == 0, clean[1]
-        await execute(
-            database.migrator,
+        await database.migrator_user.execute(
             "SELECT create_audit_partition('2024-01-01 00:00:00+00')",
             "SELECT create_audit_partition('2024-02-01 00:00:00+00')",
         )
         dropped = await _run("audit", "drop-expired", "--config", str(config))
         assert dropped == (0, "dropped audit_log_p202401\n")
-        remaining = await scalar(
-            database_uri,
+        remaining = await make(UserConnection, url=database_uri).scalar(
             f"SELECT count(*) FROM pg_inherits WHERE inhparent = '{SCHEMA}.audit_log'::regclass "
             "AND inhrelid::regclass::text LIKE '%audit_log_p2024%'",
         )
         assert remaining == 1
 
-        await execute(
-            database_uri,
+        await make(UserConnection, url=database_uri).execute(
             *(f"ALTER EVENT TRIGGER {name} DISABLE" for name in GUARD_EVENT_TRIGGERS),
             f"DROP TRIGGER loom_audit_record ON {SCHEMA}.memos",
             *(f"ALTER EVENT TRIGGER {name} ENABLE ALWAYS" for name in GUARD_EVENT_TRIGGERS),

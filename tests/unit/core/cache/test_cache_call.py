@@ -32,7 +32,7 @@ import msgspec
 import pytest
 from pydantic import BaseModel
 
-from loom.core.cache import CachedCalls, cached_calls
+from loom.core.cache import CachedCalls
 from loom.core.cache.calls import _render, _UnconfiguredCalls
 from loom.core.cache.decorators import cache_call
 from loom.core.cache.event import CacheEvent
@@ -1098,9 +1098,11 @@ class TestWithoutASection:
         assert _UnconfiguredCalls().wrap(fetch) is fetch
         assert call_warnings.levels(CacheEvent.CALL_NOT_CONFIGURED) == []
 
-    def test_a_bare_container_answers_with_the_pass_through(self) -> None:
-        """``cached_calls`` must not raise for a container built outside the bootstraps."""
-        assert isinstance(cached_calls(LoomContainer()), _UnconfiguredCalls)
+    def test_a_bare_container_gets_a_fresh_pass_through(self) -> None:
+        container = LoomContainer()
+        first = CachedCalls.of(container)
+        assert isinstance(first, _UnconfiguredCalls)
+        assert CachedCalls.of(container) is not first
 
     def test_a_registered_implementation_is_returned(
         self, configured_calls: ConfiguredCallsFactory
@@ -1109,7 +1111,7 @@ class TestWithoutASection:
         calls = configured_calls(CountingCacheStore())
         container.register_instance(CachedCalls, calls)
 
-        assert cached_calls(container) is calls
+        assert CachedCalls.of(container) is calls
 
     def test_the_pass_through_wraps_the_same_methods(self) -> None:
         bound = _UnconfiguredCalls().wrap_methods(_Tools())

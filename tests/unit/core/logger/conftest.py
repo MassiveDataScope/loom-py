@@ -20,3 +20,8 @@ def handler(rendering: CapturingHandler, pristine_root_logger: logging.Logger) -
     """The handler of ``rendering`` on a root logger that lets every level through."""
     pristine_root_logger.setLevel(logging.DEBUG)
     return rendering
+
+
+@pytest.fixture
+def outside_lambda(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)

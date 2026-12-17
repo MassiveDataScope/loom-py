@@ -27,7 +27,7 @@ from loom.core.log_names import LogEvent, LogField, LogKey, ValueKind
 from loom.core.model import loom_type
 from loom.core.model.inference import resolve_type_hints
 from loom.core.model.introspection import ModelDeclaration
-from loom.core.stores.catalog import StoreKey, store_of
+from loom.core.stores.catalog import StoreKey
 from loom.core.stores.repository.capabilities import (
     BulkCreatable,
     Countable,
@@ -47,6 +47,7 @@ from loom.core.use_case.markers import (
     _AgentMarker,
     _CallerMarker,
     _DeliveryMarker,
+    _ElevableMarker,
     _ExistsMarker,
     _InputMarker,
     _LoadByIdMarker,
@@ -161,6 +162,8 @@ class UseCaseCompiler:
         )
 
         bindings = self._inspect_execute(use_case_type)
+        read_only = bool(getattr(use_case_type, "read_only", False))
+        declaration = _UseCaseDeclaration(use_case_type)
         compute_steps = tuple(CommandStep.from_callable(fn) for fn in use_case_type.computes)
         rule_steps = tuple(CommandStep.from_callable(fn) for fn in use_case_type.rules)
 
@@ -184,7 +187,6 @@ class UseCaseCompiler:
             ExecutionEvent(kind=EventKind.COMPILE_DONE, use_case_name=uc_name)
         )
 
-        declaration = _UseCaseDeclaration(use_case_type)
         primary = declaration.primary_store
         plan = ExecutionPlan(
             use_case_type=use_case_type,
@@ -194,7 +196,7 @@ class UseCaseCompiler:
             exists_steps=tuple(bindings.exists_steps),
             compute_steps=compute_steps,
             rule_steps=rule_steps,
-            read_only=bool(getattr(use_case_type, "read_only", False)),
+            read_only=read_only,
             caller_binding=bindings.caller_binding,
             delivery_binding=bindings.delivery_binding,
             execution_bindings=tuple(bindings.execution_bindings),
@@ -251,6 +253,12 @@ class UseCaseCompiler:
         if isinstance(marker, _McpMarker):
             self._collect_execution(ExecutionBinding(name, MCP, marker, annotation), bindings)
             return
+
+        if isinstance(marker, _ElevableMarker):
+            raise CompilationError(
+                "declare Elevable(...) in the constructor: "
+                "an elevation is a dependency, not an input"
+            )
 
         if isinstance(marker, _LoadByIdMarker):
             bindings.load_steps.append(self._build_load_by_id_step(name, marker))
@@ -435,7 +443,7 @@ _REPOSITORY_CONTRACTS: Final = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class _UseCaseDeclaration:
-    """The store declaration of a use case or job."""
+    """The store declarations of a use case or job."""
 
     use_case_type: type[Compilable]
 
@@ -448,13 +456,13 @@ class _UseCaseDeclaration:
         """
         model = getattr(self.use_case_type, "__loom_main_model__", None)
         if model is None:
-            return store_of(self.use_case_type)
+            return ModelDeclaration(self.use_case_type).store
         if hasattr(self.use_case_type, "__store__"):
             raise CompilationError(
                 f"{self.use_case_type.__qualname__} declares __store__ but writes to the store of "
                 f"its main model {model.__name__}; remove __store__"
             )
-        return store_of(model)
+        return ModelDeclaration(model).store
 
     def resolve_joined_stores(self) -> frozenset[StoreKey]:
         """The stores of the ``Joined[...]`` repositories the constructor injects.
@@ -482,5 +490,5 @@ class _UseCaseDeclaration:
                     "must wrap a repository annotation naming its model, such as "
                     "Joined[RepoFor[Model]]"
                 )
-            stores.add(store_of(model))
+            stores.add(ModelDeclaration(model).store)
         return frozenset(stores)

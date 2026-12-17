@@ -12,7 +12,7 @@ from loom.cli.check import check_config
 from loom.composition import Project
 from loom.core.config.application import LoadedConfig
 from loom.core.config.errors import ConfigError
-from loom.core.environment import Environment, resolve_config_dir
+from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE
 
 
@@ -46,16 +46,16 @@ class TestResolveConfigDir:
     def test_the_variable_wins_over_the_local_directory(
         self, local_config: Path, variable_config: Path
     ) -> None:
-        assert resolve_config_dir() == variable_config
+        assert process_variables.resolve_config_dir() == variable_config
 
     def test_the_local_directory_is_used_when_the_variable_is_unset(
         self, local_config: Path
     ) -> None:
-        assert resolve_config_dir() == Path("config")
+        assert process_variables.resolve_config_dir() == Path("config")
 
     def test_a_missing_local_directory_names_both_sources(self, workdir: Path) -> None:
         with pytest.raises(ConfigError) as raised:
-            resolve_config_dir()
+            process_variables.resolve_config_dir()
 
         message = str(raised.value)
         assert "LOOM_CONFIG_DIR" in message
@@ -67,7 +67,7 @@ class TestResolveConfigDir:
         monkeypatch.setenv(CONFIG_DIR_VARIABLE, "/not/a/directory")
 
         with pytest.raises(ConfigError) as raised:
-            resolve_config_dir()
+            process_variables.resolve_config_dir()
 
         message = str(raised.value)
         assert "'/not/a/directory'" in message

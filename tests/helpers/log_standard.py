@@ -14,7 +14,7 @@ from typing import Final
 import pytest
 
 from loom.core.log_names import LogEvent, LogField, LogKey, SubKey, ValueKind
-from loom.core.logger import current_log_fields
+from loom.core.logger.context import current_log_fields
 from loom.core.logger.formats import RecordFields, render_value
 
 _QUOTED_TEXT_MIN: Final = 8

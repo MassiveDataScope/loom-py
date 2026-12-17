@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from loom.composition._ai import DeclarationWalk
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.di.container import LoomContainer
 from loom.core.di.graph import ClassNode, DependencyGraph
 from loom.core.engine.compiler import UseCaseCompiler
@@ -74,7 +74,7 @@ class TestReachedAtStartupOnly:
         root = ClassNode(AcmeQuiet)
         bind = partial(LoomContainer.register, interface=AcmeQueries, provider=AcmeGatewayQueries)
         with CallCounter(DependencyGraph.edges.__code__) as startup:
-            kernel = create_kernel(
+            kernel = Kernel.create(
                 config=object(),
                 use_cases=[AcmeQuiet],
                 modules=[bind],

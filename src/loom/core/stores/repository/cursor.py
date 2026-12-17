@@ -46,7 +46,7 @@ import msgspec
 from loom.core.checks import ChecksConfig
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
-from loom.core.environment import Environment, configured_variable, resolve_environment
+from loom.core.environment import Environment, process_variables
 from loom.core.errors import InvalidType, InvalidValue, UnsupportedQuery
 from loom.core.model.struct import LoomFrozenStruct
 from loom.core.stores.event import StoresEvent, StoresKey
@@ -127,6 +127,37 @@ class CursorKeySource(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
     def __post_init__(self) -> None:
         if (self.path is None) == (self.env is None):
             raise InvalidValue("a cursor key needs exactly one source: 'path' or 'env'")
+
+    def read(self, key_id: str) -> bytes:
+        """Read standard base64 from the configured file or environment variable.
+
+        Surrounding whitespace is ignored. Error messages name the key id
+        without revealing its material or the path of its file.
+
+        Args:
+            key_id: The configured label of this signing key.
+
+        Returns:
+            Decoded key bytes. The codec validates the length when it installs them.
+
+        Raises:
+            ConfigError: The source is missing, unreadable, or fails base64 validation.
+        """
+        if self.env is not None:
+            text = process_variables.configured_variable(self.env)
+            if text is None:
+                raise ConfigError(
+                    f"cursor key {key_id!r}: environment variable {self.env} is not set"
+                )
+        else:
+            try:
+                text = Path(str(self.path)).read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                raise ConfigError(f"cursor key {key_id!r}: its file could not be read") from None
+        try:
+            return base64.b64decode(text.strip(), validate=True)
+        except ValueError:
+            raise ConfigError(f"cursor key {key_id!r} is not standard base64") from None
 
 
 class CursorConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -316,7 +347,7 @@ class CursorCodec:
         """
         if config.signing != _SIGNED:
             return cls(signing=config.signing)
-        keys = {key_id: _read_key(key_id, spec) for key_id, spec in config.keys.items()}
+        keys = {key_id: spec.read(key_id) for key_id, spec in config.keys.items()}
         return cls(signing=_SIGNED, keys=keys, current_key_id=config.current_key_id)
 
     def encode(self, cursor: Cursor, *, model: type | str, query: QuerySpec, scope: str) -> str:
@@ -431,6 +462,42 @@ class CursorCodec:
         expected = _mac(key, tag[2:id_end], _binding(binding, query, scope), payload)
         return payload if hmac.compare_digest(expected, tag[id_end:]) else None
 
+    def register_in(self, container: LoomContainer) -> None:
+        """Register this codec as the container's one ``CursorCodec``, which every store shares.
+
+        A codec built in code never meets :data:`CURSOR_SIGNING_CHECK`, so the same
+        rule applies here: in the deployed environment the container resolves,
+        an ``ephemeral`` or ``unsigned`` codec is refused unless it was built by
+        :meth:`CursorCodec.from_context` from a configuration that silences the
+        check. Without a registered ``Environment`` the process environment
+        decides (``LOOM_ENV``, else production), as everywhere in loom.
+
+        Raises:
+            ConfigError: When another codec is already registered: two codecs
+                would sign with different keys, and each would refuse the other's
+                tokens; or when the deployed environment refuses an opt-out.
+        """
+        if self.is_enabled and self.signing != _SIGNED and not self._opt_out_silenced:
+            environment = (
+                container.resolve(Environment)
+                if container.is_registered(Environment)
+                else Environment.resolve()
+            )
+            if environment.is_deployed:
+                raise ConfigError(
+                    f"{CURSOR_SIGNING_CHECK}: a CursorCodec in {self.signing} mode cannot serve "
+                    f"the {str(environment)!r} environment; configure {CURSORS_SECTION} keys, "
+                    f"or list {CURSOR_SIGNING_CHECK} under checks.silenced and build the codec "
+                    "with CursorCodec.from_context"
+                )
+        if not container.is_registered(CursorCodec):
+            container.register_instance(CursorCodec, self)
+        elif container.resolve(CursorCodec) is not self:
+            raise ConfigError(
+                "another CursorCodec is already registered; one codec per application issues "
+                "and verifies every cursor"
+            )
+
 
 _DISABLED_CODEC: Final = CursorCodec(signing=_DISABLED)
 
@@ -451,23 +518,6 @@ def _keyring(
     if current_key_id is None or current_key_id not in keys:
         raise ConfigError(f"{CURSORS_SECTION}.current_key_id must name a configured key")
     return {key_id.encode(): key for key_id, key in keys.items()}, current_key_id.encode()
-
-
-def _read_key(key_id: str, spec: CursorKeySource) -> bytes:
-    """Read one key; errors name the key id and never the material or the path."""
-    if spec.env is not None:
-        text = configured_variable(spec.env)
-        if text is None:
-            raise ConfigError(f"cursor key {key_id!r}: environment variable {spec.env} is not set")
-    else:
-        try:
-            text = Path(str(spec.path)).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            raise ConfigError(f"cursor key {key_id!r}: its file could not be read") from None
-    try:
-        return base64.b64decode(text.strip(), validate=True)
-    except ValueError:
-        raise ConfigError(f"cursor key {key_id!r} is not standard base64") from None
 
 
 def _mac(key: bytes, key_id: bytes, binding: bytes, payload: bytes) -> bytes:
@@ -629,43 +679,6 @@ def require_cursor_sort(
             )
 
 
-def register_cursor_codec(container: LoomContainer, codec: CursorCodec) -> None:
-    """Register ``codec`` as the container's one ``CursorCodec``, which every store shares.
-
-    A codec built in code never meets :data:`CURSOR_SIGNING_CHECK`, so the same
-    rule applies here: in the deployed environment the container resolves,
-    an ``ephemeral`` or ``unsigned`` codec is refused unless it was built by
-    :meth:`CursorCodec.from_context` from a configuration that silences the
-    check. Without a registered ``Environment`` the process environment
-    decides (``LOOM_ENV``, else production), as everywhere in loom.
-
-    Raises:
-        ConfigError: When another codec is already registered: two codecs
-            would sign with different keys, and each would refuse the other's
-            tokens; or when the deployed environment refuses an opt-out.
-    """
-    if codec.is_enabled and codec.signing != _SIGNED and not codec._opt_out_silenced:
-        environment = (
-            container.resolve(Environment)
-            if container.is_registered(Environment)
-            else resolve_environment()
-        )
-        if environment.is_deployed:
-            raise ConfigError(
-                f"{CURSOR_SIGNING_CHECK}: a CursorCodec in {codec.signing} mode cannot serve "
-                f"the {str(environment)!r} environment; configure {CURSORS_SECTION} keys, "
-                f"or list {CURSOR_SIGNING_CHECK} under checks.silenced and build the codec "
-                "with CursorCodec.from_context"
-            )
-    if not container.is_registered(CursorCodec):
-        container.register_instance(CursorCodec, codec)
-    elif container.resolve(CursorCodec) is not codec:
-        raise ConfigError(
-            "another CursorCodec is already registered; one codec per application issues "
-            "and verifies every cursor"
-        )
-
-
 def _model_names(model: type | str) -> tuple[str, str]:
     """The name a token is bound to and the name an error shows.
 
@@ -714,6 +727,5 @@ __all__ = [
     "CursorConfig",
     "CursorKeySource",
     "cursor_carries",
-    "register_cursor_codec",
     "require_cursor_sort",
 ]

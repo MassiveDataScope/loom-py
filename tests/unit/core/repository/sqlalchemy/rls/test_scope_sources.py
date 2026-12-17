@@ -7,6 +7,8 @@ from typing import Protocol
 import pytest
 from sqlalchemy import MetaData
 
+from loom.core.authz import Decision, ElevableScope, Grant, Scope
+from loom.core.authz.elevation import ElevationFrame
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
 from loom.core.identity import Identity, reset_identity, set_identity
@@ -23,6 +25,7 @@ from loom.stores.sqlalchemy.session_settings import (
     SessionSettings,
     settings_statement,
 )
+from loom.testing import make
 
 
 class Note(BaseModel, RowScoped):
@@ -58,19 +61,26 @@ def _application(**sources: str) -> StoreSchema:
 
 class ScopeProvider(Protocol):
     def __call__(
-        self, application: StoreSchema | None = None, *, product: SessionSettings | None = None
+        self,
+        application: StoreSchema | None = None,
+        *,
+        application_settings: SessionSettings | None = None,
     ) -> Callable[[], Mapping[str, str]]: ...
 
 
 @pytest.fixture
 def scope_provider() -> ScopeProvider:
-    """The session provider of ``application``, the ``Note`` schema by default, with ``product``."""
+    """The session provider of ``application``, the ``Note`` schema by default, with extra keys."""
 
     def provider(
-        application: StoreSchema | None = None, *, product: SessionSettings | None = None
+        application: StoreSchema | None = None,
+        *,
+        application_settings: SessionSettings | None = None,
     ) -> Callable[[], Mapping[str, str]]:
         schema = _application() if application is None else application
-        return DeferredScopedSettings.from_schema(schema).provider(schema.scoped, product)
+        return DeferredScopedSettings.from_schema(schema).provider(
+            schema.scoped, application_settings
+        )
 
     return provider
 
@@ -157,28 +167,29 @@ class TestScopeSources:
             "loom.trace_id": "",
         }
 
-    def test_the_provider_emits_the_resolved_values_and_the_elevation_flags(
+    async def test_the_provider_emits_the_resolved_values_and_the_elevation_flags(
         self,
-        monkeypatch: pytest.MonkeyPatch,
+        editor_scope: ElevableScope,
         scope_provider: ScopeProvider,
     ) -> None:
-        from loom.stores.sqlalchemy.rls import provider as provider_module
-
-        monkeypatch.setattr(provider_module, "elevated_scopes", lambda: frozenset({"editor"}))
         register_scope_source("editor", lambda: "ana")
         provider = scope_provider()
+        scope = Scope.from_segments("sub-1")
+        decision = make(Decision, is_allowed=True, grant=make(Grant, role="editor", scope=scope))
         token = set_identity(Identity(subject="sub-1", attributes={"region": "7"}))
         try:
-            assert provider() == {
-                "loom.scope.holder": "sub-1",
-                "loom.scope.editor": "ana",
-                "loom.scope.editor.any": "on",
-                "loom.scope.region": "7",
-                "loom.actor.subject": "sub-1",
-                "loom.actor.mechanism": "",
-                "loom.actor.on_behalf_of": "",
-                "loom.trace_id": "",
-            }
+            async with ElevationFrame.open(owns_transaction=True):
+                await editor_scope.elevate(decision, at=scope)
+                assert provider() == {
+                    "loom.scope.holder": "sub-1",
+                    "loom.scope.editor": "ana",
+                    "loom.scope.editor.any": "on",
+                    "loom.scope.region": "7",
+                    "loom.actor.subject": "sub-1",
+                    "loom.actor.mechanism": "",
+                    "loom.actor.on_behalf_of": "",
+                    "loom.trace_id": "",
+                }
         finally:
             reset_identity(token)
 
@@ -197,22 +208,24 @@ class TestScopeSources:
         assert "loom.scope.holder.any" not in provider()
         assert "loom.scope.region.any" not in provider()
 
-    def test_product_settings_are_merged_but_may_not_touch_the_loom_namespace(
+    def test_application_settings_are_merged_but_may_not_touch_the_loom_namespace(
         self, scope_provider: ScopeProvider
     ) -> None:
         register_scope_source("editor", lambda: "ana")
-        merged = scope_provider(product=lambda: {"shop.locale": "es"})
+        merged = scope_provider(application_settings=lambda: {"shop.locale": "es"})
         assert merged()["shop.locale"] == "es"
 
-        intruding = scope_provider(product=lambda: {"loom.scope.holder": "x"})
-        with pytest.raises(ValueError, match=r"loom\."):
+        intruding = scope_provider(application_settings=lambda: {"loom.scope.holder": "x"})
+        with pytest.raises(
+            ValueError, match="application settings may not use the loom. namespace"
+        ):
             intruding()
 
-    def test_a_product_provider_returning_none_still_yields_every_scope_key(
+    def test_an_application_provider_returning_none_still_yields_every_scope_key(
         self, scope_provider: ScopeProvider
     ) -> None:
         register_scope_source("editor", lambda: "ana")
-        provider = scope_provider(product=lambda: None)
+        provider = scope_provider(application_settings=lambda: None)
 
         assert set(provider()) == {
             "loom.scope.holder",

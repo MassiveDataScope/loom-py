@@ -73,7 +73,7 @@ from loom.core.projection.loaders import (
 )
 from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
-from loom.core.stores.catalog import StoreKey, StoreModels, store_of
+from loom.core.stores.catalog import StoreKey, StoreModels
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
 from loom.stores.sqlalchemy.loaders import SqlProjection
 from loom.stores.sqlalchemy.relations import (
@@ -197,6 +197,11 @@ class SqlCompilation:
             )
 
     def compile_model(self, struct_cls: type) -> Any:
+        """Map a Loom model's columns as a SQLAlchemy declarative class.
+
+        Use :meth:`compile_all` to compile relationships. When it adds relationships
+        for this model, :meth:`sa_model` returns the new mapping of the same table.
+        """
         self._require_idle()
         if struct_cls not in self.compiled:
             with self._batch() as candidate:
@@ -242,7 +247,19 @@ class SqlCompilation:
         self.models[table.fullname] = struct_cls
         self._register_protection(struct_cls, table, scopes, partition)
 
-    def compile_all(self, classes: tuple[type, ...], store: StoreKey | None) -> None:
+    def compile_all(self, *classes: type, store: StoreKey | None = None) -> None:
+        """Compile a batch of models, relationships and Core plans in one metadata.
+
+        Discover same-store dependencies from relation annotations and projection
+        loaders. Pass many-to-many association models explicitly. A direct relation
+        without a model annotation needs a foreign key of the form ``table.column``.
+
+        Store preparation supplies its catalog key and uses catalog ownership,
+        including the default store for unassigned models. Direct calls without a
+        key check ownership only between models with explicit store assignments.
+        Build tables and validate relation and projection plans before mapping a
+        batch. A failed batch leaves the previous compilation in place.
+        """
         self._require_idle()
         with self._batch() as candidate:
             dependencies = candidate._compile_dependencies(classes)
@@ -258,7 +275,7 @@ class SqlCompilation:
                 links = dependencies.get(cls, staged_projections.get(cls, {}))
                 for name, target in links.items():
                     candidate.require_same_store(cls, target, name)
-            ordered = _topological_sort(
+            ordered = self._compile_order(
                 list(dependencies),
                 {cls: frozenset(links.values()) for cls, links in dependencies.items()},
             )
@@ -279,6 +296,49 @@ class SqlCompilation:
                 if cls in dependencies or cls in mappings:
                     candidate._compile_core_model(cls, relations)
             candidate._map_models(mappings)
+
+    def sa_model(self, struct_cls: type) -> type | None:
+        """The SQLAlchemy class compiled for *struct_cls*, or ``None`` before it is compiled."""
+        return self.compiled.get(struct_cls)
+
+    def core_model(self, struct_cls: type) -> CoreModel | None:
+        """The :class:`CoreModel` of *struct_cls*, or ``None`` before :meth:`compile_all`."""
+        return self.core.get(struct_cls)
+
+    @staticmethod
+    def _compile_order(
+        models: list[type],
+        deps: dict[type, frozenset[type]],
+    ) -> list[type]:
+        """Kahn's algorithm: return *models* with dependency leaves first.
+
+        Ties are released in the input order of *models*.  If a cycle is detected
+        (remaining nodes after BFS exhaustion), the cyclic models are appended in
+        their input order.  Circular references are valid because
+        ``compile_model`` is idempotent and relationships are resolved after all
+        models are registered.
+        """
+        model_set = set(models)
+        in_degree: dict[type, int] = dict.fromkeys(models, 0)
+        dependents: dict[type, list[type]] = {m: [] for m in models}
+        for m in models:
+            for dep in deps.get(m, frozenset()):
+                if dep in model_set:
+                    in_degree[m] += 1
+                    dependents[dep].append(m)
+
+        queue: deque[type] = deque(m for m in models if in_degree[m] == 0)
+        result: list[type] = []
+        while queue:
+            node = queue.popleft()
+            result.append(node)
+            for dependent in dependents[node]:
+                in_degree[dependent] -= 1
+                if in_degree[dependent] == 0:
+                    queue.append(dependent)
+        processed = set(result)
+        result.extend(m for m in models if m not in processed)
+        return result
 
     def _staged_models(self) -> dict[type, None]:
         """Columns-only mappings awaiting a Core plan, in publication order."""
@@ -350,8 +410,8 @@ class SqlCompilation:
         """Refuse a resolved dependency between models declaring different stores."""
         if not (ModelDeclaration(owner).declares_store and ModelDeclaration(target).declares_store):
             return
-        owner_store = store_of(owner)
-        target_store = store_of(target)
+        owner_store = ModelDeclaration(owner).store
+        target_store = ModelDeclaration(target).store
         if target_store != owner_store:
             raise InvalidType(
                 f"{owner.__name__}.{name} targets {target.__name__} in store "
@@ -798,62 +858,16 @@ def _check_constraint(rule: str, expression: str) -> CheckConstraint:
     return CheckConstraint(expression, name=rule, info={_RULE_KEY: ("__checks__", rule)})
 
 
-def _topological_sort(
-    models: list[type],
-    deps: dict[type, frozenset[type]],
-) -> list[type]:
-    """Kahn's algorithm: return *models* with dependency leaves first.
-
-    Ties are released in the input order of *models*.  If a cycle is detected
-    (remaining nodes after BFS exhaustion), the cyclic models are appended in
-    their input order.  Circular references are valid because
-    ``compile_model`` is idempotent and relationships are resolved after all
-    models are registered.
-    """
-    model_set = set(models)
-    in_degree: dict[type, int] = dict.fromkeys(models, 0)
-    dependents: dict[type, list[type]] = {m: [] for m in models}
-    for m in models:
-        for dep in deps.get(m, frozenset()):
-            if dep in model_set:
-                in_degree[m] += 1
-                dependents[dep].append(m)
-
-    queue: deque[type] = deque(m for m in models if in_degree[m] == 0)
-    result: list[type] = []
-    while queue:
-        node = queue.popleft()
-        result.append(node)
-        for dependent in dependents[node]:
-            in_degree[dependent] -= 1
-            if in_degree[dependent] == 0:
-                queue.append(dependent)
-    processed = set(result)
-    result.extend(m for m in models if m not in processed)
-    return result
-
-
 def compile_all(
     *classes: type, metadata: MetaData | None = None, store: StoreKey | None = None
 ) -> None:
-    """Compile a batch of models, relationships and Core plans in one metadata.
-
-    Discover same-store dependencies from relation annotations and projection
-    loaders. Pass many-to-many association models explicitly. A direct relation
-    without a model annotation needs a foreign key of the form ``table.column``.
-
-    Store preparation supplies its catalog key and uses catalog ownership,
-    including the default store for unassigned models. Direct calls without a
-    key check ownership only between models with explicit store assignments.
-    Build tables and validate relation and projection plans before mapping a
-    batch. A failed batch leaves the previous compilation in place.
-    """
-    _compilation_for(metadata).compile_all(classes, store)
+    """Run :meth:`SqlCompilation.compile_all` on *metadata*, the shared one by default."""
+    _compilation_for(metadata).compile_all(*classes, store=store)
 
 
 def get_compiled(struct_cls: type, *, metadata: MetaData | None = None) -> type | None:
     """Look up the SA class *struct_cls* compiled into *metadata*, the shared one by default."""
-    return _compilation_for(metadata).compiled.get(struct_cls)
+    return _compilation_for(metadata).sa_model(struct_cls)
 
 
 def get_compiled_core(struct_cls: type, *, metadata: MetaData | None = None) -> CoreModel | None:
@@ -869,7 +883,7 @@ def get_compiled_core(struct_cls: type, *, metadata: MetaData | None = None) -> 
         :class:`CoreModel` instance with column expressions and read methods,
         or ``None``.
     """
-    return _compilation_for(metadata).core.get(struct_cls)
+    return _compilation_for(metadata).core_model(struct_cls)
 
 
 def get_metadata() -> MetaData:

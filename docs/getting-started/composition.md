@@ -417,7 +417,7 @@ request or task:
   naming the binding.
 - `ElevableScopeInSeveralStores` (`loom.core.stores.elevation`, code
   `ElevationErrorCode.ELEVABLE_SCOPE_IN_SEVERAL_STORES`): a scope that is
-  elevable, or named in `AuthzProduct.elevations`, is declared by two or more
+  elevable, or named in `AuthzPolicy.elevations`, is declared by two or more
   stores, so an elevation could not reach exactly one of them. It is a
   `ConfigError` and carries a `CompileIssue` naming the scope.
 - `UncomposedWriteStore` (`loom.core.use_case.errors`, code

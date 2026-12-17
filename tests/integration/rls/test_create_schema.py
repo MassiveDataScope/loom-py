@@ -11,7 +11,6 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
-from loom.stores.sqlalchemy.rls import verify
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -21,8 +20,6 @@ from tests.integration.rls.conftest import (
     ScopedDatabase,
     StreamedResults,
     application_for,
-    execute,
-    scalar,
     store_section,
 )
 
@@ -35,7 +32,7 @@ class TestCreateSchema:
     ) -> None:
         database = await scoped_database(notes.SCHEMA)
         application = application_for(notes, database, tmp_path)
-        await execute(database.superuser, "ALTER ROLE notes_migrator SET search_path = notes")
+        await database.superuser_user.execute("ALTER ROLE notes_migrator SET search_path = notes")
         loom_statements.clear()
         event.listen(
             application.metadata,
@@ -51,10 +48,10 @@ class TestCreateSchema:
         ]
 
         registered = "SELECT count(*) FROM loom_guard_notes.scoped_table"
-        assert await scalar(database.superuser, registered) == 3
+        assert await database.superuser_user.scalar(registered) == 3
         asserted = "SELECT 1 FROM (SELECT loom_guard_notes.assert_scoped_schema()) AS guard"
-        assert await scalar(database.superuser, asserted) == 1
-        assert await scalar(database.read, "SELECT count(*) FROM notes.notes") == 0
+        assert await database.superuser_user.scalar(asserted) == 1
+        assert await database.read_user.scalar("SELECT count(*) FROM notes.notes") == 0
 
     async def test_create_schema_is_idempotent(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -66,7 +63,7 @@ class TestCreateSchema:
         await application.create_tables(database.migrator)
 
         registered = "SELECT count(*) FROM loom_guard_notes_twice.scoped_table"
-        assert await scalar(database.superuser, registered) == 3
+        assert await database.superuser_user.scalar(registered) == 3
 
     @pytest.mark.parametrize(
         ("login", "landing", "found"),
@@ -87,7 +84,7 @@ class TestCreateSchema:
         database = await scoped_database("notes_land")
         application = application_for(notes, database, tmp_path, schema="notes_land")
         landing_path = f"ALTER ROLE notes_land_migrator SET search_path = {landing}"
-        await execute(database.superuser, landing_path)
+        await database.superuser_user.execute(landing_path)
 
         with pytest.raises(ConfigError) as refused:
             await application.create_tables(getattr(database, login))
@@ -140,7 +137,7 @@ class TestCreateSchema:
             "INSERT INTO notes_wired.notes (owner_id, editor, body) "
             "VALUES ('u1', 'e', 'mine'), ('u2', 'e', 'theirs')"
         )
-        await execute(database.bypass, seed)
+        await database.bypass_user.execute(seed)
 
         def backend(url: str):
             config = {
@@ -210,7 +207,7 @@ class TestCreateSchema:
         database, application = damaged_guard
         guard = f"loom_guard_{database.schema}"
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         assert [f.actual for f in report.findings if f.check == "guard.event_triggers"] == [
             f"{guard}_ddl: missing or misconfigured",
@@ -245,7 +242,7 @@ class TestCreateSchema:
             f"CREATE FUNCTION loom_guard_{database.schema}.stray() RETURNS int "
             "LANGUAGE sql AS 'SELECT 1'"
         )
-        await execute(database.superuser, stray)
+        await database.superuser_user.execute(stray)
 
         with pytest.raises(ConfigError, match="is not one this release of loom ships"):
             await application.create_tables(database.migrator)
@@ -259,8 +256,7 @@ class TestCreateSchema:
         from tests.unit.core.locator_fixtures.plain import Widget
 
         database = await scoped_database("plain_external")
-        await execute(
-            database.migrator,
+        await database.migrator_user.execute(
             "SET ROLE plain_external_owner",
             "CREATE TABLE plain_external.widgets (id integer PRIMARY KEY, name text)",
         )

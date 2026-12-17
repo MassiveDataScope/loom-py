@@ -60,7 +60,7 @@ from loom.ai.errors import (
 )
 from loom.ai.execution import AgentHost, AgentRunError
 from loom.composition._ai import AgentDepsFactory
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.command import Command
 from loom.core.di import LoomContainer
 from loom.core.engine.compilable import Compilable
@@ -626,7 +626,7 @@ class TestInvocation:
         ]
 
     def test_refuses_the_build_when_the_container_holds_a_bound_invoker(self) -> None:
-        kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
+        kernel = Kernel.create(config=object(), use_cases=[WhoAmIUseCase])
         kernel.container.register_instance(ApplicationInvoker, kernel.invoker.for_identity(ANALYST))
         capabilities = (usecase_capability(),)
         model = ScriptedToolModel(calls=())
@@ -1684,7 +1684,7 @@ class TestIdentityReachesTheExecutor:
 
     @staticmethod
     def _engine_and_model() -> tuple[Any, ScriptedToolModel]:
-        kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
+        kernel = Kernel.create(config=object(), use_cases=[WhoAmIUseCase])
         model = ScriptedToolModel(calls=(("usecase_whoami", {}),))
         engine = model.engine(
             capabilities=(whoami_capability(),),
@@ -1736,7 +1736,7 @@ class TestTheRuntimeStartChecksTheInvoker:
         )
 
     async def test_refuses_an_invoker_bound_after_the_kernel_was_created(self) -> None:
-        kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
+        kernel = Kernel.create(config=object(), use_cases=[WhoAmIUseCase])
         kernel.container.register_instance(ApplicationInvoker, kernel.invoker.for_identity(ANALYST))
         provider = CountingEngineProvider()
 
@@ -1762,7 +1762,7 @@ class TestTheRuntimeStartChecksTheInvoker:
         assert provider.calls == []
 
     async def test_starts_with_the_kernels_unbound_invoker(self) -> None:
-        kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
+        kernel = Kernel.create(config=object(), use_cases=[WhoAmIUseCase])
         provider = CountingEngineProvider()
 
         async with self._host(kernel.container, provider):

@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from loom.composition import Project, create_app
-from loom.core.bootstrap import Kernel, create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.use_case.use_case import UseCase
 from loom.http.fastapi import health as health_module
 from loom.http.fastapi.runtime import FastAPIRuntime
@@ -187,6 +187,6 @@ def health_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 @pytest.fixture
 def build_kernel() -> BuildKernel:
     def build(*use_cases: type[UseCase[Any, Any]]) -> Kernel:
-        return create_kernel(config=object(), use_cases=list(use_cases))
+        return Kernel.create(config=object(), use_cases=list(use_cases))
 
     return build

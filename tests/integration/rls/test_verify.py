@@ -18,9 +18,14 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.rls import verify
+from loom.testing import make
 from tests.integration.agnosticism import ledger, notes
-from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, application_for
+from tests.integration.rls.conftest import (
+    BootstrapFactory,
+    ScopedDatabase,
+    UserConnection,
+    application_for,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -61,11 +66,6 @@ async def products(
     return built
 
 
-async def _checks(url: str, schema: StoreSchema) -> set[str]:
-    report = await verify(url, schema)
-    return {finding.check for finding in report.findings}
-
-
 HATCH = "SELECT loom_guard_notes.open_hatch()"
 REGISTERED_QUAL = (
     "SELECT qual FROM loom_guard_notes.scoped_policy "
@@ -75,14 +75,9 @@ REGISTERED_QUAL = (
 
 async def _skip_below_postgres_16(uri: str) -> None:
     """Skip a case whose GRANT ... WITH INHERIT syntax arrived in Postgres 16."""
-    engine = create_async_engine(uri)
-    try:
-        async with engine.connect() as connection:
-            version = await connection.scalar(
-                text("SELECT current_setting('server_version_num')::int")
-            )
-    finally:
-        await engine.dispose()
+    version = await make(UserConnection, url=uri).scalar(
+        "SELECT current_setting('server_version_num')::int"
+    )
     if version < 160000:
         pytest.skip("GRANT ... WITH INHERIT needs Postgres 16")
 
@@ -90,7 +85,7 @@ async def _skip_below_postgres_16(uri: str) -> None:
 class TestVerify:
     async def test_a_freshly_created_schema_verifies_clean(self, products) -> None:
         for database, application in products.values():
-            report = await verify(database.superuser, application)
+            report = await application.verify(database.superuser)
             assert report.ok, report.findings
 
     @pytest.mark.parametrize(
@@ -175,12 +170,12 @@ class TestVerify:
 
         await _run(database.superuser, mutate)
         try:
-            checks = await _checks(database.superuser, application)
+            checks = (await application.verify(database.superuser)).failed_checks
         finally:
             await _run(database.superuser, revert)
 
         assert check in checks, (label, checks)
-        assert (await verify(database.superuser, application)).ok
+        assert (await application.verify(database.superuser)).ok
 
     @pytest.mark.parametrize(
         ("label", "mutate", "revert", "check"),
@@ -212,19 +207,19 @@ class TestVerify:
 
         await _run(database.superuser, mutate)
         try:
-            checks = await _checks(database.superuser, application)
+            checks = (await application.verify(database.superuser)).failed_checks
         finally:
             await _run(database.superuser, revert)
 
         assert check in checks, (label, checks)
-        assert (await verify(database.superuser, application)).ok
+        assert (await application.verify(database.superuser)).ok
 
     async def test_findings_name_the_table_the_check_and_both_sides(self, products) -> None:
         database, application = products["notes"]
 
         await _run(database.superuser, ["REVOKE SELECT ON notes.notes FROM notes_readers"])
         try:
-            report = await verify(database.superuser, application)
+            report = await application.verify(database.superuser)
         finally:
             await _run(database.superuser, ["GRANT SELECT ON notes.notes TO notes_readers"])
 
@@ -258,9 +253,9 @@ class TestVerify:
 
         await _run(database.superuser, [drift])
         try:
-            checks = await _checks(database.superuser, application)
+            checks = (await application.verify(database.superuser)).failed_checks
         finally:
             await _run(database.superuser, [restore])
 
         assert "assertion" in checks, (label, checks)
-        assert (await verify(database.superuser, application)).ok
+        assert (await application.verify(database.superuser)).ok

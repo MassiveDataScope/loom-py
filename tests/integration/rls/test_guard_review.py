@@ -24,20 +24,19 @@ from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
     DatabaseUser,
-    apply_bootstrap,
-    verify,
+    GuardBootstrap,
 )
 from loom.stores.sqlalchemy.rls.bootstrap import QUIET_LOGS
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.scoped_ddl import SESSION_LOCK, SESSION_UNLOCK
+from loom.testing import make
 from tests.helpers.persistence import CheckStoreAt
 from tests.integration.agnosticism import bookkeeping, notes
 from tests.integration.rls.conftest import (
     BootstrapFactory,
     ScopedDatabase,
+    UserConnection,
     application_for,
-    execute,
-    scalar,
 )
 
 pytestmark = pytest.mark.integration
@@ -71,14 +70,11 @@ async def _state(url: str, *statements: str) -> str:
     return "none"
 
 
-async def _drop_event_triggers(url: str, *schemas: str) -> None:
-    await execute(
-        url,
-        *(
-            f"DROP EVENT TRIGGER IF EXISTS loom_guard_{schema}{suffix}"
-            for schema in schemas
-            for suffix in ("_ddl", "_drop")
-        ),
+def _event_trigger_drops(*schemas: str) -> tuple[str, ...]:
+    return tuple(
+        f"DROP EVENT TRIGGER IF EXISTS loom_guard_{schema}{suffix}"
+        for schema in schemas
+        for suffix in ("_ddl", "_drop")
     )
 
 
@@ -143,11 +139,6 @@ async def _startup_checks(
     return {problem.check for problem in problems}
 
 
-async def _verify_checks(url: str, schema: StoreSchema) -> set[str]:
-    report = await verify(url, schema)
-    return {finding.check for finding in report.findings}
-
-
 class TestGuardReview:
     @pytest.mark.parametrize("stolen", ["migrator", "login user"])
     async def test_n1_a_bootstrap_never_adopts_a_role_of_another_schema(
@@ -173,18 +164,20 @@ class TestGuardReview:
             victim_url = victim.write
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
-            await apply_bootstrap(
-                DatabaseConfig(url=Dsn(database_uri)), config, {foreign: "taken-over"}
+            await make(GuardBootstrap, config=config).apply(
+                DatabaseConfig(url=Dsn(database_uri)), {foreign: "taken-over"}
             )
 
-        assert await scalar(victim_url, "SELECT 1") == 1
+        assert await make(UserConnection, url=victim_url).scalar("SELECT 1") == 1
 
     async def test_n1_an_owner_granted_a_predefined_role_is_refused_on_rerun(
         self,
         scoped_database: BootstrapFactory,
     ) -> None:
         database = await scoped_database(_name())
-        await execute(database.superuser, f"GRANT pg_write_server_files TO {database.schema}_owner")
+        await database.superuser_user.execute(
+            f"GRANT pg_write_server_files TO {database.schema}_owner"
+        )
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="pg_write_server_files"):
             await scoped_database(database.schema)
@@ -195,14 +188,16 @@ class TestGuardReview:
         database = await scoped_database(_name())
         foreign = f"{database.schema}_foreign"
         created_roles.add(foreign)
-        await execute(database.superuser, f"CREATE ROLE {foreign} LOGIN")
+        await database.superuser_user.execute(f"CREATE ROLE {foreign} LOGIN")
         config = _config(
             database.schema,
             database_users=_users(database.schema, **{foreign: DatabaseUser(True, "read")}),
         )
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="never adopts"):
-            await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), config, {})
+            await make(GuardBootstrap, config=config).apply(
+                DatabaseConfig(url=Dsn(database_uri)), {}
+            )
 
     async def test_n2_unprotect_and_a_hand_policy_fail_at_commit(
         self,
@@ -227,8 +222,7 @@ class TestGuardReview:
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
         schema, guard, admin = database.schema, f"loom_guard_{database.schema}", database.superuser
-        await execute(
-            admin,
+        await database.superuser_user.execute(
             f"ALTER EVENT TRIGGER {guard}_ddl DISABLE",
             f"ALTER EVENT TRIGGER {guard}_drop DISABLE",
             f"DELETE FROM {guard}.scoped_policy WHERE rel = '{schema}.notes'::regclass",
@@ -239,10 +233,10 @@ class TestGuardReview:
             f"ALTER EVENT TRIGGER {guard}_ddl ENABLE ALWAYS",
         )
         try:
-            verified = await _verify_checks(admin, application)
+            verified = (await application.verify(admin)).failed_checks
             started = await _startup_checks(check_store, database.write, application)
         finally:
-            await _drop_event_triggers(admin, schema)
+            await make(UserConnection, url=admin).execute(*_event_trigger_drops(schema))
 
         assert {"assertion", "registry"} <= verified
         assert "table.policies" in started
@@ -277,7 +271,7 @@ class TestGuardReview:
 
         assert outcome == "LG002"
         forced = f"SELECT relforcerowsecurity FROM pg_class WHERE oid = '{schema}.t'::regclass"
-        assert await scalar(database.superuser, forced) is True
+        assert await database.superuser_user.scalar(forced) is True
 
     async def test_n5_a_broken_schema_blocks_only_its_own_ddl_and_every_grant(
         self,
@@ -286,8 +280,7 @@ class TestGuardReview:
         broken = await _guarded_table(scoped_database)
         healthy = await scoped_database(_name())
         a, b = broken.schema, healthy.schema
-        await execute(
-            broken.superuser,
+        await broken.superuser_user.execute(
             f"ALTER EVENT TRIGGER loom_guard_{a}_ddl DISABLE",
             f"ALTER TABLE {a}.t NO FORCE ROW LEVEL SECURITY",
             f"ALTER EVENT TRIGGER loom_guard_{a}_ddl ENABLE ALWAYS",
@@ -303,7 +296,7 @@ class TestGuardReview:
                 f"GRANT SELECT ON {b}.other TO {b}_readers",
             )
         finally:
-            await _drop_event_triggers(broken.superuser, a)
+            await make(UserConnection, url=broken.superuser).execute(*_event_trigger_drops(a))
 
         assert created == "none"
         assert granted == "LG002"
@@ -331,29 +324,28 @@ class TestGuardReview:
         created_roles.update({writer, bypass, *(f"{schema}_{s}" for s in ("owner", "migrator"))})
         created_roles.update({f"{schema}_{s}" for s in ("readers", "writers", "ro", "rw", "ops")})
         extra = {writer: DatabaseUser(True, "write"), bypass: DatabaseUser(True, "bypass")}
-        await apply_bootstrap(
-            DatabaseConfig(url=Dsn(database_uri)),
-            _config(schema, database_users=_users(schema, **extra)),
-            {},
-        )
+        await make(
+            GuardBootstrap, config=_config(schema, database_users=_users(schema, **extra))
+        ).apply(DatabaseConfig(url=Dsn(database_uri)), {})
 
-        await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), _config(schema), {})
+        await make(GuardBootstrap, config=_config(schema)).apply(
+            DatabaseConfig(url=Dsn(database_uri)), {}
+        )
 
         held = (
             f"SELECT pg_has_role('{writer}', '{schema}_readers', 'MEMBER') "
             f"OR pg_has_role('{writer}', '{schema}_writers', 'MEMBER') "
             f"OR has_schema_privilege('{bypass}', '{schema}', 'USAGE')"
         )
-        assert await scalar(database_uri, held) is False
-        await _drop_event_triggers(database_uri, schema)
+        assert await make(UserConnection, url=database_uri).scalar(held) is False
+        await make(UserConnection, url=database_uri).execute(*_event_trigger_drops(schema))
 
     async def test_arch8_startup_refuses_an_owner_trigger_outside_the_guard(
         self, scoped_database: BootstrapFactory, tmp_path: Path, check_store: CheckStoreAt
     ) -> None:
         database, application = await _installed(scoped_database, tmp_path)
         schema, guard, admin = database.schema, f"loom_guard_{database.schema}", database.superuser
-        await execute(
-            admin,
+        await database.superuser_user.execute(
             f"ALTER EVENT TRIGGER {guard}_ddl DISABLE",
             f"ALTER EVENT TRIGGER {guard}_drop DISABLE",
             f"CREATE FUNCTION {schema}_owner_dml() RETURNS trigger LANGUAGE plpgsql "
@@ -368,7 +360,7 @@ class TestGuardReview:
         try:
             started = await _startup_checks(check_store, database.write, application)
         finally:
-            await _drop_event_triggers(admin, schema)
+            await make(UserConnection, url=admin).execute(*_event_trigger_drops(schema))
 
         assert "table.owner_trigger" in started
 
@@ -403,11 +395,8 @@ class TestGuardReview:
         needs_a_newer_guard = replace(GUARD_REVISIONS.as_of(2), minimum_compatible=3)
 
         with pytest.raises(ConfigError, match="guard.revision"):
-            await apply_bootstrap(
-                DatabaseConfig(url=Dsn(database_uri)),
-                _config(schema),
-                {f"{schema}_ro": secrets.token_urlsafe(12)},
-                revisions=needs_a_newer_guard,
+            await make(GuardBootstrap, config=_config(schema), revisions=needs_a_newer_guard).apply(
+                DatabaseConfig(url=Dsn(database_uri)), {f"{schema}_ro": secrets.token_urlsafe(12)}
             )
 
     async def test_n7_scram_iterations_reach_the_stored_verifier(
@@ -418,17 +407,22 @@ class TestGuardReview:
         created_roles.update({f"{schema}_{s}" for s in ("ro", "rw", "ops")})
         password = secrets.token_urlsafe(12)
 
-        await apply_bootstrap(
-            DatabaseConfig(url=Dsn(database_uri)),
-            _config(schema, scram_iterations=8192),
-            {f"{schema}_ro": password},
+        await make(GuardBootstrap, config=_config(schema, scram_iterations=8192)).apply(
+            DatabaseConfig(url=Dsn(database_uri)), {f"{schema}_ro": password}
         )
 
         stored = f"SELECT rolpassword FROM pg_authid WHERE rolname = '{schema}_ro'"
-        assert str(await scalar(database_uri, stored)).startswith("SCRAM-SHA-256$8192:")
+        assert str(await make(UserConnection, url=database_uri).scalar(stored)).startswith(
+            "SCRAM-SHA-256$8192:"
+        )
         login = make_url(database_uri).set(username=f"{schema}_ro", password=password)
-        assert await scalar(login.render_as_string(hide_password=False), "SELECT 1") == 1
-        await _drop_event_triggers(database_uri, schema)
+        assert (
+            await make(UserConnection, url=login.render_as_string(hide_password=False)).scalar(
+                "SELECT 1"
+            )
+            == 1
+        )
+        await make(UserConnection, url=database_uri).execute(*_event_trigger_drops(schema))
 
     async def test_n7_the_bootstrap_quiets_logging_before_anything_else(
         self,
@@ -464,4 +458,6 @@ class TestGuardReview:
         )
 
         with pytest.raises(asyncpg.InsufficientPrivilegeError, match="configured for another"):
-            await apply_bootstrap(DatabaseConfig(url=Dsn(database_uri)), config, {})
+            await make(GuardBootstrap, config=config).apply(
+                DatabaseConfig(url=Dsn(database_uri)), {}
+            )
