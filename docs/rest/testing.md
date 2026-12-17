@@ -76,6 +76,31 @@ Builder methods: `with_params`, `with_input`, `with_command`, `with_loaded`,
 `with_deps`, `with_main_repo`. The `.plan` property returns the compiled
 `ExecutionPlan`.
 
+## Test the composed application
+
+`TestApp` (`loom.testing`) composes the application exactly as production
+does, starts it on a fresh SQLite file and creates the seed rows through the
+real repositories. Declare it once and open it per test with `running`; every
+run starts from exactly the seed, so what one test writes no other test sees:
+
+```python
+from loom.testing import TestApp
+
+SHOP = TestApp(PlaceOrder).with_seed(Customer, id=1, name="Ada")
+
+
+@pytest.fixture
+async def app(tmp_path):
+    async with SHOP.running(tmp_path) as app:
+        yield app
+```
+
+`with_seed(model, **fields)` adds one row built with `make` from the fields
+that matter, `with_components(*classes)` composes more classes and
+`with_store_config(**settings)` adds store settings such as `schema`. Each
+returns a modified copy. The yielded application exposes its repositories by
+model, `app.repositories[Customer]`.
+
 ## Test data
 
 `make(Model, **fields)` builds a valid, real instance of any dataclass or
@@ -521,10 +546,9 @@ def test_placing_an_order_ships_it(token: str) -> None:
 `dispatched` lists every committed dispatch as a frozen `DispatchedJob`
 (`job_type`, `payload`, `params`, `queue`, `countdown`, `identity`), payload
 and params copied at dispatch. The application's `JobService` still validates
-every dispatch and `run()` still executes a job in process. A unit test
-without composition builds `JobService(RecordingJobTransport())`; it then
-records dispatches made outside an execution on `flush_pending_dispatches()`
-and cannot `run()`.
+every dispatch and `run()` still executes a job in process. Job tests go
+through the composed application ([`TestApp`](#test-the-composed-application))
+so dispatches are recorded on the real execution path.
 
 ### Job test data
 
