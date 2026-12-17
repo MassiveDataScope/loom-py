@@ -21,7 +21,6 @@ from fastapi.testclient import TestClient
 from loom.core.checks import ChecksEvent, DeployCheckError
 from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
-from loom.core.config.overrides import load_application_config
 from loom.core.discovery.base import AppComponents
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.stores.repository import CURSOR_SIGNING_CHECK
@@ -65,7 +64,7 @@ class TestRestChecks:
         path = tmp_path / "app.yaml"
         path.write_text(yaml.safe_dump(document), encoding="utf-8")
 
-        report = deploy_report(load_application_config(str(path)))
+        report = deploy_report(ConfigContext.for_application(str(path)))
 
         assert AUTHENTICATION_CHECK in [r.id for r in report.results]
 
@@ -81,7 +80,7 @@ class TestRestChecks:
         monkeypatch.setenv("LOOM__SHARED__JWT", "")
 
         with pytest.raises(ConfigError, match="LOOM__SHARED__JWT"):
-            load_application_config(str(path))
+            ConfigContext.for_application(str(path))
 
     def test_authentication_declared_as_custom_passes_e001(
         self, rest_check_ids: RestCheckIds

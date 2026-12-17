@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from omegaconf import DictConfig
 
     from loom.core.config.resolver import ConfigResolver
+    from loom.core.environment import Environment
 
 T = TypeVar("T")
 
@@ -71,7 +72,7 @@ class ConfigContext:
         Files are merged left-to-right; later files override earlier ones.
         Accepts local paths and cloud URIs (``s3://``, ``gs://``, …). The
         ``LOOM__*`` variables are not applied: an application's configuration
-        loads through :func:`loom.core.config.overrides.load_application_config`.
+        loads through :meth:`for_application`.
 
         Args:
             *paths: One or more local paths or cloud URIs.
@@ -91,6 +92,37 @@ class ConfigContext:
             load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections),
             binder=binder,
         )
+
+    @classmethod
+    def for_application(
+        cls,
+        *paths: str,
+        resolvers: Sequence[ConfigResolver] = (),
+        keyed_collections: Sequence[str] = (),
+        environment: Environment | str | None = None,
+    ) -> ConfigContext:
+        """Load an application's configuration files, then apply the ``LOOM__*`` variables.
+
+        Args:
+            *paths: Files merged left to right, as :meth:`from_yaml` merges them.
+            resolvers: Resolvers for ``${name:key}`` placeholders.
+            keyed_collections: Dotted paths of the collections merged by key.
+            environment: Environment deciding which keys an override may set,
+                resolved like :meth:`~loom.core.environment.Environment.resolve`
+                when ``None``.
+
+        Raises:
+            ConfigError: When a file cannot be loaded, an override is refused
+                (see :meth:`~loom.core.config.overrides.ApplicationOverrides.apply`),
+                or the result declares a retired persistence key (``database``,
+                ``persistence``, ...), naming its ``stores`` replacement.
+        """
+        from loom.core.config.overrides import ApplicationOverrides
+
+        config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
+        context = cls(ApplicationOverrides.from_process(environment).apply(config))
+        context.reject_retired_sections()
+        return context
 
     @classmethod
     def from_dict(

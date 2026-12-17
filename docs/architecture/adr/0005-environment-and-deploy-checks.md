@@ -119,7 +119,7 @@ Within any file, its own values win over its `includes`.
   put on `sys.path` by one function, `loom.core.locator.add_code_path`, for
   `create_app`, the CLI and the locator alike: relative to the first file's
   directory, once, and only when the directory exists.
-- `loom.core.config.overrides.load_application_config` is the one function
+- `loom.core.config.ConfigContext.for_application` is the one constructor
   every application load goes through: REST and Celery `create_app`,
   `bootstrap_worker`, `loom check --deploy`, `ETLRunner.from_yaml` (and so
   the Prefect flows), `StreamingRunner.from_yaml`, the migration locator and

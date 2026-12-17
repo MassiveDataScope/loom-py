@@ -4,6 +4,9 @@
 
 ## 💥 Breaking
 
+- **config:** Replace `loom.core.config.overrides.load_application_config(...)` with
+  `ConfigContext.for_application(...)`, which takes the same arguments.
+
 - **projection:** Build plans with `ProjectionPlan.from_projections` or
   `ProjectionPlan.from_steps` and run them with `plan.execute`. The module
   functions `build_memory_loader(loader, relation)` and
