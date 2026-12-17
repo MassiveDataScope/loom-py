@@ -4,6 +4,9 @@
 
 ## 💥 Breaking
 
+- **etl:** MongoDB and DynamoDB source limits must be integers when provided.
+  `FromMongo.limit(None)` and `FromDynamoDB.limit(None)` raise `TypeError`.
+
 - **identity:** Import `IdentityContext` in place of `Acting`. Replace
   `current_identity()` with `IdentityContext.current().effective`,
   `current_caller()` with `IdentityContext.current().caller`, and
@@ -1907,11 +1910,14 @@
 ## 🐛 Fixes
 
 - **etl:** Parallel DynamoDB scans share one raw-row budget across segments
-  and cap each request's page size before reading.
+  and cap each request's page size before reading. If segment startup fails,
+  the scan stops and joins the workers it already started.
 
 - **etl:** Steps reading from `FromMongo` or `FromDynamoDB` now get the correct rows
-  when they apply a Polars filter or row limit. The scan applies the filter to
-  the requested raw rows before selecting columns.
+  when they apply a Polars filter, including a step filter after a row limit
+  (`head(n).filter(...)`). The scan applies the filter to the requested raw rows
+  before selecting columns. A zero-row MongoDB scan request returns no rows
+  without opening a cursor.
 
 - **ai:** An A2A delegation returns the remote answer from message parts or
   completed task artifacts, including both text and data in order. A data

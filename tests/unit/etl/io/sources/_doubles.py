@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import time
 from collections.abc import ItemsView
+from concurrent.futures import Future
 from threading import Condition, Event, Lock
-from typing import Any
+from typing import Any, NamedTuple
 
 import polars as pl
 from typing_extensions import override
@@ -79,6 +80,30 @@ class BlockingDynamoDBClient:
         return {"Items": [{"id": {"N": "1"}}]}
 
 
+class StartupDynamoDBClient:
+    """Keep the first page in flight until the shutdown notification."""
+
+    def __init__(self) -> None:
+        self.condition = ObservedBudgetCondition()
+        self.calls = 0
+
+    def scan(self, **kwargs: object) -> dict[str, Any]:
+        self.calls += 1
+        if "ExclusiveStartKey" in kwargs:
+            return {}
+        with self.condition:
+            self.condition.wait(2 * CONTENTION_TIMEOUT)
+        return {"LastEvaluatedKey": {"id": {"N": "1"}}}
+
+
+class FailedSegmentStart(NamedTuple):
+    """Expose the driver and the one segment submitted before startup failed."""
+
+    client: StartupDynamoDBClient
+    submitted: list[Future[None]]
+    error: RuntimeError
+
+
 class ObservedSchema(dict[str, pl.DataType]):
     """Count enumerations of declared schema fields."""
 
@@ -109,7 +134,7 @@ class _FakeCursor:
         pass
 
     def __iter__(self):
-        docs = self._docs if self.limit_used is None else self._docs[: self.limit_used]
+        docs = self._docs[: self.limit_used] if self.limit_used else self._docs
         return iter(docs)
 
 

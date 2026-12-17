@@ -240,8 +240,10 @@ class ClickHouseSourceSpec:
         return SourceKind.CLICKHOUSE
 
 
-def _validate_source_limit(limit: int | None) -> None:
-    if limit is not None and limit < 1:
+def _validate_source_limit(limit: object) -> None:
+    if not isinstance(limit, int):
+        raise TypeError("limit must be an int")
+    if limit < 1:
         raise InvalidValue("limit must be >= 1")
 
 
@@ -285,7 +287,8 @@ class MongoSourceSpec:
     def __post_init__(self) -> None:
         if not 1 <= self.batch_size <= 50_000:
             raise InvalidValue("MongoSourceSpec.batch_size must be between 1 and 50000")
-        _validate_source_limit(self.limit)
+        if self.limit is not None:
+            _validate_source_limit(self.limit)
 
     @property
     def kind(self) -> SourceKind:
@@ -345,7 +348,8 @@ class DynamoDBSourceSpec:
             raise InvalidValue("DynamoDBSourceSpec.batch_size must be between 1 and 10000")
         if self.total_segments is not None and not 2 <= self.total_segments <= 64:
             raise InvalidValue("DynamoDBSourceSpec.total_segments must be between 2 and 64")
-        _validate_source_limit(self.limit)
+        if self.limit is not None:
+            _validate_source_limit(self.limit)
 
     @property
     def kind(self) -> SourceKind:

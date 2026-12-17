@@ -296,6 +296,12 @@ class _ParallelSegmentScanner:
         *,
         budget_changed: threading.Condition | None = None,
     ) -> None:
+        """Start the segment workers.
+
+        Tests inject `budget_changed` before the threads start in this
+        constructor. Patching `threading.Condition` would also replace the
+        condition inside `threading.Event`.
+        """
         self._total = total_segments
         self._remaining = budget
         self._reserved = 0
@@ -310,10 +316,15 @@ class _ParallelSegmentScanner:
         self._executor = ThreadPoolExecutor(
             max_workers=total_segments, thread_name_prefix="loom-dynamodb-scan"
         )
-        self._futures: list[Future[None]] = [
-            self._executor.submit(self._produce, client, scan_kwargs, segment)
-            for segment in range(total_segments)
-        ]
+        self._futures: list[Future[None]] = []
+        try:
+            for segment in range(total_segments):
+                self._futures.append(
+                    self._executor.submit(self._produce, client, scan_kwargs, segment)
+                )
+        except BaseException:
+            self.close()
+            raise
 
     def _produce(self, client: Any, scan_kwargs: dict[str, Any], segment: int) -> None:
         kwargs = dict(scan_kwargs)

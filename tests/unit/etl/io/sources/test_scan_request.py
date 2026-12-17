@@ -9,8 +9,12 @@ from typing import TYPE_CHECKING
 import polars as pl
 import pytest
 from polars.testing import assert_frame_equal
+from polyfactory import Use
 
 from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.io.sources._dynamodb import _ParallelSegmentScanner
+from loom.etl.io.sources._scan_request import ScanRequest
+from loom.testing import SampleFactory, make
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.io.sources._doubles import CONTENTION_TIMEOUT
 
@@ -19,11 +23,30 @@ if TYPE_CHECKING:
 
     from polars._typing import EngineType
 
+    from tests.unit.etl.io.sources._doubles import FailedSegmentStart
     from tests.unit.etl.io.sources.conftest import SegmentContention, SourceScan
 
 _OPEN = pl.col("status") == "open"
 _PARAMS = SimpleNamespace(status="open")
 _OTHER = pl.DataFrame({"id": [5, 4, 2], "rank": [1, 2, 3]})
+
+
+class _ScanRequestFactory(SampleFactory[ScanRequest]):
+    """Supply the Polars expression without passing it to Polyfactory's truth check."""
+
+    __set_as_default_factory_for_type__ = True
+    predicate = Use(lambda: _OPEN)
+    n_rows = None
+
+
+class TestScanRequest:
+    def test_filters_on_a_column_excluded_from_the_output(self) -> None:
+        request = make(ScanRequest, with_columns=["id"])
+        frame = pl.DataFrame({"id": [1, 2], "status": ["closed", "open"]})
+
+        rows = request.shape(frame)
+
+        assert rows.to_dicts() == [{"id": 2}]
 
 
 @pytest.mark.parametrize("engine", ["in-memory", "streaming"], ids=["in-memory", "streaming"])
@@ -125,6 +148,14 @@ class ScanContract:
 class TestMongoScan(ScanContract):
     """Cover MongoDB cursor scans."""
 
+    @pytest.mark.usefixtures("zero_scan_budget")
+    def test_zero_callback_budget_skips_find(self, scan: SourceScan, engine: EngineType) -> None:
+        frame = scan.read(1)
+
+        rows = frame.collect(engine=engine)
+
+        assert (rows.to_dicts(), scan.request_limits()) == ([], ())
+
 
 @pytest.mark.parametrize("scan", ["dynamo"], indirect=True, ids=["dynamo"])
 class TestDynamoDBScan(ScanContract):
@@ -158,6 +189,22 @@ class TestSegmentedDynamoDBBudget:
 
 
 class TestParallelSegmentScanner:
+    def test_startup_failure_joins_the_running_segment(
+        self, failed_segment_start: FailedSegmentStart
+    ) -> None:
+        client, submitted, error = failed_segment_start
+
+        with pytest.raises(RuntimeError, match=str(error)) as raised:
+            _ParallelSegmentScanner(client, {"Limit": 1}, 2, budget_changed=client.condition)
+
+        (worker,) = submitted
+        assert (raised.value, client.condition.woken.is_set(), worker.done(), client.calls) == (
+            error,
+            True,
+            True,
+            1,
+        )
+
     def test_in_flight_reservation_caps_driver_requests(
         self, segment_contention: SegmentContention
     ) -> None:

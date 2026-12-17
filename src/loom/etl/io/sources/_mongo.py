@@ -196,8 +196,10 @@ class MongoSourceReader:
         registered_schema: dict[str, pl.DataType],
         request: ScanRequest,
     ) -> Iterator[pl.DataFrame]:
-        schema_overrides = declared_schema or registered_schema or None
         budget = request.row_budget(spec.limit)
+        if budget == 0:
+            return
+        schema_overrides = declared_schema or registered_schema or None
         cursor = self._open_cursor(collection, filter_dict, projection, spec.batch_size, budget)
         batches_yielded = 0
         total_rows = 0
