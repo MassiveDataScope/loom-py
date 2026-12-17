@@ -4,15 +4,131 @@
 
 ## 💥 Breaking
 
+- **cache:** Replace `loom.core.cache.cached_calls(container)` with
+  `loom.core.cache.CachedCalls.of(container)`. Custom binders must subclass
+  `CachedCalls` and implement `wrap`.
+
+- **testing:** `loom.testing.serialize_plan(plan)` is now `ExecutionPlan.snapshot()`, a method of the compiled plan (`plan.snapshot()`); the output is unchanged.
+
+- **job:** `flush_pending_dispatches()` and `clear_pending_dispatches()` are internal: the guides no longer show them and they are not part of the public API. A test records dispatches with `RecordingJobTransport` on a composed application, or tests a job's effects inline with `TestApp`.
+- **authz:** Rename `AuthzProduct` to `AuthzPolicy`, the module
+  `loom.core.authz.product` to `loom.core.authz.policy`,
+  `Project.authz_product` to `Project.authz_policy`,
+  `create_kernel(authz_product=)` to `create_kernel(authz_policy=)`,
+  `ElevableScope.product` to `ElevableScope.policy`,
+  `ScopedElevationSink(stores, product=)` to `ScopedElevationSink(stores, policy=)`, and
+  `DeferredScopedSettings.provider(..., product=)` to
+  `DeferredScopedSettings.provider(..., application_settings=)`. Error messages
+  say "authorization policy" and "application settings", and the
+  `component` of `ElevableScopeInSeveralStores.issue` is now
+  `"AuthzPolicy.elevations"`.
+
+- **Celery:** Replace `loom.celery.config.create_celery_app(cfg)` with
+  `cfg.create_app()` on `CeleryConfig`.
+- **AI:** Read `AgentEndpointConfig.is_active` in place of
+  `AgentEndpointConfig.active`.
+
+- **testing:** Replace `loom.testing.build_repository_harness(...)` with
+  `loom.testing.RepositoryIntegrationHarness.from_models(...)` using the same
+  keyword arguments.
+
+- **Job callbacks.** Replace `loom.core.job.callback.notify(factory, callback_type, outcome, **arguments)`
+  with `outcome.notify(factory, callback_type, **arguments)`. Forwarding `factory`,
+  `callback_type`, or `outcome` raises `TypeError` at the call. Await the
+  returned coroutine to run the hook.
+- **Job identity.** Replace `loom.core.job.envelope.resumed_delegation(delegation, trace_id)`
+  with `Acting.as_dispatcher(delegation, trace_id)` from `loom.core.identity`.
+- **Environment.** Replace `resolve_environment(explicit)` from `loom.core.environment`
+  with `Environment.resolve(explicit)`, and `parse_environment(raw, source=...)`,
+  `confirm_environment(declared, source=...)`, and `config_source_paths(source, environment)`
+  from `loom.core.environment` with `Environment.parse(raw, source=...)`,
+  `Environment.confirm(declared, source=...)`, and `environment.config_source_paths(source)`.
+- **Logging and observability.** Replace
+  `loom.core.logger.install.configure_logging(settings, identity, **options)`
+  with `settings.install(identity, **options)`. Read `settings.logger_levels`
+  as a property. Replace `loom.core.observability.otel_ids.build_sampler(config)`
+  with `OtelExport(config).sampler()` from `loom.core.observability.observer.otel`.
+- **Routing.** Replace `loom.core.routing.as_logical_ref(value)` with
+  `LogicalRef.of(value)`. Replace
+  `loom.core.use_case.registry.model_entity_key(model)` with
+  `ModelDeclaration(model).entity_key` from `loom.core.model.introspection`.
+- **Repository cursors.** Replace `register_cursor_codec(container, codec)` from
+  `loom.core.stores.repository` with `codec.register_in(container)`.
+
+- **core:** `loom.core.bootstrap.kernel.seeded_container` is removed. Replace
+  `with seeded_container(container, seeds, modules=..., reserved=...) as filled:` with
+  `with ContainerRecipe(seeds=..., modules=..., reserved=..., authz_policy=...).fill() as container:`;
+  the recipe creates the container itself.
+
+- **Dependency graph.** Replace these names from `loom.core.di.graph` with
+  attributes and methods on a `DependencyGraph` instance (`graph`).
+  - `REFUSALS` → `graph.refusals`
+  - `LENIENT_REFUSALS` → `graph.lenient_refusals`
+  - `UNREACHED_REFUSALS` → `graph.unreached_refusals`
+  - `BINDING_REFUSALS` → `graph.binding_refusals`
+  - `refuse_unbound(kinds, skip=...)` → `graph.refuse_unbound(kinds, skip=...)`
+  - `refuse_unmapped_repository(nodes)` → `graph.refuse_unmapped_repository(nodes)`
+
+  Custom `Refusal` callbacks change from `(node, path, graph)` to `(graph, path)`.
+  Read the node from `path.end`. `graph.analyse` passes the graph being traversed
+  to every refusal, including callbacks supplied by another graph's policy tuple.
+
+- **Connection configuration.** Replace
+  `loom.core.config.reject_retired_keys(data, path, connection)` with
+  `connection.reject_retired(data, path)`. Replace
+  `loom.core.config.reject_retired_sections(ctx)` with
+  `ctx.reject_retired_sections()` and
+  `loom.core.stores.sql.config.reject_retired_sql_keys(raw, path)` with
+  `SqlConfig.reject_retired(raw, path)`. `loom.core.config.retired` also no longer
+  exports `reject_retired_keys` or `reject_retired_sections`.
+
+- **Store configuration.** Replace `load_database_config(ctx, store, installed=...)`
+  from `loom.core.stores` or `loom.core.stores.database` with
+  `DatabaseConfig.load(ctx, store, installed=...)`. Replace
+  `loom.core.stores.catalog.store_of(model)` with `ModelDeclaration(model).store`.
+
+- **rls:** Replace `from loom.stores.sqlalchemy.rls import verify` and
+  `await verify(url, schema)` with `await schema.verify(url)` on
+  `StoreSchema` from `loom.stores.sqlalchemy.alembic`. Replace
+  `from loom.stores.sqlalchemy.rls import apply_bootstrap` and
+  `await apply_bootstrap(superuser, config, passwords, **options)` with
+  `from loom.stores.sqlalchemy.rls import GuardBootstrap` and
+  `await GuardBootstrap(config, **options).apply(superuser, passwords)`.
+  Pass `lock_timeout`, `path`, `revisions`, and `salt_factory` to
+  `GuardBootstrap`. The old functions are also removed from their defining
+  modules.
+  The returned `Report` gains `failed_checks`, the names of the checks that
+  found a difference.
+
+- **rls:** Replace `audit_state(conn, schema, guard)` and
+  `audit_shape_findings(conn, schema)` with
+  `AuditLog.on(conn, schema=schema).state(guard)` and
+  `AuditLog.on(conn, schema=schema).shape_findings()`. Replace
+  `audit_findings(state, active)` with `state.findings(active)` and
+  `audit_privilege_findings(acl, state, bootstrap)` with
+  `SchemaPrivileges(acl, bootstrap).audit_findings(state)`. These four
+  functions are removed from `loom.stores.sqlalchemy.rls.audit_verify` and
+  from any incidental imports through `loom.stores.sqlalchemy.rls.verify`.
+  Import `SchemaPrivileges` from `audit_verify` and import `AuditLog`,
+  `AUDIT_RELATIONS`, `AUDIT_REGISTRY`, `AUDIT_SHAPE`, `AUDIT_SUPPORTED`,
+  `EXPIRED_AUDIT_PARTITIONS`, and `audit_shape_problems` from the sibling
+  module `integrity`. `WRITES`, `USAGE`, `RELATION_ACL`, `SERIALS`, and
+  `FOREIGN_KEYS` move from `verify` to `audit_verify`.
+  Rename the `AuditState.supported` attribute and constructor keyword to
+  `is_supported`. `AuditLog.state()` on a guard with audit support and
+  `AuditLog.shape_findings()` require an explicit schema. Omitting it
+  raises `InvalidUse` with the message “the audit log's startup checks name
+  their schema: build it with AuditLog.on(connection, schema=...)”.
+
 - **authz:** Serial startup loads the first `loom.authz` entry once per project and
-  supplies the validated product to each `ElevableScope(scope, product)` and
-  `ScopedElevationSink(stores, product)`. An entry with the wrong type raises
+  supplies the validated policy to each `ElevableScope(scope, policy)` and
+  `ScopedElevationSink(stores, policy)`. An entry with the wrong type raises
   `TypeError` on every composition startup, including applications without
   elevation-capable stores. Tests can supply an entry through
   `Project.load(installed=...)`. Hand-built kernels no longer read the entry point
-  and accept the product through `create_kernel(authz_product=...)`. Elevation
-  without a supplied product raises `ConfigError` with the message
-  “this application was built without an authorization product”.
+  and accept the policy through `create_kernel(authz_policy=...)`. Elevation
+  without a supplied policy raises `ConfigError` with the message
+  “this application was built without an authorization policy”.
   The process-wide `register_authz_product`, `clear_authz_product`,
   `loom.core.authz.load_authz_product`, and `require_authz_product` functions
   are removed. `loom.stores.sqlalchemy.rls.validate_elevations` moves to
@@ -1331,6 +1447,22 @@
   - `scalar_column_annotations(model)` → `ModelDeclaration(model).scalar_column_annotations()`
   - Import `Annotation` from `loom.core.model.inference` and `ModelDeclaration` from `loom.core.model`.
 
+- **model:** Loom validates `__business_key__` at class creation when the
+  declaration resolves. The first lookup sees a key set or replaced by a class
+  decorator. `loom check --deploy` retries deferred declarations on discovered
+  models. A key field the store fills (`server_default`, `server_onupdate` or
+  `autoincrement`) raises `ConfigError` for both supplied and derived IDs. The
+  diagnostic identifies the field and explains that the key is unknown until
+  storage. Set the value in the application with `ColumnField(default=<function>)`
+  or pass it in the command. Use `__unique__` for a uniqueness constraint that
+  includes a store-filled field.
+  Derived composite keys now report the first invalid field in key order. The
+  former store-fill pre-pass could report a later field first. If an unknown,
+  nullable or noncanonical field comes before a store-filled field, Loom raises
+  `InvalidValue` and names the earlier field. The diagnostic says the column
+  is unknown, the field is nullable, or the field's type has no canonical form,
+  respectively.
+
 - **model (keys):** A derived companion field cannot declare `server_onupdate`. Derived-key validation raises `InvalidValue` with "`<Model>.<field>: a derived field cannot declare server_onupdate`".
 
 - **model (keys):** an empty business-key part counts as no value on a model with a derived key, as `None` does: `""`, or an `Enum` whose value is `""` (one wrapping such an `Enum` included). `Model.key_for`, `ModelKeys.verify` and every repository `create` and `create_many` given a struct (the model or a command) refuse it with `BoundaryValidationError` "`<Model>: the business key field '<name>' has no value`", and a model built with it leaves its derived id unset. Two rows that left a key part empty derived the same id and merged under `ON CONFLICT`. The refusal names the first business-key field, in key order, without a value or a canonical form, so a row with an empty part before a naive `datetime` now names the empty part. A plain `dict` given to the SQLAlchemy repository's `create` or `create_many` is not checked yet. Whitespace is text and still hashed as given; `canonical_form("")` is unchanged. A model whose primary key does not derive is unchanged.
@@ -1666,6 +1798,11 @@
   `type=` converts as in `get_value`.
 
 ## Changed
+
+- **AI:** `AiConfig.endpoint_keys()` yields the configuration keys that would
+  expose agents over HTTP or A2A.
+- **Lambda:** The `loom.serverless.aws.lambda_.handler` logger now emits the
+  ignored agent endpoint warning.
 
 - **discovery:** Findings and start-up warnings from multiple `app.entry_points` check sets follow installed order, so `loom.discovery.W001` can precede another finding for that path.
 - **docs:** Document Lambda database connection pooling, session scope, and concurrency limits.

@@ -17,7 +17,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from loom.prometheus._instruments import cached_instruments, counter_spec, histogram_spec
+from loom.prometheus._instruments import counter_spec, histogram_spec, instrument_cache
 
 if TYPE_CHECKING:
     from prometheus_client import CollectorRegistry
@@ -80,7 +80,7 @@ class PrometheusMiddleware:
         registry: CollectorRegistry | None = None,
     ) -> None:
         self._app = app
-        instruments = cached_instruments(registry, _INSTRUMENTS)
+        instruments = instrument_cache.for_registry(registry, _INSTRUMENTS)
         self._requests_total = instruments[_REQUESTS_TOTAL]
         self._duration_seconds = instruments[_DURATION_SECONDS]
 

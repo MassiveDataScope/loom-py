@@ -11,7 +11,7 @@ import yaml
 
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.schema import compile_all, get_metadata, reset_registry
-from loom.testing import RepositoryIntegrationHarness, build_repository_harness, make
+from loom.testing import RepositoryIntegrationHarness, make
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.fake_repo.product.category.model import Category
 from tests.integration.fake_repo.product.model import PRODUCT_MODELS, Product
@@ -56,7 +56,7 @@ async def integration_context(
 
     manager = open_session_manager_at(database_url)
 
-    integration_context = build_repository_harness(
+    integration_context = RepositoryIntegrationHarness.from_models(
         session_manager=manager,
         cursor_codec=ephemeral_cursor_codec,
         models={

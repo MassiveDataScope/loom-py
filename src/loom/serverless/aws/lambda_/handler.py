@@ -32,8 +32,8 @@ from loom.serverless.aws.lambda_._jobs import (
 )
 from loom.serverless.aws.lambda_._refusals import (
     COMPONENT,
-    check_resolved_ai,
-    refuse_unserved_config,
+    LambdaUnservedConfigError,
+    McpTransports,
 )
 from loom.serverless.aws.lambda_.functions import (
     EventTrigger,
@@ -53,7 +53,7 @@ from loom.serverless.aws.lambda_.triggers import (
     sns,
 )
 from loom.serverless.aws.lambda_.triggers.sqs import QueueSource, SQSBatch
-from loom.serverless.event import ServerlessEvent
+from loom.serverless.event import ServerlessEvent, ServerlessKey
 
 if TYPE_CHECKING:
     from loom.composition import Application, Project
@@ -136,7 +136,12 @@ class LambdaRuntime:
             raise CompositionStateError(
                 CompositionErrorCode.RUNTIME_ALREADY_COMPOSED.issue(component=COMPONENT)
             )
-        refuse_unserved_config(project)
+        if project.observability_config.prometheus.enabled:
+            raise LambdaUnservedConfigError(
+                "observability.prometheus.enabled",
+                "a Lambda function serves no metrics scrape. Disable it for this entry point.",
+            )
+        McpTransports.written_in(project.config).refuse_stdio()
         name, trigger = LambdaConfig.declared_in(project.config).served_trigger(
             self._function, project.app.entry
         )
@@ -164,7 +169,13 @@ class LambdaRuntime:
             raise CompositionStateError(
                 CompositionErrorCode.RUNTIME_ALREADY_COMPOSED.issue(component=COMPONENT)
             )
-        check_resolved_ai(application.ai.config)
+        ai = application.ai.config
+        if ai is not None:
+            McpTransports.resolved_in(ai).refuse_stdio()
+            for key in ai.endpoint_keys():
+                _log.warning(
+                    ServerlessEvent.AGENT_ENDPOINT_IGNORED, extra={ServerlessKey.CONFIG_KEY: key}
+                )
         self._handler = self._bind(application)
         return self._handler
 

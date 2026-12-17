@@ -36,7 +36,7 @@ _FILES = (
     "core/model/introspection.py",
     "stores/sqlalchemy/scoped_ddl.py",
     "core/authz/elevation.py",
-    "core/authz/product.py",
+    "core/authz/policy.py",
     "core/locator.py",
     "stores/sqlalchemy/alembic.py",
     "stores/sqlalchemy/session_settings.py",

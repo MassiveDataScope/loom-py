@@ -18,43 +18,34 @@ import pytest
 from loom.core.config.errors import ConfigError
 from loom.core.environment import (
     Environment,
-    config_source_paths,
-    confirm_environment,
     loom_variable,
     override_variables,
-    parse_environment,
-    resolve_environment,
     scoped_loom_variable,
 )
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
 
 
-@pytest.fixture
-def no_selector(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(ENVIRONMENT_VARIABLE, raising=False)
-
-
 class TestResolveEnvironment:
     @pytest.mark.usefixtures("no_selector")
     def test_without_a_selector_the_environment_is_production(self) -> None:
-        assert resolve_environment() is Environment.PRODUCTION
+        assert Environment.resolve() is Environment.PRODUCTION
 
     def test_the_variable_selects_the_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "development")
 
-        assert resolve_environment() is Environment.DEVELOPMENT
+        assert Environment.resolve() is Environment.DEVELOPMENT
 
     def test_an_explicit_argument_overrides_the_variable(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "development")
 
-        assert resolve_environment("staging") is Environment.STAGING
+        assert Environment.resolve("staging") is Environment.STAGING
 
     def test_an_explicit_member_is_returned_as_is(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "production")
 
-        assert resolve_environment(Environment.TEST) is Environment.TEST
+        assert Environment.resolve(Environment.TEST) is Environment.TEST
 
     def test_an_unknown_variable_value_is_a_startup_error_naming_the_valid_ones(
         self, monkeypatch: pytest.MonkeyPatch
@@ -62,7 +53,7 @@ class TestResolveEnvironment:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "prod")
 
         with pytest.raises(ConfigError) as caught:
-            resolve_environment()
+            Environment.resolve()
 
         message = str(caught.value)
         assert "'prod'" in message
@@ -72,22 +63,22 @@ class TestResolveEnvironment:
     @pytest.mark.usefixtures("no_selector")
     def test_an_unknown_argument_is_a_startup_error(self) -> None:
         with pytest.raises(ConfigError, match="'dev'"):
-            resolve_environment("dev")
+            Environment.resolve("dev")
 
     def test_an_empty_variable_is_not_read_as_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "")
 
         with pytest.raises(ConfigError, match=ENVIRONMENT_VARIABLE):
-            resolve_environment()
+            Environment.resolve()
 
 
 class TestParseEnvironment:
     def test_a_value_from_another_source_parses_to_its_member(self) -> None:
-        assert parse_environment(" Staging ", source="environments key") is Environment.STAGING
+        assert Environment.parse(" Staging ", source="environments key") is Environment.STAGING
 
     def test_an_unknown_value_names_its_source(self) -> None:
         with pytest.raises(ConfigError, match="'dev' from environments key"):
-            parse_environment("dev", source="environments key")
+            Environment.parse("dev", source="environments key")
 
 
 class TestDeployedEnvironments:
@@ -99,6 +90,7 @@ class TestDeployedEnvironments:
             (Environment.DEVELOPMENT, False),
             (Environment.TEST, False),
         ],
+        ids=["production-True", "staging-True", "development-False", "test-False"],
     )
     def test_production_and_staging_are_the_deployed_environments(
         self, environment: Environment, deployed: bool
@@ -119,7 +111,9 @@ class TestOverrideVariables:
 
 class TestEnvironmentImportsInAFreshInterpreter:
     @pytest.mark.parametrize(
-        "module", ["loom.core.environment", "loom.core.config.overrides", "loom.core.checks"]
+        "module",
+        ["loom.core.environment", "loom.core.config.overrides", "loom.core.checks"],
+        ids=str,
     )
     def test_each_module_imports_first_in_a_fresh_interpreter(self, module: str) -> None:
         src = Path(__file__).resolve().parents[3] / "src"
@@ -142,12 +136,12 @@ class TestConfirmEnvironment:
     ) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "staging")
 
-        assert confirm_environment(None, source="the run") is Environment.STAGING
+        assert Environment.confirm(None, source="the run") is Environment.STAGING
 
     def test_a_matching_declaration_is_confirmed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "staging")
 
-        assert confirm_environment("Staging", source="the run") is Environment.STAGING
+        assert Environment.confirm("Staging", source="the run") is Environment.STAGING
 
     def test_a_declaration_cannot_move_production_to_development(
         self, monkeypatch: pytest.MonkeyPatch
@@ -155,12 +149,12 @@ class TestConfirmEnvironment:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "production")
 
         with pytest.raises(ConfigError, match="'development'.*'production'"):
-            confirm_environment("development", source="the run")
+            Environment.confirm("development", source="the run")
 
     @pytest.mark.usefixtures("no_selector")
     def test_the_default_is_confirmed_like_the_variable(self) -> None:
         with pytest.raises(ConfigError, match="'staging'.*'production'"):
-            confirm_environment("staging", source="the run")
+            Environment.confirm("staging", source="the run")
 
 
 class TestConfigSourcePaths:
@@ -168,10 +162,10 @@ class TestConfigSourcePaths:
         path = tmp_path / "etl.yaml"
         path.write_text("storage: {}\n")
 
-        assert config_source_paths(str(path), Environment.PRODUCTION) == (str(path),)
+        assert Environment.PRODUCTION.config_source_paths(str(path)) == (str(path),)
 
     def test_a_cloud_uri_is_loaded_alone(self) -> None:
-        assert config_source_paths("s3://bucket/etl.yaml", Environment.PRODUCTION) == (
+        assert Environment.PRODUCTION.config_source_paths("s3://bucket/etl.yaml") == (
             "s3://bucket/etl.yaml",
         )
 
@@ -179,7 +173,7 @@ class TestConfigSourcePaths:
         (tmp_path / "base.yaml").write_text("a: 1\n")
         (tmp_path / "staging.yaml").write_text("a: 2\n")
 
-        assert config_source_paths(str(tmp_path), Environment.STAGING) == (
+        assert Environment.STAGING.config_source_paths(str(tmp_path)) == (
             str(tmp_path / "base.yaml"),
             str(tmp_path / "staging.yaml"),
         )
@@ -187,13 +181,13 @@ class TestConfigSourcePaths:
     def test_an_environment_without_an_overlay_loads_the_base_alone(self, tmp_path: Path) -> None:
         (tmp_path / "base.yaml").write_text("app: {name: demo}\n")
 
-        assert config_source_paths(tmp_path, Environment.STAGING) == (str(tmp_path / "base.yaml"),)
+        assert Environment.STAGING.config_source_paths(tmp_path) == (str(tmp_path / "base.yaml"),)
 
     def test_a_directory_without_a_base_is_a_config_error(self, tmp_path: Path) -> None:
         (tmp_path / "production.yaml").write_text("app: {name: live}\n")
 
         with pytest.raises(ConfigError, match="base.yaml"):
-            config_source_paths(tmp_path, Environment.PRODUCTION)
+            Environment.PRODUCTION.config_source_paths(tmp_path)
 
 
 class TestLoomVariable:

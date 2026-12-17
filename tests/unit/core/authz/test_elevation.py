@@ -15,7 +15,7 @@ from loom.core.authz.elevation import (
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidUse
 from loom.testing import make
-from tests.helpers.elevation import MANAGE, Product
+from tests.helpers.elevation import MANAGE, EditorPolicy
 from tests.unit.core.authz._elevation_doubles import FakeSink
 
 WRITE = Permission("rows.write")
@@ -28,7 +28,7 @@ CATALOG = RoleCatalog(
     ),
 )
 BOUNDARY = Scope.from_segments("b1")
-UNCONFIGURED_SCOPE = make(ElevableScope, scope="editor", product=None)
+UNCONFIGURED_SCOPE = make(ElevableScope, scope="editor", policy=None)
 
 
 class ElevationInterrupt(BaseException):
@@ -79,7 +79,7 @@ class TestElevationFrame:
                 with pytest.raises(InvalidUse, match="execution frame"):
                     await parent.elevate(UNCONFIGURED_SCOPE, self._allowed(), at=BOUNDARY)
 
-    async def test_read_only_refusal_precedes_product_lookup(self) -> None:
+    async def test_read_only_refusal_precedes_policy_lookup(self) -> None:
         async with ElevationFrame.open(owns_transaction=True, read_only=True):
             with pytest.raises(
                 ReadOnlyElevation, match=r"read-only execution; call ElevableScope\.elevate"
@@ -328,7 +328,7 @@ class TestElevationFrame:
         assert sink.invalidation_count == 1
 
 
-class TestElevationProduct:
+class TestElevationPolicy:
     _admin_decision = make(
         Decision, is_allowed=True, grant=make(Grant, role="admin", scope=BOUNDARY)
     )
@@ -336,46 +336,46 @@ class TestElevationProduct:
         Decision, is_allowed=True, grant=make(Grant, role="editor", scope=BOUNDARY)
     )
 
-    async def test_elevate_without_a_product_is_a_configuration_error(self) -> None:
+    async def test_elevate_without_a_policy_is_a_configuration_error(self) -> None:
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
             with pytest.raises(
-                ConfigError, match="this application was built without an authorization product"
+                ConfigError, match="this application was built without an authorization policy"
             ):
                 await UNCONFIGURED_SCOPE.elevate(self._admin_decision, at=BOUNDARY)
 
-    async def test_elevate_refuses_a_scope_the_product_did_not_map(
-        self, product_with_admin: Product
+    async def test_elevate_refuses_a_scope_the_policy_did_not_map(
+        self, policy_with_admin: EditorPolicy
     ) -> None:
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
             with pytest.raises(ConfigError, match="holder"):
-                await make(ElevableScope, scope="holder", product=product_with_admin).elevate(
+                await make(ElevableScope, scope="holder", policy=policy_with_admin).elevate(
                     self._admin_decision, at=BOUNDARY, catalog=CATALOG
                 )
 
     async def test_elevate_requires_the_mapped_permission_on_the_grant_role(
-        self, product_with_admin: Product
+        self, policy_with_admin: EditorPolicy
     ) -> None:
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
             with pytest.raises(PermissionError, match="editor"):
-                await make(ElevableScope, scope="editor", product=product_with_admin).elevate(
+                await make(ElevableScope, scope="editor", policy=policy_with_admin).elevate(
                     self._editor_decision, at=BOUNDARY
                 )
 
     async def test_the_grant_role_with_the_mapped_permission_can_elevate(
-        self, product_with_admin: Product
+        self, policy_with_admin: EditorPolicy
     ) -> None:
-        scope = make(ElevableScope, scope="editor", product=product_with_admin)
+        scope = make(ElevableScope, scope="editor", policy=policy_with_admin)
         async with ElevationFrame.open(owns_transaction=True):
             await scope.elevate(self._admin_decision, at=BOUNDARY)
 
             assert ElevationFrame.active_scopes() == frozenset({"editor"})
 
-    @pytest.mark.parametrize("configured", [False, True], ids=["without-product", "with-product"])
+    @pytest.mark.parametrize("configured", [False, True], ids=["without-policy", "with-policy"])
     async def test_elevating_outside_an_execution_is_a_programming_error(
-        self, product_with_admin: Product, configured: bool
+        self, policy_with_admin: EditorPolicy, configured: bool
     ) -> None:
         scope = make(
-            ElevableScope, scope="editor", product=product_with_admin if configured else None
+            ElevableScope, scope="editor", policy=policy_with_admin if configured else None
         )
 
         with pytest.raises(
@@ -385,12 +385,12 @@ class TestElevationProduct:
 
         assert type(refusal.value) is InvalidUse
 
-    async def test_an_explicit_catalog_overrides_the_product_catalog(
-        self, product_with_admin: Product
+    async def test_an_explicit_catalog_overrides_the_policy_catalog(
+        self, policy_with_admin: EditorPolicy
     ) -> None:
         narrower = RoleCatalog((WRITE, MANAGE), (make(Role, name="admin", permissions=(WRITE,)),))
         async with ElevationFrame.open(owns_transaction=True, sink=make(FakeSink)):
             with pytest.raises(PermissionError):
-                await make(ElevableScope, scope="editor", product=product_with_admin).elevate(
+                await make(ElevableScope, scope="editor", policy=policy_with_admin).elevate(
                     self._admin_decision, at=BOUNDARY, catalog=narrower
                 )

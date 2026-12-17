@@ -1,10 +1,11 @@
-"""Config loading helpers for ETLRunner factory constructors."""
+"""Load and bind the ETL sections of a configuration."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import msgspec
 
@@ -28,77 +29,83 @@ from loom.etl.storage._config import (
 )
 
 
-def _load_yaml(
-    path: str, *, resolvers: Sequence[ConfigResolver] = ()
-) -> tuple[StorageConfig, ETLObservabilityConfig]:
-    """Load and parse an ETL config YAML.
+@dataclass(frozen=True, slots=True)
+class ETLConfig:
+    """ETL sections and the context that supplies their values.
 
-    Accepts local filesystem paths and cloud storage URIs
-    (``s3://``, ``gs://``, ``abfss://``, ``r2://`` …).  ``storage.tables``
-    and ``storage.files`` accept the list form or a mapping keyed by logical
-    name; ``storage.tables``, ``storage.files`` and ``storage.profiles`` are
-    merged by key across ``includes``.
-    A ``path.profile: <name>`` key is replaced by the fields of
-    ``storage.profiles[<name>]`` the path does not set itself.
-
-    Args:
-        path: Local path or cloud URI pointing to a YAML file with a
-            top-level ``storage:`` key and an optional ``observability:`` key.
-        resolvers: Resolvers for ``${name:key}`` placeholders, registered
-            before the built-in ``secrets`` and ``ssm`` defaults.  A resolver
-            named like a default replaces it.
-
-    Returns:
-        Tuple of validated :data:`~loom.etl.StorageConfig` and
-        :class:`~loom.etl.lineage.ETLObservabilityConfig`.
-
-    Raises:
-        loom.core.config.ConfigError: When the file cannot be read or parsed,
-            the ``storage:`` key is absent, a keyed collection holds a
-            duplicate key or mixes list and mapping forms, the config
-            shape is invalid, including a profile with an unknown field, a
-            mapping entry carries a ``name`` different from its key, a
-            ``path.profile`` is not declared in ``storage.profiles``, or a
-            profile carries ``uri``.
+    Interpolations stay lazy. A section is resolved when read, so the
+    ``FromConfig`` keys outside these sections resolve when a step runs.
     """
-    return _parse_sections(_load_context(path, resolvers=resolvers))
 
+    context: ConfigContext
 
-def _load_context(
-    path: str,
-    *,
-    resolvers: Sequence[ConfigResolver] = (),
-    environment: Environment | str | None = None,
-) -> ConfigContext:
-    """Load an ETL config YAML into a :class:`ConfigContext`.
+    @classmethod
+    def from_yaml(
+        cls,
+        path: str,
+        *,
+        resolvers: Sequence[ConfigResolver] = (),
+        environment: Environment | str | None = None,
+    ) -> Self:
+        """Load a local file, cloud URI or directory of layered YAML.
 
-    Interpolations stay lazy: a section is resolved when it is read, so the
-    ``FromConfig`` keys outside ``storage:`` resolve when a step runs. The
-    ``LOOM__SECTION__KEY`` variables merge last.
+        A directory loads ``base.yaml`` followed by the environment overlay.
+        The ``LOOM__SECTION__KEY`` variables merge last.
 
-    Args:
-        path: Local path or cloud URI of the YAML file, or a local config
-            directory: ``base.yaml`` then the overlay of *environment*.
-        resolvers: Resolvers for ``${name:key}`` placeholders, registered
-            before the built-in ``secrets`` and ``ssm`` defaults.
-        environment: Environment picking the overlay of a directory,
-            resolved like :func:`~loom.core.environment.resolve_environment`
-            when ``None``.
+        Args:
+            path: A local YAML file or directory, or a cloud URI such as
+                ``s3://``, ``gs://``, ``abfss://`` or ``r2://``.
+            resolvers: Resolvers for ``${name:key}`` placeholders. A resolver
+                with the same name as a built-in resolver replaces it.
+            environment: Selects the directory overlay. If omitted, the
+                environment resolves through :meth:`~loom.core.environment.Environment.resolve`.
 
-    Returns:
-        The loaded config context.
+        Raises:
+            ConfigError: If a file cannot be read or parsed, or a keyed
+                collection holds a duplicate key or mixes list and mapping forms.
+        """
+        loaded = LoadedConfig.from_sources(
+            path,
+            environment=environment,
+            resolvers=with_built_in_resolvers(resolvers),
+            keyed_collections=STORAGE_KEYED_COLLECTIONS,
+        )
+        return cls(loaded.config)
 
-    Raises:
-        loom.core.config.ConfigError: When the file cannot be read or parsed,
-            or a keyed collection holds a duplicate key or mixes list and
-            mapping forms.
-    """
-    return LoadedConfig.from_sources(
-        path,
-        environment=environment,
-        resolvers=with_built_in_resolvers(resolvers),
-        keyed_collections=STORAGE_KEYED_COLLECTIONS,
-    ).config
+    def parse_sections(self) -> tuple[StorageConfig, ETLObservabilityConfig]:
+        """Resolve storage and observability in that order."""
+        return self.parse_storage(), self.parse_observability()
+
+    def parse_storage(self) -> StorageConfig:
+        """Resolve storage, filling missing DynamoDB options from aws.
+
+        Tables and files accept lists or mappings keyed by logical name.
+        Tables, files and profiles merge by key across includes. A path
+        inherits fields it does not set from its declared storage profile.
+        A keyed entry takes its name from the key. A profile may supply path
+        defaults such as format and options, while the path supplies its URI.
+
+        Raises:
+            ConfigError: If storage is missing or invalid, including an invalid
+                inherited AWS setting, keyed entry or path profile.
+        """
+        raw = self.context.section(ConfigSection.STORAGE, dict)
+        dynamodb = raw.get("dynamodb")
+        if isinstance(dynamodb, Mapping):
+            raw["dynamodb"] = AwsClientConfig.inherit(self.context, dynamodb, "storage.dynamodb")
+        return _convert_storage(normalise_storage_section(raw))
+
+    def parse_observability(self) -> ETLObservabilityConfig:
+        """Resolve observability, using defaults for an absent section.
+
+        Raises:
+            ConfigError: If the written observability section is invalid.
+        """
+        return self.context.section_or_default(
+            ConfigSection.OBSERVABILITY,
+            ETLObservabilityConfig,
+            ETLObservabilityConfig(),
+        )
 
 
 def config_dir(path: str) -> Path:
@@ -116,30 +123,6 @@ def config_dir(path: str) -> Path:
         return Path.cwd().resolve()
     resolved = Path(path).resolve()
     return resolved if resolved.is_dir() else resolved.parent
-
-
-def _parse_sections(ctx: ConfigContext) -> tuple[StorageConfig, ETLObservabilityConfig]:
-    """Bind the ``storage:`` and ``observability:`` sections of *ctx*.
-
-    A declared ``storage.dynamodb`` takes every key it does not set from ``aws:``.
-
-    Raises:
-        loom.core.config.ConfigError: When the ``storage:`` key is absent, a
-            section shape, ``aws:`` included, is invalid, or a keyed entry or a
-            ``path.profile`` is invalid.
-    """
-    raw = ctx.section(ConfigSection.STORAGE, dict)
-    dynamodb = raw.get("dynamodb")
-    if isinstance(dynamodb, Mapping):
-        raw["dynamodb"] = AwsClientConfig.inherit(ctx, dynamodb, "storage.dynamodb")
-    storage_config = _convert_storage(normalise_storage_section(raw))
-    obs_config = ctx.section_or_default(
-        ConfigSection.OBSERVABILITY,
-        ETLObservabilityConfig,
-        ETLObservabilityConfig(),
-    )
-
-    return storage_config, obs_config
 
 
 def _convert_storage(raw: dict[str, Any]) -> StorageConfig:

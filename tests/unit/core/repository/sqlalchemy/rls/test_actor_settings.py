@@ -19,8 +19,10 @@ from loom.stores.sqlalchemy.rls.provider import (
 _ACTOR_KEYS = (ACTOR_SUBJECT, ACTOR_MECHANISM, ACTOR_ON_BEHALF_OF, TRACE_ID)
 
 
-def _provider(product=None):
-    return DeferredScopedSettings({}, path="stores.default").provider(ScopedTables(), product)
+def _provider(application_settings=None):
+    return DeferredScopedSettings({}, path="stores.default").provider(
+        ScopedTables(), application_settings
+    )
 
 
 class TestActorSettings:
@@ -56,13 +58,15 @@ class TestActorSettings:
 
         assert settings[ACTOR_ON_BEHALF_OF] == "ana"
 
-    def test_a_product_key_under_the_loom_namespace_is_refused(self) -> None:
+    def test_an_application_key_under_the_loom_namespace_is_refused(self) -> None:
         provider = _provider(lambda: {"loom.actor.subject": "forged"})
 
-        with pytest.raises(ValueError, match="loom."):
+        with pytest.raises(
+            ValueError, match="application settings may not use the loom. namespace"
+        ):
             provider()
 
-    def test_product_keys_outside_the_loom_namespace_are_kept(self) -> None:
+    def test_application_keys_outside_the_loom_namespace_are_kept(self) -> None:
         settings = _provider(lambda: {"app.tenant": "t1"})()
 
         assert settings["app.tenant"] == "t1"

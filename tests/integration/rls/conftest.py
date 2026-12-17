@@ -36,9 +36,10 @@ from loom.composition import Application, Project
 from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import ElevationFrame, ElevationSink
 from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import Dsn
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.database import DatabaseConfig
 from loom.core.use_case.invoker import AppInvoker
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
@@ -264,8 +265,8 @@ def bootstrap_factory(database_uri: str, created_roles: set[str]) -> BootstrapFa
             BootstrapConfig,
             DatabaseRoles,
             DatabaseUser,
+            GuardBootstrap,
             SchemaNames,
-            apply_bootstrap,
         )
 
         passwords = {
@@ -297,8 +298,8 @@ def bootstrap_factory(database_uri: str, created_roles: set[str]) -> BootstrapFa
                 *passwords,
             }
         )
-        await apply_bootstrap(
-            DatabaseConfig(url=Dsn(database_uri)), config, passwords, revisions=revisions
+        await make(GuardBootstrap, config=config, revisions=revisions).apply(
+            make(DatabaseConfig, url=Dsn(database_uri)), passwords
         )
         base = ScopedDatabase(
             schema=schema,
@@ -406,7 +407,7 @@ def create_store(
 
     async def create(server: StoreKey, product: ModuleType, schema: str) -> ScopedDatabase:
         database = await servers[server](schema)
-        store = store_of(product.MODELS[0])
+        store = make(ModelDeclaration, model=product.MODELS[0]).store
         application = application_for(product, database, tmp_path, schema=schema, store=store)
         await application.create_tables(database.migrator)
         return database
@@ -428,8 +429,8 @@ DECISION = make(
 
 
 @dataclass
-class NotesProduct:
-    """The authorization product of the ``notes`` schema: ``editor`` elevates with ``MANAGE``."""
+class NotesPolicy:
+    """The authorization policy of the ``notes`` schema: ``editor`` elevates with ``MANAGE``."""
 
     catalog: RoleCatalog = CATALOG
     delegate: Permission = MANAGE
@@ -437,21 +438,21 @@ class NotesProduct:
 
 
 @pytest.fixture
-def notes_product() -> NotesProduct:
-    return make(NotesProduct)
+def notes_policy() -> NotesPolicy:
+    return make(NotesPolicy)
 
 
 @pytest.fixture
 def notes_installed(
-    installed: InstalledEntryPoints, notes_product: NotesProduct
+    installed: InstalledEntryPoints, notes_policy: NotesPolicy
 ) -> InstalledEntryPoints:
-    return LoadedEntryPoint.with_authz(installed, notes_product)
+    return LoadedEntryPoint.with_authz(installed, notes_policy)
 
 
 @pytest.fixture
-def notes_editor_scope(notes_product: NotesProduct) -> ElevableScope:
-    """The editor scope and product used to authorize the notes flows."""
-    return make(ElevableScope, scope="editor", product=notes_product)
+def notes_editor_scope(notes_policy: NotesPolicy) -> ElevableScope:
+    """The editor scope and policy used to authorize the notes flows."""
+    return make(ElevableScope, scope="editor", policy=notes_policy)
 
 
 @pytest.fixture
@@ -685,7 +686,7 @@ class NestedObservation:
 
 @pytest.fixture
 async def nested(
-    scoped_database: BootstrapFactory, tmp_path: Path, notes_product: NotesProduct
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_policy: NotesPolicy
 ) -> NestedObservation:
     """Observe the outer transaction before and after a nested elevation."""
     pid = text("SELECT pg_backend_pid()")
@@ -701,7 +702,7 @@ async def nested(
     )
     identity = set_identity(make(Identity, subject=U1))
     try:
-        sink = sink_for(manager, "editor", product=notes_product)
+        sink = sink_for(manager, "editor", policy=notes_policy)
         insert = "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
         async with (
             ElevationFrame.open(owns_transaction=True, sink=sink),
@@ -712,7 +713,7 @@ async def nested(
             await session.execute(text(insert), {"body": "before nested"})
             pid_before = (await session.execute(pid)).scalar_one()
             async with ElevationFrame.open(owns_transaction=False, sink=sink):
-                await make(ElevableScope, scope="editor", product=notes_product).elevate(
+                await make(ElevableScope, scope="editor", policy=notes_policy).elevate(
                     DECISION, at=Scope.from_segments(U1)
                 )
                 flag_inside = (await session.execute(text(FLAG))).scalar_one()

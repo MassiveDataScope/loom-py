@@ -10,16 +10,16 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-
-from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from opentelemetry.sdk.trace.sampling import Sampler
-from opentelemetry.trace import Tracer
+from typing import TYPE_CHECKING
 
 from loom.core.observability.observability import Observability
-from loom.core.observability.otel_ids import LoomMessageIdGenerator
 from tests.helpers.lifecycle import EventCollector
+
+if TYPE_CHECKING:
+    from opentelemetry.sdk.trace import ReadableSpan
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from opentelemetry.sdk.trace.sampling import Sampler
+    from opentelemetry.trace import Tracer
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +82,12 @@ def build_recorder(
     Returns:
         The runtime paired with the exporter its spans land in.
     """
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from loom.core.observability.otel_ids import LoomMessageIdGenerator
+
     exporter = InMemorySpanExporter()
     provider = (
         TracerProvider(id_generator=LoomMessageIdGenerator(), sampler=sampler)

@@ -24,8 +24,8 @@ from loom.composition.recipe import Recipe
 from loom.connections.aws import AwsClients
 from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap import BootstrapError, Kernel
-from loom.core.bootstrap.kernel import KernelRecipe, seeded_container
-from loom.core.cache.wiring import CacheGateways, cache_module_for
+from loom.core.bootstrap.kernel import ContainerRecipe, KernelRecipe
+from loom.core.cache.wiring import CacheGateways, CacheRegistration
 from loom.core.config import ConfigError, ConfigSection
 from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.di.graph import GraphAnalysis
@@ -337,19 +337,19 @@ class Composition:
                 replaces a framework-owned key.
             BootstrapError: Wrapping any other failure of a module or of a use
                 case's compilation.
-            TypeError: When the authorization entry supplies a value that is not an AuthzProduct.
+            TypeError: When the authorization entry supplies a value that is not an AuthzPolicy.
             JobTransportError: When the job transport is unknown or its extra is
                 missing. Raised as is.
             SQSQueueConfigError: When SQS serves a job it cannot route. Raised as is.
         """
         project, recipe = self.project, self.recipe
         ctx, catalog, observability = project.config, project.catalog, project.observability
-        cache = cache_module_for(ctx)
+        cache = CacheRegistration.from_context(ctx)
         configure_delegation(
             ctx.positive_seconds("identity.max_delegation_seconds", DEFAULT_MAX_DELEGATION_SECONDS)
         )
-        product = project.authz_product
-        sink = ScopedElevationSink.from_wirings(stores.wirings, product)
+        policy = project.authz_policy
+        sink = ScopedElevationSink.from_wirings(stores.wirings, policy)
         factories = stores.factories
         coordinator = (
             OrderedCommits(
@@ -372,13 +372,14 @@ class Composition:
             StoreCatalog: catalog,
             AwsClients: recipe.aws,
         }
-        with seeded_container(
-            KernelRecipe.container(product),
-            seeds,
+        filling = ContainerRecipe(
+            seeds=seeds,
             modules=(*(installer.install for installer in installers), *recipe.overrides),
             reserved=reserved_keys(catalog.specs),
             error=ReservedBindingError.for_key,
-        ) as container:
+            authz_policy=policy,
+        )
+        with filling.fill() as container:
             stores.register_repositories(container)
             cache(container)
             if sink is not None:

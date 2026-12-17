@@ -385,12 +385,11 @@ class TestMigrations:
     async def test_verify_is_clean_after_an_upgrade(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        from loom.stores.sqlalchemy.rls import verify
 
         database = await scoped_database("notes_verified")
         trees = await upgraded_trees(database, notes, tmp_path, schema="notes_verified")
 
-        report = await verify(database.superuser, trees.application)
+        report = await trees.application.verify(database.superuser)
 
         assert report.ok, report.findings
 
@@ -595,7 +594,6 @@ class TestMigrations:
     async def test_a_partitioned_table_takes_partitions_from_a_revision_and_checks_clean(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        from loom.stores.sqlalchemy.rls import verify
 
         database = await scoped_database("notes_parts")
         trees = await upgraded_trees(database, notes, tmp_path, schema="notes_parts")
@@ -621,7 +619,7 @@ class TestMigrations:
             "note_events_p202601,note_events_p202602,note_events_p202603"
         )
         await asyncio.to_thread(trees.application.check, config)
-        report = await verify(database.superuser, trees.application)
+        report = await trees.application.verify(database.superuser)
         assert report.ok, report.findings
 
         await asyncio.to_thread(command.downgrade, config, down)

@@ -27,7 +27,6 @@ from loom.core.config.resolver import (
     merge_resolvers,
     with_default_resolvers,
 )
-from loom.core.config.retired import reject_retired_keys, reject_retired_sections
 
 __all__ = [
     "ConfigBinding",
@@ -45,8 +44,6 @@ __all__ = [
     "load_config",
     "merge_resolvers",
     "parse_failure_detail",
-    "reject_retired_keys",
-    "reject_retired_sections",
     "section",
     "with_default_resolvers",
 ]

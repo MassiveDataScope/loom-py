@@ -295,10 +295,10 @@ for grant in holders_of_role:
         raise PermissionError(f"edit refused on {grant.scope}: missing {sorted(check.missing_permissions)}")
 ```
 
-## The product declaration
+## The authorization policy
 
 A product publishes what loom needs to decide, delegate and elevate as an
-{class}`~loom.core.authz.product.AuthzProduct`: `catalog`, `delegate` (the permission
+{class}`~loom.core.authz.policy.AuthzPolicy`: `catalog`, `delegate` (the permission
 {meth}`~loom.core.authz.SubjectGrants.can_grant` and {meth}`~loom.core.authz.SubjectGrants.can_revoke` require of a
 granter) and `elevations` (elevable scope name to permission):
 
@@ -317,9 +317,9 @@ returns it:
 ledger = "ledger.authz:LedgerAuthz"
 ```
 
-{attr}`~loom.composition.project.Project.authz_product` loads the first entry once per
-project during serial startup. Composition validates that product through its store elevation sink, when
-present, and gives each injected `ElevableScope` the same product. Tests can supply an entry with
+{attr}`~loom.composition.project.Project.authz_policy` loads the first entry once per
+project during serial startup. Composition validates that authorization policy through its store elevation sink, when
+present, and gives each injected `ElevableScope` the same policy. Tests can supply an entry with
 `InstalledEntryPoints.with_entries(...)` and pass the result to `Project.load(installed=...)`.
 {meth}`~loom.core.stores.elevation.ScopedElevationSink.validate_elevations` raises `ConfigError` when
 `elevations` names a scope that no compiled model declares, or one that is not elevable.
@@ -328,7 +328,7 @@ It also raises `ElevableScopeInSeveralStores`
 named in `elevations`, is declared by two or more stores: an elevation must reach exactly
 one store. A shared scope that is never elevated stays allowed. The composition calls it
 at startup with the compiled scoped tables of every store whose `schema.mode` is
-`external` on Postgres, with or without a configured product: without one, only the
+`external` on Postgres, with or without a configured authorization policy: without one, only the
 one-store rule applies. It remains available for programmatic use.
 
 ## Elevating a write scope
@@ -376,10 +376,10 @@ elevation through another service, or the invocation forces read-only,
 |---|---|
 | `InvalidUse` | no use-case execution is running |
 | `ReadOnlyElevation` | the execution is read-only: elevable scopes are write-only; a read-only execution cannot write, and its per-call sessions would autocommit with the flag on |
-| `ConfigError` | no product is configured, or `scope` is not in `AuthzProduct.elevations` |
+| `ConfigError` | no authorization policy is configured, or `scope` is not in `AuthzPolicy.elevations` |
 | `PermissionError` | the decision is denied, its grant's role is not in `catalog.roles_with(elevations[scope])`, or its grant's scope does not cover `at` |
 
-`catalog` defaults to `AuthzProduct.catalog`; a product with custom roles passes its
+`catalog` defaults to `AuthzPolicy.catalog`; a product with custom roles passes its
 effective catalog.
 
 ### One execution, no more

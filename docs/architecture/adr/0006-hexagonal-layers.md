@@ -126,9 +126,8 @@ returns plain data and imports no SDK; the SDK objects (`botocore.Config`,
 A key the standard retired (`endpoint_url`, `max_pool_connections`, `uri`,
 `max_pool_size`, `server_selection_timeout_ms`, `send_receive_timeout`,
 `pool_size`) stops startup with a `ConfigError` naming its replacement, in
-every section of the engine. A type lists them in `_RETIRED_KEYS`, as key
-paths; `loom.core.config.reject_retired_keys` reads them, so the connection
-types never import the config layer.
+every section of the engine. The connection type lists them in `_RETIRED_KEYS`
+and checks them with `connection.reject_retired(data, path)` before decoding.
 
 ### One client builder per engine
 

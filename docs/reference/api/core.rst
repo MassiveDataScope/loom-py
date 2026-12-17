@@ -50,7 +50,7 @@ Authorization
 
    loom.core.authz
    loom.core.authz.elevation
-   loom.core.authz.product
+   loom.core.authz.policy
 
 Code path
 ---------

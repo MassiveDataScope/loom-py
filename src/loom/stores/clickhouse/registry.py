@@ -25,7 +25,7 @@ from loom.core.errors import InvalidUse
 from loom.core.log_names import LogEvent
 from loom.core.stores.event import StoresKey
 from loom.core.stores.sql.abc import UnknownConnectionError
-from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig, reject_retired_sql_keys
+from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
 from loom.stores.clickhouse._client import (
     AsyncClickHouseClient,
     ClickHouseClientFactory,
@@ -100,7 +100,7 @@ class ClickHouseConnectionRegistry:
             ConfigError: When the mapping holds a retired key or fails
                 ``SqlConfig`` validation.
         """
-        reject_retired_sql_keys(raw)
+        SqlConfig.reject_retired(raw)
         try:
             config = convert_config(raw, SqlConfig, strict=False)
         except msgspec.ValidationError as exc:

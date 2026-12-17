@@ -8,8 +8,9 @@ from typing import Any, Protocol, runtime_checkable
 from loom.core.engine.compilable import Compilable
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import Identity
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.use_case.factory import UseCaseFactory
-from loom.core.use_case.registry import UseCaseRegistry, model_entity_key
+from loom.core.use_case.registry import UseCaseRegistry
 
 
 @runtime_checkable
@@ -155,4 +156,4 @@ class AppInvoker:
 
     def entity(self, model: type[Any]) -> EntityInvoker:
         """Return a CRUD-focused entity facade bound to ``model``."""
-        return EntityInvoker(model_entity_key(model), self)
+        return EntityInvoker(ModelDeclaration(model).entity_key, self)
