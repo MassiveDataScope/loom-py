@@ -1,13 +1,11 @@
 """Error precedence when several configuration overrides are invalid."""
 
-from pathlib import Path
-
 import pytest
-from pytest import MonkeyPatch
 
 from loom.core.config.errors import ConfigError
 from loom.core.config.overrides import load_application_config
 from loom.core.environment import Environment
+from tests.unit.core.config.doubles import YamlTree
 
 
 class TestOverrideErrorPrecedence:
@@ -22,18 +20,16 @@ class TestOverrideErrorPrecedence:
     )
     def test_first_error(
         self,
-        tmp_path: Path,
-        monkeypatch: MonkeyPatch,
+        yaml_tree: YamlTree,
+        monkeypatch: pytest.MonkeyPatch,
         first: str,
         second: str,
         error: tuple[type[Exception], str],
     ) -> None:
-        path = tmp_path / "base.yaml"
-        path.write_text("config: {}\napp: [sample]\n", encoding="utf-8")
+        yaml_tree({"base.yaml": "config: {}\napp: [sample]\n"})
         monkeypatch.setenv(first, "[")
         monkeypatch.setenv(second, "jobs")
-        config_path = str(path)
         kind, message = error
 
         with pytest.raises(kind, match=message):
-            load_application_config(config_path, environment=Environment.PRODUCTION)
+            load_application_config(yaml_tree.path("base.yaml"), environment=Environment.PRODUCTION)
