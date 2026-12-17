@@ -3,7 +3,7 @@
 - H1: a nested execution started after its parent elevated ``editor`` is
   refused, so it never runs with the elevation flag on the shared transaction.
 - H2: the row-level security settings follow the identity the executor
-  received (``Caller()``), not the ambient ``current_identity()``; a nested
+  received (``Caller()``), not the ambient ``IdentityContext.current().effective``; a nested
   execution that would join the parent's transaction as another identity is
   refused.
 - H3: an inline job run or dispatched by an execution bound to identity X

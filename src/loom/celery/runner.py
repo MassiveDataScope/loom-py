@@ -38,7 +38,7 @@ from loom.core.engine.execution_observer import ExecutionObserver
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import InvalidType, InvalidUse
 from loom.core.execution import ExecutionScope
-from loom.core.identity import Acting, Delegation, current_caller
+from loom.core.identity import Delegation, IdentityContext
 from loom.core.job.callback import CallbackOutcome, JobCallback
 from loom.core.job.config import JobSettings
 from loom.core.job.envelope import JobEnvelope
@@ -137,7 +137,7 @@ class _CeleryProcessBridge:
         try:
             self.ensure_open()
         except WorkerNotOpenError:
-            _close_unrun(coro)
+            self.close_unrun(coro)
             raise
         if self._bridge is not None and self._bridge.is_alive:
             return self._bridge.run(coro, timeout=timeout)
@@ -145,7 +145,7 @@ class _CeleryProcessBridge:
         if eager_fallback:
             return asyncio.run(self._run_eagerly(coro, timeout))
 
-        _close_unrun(coro)
+        self.close_unrun(coro)
         raise InvalidUse(
             "Celery async bridge is not initialized and eager fallback is disabled. "
             "Use a Celery worker process or enable task_always_eager."
@@ -158,19 +158,19 @@ class _CeleryProcessBridge:
             if self.jobs is not None:
                 await self.jobs.wait_until_idle()
 
+    @staticmethod
+    def close_unrun(coro: Any) -> None:
+        """Close a coroutine that will never run, so it is not reported as never awaited."""
+        close = getattr(coro, "close", None)
+        if callable(close):
+            close()
+
     def shutdown(self) -> None:
         """Close the worker bridge if it was initialized."""
         if self._bridge is None:
             return
         self._bridge.shutdown()
         self._bridge = None
-
-
-def _close_unrun(coro: Any) -> None:
-    """Close a coroutine that will never run, so it is not reported as never awaited."""
-    close = getattr(coro, "close", None)
-    if callable(close):
-        close()
 
 
 def _is_eager_request(task_self: Any) -> bool:
@@ -409,7 +409,7 @@ class _WorkerTasks:
         ) -> dict[str, Any]:
             if outcome is CallbackOutcome.SUCCESS:
                 return {"result": job_result[0]}
-            Acting.current().refuse_expired()
+            IdentityContext.current().refuse_expired()
             return {"exc_type": exc_type, "exc_code": exc_code}
 
         async def notified(
@@ -422,7 +422,7 @@ class _WorkerTasks:
             exc_code: str | None,
         ) -> None:
             with (
-                Acting.as_dispatcher(Delegation.decoded(identity), trace_id),
+                IdentityContext.as_dispatcher(Delegation.decoded(identity), trace_id),
                 runtime.span(Scope.JOB, name, trace_id=trace_id, id=job_id, callback=outcome.value),
             ):
                 await outcome.notify(
@@ -452,7 +452,7 @@ class _WorkerTasks:
                 )
                 return
             with (
-                Acting.as_dispatcher(Delegation.decoded(identity), trace_id),
+                IdentityContext.as_dispatcher(Delegation.decoded(identity), trace_id),
                 runtime.span(Scope.JOB, name, trace_id=trace_id, id=job_id, callback=outcome.value),
             ):
                 arguments = {
@@ -460,10 +460,10 @@ class _WorkerTasks:
                     "job_id": job_id,
                     **details(job_result, exc_type, exc_code),
                 }
-                with ExecutionScope(current_caller(), what=name):
+                with ExecutionScope(IdentityContext.current().caller, what=name):
                     reply = outcome.hook(factory.build(callback_type))(**arguments)
                     if reply is not None and inspect.isawaitable(reply):
-                        _close_unrun(reply)
+                        process_bridge.close_unrun(reply)
                         raise InvalidType(
                             f"{name}.on_{outcome} returned an awaitable from a plain def: "
                             "declare it async def"

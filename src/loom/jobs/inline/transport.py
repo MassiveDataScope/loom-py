@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from loom.core.errors.summary import ErrorSummary
-from loom.core.identity import Acting
+from loom.core.identity import IdentityContext
 from loom.core.job.callback import CallbackOutcome, JobCallback
 from loom.core.job.context import add_pending_dispatch
 from loom.core.job.delivery import JobDelivery
@@ -140,7 +140,7 @@ class InlineJobTransport:
 
     async def _run(self, pending: _PendingDispatch) -> None:
         dispatch = pending.dispatch
-        with Acting.as_dispatcher(dispatch.delegation, dispatch.envelope.trace_id):
+        with IdentityContext.as_dispatcher(dispatch.delegation, dispatch.envelope.trace_id):
             await self._settle(pending, await self._runner.run(pending.delivery))
 
     async def _settle(self, pending: _PendingDispatch, outcome: JobOutcome) -> None:

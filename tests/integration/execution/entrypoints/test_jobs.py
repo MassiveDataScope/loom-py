@@ -20,7 +20,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.execution import ExecutionScope
-from loom.core.identity import ANONYMOUS, Delegation, Identity, captured_delegation
+from loom.core.identity import ANONYMOUS, Delegation, Identity, IdentityContext
 from loom.core.job.context import flush_pending_dispatches
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobEvent
@@ -184,7 +184,7 @@ class TestJobContext:
     def test_a_caller_with_no_deadline_gets_a_delegation_of_the_window(self, window: float) -> None:
         before = time.time()
         with make(JobEnvelope, identity=Delegation(ALICE, None).encoded()).act_as_caller():
-            caller, deadline = captured_delegation()
+            caller, deadline = IdentityContext.current().delegation
 
         assert caller == ALICE
         assert_new_delegation(deadline, before, window)
@@ -192,7 +192,7 @@ class TestJobContext:
     def test_resumes_the_deadline_the_envelope_carries(self) -> None:
         later = time.time() + 30
         with make(JobEnvelope, identity=Delegation(ALICE, later).encoded()).act_as_caller():
-            assert captured_delegation() == Delegation(ALICE, later)
+            assert IdentityContext.current().delegation == Delegation(ALICE, later)
 
 
 def _refusals(caplog: pytest.LogCaptureFixture) -> list[BaseException]:

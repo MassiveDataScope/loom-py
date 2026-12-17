@@ -20,7 +20,7 @@ from http import HTTPStatus
 from typing import Any
 
 from loom.core.errors import InvalidValue, Unauthenticated
-from loom.core.identity import ANONYMOUS, Identity, current_identity
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.log_names import LogField
 from loom.http.asgi import DEFAULT_WWW_AUTHENTICATE, WWW_AUTHENTICATE_HEADER
 from loom.http.auth.abc import Authenticator, RequestCredentials
@@ -137,7 +137,7 @@ class RequestCaller:
                 cannot decide right now (``503``).
         """
         if not is_locked:
-            return current_identity()
+            return IdentityContext.current().effective
         identity = await self.optional_identity(route)
         if identity.is_authenticated:
             return identity
@@ -179,7 +179,7 @@ class RequestCaller:
     async def _verified(self) -> Identity | InvalidCredentials | AuthenticationUnavailable:
         """Ask the mechanism; an outage is logged at ``WARNING`` and kept as the answer."""
         if self._authenticator is None:
-            return current_identity()
+            return IdentityContext.current().effective
         try:
             identity = await self._authenticator.authenticate(self._request_credentials())
         except InvalidCredentials as refused:

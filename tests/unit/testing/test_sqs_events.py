@@ -12,7 +12,7 @@ import pytest
 
 from loom.composition import AppConfig
 from loom.core.config import ConfigContext
-from loom.core.identity import Identity, current_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.job.context import clear_pending_dispatches, flush_pending_dispatches
 from loom.core.job.job import Job
 from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
@@ -33,7 +33,7 @@ _ALICE = Identity(subject="alice", roles=("buyer",), mechanism="jwt")
 
 class MarkJob(Job[None]):
     def execute(self, marker: str) -> None:
-        _SEEN.append((marker, current_identity().subject))
+        _SEEN.append((marker, IdentityContext.current().effective.subject))
         if marker == "fail":
             raise ValueError("job failed")
 

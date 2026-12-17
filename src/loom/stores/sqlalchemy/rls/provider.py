@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from loom.core.authz.elevation import ElevationFrame
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidUse, InvalidValue
-from loom.core.identity.context import current_identity
+from loom.core.identity.context import IdentityContext
 from loom.core.identity.identity import ON_BEHALF_OF_ATTRIBUTE
 from loom.core.model.scoped import ScopedTables
 from loom.core.stores.database import require_schema_key
@@ -73,7 +73,7 @@ class _ScopedProvider:
             settings[scope_setting(scope)] = "" if value is None else str(value)
             if elevable:
                 settings[elevation_setting(scope)] = "on" if scope in active else ""
-        identity = current_identity()
+        identity = IdentityContext.current().effective
         settings[ACTOR_SUBJECT] = identity.subject
         settings[ACTOR_MECHANISM] = identity.mechanism
         settings[ACTOR_ON_BEHALF_OF] = identity.attribute(ON_BEHALF_OF_ATTRIBUTE) or ""

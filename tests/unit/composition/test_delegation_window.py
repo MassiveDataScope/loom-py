@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from loom.core.config import ConfigError
-from loom.core.identity import DEFAULT_MAX_DELEGATION_SECONDS, Identity, captured_delegation
+from loom.core.identity import DEFAULT_MAX_DELEGATION_SECONDS, Identity, IdentityContext
 from loom.http.fastapi.app import create_app
 from tests.helpers.composition import write_project
 from tests.helpers.delegation import acting_as, assert_new_delegation
@@ -33,7 +33,7 @@ class TestAComposedApplication:
 
         before = time.time()
         with acting_as(_ALICE):
-            _, deadline = captured_delegation()
+            _, deadline = IdentityContext.current().delegation
 
         assert_new_delegation(deadline, before, seconds)
         assert DEFAULT_MAX_DELEGATION_SECONDS == 3600.0

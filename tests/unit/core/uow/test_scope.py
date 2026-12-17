@@ -48,7 +48,6 @@ from loom.core.stores.uow.scope import (
     current_handle,
     current_participant,
     current_scope,
-    refuse_inside_open_scope,
     unscoped,
 )
 from loom.testing import make
@@ -849,7 +848,7 @@ class TestInvocation:
 
 class TestRefuseInsideOpenScope:
     def _passes_the_guard(self) -> bool:
-        refuse_inside_open_scope(object())
+        InvocationScope.refuse_inside_open_scope(object())
         return True
 
     def test_outside_a_scope_nothing_is_refused(self) -> None:
@@ -858,7 +857,7 @@ class TestRefuseInsideOpenScope:
     async def test_inside_an_open_scope_the_unit_of_work_is_refused(self) -> None:
         async with InvocationScope.open(ordered_commits(PhasedStore(S0, Ledger()))):
             with pytest.raises(UnitOfWorkInsideScope, match="`async with object`"):
-                refuse_inside_open_scope(object())
+                InvocationScope.refuse_inside_open_scope(object())
 
     async def test_a_closed_scope_a_task_still_sees_refuses_nothing(self) -> None:
         go = asyncio.Event()

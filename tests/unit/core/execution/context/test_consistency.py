@@ -8,9 +8,9 @@ explicit identities and none. At every step the test checks:
 
 - the current execution acts as the expected effective identity (the one
   given, else the one acting: the enclosing execution's, or the transport's
-  for the root), read through ``current_caller()``;
-- whenever that identity is not ``None`` it equals ``current_identity()``, and
-  whenever it is ``None``, ``current_identity()`` is ``ANONYMOUS``;
+  for the root), read through ``IdentityContext.current().caller``;
+- whenever that identity is not ``None`` it equals ``IdentityContext.current().effective``, and
+  whenever it is ``None``, ``IdentityContext.current().effective`` is ``ANONYMOUS``;
 - after each child (finished, raising or cancelled) the parent's execution and
   identity are current again, and after each tree no execution remains and the
   transport's identity is back;
@@ -34,12 +34,7 @@ from typing import Any
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.execution import current_execution
-from loom.core.identity import (
-    ANONYMOUS,
-    Identity,
-    current_caller,
-    current_identity,
-)
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.use_case.use_case import UseCase
 from tests.helpers.delegation import acting_as
 from tests.unit.core.execution.context.doubles import PlannedFailure
@@ -95,14 +90,14 @@ _EXECUTOR = UseCaseExecutor(UseCaseCompiler())
 async def _execute(run: _Run) -> None:
     """Run ``run`` through the executor, expecting the given identity, else the one acting."""
     explicit = run.identity
-    effective = explicit if explicit is not None else current_caller()
+    effective = explicit if explicit is not None else IdentityContext.current().caller
     await _EXECUTOR.execute(_Body(lambda: _play(run.body, effective)), identity=explicit)
 
 
 def _check(expected: Identity | None) -> None:
     assert current_execution() is not None
-    assert current_caller() is expected
-    assert current_identity() is (ANONYMOUS if expected is None else expected)
+    assert IdentityContext.current().caller is expected
+    assert IdentityContext.current().effective is (ANONYMOUS if expected is None else expected)
 
 
 async def _play(steps: tuple[_Step, ...], expected: Identity | None) -> None:
@@ -168,7 +163,7 @@ class TestExecutionAndAmbientIdentity:
                     with suppress(PlannedFailure):
                         await _execute(root)
                     assert current_execution() is None
-                    assert current_caller() is _AMBIENT
+                    assert IdentityContext.current().caller is _AMBIENT
             except AssertionError as exc:
                 exc.add_note(f"seed {seed}")
                 raise

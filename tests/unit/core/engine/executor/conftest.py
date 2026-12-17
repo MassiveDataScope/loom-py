@@ -12,7 +12,7 @@ from loom.core.engine import observation
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.execution import current_execution
-from loom.core.identity import ANONYMOUS, current_identity
+from loom.core.identity import ANONYMOUS, IdentityContext
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.use_case.factory import UseCaseFactory
@@ -37,7 +37,7 @@ def no_execution_left_open() -> Iterator[None]:
     JOURNAL.entries.clear()
     yield
     assert current_execution() is None, "an execution was left open"
-    assert current_identity() is ANONYMOUS, "an ambient identity was left set"
+    assert IdentityContext.current().effective is ANONYMOUS, "an ambient identity was left set"
 
 
 @pytest.fixture

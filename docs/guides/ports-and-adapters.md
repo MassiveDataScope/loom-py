@@ -245,18 +245,27 @@ built:
 
 - `execution_identity()` returns the identity the execution in progress acts
   as. `live_execution_identity()` also refuses it past the delegation
-  deadline. `current_identity()` returns `ANONYMOUS` when no caller acts, and
-  `current_caller()` returns `None`.
+  deadline. When no caller acts, `IdentityContext.current().effective` returns
+  `ANONYMOUS` and `IdentityContext.current().caller` returns `None`.
 - An execution given no identity acts as the identity acting: the enclosing
   execution's, the transport's, or the one a task inherited.
 - To act as someone else, switch explicitly:
   `executor.run(UseCase, identity=X)`, `invoker.for_identity(X)` or
   `ExecutionScope(X)`. Each switch is logged at `WARNING` as
-  `identity_switched`. `set_identity` inside an execution, or in a task it
-  started, raises `IdentityFixed`.
-- A custom transport installs the verified caller with
-  `set_identity(identity)` and restores it with `reset_identity(token)`. Code
-  that opens an execution by hand uses `ExecutionContext.entered(identity,
+  `loom.identity.caller_switched`. Entering
+  `IdentityContext.as_transport_caller(...)` inside an execution or a task it
+  started raises `IdentityFixed`.
+- A custom transport installs the verified caller for the handler and restores
+  the previous context when the block exits.
+
+  ```python
+  from loom.core.identity import IdentityContext
+
+  with IdentityContext.as_transport_caller(identity):
+      await handle_request()
+  ```
+
+  Code that opens an execution by hand uses `ExecutionContext.entered(identity,
   what=...)` and closes it with `close()` in a `finally` block, or uses
   `ExecutionScope`.
 
@@ -264,21 +273,23 @@ built:
 
 Work a request causes acts as its caller for at most
 `identity.max_delegation_seconds` (default 3600) from the request's start. The
-composition sets it for the process with `configure_delegation(seconds)`; a
-value that is not a finite number above zero is a `ConfigError`. A kernel built
+composition sets it for the process with
+`IdentityContext.limit_delegation_to(seconds)`. The setting requires a finite
+number above zero and raises `ConfigError` for invalid values. A kernel built
 with `Kernel.create` outside the composition uses the default.
 
 Expiry is checked where work starts (an execution, a job, a callback,
 `ExecutionScope`), at the start of every SQLAlchemy transaction, and by
 `execution_identity()` read from a task whose execution ended. It raises
-`DelegationExpired`, an `Unauthenticated`. `current_identity()` never checks
-it, so work started before the deadline may finish. Run long background work
+`DelegationExpired`, an `Unauthenticated`. Reading
+`IdentityContext.current().effective` never checks expiry, so work started
+before the deadline may finish. Run long background work
 as a system identity, switching explicitly with
 `executor.run(UseCase, identity=...)`.
 
-A dispatched job carries the authenticated caller and its deadline,
-`captured_delegation()`, in every backend (inline, Celery, SQS). An anonymous
-caller is carried as no caller:
+A dispatched job carries the authenticated caller and its deadline from
+`IdentityContext.current().delegation` in every backend (inline, Celery, SQS).
+An anonymous caller is carried as no caller:
 
 ```{literalinclude} ../../tests/docs/examples/identity.py
 :language: python
@@ -382,7 +393,7 @@ Known debt:
 | REST route builds the use case | `RestUseCaseDispatcher(executor)`; `await adapter.handle(CreateUser(repo=users), ExecutionRequest(params=p, dependencies={User: users}))` | A generated route builds the use case class inside its execution, with `users` bound in the container. The dispatcher, `ExecutionRequest` and `loom.core.transport` no longer exist. |
 | Sealed container | `application.kernel.container.register(...)` after start-up | Bind the key in a module: a discovered `Installer` in `app.packages`. A sealed container raises `ContainerSealed`. |
 | Kernel keys | A module binding `UseCaseFactory`, `UseCaseExecutor`, `UseCaseRegistry` or `ApplicationInvoker` was silently replaced | Drop the binding; `Kernel.create` raises `BootstrapError`, a composed application `ReservedBindingError`. |
-| Acting as someone else | `set_identity(X)` then a call, inside a use case | `executor.run(UseCase, identity=X)` or `invoker.for_identity(X).invoke(...)`. `set_identity` inside work raises `IdentityFixed`. |
+| Switching callers | Install a different caller before a nested call | `executor.run(UseCase, identity=X)` or `invoker.for_identity(X).invoke(...)`. `IdentityContext.as_transport_caller` inside work raises `IdentityFixed`. |
 | Long background work | Ran as the request's caller indefinitely | Runs as the caller for at most `identity.max_delegation_seconds`; switch to a system identity with `executor.run(UseCase, identity=...)`. |
 | Job wire | `encode_identity(identity)` only | `Delegation(caller, until).encoded()` and `Delegation.decoded(payload)` replace `encode_identity` and `decode_identity` (`Delegation.decoded(payload).caller` is the identity alone) and carry the deadline; `encode_job_message(..., identity=)` also takes a `Delegation`. Messages without `until` get a fresh window at the worker. |
 | Agent and MCP resolvers | `(name, identity)` and `(server, include, identity)` callables | Bind an `ExecutionResolver` with `resolve(declaration, annotation)`; positional callables raise `TypeError`. |

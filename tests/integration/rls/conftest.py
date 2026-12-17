@@ -35,7 +35,7 @@ from sqlalchemy.pool import NullPool
 from loom.composition import Application, Project
 from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import ElevationFrame, ElevationSink
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import Dsn
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -700,28 +700,29 @@ async def nested(
             application.scoped
         ),
     )
-    identity = set_identity(make(Identity, subject=U1))
     try:
-        sink = sink_for(manager, "editor", policy=notes_policy)
-        insert = "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
-        async with (
-            ElevationFrame.open(owns_transaction=True, sink=sink),
-            SQLAlchemyUnitOfWork(manager),
-        ):
-            session = manager.active_session
-            assert session is not None
-            await session.execute(text(insert), {"body": "before nested"})
-            pid_before = (await session.execute(pid)).scalar_one()
-            async with ElevationFrame.open(owns_transaction=False, sink=sink):
-                await make(ElevableScope, scope="editor", policy=notes_policy).elevate(
-                    DECISION, at=Scope.from_segments(U1)
-                )
-                flag_inside = (await session.execute(text(FLAG))).scalar_one()
-            flag_after = (await session.execute(text(FLAG))).scalar_one()
-            pid_after = (await session.execute(pid)).scalar_one()
-            await session.execute(text(insert), {"body": "after nested"})
+        with IdentityContext.as_transport_caller(make(Identity, subject=U1)):
+            sink = sink_for(manager, "editor", policy=notes_policy)
+            insert = (
+                "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
+            )
+            async with (
+                ElevationFrame.open(owns_transaction=True, sink=sink),
+                SQLAlchemyUnitOfWork(manager),
+            ):
+                session = manager.active_session
+                assert session is not None
+                await session.execute(text(insert), {"body": "before nested"})
+                pid_before = (await session.execute(pid)).scalar_one()
+                async with ElevationFrame.open(owns_transaction=False, sink=sink):
+                    await make(ElevableScope, scope="editor", policy=notes_policy).elevate(
+                        DECISION, at=Scope.from_segments(U1)
+                    )
+                    flag_inside = (await session.execute(text(FLAG))).scalar_one()
+                flag_after = (await session.execute(text(FLAG))).scalar_one()
+                pid_after = (await session.execute(pid)).scalar_one()
+                await session.execute(text(insert), {"body": "after nested"})
     finally:
-        reset_identity(identity)
         await manager.close()
     engine = create_async_engine(database.bypass, poolclass=NullPool)
     try:
@@ -777,11 +778,8 @@ def ambient(request: pytest.FixtureRequest) -> Iterator[None]:
     if subject is None:
         yield
         return
-    token = set_identity(make(Identity, subject=subject))
-    try:
+    with IdentityContext.as_transport_caller(make(Identity, subject=subject)):
         yield
-    finally:
-        reset_identity(token)
 
 
 @dataclass(frozen=True)
@@ -821,8 +819,7 @@ async def elevation_app(
     from tests.integration.rls.apps.scoped_elevation import FLAGS
 
     FLAGS.clear()
-    identity = set_identity(make(Identity, subject=U1))
-    try:
+    with IdentityContext.as_transport_caller(make(Identity, subject=U1)):
         async with built.running():
             yield make(
                 ScopedElevationApplication,
@@ -832,8 +829,6 @@ async def elevation_app(
                 bodies_sql=f"SELECT string_agg(body, ',' ORDER BY body) FROM {schema}.notes",
                 bypass_user=database.bypass_user,
             )
-    finally:
-        reset_identity(identity)
 
 
 @pytest.fixture

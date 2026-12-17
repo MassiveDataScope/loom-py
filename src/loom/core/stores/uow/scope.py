@@ -45,7 +45,7 @@ from loom.core.errors import (
     UnitOfWorkInsideScope,
 )
 from loom.core.execution import execution_ended
-from loom.core.identity import ANONYMOUS, Identity, current_identity
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import (
@@ -198,7 +198,7 @@ class InvocationScope:
         scope = cls(
             owner_task=asyncio.current_task(),
             coordinator=coordinator,
-            identity=current_identity(),
+            identity=IdentityContext.current().effective,
             read_only=read_only,
             opened_over=ambient
             if read_only and ambient is not None and not ambient.is_owned_here()
@@ -279,6 +279,24 @@ class InvocationScope:
         elif not self.closed:
             await self.coordinator.finish(self, error)
 
+    @staticmethod
+    def refuse_inside_open_scope(unit_of_work: object) -> None:
+        """Refuse to enter ``unit_of_work`` inside an open invocation scope.
+
+        A closed scope is not refused: a task that outlived its use case still
+        sees it, and may open a transaction of its own.
+
+        Args:
+            unit_of_work: The unit of work being entered.
+
+        Raises:
+            UnitOfWorkInsideScope: When the scope published in this context is
+                still open.
+        """
+        scope = _scope.get()
+        if scope is not None and not scope.closed:
+            raise UnitOfWorkInsideScope.entering(unit_of_work)
+
     def require_enlisted(self, key: StoreKey, owner: object) -> None:
         """Check that the current execution can write through an enlisted participant."""
         self.require_owner()
@@ -306,7 +324,11 @@ class InvocationScope:
             NestedIdentityMismatch: When the scope writes, this task owns it
                 and the acting identity differs.
         """
-        if not self.read_only and self.is_owned_here() and current_identity() != self.identity:
+        if (
+            not self.read_only
+            and self.is_owned_here()
+            and IdentityContext.current().effective != self.identity
+        ):
             raise NestedIdentityMismatch.joining(use_case)
 
     def _ownership_problem(self) -> str | None:
@@ -663,24 +685,6 @@ def unscoped() -> Generator[None]:
         _scope.reset(token)
 
 
-def refuse_inside_open_scope(unit_of_work: object) -> None:
-    """Refuse to enter ``unit_of_work`` inside an open invocation scope.
-
-    A closed scope is not refused: a task that outlived its use case still
-    sees it, and may open a transaction of its own.
-
-    Args:
-        unit_of_work: The unit of work being entered.
-
-    Raises:
-        UnitOfWorkInsideScope: When the scope published in this context is
-            still open.
-    """
-    scope = _scope.get()
-    if scope is not None and not scope.closed:
-        raise UnitOfWorkInsideScope.entering(unit_of_work)
-
-
 class _Transaction:
     """The invocation :meth:`InvocationScope.transaction` runs; entered once."""
 
@@ -696,7 +700,7 @@ class _Transaction:
     async def __aenter__(self) -> InvocationScope:
         from loom.core.engine.post_commit import PostCommitChannel
 
-        refuse_inside_open_scope(self._coordinator)
+        InvocationScope.refuse_inside_open_scope(self._coordinator)
         self._token = PostCommitChannel.bind_channel(PostCommitChannel())
         opened = InvocationScope.open(self._coordinator)
         try:
@@ -789,7 +793,7 @@ class TransactionalUnitOfWork:
             UnitOfWorkInsideScope: Inside an open invocation scope, where this
                 transaction would commit on its own, outside the invocation.
         """
-        refuse_inside_open_scope(self)
+        InvocationScope.refuse_inside_open_scope(self)
         coordinator = OrderedCommits.from_unit_of_work(self.store, cast("UnitOfWork", self))
         transaction = InvocationScope.transaction(coordinator, Frame(self.store))
         self._scope = await transaction.__aenter__()

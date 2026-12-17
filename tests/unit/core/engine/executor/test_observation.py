@@ -23,7 +23,7 @@ from loom.core.errors import (
     UndeclaredStoreWrite,
 )
 from loom.core.execution import current_execution
-from loom.core.identity import ANONYMOUS, current_identity
+from loom.core.identity import ANONYMOUS, IdentityContext
 from loom.core.job.context import flush_pending_dispatches
 from loom.core.log_names import LogField
 from loom.core.tracing import reset_trace_id, set_trace_id
@@ -196,7 +196,7 @@ class TestBuildFailure:
 
         assert JOURNAL.entries == []
         assert current_execution() is None
-        assert current_identity() is ANONYMOUS
+        assert IdentityContext.current().effective is ANONYMOUS
 
     async def test_a_constructor_failure_is_logged_as_the_execution_failing(
         self, make_executor: MakeExecutor, factory: UseCaseFactory, logger: CapturedLog

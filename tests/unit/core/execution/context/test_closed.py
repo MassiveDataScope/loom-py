@@ -18,14 +18,7 @@ from loom.core.execution import (
     execution_identity,
     live_execution_identity,
 )
-from loom.core.identity import (
-    ANONYMOUS,
-    Identity,
-    IdentityFixed,
-    current_caller,
-    current_identity,
-    set_identity,
-)
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext, IdentityFixed
 from tests.helpers.delegation import acting_as
 from tests.unit.core.execution.context.doubles import PlannedFailure
 
@@ -36,7 +29,7 @@ class TestExecutionIdentity:
     """Reading the execution identity fails closed outside an execution."""
 
     def test_no_execution_raises_execution_required_even_with_an_ambient_identity(self) -> None:
-        """D2: the ambient ``set_identity`` is never a fallback for the execution identity."""
+        """D2: An execution identity requires an execution even with a transport caller."""
         with acting_as(_ALICE), pytest.raises(ExecutionRequired):
             execution_identity()
 
@@ -88,11 +81,14 @@ class TestNoExecution:
         """D2: a singleton built inside an execution reads ``ANONYMOUS``, never the caller."""
         with ExecutionScope(_ALICE):
             with NoExecution():
-                assert current_identity() is ANONYMOUS
-                assert current_caller() is None
-                with pytest.raises(IdentityFixed):
-                    set_identity(_ALICE)
-            assert current_caller() is _ALICE
+                assert IdentityContext.current().effective is ANONYMOUS
+                assert IdentityContext.current().caller is None
+                with (
+                    pytest.raises(IdentityFixed),
+                    IdentityContext.as_transport_caller(_ALICE),
+                ):
+                    pass
+            assert IdentityContext.current().caller is _ALICE
 
 
 class TestExitPaths:
@@ -135,7 +131,7 @@ class TestExitPaths:
 
         assert seen_after == [None]
         assert current_execution() is None
-        assert current_identity() is ANONYMOUS
+        assert IdentityContext.current().effective is ANONYMOUS
 
 
 class TestMarkerNotResolved:

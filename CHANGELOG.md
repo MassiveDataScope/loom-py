@@ -4,6 +4,15 @@
 
 ## 💥 Breaking
 
+- **identity:** Import `IdentityContext` in place of `Acting`. Replace
+  `current_identity()` with `IdentityContext.current().effective`,
+  `current_caller()` with `IdentityContext.current().caller`, and
+  `captured_delegation()` with `IdentityContext.current().delegation`.
+  Replace `set_identity(identity, until=...)` and `reset_identity(token)`
+  with `with IdentityContext.as_transport_caller(identity, until=...):`.
+  Replace `configure_delegation(seconds)` with
+  `IdentityContext.limit_delegation_to(seconds)`.
+
 - **config:** Replace `loom.core.config.overrides.load_application_config(...)` with
   `ConfigContext.for_application(...)`, which takes the same arguments.
 

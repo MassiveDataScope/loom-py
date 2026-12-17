@@ -6,7 +6,7 @@ from typing import Any
 
 from loom.core.command import Command
 from loom.core.errors import CodedError
-from loom.core.identity import Identity, current_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.job.job import Job
 from loom.core.job.outcome import JobPostponement
 from loom.core.observability.event import LifecycleEvent
@@ -36,7 +36,7 @@ _RAN: list[tuple[Any, Identity]] = []
 
 class ImportInvoice(Job[None]):
     def execute(self, invoice: Invoice = Input()) -> None:
-        _RAN.append((invoice, current_identity()))
+        _RAN.append((invoice, IdentityContext.current().effective))
         if invoice.number == "fail":
             raise ValueError("job failed")
         if invoice.number == "wait":
@@ -47,7 +47,7 @@ class ImportInvoice(Job[None]):
 
 class ImportObject(Job[None]):
     def execute(self, found: S3Object = Input()) -> None:
-        _RAN.append((found, current_identity()))
+        _RAN.append((found, IdentityContext.current().effective))
         if found.key.startswith("fail"):
             raise ValueError("job failed")
 

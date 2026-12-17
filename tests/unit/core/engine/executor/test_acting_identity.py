@@ -1,9 +1,9 @@
 """One acting identity: everything a request causes acts as its caller (spec 011, T09a).
 
 An execution runs as the identity it is given, else as the one acting
-(``current_caller()``), else with no caller. Each case reads the three places
-the identity reaches: ``Caller()`` (the arguments), ``current_identity()`` and
-``current_caller()``. Only an explicit switch changes it, and it is logged.
+(``IdentityContext.current().caller``), else with no caller. Each case reads the three places
+the identity reaches: ``Caller()`` (the arguments), ``IdentityContext.current().effective`` and
+``IdentityContext.current().caller``. Only an explicit switch changes it, and it is logged.
 The rule itself is tested in ``tests/unit/core/identity``, a task outliving
 its execution in ``tests/unit/core/execution/context/test_lifetime.py``; this
 file keeps what the executor adds.
@@ -24,7 +24,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import Unauthenticated
 from loom.core.execution import ExecutionScope, execution_identity
-from loom.core.identity import ANONYMOUS, Identity, current_caller, current_identity
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.identity.context import IdentityEvent, IdentityKey
 from loom.core.job.context import add_pending_dispatch, flush_pending_dispatches
 from loom.core.log_names import LogField
@@ -58,7 +58,11 @@ Outliving = Callable[..., Awaitable["asyncio.Task[Any]"]]
 
 async def acting_now() -> tuple[Identity, Identity, Identity | None]:
     """The execution identity, the acting identity and the caller, read where it runs."""
-    return execution_identity(), current_identity(), current_caller()
+    return (
+        execution_identity(),
+        IdentityContext.current().effective,
+        IdentityContext.current().caller,
+    )
 
 
 class TestEffectiveIdentity:
@@ -189,7 +193,7 @@ class TestExplicitSwitch:
         self, switches: CapturedLog
     ) -> None:
         with acting_as(ALICE), ExecutionScope(BOB):
-            assert current_caller() is BOB
+            assert IdentityContext.current().caller is BOB
 
         [line] = switches.named(IdentityEvent.CALLER_SWITCHED)
         assert (
@@ -236,7 +240,11 @@ class TestInsideAnExecution:
     @staticmethod
     async def in_a_thread() -> Any:
         return await asyncio.to_thread(
-            lambda: (execution_identity(), current_identity(), current_caller())
+            lambda: (
+                execution_identity(),
+                IdentityContext.current().effective,
+                IdentityContext.current().caller,
+            )
         )
 
     @pytest.mark.parametrize(
@@ -375,14 +383,14 @@ class TestSingletons:
     async def test_a_lazily_built_singleton_sees_anonymous(self, executor: UseCaseExecutor) -> None:
         class AcmeLazy:
             def __init__(self) -> None:
-                self.saw = (current_identity(), current_caller())
+                self.saw = (IdentityContext.current().effective, IdentityContext.current().caller)
 
         container = LoomContainer()
         container.register(AcmeLazy, AcmeLazy, scope=DiScope.APPLICATION)
 
         async def build() -> Any:
             lazy = container.resolve(AcmeLazy)
-            return lazy.saw, current_caller()
+            return lazy.saw, IdentityContext.current().caller
 
         saw, after = await executor.execute(Run(build), identity=ALICE)
 

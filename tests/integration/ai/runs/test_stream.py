@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from loom.core.execution import current_execution
-from loom.core.identity import current_caller
+from loom.core.identity import IdentityContext
 from tests.helpers.agent_apps import AGENTS_PREFIX, AgentAppFactory
 
 from .doubles import AGENT, ALICE, PLANS, AcmeActingEngine, MakeRuntime
@@ -21,7 +21,7 @@ class TestARun:
         assert engine.acting == [ALICE, ALICE]
         assert engine.in_execution == [True, True]
         assert current_execution() is None
-        assert current_caller() is None
+        assert IdentityContext.current().caller is None
 
     async def test_a_streamed_run_acts_as_its_caller_until_the_stream_is_closed(
         self, make_runtime: MakeRuntime

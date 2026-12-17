@@ -6,7 +6,7 @@ from typing import Any
 from sqlalchemy import DateTime, Integer, String, func
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from loom.core.identity import current_identity
+from loom.core.identity import IdentityContext
 from loom.stores.sqlalchemy.profile_loader import ProfileLoader
 
 
@@ -42,7 +42,7 @@ class IdentityMixin:
 
 def current_actor() -> str | None:
     """The subject of the caller in context, or ``None`` when anonymous."""
-    identity = current_identity()
+    identity = IdentityContext.current().effective
     return identity.subject if identity.is_authenticated else None
 
 

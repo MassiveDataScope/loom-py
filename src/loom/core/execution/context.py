@@ -10,7 +10,7 @@ task it starts, in one value. Handles read the identity through
 
 This module writes the carrier of :mod:`loom.core.identity` (``_acting``)
 itself: to enter an execution with
-:meth:`~loom.core.identity.Acting.pinned_for`, to close it, to act as no one
+:meth:`~loom.core.identity.IdentityContext.pinned_for`, to close it, to act as no one
 in :class:`NoExecution`, and to close a context after a token misuse.
 
 Concurrency:
@@ -47,7 +47,7 @@ from typing import Any, cast
 
 from loom.core.errors import InvalidUse, Unauthenticated
 from loom.core.execution.errors import ExecutionClosed, ExecutionRequired
-from loom.core.identity import Acting, Identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.identity.context import _acting  # pyright: ignore[reportPrivateUsage]
 from loom.core.log_names import LogEvent, LogKey
 
@@ -125,18 +125,18 @@ class ExecutionContext:
 
     def __init__(self) -> None:
         self._cache: dict[Hashable, object] | None = None
-        self._token: Token[Acting] | None = None
+        self._token: Token[IdentityContext] | None = None
         self.ended = False
 
     @classmethod
     def entered(cls, identity: Identity | None, what: str = "execution") -> ExecutionContext:
         """Open a new execution acting as ``identity``, and fix it for the execution's work.
 
-        ``set_identity`` raises :class:`~loom.core.identity.IdentityFixed` in
+        ``IdentityContext.as_transport_caller`` raises :class:`~loom.core.identity.IdentityFixed` in
         the execution and in every task it starts. ``identity`` is the
         effective one, computed by the caller; ``None`` means no caller. Each
         execution has a cache of its own, shared with no execution around it.
-        The switch rule is :meth:`~loom.core.identity.Acting.pinned_for`'s: the
+        The switch rule is :meth:`~loom.core.identity.IdentityContext.pinned_for`'s: the
         same subject keeps the delegation and is refused past it; another
         subject is a logged switch with a delegation of its own.
 
@@ -148,7 +148,7 @@ class ExecutionContext:
             The execution, to :meth:`close` in a ``finally`` block.
 
         Raises:
-            DelegationExpired: Acting as the subject acting, past its deadline.
+            DelegationExpired: When acting as the subject acting, past its deadline.
 
         Example::
 
@@ -274,8 +274,8 @@ _BUILD_LOCK_TAG = object()
 
 _NO_EXECUTION = ExecutionContext()
 """The work of :class:`NoExecution` and of a closed context: no execution, and no caller, fixed."""
-_NO_EXECUTION_ACTING = Acting.delegated(None, work=_NO_EXECUTION)
-_CLOSED_CONTEXT_ACTING = Acting.delegated(None, work=_NO_EXECUTION)
+_NO_EXECUTION_ACTING = IdentityContext.delegated(None, work=_NO_EXECUTION)
+_CLOSED_CONTEXT_ACTING = IdentityContext.delegated(None, work=_NO_EXECUTION)
 """Installed after a token misuse: no execution, no caller, and never restored.
 
 A value of its own, not :data:`_NO_EXECUTION_ACTING`: no later close or
@@ -382,7 +382,7 @@ def execution_identity() -> Identity:
 
     Raises:
         ExecutionRequired: Outside any execution, even while
-            :func:`~loom.core.identity.set_identity` is active, and in a
+            :meth:`~loom.core.identity.IdentityContext.as_transport_caller` is active, and in a
             context closed by a token misuse.
         Unauthenticated: When the execution acts with no caller, or, read
             from a task whose execution ended, past the caller's deadline.
@@ -429,7 +429,7 @@ class ExecutionScope:
 
     The class form of :meth:`ExecutionContext.entered` and
     :meth:`ExecutionContext.close` for code off the per-call hot path: an
-    agent run, or building a ``REQUEST`` binding outside any execution. Acting
+    agent run, or building a ``REQUEST`` binding outside any execution. Running
     as another identity than the one acting is an explicit switch, by
     :meth:`ExecutionContext.entered`'s rule, as ``executor.run(identity=...)``:
     logged.
@@ -489,7 +489,7 @@ class NoExecution:
     __slots__ = ("_token",)
 
     def __init__(self) -> None:
-        self._token: Token[Acting] | None = None
+        self._token: Token[IdentityContext] | None = None
 
     def __enter__(self) -> None:
         if self._token is not None:
@@ -502,7 +502,7 @@ class NoExecution:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        token = cast("Token[Acting]", self._token)
+        token = cast("Token[IdentityContext]", self._token)
         self._token = None
         if _acting_now() is not _NO_EXECUTION_ACTING:
             _acting.set(_CLOSED_CONTEXT_ACTING)

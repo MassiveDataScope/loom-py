@@ -12,12 +12,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope as DiScope
 from loom.core.errors import Unauthenticated
 from loom.core.execution import ExecutionRequired, current_execution, execution_identity
-from loom.core.identity import (
-    ANONYMOUS,
-    Identity,
-    current_caller,
-    current_identity,
-)
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
 from loom.core.stores.repository.registration import classify_key
@@ -110,7 +105,7 @@ class AcmeRouted(UseCase[Any, dict[str, Any]]):
             "built_as": self.session.caller.subject,
             "runs_as": caller.subject,
             "same_execution": self.session.execution is current_execution() is not None,
-            "ambient": current_identity().subject,
+            "ambient": IdentityContext.current().effective.subject,
         }
 
 
@@ -146,7 +141,7 @@ class AcmeGreeting(UseCase[Any, dict[str, str]]):
         return {
             "greeting": self.greeter.greet(self.caller.subject),
             "runs_as": caller.subject,
-            "ambient": current_identity().subject,
+            "ambient": IdentityContext.current().effective.subject,
         }
 
 
@@ -180,8 +175,8 @@ class Seen:
         return make(
             cls,
             in_execution=execution is not None,
-            caller=current_caller(),
-            ambient=current_identity(),
+            caller=IdentityContext.current().caller,
+            ambient=IdentityContext.current().effective,
             handle=handle,
         )
 

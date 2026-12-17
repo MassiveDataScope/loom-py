@@ -17,7 +17,7 @@ from loom.core.execution import (
     current_execution,
     execution_identity,
 )
-from loom.core.identity import Identity, current_caller
+from loom.core.identity import Identity, IdentityContext
 from tests.unit.core.execution.context.doubles import ACME_ALICE, ACME_BOB
 
 
@@ -60,7 +60,7 @@ class TestEnter:
             token = ExecutionContext.entered(None)
             try:
                 assert current_execution() is not None
-                assert current_caller() is None
+                assert IdentityContext.current().caller is None
             finally:
                 token.close()
             assert execution_identity() is ACME_ALICE

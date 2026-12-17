@@ -29,7 +29,7 @@ from loom.celery.runtime import CeleryRuntime
 from loom.composition import Application, Project, Recipe, Runtime
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
-from loom.core.identity import NO_DELEGATION, Delegation, Identity, reset_identity, set_identity
+from loom.core.identity import NO_DELEGATION, Delegation, Identity, IdentityContext
 from loom.core.job import JobService
 from loom.core.job.context import flush_pending_dispatches
 from loom.core.job.envelope import JobEnvelope
@@ -104,19 +104,17 @@ class ShipmentScenario:
         self, application: Application, caller: Identity | None
     ) -> JobHandle[str]:
         """Dispatch the job as *caller* and return its handle once the job has run."""
-        token = set_identity(caller)
-        try:
+        with IdentityContext.as_transport_caller(caller):
             handle = application.jobs.dispatch_after_commit(TrackShipmentJob, params=self.params)
-        finally:
-            reset_identity(token)
+
         await flush_pending_dispatches()
         await application.jobs.wait_until_idle()
         return handle
 
     async def run_as(self, application: Application, caller: Identity) -> str:
-        set_identity(caller)
-        service = application.kernel.container.resolve(JobService)
-        return await service.run(TrackShipmentJob, params=self.params)
+        with IdentityContext.as_transport_caller(caller):
+            service = application.kernel.container.resolve(JobService)
+            return await service.run(TrackShipmentJob, params=self.params)
 
     def job_event(self, caller: Identity | None) -> LambdaEvent:
         return LambdaEvent.jobs(TrackShipmentJob, params=self.params, identity=caller)

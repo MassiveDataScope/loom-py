@@ -2,7 +2,7 @@
 
 A callback is work its job's dispatch caused, so it acts as the dispatcher:
 a handle (which reads the execution identity at call time, D2), a constructor
-``Caller()`` and ``current_identity()`` all see that caller. A dispatch with
+``Caller()`` and ``IdentityContext.current().effective`` all see that caller. A dispatch with
 no caller gives callbacks none, and they fail closed.
 """
 

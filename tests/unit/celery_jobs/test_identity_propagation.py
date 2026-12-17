@@ -9,13 +9,14 @@ minted before the contract existed.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterator
+from contextlib import nullcontext
 from typing import Any, ClassVar
 
 import pytest
 
 from loom.celery.service import CeleryJobTransport
 from loom.core.errors import Unauthenticated
-from loom.core.identity import ANONYMOUS, Identity, current_identity, reset_identity, set_identity
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.job.context import flush_pending_dispatches
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
@@ -37,7 +38,7 @@ class ObservedJob(Job[None]):
     seen: ClassVar[list[Identity]] = []
 
     def execute(self) -> None:
-        self.seen.append(current_identity())
+        self.seen.append(IdentityContext.current().effective)
 
 
 @pytest.fixture(autouse=True)
@@ -58,13 +59,11 @@ def dispatched_identity() -> Callable[[Identity | None], Awaitable[dict[str, Any
 
     async def dispatch(identity: Identity | None) -> dict[str, Any] | None:
         broker = CeleryBroker([ReportJob.__queue__])
-        token = set_identity(identity) if identity is not None else None
-        try:
+        with (
+            IdentityContext.as_transport_caller(identity) if identity is not None else nullcontext()
+        ):
             JobService(CeleryJobTransport(broker.app)).dispatch_after_commit(ReportJob)
             await flush_pending_dispatches()
-        finally:
-            if token is not None:
-                reset_identity(token)
         (message,) = broker.sent()
         carried: dict[str, Any] | None = message.kwargs["identity"]
         return carried
@@ -112,7 +111,7 @@ class TestWorkerSide:
     ) -> None:
         worker.run(ObservedJob, identity={"subject": "user-1"})
 
-        assert current_identity() is ANONYMOUS
+        assert IdentityContext.current().effective is ANONYMOUS
 
     def test_an_envelope_without_identity_runs_the_job_as_no_one(
         self, worker: CeleryWorker

@@ -12,28 +12,17 @@ import pytest
 from loom.core.config import ConfigError
 from loom.core.errors import DelegationExpired
 from loom.core.execution import ExecutionScope
-from loom.core.identity import (
-    ANONYMOUS,
-    Acting,
-    Delegation,
-    Identity,
-    IdentityFixed,
-    captured_delegation,
-    configure_delegation,
-    current_caller,
-    current_identity,
-    reset_identity,
-    set_identity,
-)
+from loom.core.identity import ANONYMOUS, Delegation, Identity, IdentityContext, IdentityFixed
 from loom.core.identity import context as identity_context
 from loom.core.identity.context import IdentityEvent, IdentityKey
 from loom.core.log_names import LogField
+from loom.testing import make
 from tests.helpers.delegation import acting_as, assert_new_delegation
 from tests.helpers.loggers import CapturedLog, user_hash
 
-_ALICE = Identity(subject="alice", mechanism="test")
-_PROMOTED_ALICE = Identity(subject="alice", mechanism="test", roles=("admin",))
-_BOB = Identity(subject="bob", mechanism="test")
+_ALICE = make(Identity, subject="alice", mechanism="test")
+_PROMOTED_ALICE = make(Identity, subject="alice", mechanism="test", roles=("admin",))
+_BOB = make(Identity, subject="bob", mechanism="test")
 _LATER = time.time() + 3600
 _PASSED = time.time() - 1
 _WORK = object()
@@ -55,28 +44,24 @@ def _switched(switches: CapturedLog) -> list[tuple[object, object, object]]:
 
 class TestTheCarrier:
     def test_defaults_to_the_anonymous_identity_and_no_caller(self) -> None:
-        """Never ``None`` for ``current_identity``; no caller is ``None``, not ``ANONYMOUS``."""
-        assert current_identity() is ANONYMOUS
-        assert current_caller() is None
-        assert captured_delegation() == (None, None)
+        assert IdentityContext.current().effective is ANONYMOUS
+        assert IdentityContext.current().caller is None
+        assert IdentityContext.current().delegation == (None, None)
 
     def test_installs_the_caller_with_the_deadline_it_resumes(self) -> None:
-        token = set_identity(_ALICE, until=_LATER)
-        try:
-            assert (current_identity(), current_caller()) == (_ALICE, _ALICE)
-            assert captured_delegation() == Delegation(_ALICE, _LATER)
-        finally:
-            reset_identity(token)
+        with IdentityContext.as_transport_caller(_ALICE, until=_LATER):
+            assert (IdentityContext.current().effective, IdentityContext.current().caller) == (
+                _ALICE,
+                _ALICE,
+            )
+            assert IdentityContext.current().delegation == Delegation(_ALICE, _LATER)
 
     def test_a_caller_with_no_deadline_starts_a_delegation_of_the_configured_window(
         self, window: float
     ) -> None:
         before = time.time()
-        token = set_identity(_ALICE)
-        try:
-            _, deadline = captured_delegation()
-        finally:
-            reset_identity(token)
+        with IdentityContext.as_transport_caller(_ALICE):
+            _, deadline = IdentityContext.current().delegation
 
         assert_new_delegation(deadline, before, window)
 
@@ -86,39 +71,45 @@ class TestTheCarrier:
     ) -> None:
         """A tampered or skewed deadline is clamped to ``now + window``."""
         with acting_as(_ALICE, until=time.time() + until):
-            _, deadline = captured_delegation()
+            _, deadline = IdentityContext.current().delegation
 
         assert deadline is not None
         assert deadline <= time.time() + window
 
     def test_no_caller_has_no_deadline(self) -> None:
-        token = set_identity(None, until=_LATER)
-        try:
-            assert (current_identity(), current_caller()) == (ANONYMOUS, None)
-            assert captured_delegation() == (None, None)
-        finally:
-            reset_identity(token)
+        with IdentityContext.as_transport_caller(None, until=_LATER):
+            assert (IdentityContext.current().effective, IdentityContext.current().caller) == (
+                ANONYMOUS,
+                None,
+            )
+            assert IdentityContext.current().delegation == (None, None)
 
     def test_reset_restores_the_previous_identity(self) -> None:
-        outer = set_identity(_ALICE)
-        try:
-            reset_identity(set_identity(_BOB, until=_LATER))
-            assert current_identity() is _ALICE
-        finally:
-            reset_identity(outer)
-        assert current_caller() is None
+        with IdentityContext.as_transport_caller(_ALICE):
+            with IdentityContext.as_transport_caller(_BOB, until=_LATER):
+                pass
+            assert IdentityContext.current().effective is _ALICE
+
+        assert IdentityContext.current().caller is None
+
+    def test_restores_the_previous_context_when_transport_work_raises(self) -> None:
+        with acting_as(_ALICE):
+            previous = IdentityContext.current()
+            with (
+                pytest.raises(RuntimeError, match="transport failed"),
+                IdentityContext.as_transport_caller(_BOB),
+            ):
+                raise RuntimeError("transport failed")
+            assert IdentityContext.current() is previous
 
     async def test_concurrent_tasks_never_see_each_others_identity(self) -> None:
         """Two concurrent callers must not cross: the leak this design exists to prevent."""
         seen: dict[str, str] = {}
 
         async def _run(identity: Identity) -> None:
-            token = set_identity(identity)
-            try:
+            with IdentityContext.as_transport_caller(identity):
                 await asyncio.sleep(0)
-                seen[identity.subject] = current_identity().subject
-            finally:
-                reset_identity(token)
+                seen[identity.subject] = IdentityContext.current().effective.subject
 
         await asyncio.gather(_run(_ALICE), _run(_BOB))
 
@@ -129,11 +120,11 @@ class TestATransportSwitch:
     """Outside work a transport may replace the caller; replacing a different one is logged."""
 
     def test_replacing_a_different_caller_is_logged(self, switches: CapturedLog) -> None:
-        outer = set_identity(_ALICE)
-        try:
-            reset_identity(set_identity(_BOB))
-        finally:
-            reset_identity(outer)
+        with (
+            IdentityContext.as_transport_caller(_ALICE),
+            IdentityContext.as_transport_caller(_BOB),
+        ):
+            pass
 
         assert _switched(switches) == [("alice", "bob", "transport")]
 
@@ -145,11 +136,11 @@ class TestATransportSwitch:
     def test_installing_over_no_caller_or_the_same_one_is_no_switch(
         self, switches: CapturedLog, acting: Identity | None, installed: Identity
     ) -> None:
-        outer = set_identity(acting)
-        try:
-            reset_identity(set_identity(installed))
-        finally:
-            reset_identity(outer)
+        with (
+            IdentityContext.as_transport_caller(acting),
+            IdentityContext.as_transport_caller(installed),
+        ):
+            pass
 
         assert switches.events == []
 
@@ -167,9 +158,12 @@ class TestATransportSwitch:
         log.addHandler(broken)
         try:
             with acting_as(_ALICE):
-                with pytest.raises(RuntimeError, match="acme logger down"):
-                    set_identity(_BOB)
-                assert current_caller() is _ALICE
+                with (
+                    pytest.raises(RuntimeError, match="acme logger down"),
+                    IdentityContext.as_transport_caller(_BOB),
+                ):
+                    pass
+                assert IdentityContext.current().caller is _ALICE
         finally:
             log.removeHandler(broken)
 
@@ -177,21 +171,21 @@ class TestATransportSwitch:
 class TestAFixedIdentity:
     """Once work starts under an identity, only an explicit switch changes it."""
 
-    def test_set_identity_is_refused_naming_the_explicit_switch(self) -> None:
+    def test_transport_scope_is_refused_naming_the_explicit_switch(self) -> None:
         with ExecutionScope(_ALICE):
-            with pytest.raises(IdentityFixed, match=r"executor\.run\(UseCase, identity=\.\.\.\)"):
-                set_identity(_BOB)
-            assert current_caller() is _ALICE
+            with (
+                pytest.raises(IdentityFixed, match=r"executor\.run\(UseCase, identity=\.\.\.\)"),
+                IdentityContext.as_transport_caller(_BOB),
+            ):
+                pass
+            assert IdentityContext.current().caller is _ALICE
 
     def test_a_transport_sets_it_again_once_the_work_ended(self) -> None:
         with ExecutionScope(_ALICE):
             pass
 
-        transport = set_identity(_BOB)
-        try:
-            assert current_caller() is _BOB
-        finally:
-            reset_identity(transport)
+        with IdentityContext.as_transport_caller(_BOB):
+            assert IdentityContext.current().caller is _BOB
 
 
 class TestPinnedFor:
@@ -206,7 +200,7 @@ class TestPinnedFor:
         self, switches: CapturedLog, given: Identity, logged: list[object]
     ) -> None:
         with acting_as(_ALICE, until=_LATER):
-            pinned = Acting.current().pinned_for(given, _WORK, "AcmeUseCase")
+            pinned = IdentityContext.current().pinned_for(given, _WORK, "AcmeUseCase")
 
         assert (pinned.effective, pinned.caller, pinned.deadline, pinned.work) == (
             given,
@@ -224,7 +218,7 @@ class TestPinnedFor:
         self, switches: CapturedLog, given: Identity, deadline: float
     ) -> None:
         with acting_as(_ALICE, until=deadline):
-            acting = Acting.current()
+            acting = IdentityContext.current()
             with pytest.raises(DelegationExpired, match="system identity"):
                 acting.pinned_for(given, _WORK, "AcmeUseCase")
 
@@ -235,7 +229,7 @@ class TestPinnedFor:
     ) -> None:
         with acting_as(_ALICE, until=_PASSED):
             before = time.time()
-            pinned = Acting.current().pinned_for(_BOB, _WORK, "AcmeUseCase")
+            pinned = IdentityContext.current().pinned_for(_BOB, _WORK, "AcmeUseCase")
 
         assert pinned.caller is _BOB
         assert_new_delegation(pinned.deadline, before, window)
@@ -246,7 +240,7 @@ class TestPinnedFor:
     ) -> None:
         """Alice's deadline has passed: none is kept, so the work is not refused."""
         with acting_as(_ALICE, until=_PASSED):
-            pinned = Acting.current().pinned_for(None, _WORK, "AcmeUseCase")
+            pinned = IdentityContext.current().pinned_for(None, _WORK, "AcmeUseCase")
 
         assert (pinned.effective, pinned.caller, pinned.deadline) == (ANONYMOUS, None, math.inf)
         pinned.refuse_expired()
@@ -255,14 +249,14 @@ class TestPinnedFor:
     def test_a_caller_given_with_nothing_acting_is_the_transport_s_and_no_switch(
         self, switches: CapturedLog
     ) -> None:
-        Acting.current().pinned_for(_ALICE, _WORK, "AcmeUseCase")
+        IdentityContext.current().pinned_for(_ALICE, _WORK, "AcmeUseCase")
 
         assert switches.events == []
 
     def test_a_caller_given_inside_work_with_none_is_a_switch_from_no_one(
         self, switches: CapturedLog
     ) -> None:
-        outer = Acting.current().pinned_for(None, _WORK, "AcmeOuter")
+        outer = IdentityContext.current().pinned_for(None, _WORK, "AcmeOuter")
 
         outer.pinned_for(_ALICE, _WORK, "AcmeUseCase")
 
@@ -270,13 +264,13 @@ class TestPinnedFor:
 
 
 @pytest.mark.usefixtures("window")
-class TestConfigureDelegation:
+class TestDelegationLimit:
     def test_sets_the_window_a_request_s_delegation_lasts(self) -> None:
         before = time.time()
-        configure_delegation(42.0)
+        IdentityContext.limit_delegation_to(42.0)
 
         with acting_as(_ALICE):
-            assert_new_delegation(captured_delegation().until, before, 42.0)
+            assert_new_delegation(IdentityContext.current().delegation.until, before, 42.0)
 
     @pytest.mark.parametrize(
         "seconds",
@@ -285,17 +279,17 @@ class TestConfigureDelegation:
     )
     def test_refuses_anything_but_a_finite_number_above_zero(self, seconds: float) -> None:
         with pytest.raises(ConfigError, match="identity.max_delegation_seconds"):
-            configure_delegation(seconds)
+            IdentityContext.limit_delegation_to(seconds)
 
         assert identity_context._max_delegation_seconds == 60.0  # pyright: ignore[reportPrivateUsage]
 
     def test_accepts_a_fraction_of_a_second(self) -> None:
-        configure_delegation(1.5)
+        IdentityContext.limit_delegation_to(1.5)
 
         assert identity_context._max_delegation_seconds == 1.5  # pyright: ignore[reportPrivateUsage]
 
 
-class TestCapturedDelegation:
+class TestDelegation:
     """What a dispatch captures: the authenticated caller and its deadline, a plain read."""
 
     @pytest.mark.parametrize("caller", [None, ANONYMOUS], ids=["no-caller", "anonymous"])
@@ -303,11 +297,11 @@ class TestCapturedDelegation:
         self, caller: Identity | None
     ) -> None:
         with acting_as(caller, until=_LATER):
-            assert captured_delegation() == Delegation(None, None)
+            assert IdentityContext.current().delegation == Delegation(None, None)
 
     def test_an_authenticated_caller_is_captured_with_its_deadline(self) -> None:
         with acting_as(_ALICE, until=_LATER):
-            assert captured_delegation() == Delegation(_ALICE, _LATER)
+            assert IdentityContext.current().delegation == Delegation(_ALICE, _LATER)
 
 
 class TestRefuseExpired:
@@ -320,14 +314,14 @@ class TestRefuseExpired:
         self, caller: Identity | None, deadline: float | None
     ) -> None:
         with acting_as(caller, until=deadline):
-            Acting.current().refuse_expired()
+            IdentityContext.current().refuse_expired()
 
     @pytest.mark.parametrize("deadline", [_PASSED, math.nan], ids=["passed", "not-a-number"])
     def test_refuses_past_the_deadline_logging_the_guidance(
         self, switches: CapturedLog, deadline: float
     ) -> None:
         with acting_as(_ALICE, until=deadline):
-            acting = Acting.current()
+            acting = IdentityContext.current()
             with pytest.raises(DelegationExpired, match="system identity"):
                 acting.refuse_expired()
 

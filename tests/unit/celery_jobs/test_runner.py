@@ -19,7 +19,7 @@ from loom.core.errors import (
     StoresNotCommittedError,
     UnitOfWorkInsideScope,
 )
-from loom.core.identity import Identity, current_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.job.callback import CallbackOutcome
 from loom.core.job.config import JobConfig, JobOptions, JobSettings, RetryConfig
 from loom.core.job.delivery import JobDelivery
@@ -80,7 +80,7 @@ class CallerJob(Job[str]):
 
 class ContextJob(Job[str | None]):
     def execute(self) -> str | None:
-        caller = current_identity()
+        caller = IdentityContext.current().effective
         return caller.subject if caller.is_authenticated else None
 
 
@@ -189,7 +189,7 @@ class TestExecution:
         self, worker: CeleryWorker
     ) -> None:
         assert worker.run(ContextJob, identity={"subject": "user-1"}) == "user-1"
-        assert not current_identity().is_authenticated
+        assert not IdentityContext.current().effective.is_authenticated
 
     def test_a_job_span_lands_in_the_trace_the_dispatcher_sent(self, worker: CeleryWorker) -> None:
         recorder = build_recorder()

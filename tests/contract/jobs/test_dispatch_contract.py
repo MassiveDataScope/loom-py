@@ -9,13 +9,14 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 import pytest
 
 from loom.core.errors import UndeclaredStoreWrite
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.job.context import clear_pending_dispatches, flush_pending_dispatches
 from loom.core.job.policy import Countdown
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.core.tracing import reset_trace_id, set_trace_id
+from loom.testing import make
 from tests.contract.jobs.conftest import DelayedJob, NotifyJob, ReportJob, Wire
 from tests.unit.core.uow._coordinator_fakes import Factory, Ledger, PhasedStore
 
@@ -83,11 +84,9 @@ class TestMessage:
         )
 
     async def test_the_message_carries_the_caller_of_the_dispatch(self, wire: Wire) -> None:
-        token = set_identity(Identity(subject="alice"))
-        try:
+        with IdentityContext.as_transport_caller(make(Identity, subject="alice")):
             wire.service.dispatch_after_commit(NotifyJob)
-        finally:
-            reset_identity(token)
+
         await flush_pending_dispatches()
 
         (sent,) = wire.sent()

@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import Engine, String, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.stores.sqlalchemy.model import AuditableModel
 from loom.testing import make
 
@@ -29,19 +29,14 @@ class TestAuditActor:
     def test_insert_records_the_caller_and_update_records_who_changed_it(
         self, session: Session
     ) -> None:
-        token = set_identity(make(Identity, subject="ana"))
-        try:
+        with IdentityContext.as_transport_caller(make(Identity, subject="ana")):
             session.add(Ticket(title="a"))
             session.commit()
-        finally:
-            reset_identity(token)
-        token = set_identity(make(Identity, subject="bob"))
-        try:
+
+        with IdentityContext.as_transport_caller(make(Identity, subject="bob")):
             ticket = session.scalars(select(Ticket)).one()
             ticket.title = "b"
             session.commit()
-        finally:
-            reset_identity(token)
 
         assert (ticket.created_by, ticket.updated_by) == ("ana", "bob")
 
@@ -52,11 +47,8 @@ class TestAuditActor:
         assert session.scalars(select(Ticket)).one().created_by is None
 
     def test_a_value_the_code_sets_is_kept(self, session: Session) -> None:
-        token = set_identity(make(Identity, subject="ana"))
-        try:
+        with IdentityContext.as_transport_caller(make(Identity, subject="ana")):
             session.add(Ticket(title="a", created_by="import"))
             session.commit()
-        finally:
-            reset_identity(token)
 
         assert session.scalars(select(Ticket)).one().created_by == "import"

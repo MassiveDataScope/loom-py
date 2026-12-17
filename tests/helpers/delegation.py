@@ -13,7 +13,7 @@ from contextlib import contextmanager
 
 import pytest
 
-from loom.core.identity import Identity, configure_delegation, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.identity import context as identity_context
 from tests.helpers.loggers import CapturedLog, install_subject_key
 
@@ -28,7 +28,7 @@ def window(monkeypatch: pytest.MonkeyPatch) -> float:
     """
     previous = identity_context._max_delegation_seconds  # pyright: ignore[reportPrivateUsage]
     monkeypatch.setattr(identity_context, "_max_delegation_seconds", previous)
-    configure_delegation(60.0)
+    IdentityContext.limit_delegation_to(60.0)
     return 60.0
 
 
@@ -54,11 +54,8 @@ def switches(caplog: pytest.LogCaptureFixture) -> CapturedLog:
 @contextmanager
 def acting_as(caller: Identity | None, *, until: float | None = None) -> Iterator[None]:
     """Install *caller* as a transport does around the body: a new delegation, or *until*."""
-    token = set_identity(caller, until=until)
-    try:
+    with IdentityContext.as_transport_caller(caller, until=until):
         yield
-    finally:
-        reset_identity(token)
 
 
 def assert_new_delegation(deadline: float | None, before: float, window: float) -> None:

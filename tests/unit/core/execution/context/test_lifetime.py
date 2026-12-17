@@ -29,12 +29,7 @@ from loom.core.execution import (
     per_execution,
 )
 from loom.core.execution.context import ExecutionContextEvent, ExecutionContextKey
-from loom.core.identity import (
-    Identity,
-    IdentityFixed,
-    current_caller,
-    set_identity,
-)
+from loom.core.identity import Identity, IdentityContext, IdentityFixed
 from loom.core.identity.context import IdentityEvent, IdentityKey
 from loom.core.log_names import LogField
 from tests.helpers.loggers import CapturedLog, user_hash
@@ -80,7 +75,11 @@ class TestATaskOutlivingItsExecution:
         assert await task is True
 
     async def test_cannot_change_who_it_acts_as(self, outliving: Outliving) -> None:
-        task = await outliving(lambda: set_identity(ACME_BOB))
+        def switch_caller() -> None:
+            with IdentityContext.as_transport_caller(ACME_BOB):
+                pass
+
+        task = await outliving(switch_caller)
 
         with pytest.raises(IdentityFixed):
             await task
@@ -374,7 +373,7 @@ class TestANestedExecutionEnding:
         with outer:
             with ExecutionScope(ACME_BOB):
                 assert execution_identity() is ACME_BOB
-            assert current_caller() is (None if from_hash is None else ACME_ALICE)
+            assert IdentityContext.current().caller is (None if from_hash is None else ACME_ALICE)
 
         [switch] = switches.named(IdentityEvent.CALLER_SWITCHED)
         assert (switch.get(IdentityKey.PREVIOUS_USER_HASH), switch[LogField.USER_HASH]) == (

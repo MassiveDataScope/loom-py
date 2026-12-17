@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from loom.core.errors import InvalidValue
 from loom.core.execution import ExecutionScope
-from loom.core.identity import current_caller
+from loom.core.identity import IdentityContext
 from loom.core.symbols import qualified_name
 
 if TYPE_CHECKING:
@@ -111,7 +111,7 @@ class CallbackOutcome(StrEnum):
     async def _call_hook(
         self, factory: UseCaseFactory, callback_type: type[Any], arguments: Mapping[str, Any]
     ) -> None:
-        with ExecutionScope(current_caller(), what=callback_type.__qualname__):
+        with ExecutionScope(IdentityContext.current().caller, what=callback_type.__qualname__):
             reply = self.hook(factory.build(callback_type))(**arguments)
             if reply is not None and inspect.isawaitable(reply):
                 await reply

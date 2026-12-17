@@ -20,7 +20,7 @@ from loom.core.execution import (
     execution_identity,
     per_execution,
 )
-from loom.core.identity import Identity, current_caller, current_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
@@ -103,7 +103,7 @@ class AcmeProbe(UseCase[Any, "AcmeProbe"]):
         JOURNAL.entries.append("built")
         self.session = session
         self.built_in: ExecutionContext | None = current_execution()
-        self.built_as = current_identity()
+        self.built_as = IdentityContext.current().effective
         self.ran_in: ExecutionContext | None = None
 
     async def execute(self) -> AcmeProbe:
@@ -193,7 +193,7 @@ Seen = tuple[Identity | None, Identity, Identity | None]
 def seen(caller: Identity | None) -> Seen:
     """The caller received, the acting identity and the caller, read inside an execution."""
     assert current_execution() is not None
-    return caller, current_identity(), current_caller()
+    return caller, IdentityContext.current().effective, IdentityContext.current().caller
 
 
 class AcmeWho(UseCase[Any, Seen]):
@@ -256,7 +256,7 @@ async def identity_now() -> Any:
 
 
 async def ambient_now() -> Any:
-    return current_identity()
+    return IdentityContext.current().effective
 
 
 async def channel_now() -> Any:

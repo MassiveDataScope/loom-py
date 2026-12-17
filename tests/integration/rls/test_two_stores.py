@@ -27,7 +27,7 @@ from loom.core.authz.elevation import ElevationFrame, ElevationSink
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.errors import UndeclaredStoreWrite
-from loom.core.identity import Identity, current_identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.identity.identity import ANONYMOUS
 from loom.core.stores import StoreWiring
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_binding
@@ -43,6 +43,7 @@ from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -235,11 +236,8 @@ async def _as(subject: str | None, call: Callable[[], Awaitable[T]]) -> T:
     """Run *call* as *subject*, anonymous when ``None``."""
     if subject is None:
         return await call()
-    token = set_identity(Identity(subject=subject))
-    try:
+    with IdentityContext.as_transport_caller(make(Identity, subject=subject)):
         return await call()
-    finally:
-        reset_identity(token)
 
 
 def _active(store: Store) -> AsyncSession:
@@ -450,7 +448,7 @@ class TestTwoStores:
             }
             checked_out = {key: store.checked_out() for key, store in stores.items()}
             residue = {key: await _residue(store) for key, store in stores.items()}
-            context = (current_scope(), current_identity())
+            context = (current_scope(), IdentityContext.current().effective)
 
         assert names[DEFAULT_STORE] != names[AUDIT]
         assert foreign == {DEFAULT_STORE: 0, AUDIT: 0}

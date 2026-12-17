@@ -11,7 +11,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import Response
 
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.http.asgi import BodySizeLimitMiddleware, BodyTooLarge
 from loom.testing import make
 from tests.helpers.authenticators import SUBJECT_HEADER
@@ -195,11 +195,8 @@ class FixedIdentityMiddleware:
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
-        token = set_identity(self._identity)
-        try:
+        with IdentityContext.as_transport_caller(self._identity):
             await self._app(scope, receive, send)
-        finally:
-            reset_identity(token)
 
 
 class HeaderIdentityMiddleware:

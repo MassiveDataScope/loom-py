@@ -15,9 +15,9 @@ JWT for mutual TLS changes the composition root and nothing else.
 ## The identity
 
 ```python
-from loom.core.identity import Identity, current_identity
+from loom.core.identity import Identity, IdentityContext
 
-identity = current_identity()
+identity = IdentityContext.current().effective
 
 identity.is_authenticated  # False for the anonymous caller
 identity.subject  # stable caller id, "" when anonymous
@@ -67,7 +67,7 @@ the policy, as role-guarded routes do.
 data and must not reach a log through a stray f-string.
 ```
 
-`current_identity()` never returns `None`: with no authenticated caller it yields
+With no authenticated caller, `IdentityContext.current().effective` yields
 `ANONYMOUS`, so no consumer can mistake "unknown" for "authorized".
 
 ---
@@ -202,8 +202,8 @@ app:
 - `Agent()`, `Mcp()` and `Input()` are accepted on a public route; the handle runs as
   the anonymous caller.
 - Not detected at start-up: `Caller()` taken by a constructor (of the use case or of a
-  dependency) and `current_identity()` read in a use case body. Both see no caller and
-  fail closed at run time.
+  dependency) and `IdentityContext.current().effective` read in a use case
+  body. Both see no caller and fail closed at run time.
 
 A public route never asks the authentication mechanism: a token sent to it is
 ignored, the use case runs as the anonymous caller, and the route keeps answering
@@ -724,14 +724,15 @@ forgot to state whose request it is would otherwise be vacuous.
 source of truth for a security decision, sitting next to the identity context — and two
 sources of truth for who the caller is were the defect this design closes.
 
-`current_identity()` answers inside a use-case run only. A middleware or a hand-added
-route reads the caller with `await RequestCaller.from_scope(scope).identity()`.
+Within a use-case run, read the caller from `IdentityContext.current().effective`.
+Middleware and hand-added routes read it with
+`await RequestCaller.from_scope(scope).identity()`.
 
 | Before | Now, inside a use-case run | Now, in a middleware or hand-added route |
 |--------|-----|-----|
-| `request.scope["state"]["jwt_claims"]["sub"]` | `current_identity().subject` | `(await RequestCaller.from_scope(scope).identity()).subject` |
-| `jwt_claims["email"]` | `current_identity().attribute("email")` | `(await ...identity()).attribute("email")` |
-| `jwt_claims.get("loom_roles", [])` | `current_identity().roles` | `(await ...identity()).roles` |
+| `request.scope["state"]["jwt_claims"]["sub"]` | `IdentityContext.current().effective.subject` | `(await RequestCaller.from_scope(scope).identity()).subject` |
+| `jwt_claims["email"]` | `IdentityContext.current().effective.attribute("email")` | `(await ...identity()).attribute("email")` |
+| `jwt_claims.get("loom_roles", [])` | `IdentityContext.current().effective.roles` | `(await ...identity()).roles` |
 | reading claims inside `execute()` | declaring `caller: Identity = Caller()` | not applicable |
 
 Other renames in the same change:

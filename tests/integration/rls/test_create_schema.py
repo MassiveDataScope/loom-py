@@ -11,6 +11,7 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+from loom.testing import make
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -126,7 +127,7 @@ class TestCreateSchema:
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         from loom.core.config import ConfigContext
-        from loom.core.identity import Identity, reset_identity, set_identity
+        from loom.core.identity import Identity, IdentityContext
         from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
         from loom.stores.sqlalchemy.rls.sources import clear_scope_sources, register_scope_source
 
@@ -169,13 +170,11 @@ class TestCreateSchema:
             await wiring.startup_checks()
             async with wiring.lifespan_init():
                 manager = wiring.uow_factory._session_manager  # type: ignore[union-attr]
-                token = set_identity(Identity(subject="u1"))
-                try:
+                with IdentityContext.as_transport_caller(make(Identity, subject="u1")):
                     async with manager.session() as session:
                         bodies = (await session.execute(text("SELECT body FROM notes"))).scalars()
                         assert list(bodies) == ["mine"]
-                finally:
-                    reset_identity(token)
+
                 async with manager.session() as session:
                     anonymous = await session.execute(text("SELECT count(*) FROM notes"))
                     assert anonymous.scalar() == 0

@@ -184,8 +184,9 @@ class Forbidden(DomainError):
 
 
 class IdentityFixed(SystemError):
-    """Raised by :func:`~loom.core.identity.set_identity` inside work whose identity is fixed.
+    """Refuse a transport caller switch while work has a fixed identity.
 
+    Raised by :meth:`~loom.core.identity.IdentityContext.as_transport_caller`.
     An execution fixes its identity when it starts, and a task it started
     keeps it, even one that outlives it. Changing who acts there silently
     would let one request's work act as someone else, so the only way is an

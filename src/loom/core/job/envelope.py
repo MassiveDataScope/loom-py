@@ -9,7 +9,7 @@ import msgspec
 
 from loom.core.errors import MalformedJobMessage
 from loom.core.errors.summary import ErrorSummary
-from loom.core.identity import Acting, Delegation, Identity
+from loom.core.identity import Delegation, Identity, IdentityContext
 from loom.core.job.job import Job
 from loom.core.model.struct import LoomFrozenStruct
 
@@ -82,12 +82,12 @@ class JobEnvelope(LoomFrozenStruct, frozen=True, kw_only=True):
     def act_as_caller(self) -> AbstractContextManager[Identity | None]:
         """Act as the caller and trace this message carries; yields that caller.
 
-        See :meth:`~loom.core.identity.Acting.as_dispatcher` for the contract.
+        See :meth:`~loom.core.identity.IdentityContext.as_dispatcher` for the contract.
         :meth:`~loom.core.identity.Delegation.decoded` turns an unreadable
         identity into no caller and an unreadable deadline into one that has
         expired.
         """
-        return Acting.as_dispatcher(Delegation.decoded(self.identity), self.trace_id)
+        return IdentityContext.as_dispatcher(Delegation.decoded(self.identity), self.trace_id)
 
     @property
     def job_name(self) -> str:

@@ -15,7 +15,7 @@ from sqlalchemy.pool import Pool, QueuePool
 from loom.core.concurrency import run_to_completion
 from loom.core.di.container import LoomContainer
 from loom.core.errors import InvalidValue
-from loom.core.identity import Acting
+from loom.core.identity import IdentityContext
 from loom.core.stores.catalog import StoreKey, store_binding
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
@@ -449,4 +449,4 @@ def _refuse_an_expired_caller(_session: Session, transaction: Any, _connection: 
     """
     if transaction.nested:
         return
-    Acting.current().refuse_expired()
+    IdentityContext.current().refuse_expired()

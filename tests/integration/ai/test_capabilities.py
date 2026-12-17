@@ -67,7 +67,7 @@ from loom.core.engine.compilable import Compilable
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.errors import Forbidden
 from loom.core.execution import ExecutionScope
-from loom.core.identity import ANONYMOUS, Identity, current_identity
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.model.redaction import Dsn
 from loom.core.stores.sql.abc import SqlColumn, SqlQueryResult
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
@@ -267,7 +267,7 @@ class RecordingInvoker:
                 use_case=use_case,
                 params=dict(params or {}),
                 payload=dict(payload) if payload is not None else None,
-                identity=current_identity(),
+                identity=IdentityContext.current().effective,
             )
         )
         if self.failure is not None:
