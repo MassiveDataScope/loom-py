@@ -1,8 +1,14 @@
+"""Fixtures for the connections tests: AWS clients, storage sections and sink connections."""
+
+from __future__ import annotations
+
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
+from loom.connections.aws import AwsClients
+from loom.connections.aws._resolver_client import ResolverClient
 from loom.core.config import ConfigContext
 from loom.core.connections import ClickHouseConnection
 from loom.core.stores.catalog import StoreKey
@@ -11,10 +17,44 @@ from loom.etl.storage._config import (
     convert_storage_config,
     normalise_storage_section,
 )
+from loom.testing import make
+from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.persistence import catalog_of
 
 SinkConnectionAt = Callable[[dict[str, Any]], ClickHouseConnection]
 StorageAt = Callable[[dict[str, Any]], StorageConfig]
+
+
+class _PooledClient:
+    """Holds a pooled connection from its first call until it is closed."""
+
+    def __init__(self) -> None:
+        self.connected = False
+        self.closes = 0
+
+    def call(self) -> None:
+        self.connected = True
+
+    def close(self) -> None:
+        self.connected = False
+        self.closes += 1
+
+
+@pytest.fixture
+def clients() -> AwsClients:
+    return AwsClients()
+
+
+@pytest.fixture
+def pooled(monkeypatch: pytest.MonkeyPatch) -> FakeAwsIsland:
+    return FakeAwsIsland(client=_PooledClient()).install(monkeypatch)
+
+
+@pytest.fixture
+def resolver_client(clients: AwsClients) -> ResolverClient:
+    return make(
+        ResolverClient, clients=clients, service="ssm", region="eu-west-3", resolver="SsmResolver"
+    )
 
 
 @pytest.fixture
