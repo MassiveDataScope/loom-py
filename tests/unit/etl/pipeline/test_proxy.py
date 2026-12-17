@@ -11,7 +11,7 @@ from loom.core.expr.nodes import (
     EqExpr,
     InExpr,
 )
-from loom.etl.declarative.expr._params import ParamExpr, _ParamProxy, params, resolve_param_expr
+from loom.etl.declarative.expr._params import ParamExpr, _ParamProxy, params
 from tests.unit.etl.doubles import RunDateCountriesParams
 
 
@@ -81,9 +81,9 @@ class TestResolveParamExpr:
         expr: ParamExpr,
         expected: object,
     ) -> None:
-        assert resolve_param_expr(expr, run_params) == expected
+        assert expr.resolve(run_params) == expected
 
     def test_resolve_missing_field_raises(self, run_params: RunDateCountriesParams) -> None:
         expr = ParamExpr(("nonexistent",))
         with pytest.raises(AttributeError):
-            resolve_param_expr(expr, run_params)
+            expr.resolve(run_params)

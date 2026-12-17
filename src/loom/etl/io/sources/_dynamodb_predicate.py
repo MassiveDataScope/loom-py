@@ -9,7 +9,7 @@ from typing import Any, cast
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.core.plugins.optional import MissingExtraError
-from loom.etl.declarative.expr._params import ParamExpr, resolve_param_expr
+from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 from loom.etl.declarative.expr._refs import UnboundColumnRef
 
@@ -86,7 +86,7 @@ class _DynamoPredicateDialect(PredicateDialect[UnboundColumnRef | _Literal | str
             raise InvalidValue("predicate_to_dynamo: IN requires at least one value.")
         placeholders = ", ".join(
             self._value_alias(
-                resolve_param_expr(value, self._params) if isinstance(value, ParamExpr) else value
+                value.resolve(self._params) if isinstance(value, ParamExpr) else value
             )
             for value in values
         )

@@ -43,7 +43,6 @@ from loom.etl.engines._merge import MergePlan
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import (
     partition_predicate,
-    partition_values_predicate,
     predicate_to_sql,
 )
 from loom.etl.event import EtlEvent, EtlKey
@@ -460,7 +459,9 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         streaming: bool,
     ) -> None:
         """Partition-value policy: resolve the row → check exists → create OR align → write."""
-        predicate = partition_values_predicate(spec.values, params_instance)
+        predicate = partition_predicate(
+            [spec.partition_row(params_instance)], spec.physical_partitions
+        )
         self._replace_matching(
             frame, table, spec, predicate, streaming, partitions=spec.physical_partitions
         )

@@ -25,16 +25,8 @@ def resolve_effective_date(spec: HistorifySpec, params_instance: object) -> Any:
     if spec.mode is HistorifyInputMode.LOG:
         return spec.effective_date
     if isinstance(spec.effective_date, ParamExpr):
-        return eval_param_expr(spec.effective_date, params_instance)
+        return spec.effective_date.resolve(params_instance)
     return spec.effective_date
-
-
-def eval_param_expr(expr: ParamExpr, params_instance: object) -> Any:
-    """Walk the ParamExpr attribute path and return the resolved value."""
-    value: Any = params_instance
-    for attr in expr.path:
-        value = getattr(value, attr)
-    return value
 
 
 def resolve_track_cols(spec: HistorifySpec, frame_cols: list[str]) -> tuple[str, ...]:

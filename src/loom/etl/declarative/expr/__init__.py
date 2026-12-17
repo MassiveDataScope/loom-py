@@ -9,7 +9,7 @@ This package owns the symbolic language used at class-definition time:
 
 from __future__ import annotations
 
-from ._params import ParamExpr, params, resolve_param_expr
+from ._params import ParamExpr, params
 from ._predicate_dialect import PredicateDialect, fold_predicate
 from ._refs import TableRef, UnboundColumnRef, col
 
@@ -21,5 +21,4 @@ __all__ = [
     "col",
     "ParamExpr",
     "params",
-    "resolve_param_expr",
 ]

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import ClassVar
+from typing import Any, ClassVar
 
 from loom.core.expr.nodes import (
     ExprNode,
@@ -138,6 +138,17 @@ class ReplacePartitionValuesSpec(ModelBoundSpec):
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
         """The model columns this spec names, keyed by the name of their declaring method."""
         return {self.method: self.physical_partitions}
+
+    def partition_row(self, params: object) -> dict[str, Any]:
+        """The partition this run replaces: each partition column with its resolved value.
+
+        Args:
+            params: The concrete params instance of the run.
+
+        Returns:
+            Each column of ``values`` mapped to the value its param expression names.
+        """
+        return {column: value.resolve(params) for column, value in self.values}
 
 
 @dataclass(frozen=True)

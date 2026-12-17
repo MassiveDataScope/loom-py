@@ -19,6 +19,11 @@
   `NeExpr`, `GtExpr`, `GeExpr`, `LtExpr`, `LeExpr`, `InExpr`, `AndExpr`,
   `OrExpr` and `NotExpr`.
 
+- **ETL:** `resolve_param_expr(expr, params)` is removed from
+  `loom.etl.declarative.expr`; call `expr.resolve(params)` on the `ParamExpr`.
+  A params field named `resolve` can no longer be referenced as
+  `params.resolve`, like the existing `path`, `isin` and `between`.
+
 - **identity:** Import `IdentityContext` in place of `Acting`. Replace
   `current_identity()` with `IdentityContext.current().effective`,
   `current_caller()` with `IdentityContext.current().caller`, and
