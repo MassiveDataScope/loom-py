@@ -319,7 +319,7 @@ hand.
 
 ## Snapshot testing
 
-`serialize_plan` produces a deterministic, JSON-serialisable snapshot of an
+`plan.snapshot()` produces a deterministic, JSON-serialisable snapshot of an
 `ExecutionPlan` for golden tests.
 
 ## Testing Lambda functions

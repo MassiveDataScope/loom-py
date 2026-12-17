@@ -8,7 +8,17 @@ from functools import partial
 import pytest
 
 from loom.core.authz import Decision, ElevableScope, Grant, Scope
+from loom.core.engine.plan import (
+    ComputeStep,
+    ExecutionPlan,
+    ExistsStep,
+    InputBinding,
+    LoadStep,
+    ParamBinding,
+    RuleStep,
+)
 from loom.core.stores.repository import CursorCodec
+from loom.core.use_case.markers import LookupKind, SourceKind
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
 from loom.testing import make
@@ -53,3 +63,54 @@ def elevate_editor(editor_scope: ElevableScope) -> Body:
         Decision, is_allowed=True, grant=make(Grant, subject="ana", role="editor", scope=boundary)
     )
     return partial(editor_scope.elevate, decision, at=boundary, catalog=CATALOG)
+
+
+@pytest.fixture
+def snapshot_plan() -> ExecutionPlan:
+    """A plan with primitive, input, load, exists, compute and rule entries."""
+
+    class SimpleUseCase:
+        pass
+
+    class CreateProductCmd:
+        pass
+
+    class Product:
+        pass
+
+    def _normalize(cmd: object, fields: frozenset[str]) -> object:
+        return cmd
+
+    def _rule_step_fn(cmd: object, fields: frozenset[str]) -> None:
+        pass
+
+    return make(
+        ExecutionPlan,
+        use_case_type=SimpleUseCase,
+        param_bindings=(make(ParamBinding, name="user_id", annotation=int),),
+        input_binding=make(InputBinding, name="cmd", command_type=CreateProductCmd),
+        load_steps=(
+            make(
+                LoadStep,
+                name="product",
+                entity_type=Product,
+                source_kind=SourceKind.PARAM,
+                source_name="user_id",
+                lookup_kind=LookupKind.BY_ID,
+                against="id",
+                profile="detail",
+            ),
+        ),
+        exists_steps=(
+            make(
+                ExistsStep,
+                name="taken",
+                entity_type=Product,
+                source_kind=SourceKind.PARAM,
+                source_name="user_id",
+                against="owner_id",
+            ),
+        ),
+        compute_steps=(make(ComputeStep, fn=_normalize),),
+        rule_steps=(make(RuleStep, fn=_rule_step_fn),),
+    )
