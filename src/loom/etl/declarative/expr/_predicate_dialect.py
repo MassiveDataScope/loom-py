@@ -77,15 +77,18 @@ class PredicateDialect(ABC, Generic[T]):
             )
         return term.name
 
-    def _value(self, term: object) -> Any:
-        if isinstance(term, ParamExpr):
-            return term.resolve(self._params)
-        if isinstance(term, BoolOps):
+    @staticmethod
+    def _operand(term: object) -> Any:
+        if isinstance(term, BoolOps) and not isinstance(term, ParamExpr):
             raise InvalidType(
                 f"predicate: the right side of a comparison must be a value or params.x, "
                 f"got {term!r}; compare columns in the step"
             )
         return term
+
+    def _value(self, term: object) -> Any:
+        term = self._operand(term)
+        return term.resolve(self._params) if isinstance(term, ParamExpr) else term
 
     def _values(self, values: object) -> tuple[object, ...]:
         return tuple(self._value(item) for item in self._value(values))
@@ -124,14 +127,17 @@ class PredicateRefs:
             case NotExpr(operand=operand):
                 yield from cls._walk(operand)
             case InExpr(ref=ref, values=values):
+                PredicateDialect._column(ref)
                 yield ref
+                values = PredicateDialect._operand(values)
                 if isinstance(values, ParamExpr):
                     yield values
-                elif isinstance(values, (list, tuple)):
-                    yield from (value for value in values if isinstance(value, ParamExpr))
+                else:
+                    yield from (PredicateDialect._operand(value) for value in values)
             case EqExpr() | NeExpr() | GtExpr() | GeExpr() | LtExpr() | LeExpr():
+                PredicateDialect._column(node.left)
                 yield node.left
-                yield node.right
+                yield PredicateDialect._operand(node.right)
             case _:
                 raise InvalidType(_UNSUPPORTED_NODE.format(type(node)))
 

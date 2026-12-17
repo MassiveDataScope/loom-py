@@ -4,8 +4,10 @@
 
 ## 💥 Breaking
 
-- **ETL:** An unsupported predicate node in `where()` or `replace_where`
-  now raises `InvalidType` with a `predicate:` prefix during compilation.
+- **ETL:** A `where()` or `replace_where` predicate that the store cannot
+  render now raises `InvalidType` with a `predicate:` prefix during
+  compilation: an unsupported node, a non-column on the left, or a column or
+  expression on the right (including inside `isin`).
 
 - **ETL:** Removed `fold_predicate` and `PredicateDialect` from
   `loom.etl.declarative.expr`. The internal `sql_literal` and `predicate_to_*`

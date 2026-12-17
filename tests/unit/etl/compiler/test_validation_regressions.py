@@ -151,6 +151,18 @@ class TestValidationRegressions:
                 id="isin-list",
             ),
             pytest.param(
+                FromTable("raw.orders").where(col("day").isin({params.typo})),
+                ETLCompilationError,
+                _UNKNOWN_PREDICATE_PARAM,
+                id="isin-set",
+            ),
+            pytest.param(
+                FromTable("raw.orders").where(col("day") == (col("month") == params.typo)),
+                InvalidType,
+                r"^predicate: the right side of a comparison must be a value or params\.x",
+                id="expression-on-the-right",
+            ),
+            pytest.param(
                 FromTable("raw.orders").where(make(BetweenExpr, ref=col("day"), low=1, high=2)),
                 InvalidType,
                 r"^predicate: unsupported node type .*BetweenExpr",
