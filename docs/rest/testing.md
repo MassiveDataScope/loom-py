@@ -78,18 +78,24 @@ Builder methods: `with_params`, `with_input`, `with_command`, `with_loaded`,
 
 ## Test the composed application
 
-`TestApp` (`loom.testing`) composes the application exactly as production
-does, starts it on a fresh SQLite file and creates the seed rows through the
-real repositories. Declare it once and open it per test with `running`; every
+`TestApp` (`loom.testing`) composes the application through `Project.compose`
+with the server profile, as a deployment does, starts it on a fresh SQLite
+file and creates the seed rows through the real repositories. It supplies its
+own test configuration (SQLite store, inline jobs) and mounts no transport:
+the test calls the application directly. Declare it once and open it per test with `running`; every
 run starts from exactly the seed, so what one test writes no other test sees:
 
 ```python
+import pytest_asyncio
+
 from loom.testing import TestApp
+from my_app.customers import Customer
+from my_app.orders import PlaceOrder
 
 SHOP = TestApp(PlaceOrder).with_seed(Customer, id=1, name="Ada")
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def app(tmp_path):
     async with SHOP.running(tmp_path) as app:
         yield app
@@ -546,9 +552,10 @@ def test_placing_an_order_ships_it(token: str) -> None:
 `dispatched` lists every committed dispatch as a frozen `DispatchedJob`
 (`job_type`, `payload`, `params`, `queue`, `countdown`, `identity`), payload
 and params copied at dispatch. The application's `JobService` still validates
-every dispatch and `run()` still executes a job in process. Job tests go
-through the composed application ([`TestApp`](#test-the-composed-application))
-so dispatches are recorded on the real execution path.
+every dispatch and `run()` still executes a job in process. To test what a
+job does rather than what was dispatched, use
+[`TestApp`](#test-the-composed-application): it runs jobs inline, on the real
+execution path.
 
 ### Job test data
 
