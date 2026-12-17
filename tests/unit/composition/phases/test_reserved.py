@@ -7,14 +7,14 @@ runs, so a key bound earlier and left alone passes.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 import pytest
 
 from loom.composition import Application
 from loom.composition.errors import ReservedBindingError
 from loom.core.bootstrap.kernel import BootstrapEvent
-from loom.core.di.container import LoomContainer
+from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.observability.observability import Observability
 from loom.core.stores.repository import RepositoryCatalog
@@ -29,6 +29,7 @@ _RESERVED_MESSAGE = (
 )
 _SQL_MESSAGE = _RESERVED_MESSAGE.format(module="binds_sql_service", key="SqlQueryService")
 Module = Callable[[LoomContainer], None]
+FillWith = Callable[[Module, Mapping[BindingKey, object]], LoomContainer]
 
 
 class TestReservedBindings:
@@ -58,19 +59,17 @@ class TestReservedBindings:
 
     def test_a_module_binding_a_reserved_key_is_refused_with_its_message(
         self,
-        fill_with: Callable[..., LoomContainer],
-        seeds_before_sql_binding: dict[object, object],
+        fill_with: FillWith,
+        seeds_before_sql_binding: dict[BindingKey, object],
     ) -> None:
         with pytest.raises(ReservedBindingError) as caught:
             fill_with(binds_sql_service, seeds_before_sql_binding)
 
         assert str(caught.value) == _SQL_MESSAGE
 
-    def test_a_module_binding_the_repository_catalog_is_refused(
-        self, fill_with: Callable[..., LoomContainer]
-    ) -> None:
+    def test_a_module_binding_the_repository_catalog_is_refused(self, fill_with: FillWith) -> None:
         with pytest.raises(ReservedBindingError, match="RepositoryCatalog"):
-            fill_with(self._binds_repository_catalog)
+            fill_with(self._binds_repository_catalog, {})
 
     @pytest.mark.parametrize(
         "module", [_leaves_everything, _defaults_sql_service], ids=["no-op", "default"]
@@ -78,7 +77,7 @@ class TestReservedBindings:
     def test_a_module_leaving_a_bound_reserved_key_alone_passes(
         self,
         module: Module,
-        fill_with: Callable[..., LoomContainer],
+        fill_with: FillWith,
         sql_seed: object,
     ) -> None:
         container = fill_with(module, {SqlQueryService: sql_seed})

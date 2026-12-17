@@ -41,6 +41,7 @@ from tests.unit.composition.phases.paths import SQLITE
 __all__ = ["overridden"]
 
 Module = Callable[[LoomContainer], None]
+FillWith = Callable[[Module, Mapping[BindingKey, object]], LoomContainer]
 
 
 class ListingRepository(Listable[AcmeRecord]):
@@ -281,18 +282,18 @@ def sql_seed() -> object:
 @pytest.fixture(params=[False, True], ids=["added", "replaced"])
 def seeds_before_sql_binding(
     request: pytest.FixtureRequest, sql_seed: object
-) -> dict[object, object]:
+) -> dict[BindingKey, object]:
     return {SqlQueryService: sql_seed} if request.param else {}
 
 
 @pytest.fixture
-def fill_with() -> Callable[..., LoomContainer]:
+def fill_with() -> FillWith:
     reserved = reserved_keys((DEFAULT_STORE,))
 
-    def fill(module: Module, seeds: Mapping[object, object] | None = None) -> LoomContainer:
+    def fill(module: Module, seeds: Mapping[BindingKey, object]) -> LoomContainer:
         recipe = make(
             ContainerRecipe,
-            seeds=dict(seeds or {}),
+            seeds=seeds,
             modules=(module,),
             reserved=reserved,
             error=ReservedBindingError.for_key,
