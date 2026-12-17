@@ -7,8 +7,11 @@ from datetime import date
 
 import pytest
 
+from loom.core.expr.nodes import (
+    EqExpr,
+    InExpr,
+)
 from loom.etl.declarative.expr._params import ParamExpr, _ParamProxy, params, resolve_param_expr
-from loom.etl.declarative.expr._predicate import EqPred, InPred
 from tests.unit.etl.doubles import RunDateCountriesParams
 
 
@@ -36,8 +39,8 @@ class TestParamsProxy:
     @pytest.mark.parametrize(
         "expr,expected_type",
         [
-            (params.run_date.year == 2024, EqPred),
-            (params.countries.isin(("ES", "FR")), InPred),
+            (params.run_date.year == 2024, EqExpr),
+            (params.countries.isin(("ES", "FR")), InExpr),
         ],
     )
     def test_predicate_builders(self, expr: object, expected_type: type[object]) -> None:

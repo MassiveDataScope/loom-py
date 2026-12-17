@@ -7,20 +7,20 @@ from functools import singledispatch
 from typing import Any, Protocol, TypeVar
 
 from loom.core.errors import InvalidType
-from loom.etl.declarative.expr._params import ParamExpr, resolve_param_expr
-from loom.etl.declarative.expr._predicate import (
-    AndPred,
-    EqPred,
-    GePred,
-    GtPred,
-    InPred,
-    LePred,
-    LtPred,
-    NePred,
-    NotPred,
-    OrPred,
-    PredicateNode,
+from loom.core.expr.nodes import (
+    AndExpr,
+    EqExpr,
+    ExprNode,
+    GeExpr,
+    GtExpr,
+    InExpr,
+    LeExpr,
+    LtExpr,
+    NeExpr,
+    NotExpr,
+    OrExpr,
 )
+from loom.etl.declarative.expr._params import ParamExpr, resolve_param_expr
 from loom.etl.declarative.expr._refs import UnboundColumnRef
 
 T = TypeVar("T")
@@ -54,32 +54,32 @@ class PredicateDialect(Protocol[T]):
     def not_(self, operand: T) -> T: ...
 
 
-def fold_predicate(node: PredicateNode, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+def fold_predicate(node: ExprNode, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     """Fold a predicate AST with a backend dialect, resolving params from *params_instance*."""
     return _fold(node, params_instance, dialect)
 
 
-def columns_in(*predicates: PredicateNode) -> tuple[str, ...]:
+def columns_in(*predicates: ExprNode) -> tuple[str, ...]:
     """The columns the predicates refer to, in order of appearance, once each."""
     return tuple(dict.fromkeys(name for node in predicates for name in _columns(node)))
 
 
-def _columns(node: PredicateNode) -> Iterator[str]:
+def _columns(node: ExprNode) -> Iterator[str]:
     match node:
-        case AndPred(left=left, right=right) | OrPred(left=left, right=right):
+        case AndExpr(left=left, right=right) | OrExpr(left=left, right=right):
             yield from _columns(left)
             yield from _columns(right)
-        case NotPred(operand=operand):
+        case NotExpr(operand=operand):
             yield from _columns(operand)
-        case InPred(ref=ref):
+        case InExpr(ref=ref):
             yield from _column_name(ref)
         case (
-            EqPred(left=left, right=right)
-            | NePred(left=left, right=right)
-            | GtPred(left=left, right=right)
-            | GePred(left=left, right=right)
-            | LtPred(left=left, right=right)
-            | LePred(left=left, right=right)
+            EqExpr(left=left, right=right)
+            | NeExpr(left=left, right=right)
+            | GtExpr(left=left, right=right)
+            | GeExpr(left=left, right=right)
+            | LtExpr(left=left, right=right)
+            | LeExpr(left=left, right=right)
         ):
             yield from _column_name(left)
             yield from _column_name(right)
@@ -135,61 +135,61 @@ def _binary(
     raise InvalidType("fold_predicate: unsupported binary operator")
 
 
-@_fold.register(EqPred)
-def _(node: EqPred, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+@_fold.register(EqExpr)
+def _(node: EqExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     return _binary("eq", node.left, node.right, params_instance, dialect)
 
 
-@_fold.register(NePred)
-def _(node: NePred, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+@_fold.register(NeExpr)
+def _(node: NeExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     return _binary("ne", node.left, node.right, params_instance, dialect)
 
 
-@_fold.register(GtPred)
-def _(node: GtPred, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+@_fold.register(GtExpr)
+def _(node: GtExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     return _binary("gt", node.left, node.right, params_instance, dialect)
 
 
-@_fold.register(GePred)
-def _(node: GePred, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+@_fold.register(GeExpr)
+def _(node: GeExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     return _binary("ge", node.left, node.right, params_instance, dialect)
 
 
-@_fold.register(LtPred)
-def _(node: LtPred, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+@_fold.register(LtExpr)
+def _(node: LtExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     return _binary("lt", node.left, node.right, params_instance, dialect)
 
 
-@_fold.register(LePred)
-def _(node: LePred, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+@_fold.register(LeExpr)
+def _(node: LeExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     return _binary("le", node.left, node.right, params_instance, dialect)
 
 
-@_fold.register(InPred)
-def _(node: InPred, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+@_fold.register(InExpr)
+def _(node: InExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     values = _in_values(node.values, params_instance)
     ref = _term(node.ref, params_instance, dialect)
     return dialect.in_(ref, values)
 
 
-@_fold.register(AndPred)
-def _(node: AndPred, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+@_fold.register(AndExpr)
+def _(node: AndExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     return dialect.and_(
         _fold(node.left, params_instance, dialect),
         _fold(node.right, params_instance, dialect),
     )
 
 
-@_fold.register(OrPred)
-def _(node: OrPred, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+@_fold.register(OrExpr)
+def _(node: OrExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     return dialect.or_(
         _fold(node.left, params_instance, dialect),
         _fold(node.right, params_instance, dialect),
     )
 
 
-@_fold.register(NotPred)
-def _(node: NotPred, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+@_fold.register(NotExpr)
+def _(node: NotExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     return dialect.not_(_fold(node.operand, params_instance, dialect))
 
 

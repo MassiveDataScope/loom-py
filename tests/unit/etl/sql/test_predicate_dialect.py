@@ -8,8 +8,10 @@ from typing import Any
 
 import pytest
 
+from loom.core.expr.nodes import (
+    ExprNode,
+)
 from loom.etl.declarative.expr._params import params
-from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 from loom.etl.declarative.expr._refs import col
 
@@ -78,7 +80,7 @@ class TestFoldPredicate:
             (col("a").isin((1, 2)), "IN(C[a],(1, 2))"),
         ],
     )
-    def test_fold_predicate_binary_and_in(self, node: PredicateNode, expected: str) -> None:
+    def test_fold_predicate_binary_and_in(self, node: ExprNode, expected: str) -> None:
         assert fold_predicate(node, _params(), _DIALECT) == expected
 
     def test_fold_predicate_composition_and_param_resolution(self) -> None:

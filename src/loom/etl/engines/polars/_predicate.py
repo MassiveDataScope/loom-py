@@ -1,6 +1,6 @@
 """Predicate AST → Polars expression converter.
 
-Translates a :data:`~loom.etl.declarative.expr._predicate.PredicateNode` tree into a
+Translates a :data:`~loom.core.expr.nodes.ExprNode` tree into a
 ``polars.Expr`` so it can be passed to ``LazyFrame.filter()``.
 
 Polars' lazy optimizer then pushes the filter into the PyArrow dataset
@@ -26,7 +26,9 @@ from typing import Any
 
 import polars as pl
 
-from loom.etl.declarative.expr._predicate import PredicateNode
+from loom.core.expr.nodes import (
+    ExprNode,
+)
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 
 
@@ -73,7 +75,7 @@ class _PolarsPredicateDialect(PredicateDialect[pl.Expr]):
 _POLARS_PREDICATE_DIALECT = _PolarsPredicateDialect()
 
 
-def predicate_to_polars(node: PredicateNode, params_instance: Any) -> pl.Expr:
+def predicate_to_polars(node: ExprNode, params_instance: Any) -> pl.Expr:
     """Convert *node* to ``polars.Expr`` for ``LazyFrame.filter``.
 
     Args:

@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import pytest
 
+from loom.core.expr.nodes import (
+    EqExpr,
+    GtExpr,
+    InExpr,
+)
 from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.declarative.expr._predicate import EqPred, GtPred, InPred
 from loom.etl.declarative.expr._refs import TableRef, UnboundColumnRef, col
 
 
@@ -31,10 +35,10 @@ class TestPredicatesAndHashes:
     @pytest.mark.parametrize(
         "expr,expected_type",
         [
-            (col("year") == 2024, EqPred),
-            (col("year") == ParamExpr(("run_date", "year")), EqPred),
-            (col("amount") > 0, GtPred),
-            (col("country").isin(("ES", "FR")), InPred),
+            (col("year") == 2024, EqExpr),
+            (col("year") == ParamExpr(("run_date", "year")), EqExpr),
+            (col("amount") > 0, GtExpr),
+            (col("country").isin(("ES", "FR")), InExpr),
         ],
     )
     def test_predicate_builders(self, expr: object, expected_type: type[object]) -> None:
@@ -43,7 +47,7 @@ class TestPredicatesAndHashes:
     def test_eq_predicate_payloads(self) -> None:
         literal_pred = col("year") == 2024
 
-        assert isinstance(literal_pred, EqPred)
+        assert isinstance(literal_pred, EqExpr)
         assert literal_pred.right == 2024
 
     def test_hash_and_repr_contract(self) -> None:

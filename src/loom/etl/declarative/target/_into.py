@@ -26,6 +26,9 @@ from collections.abc import Mapping
 from typing import Any
 
 from loom.core.errors import InvalidType, InvalidValue
+from loom.core.expr.nodes import (
+    ExprNode,
+)
 from loom.core.schema import SchemaMode
 from loom.etl.checkpoint import CheckpointScope
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
@@ -33,7 +36,6 @@ from loom.etl.declarative._format import Format
 from loom.etl.declarative._utils import _clone_slots
 from loom.etl.declarative._write_options import WriteOptions
 from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.target._errors import UpsertDeleteFlagError
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.declarative.target._table import (
@@ -271,7 +273,7 @@ class IntoTable:
 
     def replace_where(
         self,
-        predicate: PredicateNode,
+        predicate: ExprNode,
         *,
         schema_mode: SchemaMode = SchemaMode.STRICT,
         streaming: bool = False,

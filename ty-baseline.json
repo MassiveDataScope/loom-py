@@ -117,20 +117,6 @@
         "lineCount": 1
       }
     ],
-    "src/loom/core/expr/refs.py": [
-      {
-        "rule": "incompatible-method-override",
-        "startColumn": 8,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
-        "rule": "incompatible-method-override",
-        "startColumn": 8,
-        "endColumn": 45,
-        "lineCount": 1
-      }
-    ],
     "src/loom/core/response/base.py": [
       {
         "rule": "invalid-frozen-dataclass-subclass",
@@ -168,20 +154,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 75,
         "endColumn": 86,
-        "lineCount": 1
-      }
-    ],
-    "src/loom/etl/declarative/expr/_predicate.py": [
-      {
-        "rule": "incompatible-method-override",
-        "startColumn": 8,
-        "endColumn": 45,
-        "lineCount": 1
-      },
-      {
-        "rule": "incompatible-method-override",
-        "startColumn": 8,
-        "endColumn": 45,
         "lineCount": 1
       }
     ],

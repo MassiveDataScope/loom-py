@@ -7,8 +7,10 @@ from datetime import date
 import pytest
 
 from loom.core.errors import InvalidValue
+from loom.core.expr.nodes import (
+    ExprNode,
+)
 from loom.etl import col
-from loom.etl.declarative.expr import PredicateNode
 from loom.etl.engines._predicate import partition_predicate, predicate_to_sql, sql_literal
 
 
@@ -112,6 +114,6 @@ class TestSqlInPredicate:
         ],
     )
     def test_an_in_predicate_renders_each_value_as_its_sql_literal(
-        self, node: PredicateNode, expected: str
+        self, node: ExprNode, expected: str
     ) -> None:
         assert predicate_to_sql(node, None) == expected

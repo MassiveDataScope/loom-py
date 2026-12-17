@@ -82,7 +82,9 @@ class TestReaderColumnProjection:
         assert result["id"].to_list() == [1, 2, 3]
 
     def test_reader_columns_combined_with_predicate(self, tmp_path: Path) -> None:
-        from loom.etl.declarative.expr._predicate import EqPred
+        from loom.core.expr.nodes import (
+            EqExpr,
+        )
         from loom.etl.declarative.expr._refs import UnboundColumnRef
 
         data = pl.DataFrame(
@@ -94,7 +96,7 @@ class TestReaderColumnProjection:
         )
         _seed_delta(tmp_path, "raw.orders", data)
 
-        pred = EqPred(left=UnboundColumnRef("year"), right=2024)
+        pred = EqExpr(left=UnboundColumnRef("year"), right=2024)
         spec = TableSourceSpec(
             alias="orders",
             table_ref=TableRef("raw.orders"),

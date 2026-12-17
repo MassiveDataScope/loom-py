@@ -1,6 +1,6 @@
 """SQL rendering of a predicate AST, and the partition predicate both engines share.
 
-One predicate AST (`declarative/expr/_predicate.py`) renders to a SQL string
+One predicate AST (`loom.core.expr.nodes`) renders to a SQL string
 (`predicate_to_sql`). Distinct partition rows render to a SQL predicate
 (`partition_predicate`), and so do the partition values a run's params name
 (`partition_values_predicate`).
@@ -13,8 +13,10 @@ from datetime import date, datetime
 from typing import Any
 
 from loom.core.errors import InvalidValue
+from loom.core.expr.nodes import (
+    ExprNode,
+)
 from loom.etl.declarative.expr._params import ParamExpr, resolve_param_expr
-from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 
 
@@ -77,7 +79,7 @@ class _SqlPredicateDialect(PredicateDialect[str]):
 _SQL_PREDICATE_DIALECT = _SqlPredicateDialect()
 
 
-def predicate_to_sql(node: PredicateNode, params_instance: Any) -> str:
+def predicate_to_sql(node: ExprNode, params_instance: Any) -> str:
     """Serialise *node* to ANSI SQL predicate string."""
     return fold_predicate(node, params_instance, _SQL_PREDICATE_DIALECT)
 
