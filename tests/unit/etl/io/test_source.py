@@ -69,6 +69,10 @@ class TestFromTable:
                 lambda spec: len(spec.predicates) == 2,
             ),
             (
+                lambda s: s.where(col("year") == 2024).where(col("month") == 1),
+                lambda spec: len(spec.predicates) == 2,
+            ),
+            (
                 lambda s: s.columns("id", "amount"),
                 lambda spec: spec.columns == ("id", "amount") and spec.predicates == (),
             ),
@@ -84,6 +88,15 @@ class TestFromTable:
                 lambda s: s.with_schema((ColumnSchema("id", LoomDtype.INT64),)),
                 lambda spec: spec.schema == (ColumnSchema("id", LoomDtype.INT64),),
             ),
+        ],
+        ids=[
+            "where",
+            "where-two-predicates",
+            "where-chained-ands",
+            "columns",
+            "where-then-columns",
+            "columns-then-where",
+            "with-schema",
         ],
     )
     def test_transformers_return_new_and_preserve_state(

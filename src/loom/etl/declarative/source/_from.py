@@ -204,7 +204,10 @@ class FromTable:
         return new
 
     def where(self, *predicates: Any) -> FromTable:
-        """Return a new ``FromTable`` with the given predicates added.
+        """Return a new ``FromTable`` that also filters on the given predicates.
+
+        Each call adds to the predicates of earlier calls; a row is read only
+        when all of them hold.
 
         Args:
             *predicates: One or more :data:`~loom.core.expr.nodes.ExprNode`
@@ -214,7 +217,7 @@ class FromTable:
             New ``FromTable`` instance (original is unchanged).
         """
         new = _clone_slots(self, FromTable, FromTable.__slots__)
-        object.__setattr__(new, "_predicates", predicates)
+        object.__setattr__(new, "_predicates", self._predicates + predicates)
         return new
 
     def columns(self, *cols: str) -> FromTable:
