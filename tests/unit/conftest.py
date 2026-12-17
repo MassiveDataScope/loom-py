@@ -16,7 +16,7 @@ from loom.testing import make
 from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory, DeployRunOverrides
 
 if TYPE_CHECKING:
-    from tests.helpers.elevation import Product
+    from tests.helpers.elevation import EditorPolicy
 
 
 @pytest.fixture
@@ -68,15 +68,15 @@ def unreadable_config(request: pytest.FixtureRequest, tmp_path: Path) -> Iterato
 
 
 @pytest.fixture
-def elevation_product() -> Product:
+def elevation_policy() -> EditorPolicy:
     """The permissions mapped by the unit elevation scenarios."""
-    from tests.helpers.elevation import Product
+    from tests.helpers.elevation import EditorPolicy
     from tests.unit.core.authz._elevation_doubles import CATALOG, WRITE
 
-    return make(Product, catalog=CATALOG, elevations={"editor": WRITE}, delegate=WRITE)
+    return make(EditorPolicy, catalog=CATALOG, elevations={"editor": WRITE}, delegate=WRITE)
 
 
 @pytest.fixture
-def editor_scope(elevation_product: Product) -> ElevableScope:
-    """An editor scope resolved with the unit tests' authorization product."""
-    return make(ElevableScope, scope="editor", product=elevation_product)
+def editor_scope(elevation_policy: EditorPolicy) -> ElevableScope:
+    """An editor scope resolved with the unit tests' authorization policy."""
+    return make(ElevableScope, scope="editor", policy=elevation_policy)

@@ -4,6 +4,14 @@
 
 ## 💥 Breaking
 
+- **authz:** Rename `AuthzProduct` to `AuthzPolicy`, the module
+  `loom.core.authz.product` to `loom.core.authz.policy`,
+  `Project.authz_product` to `Project.authz_policy`,
+  `create_kernel(authz_product=)` to `create_kernel(authz_policy=)`,
+  `ElevableScope.product` to `ElevableScope.policy`, and
+  `DeferredScopedSettings.provider(..., product=)` to
+  `DeferredScopedSettings.provider(..., application_settings=)`.
+
 - **rls:** Replace `audit_state(conn, schema, guard)` and
   `audit_shape_findings(conn, schema)` with
   `AuditLog.on(conn, schema=schema).state(guard)` and
@@ -25,18 +33,18 @@
   their schema: build it with AuditLog.on(connection, schema=...)”.
 
 - **authz:** Serial startup loads the first `loom.authz` entry once per project and
-  supplies the validated product to each `ElevableScope(scope, product)` and
-  `ScopedElevationSink(stores, product)`. An entry with the wrong type raises
+  supplies the validated policy to each `ElevableScope(scope, policy)` and
+  `ScopedElevationSink(stores, policy)`. An entry with the wrong type raises
   `TypeError` on every composition startup, including applications without
   elevation-capable stores. Tests can supply an entry through
   `Project.load(installed=...)`. Hand-built kernels no longer read the entry point
-  and accept the product through `create_kernel(authz_product=...)`. Elevation
-  without a supplied product raises `ConfigError` with the message
-  “this application was built without an authorization product”.
+  and accept the policy through `create_kernel(authz_policy=...)`. Elevation
+  without a supplied policy raises `ConfigError` with the message
+  “this application was built without an authorization policy”.
   The process-wide `register_authz_product`, `clear_authz_product`,
   `loom.core.authz.load_authz_product`, and `require_authz_product` functions
   are removed. `loom.stores.sqlalchemy.rls.validate_elevations` moves to
-  `ScopedElevationSink.validate_elevations`. `loom.core.authz.product.ENTRY_POINT_GROUP`
+  `ScopedElevationSink.validate_elevations`. `loom.core.authz.policy.ENTRY_POINT_GROUP`
   is renamed `AUTHZ_ENTRY_POINT_GROUP`.
 
 - **authz:** Declare each write scope a use case may elevate with

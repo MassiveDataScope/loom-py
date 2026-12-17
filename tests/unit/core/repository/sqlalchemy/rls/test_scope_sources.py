@@ -61,19 +61,26 @@ def _application(**sources: str) -> StoreSchema:
 
 class ScopeProvider(Protocol):
     def __call__(
-        self, application: StoreSchema | None = None, *, product: SessionSettings | None = None
+        self,
+        application: StoreSchema | None = None,
+        *,
+        application_settings: SessionSettings | None = None,
     ) -> Callable[[], Mapping[str, str]]: ...
 
 
 @pytest.fixture
 def scope_provider() -> ScopeProvider:
-    """The session provider of ``application``, the ``Note`` schema by default, with ``product``."""
+    """The session provider of ``application``, the ``Note`` schema by default, with extra keys."""
 
     def provider(
-        application: StoreSchema | None = None, *, product: SessionSettings | None = None
+        application: StoreSchema | None = None,
+        *,
+        application_settings: SessionSettings | None = None,
     ) -> Callable[[], Mapping[str, str]]:
         schema = _application() if application is None else application
-        return DeferredScopedSettings.from_schema(schema).provider(schema.scoped, product)
+        return DeferredScopedSettings.from_schema(schema).provider(
+            schema.scoped, application_settings
+        )
 
     return provider
 
@@ -201,22 +208,24 @@ class TestScopeSources:
         assert "loom.scope.holder.any" not in provider()
         assert "loom.scope.region.any" not in provider()
 
-    def test_product_settings_are_merged_but_may_not_touch_the_loom_namespace(
+    def test_application_settings_are_merged_but_may_not_touch_the_loom_namespace(
         self, scope_provider: ScopeProvider
     ) -> None:
         register_scope_source("editor", lambda: "ana")
-        merged = scope_provider(product=lambda: {"shop.locale": "es"})
+        merged = scope_provider(application_settings=lambda: {"shop.locale": "es"})
         assert merged()["shop.locale"] == "es"
 
-        intruding = scope_provider(product=lambda: {"loom.scope.holder": "x"})
-        with pytest.raises(ValueError, match=r"loom\."):
+        intruding = scope_provider(application_settings=lambda: {"loom.scope.holder": "x"})
+        with pytest.raises(
+            ValueError, match="application settings may not use the loom. namespace"
+        ):
             intruding()
 
-    def test_a_product_provider_returning_none_still_yields_every_scope_key(
+    def test_an_application_provider_returning_none_still_yields_every_scope_key(
         self, scope_provider: ScopeProvider
     ) -> None:
         register_scope_source("editor", lambda: "ana")
-        provider = scope_provider(product=lambda: None)
+        provider = scope_provider(application_settings=lambda: None)
 
         assert set(provider()) == {
             "loom.scope.holder",

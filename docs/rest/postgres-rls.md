@@ -443,15 +443,15 @@ standard SQLAlchemy backend:
 - exposes {class}`~loom.stores.sqlalchemy.rls.SQLAlchemyStoreElevation` as the
   store's `elevation`, which sets and clears flags on that store's transaction only.
 
-With any such stores, composition validates the product's `elevations` against their
+With any such stores, composition validates the authorization policy's `elevations` against their
 compiled scopes using
 {meth}`~loom.core.stores.elevation.ScopedElevationSink.validate_elevations`. It registers
 one {class}`~loom.core.stores.elevation.ScopedElevationSink` over them as the
 `ElevationSink`, which the kernel hands to the executor.
 
-For a kernel built by hand, pass `create_kernel(..., authz_product=product)` and
-register the sink under `ElevationSink` in a module. Supply the same product to
-`ScopedElevationSink({DEFAULT_STORE: SQLAlchemyStoreElevation(manager)}, product)`.
+For a kernel built by hand, pass `create_kernel(..., authz_policy=authz_policy)` and
+register the sink under `ElevationSink` in a module. Supply the same authorization policy to
+`ScopedElevationSink({DEFAULT_STORE: SQLAlchemyStoreElevation(manager)}, authz_policy)`.
 In `create_all` mode, or on another dialect, the backend supplies no sink.
 
 The provider never returns `None`. In every outer transaction it emits every declared
@@ -475,10 +475,10 @@ sessions = SessionManager(schema.database, session_settings=settings, store=DEFA
 install_pool_reset(sessions.engine)
 ```
 
-`DeferredScopedSettings.from_schema(schema).provider(schema.scoped, product)` validates
-the bindings when it is called. A product provider passed as `product` may add its own
+`DeferredScopedSettings.from_schema(schema).provider(schema.scoped, application_settings)` validates
+the bindings when it is called. An application-settings provider passed as `application_settings` may add its own
 keys; a key under `loom.scope.`, in any letter case, raises `ValueError`. The automatic
-wiring merges no product provider.
+wiring merges no application-settings provider.
 
 Cursor tokens are bound to these values: a repository signs every `loom.scope.` key the
 provider returns for the caller into the token, so a cursor issued in one tenant, or
@@ -1676,7 +1676,7 @@ unmarked table pays nothing.
   leaves its role in place; see
   [Adding users and upgrading loom](#adding-users-and-upgrading-loom).
 - **Process-wide scope sources.** Scope sources are registered per process.
-  Each application gets its own authorization product from its project's
+  Each application gets its own authorization policy from its project's
   `loom.authz` entry point.
 - **Elevation inputs.** {meth}`~loom.core.authz.ElevableScope.elevate` trusts the
   `catalog=` it receives and does not

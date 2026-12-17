@@ -20,10 +20,10 @@ from loom.core.authz._roles import (
 )
 from loom.core.authz._scope import Scope
 from loom.core.authz.elevation import ElevableScope
-from loom.core.authz.product import AuthzProduct
+from loom.core.authz.policy import AuthzPolicy
 
 __all__ = [
-    "AuthzProduct",
+    "AuthzPolicy",
     "CompositionRules",
     "Decision",
     "ElevableScope",

@@ -6,17 +6,17 @@ import pytest
 
 from loom.core.authz import CompositionRules, ElevableScope, Permission, Role, RoleCatalog
 from loom.testing import make
-from tests.helpers.elevation import MANAGE, Product
+from tests.helpers.elevation import MANAGE, EditorPolicy
 from tests.unit.core.authz._elevation_doubles import WRITE
 
 
 @pytest.fixture
-def second_elevable_scope(elevation_product: Product) -> ElevableScope:
+def second_elevable_scope(elevation_policy: EditorPolicy) -> ElevableScope:
     """Declare the second scope used by the nested frame scenarios."""
     return make(
         ElevableScope,
         scope="second",
-        product=make(Product, catalog=elevation_product.catalog, elevations={"second": WRITE}),
+        policy=make(EditorPolicy, catalog=elevation_policy.catalog, elevations={"second": WRITE}),
     )
 
 
@@ -35,7 +35,7 @@ def composition_rules() -> CompositionRules:
 
 
 @pytest.fixture
-def product_with_admin() -> Product:
+def product_with_admin() -> EditorPolicy:
     """Map editor elevation to a permission held by the admin role alone."""
     catalog = RoleCatalog(
         (WRITE, MANAGE),
@@ -44,4 +44,4 @@ def product_with_admin() -> Product:
             make(Role, name="admin", permissions=(WRITE, MANAGE)),
         ),
     )
-    return make(Product, catalog=catalog)
+    return make(EditorPolicy, catalog=catalog)
