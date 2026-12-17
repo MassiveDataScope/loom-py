@@ -11,6 +11,7 @@ from loom.core.authz import Decision, ElevableScope, Grant, Scope
 from loom.core.engine.plan import (
     ComputeStep,
     ExecutionPlan,
+    ExistsStep,
     InputBinding,
     LoadStep,
     ParamBinding,
@@ -66,7 +67,7 @@ def elevate_editor(editor_scope: ElevableScope) -> Body:
 
 @pytest.fixture
 def snapshot_plan() -> ExecutionPlan:
-    """A plan with primitive, input, load, compute and rule entries."""
+    """A plan with primitive, input, load, exists, compute and rule entries."""
 
     class SimpleUseCase:
         pass
@@ -100,7 +101,16 @@ def snapshot_plan() -> ExecutionPlan:
                 profile="detail",
             ),
         ),
-        exists_steps=(),
+        exists_steps=(
+            make(
+                ExistsStep,
+                name="taken",
+                entity_type=Product,
+                source_kind=SourceKind.PARAM,
+                source_name="user_id",
+                against="owner_id",
+            ),
+        ),
         compute_steps=(make(ComputeStep, fn=_normalize),),
         rule_steps=(make(RuleStep, fn=_rule_step_fn),),
     )

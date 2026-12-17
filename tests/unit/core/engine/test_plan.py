@@ -225,62 +225,51 @@ class TestExecutionPlan:
             plan.compute_steps += (ComputeStep(_noop_compute),)  # type: ignore[misc]
 
 
+_LOCAL = "tests.unit.core.engine.conftest.snapshot_plan.<locals>."
+
+
 class TestExecutionPlanSnapshot:
-    def test_returns_dict(self, snapshot_plan: ExecutionPlan) -> None:
-        result = snapshot_plan.snapshot()
-        assert isinstance(result, dict)
-
-    def test_use_case_is_qualified_name(self, snapshot_plan: ExecutionPlan) -> None:
-        result = snapshot_plan.snapshot()
-        assert "SimpleUseCase" in result["use_case"]
-        assert "." in result["use_case"]
-
-    def test_param_bindings_serialized(self, snapshot_plan: ExecutionPlan) -> None:
-        result = snapshot_plan.snapshot()
-        assert len(result["param_bindings"]) == 1
-        assert result["param_bindings"][0]["name"] == "user_id"
-        assert "int" in result["param_bindings"][0]["annotation"]
-
-    def test_input_binding_serialized(self, snapshot_plan: ExecutionPlan) -> None:
-        result = snapshot_plan.snapshot()
-        assert result["input_binding"] is not None
-        assert result["input_binding"]["name"] == "cmd"
-        assert "CreateProductCmd" in result["input_binding"]["command_type"]
-
-    def test_load_step_serialized(self, snapshot_plan: ExecutionPlan) -> None:
-        result = snapshot_plan.snapshot()
-        ls = result["load_steps"][0]
-        assert ls["source_name"] == "user_id"
-        assert ls["lookup_kind"] == "by_id"
-        assert ls["profile"] == "detail"
-        assert "Product" in ls["entity_type"]
-
-    @pytest.mark.parametrize(
-        ("expected", "steps"),
-        [
-            pytest.param("_normalize", "compute_steps", id="compute_step_has_fn_qualname"),
-            pytest.param("_rule_step_fn", "rule_steps", id="rule_step_has_fn_qualname"),
-        ],
-    )
-    def test_step_has_fn_qualname(
-        self, snapshot_plan: ExecutionPlan, expected: str, steps: str
+    def test_names_every_binding_and_step_by_qualified_name(
+        self, snapshot_plan: ExecutionPlan
     ) -> None:
-        result = snapshot_plan.snapshot()
-        assert expected in result[steps][0]["fn"]
+        assert snapshot_plan.snapshot() == {
+            "caller_binding": None,
+            "compute_steps": [{"fn": f"{_LOCAL}_normalize"}],
+            "exists_steps": [
+                {
+                    "against": "owner_id",
+                    "entity_type": f"{_LOCAL}Product",
+                    "name": "taken",
+                    "on_missing": "return_false",
+                    "source_kind": "param",
+                    "source_name": "user_id",
+                }
+            ],
+            "input_binding": {"command_type": f"{_LOCAL}CreateProductCmd", "name": "cmd"},
+            "load_steps": [
+                {
+                    "against": "id",
+                    "entity_type": f"{_LOCAL}Product",
+                    "lookup_kind": "by_id",
+                    "name": "product",
+                    "on_missing": "raise",
+                    "profile": "detail",
+                    "source_kind": "param",
+                    "source_name": "user_id",
+                }
+            ],
+            "param_bindings": [{"annotation": "builtins.int", "name": "user_id"}],
+            "rule_steps": [{"fn": f"{_LOCAL}_rule_step_fn"}],
+            "use_case": f"{_LOCAL}SimpleUseCase",
+        }
+
+    def test_keys_are_sorted(self, snapshot_plan: ExecutionPlan) -> None:
+        keys = list(snapshot_plan.snapshot())
+        assert keys == sorted(keys)
 
     def test_no_input_binding_is_none(self, snapshot_plan: ExecutionPlan) -> None:
         result = dataclasses.replace(snapshot_plan, input_binding=None).snapshot()
         assert result["input_binding"] is None
-
-    def test_deterministic_same_plan_same_output(self, snapshot_plan: ExecutionPlan) -> None:
-        first = snapshot_plan.snapshot()
-        second = dataclasses.replace(snapshot_plan).snapshot()
-        assert first == second
-
-    def test_keys_are_sorted(self, snapshot_plan: ExecutionPlan) -> None:
-        result = snapshot_plan.snapshot()
-        keys = list(result.keys())
-        assert keys == sorted(keys)
 
 
 # ---------------------------------------------------------------------------

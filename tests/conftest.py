@@ -8,7 +8,6 @@ import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime, tzinfo
-from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -363,29 +362,25 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     helpers to the end of the global test run.
     """
 
-    items.sort(key=_is_reload_contract_item)
+    reloads: dict[Path, bool] = {}
+
+    def reloads_modules(item: pytest.Item) -> bool:
+        path = Path(str(item.path))
+        if path not in reloads:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                text = ""
+            reloads[path] = any(
+                call in text
+                for call in ("importlib.reload(", "_reload_module(", "_reload_modules(")
+            )
+        return reloads[path]
+
+    items.sort(key=reloads_modules)
     for item in items:
         if item.get_closest_marker("live"):
             item.add_marker(pytest.mark.enable_socket)
-
-
-def _is_reload_contract_item(item: pytest.Item) -> bool:
-    path_obj = getattr(item, "path", None)
-    if isinstance(path_obj, Path):
-        return _file_has_reload_calls(path_obj)
-    fspath = getattr(item, "fspath", None)
-    if fspath is None:
-        return False
-    return _file_has_reload_calls(Path(str(fspath)))
-
-
-@lru_cache(maxsize=512)
-def _file_has_reload_calls(path: Path) -> bool:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return False
-    return "importlib.reload(" in text or "_reload_module(" in text or "_reload_modules(" in text
 
 
 @pytest.fixture
