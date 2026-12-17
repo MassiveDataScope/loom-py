@@ -4,6 +4,9 @@
 
 ## 💥 Breaking
 
+- **etl:** MongoDB and DynamoDB source limits must be integers when provided.
+  `FromMongo.limit(None)` and `FromDynamoDB.limit(None)` raise `TypeError`.
+
 - **identity:** Import `IdentityContext` in place of `Acting`. Replace
   `current_identity()` with `IdentityContext.current().effective`,
   `current_caller()` with `IdentityContext.current().caller`, and
@@ -177,6 +180,13 @@
   `AuditLog.shape_findings()` require an explicit schema. Omitting it
   raises `InvalidUse` with the message “the audit log's startup checks name
   their schema: build it with AuditLog.on(connection, schema=...)”.
+
+- **etl:** Direct `MongoSourceSpec` and `DynamoDBSourceSpec` construction
+  rejects zero and negative limits with `InvalidValue("limit must be >= 1")`.
+  MongoDB previously accepted PyMongo's zero (unlimited) and negative
+  (single batch) limits. DynamoDB now uses the same error text as the builders.
+
+- **etl:** The Polars minimum is now 1.44.1. The supported range is `>=1.44.1,<2.0`.
 
 - **authz:** Serial startup loads the first `loom.authz` entry once per project and
   supplies the validated policy to each `ElevableScope(scope, policy)` and
@@ -1898,6 +1908,16 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- **etl:** Parallel DynamoDB scans share one raw-row budget across segments
+  and cap each request's page size before reading. If segment startup fails,
+  the scan stops and joins the workers it already started.
+
+- **etl:** Steps reading from `FromMongo` or `FromDynamoDB` now get the correct rows
+  when they apply a Polars filter, including a step filter after a row limit
+  (`head(n).filter(...)`). The scan applies the filter to the requested raw rows
+  before selecting columns. A zero-row MongoDB scan request returns no rows
+  without opening a cursor.
 
 - **ai:** An A2A delegation returns the remote answer from message parts or
   completed task artifacts, including both text and data in order. A data

@@ -23,37 +23,11 @@ from loom.etl.io.sources._dynamodb import DynamoDBSourceReader, _ParallelSegment
 from loom.etl.io.sources._dynamodb_items import normalize_dynamo_item
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from tests.helpers.loggers import CapturedLog
+from tests.unit.etl.io.sources._doubles import FakeDynamoDBClient
 
 # ---------------------------------------------------------------------------
 # Fake boto3 dynamodb client
 # ---------------------------------------------------------------------------
-
-
-class _FakeDynamoDBClient:
-    """Fake low-level client — returns canned AttributeValue pages.
-
-    Honors ``Limit``, ``ExclusiveStartKey``, ``Segment``/``TotalSegments`` and
-    records every ``scan()`` kwargs.  It does not evaluate filter expressions.
-    """
-
-    def __init__(self, items: list[dict[str, Any]], page_delay_s: float = 0.0) -> None:
-        self._items = items
-        self._page_delay_s = page_delay_s
-        self.scan_calls: list[dict[str, Any]] = []
-
-    def scan(self, **kwargs: Any) -> dict[str, Any]:
-        self.scan_calls.append(dict(kwargs))
-        time.sleep(self._page_delay_s)
-        total = kwargs.get("TotalSegments")
-        items = self._items if total is None else self._items[kwargs["Segment"] :: total]
-        start_key = kwargs.get("ExclusiveStartKey")
-        start = start_key["__index__"] if start_key is not None else 0
-        limit = kwargs.get("Limit", len(items))
-        page = items[start : start + limit]
-        response: dict[str, Any] = {"Items": page}
-        if start + len(page) < len(items):
-            response["LastEvaluatedKey"] = {"__index__": start + len(page)}
-        return response
 
 
 class _FailingSegmentClient:
@@ -94,8 +68,8 @@ _ORDER_SCHEMA = (
 )
 
 
-def _reader(items: list[dict[str, Any]]) -> tuple[DynamoDBSourceReader, _FakeDynamoDBClient]:
-    client = _FakeDynamoDBClient(items)
+def _reader(items: list[dict[str, Any]]) -> tuple[DynamoDBSourceReader, FakeDynamoDBClient]:
+    client = FakeDynamoDBClient(items)
     return DynamoDBSourceReader(client), client
 
 
@@ -258,7 +232,7 @@ class TestPagination:
     def test_the_completed_read_logs_its_duration_in_milliseconds(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        reader = DynamoDBSourceReader(_FakeDynamoDBClient(_numbered_items(2), page_delay_s=0.01))
+        reader = DynamoDBSourceReader(FakeDynamoDBClient(_numbered_items(2), page_delay_s=0.01))
 
         reader.read(_spec(schema=_page_schema()), None).collect()
 

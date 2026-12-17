@@ -7,7 +7,11 @@ from typing import Any
 
 from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import AndExpr, ExprNode
-from loom.etl.declarative.source._specs import DynamoDBSourceSpec, ExtraFieldsMode
+from loom.etl.declarative.source._specs import (
+    DynamoDBSourceSpec,
+    ExtraFieldsMode,
+    validate_source_limit,
+)
 from loom.etl.schema._model import SchemaContract, resolve_schema
 from loom.etl.schema._schema import ColumnSchema
 
@@ -123,8 +127,7 @@ class FromDynamoDB:
 
     def limit(self, n: int) -> FromDynamoDB:
         """Limit the number of items returned — for dev/CI only."""
-        if n < 1:
-            raise InvalidValue("limit must be >= 1")
+        validate_source_limit(n)
         return self._clone(_limit=n)
 
     def consistent_read(self, enabled: bool = True) -> FromDynamoDB:  # noqa: FBT001, FBT002

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Iterator
+from itertools import islice
 from typing import Any
 
 import polars as pl
@@ -20,9 +22,11 @@ from loom.etl.io.sources._mongo_batch import (
     MongoBatchProcessor,
     align_to_schema,
     apply_declared_schema,
+    normalize_null_dtypes,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
 from loom.etl.io.sources._mongo_predicate import predicate_to_mongo
+from loom.etl.io.sources._scan_request import ScanRequest
 from loom.etl.io.sources._serialization import _serialization_stats
 from loom.etl.schema._schema import LoomDtype
 
@@ -86,7 +90,7 @@ class MongoSourceReader:
             n_rows: int | None,
             batch_size_hint: int | None,
         ) -> Any:
-            yield from _scan(
+            yield from self._scan(
                 collection,
                 filter_dict,
                 projection,
@@ -94,8 +98,7 @@ class MongoSourceReader:
                 batch_processor,
                 declared_schema,
                 registered_schema,
-                with_columns,
-                n_rows,
+                ScanRequest(with_columns, predicate, n_rows),
             )
 
         return register_io_source(
@@ -126,207 +129,136 @@ class MongoSourceReader:
             if spec.extra_fields_mode == ExtraFieldsMode.CAPTURE:
                 schema["_extra"] = pl.String()
             return schema
-        return _infer_schema_from_first_batch(
+        return self._infer_schema_from_first_batch(
             collection, filter_dict, projection, spec, batch_processor
         )
 
-
-def _normalize_null_dtypes(schema: dict[str, pl.DataType]) -> dict[str, pl.DataType]:
-    """Promote Null → String and List(Null) → List(String) in schemaless inference."""
-    result: dict[str, pl.DataType] = {}
-    for name, dtype in schema.items():
-        if dtype == pl.Null:
-            result[name] = pl.String()
-        elif dtype == pl.List(pl.Null):
-            result[name] = pl.List(pl.String())
-        else:
-            result[name] = dtype
-    return result
-
-
-def _infer_schema_from_first_batch(
-    collection: Any,
-    filter_dict: dict[str, Any],
-    projection: dict[str, Any] | None,
-    spec: Any,
-    batch_processor: BatchProcessorProtocol,
-) -> dict[str, pl.DataType]:
-    cursor = _open_cursor(collection, filter_dict, projection, spec, None)
-    inference_size = min(spec.batch_size, 1024)
-    docs: list[dict[str, Any]] = []
-    try:
-        for doc in cursor:
-            docs.append(normalize_bson_doc(doc, extended_json=spec.normalize_extended_json))
-            if len(docs) >= inference_size:
-                break
-    finally:
-        cursor.close()
-    if not docs:
+    def _infer_schema_from_first_batch(
+        self,
+        collection: Any,
+        filter_dict: dict[str, Any],
+        projection: dict[str, Any] | None,
+        spec: Any,
+        batch_processor: BatchProcessorProtocol,
+    ) -> dict[str, pl.DataType]:
+        cursor = self._open_cursor(collection, filter_dict, projection, spec.batch_size, spec.limit)
+        inference_size = min(spec.batch_size, 1024)
+        docs: list[dict[str, Any]] = []
+        try:
+            for doc in cursor:
+                docs.append(normalize_bson_doc(doc, extended_json=spec.normalize_extended_json))
+                if len(docs) >= inference_size:
+                    break
+        finally:
+            cursor.close()
+        if not docs:
+            _log.info(
+                EtlEvent.SOURCE_SCHEMA_INFERRED,
+                extra={EtlKey.TABLE: collection.name, EtlKey.ROWS: 0},
+            )
+            return {}
+        frame = batch_processor.build_frame(docs)
+        schema = normalize_null_dtypes(dict(zip(frame.columns, frame.dtypes, strict=True)))
         _log.info(
-            EtlEvent.SOURCE_SCHEMA_INFERRED, extra={EtlKey.TABLE: collection.name, EtlKey.ROWS: 0}
+            EtlEvent.SOURCE_SCHEMA_INFERRED,
+            extra={EtlKey.TABLE: collection.name, EtlKey.ROWS: len(docs)},
         )
-        return {}
-    frame = batch_processor.build_frame(docs)
-    schema = _normalize_null_dtypes(dict(zip(frame.columns, frame.dtypes, strict=True)))
-    _log.info(
-        EtlEvent.SOURCE_SCHEMA_INFERRED,
-        extra={EtlKey.TABLE: collection.name, EtlKey.ROWS: len(docs)},
-    )
-    return schema  # noqa: RET504
+        return schema  # noqa: RET504
 
-
-def _open_cursor(
-    collection: Any,
-    filter_dict: dict[str, Any],
-    projection: dict[str, Any] | None,
-    spec: Any,
-    n_rows: int | None,
-) -> Any:
-    cursor = collection.find(filter_dict, projection, batch_size=spec.batch_size)
-    effective_limit = spec.limit
-    if n_rows is not None:
-        effective_limit = min(effective_limit, n_rows) if effective_limit is not None else n_rows
-    if effective_limit is not None:
-        cursor = cursor.limit(effective_limit)
-    _log.info(
-        EtlEvent.SOURCE_QUERY_STARTED,
-        extra={
-            EtlKey.TABLE: collection.name,
-            EtlKey.COLUMNS: list(projection) if projection else None,
-        },
-    )
-    return cursor
-
-
-def _finalize_batch(
-    frame: pl.DataFrame,
-    declared_schema: dict[str, pl.DataType],
-    registered_schema: dict[str, pl.DataType],
-    extra_fields_mode: ExtraFieldsMode,
-    schema_name: str,
-    with_columns: list[str] | None,
-    n_rows: int | None,
-) -> pl.DataFrame:
-    if declared_schema:
-        frame = apply_declared_schema(frame, declared_schema, extra_fields_mode, schema_name)
-    else:
-        frame = align_to_schema(frame, registered_schema, table=schema_name)
-    if with_columns:
-        present = [c for c in with_columns if c in frame.columns]
-        frame = frame.select(present) if present else frame.head(0)
-    if n_rows is not None:
-        frame = frame.head(n_rows)
-    return frame
-
-
-def _scan(
-    collection: Any,
-    filter_dict: dict[str, Any],
-    projection: dict[str, Any] | None,
-    spec: Any,
-    batch_processor: BatchProcessorProtocol,
-    declared_schema: dict[str, pl.DataType],
-    registered_schema: dict[str, pl.DataType],
-    with_columns: list[str] | None,
-    n_rows: int | None,
-) -> Any:
-    schema_name = spec.collection
-    schema_overrides = declared_schema or registered_schema or None
-    remaining = n_rows
-    cursor = _open_cursor(collection, filter_dict, projection, spec, n_rows)
-    batch: list[dict[str, Any]] = []
-    batches_yielded = 0
-    total_rows = 0
-    started = time.perf_counter()
-    serialization_failures_mark = _serialization_stats.failures
-    try:
-        for doc in cursor:
-            batch.append(normalize_bson_doc(doc, extended_json=spec.normalize_extended_json))
-            if len(batch) >= spec.batch_size:
-                frame = batch_processor.build_frame(batch, schema_overrides=schema_overrides)
-                frame = _finalize_batch(
-                    frame,
-                    declared_schema,
-                    registered_schema,
-                    spec.extra_fields_mode,
-                    schema_name,
-                    with_columns,
-                    remaining,
-                )
-                if remaining is not None:
-                    remaining -= len(frame)
-                rows = len(frame)
-                total_rows += rows
-                batches_yielded += 1
-                _log_batch(
-                    collection.name,
-                    batches_yielded,
-                    rows,
-                    total_rows,
-                    elapsed_ms(started),
-                )
-                yield frame
-                batch = []
-                if remaining is not None and remaining <= 0:
-                    return
-        if batch:
-            frame = batch_processor.build_frame(batch, schema_overrides=schema_overrides)
-            frame = _finalize_batch(
-                frame,
-                declared_schema,
-                registered_schema,
-                spec.extra_fields_mode,
-                schema_name,
-                with_columns,
-                remaining,
-            )
-            rows = len(frame)
-            total_rows += rows
-            batches_yielded += 1
-            _log_batch(
-                collection.name,
-                batches_yielded,
-                rows,
-                total_rows,
-                elapsed_ms(started),
-            )
-            yield frame
-    finally:
-        cursor.close()
-        serialization_failures = _serialization_stats.failures - serialization_failures_mark
-        if serialization_failures:
-            _log.warning(
-                EtlEvent.SOURCE_READ_DEGRADED,
-                extra={
-                    EtlKey.TABLE: collection.name,
-                    EtlKey.SERIALIZATION_FAILURES: serialization_failures,
-                },
-            )
+    def _open_cursor(
+        self,
+        collection: Any,
+        filter_dict: dict[str, Any],
+        projection: dict[str, Any] | None,
+        batch_size: int,
+        budget: int | None,
+    ) -> Any:
+        cursor = collection.find(filter_dict, projection, batch_size=batch_size)
+        if budget is not None:
+            cursor = cursor.limit(budget)
         _log.info(
-            EtlEvent.SOURCE_READ_COMPLETED,
+            EtlEvent.SOURCE_QUERY_STARTED,
             extra={
                 EtlKey.TABLE: collection.name,
-                EtlKey.ROWS: total_rows,
-                EtlKey.BATCHES: batches_yielded,
-                EtlKey.SERIALIZATION_FAILURES: serialization_failures,
-                LogField.DURATION_MS: elapsed_ms(started),
+                EtlKey.COLUMNS: list(projection) if projection else None,
             },
         )
+        return cursor
 
-
-def _log_batch(
-    collection: str, batch_index: int, rows: int, total_rows: int, duration_ms: float
-) -> None:
-    payload: dict[str, object] = {
-        EtlKey.TABLE: collection,
-        EtlKey.BATCHES: batch_index,
-        EtlKey.ROWS: rows,
-        LogField.DURATION_MS: duration_ms,
-    }
-    if batch_index == 1:
-        _log.info(EtlEvent.SOURCE_BATCH_READ, extra=payload)
-    else:
-        _log.debug(EtlEvent.SOURCE_BATCH_READ, extra=payload)
+    def _scan(
+        self,
+        collection: Any,
+        filter_dict: dict[str, Any],
+        projection: dict[str, Any] | None,
+        spec: MongoSourceSpec,
+        batch_processor: BatchProcessorProtocol,
+        declared_schema: dict[str, pl.DataType],
+        registered_schema: dict[str, pl.DataType],
+        request: ScanRequest,
+    ) -> Iterator[pl.DataFrame]:
+        budget = request.row_budget(spec.limit)
+        schema_overrides = declared_schema or registered_schema or None
+        cursor = (
+            None
+            if budget == 0
+            else self._open_cursor(collection, filter_dict, projection, spec.batch_size, budget)
+        )
+        batches_yielded = 0
+        total_rows = 0
+        started = time.perf_counter()
+        serialization_failures_mark = _serialization_stats.failures
+        try:
+            documents = iter(() if cursor is None else cursor)
+            while True:
+                batch = [
+                    normalize_bson_doc(doc, extended_json=spec.normalize_extended_json)
+                    for doc in islice(documents, spec.batch_size)
+                ]
+                if not batch:
+                    return
+                rows = len(batch)
+                frame = batch_processor.build_frame(batch, schema_overrides=schema_overrides)
+                if declared_schema:
+                    frame = apply_declared_schema(
+                        frame, declared_schema, spec.extra_fields_mode, spec.collection
+                    )
+                else:
+                    frame = align_to_schema(frame, registered_schema, table=spec.collection)
+                total_rows += rows
+                batches_yielded += 1
+                _log.log(
+                    logging.INFO if batches_yielded == 1 else logging.DEBUG,
+                    EtlEvent.SOURCE_BATCH_READ,
+                    extra={
+                        EtlKey.TABLE: collection.name,
+                        EtlKey.BATCHES: batches_yielded,
+                        EtlKey.ROWS: rows,
+                        LogField.DURATION_MS: elapsed_ms(started),
+                    },
+                )
+                yield request.shape(frame)
+        finally:
+            if cursor is not None:
+                cursor.close()
+            serialization_failures = _serialization_stats.failures - serialization_failures_mark
+            if serialization_failures:
+                _log.warning(
+                    EtlEvent.SOURCE_READ_DEGRADED,
+                    extra={
+                        EtlKey.TABLE: collection.name,
+                        EtlKey.SERIALIZATION_FAILURES: serialization_failures,
+                    },
+                )
+            _log.info(
+                EtlEvent.SOURCE_READ_COMPLETED,
+                extra={
+                    EtlKey.TABLE: collection.name,
+                    EtlKey.ROWS: total_rows,
+                    EtlKey.BATCHES: batches_yielded,
+                    EtlKey.SERIALIZATION_FAILURES: serialization_failures,
+                    LogField.DURATION_MS: elapsed_ms(started),
+                },
+            )
 
 
 __all__ = ["FromMongo", "MongoSourceReader", "MongoSourceSpec", "SourceRef"]

@@ -24,13 +24,15 @@ from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.io.sources._mongo_batch import (
     MongoBatchProcessor,
-    _build_schema_plan,
-    _canonicalize_batch,
+    _CanonicalBatchPlan,
+    _CanonicalValuePlan,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
 from loom.etl.schema import resolve_schema
 from loom.etl.schema._schema import ColumnSchema, ListType, LoomDtype, StructField, StructType
+from loom.testing import make
 from tests.helpers.loggers import CapturedLog
+from tests.unit.etl.io.sources._doubles import FakeMongoClient, ObservedSchema
 
 
 def _logged_columns(caplog: pytest.LogCaptureFixture, event: EtlEvent) -> list[str]:
@@ -44,84 +46,6 @@ def _drifted_columns(caplog: pytest.LogCaptureFixture, drift: SchemaDrift) -> li
         if fields[EtlKey.DRIFT] == drift
         for name in fields[EtlKey.COLUMNS]
     ]
-
-
-# ---------------------------------------------------------------------------
-# Fake pymongo client stack
-# ---------------------------------------------------------------------------
-
-
-class _FakeCursor:
-    def __init__(self, docs: list[dict]) -> None:
-        self._docs = list(docs)
-        self.filter_used: dict = {}
-        self.projection_used: dict | None = None
-        self.batch_size_used: int | None = None
-        self._limit: int | None = None
-
-    def limit(self, n: int) -> _FakeCursor:
-        self._limit = n
-        return self
-
-    def close(self) -> None:
-        # no real connection to close in the fake cursor
-        pass
-
-    def __iter__(self):
-        docs = self._docs if self._limit is None else self._docs[: self._limit]
-        return iter(docs)
-
-
-class _FakeCollection:
-    def __init__(
-        self, docs: list[dict], name: str = "fake", database: object | None = None
-    ) -> None:
-        self._docs = docs
-        self._cursor: _FakeCursor | None = None
-        self.name = name
-        self.database = database
-
-    def find(
-        self,
-        filter: dict | None = None,
-        projection: dict | None = None,
-        batch_size: int = 100,
-    ) -> _FakeCursor:
-        cursor = _FakeCursor(self._docs)
-        cursor.filter_used = filter or {}
-        cursor.projection_used = projection
-        cursor.batch_size_used = batch_size
-        self._cursor = cursor
-        return cursor
-
-
-class _FakeDatabase:
-    def __init__(self, collections: dict[str, list[dict]], name: str = "fakedb") -> None:
-        self._cols = collections
-        self.collections: dict[str, _FakeCollection] = {}
-        self.name = name
-
-    def __getitem__(self, name: str) -> _FakeCollection:
-        if name not in self.collections:
-            self.collections[name] = _FakeCollection(
-                self._cols.get(name, []), name=name, database=self
-            )
-        return self.collections[name]
-
-
-class _FakeClient:
-    def __init__(self, dbs: dict[str, dict[str, list[dict]]]) -> None:
-        self._dbs = dbs
-        self.databases: dict[str, _FakeDatabase] = {}
-        self.closed = False
-
-    def __getitem__(self, db_name: str) -> _FakeDatabase:
-        if db_name not in self.databases:
-            self.databases[db_name] = _FakeDatabase(self._dbs.get(db_name, {}))
-        return self.databases[db_name]
-
-    def close(self) -> None:
-        self.closed = True
 
 
 # ---------------------------------------------------------------------------
@@ -190,8 +114,8 @@ _ORDER_SCHEMA = (
 
 def _reader(
     docs: list[dict], *, db: str = "app", collection: str = "orders"
-) -> tuple[MongoSourceReader, _FakeClient]:
-    client = _FakeClient({db: {collection: docs}})
+) -> tuple[MongoSourceReader, FakeMongoClient]:
+    client = FakeMongoClient({db: {collection: docs}})
     return MongoSourceReader(client, db), client
 
 
@@ -245,35 +169,35 @@ class TestCallArgs:
     def test_no_filter_passes_empty_dict(self) -> None:
         reader, client = _reader(_ORDERS)
         reader.read(_spec(filter=None), None)
-        cursor = client["app"]["orders"]._cursor
+        cursor = client["app"]["orders"].cursor
         assert cursor is not None
         assert cursor.filter_used == {}
 
     def test_filter_forwarded(self) -> None:
         reader, client = _reader(_ORDERS)
         reader.read(_spec(filter=col("status") == "active"), None)
-        cursor = client["app"]["orders"]._cursor
+        cursor = client["app"]["orders"].cursor
         assert cursor is not None
         assert cursor.filter_used == {"status": "active"}
 
     def test_projection_forwarded(self) -> None:
         reader, client = _reader(_ORDERS)
         reader.read(_spec(projection=("order_id", "status")), None)
-        cursor = client["app"]["orders"]._cursor
+        cursor = client["app"]["orders"].cursor
         assert cursor is not None
         assert cursor.projection_used == {"order_id": 1, "status": 1}
 
     def test_no_projection_passes_none(self) -> None:
         reader, client = _reader(_ORDERS)
         reader.read(_spec(projection=None), None)
-        cursor = client["app"]["orders"]._cursor
+        cursor = client["app"]["orders"].cursor
         assert cursor is not None
         assert cursor.projection_used is None
 
     def test_batch_size_forwarded(self) -> None:
         reader, client = _reader(_ORDERS)
         reader.read(_spec(batch_size=50), None)
-        cursor = client["app"]["orders"]._cursor
+        cursor = client["app"]["orders"].cursor
         assert cursor is not None
         assert cursor.batch_size_used == 50
 
@@ -663,7 +587,7 @@ class TestSchemaGuidedCoercion:
             }
         ]
 
-        _canonicalize_batch(batch, _build_schema_plan(declared))
+        _CanonicalBatchPlan.from_schema(declared).canonicalize(batch)
 
         assets = batch[0]["bundle"]["assets"]
         assert isinstance(assets, list)
@@ -1438,12 +1362,12 @@ class TestSchemaDrift:
 
 
 # ---------------------------------------------------------------------------
-# _value_risk_notes — scalar check regression
+# Value-plan risk notes
 # ---------------------------------------------------------------------------
 
 
 class TestValueRiskNotes:
-    """_value_risk_notes must not produce false positives for native Python types."""
+    """Check scalar diagnostics for native and convertible values."""
 
     @pytest.mark.parametrize(
         "value",
@@ -1453,31 +1377,16 @@ class TestValueRiskNotes:
         ],
     )
     def test_convertible_value_for_int64_has_no_note(self, value: object) -> None:
-        from loom.etl.io.sources._mongo_batch import (
-            _CanonicalValuePlan,
-            _value_risk_notes,
-        )
-
-        plan = _CanonicalValuePlan(kind="scalar", dtype=pl.Int64)
-        assert _value_risk_notes(value, plan, "$.id") == []
+        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Int64)
+        assert plan.risk_notes(value, "$.id") == []
 
     def test_float_for_float64_no_false_positive(self) -> None:
-        from loom.etl.io.sources._mongo_batch import (
-            _CanonicalValuePlan,
-            _value_risk_notes,
-        )
-
-        plan = _CanonicalValuePlan(kind="scalar", dtype=pl.Float64)
-        assert _value_risk_notes(3.14, plan, "$.price") == []
+        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Float64)
+        assert plan.risk_notes(3.14, "$.price") == []
 
     def test_unconvertible_str_for_int64_emits_note(self) -> None:
-        from loom.etl.io.sources._mongo_batch import (
-            _CanonicalValuePlan,
-            _value_risk_notes,
-        )
-
-        plan = _CanonicalValuePlan(kind="scalar", dtype=pl.Int64)
-        notes = _value_risk_notes("not-a-number", plan, "$.id")
+        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Int64)
+        notes = plan.risk_notes("not-a-number", "$.id")
         assert len(notes) == 1
         assert "unconvertible str" in notes[0]
 
@@ -1490,23 +1399,13 @@ class TestPhase2Improvements:
     # ------------------------------------------------------------------
 
     def test_log_risky_rows_plan_built_once(self) -> None:
-        """_build_schema_plan must be called exactly once regardless of batch size."""
-        from unittest.mock import patch
-
-        from loom.etl.io.sources._mongo_batch import _log_risky_rows
-
-        schema: dict[str, pl.DataType] = {"x": pl.Int64}
+        schema = ObservedSchema({"x": pl.Int64})
+        processor = MongoBatchProcessor(schema_str_fields=frozenset(), declared_schema=schema)
         batch = [{"x": "not-a-number"}] * 50
 
-        with patch(
-            "loom.etl.io.sources._mongo_batch._build_schema_plan",
-            wraps=__import__(
-                "loom.etl.io.sources._mongo_batch", fromlist=["_build_schema_plan"]
-            )._build_schema_plan,
-        ) as mock_plan:
-            _log_risky_rows(batch, schema)
+        processor.build_frame(batch)
 
-        mock_plan.assert_called_once_with(schema)
+        assert schema.plan_reads == 1
 
     # ------------------------------------------------------------------
     # T11 — _classify_batch_keys detects both conflict types in one pass
@@ -1592,26 +1491,24 @@ class TestPhase2Improvements:
         assert isinstance(_FakeProcessor(), BatchProcessorProtocol)
 
     # ------------------------------------------------------------------
-    # T15 — _canonicalize_batch takes plan directly (no schema_overrides)
+    # T15 — Canonicalization uses the compiled plan
     # ------------------------------------------------------------------
 
     def test_canonicalize_batch_uses_plan_directly(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _canonicalize_batch, _CanonicalValuePlan
-
-        plan = {"x": _CanonicalValuePlan(kind="scalar", dtype=pl.Int64)}
+        plan = _CanonicalBatchPlan.from_schema({"x": pl.Int64})
         batch = [{"x": "42", "y": "untouched"}]
-        _canonicalize_batch(batch, plan)
+        plan.canonicalize(batch)
 
         assert batch[0]["x"] == 42
         assert batch[0]["y"] == "untouched"
 
     def test_canonicalize_batch_empty_plan_returns_batch_unchanged(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _canonicalize_batch
-
+        plan = make(_CanonicalBatchPlan, fields={})
         batch = [{"x": "hello"}]
-        original = [dict(d) for d in batch]
-        _canonicalize_batch(batch, {})
-        assert batch == original
+
+        plan.canonicalize(batch)
+
+        assert batch == [{"x": "hello"}]
 
 
 # ---------------------------------------------------------------------------

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 import polars as pl
+from polars.datatypes import DataTypeClass
 
 from loom.core.errors import InvalidValue
 from loom.etl.declarative.source._specs import ExtraFieldsMode
@@ -243,94 +244,6 @@ def _summarize_nested_shapes(
     return lines
 
 
-def _scalar_risk_notes(value: Any, plan: _CanonicalValuePlan, path: str) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, (dict, list)):
-        return [f"{path}: expected scalar got {type(value).__name__}"]
-    if isinstance(value, str):
-        coerced = _coerce_string_to_dtype(value, plan.dtype)
-        if isinstance(coerced, str) and plan.dtype not in (None, pl.String):
-            return [f"{path}: unconvertible str for {plan.dtype}"]
-    return []
-
-
-def _list_risk_notes(value: Any, plan: _CanonicalValuePlan, path: str) -> list[str]:
-    if not isinstance(value, list):
-        return [f"{path}: expected list got {type(value).__name__}"]
-    if plan.inner is None:
-        return []
-    notes: list[str] = []
-    for idx, item in enumerate(value[:5]):
-        notes.extend(_value_risk_notes(item, plan.inner, f"{path}[{idx}]"))
-    return notes
-
-
-def _struct_risk_notes(value: Any, plan: _CanonicalValuePlan, path: str) -> list[str]:
-    if not isinstance(value, dict):
-        return [f"{path}: expected struct got {type(value).__name__}"]
-    expected = {field.name for field in plan.fields}
-    notes: list[str] = []
-    extra = [key for key in value if key not in expected]
-    if extra:
-        notes.append(f"{path}: extra key(s) {sorted(extra)!r}")
-    for field in plan.fields:
-        if field.name in value:
-            notes.extend(_value_risk_notes(value[field.name], field.plan, f"{path}.{field.name}"))
-    return notes
-
-
-def _value_risk_notes(value: Any, plan: _CanonicalValuePlan, path: str) -> list[str]:
-    if value is None:
-        return []
-    if plan.kind == "scalar":
-        return _scalar_risk_notes(value, plan, path)
-    if plan.kind == "list":
-        return _list_risk_notes(value, plan, path)
-    if plan.kind == "struct":
-        return _struct_risk_notes(value, plan, path)
-    return []
-
-
-def _row_risk_notes(
-    doc: dict[str, Any], compiled_plan: dict[str, _CanonicalValuePlan]
-) -> list[str]:
-    notes: list[str] = []
-    declared = set(compiled_plan)
-    for key, value in doc.items():
-        if key not in declared:
-            if isinstance(value, (dict, list)):
-                notes.append(f"$.{key}: undeclared complex {type(value).__name__}")
-            continue
-        notes.extend(_value_risk_notes(value, compiled_plan[key], f"$.{key}"))
-    return notes
-
-
-def _log_risky_rows(
-    batch: list[dict[str, Any]],
-    schema_overrides: dict[str, pl.DataType] | None,
-    table: str | None = None,
-) -> None:
-    if not batch or not schema_overrides:
-        return
-    compiled_plan = _build_schema_plan(schema_overrides)
-    reported = 0
-    for doc in batch:
-        notes = _row_risk_notes(doc, compiled_plan)
-        if not notes:
-            continue
-        reported += 1
-        _log.warning(
-            EtlEvent.SOURCE_ROW_FLAGGED,
-            extra={
-                EtlKey.TABLE: table,
-                EtlKey.ISSUES: notes[:_MAX_RISKY_NOTES_PER_ROW],
-            },
-        )
-        if reported >= _MAX_RISKY_ROWS_REPORTED:
-            break
-
-
 @dataclass(frozen=True, slots=True)
 class _CanonicalFieldPlan:
     name: str
@@ -340,23 +253,118 @@ class _CanonicalFieldPlan:
 @dataclass(frozen=True, slots=True)
 class _CanonicalValuePlan:
     kind: str
-    dtype: pl.DataType | None = None
+    dtype: pl.DataType | DataTypeClass | None = None
     fields: tuple[_CanonicalFieldPlan, ...] = ()
     inner: _CanonicalValuePlan | None = None
 
+    @classmethod
+    def from_dtype(cls, dtype: pl.DataType | DataTypeClass) -> _CanonicalValuePlan:
+        if isinstance(dtype, pl.Struct):
+            return cls(
+                kind="struct",
+                fields=tuple(
+                    _CanonicalFieldPlan(name=field.name, plan=cls.from_dtype(field.dtype))
+                    for field in dtype.fields
+                ),
+            )
+        if isinstance(dtype, (pl.List, pl.Array)):
+            return cls(kind="list", inner=cls.from_dtype(dtype.inner))
+        return cls(kind="scalar", dtype=dtype)
 
-def _plan_from_dtype(dtype: pl.DataType) -> _CanonicalValuePlan:
-    if isinstance(dtype, pl.Struct):
-        return _CanonicalValuePlan(
-            kind="struct",
-            fields=tuple(
-                _CanonicalFieldPlan(name=field.name, plan=_plan_from_dtype(field.dtype))  # type: ignore[arg-type]
-                for field in dtype.fields
-            ),
-        )
-    if isinstance(dtype, (pl.List, pl.Array)):
-        return _CanonicalValuePlan(kind="list", inner=_plan_from_dtype(dtype.inner))  # type: ignore[arg-type]
-    return _CanonicalValuePlan(kind="scalar", dtype=dtype)
+    def _scalar_risk_notes(self, value: Any, path: str) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, (dict, list)):
+            return [f"{path}: expected scalar got {type(value).__name__}"]
+        if isinstance(value, str):
+            coerced = _coerce_string_to_dtype(value, self.dtype)
+            if isinstance(coerced, str) and self.dtype not in (None, pl.String):
+                return [f"{path}: unconvertible str for {self.dtype}"]
+        return []
+
+    def _list_risk_notes(self, value: Any, path: str) -> list[str]:
+        if not isinstance(value, list):
+            return [f"{path}: expected list got {type(value).__name__}"]
+        if self.inner is None:
+            return []
+        notes: list[str] = []
+        for idx, item in enumerate(value[:5]):
+            notes.extend(self.inner.risk_notes(item, f"{path}[{idx}]"))
+        return notes
+
+    def _struct_risk_notes(self, value: Any, path: str) -> list[str]:
+        if not isinstance(value, dict):
+            return [f"{path}: expected struct got {type(value).__name__}"]
+        expected = {field.name for field in self.fields}
+        notes: list[str] = []
+        extra = [key for key in value if key not in expected]
+        if extra:
+            notes.append(f"{path}: extra key(s) {sorted(extra)!r}")
+        for field in self.fields:
+            if field.name in value:
+                notes.extend(field.plan.risk_notes(value[field.name], f"{path}.{field.name}"))
+        return notes
+
+    def risk_notes(self, value: Any, path: str) -> list[str]:
+        if value is None:
+            return []
+        if self.kind == "scalar":
+            return self._scalar_risk_notes(value, path)
+        if self.kind == "list":
+            return self._list_risk_notes(value, path)
+        if self.kind == "struct":
+            return self._struct_risk_notes(value, path)
+        return []
+
+    def _coerce_struct_fields(self, value: dict[str, Any]) -> dict[str, Any]:
+        declared = {f.name for f in self.fields}
+        extra = sorted(k for k in value if k not in declared)
+        if extra:
+            _log.warning(EtlEvent.SOURCE_SUBFIELDS_DROPPED, extra={EtlKey.COLUMNS: extra})
+        return {f.name: f.plan.canonicalize(value.get(f.name)) for f in self.fields}
+
+    def canonicalize(self, value: Any) -> Any:
+        if self.kind == "scalar":
+            return _coerce_string_to_dtype(value, self.dtype)
+        if value is None:
+            return None
+        if self.kind == "list":
+            if not isinstance(value, list):
+                return None
+            if self.inner is None:
+                return value
+            return [self.inner.canonicalize(item) for item in value]
+        if self.kind == "struct":
+            return self._coerce_struct_fields(value) if isinstance(value, dict) else None
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class _CanonicalBatchPlan:
+    fields: dict[str, _CanonicalValuePlan]
+
+    @classmethod
+    def from_schema(cls, schema: dict[str, pl.DataType]) -> _CanonicalBatchPlan:
+        return cls({name: _CanonicalValuePlan.from_dtype(dtype) for name, dtype in schema.items()})
+
+    def canonicalize(self, batch: list[dict[str, Any]]) -> None:
+        if not batch or not self.fields:
+            return
+        for doc in batch:
+            for field_name, field_plan in self.fields.items():
+                if field_name in doc:
+                    doc[field_name] = field_plan.canonicalize(doc[field_name])
+
+    def row_risk_notes(self, doc: dict[str, Any]) -> list[str]:
+        notes: list[str] = []
+        declared = set(self.fields)
+        for key, value in doc.items():
+            if key not in declared:
+                if isinstance(value, (dict, list)):
+                    notes.append(f"$.{key}: undeclared complex {type(value).__name__}")
+                continue
+            notes.extend(self.fields[key].risk_notes(value, f"$.{key}"))
+        return notes
 
 
 _INT_DTYPES = frozenset(
@@ -409,7 +417,7 @@ def _coerce_temporal_string(text: str, original: str, dtype: pl.DataType) -> Any
     return original
 
 
-def _coerce_string_to_dtype(value: Any, dtype: pl.DataType | None) -> Any:
+def _coerce_string_to_dtype(value: Any, dtype: pl.DataType | DataTypeClass | None) -> Any:
     """Coerce a str value to the target Polars dtype. Non-str values are returned unchanged."""
     if value is None or dtype is None:
         return value
@@ -431,10 +439,6 @@ def _coerce_string_to_dtype(value: Any, dtype: pl.DataType | None) -> Any:
     return value
 
 
-def _build_schema_plan(schema_overrides: dict[str, pl.DataType]) -> dict[str, _CanonicalValuePlan]:
-    return {name: _plan_from_dtype(dtype) for name, dtype in schema_overrides.items()}
-
-
 def _declared_complex_fields(schema_overrides: dict[str, pl.DataType] | None) -> frozenset[str]:
     """Return the names of fields explicitly declared as Struct, List, or Array.
 
@@ -449,46 +453,6 @@ def _declared_complex_fields(schema_overrides: dict[str, pl.DataType] | None) ->
         for name, dtype in schema_overrides.items()
         if isinstance(dtype, (pl.Struct, pl.List, pl.Array))
     )
-
-
-def _coerce_list_items(value: list[Any], inner: _CanonicalValuePlan) -> list[Any]:
-    return [_canonicalize_value(item, inner) for item in value]
-
-
-def _coerce_struct_fields(
-    value: dict[str, Any], fields: tuple[_CanonicalFieldPlan, ...]
-) -> dict[str, Any]:
-    declared = {f.name for f in fields}
-    extra = sorted(k for k in value if k not in declared)
-    if extra:
-        _log.warning(EtlEvent.SOURCE_SUBFIELDS_DROPPED, extra={EtlKey.COLUMNS: extra})
-    return {f.name: _canonicalize_value(value.get(f.name), f.plan) for f in fields}
-
-
-def _canonicalize_value(value: Any, plan: _CanonicalValuePlan) -> Any:
-    if plan.kind == "scalar":
-        return _coerce_string_to_dtype(value, plan.dtype)
-    if value is None:
-        return None
-    if plan.kind == "list":
-        if not isinstance(value, list):
-            return None
-        return value if plan.inner is None else _coerce_list_items(value, plan.inner)
-    if plan.kind == "struct":
-        return _coerce_struct_fields(value, plan.fields) if isinstance(value, dict) else None
-    return value
-
-
-def _canonicalize_batch(
-    batch: list[dict[str, Any]],
-    plan: dict[str, _CanonicalValuePlan],
-) -> None:
-    if not batch or not plan:
-        return
-    for doc in batch:
-        for field_name, field_plan in plan.items():
-            if field_name in doc:
-                doc[field_name] = _canonicalize_value(doc[field_name], field_plan)
 
 
 def _apply_series_override(
@@ -528,6 +492,19 @@ def _build_frame_fallback(
             s = _apply_series_override(s, k, cols[k], override)
         series_list.append(s)
     return pl.DataFrame(series_list)
+
+
+def normalize_null_dtypes(schema: dict[str, pl.DataType]) -> dict[str, pl.DataType]:
+    """Promote Null → String and List(Null) → List(String) in schemaless inference."""
+    result: dict[str, pl.DataType] = {}
+    for name, dtype in schema.items():
+        if dtype == pl.Null:
+            result[name] = pl.String()
+        elif dtype == pl.List(pl.Null):
+            result[name] = pl.List(pl.String())
+        else:
+            result[name] = dtype
+    return result
 
 
 def align_to_schema(
@@ -658,7 +635,7 @@ class MongoBatchProcessor:
         self._declared_schema = declared_schema
         self._table = table
         self._str_coercion_warned = False
-        self._canonical_plan: dict[str, _CanonicalValuePlan] | None = None
+        self._canonical_plan: _CanonicalBatchPlan | None = None
         self._observed_fields: frozenset[str] | None = None
 
     def _check_schema_drift(self, batch: list[dict[str, Any]]) -> None:
@@ -708,10 +685,30 @@ class MongoBatchProcessor:
             _serialize_conflicted(batch, to_serialize)
         if schema_overrides:
             if self._canonical_plan is None:
-                self._canonical_plan = _build_schema_plan(schema_overrides)
-            _canonicalize_batch(batch, self._canonical_plan)
-        _log_risky_rows(batch, self._declared_schema, self._table)
+                self._canonical_plan = _CanonicalBatchPlan.from_schema(schema_overrides)
+            self._canonical_plan.canonicalize(batch)
+        self._log_risky_rows(batch)
         return self._to_dataframe(batch, schema_overrides)
+
+    def _log_risky_rows(self, batch: list[dict[str, Any]]) -> None:
+        if not batch or not self._declared_schema:
+            return
+        compiled_plan = _CanonicalBatchPlan.from_schema(self._declared_schema)
+        reported = 0
+        for doc in batch:
+            notes = compiled_plan.row_risk_notes(doc)
+            if not notes:
+                continue
+            reported += 1
+            _log.warning(
+                EtlEvent.SOURCE_ROW_FLAGGED,
+                extra={
+                    EtlKey.TABLE: self._table,
+                    EtlKey.ISSUES: notes[:_MAX_RISKY_NOTES_PER_ROW],
+                },
+            )
+            if reported >= _MAX_RISKY_ROWS_REPORTED:
+                break
 
     def _scan_batch(
         self,

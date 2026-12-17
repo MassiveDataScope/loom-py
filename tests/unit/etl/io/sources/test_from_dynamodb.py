@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import AndExpr, EqExpr, InExpr
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.source import ExtraFieldsMode, FromDynamoDB, SourceRef
@@ -274,9 +275,10 @@ class TestDynamoDbSourceSpecValidation:
         with pytest.raises(ValueError, match="total_segments"):
             DynamoDBSourceSpec(alias="orders", table="orders", total_segments=1)
 
-    def test_limit_below_one_raises(self) -> None:
-        with pytest.raises(ValueError, match="limit"):
-            DynamoDBSourceSpec(alias="orders", table="orders", limit=0)
+    @pytest.mark.parametrize("limit", [0, -1], ids=["zero", "negative"])
+    def test_limit_below_one_raises(self, limit: int) -> None:
+        with pytest.raises(InvalidValue, match=r"^limit must be >= 1$"):
+            DynamoDBSourceSpec(alias="orders", table="orders", limit=limit)
 
 
 # ---------------------------------------------------------------------------
