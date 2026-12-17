@@ -50,13 +50,12 @@ from celery.signals import (  # type: ignore[import-untyped]
     worker_shutdown,
 )
 
-from loom.celery.config import CeleryConfig, CeleryRuntimeConfig
+from loom.celery.config import CeleryConfig, create_celery_app
 from loom.celery.event import CeleryEvent
 from loom.celery.runner import (
     REDELIVERY,
     _CeleryProcessBridge,
-    _make_callback_task,
-    _make_job_task,
+    _WorkerTasks,
 )
 from loom.composition import (
     Application,
@@ -66,10 +65,8 @@ from loom.composition import (
     Project,
     Recipe,
 )
-from loom.core.async_bridge import build_backend_options
 from loom.core.checks import CheckScope
 from loom.core.config import ConfigError, ConfigSection
-from loom.core.job.callback import CallbackOutcome
 from loom.core.job.event import JobEvent, JobKey
 from loom.core.log_names import LogField
 from loom.core.logger import LogRuntime
@@ -80,7 +77,6 @@ from loom.rest.discovery import RestRoutes
 if TYPE_CHECKING:
     from loom.core.engine.execution_observer import ExecutionObserver
     from loom.core.job.job import Job
-    from loom.core.job.service import JobService
 
 _log = logging.getLogger(__name__)
 
@@ -280,6 +276,8 @@ class CeleryRuntime:
         execution_observer: Observer of use-case and job events, or ``None``.
     """
 
+    _process_bridge_type = _CeleryProcessBridge
+
     def __init__(
         self,
         *,
@@ -332,52 +330,6 @@ class CeleryRuntime:
             connection_only=not components.models,
         )
 
-    @staticmethod
-    def _build_process_bridge(
-        runtime_cfg: CeleryRuntimeConfig, jobs: JobService
-    ) -> _CeleryProcessBridge:
-        """Build the per-process bridge used by Celery worker tasks, waiting eagerly on *jobs*."""
-        return _CeleryProcessBridge(
-            backend=runtime_cfg.backend,
-            backend_options=build_backend_options(runtime_cfg.backend, runtime_cfg.use_uvloop),
-            shutdown_timeout_ms=runtime_cfg.shutdown_timeout_ms,
-            jobs=jobs,
-        )
-
-    @staticmethod
-    def _register_tasks(
-        celery_app: Celery,
-        declared: _Declared,
-        application: Application,
-        process_bridge: _CeleryProcessBridge,
-    ) -> None:
-        """Register one task per job and one per callback class and outcome."""
-        kernel, observability = application.kernel, application.observability
-        if declared.jobs:
-            policies = application.job_settings.describe_retries(REDELIVERY, declared.jobs)
-            _log.info(JobEvent.RETRY_POLICIES_DESCRIBED, extra={JobKey.RETRY_POLICIES: policies})
-        for job_type in declared.jobs:
-            _make_job_task(
-                celery_app,
-                job_type,
-                kernel.factory,
-                kernel.executor,
-                process_bridge,
-                kernel.execution_observer,
-                observability=observability,
-                settings=application.job_settings,
-            )
-        for callback_type in application.discovered.callbacks:
-            for outcome in CallbackOutcome:
-                _make_callback_task(
-                    celery_app,
-                    callback_type,
-                    outcome,
-                    kernel.factory,
-                    process_bridge,
-                    observability=observability,
-                )
-
     def mount(self, application: Application) -> Celery:
         """Register the tasks and connect the lifecycle signals.
 
@@ -390,9 +342,16 @@ class CeleryRuntime:
             )
         declared = self._declared
 
-        process_bridge = self._build_process_bridge(declared.celery.runtime, application.jobs)
-        celery_app = declared.celery._create_app()
-        self._register_tasks(celery_app, declared, application, process_bridge)
+        process_bridge = self._process_bridge_type.from_config(
+            declared.celery.runtime, application.jobs
+        )
+        celery_app = create_celery_app(declared.celery)
+        if declared.jobs:
+            policies = application.job_settings.describe_retries(REDELIVERY, declared.jobs)
+            _log.info(JobEvent.RETRY_POLICIES_DESCRIBED, extra={JobKey.RETRY_POLICIES: policies})
+        _WorkerTasks.for_application(celery_app, application, process_bridge).register_all(
+            declared.jobs, application.discovered.callbacks
+        )
         _WorkerLifecycle(application, process_bridge).connect_signals()
         return celery_app
 

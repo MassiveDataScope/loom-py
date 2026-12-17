@@ -40,7 +40,6 @@ from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
 from loom.core.projection.loaders import resolve_model_reference
-from loom.core.stores.catalog import store_of
 from loom.core.stores.repository import (
     FilterParams,
     MutationEvent,
@@ -374,7 +373,7 @@ class CachedRepository(
                 f"{type(repository).__qualname__} cannot be wrapped in CachedRepository: "
                 "it has no model, so the store its invalidations depend on is unknown"
             )
-        self._store = store_of(model)
+        self._store = ModelDeclaration(model).store
         self._repository = repository
         self._config = config
         self._cache = cache
@@ -867,14 +866,16 @@ class CachedRepository(
             scope = self.cache_scope()
             key, ttl = await self._custom_cache_entry(method_name, metadata, args, kwargs, scope)
             cached_payload = await self._cache.get_value(key)
-            if cached_payload is not None:
-                decoded = self._decode_cached_result(codec, method_name, key, cached_payload)
-                if decoded is not _UNDECODABLE:
-                    self._log.debug(
-                        CacheEvent.ENTRY_HIT,
-                        extra={CacheKey.KEY: key, CacheKey.FUNCTION: method_name},
-                    )
-                    return decoded
+            if (
+                cached_payload is not None
+                and (decoded := self._decode_cached_result(codec, method_name, key, cached_payload))
+                is not _UNDECODABLE
+            ):
+                self._log.debug(
+                    CacheEvent.ENTRY_HIT,
+                    extra={CacheKey.KEY: key, CacheKey.FUNCTION: method_name},
+                )
+                return decoded
 
             self._log.debug(
                 CacheEvent.ENTRY_MISSED, extra={CacheKey.KEY: key, CacheKey.FUNCTION: method_name}

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from loom.stores.sqlalchemy.rls.integrity import Problem
 
 Acl = dict[str, dict[str, set[str]]]
 
@@ -16,6 +20,16 @@ class Finding:
     check: str
     expected: str
     actual: str
+
+    @classmethod
+    def from_problem(cls, problem: Problem, *, table: str | None = None) -> Finding:
+        """Include the problem's subject in both sides of the comparison."""
+        return cls(
+            table,
+            problem.check,
+            f"{problem.subject}: {problem.expected}",
+            f"{problem.subject}: {problem.actual}",
+        )
 
 
 def diff(

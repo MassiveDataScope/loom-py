@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterator
 from importlib.metadata import EntryPoints, entry_points
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import polars as pl
 import prefect
@@ -17,20 +18,26 @@ import pytest
 from deltalake import write_deltalake
 from prefect import Flow
 from prefect.context import FlowRunContext
+from prefect.runtime import flow_run as prefect_flow_run
 from prefect.settings import PREFECT_LOGGING_TO_API_ENABLED, temporary_settings
 
 from loom.core.plugins import entrypoints as entrypoints_module
 from loom.prefect import backfill_flow, deploy_flow, etl_flow
+from loom.prefect.flow import _backfill_body, _body, _maintenance, _params
 from loom.prefect.manifest import RunManifest
 from loom.prefect.notify import NotifyEvent
 from loom.testing import make
 from tests.helpers.aws import OTHER_REGION, moto_client
 from tests.unit.prefect.doubles import (
+    PREFECT_SLOT,
+    RUN_ID,
     SNS_TOPIC_ARN,
     AcmeFlowSourceRecorder,
+    AcmePrefectClient,
     AcmeSampleParams,
     AcmeWindowPipeline,
     AcmeWindowStagingProcess,
+    MagicMock,
 )
 
 
@@ -291,3 +298,78 @@ class _SnsTopic:
 def sns_topic(mocked_aws: None) -> _SnsTopic:
     """Capture SNS messages through a subscribing queue."""
     return _SnsTopic()
+
+
+@pytest.fixture
+def maintenance_config(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    loader = MagicMock()
+    loader.return_value.parse_sections.return_value = MagicMock(), MagicMock()
+    monkeypatch.setattr(_maintenance.ETLConfig, "from_yaml", loader)
+    return loader
+
+
+@pytest.fixture
+def from_yaml(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    recorder = MagicMock()
+    # Runs each process inline: a real Prefect task outside a flow run
+    # starts a temporary API server.
+    monkeypatch.setattr(prefect, "task", lambda **_kwargs: lambda fn: fn)
+    for module in (_body, _backfill_body):
+        monkeypatch.setattr(module.ETLRunner, "from_yaml", recorder)
+        monkeypatch.setattr(module, "build_observers", lambda *a, **k: [])
+        monkeypatch.setattr(module, "prefect_flow_run_id", lambda: None)
+    return recorder
+
+
+@pytest.fixture
+def events() -> list[str]:
+    return []
+
+
+@pytest.fixture
+def in_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(prefect_flow_run.FIELDS, "id", lambda: str(RUN_ID))
+    monkeypatch.setitem(prefect_flow_run.FIELDS, "scheduled_start_time", lambda: PREFECT_SLOT)
+
+
+@pytest.fixture
+def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The parameters the Prefect API holds for the current run."""
+    parameters: dict[str, Any] = {}
+    ctx = SimpleNamespace(flow_run=SimpleNamespace(id=RUN_ID, parameters=parameters))
+    monkeypatch.setattr(_params, "FlowRunContext", SimpleNamespace(get=lambda: ctx))
+    return parameters
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch, events: list[str]) -> AcmePrefectClient:
+    fake = AcmePrefectClient(events)
+    monkeypatch.setattr(_params, "get_client", fake)
+    return fake
+
+
+@pytest.fixture
+def invoked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, Any]]:
+    """Captures ``(params, ctx)`` of every runner invocation of ``etl_flow``."""
+    calls: list[tuple[Any, Any]] = []
+    monkeypatch.setattr(
+        _body.EtlFlowBody,
+        "_invoke_runner",
+        lambda _self, _path, params, _pending, ctx, *_rest, **_kw: calls.append((params, ctx)),
+    )
+    monkeypatch.setattr(_body, "build_observers", lambda *a, **k: [])
+    return calls
+
+
+@pytest.fixture
+def run_etl(tmp_path: Path, stored: dict[str, Any]) -> Callable[..., None]:
+    from tests.unit.prefect.test_run_params import _etl
+
+    flow = _etl(tmp_path)
+
+    def run(run_date: str = "${yesterday}", updated_at_to: str = "${now}", **params: Any) -> None:
+        stored.clear()
+        stored.update(run_date=run_date, updated_at_to=updated_at_to, **params)
+        flow.fn(**stored)
+
+    return run

@@ -65,8 +65,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.config.event import ConfigEvent, ConfigKey
 from loom.core.config.keys import INTERPOLATION, ConfigSection
 from loom.core.config.loader import config_strings, load_config
-from loom.core.config.retired import reject_retired_sections
-from loom.core.environment import Environment, override_variables, resolve_environment
+from loom.core.environment import Environment, override_variables
 from loom.core.environment_variables import OVERRIDE_PREFIX
 
 if TYPE_CHECKING:
@@ -150,7 +149,7 @@ def load_application_config(
         resolvers: Resolvers for ``${name:key}`` placeholders.
         keyed_collections: Dotted paths of the collections merged by key.
         environment: Environment deciding which keys an override may set,
-            resolved like :func:`~loom.core.environment.resolve_environment`
+            resolved like :meth:`~loom.core.environment.Environment.resolve`
             when ``None``.
 
     Returns:
@@ -170,9 +169,9 @@ def load_application_config(
             ``stores`` replacement.
     """
     config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
-    resolved = resolve_environment(environment)
+    resolved = Environment.resolve(environment)
     context = ConfigContext(_apply_overrides(config, override_variables(), resolved))
-    reject_retired_sections(context)
+    context.reject_retired_sections()
     return context
 
 

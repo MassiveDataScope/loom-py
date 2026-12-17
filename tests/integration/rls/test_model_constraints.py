@@ -102,14 +102,13 @@ class TestModelConstraints:
     async def test_create_schema_names_and_enforces_the_declared_constraints(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        from loom.stores.sqlalchemy.rls import verify
 
         database = await scoped_database(rosters.SCHEMA)
         application = application_for(rosters, database, tmp_path)
 
         await application.create_tables(database.migrator)
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
         assert report.ok, report.findings
         constraints = (
             "SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint "

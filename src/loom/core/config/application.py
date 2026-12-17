@@ -22,9 +22,7 @@ from loom.core.config.overrides import load_application_config
 from loom.core.config.resolver import ConfigResolver
 from loom.core.environment import (
     Environment,
-    config_source_paths,
     resolve_config_dir,
-    resolve_environment,
 )
 from loom.core.locator import DEFAULT_CODE_PATH
 
@@ -120,7 +118,7 @@ class LoadedConfig:
         Args:
             *sources: Configuration files, cloud URIs or directories, in merge order.
             environment: Environment picking the overlays, resolved like
-                :func:`~loom.core.environment.resolve_environment` when ``None``.
+                :meth:`~loom.core.environment.Environment.resolve` when ``None``.
             resolvers: Resolvers for ``${name:key}`` placeholders, registered as
                 given; loom's entry points pass the built-in ones.
             keyed_collections: Dotted paths of the collections merged by key.
@@ -129,11 +127,11 @@ class LoadedConfig:
             ConfigError: When a source is missing, a directory has no
                 ``base.yaml`` or the configuration is invalid.
         """
-        resolved = resolve_environment(environment)
+        resolved = Environment.resolve(environment)
         files = [
             file
             for source in sources or (resolve_config_dir(),)
-            for file in config_source_paths(source, resolved)
+            for file in resolved.config_source_paths(source)
         ]
         return cls(
             config=load_application_config(

@@ -4,13 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from loom.core.di.graph import (
-    LENIENT_REFUSALS,
-    ClassNode,
-    DependencyGraphError,
-    KeyNode,
-)
+from loom.core.di.graph import ClassNode, DependencyGraphError, KeyNode
 from loom.core.di.scope import Scope
+from loom.testing import make
 from tests.unit.core.di.graph import acme
 from tests.unit.core.di.graph.acme import AcmeCall
 from tests.unit.core.di.graph.doubles import AcmeClock, AcmeLedger, AcmeReport
@@ -40,8 +36,8 @@ class TestReachableRoots:
         assert analysis.reachable == {
             ClassNode(AcmeReport),
             ClassNode(AcmeExport),
-            KeyNode(AcmeLedger),
-            KeyNode(AcmeClock),
+            make(KeyNode, key=AcmeLedger),
+            make(KeyNode, key=AcmeClock),
         }
 
     def test_a_binding_no_root_reaches_is_not_analysed(self) -> None:
@@ -51,15 +47,15 @@ class TestReachableRoots:
 
         analysis = acme.analysed(built, AcmeExport)
 
-        assert KeyNode(AcmeOrphan) not in analysis.reachable
+        assert make(KeyNode, key=AcmeOrphan) not in analysis.reachable
 
     def test_an_instance_binding_has_no_edges(self) -> None:
         built = acme.container()
         built.register_instance(AcmeLedger, AcmeLedger(AcmeClock()))
         analysis = acme.analysed(built, AcmeReport)
 
-        assert analysis.graph.edges(KeyNode(AcmeLedger)) == ()
-        assert KeyNode(AcmeClock) not in analysis.reachable
+        assert analysis.graph.edges(make(KeyNode, key=AcmeLedger)) == ()
+        assert make(KeyNode, key=AcmeClock) not in analysis.reachable
 
 
 class AcmeSettle:
@@ -80,4 +76,4 @@ class TestCallTargetRoots:
         graph = acme.container().graph
 
         with pytest.raises(DependencyGraphError, match=r"^AcmeSettle: names: tuple\[str, \.\.\.\]"):
-            graph.analyse(roots, LENIENT_REFUSALS)
+            graph.analyse(roots, graph.lenient_refusals)

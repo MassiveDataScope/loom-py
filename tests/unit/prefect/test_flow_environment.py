@@ -18,7 +18,6 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
-import prefect
 import pytest
 import yaml
 
@@ -29,7 +28,7 @@ from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.prefect import backfill_flow, deploy_flow, etl_flow, maintenance_flow
 from loom.prefect._flow_yaml import extract_pool_config
 from loom.prefect._meta import FlowIdentity
-from loom.prefect.flow import _backfill_body, _body, _maintenance
+from loom.prefect.flow import _maintenance
 from loom.prefect.flow._signature import synthesise_flow_signature
 from loom.prefect.notify import NotifyEvent
 from tests.helpers.deploy_checks import (
@@ -86,7 +85,9 @@ class TestFlowParameter:
 
         assert signature.parameters["env"].default is None
 
-    @pytest.mark.parametrize("declared", [{}, {"env": "development"}])
+    @pytest.mark.parametrize(
+        "declared", [{}, {"env": "development"}], ids=["declared0", "declared1"]
+    )
     def test_the_notified_environment_is_the_process_one(
         self, monkeypatch: pytest.MonkeyPatch, declared: dict[str, str]
     ) -> None:
@@ -124,18 +125,6 @@ class TestEnvironmentsBlock:
 
 
 class TestRuns:
-    @pytest.fixture
-    def from_yaml(self, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
-        recorder = MagicMock()
-        # Runs each process inline: a real Prefect task outside a flow run
-        # starts a temporary API server.
-        monkeypatch.setattr(prefect, "task", lambda **_kwargs: lambda fn: fn)
-        for module in (_body, _backfill_body):
-            monkeypatch.setattr(module.ETLRunner, "from_yaml", recorder)
-            monkeypatch.setattr(module, "build_observers", lambda *a, **k: [])
-            monkeypatch.setattr(module, "prefect_flow_run_id", lambda: None)
-        return recorder
-
     def test_an_etl_run_hands_its_environment_to_the_runner(
         self, tmp_path: Path, from_yaml: MagicMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -220,7 +209,7 @@ class TestRuns:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         load_context = MagicMock()
-        monkeypatch.setattr(_maintenance, "_load_context", load_context)
+        monkeypatch.setattr(_maintenance.ETLConfig, "from_yaml", load_context)
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "production")
         flow = maintenance_flow(
             name="env-maintenance-mismatch",

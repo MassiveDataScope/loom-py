@@ -35,7 +35,7 @@ from loom.core.config import ConfigContext
 from loom.core.config.application import AppConfig
 from loom.core.di.container import LoomContainer
 from loom.core.engine.execution_observer import ExecutionObserver
-from loom.core.environment import resolve_environment
+from loom.core.environment import Environment
 from loom.core.errors import InvalidUse
 from loom.core.job.service import JobService
 from loom.core.observability.config import ObservabilityConfig
@@ -123,7 +123,7 @@ class _HarnessRuntime:
             config=ConfigContext.from_dict(
                 {"app": {"name": app.name, "job_service": app.job_service}}
             ),
-            environment=resolve_environment(),
+            environment=Environment.resolve(),
             code_path=Path.cwd(),
             config_root=Path.cwd(),
             app=app,

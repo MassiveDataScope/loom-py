@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -31,6 +31,7 @@ from loom.stores.sqlalchemy.rls.catalog import (
     catalog_parameters,
     guard_parameters,
 )
+from loom.stores.sqlalchemy.rls.findings import Finding
 from loom.stores.sqlalchemy.rls.guard_manifest import (
     AUDIT_LOG_SHAPE,
     CATALOG_CHECKS,
@@ -51,6 +52,9 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     expected_policies,
 )
 
+if TYPE_CHECKING:
+    from loom.stores.sqlalchemy.rls.audit_verify import AuditState
+
 AUDIT_SHAPE: Final = (
     "WITH log AS (SELECT to_regclass(quote_ident(:schema) || '.audit_log') AS rel) "
     "SELECT line FROM ("
@@ -68,6 +72,19 @@ AUDIT_SUPPORTED: Final = (
     "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c"
     " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
     " WHERE n.nspname = :guard AND c.relname = 'audited_table')"
+)
+AUDIT_RELATIONS: Final = (
+    "SELECT c.relname, c.relkind::text AS relkind FROM pg_class c "
+    "WHERE c.relkind IN ('r', 'p', 'S') "
+    "AND (c.oid = to_regclass(quote_ident(:schema) || '.audit_log') "
+    "OR c.oid IN (SELECT inhrelid FROM pg_inherits "
+    "WHERE inhparent = to_regclass(quote_ident(:schema) || '.audit_log')) "
+    "OR c.oid IN (SELECT d.objid FROM pg_depend d WHERE d.deptype IN ('a', 'i') "
+    "AND d.refobjid = to_regclass(quote_ident(:schema) || '.audit_log')))"
+)
+AUDIT_REGISTRY: Final = (
+    "SELECT c.relname, a.excluded FROM audited_table a JOIN pg_class c ON c.oid = a.rel "
+    "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = :schema"
 )
 AUDIT_READABLE: Final = (
     "SELECT has_table_privilege(to_regclass(quote_ident(:schema) || '.audit_log'), 'SELECT')"
@@ -131,6 +148,8 @@ _SCOPED_TABLES_SQL: Final = (
 )
 _AUDIT_SHAPE: Final = text(AUDIT_SHAPE)
 _AUDIT_SUPPORTED: Final = text(AUDIT_SUPPORTED)
+_AUDIT_RELATIONS: Final = text(AUDIT_RELATIONS)
+_AUDIT_REGISTRY: Final = text(AUDIT_REGISTRY)
 _AUDIT_READABLE: Final = text(AUDIT_READABLE)
 AUDIT_TRIGGER: Final = "loom_audit_record"
 AUDIT_TRIGGERS: Final = (
@@ -163,6 +182,7 @@ _ENSURE_AUDIT_PARTITIONS: Final = text(ENSURE_AUDIT_PARTITIONS)
 _LOCK_TIMEOUT: Final = text(LOCK_TIMEOUT)
 _OLDEST_EXPIRED_AUDIT_PARTITION: Final = text(OLDEST_EXPIRED_AUDIT_PARTITION)
 _DROP_EXPIRED_AUDIT_PARTITION: Final = text(DROP_EXPIRED_AUDIT_PARTITION)
+_EXPIRED: Final = text(EXPIRED_AUDIT_PARTITIONS)
 _EXPECTED_PRIVILEGE: Final = {
     SCHEMA_KIND: ("USAGE", None),
     "function": ("EXECUTE", OWNER_FUNCTIONS),
@@ -445,6 +465,42 @@ class AuditLog:
         ).scalar()
         return None if covered is None else int(covered)
 
+    async def state(self, guard: str) -> AuditState:
+        """Read the audit state, or return an empty state for an older guard.
+
+        Raises:
+            InvalidUse: When the guard supports audit and no schema was supplied.
+        """
+        from loom.stores.sqlalchemy.rls.audit_verify import AuditState
+
+        if not (await self.connection.execute(_AUDIT_SUPPORTED, {"guard": guard})).scalar():
+            return AuditState()
+        in_schema = {_SCHEMA_PARAM: self._named_schema}
+        relations = list(await self.connection.execute(_AUDIT_RELATIONS, in_schema))
+        registry = await self.connection.execute(_AUDIT_REGISTRY, in_schema)
+        expired = await self.connection.execute(_EXPIRED)
+        return AuditState(
+            is_supported=True,
+            relations=frozenset(str(row.relname) for row in relations),
+            sequences=frozenset(str(row.relname) for row in relations if row.relkind == "S"),
+            registry={str(row.relname): frozenset(row.excluded or ()) for row in registry},
+            months_covered=(await self.months_covered() or 0),
+            expired=tuple(str(row.relname) for row in expired),
+        )
+
+    async def shape_findings(self) -> list[Finding]:
+        """Compare the audit log's columns, constraints and indexes with the pinned shape.
+
+        Raises:
+            InvalidUse: When no schema was supplied.
+        """
+        parameters = {_SCHEMA_PARAM: self._named_schema}
+        lines = [str(row.line) for row in await self.connection.execute(_AUDIT_SHAPE, parameters)]
+        return [
+            Finding.from_problem(problem, table=AUDIT_LOG)
+            for problem in audit_shape_problems(lines)
+        ]
+
     async def startup_problems(self, *, audited: bool, guard: str) -> list[Problem]:
         """The audit log's revision, shape and read access, as any role sees them.
 
@@ -476,7 +532,7 @@ class AuditLog:
 
     @property
     def _named_schema(self) -> str:
-        """The schema the startup reads name; they never fall back to ``current_schema()``.
+        """The explicit schema required by catalog checks.
 
         Raises:
             InvalidUse: When the log was built without ``schema``.

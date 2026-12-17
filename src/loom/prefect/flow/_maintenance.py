@@ -7,13 +7,13 @@ from typing import Any
 import msgspec
 
 from loom.core.checks import CheckRun, CheckScope
-from loom.core.environment import confirm_environment, loom_variable
+from loom.core.environment import Environment, loom_variable
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.observability import Observability, Scope
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl.maintenance._runner import MaintenanceRunner
 from loom.etl.maintenance._step import MaintenanceStep
-from loom.etl.runner.config_loader import _load_context, _parse_sections
+from loom.etl.runner.config_loader import ETLConfig
 from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import set_run_summary
 from loom.prefect.flow._assemble import load_flow_settings
@@ -61,16 +61,16 @@ def maintenance_flow(
     settings = load_flow_settings(config_path)
 
     def _flow_body(**kwargs: Any) -> None:
-        environment = confirm_environment(kwargs.pop("env", None), source=ENV_SOURCE)
+        environment = Environment.confirm(kwargs.pop("env", None), source=ENV_SOURCE)
         params = resolve_run_params(kwargs, params_type, anchor=prefect_run_anchor())
         decoded = msgspec.structs.asdict(params)
         record_run_params(decoded)
         actual_path = loom_variable(STORAGE_CONFIG_VARIABLE) or storage_config_path
-        context = _load_context(actual_path, environment=environment)
-        storage_config, observability_config = _parse_sections(context)
+        config = ETLConfig.from_yaml(actual_path, environment=environment)
+        storage_config, observability_config = config.parse_sections()
         observability = Observability.from_config(observability_config, environment=environment)
         installed = InstalledEntryPoints.read()
-        CheckRun(context, installed, environment).enforce(CheckScope.without_rest())
+        CheckRun(config.context, installed, environment).enforce(CheckScope.without_rest())
         with observability.span(Scope.MAINTENANCE, step.__name__):
             report = MaintenanceRunner.from_config(storage_config).run(step, params=params)
             set_run_summary(_maintenance_summary(report, decoded))

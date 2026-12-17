@@ -24,7 +24,7 @@ from loom.composition.recipe import Recipe
 from loom.connections.aws import AwsClients
 from loom.core.authz.elevation import ElevationSink
 from loom.core.bootstrap import BootstrapError, Kernel
-from loom.core.bootstrap.kernel import KernelRecipe, seeded_container
+from loom.core.bootstrap.kernel import ContainerRecipe, KernelRecipe
 from loom.core.cache.wiring import CacheGateways, cache_module_for
 from loom.core.config import ConfigError, ConfigSection
 from loom.core.di.container import LoomContainer, ResolutionError
@@ -372,13 +372,14 @@ class Composition:
             StoreCatalog: catalog,
             AwsClients: recipe.aws,
         }
-        with seeded_container(
-            KernelRecipe.container(product),
-            seeds,
+        filling = ContainerRecipe(
+            seeds=seeds,
             modules=(*(installer.install for installer in installers), *recipe.overrides),
             reserved=reserved_keys(catalog.specs),
             error=ReservedBindingError.for_key,
-        ) as container:
+            authz_product=product,
+        )
+        with filling.fill() as container:
             stores.register_repositories(container)
             cache(container)
             if sink is not None:

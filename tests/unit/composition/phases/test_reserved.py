@@ -6,85 +6,83 @@ runs, so a key bound earlier and left alone passes.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Mapping
 
 import pytest
 
 from loom.composition import Application
-from loom.composition._reserved import reserved_keys
 from loom.composition.errors import ReservedBindingError
-from loom.core.bootstrap.kernel import seeded_container
-from loom.core.di.container import LoomContainer
+from loom.core.bootstrap.kernel import BootstrapEvent
+from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.observability.observability import Observability
-from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository import RepositoryCatalog
 from loom.core.stores.sql import SqlQueryService
+from tests.helpers.loggers import CapturedLog
 from tests.unit.composition.phases.components import binds_sql_service
 
+_RESERVED_MESSAGE = (
+    "DI module {module} binds {key}, which the framework registers itself. "
+    "Remove the binding from the module; a module may override JobService and "
+    "repositories (repository_for, RepositoryBuilder), not this key."
+)
+_SQL_MESSAGE = _RESERVED_MESSAGE.format(module="binds_sql_service", key="SqlQueryService")
 Module = Callable[[LoomContainer], None]
-
-
-def _defaults_sql_service(container: LoomContainer) -> None:
-    container.register_default(SqlQueryService, object, scope=Scope.APPLICATION)
-
-
-def _leaves_everything(container: LoomContainer) -> None:
-    del container
-
-
-def _binds_observability(container: LoomContainer) -> None:
-    container.register(Observability, Observability.noop, scope=Scope.APPLICATION)
-
-
-def _binds_repository_catalog(container: LoomContainer) -> None:
-    container.register(RepositoryCatalog, object, scope=Scope.APPLICATION)
-
-
-def _run(module: Module, container: LoomContainer) -> None:
-    with seeded_container(
-        container,
-        {},
-        modules=(module,),
-        reserved=reserved_keys((DEFAULT_STORE,)),
-        error=ReservedBindingError.for_key,
-    ):
-        pass
-
-
-def _sql_bound() -> LoomContainer:
-    container = LoomContainer()
-    container.register(SqlQueryService, object, scope=Scope.APPLICATION)
-    return container
+FillWith = Callable[[Module, Mapping[BindingKey, object]], LoomContainer]
 
 
 class TestReservedBindings:
-    def test_a_module_adding_a_reserved_key_is_refused_with_its_message(self) -> None:
+    @staticmethod
+    def _defaults_sql_service(container: LoomContainer) -> None:
+        container.register_default(SqlQueryService, object, scope=Scope.APPLICATION)
+
+    @staticmethod
+    def _leaves_everything(container: LoomContainer) -> None:
+        del container
+
+    @staticmethod
+    def _binds_observability(container: LoomContainer) -> None:
+        container.register(Observability, Observability.noop, scope=Scope.APPLICATION)
+
+    @staticmethod
+    def _binds_repository_catalog(container: LoomContainer) -> None:
+        container.register(RepositoryCatalog, object, scope=Scope.APPLICATION)
+
+    def test_a_module_binding_a_reserved_key_is_not_logged_as_registered(
+        self, overridden: Callable[..., Application], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.INFO), pytest.raises(ReservedBindingError, match="binds"):
+            overridden(binds_sql_service)
+
+        assert CapturedLog(caplog).named(BootstrapEvent.MODULE_REGISTERED) == []
+
+    def test_a_module_binding_a_reserved_key_is_refused_with_its_message(
+        self,
+        fill_with: FillWith,
+        seeds_before_sql_binding: dict[BindingKey, object],
+    ) -> None:
         with pytest.raises(ReservedBindingError) as caught:
-            _run(binds_sql_service, LoomContainer())
+            fill_with(binds_sql_service, seeds_before_sql_binding)
 
-        assert str(caught.value) == str(
-            ReservedBindingError.for_key(binds_sql_service, SqlQueryService)
-        )
+        assert str(caught.value) == _SQL_MESSAGE
 
-    def test_a_module_binding_the_repository_catalog_is_refused(self) -> None:
+    def test_a_module_binding_the_repository_catalog_is_refused(self, fill_with: FillWith) -> None:
         with pytest.raises(ReservedBindingError, match="RepositoryCatalog"):
-            _run(_binds_repository_catalog, LoomContainer())
+            fill_with(self._binds_repository_catalog, {})
 
-    def test_a_module_replacing_a_reserved_key_is_refused(self) -> None:
-        container = _sql_bound()
+    @pytest.mark.parametrize(
+        "module", [_leaves_everything, _defaults_sql_service], ids=["no-op", "default"]
+    )
+    def test_a_module_leaving_a_bound_reserved_key_alone_passes(
+        self,
+        module: Module,
+        fill_with: FillWith,
+        sql_seed: object,
+    ) -> None:
+        container = fill_with(module, {SqlQueryService: sql_seed})
 
-        with pytest.raises(ReservedBindingError, match="SqlQueryService"):
-            _run(binds_sql_service, container)
-
-    @pytest.mark.parametrize("module", [_leaves_everything, _defaults_sql_service])
-    def test_a_module_leaving_a_bound_reserved_key_alone_passes(self, module: Module) -> None:
-        container = _sql_bound()
-        before = container.bindings()[SqlQueryService]
-
-        _run(module, container)
-
-        assert container.bindings()[SqlQueryService] is before
+        assert container.resolve(SqlQueryService) is sql_seed
 
     def test_an_override_of_the_sql_service_is_refused_unwrapped(
         self,
@@ -93,18 +91,17 @@ class TestReservedBindings:
         with pytest.raises(ReservedBindingError) as caught:
             overridden(binds_sql_service)
 
-        assert type(caught.value) is ReservedBindingError
-        assert str(caught.value) == str(
-            ReservedBindingError.for_key(binds_sql_service, SqlQueryService)
-        )
+        assert (type(caught.value), str(caught.value)) == (ReservedBindingError, _SQL_MESSAGE)
 
     def test_a_module_replacing_a_seeded_reserved_key_is_refused(
         self,
         overridden: Callable[..., Application],
     ) -> None:
-        with pytest.raises(ReservedBindingError) as caught:
-            overridden(modules=(_binds_observability,))
-
-        assert str(caught.value) == str(
-            ReservedBindingError.for_key(_binds_observability, Observability)
+        expected = _RESERVED_MESSAGE.format(
+            module="TestReservedBindings._binds_observability", key="Observability"
         )
+
+        with pytest.raises(ReservedBindingError) as caught:
+            overridden(modules=(self._binds_observability,))
+
+        assert str(caught.value) == expected

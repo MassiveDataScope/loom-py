@@ -77,12 +77,12 @@ nothing. A plain `dict` given to the SQLAlchemy repository's `create` or `create
 as given, without these checks. An update that writes a business-key field is refused,
 even with an equal value.
 
-Identity must be known at creation: every business-key field has a value before the row is
-written. A field the store sets after the insert cannot feed the key, so startup refuses a
-business-key field of a derived model that has `server_default`, `server_onupdate` or
-`autoincrement` (`CreatedAtField()` and `UpdatedAtField()` included). Keep two times apart:
-`created_at` is audit, set by loom or the store after the fact; `observed_at` is business time,
-set by the application, and may be part of a business key.
+Every business-key field must have a value before the row is written. Model
+validation raises `ConfigError` when a business-key field declares
+`server_default`, `server_onupdate` or `autoincrement`, including fields declared
+with `CreatedAtField()` or `UpdatedAtField()`. Use a field the application
+sets, such as `observed_at`, or supply its value with a callable
+`ColumnField(default=...)`.
 
 `Listing.key_for(row)` returns the id for a model, a command, any object with those attributes,
 or a mapping such as an ETL row with extra columns; only the business-key fields are read, in

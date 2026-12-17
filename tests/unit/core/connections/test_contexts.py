@@ -7,7 +7,7 @@ key. Retired keys name their replacement.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import msgspec
 import pytest
@@ -15,30 +15,19 @@ import pytest
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.convert import convert_config
 from loom.core.connections import AwsClientConfig, ClickHouseConnection, MongoConnection
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
-from loom.core.stores.database import load_database_config
+from loom.core.stores.catalog import DEFAULT_STORE
+from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.sql.config import SqlConnectionConfig
-from loom.etl.storage._config import (
-    StorageConfig,
-    convert_storage_config,
-    normalise_storage_section,
-)
 from loom.stores.dynamodb.plugin import DynamoDBRepositoryConfig
 from loom.stores.mongo.plugin import MongoRepositoryConfig
 from loom.streaming.mongo import MongoSourceConfig
-from tests.helpers.persistence import catalog_of
+
+if TYPE_CHECKING:
+    from tests.unit.core.connections.conftest import SinkConnectionAt, StorageAt
 
 _AWS = {"region": "eu-west-1", "url": "http://localhost:8000", "read_timeout": 9}
 _MONGO = {"url": "mongodb://h:27017", "database": "app", "server_selection_timeout": 4}
 _CLICKHOUSE = {"url": "clickhouse://h:8123/db", "username": "u", "password": "p", "read_timeout": 2}
-
-
-def _storage(**sections: Any) -> StorageConfig:
-    return convert_storage_config(normalise_storage_section(sections))
-
-
-def _decode(data: dict[str, Any], kind: type[Any]) -> Any:
-    return convert_config(data, kind, strict=True)
 
 
 def _values(connection: Any, keys: dict[str, Any]) -> dict[str, Any]:
@@ -49,38 +38,44 @@ def _values(connection: Any, keys: dict[str, Any]) -> dict[str, Any]:
 
 
 class TestConnectionSettingsReadTheSame:
-    def test_aws_settings_read_the_same_in_the_repository_and_the_etl(self) -> None:
-        repository = _decode({**_AWS, "table": "t"}, DynamoDBRepositoryConfig)
-        etl = _storage(dynamodb=_AWS).dynamodb
+    def test_aws_settings_read_the_same_in_the_repository_and_the_etl(
+        self, storage: StorageAt
+    ) -> None:
+        repository = convert_config({**_AWS, "table": "t"}, DynamoDBRepositoryConfig, strict=True)
+        etl = storage({"dynamodb": _AWS}).dynamodb
 
         assert isinstance(repository, AwsClientConfig)
         assert etl is not None
         assert _values(repository, _AWS) == _values(etl, _AWS) == _AWS
         assert repository.connect_timeout == etl.connect_timeout == 2
 
-    def test_mongo_settings_read_the_same_in_the_repository_the_etl_and_cdc(self) -> None:
-        repository = _decode({**_MONGO, "transactions": True}, MongoRepositoryConfig)
-        etl = _storage(mongo=_MONGO).mongo
-        cdc = _decode({**_MONGO, "on_oplog_expired": "fail"}, MongoSourceConfig)
+    def test_mongo_settings_read_the_same_in_the_repository_the_etl_and_cdc(
+        self, storage: StorageAt
+    ) -> None:
+        repository = convert_config(
+            {**_MONGO, "transactions": True}, MongoRepositoryConfig, strict=True
+        )
+        etl = storage({"mongo": _MONGO}).mongo
+        cdc = convert_config({**_MONGO, "on_oplog_expired": "fail"}, MongoSourceConfig, strict=True)
 
         assert all(isinstance(c, MongoConnection) for c in (repository, etl, cdc))
         assert _values(repository, _MONGO) == _values(etl, _MONGO) == _values(cdc, _MONGO) == _MONGO
 
-    def test_clickhouse_settings_read_the_same_in_sql_and_the_etl(self) -> None:
+    def test_clickhouse_settings_read_the_same_in_sql_and_the_etl(self, storage: StorageAt) -> None:
         sql = convert_config(
             {**_CLICKHOUSE, "backend": "clickhouse"}, SqlConnectionConfig, strict=True
         )
-        etl = _storage(clickhouse=_CLICKHOUSE).clickhouse
+        etl = storage({"clickhouse": _CLICKHOUSE}).clickhouse
 
         assert isinstance(sql, ClickHouseConnection)
         assert etl is not None
         assert _values(sql, _CLICKHOUSE) == _values(etl, _CLICKHOUSE) == _CLICKHOUSE
 
-    def test_each_context_keeps_its_own_bounds(self) -> None:
+    def test_each_context_keeps_its_own_bounds(self, storage: StorageAt) -> None:
         sql = convert_config(
             {"url": "clickhouse://h/db", "backend": "clickhouse"}, SqlConnectionConfig, strict=True
         )
-        etl = _storage(clickhouse={"url": "clickhouse://h/db"}).clickhouse
+        etl = storage({"clickhouse": {"url": "clickhouse://h/db"}}).clickhouse
 
         assert (sql.connect_timeout, sql.read_timeout) == (10, 60)
         assert etl is not None
@@ -101,37 +96,39 @@ class TestUnknownConnectionKeys:
         self, kind: type[Any], data: dict[str, Any]
     ) -> None:
         with pytest.raises(msgspec.ValidationError, match="unknown field `nope`"):
-            _decode(data, kind)
+            convert_config(data, kind, strict=True)
 
     @pytest.mark.parametrize("section", ["dynamodb", "mongo", "clickhouse"])
-    def test_an_unknown_key_in_an_etl_engine_names_its_section(self, section: str) -> None:
+    def test_an_unknown_key_in_an_etl_engine_names_its_section(
+        self, storage: StorageAt, section: str
+    ) -> None:
         connection = {"dynamodb": _AWS, "mongo": _MONGO, "clickhouse": _CLICKHOUSE}[section]
 
         with pytest.raises(msgspec.ValidationError, match=rf"at `\$\.{section}`"):
-            _storage(**{section: {**connection, "nope": 1}})
+            storage({section: {**connection, "nope": 1}})
 
     def test_the_repository_requires_its_region(self) -> None:
         with pytest.raises(msgspec.ValidationError, match="region is required"):
-            _decode({"table": "t"}, DynamoDBRepositoryConfig)
+            convert_config({"table": "t"}, DynamoDBRepositoryConfig, strict=True)
 
 
 class TestRetiredConnectionSections:
-    def test_storage_dynamodb_enabled_names_its_replacement(self) -> None:
+    def test_storage_dynamodb_enabled_names_its_replacement(self, storage: StorageAt) -> None:
         with pytest.raises(ConfigError, match=r"storage\.dynamodb\.enabled was removed"):
-            _storage(dynamodb={"enabled": True, "region": "eu-west-1"})
+            storage({"dynamodb": {"enabled": True, "region": "eu-west-1"}})
 
     @pytest.mark.parametrize(
         ("section", "data", "field"),
         [("mongo", {"url": "", "database": ""}, "url"), ("clickhouse", {"url": ""}, "url")],
     )
     def test_an_empty_address_no_longer_disables_an_etl_engine(
-        self, section: str, data: dict[str, Any], field: str
+        self, storage: StorageAt, section: str, data: dict[str, Any], field: str
     ) -> None:
         with pytest.raises(msgspec.ValidationError, match=f"{field} must not be empty"):
-            _storage(**{section: data})
+            storage({section: data})
 
-    def test_an_omitted_etl_engine_is_absent(self) -> None:
-        config = _storage()
+    def test_an_omitted_etl_engine_is_absent(self, storage: StorageAt) -> None:
+        config = storage({})
 
         assert (config.dynamodb, config.mongo, config.clickhouse) == (None, None, None)
 
@@ -150,8 +147,13 @@ class TestDatabaseSchemaSection:
             }
         )
 
-        with pytest.raises(ConfigError, match="guard_name"):
-            load_database_config(ctx, DEFAULT_STORE)
+        with pytest.raises(ConfigError) as error:
+            DatabaseConfig.load(ctx, DEFAULT_STORE)
+
+        assert str(error.value) == (
+            "Config section 'stores.default' failed validation as 'DatabaseConfig': "
+            "Object contains unknown field `guard_name` - at `$.schema`"
+        )
 
     def test_database_schema_carries_every_key_its_readers_use(self) -> None:
         schema = {
@@ -177,7 +179,7 @@ class TestDatabaseSchemaSection:
             }
         )
 
-        decoded = load_database_config(ctx, DEFAULT_STORE).schema
+        decoded = DatabaseConfig.load(ctx, DEFAULT_STORE).schema
 
         assert decoded.roles is not None
         assert decoded.groups is not None
@@ -191,28 +193,27 @@ class TestDatabaseSchemaSection:
 # ---------------------------------------------------------- streaming sink stores
 
 
-def _sink_connection(store: dict[str, Any]) -> ClickHouseConnection:
-    from loom.streaming.nodes._table.config import _clickhouse_connection
-
-    ctx = ConfigContext.from_dict({"stores": {"warehouse": {"backend": "clickhouse", **store}}})
-    return _clickhouse_connection(catalog_of(ctx).specs[StoreKey("warehouse")])
-
-
 class TestClickHouseSinkDatabase:
-    def test_a_sink_database_is_the_shared_clickhouse_connection(self) -> None:
-        connection = _sink_connection(_CLICKHOUSE)
+    def test_a_sink_database_is_the_shared_clickhouse_connection(
+        self, sink_connection: SinkConnectionAt
+    ) -> None:
+        connection = sink_connection(_CLICKHOUSE)
 
         assert _values(connection, _CLICKHOUSE) == _CLICKHOUSE
 
-    def test_a_sink_database_with_http_url_names_its_new_key(self) -> None:
+    def test_a_sink_database_with_http_url_names_its_new_key(
+        self, sink_connection: SinkConnectionAt
+    ) -> None:
         with pytest.raises(ConfigError, match=r"stores\.warehouse\.http_url was renamed to url"):
-            _sink_connection({"http_url": "http://h:8123"})
+            sink_connection({"http_url": "http://h:8123"})
 
-    def test_a_relational_database_behind_a_clickhouse_sink_names_the_engine(self) -> None:
+    def test_a_relational_database_behind_a_clickhouse_sink_names_the_engine(
+        self, sink_connection: SinkConnectionAt
+    ) -> None:
         with pytest.raises(
             ConfigError, match=r"stores\.warehouse holds a database of another engine"
         ):
-            _sink_connection({"url": "postgresql+asyncpg://h/db"})
+            sink_connection({"url": "postgresql+asyncpg://h/db"})
 
 
 class TestSqlUrlOptions:

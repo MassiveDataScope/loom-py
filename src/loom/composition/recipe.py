@@ -11,13 +11,10 @@ from loom.connections.aws import AwsClients
 from loom.core.bootstrap import BootstrapError
 from loom.core.checks import UNSCOPED, CheckScope
 from loom.core.di.graph import (
-    LENIENT_REFUSALS,
-    REFUSALS,
     ClassNode,
     DependencyGraph,
     DependencyGraphError,
     GraphAnalysis,
-    refuse_unmapped_repository,
 )
 from loom.core.logger import LogRuntime
 from loom.core.stores.catalog import NONE_BACKEND
@@ -114,9 +111,9 @@ class Recipe:
         callbacks = tuple(map(ClassNode, discovered.callbacks))
         roots = (*map(ClassNode, discovered.compilables), *callbacks)
         refusals = (
-            LENIENT_REFUSALS
+            graph.lenient_refusals
             if self.lenient
-            else (*REFUSALS, refuse_unmapped_repository(frozenset(callbacks)))
+            else (*graph.refusals, graph.refuse_unmapped_repository(frozenset(callbacks)))
         )
         try:
             analysis = graph.analyse(roots, refusals)
