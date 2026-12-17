@@ -12,19 +12,20 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from loom.core.errors import InvalidValue
+from loom.core.expr.nodes import ExprNode
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._read_options import ReadOptions
-from loom.etl.declarative.expr._predicate_dialect import columns_in
+from loom.etl.declarative.expr._predicate_dialect import PredicateRefs
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.schema._json_fit import JsonMismatch
 from loom.etl.schema._schema import ColumnSchema, FrameType
 
 if TYPE_CHECKING:
-    from loom.core.expr.nodes import ExprNode
+    from loom.etl.declarative.expr._params import ParamExpr
 
 
 class ExtraFieldsMode(StrEnum):
@@ -105,7 +106,7 @@ class TableSourceSpec(ModelBoundSpec):
     """
 
     alias: str
-    predicates: tuple[Any, ...] = field(default_factory=tuple)
+    predicates: tuple[ExprNode, ...] = field(default_factory=tuple)
     columns: tuple[str, ...] = field(default_factory=tuple)
     schema: tuple[ColumnSchema, ...] = field(default_factory=tuple)
     json_columns: tuple[JsonColumnSpec, ...] = field(default_factory=tuple)
@@ -125,7 +126,7 @@ class TableSourceSpec(ModelBoundSpec):
         """The model columns this source names, by the call that names them."""
         return {
             "columns": self.columns,
-            "where": columns_in(*self.predicates),
+            "where": PredicateRefs(self.predicates).columns,
             "parse_json": tuple(spec.column for spec in self.json_columns),
         }
 
@@ -133,6 +134,11 @@ class TableSourceSpec(ModelBoundSpec):
     def kind(self) -> SourceKind:
         """Physical kind — always :attr:`SourceKind.TABLE`."""
         return SourceKind.TABLE
+
+    @property
+    def declared_params(self) -> tuple[ParamExpr, ...]:
+        """The run parameter references this source names."""
+        return PredicateRefs(self.predicates).params
 
     @property
     def format(self) -> Format:
@@ -190,6 +196,11 @@ class FileSourceSpec:
         """Physical kind — always :attr:`SourceKind.FILE`."""
         return SourceKind.FILE
 
+    @property
+    def declared_params(self) -> tuple[ParamExpr, ...]:
+        """The run parameter references this source names."""
+        return ()
+
 
 @dataclass(frozen=True)
 class TempSourceSpec:
@@ -212,6 +223,11 @@ class TempSourceSpec:
         """Physical kind — always :attr:`SourceKind.TEMP`."""
         return SourceKind.TEMP
 
+    @property
+    def declared_params(self) -> tuple[ParamExpr, ...]:
+        """The run parameter references this source names."""
+        return ()
+
 
 @dataclass(frozen=True)
 class ClickHouseSourceSpec:
@@ -223,7 +239,7 @@ class ClickHouseSourceSpec:
 
     alias: str
     table_ref: TableRef
-    predicates: tuple[Any, ...] = field(default_factory=tuple)
+    predicates: tuple[ExprNode, ...] = field(default_factory=tuple)
     columns: tuple[str, ...] = field(default_factory=tuple)
     schema: tuple[ColumnSchema, ...] = field(default_factory=tuple)
     distinct: bool = False
@@ -238,6 +254,11 @@ class ClickHouseSourceSpec:
     def kind(self) -> SourceKind:
         """Physical kind — always :attr:`SourceKind.CLICKHOUSE`."""
         return SourceKind.CLICKHOUSE
+
+    @property
+    def declared_params(self) -> tuple[ParamExpr, ...]:
+        """The run parameter references this source names."""
+        return PredicateRefs(self.predicates).params
 
 
 def validate_source_limit(limit: object) -> None:
@@ -291,6 +312,11 @@ class MongoSourceSpec:
     def kind(self) -> SourceKind:
         """Physical kind — always :attr:`SourceKind.MONGO`."""
         return SourceKind.MONGO
+
+    @property
+    def declared_params(self) -> tuple[ParamExpr, ...]:
+        """The run parameter references this source names."""
+        return () if self.filter is None else PredicateRefs((self.filter,)).params
 
 
 @dataclass(frozen=True)
@@ -349,6 +375,11 @@ class DynamoDBSourceSpec:
     def kind(self) -> SourceKind:
         """Physical kind — always :attr:`SourceKind.DYNAMODB`."""
         return SourceKind.DYNAMODB
+
+    @property
+    def declared_params(self) -> tuple[ParamExpr, ...]:
+        """The run parameter references this source names."""
+        return () if self.filter is None else PredicateRefs((self.filter,)).params
 
 
 SourceSpec = (

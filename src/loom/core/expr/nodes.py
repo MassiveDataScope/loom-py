@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any, TypeAlias
 
 from loom.core.model import LoomFrozenStruct
@@ -47,8 +48,11 @@ class CompareOps(BoolOps):
         return LeExpr(left=self, right=other)
 
     def isin(self, values: Any) -> InExpr:
-        """Return the membership expression ``ref IN values``."""
-        return InExpr(ref=self, values=values)
+        """Return the membership expression ``ref IN values``.
+
+        A one-shot iterator is read once here, so every reader of the node sees the same values.
+        """
+        return InExpr(ref=self, values=tuple(values) if isinstance(values, Iterator) else values)
 
 
 class EqExpr(LoomFrozenStruct, BoolOps, frozen=True):

@@ -7,17 +7,26 @@ from typing import Any
 
 import pytest
 
+from loom.core.errors import InvalidType
+from loom.core.expr.nodes import BetweenExpr
 from loom.etl import (
     ETLParams,
     ETLPipeline,
     ETLProcess,
     ETLStep,
     Format,
+    FromDynamoDB,
+    FromMongo,
     FromTable,
     IntoFile,
     IntoTemp,
+    col,
+    params,
 )
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
+from loom.testing import make
+
+_UNKNOWN_PREDICATE_PARAM = r"params expression references unknown field 'typo'"
 
 
 class Params(ETLParams):
@@ -120,6 +129,63 @@ class InvalidFileTemplate(ETLStep[Params]):
 
 
 class TestValidationRegressions:
+    @pytest.mark.parametrize(
+        ("declaration", "error", "message"),
+        [
+            pytest.param(
+                FromMongo("orders").where(col("day") == params.typo),
+                ETLCompilationError,
+                _UNKNOWN_PREDICATE_PARAM,
+                id="mongo-filter",
+            ),
+            pytest.param(
+                FromDynamoDB("orders").where(col("day") == params.typo),
+                ETLCompilationError,
+                _UNKNOWN_PREDICATE_PARAM,
+                id="dynamodb-filter",
+            ),
+            pytest.param(
+                FromTable("raw.orders").where(col("day").isin([params.run_date, params.typo])),
+                ETLCompilationError,
+                _UNKNOWN_PREDICATE_PARAM,
+                id="isin-list",
+            ),
+            pytest.param(
+                FromTable("raw.orders").where(col("day").isin({params.typo})),
+                ETLCompilationError,
+                _UNKNOWN_PREDICATE_PARAM,
+                id="isin-set",
+            ),
+            pytest.param(
+                FromTable("raw.orders").where(col("day") == (col("month") == params.typo)),
+                InvalidType,
+                r"^predicate: the right side of a comparison must be a value or params\.x",
+                id="expression-on-the-right",
+            ),
+            pytest.param(
+                FromTable("raw.orders").where(make(BetweenExpr, ref=col("day"), low=1, high=2)),
+                InvalidType,
+                r"^predicate: unsupported node type .*BetweenExpr",
+                id="unsupported-node",
+            ),
+        ],
+    )
+    def test_invalid_where_is_rejected_at_compile_time(
+        self,
+        declaration: FromTable | FromMongo | FromDynamoDB,
+        error: type[Exception],
+        message: str,
+    ) -> None:
+        class FilteredStep(ETLStep[Params]):
+            source = declaration
+            target = IntoTemp("filtered")
+
+            def execute(self, params: Params, *, source: Any) -> Any:
+                return source
+
+        with pytest.raises(error, match=message):
+            ETLCompiler().compile_step(FilteredStep)
+
     @pytest.mark.parametrize(
         ("pipeline", "code"),
         [

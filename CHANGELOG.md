@@ -4,6 +4,12 @@
 
 ## 💥 Breaking
 
+- **ETL:** A `where()` or `replace_where` predicate that the store cannot
+  render now raises `InvalidType` with a `predicate:` prefix during
+  compilation: an unsupported node, a non-column on the left, or a column or
+  expression on the right (including inside `isin`). A non-iterable `isin`
+  value (`col("x").isin(42)`) now raises `TypeError` during compilation too.
+
 - **ETL:** Removed `fold_predicate` and `PredicateDialect` from
   `loom.etl.declarative.expr`. The internal `sql_literal` and `predicate_to_*`
   helpers were removed. ClickHouse predicates render Python `None` as `NULL`.
@@ -1944,6 +1950,9 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- **ETL:** A typo in a `params.x` reference in a MongoDB or DynamoDB
+  `where()` filter or inside an `isin([...])` list now fails during compilation.
 
 - **etl:** Parallel DynamoDB scans share one raw-row budget across segments
   and cap each request's page size before reading. If segment startup fails,

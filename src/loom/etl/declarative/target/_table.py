@@ -19,7 +19,7 @@ from loom.core.model.introspection import ModelKeys
 from loom.core.schema import SchemaMode
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.declarative.expr._predicate_dialect import columns_in
+from loom.etl.declarative.expr._predicate_dialect import PredicateRefs
 
 
 @dataclass(frozen=True)
@@ -139,6 +139,11 @@ class ReplacePartitionValuesSpec(ModelBoundSpec):
         """The model columns this spec names, keyed by the name of their declaring method."""
         return {self.method: self.physical_partitions}
 
+    @property
+    def declared_params(self) -> tuple[ParamExpr, ...]:
+        """The run parameters that supply the partition values."""
+        return tuple(value for _, value in self.values if isinstance(value, ParamExpr))
+
     def partition_row(self, params: object) -> dict[str, Any]:
         """The partition this run replaces: each partition column with its resolved value.
 
@@ -174,7 +179,12 @@ class ReplaceWhereSpec(ModelBoundSpec):
     @property
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
         """The model columns this spec names, keyed by the name of their declaring method."""
-        return {self.method: columns_in(self.replace_predicate)}
+        return {self.method: PredicateRefs((self.replace_predicate,)).columns}
+
+    @property
+    def declared_params(self) -> tuple[ParamExpr, ...]:
+        """The run parameter references in the replace predicate."""
+        return PredicateRefs((self.replace_predicate,)).params
 
 
 @dataclass(frozen=True)

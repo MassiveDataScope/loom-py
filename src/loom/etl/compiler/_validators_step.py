@@ -5,15 +5,10 @@ from __future__ import annotations
 import inspect
 import logging
 from dataclasses import dataclass
-from enum import Enum
 from typing import Any, Protocol, cast
 
 import msgspec
 
-from loom.core.expr.nodes import (
-    ExprNode,
-)
-from loom.core.model import LoomFrozenStruct
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
 from loom.etl.compiler._plan import (
     AgentBinding,
@@ -23,9 +18,10 @@ from loom.etl.compiler._plan import (
 )
 from loom.etl.compiler._validators_json import validate_json_shapes
 from loom.etl.compiler._validators_model import validate_model_sources, validate_model_target
+from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.source import FileSourceSpec
-from loom.etl.declarative.target import MergeSpec, ReplacePartitionValuesSpec, TargetSpec
+from loom.etl.declarative.target import MergeSpec, TargetSpec
 from loom.etl.declarative.target._file import FileSpec
 from loom.etl.engines._path_template import extract_template_fields
 from loom.etl.event import EtlEvent, EtlKey
@@ -33,24 +29,6 @@ from loom.etl.pipeline._step_client import ClientStep
 from loom.etl.pipeline._step_sql import StepSQL
 
 _log = logging.getLogger(__name__)
-
-
-class _BinaryPredicateLike(Protocol):
-    left: Any
-    right: Any
-
-
-class _InPredicateLike(Protocol):
-    ref: Any
-    values: Any
-
-
-class _UnaryPredicateLike(Protocol):
-    operand: Any
-
-
-class _ReplaceWhereSpecLike(Protocol):
-    replace_predicate: ExprNode
 
 
 class _HistorifySpecLike(Protocol):
@@ -65,21 +43,6 @@ class _HistorifySpecLike(Protocol):
     partition_scope: tuple[str, ...] | None
     allow_temporal_rerun: bool
     delete_marker: str | None
-
-
-class _PredicateShape(Enum):
-    BINARY = "binary"
-    IN = "in"
-    UNARY = "unary"
-    UNKNOWN = "unknown"
-
-
-class _PredicateField(Enum):
-    LEFT = "left"
-    RIGHT = "right"
-    REF = "ref"
-    VALUES = "values"
-    OPERAND = "operand"
 
 
 @dataclass(frozen=True)
@@ -285,28 +248,15 @@ def validate_param_exprs(
     public ``property`` on the class — computed read-only params resolve
     through the same ``getattr`` chain at runtime as plain fields.
     """
+    exprs = [expr for binding in source_bindings for expr in binding.spec.declared_params]
+    target_spec = target_binding.spec
+    if isinstance(target_spec, ModelBoundSpec):
+        exprs.extend(target_spec.declared_params)
+
     known = _known_fields(params_type)
     if known is None:
         return
     known = known | _class_properties(params_type)
-
-    exprs: list[ParamExpr] = []
-    for binding in source_bindings:
-        for pred in getattr(binding.spec, "predicates", ()):
-            _collect_exprs(pred, exprs)
-
-    if _is_replace_where_like(target_binding.spec):
-        target_spec = cast(_ReplaceWhereSpecLike, target_binding.spec)
-        _collect_exprs(target_spec.replace_predicate, exprs)
-
-    if isinstance(target_binding.spec, ReplacePartitionValuesSpec):
-        for _, value in target_binding.spec.values:
-            _collect_value(value, exprs)
-
-    if _is_historify_like(target_binding.spec):
-        historify_spec = cast(_HistorifySpecLike, target_binding.spec)
-        if _is_param_expr(historify_spec.effective_date):
-            exprs.append(cast(ParamExpr, historify_spec.effective_date))
 
     for expr in exprs:
         field_name = expr.path[0]
@@ -378,68 +328,6 @@ def _class_properties(params_type: type[Any]) -> frozenset[str]:
         for name, member in inspect.getmembers(params_type)
         if isinstance(member, property) and not name.startswith("_")
     )
-
-
-def _collect_exprs(node: ExprNode, out: list[ParamExpr]) -> None:
-    shape = _predicate_shape(node)
-    if shape is _PredicateShape.BINARY:
-        binary = cast(_BinaryPredicateLike, node)
-        left = binary.left
-        right = binary.right
-        if _is_predicate_node_like(left) or _is_predicate_node_like(right):
-            _collect_exprs(left, out)
-            _collect_exprs(right, out)
-            return
-        _collect_value(left, out)
-        _collect_value(right, out)
-        return
-    if shape is _PredicateShape.IN:
-        in_pred = cast(_InPredicateLike, node)
-        _collect_value(in_pred.ref, out)
-        _collect_value(in_pred.values, out)
-        return
-    if shape is _PredicateShape.UNARY:
-        unary = cast(_UnaryPredicateLike, node)
-        _collect_exprs(unary.operand, out)
-
-
-def _collect_value(value: Any, out: list[ParamExpr]) -> None:
-    if _is_param_expr(value):
-        out.append(value)
-
-
-def _is_param_expr(value: Any) -> bool:
-    if isinstance(value, ParamExpr):
-        return True
-    path = getattr(value, "path", None)
-    return isinstance(path, tuple) and all(isinstance(part, str) for part in path)
-
-
-def _predicate_shape(node: Any) -> _PredicateShape:
-    if not isinstance(node, LoomFrozenStruct):
-        return _PredicateShape.UNKNOWN
-    fields = {field.name for field in msgspec.structs.fields(type(node))}
-    if _has_fields(fields, _PredicateField.LEFT, _PredicateField.RIGHT):
-        return _PredicateShape.BINARY
-    if _has_fields(fields, _PredicateField.REF, _PredicateField.VALUES):
-        return _PredicateShape.IN
-    if _has_fields(fields, _PredicateField.OPERAND):
-        return _PredicateShape.UNARY
-    return _PredicateShape.UNKNOWN
-
-
-def _is_predicate_node_like(value: Any) -> bool:
-    return _predicate_shape(value) is not _PredicateShape.UNKNOWN
-
-
-def _has_fields(fields: set[str], *expected: _PredicateField) -> bool:
-    if len(fields) != len(expected):
-        return False
-    return all(field.value in fields for field in expected)
-
-
-def _is_replace_where_like(spec: object) -> bool:
-    return hasattr(spec, "replace_predicate") and hasattr(spec, "table_ref")
 
 
 def _is_historify_like(spec: object) -> bool:
@@ -574,7 +462,7 @@ def _check_historify_log_mode_not_param_expr(
     """Raise if LOG mode uses a ParamExpr as effective_date (must be a column name)."""
     if str(spec.mode) != "log":
         return
-    if _is_param_expr(spec.effective_date):
+    if isinstance(spec.effective_date, ParamExpr):
         raise ETLCompilationError.from_issue(
             ETLErrorCode.HISTORIFY_LOG_EFFECTIVE_DATE_NOT_COLUMN.issue(component=step_type)
         )

@@ -107,5 +107,11 @@ class HistorifySpec(ModelBoundSpec):
             **boundaries,
         }
 
+    @property
+    def declared_params(self) -> tuple[ParamExpr, ...]:
+        """The run parameter that supplies the effective date, when declared."""
+        date = self.effective_date
+        return (date,) if isinstance(date, ParamExpr) else ()
+
 
 __all__ = ["HistorifySpec"]
