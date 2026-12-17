@@ -48,11 +48,9 @@ class TestRepositoryIntegrationHarness:
         expected_type: type | None,
         expectation: AbstractContextManager[object],
     ) -> None:
-        manager = session_manager_at()
-
         with expectation:
             harness = RepositoryIntegrationHarness.from_models(
-                session_manager=manager,
+                session_manager=session_manager_at(),
                 cursor_codec=ephemeral_cursor_codec,
                 models={"note": model},
             )

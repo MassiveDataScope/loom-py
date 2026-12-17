@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 
 import loom.testing
-from loom.testing import repository_harness
 
 _SRC = Path(__file__).resolve().parents[3] / "src"
 
@@ -66,6 +65,8 @@ class TestLazyExports:
 
     @pytest.mark.parametrize("name", _SQLALCHEMY_EXPORTS, ids=_SQLALCHEMY_EXPORTS)
     def test_repository_harness_exports_resolve_lazily(self, name: str) -> None:
+        repository_harness = pytest.importorskip("loom.testing.repository_harness")
+
         assert getattr(loom.testing, name) is getattr(repository_harness, name)
 
     @pytest.mark.parametrize(
