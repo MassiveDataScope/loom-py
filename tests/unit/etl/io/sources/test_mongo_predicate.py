@@ -1,23 +1,17 @@
-"""Tests for materialize_filter and predicate_to_mongo."""
+"""Tests for predicate_to_mongo."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
 
-import polars as pl
 import pytest
 
-from loom.core.expr.nodes import (
-    AndExpr,
-    InExpr,
-    NotExpr,
-    OrExpr,
-)
+from loom.core.errors import InvalidType
+from loom.core.expr.nodes import LtExpr
 from loom.etl.declarative.expr import col
-from loom.etl.declarative.source import SourceRef
-from loom.etl.declarative.source._from import FromTemp
-from loom.etl.io.sources._mongo_predicate import materialize_filter, predicate_to_mongo
+from loom.etl.io.sources._mongo_predicate import predicate_to_mongo
+from loom.testing import make
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -58,6 +52,12 @@ class TestNeExpr:
 
 
 class TestComparisonExprs:
+    def test_literal_left_operand_raises(self) -> None:
+        node = make(LtExpr, left=5, right=col("a"))
+
+        with pytest.raises(InvalidType, match="expected column reference"):
+            predicate_to_mongo(node, NO_PARAMS)
+
     def test_gt(self) -> None:
         assert predicate_to_mongo(col("amount") > 100, NO_PARAMS) == {"amount": {"$gt": 100}}
 
@@ -80,12 +80,6 @@ class TestInExpr:
     def test_in_list(self) -> None:
         node = col("_id").isin(["id1", "id2"])
         assert predicate_to_mongo(node, NO_PARAMS) == {"_id": {"$in": ["id1", "id2"]}}
-
-    def test_in_source_ref_raises_before_materialize(self) -> None:
-        ref = SourceRef(FromTemp("order_ids"), col="order_id")
-        node = col("_id").isin(ref)
-        with pytest.raises(TypeError, match="materialize_filter"):
-            predicate_to_mongo(node, NO_PARAMS)
 
 
 class TestAndExpr:
@@ -111,7 +105,7 @@ class TestNotExpr:
 
 class TestUnsupportedNodeRaises:
     def test_raw_string_raises(self) -> None:
-        with pytest.raises(TypeError, match="unsupported predicate node type"):
+        with pytest.raises(InvalidType, match="unsupported node type"):
             predicate_to_mongo("not_a_node", NO_PARAMS)
 
 
@@ -125,67 +119,12 @@ class TestParamResolution:
         from loom.etl.declarative.expr import params as P
 
         node = col("status") == P.status
-        result = predicate_to_mongo(node, StatusYearParams(status="shipped"))
+        result = predicate_to_mongo(node, make(StatusYearParams, status="shipped"))
         assert result == {"status": "shipped"}
 
     def test_gte_with_param(self) -> None:
         from loom.etl.declarative.expr import params as P
 
         node = col("year") >= P.year
-        result = predicate_to_mongo(node, StatusYearParams(year=2023))
+        result = predicate_to_mongo(node, make(StatusYearParams, year=2023))
         assert result == {"year": {"$gte": 2023}}
-
-
-# ---------------------------------------------------------------------------
-# materialize_filter
-# ---------------------------------------------------------------------------
-
-
-class TestMaterializeFilter:
-    def test_no_source_ref_returns_same_node(self) -> None:
-        node = col("status") == "active"
-        result = materialize_filter(node, {})
-        assert result is node
-
-    def test_in_expr_with_source_ref_resolved(self) -> None:
-        df = pl.DataFrame({"order_id": ["oid1", "oid2", "oid3"]})
-        ref = SourceRef(FromTemp("order_ids"), col="order_id")
-        node = col("_id").isin(ref)
-        result = materialize_filter(node, {"order_ids": df})
-        assert isinstance(result, InExpr)
-        assert result.values == ("oid1", "oid2", "oid3")
-
-    def test_materialized_node_renders_to_mongo(self) -> None:
-        df = pl.DataFrame({"order_id": ["a", "b"]})
-        ref = SourceRef(FromTemp("order_ids"), col="order_id")
-        node = col("_id").isin(ref)
-        materialized = materialize_filter(node, {"order_ids": df})
-        result = predicate_to_mongo(materialized, NO_PARAMS)
-        assert result == {"_id": {"$in": ["a", "b"]}}
-
-    def test_and_expr_recurses_into_both_sides(self) -> None:
-        df = pl.DataFrame({"order_id": ["x"]})
-        ref = SourceRef(FromTemp("order_ids"), col="order_id")
-        node = (col("status") == "active") & col("_id").isin(ref)
-        result = materialize_filter(node, {"order_ids": df})
-        assert isinstance(result, AndExpr)
-        assert isinstance(result.right, InExpr)
-        assert result.right.values == ("x",)
-
-    def test_or_expr_recurses_into_both_sides(self) -> None:
-        df = pl.DataFrame({"order_id": ["x"]})
-        ref = SourceRef(FromTemp("order_ids"), col="order_id")
-        node = (col("status") == "cancelled") | col("_id").isin(ref)
-        result = materialize_filter(node, {"order_ids": df})
-        assert isinstance(result, OrExpr)
-        assert isinstance(result.right, InExpr)
-        assert result.right.values == ("x",)
-
-    def test_not_expr_recurses(self) -> None:
-        df = pl.DataFrame({"order_id": ["z"]})
-        ref = SourceRef(FromTemp("order_ids"), col="order_id")
-        node = ~col("_id").isin(ref)
-        result = materialize_filter(node, {"order_ids": df})
-        assert isinstance(result, NotExpr)
-        assert isinstance(result.operand, InExpr)
-        assert result.operand.values == ("z",)

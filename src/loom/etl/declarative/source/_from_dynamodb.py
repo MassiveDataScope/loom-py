@@ -21,10 +21,6 @@ _TABLE_RE = re.compile(r"^[a-zA-Z0-9_.\-]{3,255}$")
 class FromDynamoDB:
     """Declare a DynamoDB table as an ETL source.
 
-    Supports full-table scans with server-side filter and projection
-    pushdown, plus id-based lookups via ``where(col(...).isin(SourceRef(...)))``
-    — the same pattern as :class:`~loom.etl.declarative.source.FromMongo`.
-
     Args:
         table: DynamoDB table name.  Must match ``^[a-zA-Z0-9_.\\-]{3,255}$``.
 
@@ -32,9 +28,6 @@ class FromDynamoDB:
 
         # Full snapshot with param-driven filter
         FromDynamoDB("orders").where(col("status") == "active")
-
-        # Id-based lookup from another step's output
-        FromDynamoDB("orders").where(col("pk").isin(SourceRef(FromTemp("ids"), col="id")))
 
         # Snapshot with schema — same contract as FromTable / FromMongo
         FromDynamoDB("orders").with_schema((
@@ -80,8 +73,7 @@ class FromDynamoDB:
         """Filter items using the col()/params DSL — pushed down as a ``FilterExpression``.
 
         Multiple ``.where()`` calls are AND-ed together.
-        Values may reference params (``params.run_date``) or another step's
-        output (``SourceRef(FromTemp("ids"), col="id")``).
+        Values may reference params such as ``params.run_date``.
         """
         combined = AndExpr(left=self._filter, right=filter) if self._filter is not None else filter
         return self._clone(_filter=combined)

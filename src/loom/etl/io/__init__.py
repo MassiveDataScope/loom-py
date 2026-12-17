@@ -5,7 +5,6 @@ from loom.etl.declarative.source import (
     FromClickHouse,
     FromDynamoDB,
     FromMongo,
-    SourceRef,
 )
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, MongoSourceSpec
 from loom.etl.io.sources._clickhouse import ClickHouseSourceReader
@@ -32,5 +31,4 @@ __all__ = [
     "IntoClickHouse",
     "MongoSourceReader",
     "MongoSourceSpec",
-    "SourceRef",
 ]

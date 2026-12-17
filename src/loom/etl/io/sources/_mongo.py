@@ -13,7 +13,7 @@ import polars as pl
 from loom.core.errors import InvalidUse
 from loom.core.log_names import LogField
 from loom.core.observability.span import elapsed_ms
-from loom.etl.declarative.source._from_mongo import FromMongo, SourceRef
+from loom.etl.declarative.source._from_mongo import FromMongo
 from loom.etl.declarative.source._specs import ExtraFieldsMode, MongoSourceSpec
 from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.event import EtlEvent, EtlKey
@@ -261,4 +261,4 @@ class MongoSourceReader:
             )
 
 
-__all__ = ["FromMongo", "MongoSourceReader", "MongoSourceSpec", "SourceRef"]
+__all__ = ["FromMongo", "MongoSourceReader", "MongoSourceSpec"]
