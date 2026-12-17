@@ -604,6 +604,66 @@ def noop_revision(tmp_path: Path) -> NoopRevision:
     return written
 
 
+class PartitionInstall(Protocol):
+    """Install the partitioned notes schema over the requested guard revisions."""
+
+    async def __call__(
+        self, revisions: GuardRevisions = GUARD_REVISIONS
+    ) -> tuple[str, ScopedDatabase, StoreSchema]: ...
+
+
+@pytest.fixture
+def partition_install(scoped_database: BootstrapFactory, tmp_path: Path) -> PartitionInstall:
+    """Build fresh partitioned notes schemas for a test."""
+
+    async def install(
+        revisions: GuardRevisions = GUARD_REVISIONS,
+    ) -> tuple[str, ScopedDatabase, StoreSchema]:
+        schema = f"np{secrets.token_hex(3)}"
+        database = await scoped_database(schema, revisions=revisions)
+        application = application_for(notes, database, tmp_path, schema=schema)
+        await application.create_tables(database.migrator)
+        return schema, database, application
+
+    return install
+
+
+@pytest.fixture
+async def first_revision_install(
+    partition_install: PartitionInstall,
+) -> tuple[str, ScopedDatabase, StoreSchema]:
+    """A schema created over a guard that holds only revision 1."""
+    return await partition_install(GUARD_REVISIONS.as_of(1))
+
+
+@pytest.fixture
+async def foreign_parent(
+    partition_install: PartitionInstall,
+) -> AsyncIterator[tuple[ScopedDatabase, StoreSchema]]:
+    """An installed ``notes`` whose guard registers ``stray`` under a parent outside the schema.
+
+    The parent is named ``note_events``, as the model's partitioned table, but
+    lives in another schema, so ``stray`` stands for no model table. The
+    registration is removed afterwards: the guard's event triggers assert it
+    on every later DDL in the database.
+    """
+    schema, database, application = await partition_install()
+    registry = f"loom_guard_{schema}.scoped_table"
+    await database.superuser_user.execute(
+        f"CREATE SCHEMA {schema}_other AUTHORIZATION {schema}_owner",
+        f"SET LOCAL ROLE {schema}_owner",
+        f"CREATE TABLE {schema}_other.note_events (at date NOT NULL) PARTITION BY RANGE (at)",
+        f"CREATE TABLE {schema}.stray PARTITION OF {schema}_other.note_events "
+        "FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
+        "RESET ROLE",
+        f"INSERT INTO {registry} VALUES ('{schema}.stray'::regclass, '[]'::jsonb, '{{}}')",
+    )
+    yield database, application
+    await database.superuser_user.execute(
+        f"DELETE FROM {registry} WHERE rel = '{schema}.stray'::regclass"
+    )
+
+
 @pytest.fixture
 async def damaged_guard(
     scoped_database: BootstrapFactory, tmp_path: Path

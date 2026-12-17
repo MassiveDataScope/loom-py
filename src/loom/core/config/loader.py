@@ -5,13 +5,14 @@ merges YAML files, resolves ``${oc.env:VAR}`` interpolations, and returns a
 live :class:`omegaconf.DictConfig`.  The framework does **not** impose any
 particular shape on the config — the user owns the structure.
 
-For sections that benefit from strict typing, use :func:`section` to
+For sections that benefit from strict typing, use
+:meth:`~loom.core.config.ConfigContext.section` to
 extract and validate a subtree into a user-defined struct or dataclass via
 ``msgspec.convert``.
 
 Cloud URIs
 ----------
-:func:`load_config` accepts cloud storage URIs (``s3://``, ``gs://``,
+:meth:`~loom.core.config.ConfigContext.from_yaml` accepts cloud storage URIs (``s3://``, ``gs://``,
 ``abfss://``, ``r2://`` …) in addition to local filesystem paths.  Cloud
 files are fetched via ``fsspec`` at parse time, which means the config is
 always resolved against the current state of object storage — no baking
@@ -26,7 +27,7 @@ Custom resolvers
 Pass :class:`~loom.core.config.resolver.ConfigResolver` implementations to
 resolve ``${prefix:key}`` placeholders at parse time::
 
-    cfg = load_config("s3://bucket/prod.yaml", resolvers=[SsmResolver("eu-west-1")])
+    config = ConfigContext.from_yaml("s3://bucket/prod.yaml", resolvers=[SsmResolver("eu-west-1")])
 
 YAML ``includes`` directive
 ---------------------------
@@ -40,28 +41,27 @@ recursively; circular references and entries matching no file raise
 
 Example::
 
-    # config/app.yaml
     includes:
-      - base.yaml            # relative to config/
-      - tables/*.yaml        # every YAML under config/tables/
+      - base.yaml
+      - tables/*.yaml
       - s3://bucket/shared.yaml
 
     app:
-      name: my-service  # overrides anything in base.yaml or secrets.yaml
+      name: my-service
 
-Function-level composition is still available::
+Load explicit layers left-to-right::
 
-    cfg = load_config("config/base.yaml", "config/production.yaml")
+    config = ConfigContext.from_yaml("config/base.yaml", "config/production.yaml")
 
 Typed sections
 --------------
-:func:`section` binds a subtree to a user-defined type::
+:meth:`~loom.core.config.ConfigContext.section` binds a subtree to a user-defined type::
 
     class DatabaseConfig(msgspec.Struct, kw_only=True):
         url: str
         pool_size: int = 5
 
-    db = section(cfg, "database", DatabaseConfig)
+    db = config.section("database", DatabaseConfig)
 
 Keyed collections
 -----------------
@@ -69,10 +69,10 @@ Keyed collections
 files of an ``includes`` composition.  A key declared by two files of the
 same composition, or a list form mixed with a mapping form, raises
 :class:`ConfigError` naming the files involved.  Explicit layers passed to
-:func:`load_config` override keys as usual; only the form mismatch is
+:meth:`~loom.core.config.ConfigContext.from_yaml` override keys as usual; only the form mismatch is
 reported across them::
 
-    cfg = load_config("config/app.yaml", keyed_collections=("storage.tables",))
+    config = ConfigContext.from_yaml("config/app.yaml", keyed_collections=("storage.tables",))
 """
 
 from __future__ import annotations
@@ -519,9 +519,9 @@ def load_config(
     with a mapping form.  Explicit ``config_files`` layers override keys
     left-to-right; only the form mismatch is reported across them.
 
-    The framework does not impose any shape on the resulting config — the
-    user owns the structure entirely.  Use :func:`section` to extract typed
-    sub-objects where desired.
+    This is the internal YAML loader behind
+    :meth:`~loom.core.config.ConfigContext.from_yaml`, the public YAML entry
+    point. The context provides typed section extraction.
 
     Args:
         *config_files: One or more local paths or cloud URIs.
@@ -543,24 +543,26 @@ def load_config(
 
     Example — single local file with inline includes::
 
-        cfg = load_config("config.yaml")
+        config = ConfigContext.from_yaml("config.yaml")
 
     Example — explicit multi-file composition::
 
-        cfg = load_config("config/base.yaml", "config/production.yaml")
-        db_url = cfg.database.url
+        config = ConfigContext.from_yaml("config/base.yaml", "config/production.yaml")
+        db_url = config.section("database.url", str)
 
     Example — cloud URI::
 
-        cfg = load_config("s3://my-bucket/config/prod.yaml")
+        config = ConfigContext.from_yaml("s3://my-bucket/config/prod.yaml")
 
     Example — with custom resolver::
 
-        cfg = load_config("config/prod.yaml", resolvers=[SsmResolver("eu-west-1")])
+        config = ConfigContext.from_yaml("config/prod.yaml", resolvers=[SsmResolver("eu-west-1")])
 
     Example — keyed collections::
 
-        cfg = load_config("config/app.yaml", keyed_collections=("storage.tables", "storage.files"))
+        config = ConfigContext.from_yaml(
+            "config/app.yaml", keyed_collections=("storage.tables", "storage.files")
+        )
     """
     return _LoadState.load(config_files, resolvers, keyed_collections)
 
@@ -577,7 +579,7 @@ def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
     names a scalar leaf (``"api.token"``) converts that value, e.g. to ``str``.
 
     Args:
-        cfg: Root :class:`omegaconf.DictConfig` returned by :func:`load_config`.
+        cfg: Root :class:`omegaconf.DictConfig` already available to the caller.
         key: Dot-separated path to the desired section or scalar leaf (e.g.
             ``"database"`` or ``"services.cache"``).
         target_type: Type to convert the section into.
@@ -589,13 +591,14 @@ def section(cfg: DictConfig, key: str, target_type: type[T]) -> T:
         ConfigError: If the key is absent, the section cannot be resolved,
             or ``msgspec`` validation fails.
 
-    Example::
+    Example — extracting a section from a YAML-backed context::
 
         class DatabaseConfig(msgspec.Struct, kw_only=True):
             url: str
             pool_size: int = 5
 
-        db = section(cfg, "database", DatabaseConfig)
+        config = ConfigContext.from_yaml("config.yaml")
+        db = config.section("database", DatabaseConfig)
     """
     omega_conf = _LoadState.require_omegaconf()
 

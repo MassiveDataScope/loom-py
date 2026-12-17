@@ -573,7 +573,7 @@ app = create_app(resolvers=[VaultResolver()])
 Resolvers are code, so this page keeps a module here. Start it with
 `uvicorn --lifespan on main:app`. A resolver you pass with the same name as a built-in wins; a built-in default
 never replaces a resolver already registered earlier in the process, so
-calling the factory more than once is safe. `load_config` registers no
+calling the factory more than once is safe. `ConfigContext.from_yaml` registers no
 defaults, and resolvers passed to it explicitly replace an earlier registration
 of the same name.
 

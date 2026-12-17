@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from loom.core.config import ConfigError
 from loom.core.stores.catalog import DEFAULT_STORE_PATH
 from loom.core.stores.database import DatabaseConfig
-from loom.stores.sqlalchemy.engine import connect_store
+from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls.config import POSTGRES_SCRAM_ITERATIONS, BootstrapConfig
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions, preflight_sql
 from loom.stores.sqlalchemy.rls.integrity import GuardCatalog
@@ -121,7 +121,7 @@ class GuardBootstrap:
             )
             for user, password in passwords.items()
         }
-        async with connect_store(superuser) as connection, connection.begin():
+        async with StoreEngine(superuser).connect() as connection, connection.begin():
             await connection.execute(_QUIET_LOGS)
             await connection.execute(_LOCK_TIMEOUT, {"lock": self.lock_timeout})
             await connection.execute(_SCHEMA_LOCK, {"schema": self.config.schema})

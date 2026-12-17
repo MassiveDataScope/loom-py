@@ -26,7 +26,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from loom.stores.sqlalchemy.engine import connect_store
+from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls.audit_verify import SchemaPrivileges
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.findings import Finding, diff
@@ -94,7 +94,7 @@ class _StoreVerifier:
             return Report(ok=True, findings=())
         path = GuardSearchPath.from_bootstrap(bootstrap)
         database = schema.database_at(url, source="url")
-        async with connect_store(database) as connection:
+        async with StoreEngine(database).connect() as connection:
             return await cls(connection, schema, bootstrap, path)._inspect()
 
     async def _inspect(self) -> Report:

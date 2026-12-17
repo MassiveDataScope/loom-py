@@ -24,7 +24,7 @@ from sqlalchemy import Connection
 from loom.core.config import ConfigError
 from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
-from loom.stores.sqlalchemy.engine import connect_store
+from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.migrations.hook import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.operations import GUARD_OPTION
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
@@ -132,7 +132,7 @@ class RevisionLine(ABC):
                 audited table or a declared name is invalid.
         """
         guard = SchemaGuard.from_store(self.store, purpose=GuardPurpose.MIGRATIONS)
-        async with connect_store(database) as connection:
+        async with StoreEngine(database).connect() as connection:
             await connection.run_sync(self._run, guard)
 
     @property

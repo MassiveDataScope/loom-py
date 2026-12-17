@@ -690,13 +690,13 @@ Rules:
 
 ### Explicit layering
 
-`load_config` and `ConfigContext.from_yaml` also accept several files, merged
+`ConfigContext.from_yaml` also accepts several files, merged
 left-to-right so a later file overrides an earlier one:
 
 ```python
-from loom.core.config import load_config
+from loom.core.config import ConfigContext
 
-cfg = load_config("s3://my-bucket/config/base.yaml", "s3://my-bucket/config/prod.yaml")
+config = ConfigContext.from_yaml("s3://my-bucket/config/base.yaml", "s3://my-bucket/config/prod.yaml")
 ```
 
 `ETLRunner.from_yaml()` takes a single file; use `includes` inside that file when
@@ -704,27 +704,27 @@ the storage config is split.
 
 ### Keyed collections
 
-`load_config(..., keyed_collections=)` and `ConfigContext.from_yaml(..., keyed_collections=)` name the
+Use `keyed_collections=` on `ConfigContext.from_yaml` to name the
 dotted paths of collections whose mapping form is merged **by key** within an
 `includes` composition. For those paths:
 
 - a key declared by two files of the same composition raises `ConfigError` naming
   the key and both declaring files, however deep the include nesting;
 - a list form in one file and a mapping form in another raises `ConfigError`;
-- explicit layers passed to `load_config` still override by key, as layering
+- explicit layers passed to `ConfigContext.from_yaml` still override by key, as layering
   always has; only the list-versus-mapping mismatch is reported across them.
 
 ```python
-from loom.core.config import load_config
+from loom.core.config import ConfigContext
 from loom.etl.storage import STORAGE_KEYED_COLLECTIONS
 
-cfg = load_config("config/etl.yaml", keyed_collections=STORAGE_KEYED_COLLECTIONS)
+config = ConfigContext.from_yaml("config/etl.yaml", keyed_collections=STORAGE_KEYED_COLLECTIONS)
 ```
 
 `STORAGE_KEYED_COLLECTIONS` is `("storage.tables", "storage.files", "storage.profiles")`.
 `ETLRunner.from_yaml()` passes it for you. Any other entry point that loads the same
 file without `keyed_collections=` (a REST or Celery app built with `create_app`, or a hand-written
-`load_config` call) merges those mappings with OmegaConf's usual deep-merge and
+`ConfigContext.from_yaml` call) merges those mappings with OmegaConf's usual deep-merge and
 performs **no duplicate check**. See the ETL guide for the mapping form of
 `storage.tables` / `storage.files`, `storage.profiles`, and a split-layout example.
 
@@ -736,7 +736,7 @@ Extend the YAML loader with custom `${prefix:key}` placeholders to fetch secrets
 from external stores (AWS SSM, Azure Key Vault, …) at parse time:
 
 ```python
-from loom.core.config import load_config
+from loom.core.config import ConfigContext
 
 
 class SsmResolver:
@@ -752,7 +752,7 @@ class SsmResolver:
         return client.get_parameter(Name=key, WithDecryption=True)["Parameter"]["Value"]
 
 
-cfg = load_config("config/etl.yaml", resolvers=[SsmResolver("eu-west-1")])
+config = ConfigContext.from_yaml("config/etl.yaml", resolvers=[SsmResolver("eu-west-1")])
 ```
 
 In YAML, reference secrets via `${ssm:/path/to/secret}`:

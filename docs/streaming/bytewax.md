@@ -171,7 +171,7 @@ runner = StreamingRunner.from_yaml(
 
 A resolver you pass with the same name as a built-in wins; a built-in default
 never replaces a resolver already registered earlier in the process, so
-calling the factory more than once is safe. `load_config` registers no
+calling the factory more than once is safe. `ConfigContext.from_yaml` registers no
 defaults, and resolvers passed to it explicitly replace an earlier registration
 of the same name.
 

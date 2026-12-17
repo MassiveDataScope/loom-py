@@ -1,6 +1,6 @@
 """File resolver: ``${file:<path or URI>}`` becomes the text of that file.
 
-It reads what :func:`~loom.core.config.load_config` reads, a local path or a
+It reads what :meth:`~loom.core.config.ConfigContext.from_yaml` reads, a local path or a
 cloud object (``s3://``, ``gs://``, ``abfss://``, ...), with the same reader.
 Typed as a :class:`~loom.core.model.redaction.Secret`, the value stays out of
 reprs, logs and dumps, so a key file needs no path field of its own::

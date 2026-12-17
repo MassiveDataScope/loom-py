@@ -6,9 +6,11 @@ by fetching values from AWS Systems Manager Parameter Store at parse time.
 Example::
 
     from loom.connections.aws import SsmResolver
-    from loom.core.config import load_config
+    from loom.core.config import ConfigContext
 
-    cfg = load_config("config/prod.yaml", resolvers=[SsmResolver("eu-west-1")])
+    config = ConfigContext.from_yaml(
+        "config/prod.yaml", resolvers=[SsmResolver("eu-west-1")]
+    )
 """
 
 from __future__ import annotations
@@ -24,7 +26,9 @@ from loom.core.connections.aws import AwsClientSource, aws_error_code
 
 
 class SsmResolver:
-    """Resolves SSM Parameter Store paths for use with :func:`~loom.core.config.load_config`.
+    """Resolve SSM Parameter Store paths in YAML configuration.
+
+    Pass an instance to :meth:`~loom.core.config.ConfigContext.from_yaml`.
 
     Fetches parameter values from AWS Systems Manager Parameter Store.
     The boto3 client is created on first use, once per configuration.

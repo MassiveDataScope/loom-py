@@ -30,6 +30,15 @@
   `InvocationScope.suspended()`, and `refuse_inside_open_scope(...)` with
   `InvocationScope.refuse_inside_open_scope(...)`.
 
+- **stores:** Replace `create_store_engine(database, **engine_kwargs)` with
+  `StoreEngine(database).create(**engine_kwargs)` and `connect_store(database)`
+  with `StoreEngine(database).connect()`. Import `StoreEngine` from
+  `loom.stores.sqlalchemy`.
+
+- **config:** Replace `loom.core.config.load_config(...)` with
+  `ConfigContext.from_yaml(...)`. For YAML-backed typed sections, replace
+  `section(cfg, key, target_type)` with `context.section(key, target_type)`.
+
 - **config:** Replace `loom.core.config.overrides.load_application_config(...)` with
   `ConfigContext.for_application(...)`, which takes the same arguments.
 
