@@ -62,9 +62,11 @@ standalone kernel takes them through `Kernel.create`:
 :pyobject: invoicing_kernel
 ```
 
-```{literalinclude} ../../tests/docs/examples/invoicing.py
-:language: python
-:pyobject: issue_as
+Bind the invoker to the caller's identity when invoking the use case.
+
+```python
+kernel = invoicing_kernel()
+await kernel.invoker.for_identity(caller).invoke(IssueInvoice, params={"invoice_id": "INV-1"})
 ```
 
 ## Adapters that declare agents and MCP servers
@@ -337,9 +339,15 @@ you hold, so the test can inspect it.
 :pyobject: with_double
 ```
 
-`invoicing_kernel(with_double(notifier))` builds the kernel with the double;
-after `issue_as(kernel, ada, "INV-7")`, `notifier.issued` is
-`[("INV-7", "ada")]`. An `ExecutionResolver` double serves `Agent()` and
+`invoicing_kernel(with_double(notifier))` builds the kernel with the double.
+
+```python
+kernel = invoicing_kernel(with_double(notifier))
+await kernel.invoker.for_identity(ada).invoke(IssueInvoice, params={"invoice_id": "INV-7"})
+```
+
+After the call, `notifier.issued` is `[("INV-7", "ada")]`. An
+`ExecutionResolver` double serves `Agent()` and
 `Mcp()` declarations the same way, passed to `Kernel.create(agent_resolver=...,
 mcp_resolver=...)`. For HTTP tests, `HttpTestHarness.inject_repo` binds a fake
 repository as an override (see [Testing](../rest/testing.md)).

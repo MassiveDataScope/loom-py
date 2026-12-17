@@ -14,7 +14,7 @@ import logging
 from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self, TypeVar, overload
 
 from loom.core.authz.elevation import ElevationSink
 from loom.core.authz.policy import AuthzPolicy
@@ -102,7 +102,7 @@ class Kernel:
         agent_resolver: ExecutionResolver | None = None,
         mcp_resolver: ExecutionResolver | None = None,
         authz_policy: AuthzPolicy | None = None,
-    ) -> Kernel:
+    ) -> Self:
         """Create the kernel of an application: the one way to build its core.
 
         Registers *config* and the environment in a new container, runs
@@ -135,7 +135,7 @@ class Kernel:
             authz_policy: Policy for elevation dependencies, available before modules run.
 
         Returns:
-            Fully built :class:`Kernel`.
+            Fully built instance of the class this method was called on.
 
         Raises:
             ConfigError: When *environment* is not an environment; raised as is.
@@ -165,7 +165,7 @@ class Kernel:
             seeds=seeds, modules=modules, reserved=KERNEL_KEYS, authz_policy=authz_policy
         )
         with filling.fill() as container:
-            kernel = recipe.install(container)
+            kernel = recipe.install(container, kernel_type=cls)
             container.validate()
             kernel.factory.verify()
             _log.info(BootstrapEvent.CONTAINER_VALIDATED)
@@ -246,6 +246,9 @@ class ContainerRecipe:
         _log.info(BootstrapEvent.MODULE_REGISTERED, extra={BootstrapKey.MODULE: name})
 
 
+_KernelT = TypeVar("_KernelT", bound=Kernel)
+
+
 @dataclass(frozen=True)
 class KernelRecipe:
     """The use cases a kernel compiles and the collaborators its executor runs with.
@@ -282,7 +285,13 @@ class KernelRecipe:
         declare_kinds(container.kinds, policy)
         return container
 
-    def install(self, container: LoomContainer) -> Kernel:
+    @overload
+    def install(self, container: LoomContainer) -> Kernel: ...
+
+    @overload
+    def install(self, container: LoomContainer, *, kernel_type: type[_KernelT]) -> _KernelT: ...
+
+    def install(self, container: LoomContainer, *, kernel_type: type[Kernel] = Kernel) -> Kernel:
         """Compile the use cases and register the kernel's keys in the filled *container*.
 
         Registers :class:`~loom.core.use_case.factory.UseCaseFactory`, one
@@ -293,6 +302,10 @@ class KernelRecipe:
         executor ``container.kinds``, that registry, the factory's ``build``
         as its builder, and the agent and MCP resolvers, if any. Validates
         nothing.
+
+        Args:
+            container: The filled container to install into.
+            kernel_type: The kernel class to construct.
 
         Raises:
             CompilationError: When a use case does not compile.
@@ -314,7 +327,7 @@ class KernelRecipe:
         container.register_instance(UseCaseExecutor, executor)
         container.register_instance(UseCaseRegistry, registry)
         container.register_instance(ApplicationInvoker, invoker)
-        return Kernel(
+        return kernel_type(
             container=container,
             compiler=compiler,
             factory=factory,

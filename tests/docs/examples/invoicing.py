@@ -65,10 +65,3 @@ def invoicing_kernel(*modules: Callable[[LoomContainer], None]) -> Kernel:
         use_cases=[IssueInvoice],
         modules=[invoicing_module, *modules],
     )
-
-
-async def issue_as(kernel: Kernel, caller: Identity, invoice_id: str) -> str:
-    """Run ``IssueInvoice`` as *caller*: an explicit identity for this call."""
-    return await kernel.invoker.for_identity(caller).invoke(
-        IssueInvoice, params={"invoice_id": invoice_id}
-    )

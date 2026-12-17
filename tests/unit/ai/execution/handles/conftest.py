@@ -9,7 +9,9 @@ import pytest
 from loom.ai.abc import AgentHandle, McpHandle
 from loom.ai.execution import AgentHost, UseCaseMcpGrant
 from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
+from loom.core.bootstrap import Kernel
 from loom.core.di import LoomContainer
+from loom.core.di.scope import Scope
 from loom.core.stores.sql.config import SqlConnectionConfig
 from loom.core.use_case import Agent, Mcp
 from loom.testing import make
@@ -132,3 +134,22 @@ def backend_calls(
         return len(engine.identities) + len(session.calls) + len(sql_service.calls)
 
     return count
+
+
+@pytest.fixture
+def kernel(agent_resolver: AgentMarkerResolver, mcp_resolver: McpMarkerResolver) -> Kernel:
+    from .test_isolation import AcmeAdviseUseCase, AcmeAdvisor, AcmeGates
+
+    gates = AcmeGates()
+
+    def module(container: LoomContainer) -> None:
+        container.register(AcmeAdvisor, AcmeAdvisor, scope=Scope.APPLICATION)
+        container.register_instance(AcmeGates, gates)
+
+    return Kernel.create(
+        config=object(),
+        use_cases=(AcmeAdviseUseCase,),
+        modules=(module,),
+        agent_resolver=agent_resolver,
+        mcp_resolver=mcp_resolver,
+    )

@@ -11,8 +11,6 @@ from loom.ai.abc import AgentHandle, McpHandle
 from loom.ai.execution import AgentHost
 from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
 from loom.core.bootstrap import Kernel
-from loom.core.di import LoomContainer
-from loom.core.di.scope import Scope
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.execution import ExecutionRequired
@@ -80,27 +78,6 @@ class AcmeInterleavedUseCase(UseCase[object, None]):
         await crm.call_untyped(TOOL, {})
         if not self._first:
             self._gates.second_done.set()
-
-
-class AcmeConfig:
-    pass
-
-
-@pytest.fixture
-def kernel(agent_resolver: AgentMarkerResolver, mcp_resolver: McpMarkerResolver) -> Kernel:
-    gates = AcmeGates()
-
-    def module(container: LoomContainer) -> None:
-        container.register(AcmeAdvisor, AcmeAdvisor, scope=Scope.APPLICATION)
-        container.register_instance(AcmeGates, gates)
-
-    return Kernel.create(
-        config=AcmeConfig(),
-        use_cases=(AcmeAdviseUseCase,),
-        modules=(module,),
-        agent_resolver=agent_resolver,
-        mcp_resolver=mcp_resolver,
-    )
 
 
 class TestASingletonAdapterHoldingHandles:

@@ -12,6 +12,7 @@ from loom.core.di.graph import DependencyGraphError
 from loom.core.errors import MissingCaller
 from loom.core.execution import ExecutionRequired, ExecutionScope, execution_identity
 from loom.core.identity import ANONYMOUS, NO_DELEGATION, Identity
+from loom.testing import make
 from tests.docs.examples.crm import CrmDirectory, CustomerDirectory, TriageTicket, crm_module
 from tests.docs.examples.doubles import RecordingNotifier, with_double
 from tests.docs.examples.identity import AuditStamp, Basket, baskets, captured_by_dispatch, stamp_as
@@ -22,7 +23,6 @@ from tests.docs.examples.invoicing import (
     IssueInvoice,
     MailSettings,
     invoicing_kernel,
-    issue_as,
 )
 from tests.docs.examples.refusals import ScheduleReminder, factory_module
 
@@ -66,14 +66,18 @@ class TestPorts:
     async def test_the_use_case_gets_the_adapter_bound_behind_its_port(self, ada: Identity) -> None:
         kernel = invoicing_kernel()
 
-        assert await issue_as(kernel, ada, "INV-1") == "INV-1"
+        result = await kernel.invoker.for_identity(ada).invoke(
+            IssueInvoice, params={"invoice_id": "INV-1"}
+        )
+
+        assert result == "INV-1"
         assert isinstance(kernel.container.resolve(InvoiceNotifier), EmailInvoiceNotifier)
 
     async def test_the_adapter_receives_the_call_as_the_caller(self, ada: Identity) -> None:
-        notifier = EmailInvoiceNotifier(MailSettings(sender="billing@acme.test"))
+        notifier = EmailInvoiceNotifier(make(MailSettings, sender="billing@acme.test"))
         kernel = invoicing_kernel(lambda c: c.register_instance(InvoiceNotifier, notifier))
 
-        await issue_as(kernel, ada, "INV-1")
+        await kernel.invoker.for_identity(ada).invoke(IssueInvoice, params={"invoice_id": "INV-1"})
 
         assert notifier.sent == [f"billing@acme.test to {ada.subject}: INV-1"]
 
@@ -159,6 +163,6 @@ class TestDoubles:
         notifier = RecordingNotifier()
         kernel = invoicing_kernel(with_double(notifier))
 
-        await issue_as(kernel, ada, "INV-7")
+        await kernel.invoker.for_identity(ada).invoke(IssueInvoice, params={"invoice_id": "INV-7"})
 
         assert notifier.issued == [("INV-7", "ada")]

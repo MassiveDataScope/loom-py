@@ -1,10 +1,12 @@
-"""Optional HTTP fixtures for kernel tests."""
+"""Fixtures for kernel tests."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
 import pytest
+
+from loom.core.bootstrap import Kernel
 
 if TYPE_CHECKING:
     from loom.rest.model import RestInterface
@@ -23,3 +25,10 @@ def observer_interface() -> type[RestInterface[Any]]:
         routes = (make(RestRoute, use_case=_SimpleUseCase, method="GET", path="/"),)
 
     return ObserverInterface
+
+
+@pytest.fixture
+def kernel() -> Kernel:
+    from tests.unit.core.bootstrap.test_kernel import AcmeKernelConfig, _NoDepsUseCase
+
+    return Kernel.create(config=AcmeKernelConfig(), use_cases=[_NoDepsUseCase])

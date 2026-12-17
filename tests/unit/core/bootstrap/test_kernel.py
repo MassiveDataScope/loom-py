@@ -59,15 +59,13 @@ class _FinishCounting(OrderedCommits):
         return await super().finish(scope, error)
 
 
-@pytest.fixture
-def kernel() -> Kernel:
-    return Kernel.create(config=AcmeKernelConfig(), use_cases=[_NoDepsUseCase])
-
-
 class TestCreateKernel:
-    def test_kernel_create_returns_kernel(self, kernel: Kernel) -> None:
-        assert isinstance(kernel, Kernel)
-        assert isinstance(kernel.executor, UseCaseExecutor)
+    def test_kernel_create_returns_an_instance_of_the_subclass(self) -> None:
+        class SpecializedKernel(Kernel): ...
+
+        kernel = SpecializedKernel.create(config=AcmeKernelConfig(), use_cases=[])
+
+        assert type(kernel) is SpecializedKernel
 
     def test_kernel_create_carries_container_compiler_and_factory(self, kernel: Kernel) -> None:
         assert isinstance(kernel.container, LoomContainer)

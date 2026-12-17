@@ -92,5 +92,5 @@ class TestUseCaseInvoker:
     @pytest.mark.asyncio
     async def test_invoke_name_raises_for_missing_key(self) -> None:
         runtime = Kernel.create(config=object(), use_cases=[_EchoUseCase])
-        with pytest.raises(KeyError, match="not registered"):
+        with pytest.raises(KeyError, match=r"not registered.*Kernel\.create\(use_cases=\)"):
             await runtime.invoker.invoke_name("missing:key", payload={})

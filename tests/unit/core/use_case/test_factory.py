@@ -449,7 +449,7 @@ class TestUseCaseFactoryDefaultedParameters:
         factory.verify()
 
 
-_REFUSAL = "reads constructors.*Kernel.create or loom.composition.create_app"
+_REFUSAL = r"reads constructors.*build it with Kernel\.create or loom\.composition\.create_app$"
 
 
 class TestContainerReading:
