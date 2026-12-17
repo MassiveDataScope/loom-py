@@ -18,14 +18,14 @@ from __future__ import annotations
 import weakref
 from collections.abc import Iterator
 from threading import Lock
-from typing import Any
+from typing import Any, ClassVar
 from weakref import WeakKeyDictionary
 
 from prometheus_client import REGISTRY, CollectorRegistry
 from prometheus_client.core import GaugeMetricFamily
 from prometheus_client.registry import Collector
 
-from loom.prometheus._instruments import cached_instruments, counter_spec, histogram_spec
+from loom.prometheus._instruments import counter_spec, histogram_spec, instrument_cache
 
 _LABELS = ("application", "entrypoint", "database")
 
@@ -40,6 +40,20 @@ _INSTRUMENTS = (_CHECKOUT_SECONDS, _CHECKOUT_TIMEOUTS)
 
 class _PoolGauges(Collector):
     """One collector per registry, reading every registered engine's pool on scrape."""
+
+    _by_registry: ClassVar[WeakKeyDictionary[CollectorRegistry, _PoolGauges]] = WeakKeyDictionary()
+    _registry_lock = Lock()
+
+    @classmethod
+    def for_registry(cls, registry: CollectorRegistry) -> _PoolGauges:
+        """Return the registry's pool collector, registering it on first use."""
+        with cls._registry_lock:
+            gauges = cls._by_registry.get(registry)
+            if gauges is None:
+                gauges = cls()
+                registry.register(gauges)
+                cls._by_registry[registry] = gauges
+            return gauges
 
     def __init__(self) -> None:
         self._engines: dict[tuple[str, str, str], weakref.ref[Any]] = {}
@@ -81,20 +95,6 @@ class _PoolGauges(Collector):
         )
 
 
-_GAUGES_BY_REGISTRY: WeakKeyDictionary[CollectorRegistry, _PoolGauges] = WeakKeyDictionary()
-_GAUGES_LOCK = Lock()
-
-
-def _gauges_for(registry: CollectorRegistry) -> _PoolGauges:
-    with _GAUGES_LOCK:
-        gauges = _GAUGES_BY_REGISTRY.get(registry)
-        if gauges is None:
-            gauges = _PoolGauges()
-            registry.register(gauges)
-            _GAUGES_BY_REGISTRY[registry] = gauges
-        return gauges
-
-
 class PrometheusPoolMetrics:
     """:class:`~loom.core.stores.profile.PoolMetricsSink` publishing to Prometheus.
 
@@ -110,13 +110,13 @@ class PrometheusPoolMetrics:
         self._registry = registry if registry is not None else REGISTRY
         self._application = application
         self._entrypoint = entrypoint
-        instruments = cached_instruments(self._registry, _INSTRUMENTS)
+        instruments = instrument_cache.for_registry(self._registry, _INSTRUMENTS)
         self._checkout_seconds = instruments[_CHECKOUT_SECONDS]
         self._checkout_timeouts = instruments[_CHECKOUT_TIMEOUTS]
 
     def register_engine(self, engine: Any, database: str) -> None:
         """Report the gauges of *engine*'s pool until the engine is collected."""
-        _gauges_for(self._registry).add(engine, self._labels(database))
+        _PoolGauges.for_registry(self._registry).add(engine, self._labels(database))
 
     def observe_checkout(self, database: str, seconds: float) -> None:
         """Record one checkout duration."""

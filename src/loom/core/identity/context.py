@@ -37,6 +37,8 @@ from __future__ import annotations
 import logging
 import math
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 
 import msgspec
@@ -48,6 +50,7 @@ from loom.core.identity.wire import Delegation
 from loom.core.log_names import LogEvent, LogField, LogKey, ValueKind
 from loom.core.logger.subject import SubjectHasher
 from loom.core.model.types import PositiveSeconds
+from loom.core.tracing import active_trace_id
 
 _log = logging.getLogger(__name__)
 
@@ -111,6 +114,31 @@ class Acting(msgspec.Struct, frozen=True, gc=False):
     def current(cls) -> Acting:
         """Return the acting identity of the current context."""
         return _acting.get()
+
+    @classmethod
+    @contextmanager
+    def as_dispatcher(
+        cls, delegation: Delegation, trace_id: str | None
+    ) -> Generator[Identity | None]:
+        """Act as the dispatcher's identity until its deadline, in *trace_id*, then restore both.
+
+        A caller with no deadline gets ``now + identity.max_delegation_seconds``.
+        A deadline already past refuses the execution.
+
+        Args:
+            delegation: The dispatcher and the deadline carried by the message.
+            trace_id: The dispatch's trace. An empty or absent value leaves the
+                current trace in place.
+
+        Yields:
+            The dispatcher, or ``None`` for a dispatch without a caller.
+        """
+        token = set_identity(delegation.caller, until=delegation.until)
+        try:
+            with active_trace_id(trace_id or None):
+                yield delegation.caller
+        finally:
+            reset_identity(token)
 
     def pinned_for(self, identity: Identity | None, work: object, what: str) -> Acting:
         """Return *identity* pinned for *work* over this caller and deadline: the rule of a switch.

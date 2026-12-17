@@ -42,7 +42,6 @@ from loom.core.stores.repository.record import WriteSchema
 from loom.core.use_case.constants import KEY_SEPARATOR, CrudOp
 from loom.core.use_case.keys import set_use_case_key
 from loom.core.use_case.markers import Input
-from loom.core.use_case.registry import model_entity_key
 from loom.core.use_case.use_case import UseCase
 
 __all__ = ["CRUD_OP_CAPABILITY", "GeneratedCrud"]
@@ -336,7 +335,7 @@ class GeneratedCrud:
             "create_input": create_input,
             "update_input": update_input,
         }
-        entity = model_entity_key(model)
+        entity = ModelDeclaration(model).entity_key
         for operation in _ALL_OPS:
             use_case_type = cast(type[Any], result[operation])
             set_use_case_key(use_case_type, f"{entity}{KEY_SEPARATOR}{operation}")

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import cast
 
-from loom.core.authz import AuthzProduct, ElevableScope
+from loom.core.authz import AuthzPolicy, ElevableScope
 from loom.core.execution import ExecutionKinds, ExecutionResolver, Kind, execution_identity
 from loom.core.identity import Identity
 from loom.core.use_case.markers import (
@@ -48,17 +48,17 @@ class CallerResolver(ExecutionResolver):
 class ElevableResolver(ExecutionResolver):
     """Resolve an elevation declaration to its scope for later use."""
 
-    __slots__ = ("_product",)
+    __slots__ = ("_policy",)
 
-    def __init__(self, product: AuthzProduct | None) -> None:
-        self._product = product
+    def __init__(self, policy: AuthzPolicy | None) -> None:
+        self._policy = policy
 
     def resolve(self, declaration: object, annotation: object) -> ElevableScope:
         """Return the declared scope, which looks up its frame when called."""
-        return ElevableScope(cast(_ElevableMarker, declaration).scope, self._product)
+        return ElevableScope(cast(_ElevableMarker, declaration).scope, self._policy)
 
 
-def declare_kinds(kinds: ExecutionKinds, product: AuthzProduct | None = None) -> None:
+def declare_kinds(kinds: ExecutionKinds, policy: AuthzPolicy | None = None) -> None:
     """Declare the use-case markers on *kinds* and refuse inputs in constructors.
 
     ``Caller()`` is :data:`CALLER`, resolved by :class:`CallerResolver`;
@@ -68,7 +68,7 @@ def declare_kinds(kinds: ExecutionKinds, product: AuthzProduct | None = None) ->
 
     Args:
         kinds: The registry to declare on.
-        product: The authorization product captured by the elevation resolver.
+        policy: The authorization policy captured by the elevation resolver.
 
     Raises:
         InvalidUse: When *kinds* already has a caller or elevation resolver.
@@ -80,4 +80,4 @@ def declare_kinds(kinds: ExecutionKinds, product: AuthzProduct | None = None) ->
     for marker in _INPUT_MARKERS:
         kinds.refuse(marker, f"{marker.spelling} declares an input of execute(), not a dependency")
     kinds.register(CALLER, CallerResolver())
-    kinds.register(ELEVABLE, ElevableResolver(product))
+    kinds.register(ELEVABLE, ElevableResolver(policy))

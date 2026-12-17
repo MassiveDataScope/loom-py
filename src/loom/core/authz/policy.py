@@ -1,4 +1,4 @@
-"""The product's authorization declaration, published through the ``loom.authz`` entry point."""
+"""The authorization policy, published through the ``loom.authz`` entry point."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ AUTHZ_ENTRY_POINT_GROUP = "loom.authz"
 
 
 @runtime_checkable
-class AuthzProduct(Protocol):
-    """What loom needs from a product to decide, delegate and elevate."""
+class AuthzPolicy(Protocol):
+    """What loom needs from an authorization policy to decide, delegate and elevate."""
 
     @property
     def catalog(self) -> RoleCatalog: ...

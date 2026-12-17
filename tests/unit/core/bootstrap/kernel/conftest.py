@@ -1,1 +1,1 @@
-"""Fixtures of the ``create_kernel`` tests: the executors it constructs."""
+"""Fixtures of the ``Kernel.create`` tests: the executors it constructs."""

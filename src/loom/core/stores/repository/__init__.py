@@ -20,8 +20,6 @@ from loom.core.stores.repository.cursor import (
     CursorCodec,
     CursorConfig,
     CursorKeySource,
-    register_cursor_codec,
-    require_cursor_sort,
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.query import (
@@ -47,7 +45,6 @@ from loom.core.stores.repository.registry import (
     RepositoryBuilder,
     RepositoryRegistration,
     RepositoryToken,
-    get_repository_registration,
     repository_for,
 )
 from loom.core.stores.repository.repository import (
@@ -74,7 +71,6 @@ __all__ = [
     "RepositoryCatalog",
     "RepositoryRegistration",
     "RepositoryToken",
-    "get_repository_registration",
     "repository_for",
     "CURSOR_SIGNING_CHECK",
     "CreateT",
@@ -111,6 +107,4 @@ __all__ = [
     "SupportsCacheScope",
     "SupportsCallerScopedSession",
     "UpdateT",
-    "register_cursor_codec",
-    "require_cursor_sort",
 ]

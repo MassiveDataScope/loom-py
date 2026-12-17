@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import msgspec
 
-from loom.core.environment import Environment, confirm_environment, loom_variable
+from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl.compiler import flatten_step_names
@@ -46,7 +46,7 @@ class EtlFlowBody:
     def run(self, **kwargs: Any) -> None:
         """Resume and execute the pending steps of one deployment run."""
         flow_run_id = prefect_flow_run_id()
-        environment = confirm_environment(kwargs.pop("env", None), source=ENV_SOURCE)
+        environment = Environment.confirm(kwargs.pop("env", None), source=ENV_SOURCE)
         explicit_correlation = kwargs.pop("correlation_id", None)
         processes = validate_stage_names(
             kwargs.pop("processes", None), known_process_names(self.plan)
@@ -63,7 +63,9 @@ class EtlFlowBody:
             processes=processes,
         )
 
-        actual_config_path = loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
+        actual_config_path = (
+            process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
+        )
 
         manifest = load_or_init_manifest(self.manifest_store, ctx.correlation_id)
         pending = self._resolve_pending(ctx.processes, manifest)

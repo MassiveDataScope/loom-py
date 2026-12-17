@@ -73,7 +73,7 @@ from loom.core.projection.loaders import (
 )
 from loom.core.projection.plan import ProjectionPlan, ProjectionStep
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
-from loom.core.stores.catalog import StoreKey, StoreModels, store_of
+from loom.core.stores.catalog import StoreKey, StoreModels
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
 from loom.stores.sqlalchemy.loaders import SqlProjection
 from loom.stores.sqlalchemy.relations import (
@@ -410,8 +410,8 @@ class SqlCompilation:
         """Refuse a resolved dependency between models declaring different stores."""
         if not (ModelDeclaration(owner).declares_store and ModelDeclaration(target).declares_store):
             return
-        owner_store = store_of(owner)
-        target_store = store_of(target)
+        owner_store = ModelDeclaration(owner).store
+        target_store = ModelDeclaration(target).store
         if target_store != owner_store:
             raise InvalidType(
                 f"{owner.__name__}.{name} targets {target.__name__} in store "

@@ -16,12 +16,13 @@ from opentelemetry.sdk.trace.id_generator import IdGenerator
 from loom.core.config.observability import OtelConfig
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
+from loom.core.observability.observer.otel import OtelExport
 from loom.core.observability.otel_ids import (
     LoomMessageIdGenerator,
-    build_sampler,
     parse_otel_trace_id,
 )
 from loom.core.tracing.context import active_trace_id
+from loom.testing import make
 
 _TRACE_A = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
 _TRACE_B = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"
@@ -65,6 +66,7 @@ class TestParseOtelTraceId:
     @pytest.mark.parametrize(
         "value",
         [None, "", "job-42", "not-hex-not-hex-not-hex-not-hexx", "abc", "0" * 32],
+        ids=str,
     )
     def test_anything_not_a_valid_otel_trace_id_is_rejected(self, value: str | None) -> None:
         assert parse_otel_trace_id(value) is None
@@ -169,12 +171,14 @@ class TestSamplerBuilder:
             ("always_off", "AlwaysOffSampler"),
             ("traceidratio", "TraceIdRatioBased{0.25}"),
             ("parentbased_always_on", "ParentBased{root:AlwaysOnSampler"),
+            ("parentbased_always_off", "ParentBased{root:AlwaysOffSampler"),
             ("parentbased_traceidratio", "ParentBased{root:TraceIdRatioBased{0.25}"),
         ],
+        ids=["always-on", "always-off", "ratio", "parent-on", "parent-off", "parent-ratio"],
     )
     def test_each_configured_name_builds_the_sampler_it_promises(
         self, name: str, expected: str
     ) -> None:
-        sampler = build_sampler(OtelConfig(sampler=name, sampler_ratio=0.25))
+        sampler = OtelExport(make(OtelConfig, sampler=name, sampler_ratio=0.25)).sampler()
 
         assert sampler.get_description().startswith(expected)

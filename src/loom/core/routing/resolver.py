@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Generic, Protocol, TypeVar
 
 from loom.core.errors import UnknownKey
-from loom.core.routing.ref import LogicalRef, as_logical_ref
+from loom.core.routing.ref import LogicalRef
 
 TargetT = TypeVar("TargetT")
 TargetT_co = TypeVar("TargetT_co", covariant=True)
@@ -53,7 +53,7 @@ class DefaultingRouteResolver(Generic[TargetT]):
             UnknownKey: If no specific or default target is configured.
         """
 
-        logical_ref = as_logical_ref(ref)
+        logical_ref = LogicalRef.of(ref)
         if logical_ref.ref in self._overrides:
             return self._overrides[logical_ref.ref]
         if self._default is not None:

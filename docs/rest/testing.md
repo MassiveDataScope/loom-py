@@ -76,6 +76,37 @@ Builder methods: `with_params`, `with_input`, `with_command`, `with_loaded`,
 `with_deps`, `with_main_repo`. The `.plan` property returns the compiled
 `ExecutionPlan`.
 
+## Test the composed application
+
+`TestApp` (`loom.testing`) composes the application through `Project.compose`
+with the server profile, as a deployment does, starts it on a fresh SQLite
+file and creates the seed rows through the real repositories. It supplies its
+own test configuration (SQLite store, inline jobs) and mounts no transport:
+the test calls the application directly. Declare it once and open it per test with `running`; every
+run starts from exactly the seed, so what one test writes no other test sees:
+
+```python
+import pytest_asyncio
+
+from loom.testing import TestApp
+from my_app.customers import Customer
+from my_app.orders import PlaceOrder
+
+SHOP = TestApp(PlaceOrder).with_seed(Customer, id=1, name="Ada")
+
+
+@pytest_asyncio.fixture
+async def app(tmp_path):
+    async with SHOP.running(tmp_path) as app:
+        yield app
+```
+
+`with_seed(model, **fields)` adds one row built with `make` from the fields
+that matter, `with_components(*classes)` composes more classes and
+`with_store_config(**settings)` adds store settings such as `schema`. Each
+returns a modified copy. The yielded application exposes its repositories by
+model, `app.repositories[Customer]`.
+
 ## Test data
 
 `make(Model, **fields)` builds a valid, real instance of any dataclass or
@@ -280,7 +311,7 @@ Every model needs its own `__tablename__`. It indexes tables and stores like a c
 
 ## Integration tests
 
-`RepositoryIntegrationHarness` (via `build_repository_harness`) seeds real
+`RepositoryIntegrationHarness.from_models(...)` builds a harness that seeds real
 SQLAlchemy repositories with declarative scenarios. It takes the `CursorCodec`
 its repositories issue cursors with; `CursorCodec(signing="ephemeral")` suits
 most tests, and `CursorCodec(signing="unsigned")` lets a test write a token by
@@ -288,7 +319,7 @@ hand.
 
 ## Snapshot testing
 
-`serialize_plan` produces a deterministic, JSON-serialisable snapshot of an
+`plan.snapshot()` produces a deterministic, JSON-serialisable snapshot of an
 `ExecutionPlan` for golden tests.
 
 ## Testing Lambda functions
@@ -521,10 +552,10 @@ def test_placing_an_order_ships_it(token: str) -> None:
 `dispatched` lists every committed dispatch as a frozen `DispatchedJob`
 (`job_type`, `payload`, `params`, `queue`, `countdown`, `identity`), payload
 and params copied at dispatch. The application's `JobService` still validates
-every dispatch and `run()` still executes a job in process. A unit test
-without composition builds `JobService(RecordingJobTransport())`; it then
-records dispatches made outside an execution on `flush_pending_dispatches()`
-and cannot `run()`.
+every dispatch and `run()` still executes a job in process. To test what a
+job does rather than what was dispatched, use
+[`TestApp`](#test-the-composed-application): it runs jobs inline, on the real
+execution path.
 
 ### Job test data
 

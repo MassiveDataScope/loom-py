@@ -19,7 +19,6 @@ from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE, store_binding
 from loom.core.stores.database import PoolConfig
 from loom.core.stores.repository import CursorCodec
-from loom.core.stores.repository.cursor import register_cursor_codec
 from loom.core.stores.repository.registration import (
     RepositoryBindingSpec,
     RepositoryRegistration,
@@ -91,7 +90,7 @@ async def auto_product_client(
     codec = CursorCodec.from_context(project.config)
 
     def bind_repository(container: LoomContainer) -> None:
-        register_cursor_codec(container, codec)
+        codec.register_in(container)
         registration = make(
             RepositoryRegistration, model=AutoProduct, repository_type=SQLAlchemyRepository
         )

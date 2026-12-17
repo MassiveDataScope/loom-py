@@ -17,7 +17,7 @@ from prefect.events import DeploymentEventTrigger
 from prefect.exceptions import ScriptError
 from prefect.utilities.importtools import load_script_as_module
 
-from loom.core.environment import Environment, resolve_environment, scoped_loom_variable
+from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import ETL_CONFIG_VARIABLE
 from loom.core.errors import InvalidType, InvalidValue
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowTrigger
@@ -73,7 +73,7 @@ def discover_and_deploy_etls(
     """
     if (flows_package is None) == (config is None):
         raise InvalidValue("pass exactly one of flows_package= or config=")
-    environment = resolve_environment(env)
+    environment = Environment.resolve(env)
     if flows_package is not None:
         return _deploy_package(flows_package, work_pool, environment)
     return [
@@ -149,7 +149,7 @@ def deploy_flow(
             f"deploy_flow() cannot deploy {meta.identity.label!r}: it was built from a YAML "
             f"declaration; deploy it with discover_and_deploy_etls(config=...)."
         )
-    plan = _DeploymentPlan.resolve(meta, work_pool, resolve_environment(env))
+    plan = _DeploymentPlan.resolve(meta, work_pool, Environment.resolve(env))
     plan.check_exposed()
     return plan.deploy_flow(flow)
 
@@ -276,7 +276,7 @@ class _DeploymentPlan:
         flow_obj = entrypoint.build_flow(declaration)
         meta = getattr(flow_obj, LOOM_ETL_META_ATTR)
         plan = cls.resolve(meta, work_pool, env)._with_recorded_env(declaration.config_uri)
-        with scoped_loom_variable(ETL_CONFIG_VARIABLE, declaration.config_uri):
+        with process_variables.scoped_loom_variable(ETL_CONFIG_VARIABLE, declaration.config_uri):
             sourced = flow_obj.from_source(
                 source=plan.working_dir,
                 entrypoint=f"{entrypoint.__name__}.{declaration.attribute}",

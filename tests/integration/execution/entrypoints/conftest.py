@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import asyncio
+import contextvars
+from collections.abc import Coroutine, Iterator
+from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -14,11 +18,12 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.execution import current_execution
 from loom.core.identity import ANONYMOUS, Identity, current_identity, reset_identity, set_identity
+from loom.core.job.config import JobSettings
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.use_case.factory import UseCaseFactory
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
-from loom.testing import LambdaTestClient
+from loom.testing import LambdaTestClient, make
 from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.composition import WithOverrides, write_project
 
@@ -30,6 +35,9 @@ from .doubles import (
     CallbackLog,
     probe_factory,
 )
+
+if TYPE_CHECKING:
+    from loom.celery.runner import _WorkerTasks
 
 
 @pytest.fixture(autouse=True)
@@ -113,3 +121,49 @@ def lambda_route_client(
         yield LambdaTestClient(handler)
     finally:
         handler.close()
+
+
+class _ContextFreeBridge:
+    """An async bridge whose coroutines start in an empty context: no context variable crosses."""
+
+    is_alive = True
+
+    def run(self, coro: Coroutine[Any, Any, Any], *, timeout: float | None = None) -> Any:
+        return contextvars.Context().run(asyncio.run, coro)
+
+    def shutdown(self) -> None:
+        """Nothing to release."""
+
+
+@pytest.fixture
+def worker_tasks(factory: UseCaseFactory, executor: UseCaseExecutor) -> _WorkerTasks:
+    pytest.importorskip("celery")
+    from celery import Celery
+
+    from loom.celery.runner import _CeleryProcessBridge, _WorkerTasks
+
+    app = Celery("acme", set_as_current=False)
+    app.conf.task_always_eager = True
+    return make(
+        _WorkerTasks,
+        celery_app=app,
+        factory=factory,
+        executor=executor,
+        bridge=make(_CeleryProcessBridge),
+        settings=make(JobSettings),
+    )
+
+
+@pytest.fixture(params=["portal", "context-free"], ids=["portal", "context-free"])
+def bridged_tasks(
+    request: pytest.FixtureRequest, worker_tasks: _WorkerTasks
+) -> Iterator[_WorkerTasks]:
+    """Run callbacks on an anyio portal or on a bridge that starts in an empty context."""
+    bridge = worker_tasks.bridge
+    if request.param == "context-free":
+        bridge = replace(bridge, _bridge=_ContextFreeBridge())
+    bridge.initialize()
+    try:
+        yield replace(worker_tasks, bridge=bridge)
+    finally:
+        bridge.shutdown()

@@ -443,15 +443,15 @@ standard SQLAlchemy backend:
 - exposes {class}`~loom.stores.sqlalchemy.rls.SQLAlchemyStoreElevation` as the
   store's `elevation`, which sets and clears flags on that store's transaction only.
 
-With any such stores, composition validates the product's `elevations` against their
+With any such stores, composition validates the authorization policy's `elevations` against their
 compiled scopes using
 {meth}`~loom.core.stores.elevation.ScopedElevationSink.validate_elevations`. It registers
 one {class}`~loom.core.stores.elevation.ScopedElevationSink` over them as the
 `ElevationSink`, which the kernel hands to the executor.
 
-For a kernel built by hand, pass `create_kernel(..., authz_product=product)` and
-register the sink under `ElevationSink` in a module. Supply the same product to
-`ScopedElevationSink({DEFAULT_STORE: SQLAlchemyStoreElevation(manager)}, product)`.
+For a kernel built by hand, pass `Kernel.create(..., authz_policy=authz_policy)` and
+register the sink under `ElevationSink` in a module. Supply the same authorization policy to
+`ScopedElevationSink({DEFAULT_STORE: SQLAlchemyStoreElevation(manager)}, authz_policy)`.
 In `create_all` mode, or on another dialect, the backend supplies no sink.
 
 The provider never returns `None`. In every outer transaction it emits every declared
@@ -475,10 +475,10 @@ sessions = SessionManager(schema.database, session_settings=settings, store=DEFA
 install_pool_reset(sessions.engine)
 ```
 
-`DeferredScopedSettings.from_schema(schema).provider(schema.scoped, product)` validates
-the bindings when it is called. A product provider passed as `product` may add its own
+`DeferredScopedSettings.from_schema(schema).provider(schema.scoped, application_settings)` validates
+the bindings when it is called. An application-settings provider passed as `application_settings` may add its own
 keys; a key under `loom.scope.`, in any letter case, raises `ValueError`. The automatic
-wiring merges no product provider.
+wiring merges no application-settings provider.
 
 Cursor tokens are bound to these values: a repository signs every `loom.scope.` key the
 provider returns for the caller into the token, so a cursor issued in one tenant, or
@@ -619,7 +619,7 @@ Every name Postgres sees passes one validator,
 The roles, groups and users must have distinct names, and the two version tables must
 differ. A name Postgres would fold, truncate or resolve to something else never reaches
 the server: {meth}`~loom.stores.sqlalchemy.rls.BootstrapConfig.validated` and
-`SchemaNames.derived` raise `ValueError`, while `StoreSchema.from_config`, `apply_bootstrap`
+`SchemaNames.derived` raise `ValueError`, while `StoreSchema.from_config`, `GuardBootstrap.apply`
 and the revision lines raise `ConfigError` naming `stores.default.schema`. A valid name
 still reaches Postgres only as a bound parameter, and the guard quotes it itself.
 
@@ -650,7 +650,7 @@ It refuses a role name with a `pg_` or `rds_` prefix.
 
 ### The bootstrap
 
-{func}`~loom.stores.sqlalchemy.rls.apply_bootstrap` prepares one application
+{meth}`~loom.stores.sqlalchemy.rls.GuardBootstrap.apply` prepares one application
 schema in one transaction, with a superuser URL: the guard, the users and groups, the
 schema, its grants and the guard's event triggers. The role that runs the first bootstrap
 of a schema becomes its installer: it owns the guard, and every later bootstrap of that
@@ -661,7 +661,7 @@ import asyncio
 import os
 
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.rls import apply_bootstrap
+from loom.stores.sqlalchemy.rls import GuardBootstrap
 
 
 async def main() -> None:
@@ -676,7 +676,7 @@ async def main() -> None:
         "ledger_ops": os.environ["LEDGER_OPS_PASSWORD"],
     }
     superuser = schema.database.with_url(os.environ["SUPERUSER_URL"])
-    await apply_bootstrap(superuser, bootstrap, passwords)
+    await GuardBootstrap(bootstrap).apply(superuser, passwords)
 
 
 asyncio.run(main())
@@ -690,8 +690,8 @@ Inside that transaction it runs, in order:
 2. `lock_timeout`, then the schema's advisory lock
    `pg_advisory_xact_lock(hashtextextended('loom.schema:' || schema, 0))`, the same lock
    the revision lines and `StoreSchema.create_tables` take, so a bootstrap never runs next to a
-   migration of the same schema and waits at most `lock_timeout` (`apply_bootstrap(...,
-   lock_timeout="5s")`, the default) before failing;
+   migration of the same schema. The wait is limited by the `lock_timeout` option on
+   `GuardBootstrap`, which defaults to `"5s"`;
 3. the static preflight, which checks `server_version_num` against
    {data}`~loom.stores.sqlalchemy.rls.MIN_SERVER_VERSION_NUM` (`140000`) and
    that the caller is a superuser or a member of `rds_superuser`, then creates the guard
@@ -717,7 +717,7 @@ What it guarantees:
   schema; names travel as bound parameters, after the checks in [Names](#names).
 - Below Postgres 14 it fails on the `server_version_num` check with `22023`.
 - It needs superuser or `rds_superuser`, because it creates event triggers; otherwise
-  `apply_bootstrap` raises `ConfigError` naming the event trigger. There is no degraded
+  `GuardBootstrap.apply` raises `ConfigError` naming the event trigger. There is no degraded
   mode.
 - It never adopts what it does not own. A guard schema that exists without loom's
   revisions or with an owner other than the role running the bootstrap, an application
@@ -829,17 +829,18 @@ the application with `mode: external` and the URL of a `read` or `write` user.
 
 `StoreSchema.from_config()` loads the `default` store. Each other Postgres store whose models
 are row-scoped is prepared and checked on its own: `StoreSchema.from_config(store=...)` loads
-that store's models and its `stores.<store>.schema` section, and the bootstrap,
-`StoreSchema.create_tables` and `verify` take that `StoreSchema` with that store's URLs.
+that store's models and its `stores.<store>.schema` section. Build the bootstrap
+from that declaration, then call `create_tables` and `verify` on that store's schema
+with the appropriate URLs.
 
 ```python
 audit = StoreSchema.from_config(store="audit")
 if audit.bootstrap is None:
     raise SystemExit("no RowScoped model in the audit store")
 superuser = audit.database.with_url(os.environ["AUDIT_SUPERUSER_URL"])
-await apply_bootstrap(superuser, audit.bootstrap, audit_passwords)
+await GuardBootstrap(audit.bootstrap).apply(superuser, audit_passwords)
 await audit.create_tables(os.environ["AUDIT_MIGRATOR_URL"])
-report = await verify(os.environ["AUDIT_MIGRATOR_URL"], audit)
+report = await audit.verify(os.environ["AUDIT_MIGRATOR_URL"])
 ```
 
 A store left unprepared fails closed: its startup checks refuse a scoped table its guard
@@ -967,9 +968,15 @@ command.upgrade(config, "head")
   the guard's assertion before it commits;
 - rejects a revision that sets `data_migration = True`.
 
-The revision hook,
-{func}`~loom.stores.sqlalchemy.migrations.scope_protection_hook`, is installed
-automatically. It reads the compiled metadata and rewrites each autogenerated revision,
+The migration runner installs the revision hook automatically, together with the
+`target_metadata`, the schema and the guard options that the generated operations need, so
+`command.revision(config, autogenerate=True)` over
+{func}`~loom.stores.sqlalchemy.migrations.alembic_config`, as above, is the supported way
+to autogenerate a revision. The hook itself is
+{class}`~loom.stores.sqlalchemy.migrations.ScopeProtectionRewriter`, built from the
+compiled store schema; the runner passes it to Alembic as `process_revision_directives`.
+
+The hook reads the compiled metadata and rewrites each autogenerated revision,
 one sequence per table, under the guard's hatch and in the revision's transaction. The
 revision carries loom's Alembic operations, never SQL text:
 
@@ -1389,7 +1396,7 @@ compile them and fails on any other.
 
 ### `check` versus `verify`
 
-| | {meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.check` | {func}`~loom.stores.sqlalchemy.rls.verify` |
+| | {meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.check` | {meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.verify` |
 |---|---|---|
 | Question | do the models, the migrations and the registry agree? | does the database hold what the declaration says? |
 | Compares | tables and columns (Alembic autogenerate), registered tables against the model | the installed guard against the released one (`guard.*`: the six catalogue digests, owners against the recorded installer, grants, function settings, the two event triggers, the configuration row including the installer), the registry and each scoped table's protection, the assertion, then what the assertion cannot require: presence of group and bypass privileges, exactly `SELECT` for bypass users on the structural version table, sequence `USAGE`, `__privileges__` on global tables, C9 actions and group privileges, memberships against `access`, undeclared members of the groups (`membership.undeclared`), the migrator's no-inherit membership, owner and migrator outside bypass roles |
@@ -1398,12 +1405,12 @@ compile them and fails on any other.
 | Result | `ConfigError` naming the first drift | {class}`~loom.stores.sqlalchemy.rls.Report` with `ok` and `findings` |
 | Where | the pull request gate | after each deployment, and on demand |
 
-The assertion forbids excess at every DDL; `verify` also requires presence. Policy and
-`__privileges__` drift belong to `verify`. `check` runs its own event loop, so call it
+The assertion forbids excess at every DDL; `StoreSchema.verify` also requires presence. Policy and
+`__privileges__` drift belong to `StoreSchema.verify`. `check` runs its own event loop, so call it
 from a thread without a running loop.
 
 ```python
-report = await verify(MIGRATOR_URL, schema)
+report = await schema.verify(MIGRATOR_URL)
 for finding in report.findings:
     print(finding.table, finding.check, finding.expected, finding.actual)
 ```
@@ -1418,7 +1425,7 @@ Every `LG001` and `LG002` message starts with `loom_guard[<schema>]:`.
 | `LG002` | the assertion, `ddl_command_end`, `sql_drop`, `COMMIT` of a transaction that opened the hatch, C5 in `protect_scoped_table`, `unprotect_scoped_table` | a guard invariant is broken, the message naming the object to repair; DDL on the guard schema outside the bootstrap; or an unprotect without the hatch |
 | `22023` | `protect_scoped_table`, the bootstrap | an invalid declaration, a `char(n)` scope column or one with a nondeterministic collation, or a server below Postgres 14 |
 | `42501` | `open_hatch`, `protect_scoped_table`, `unprotect_scoped_table`, the bootstrap | wrong schema, wrong owner, a caller that is not a member of the owner, prior policies, a table not registered, a role that exists and this guard did not create, a recorded role that differs from the declaration, a reserved role prefix, an unexpected or `ADMIN` membership, a guard or application schema the bootstrap does not own, or a bootstrap by another installer |
-| `ConfigError` | startup, `StoreSchema.from_config`, `apply_bootstrap`, `StoreSchema.create_tables`, the runners, the guard operations, `StoreSchema.check` | a missing key or name, an invalid name or lock timeout, a missing or malformed scope binding, a missing guard or guard event trigger, a guard that differs from the released one, a guard revision this release does not know or below the minimum compatible one (`guard revision pending`), a guard operation outside `RevisionLine.run_alembic_env`, a bootstrap without superuser, a wrong credential, a superuser or bypass application connection, a dialect that cannot protect, or drift; messages that call for a bootstrap point at `apply_bootstrap` |
+| `ConfigError` | startup, `StoreSchema.from_config`, `GuardBootstrap.apply`, `StoreSchema.create_tables`, the runners, the guard operations, `StoreSchema.check` | a missing key or name, an invalid name or lock timeout, a missing or malformed scope binding, a missing guard or guard event trigger, a guard that differs from the released one, a guard revision this release does not know or below the minimum compatible one (`guard revision pending`), a guard operation outside `RevisionLine.run_alembic_env`, a bootstrap without superuser, a wrong credential, a superuser or bypass application connection, a dialect that cannot protect, or drift; messages that say `run apply_bootstrap` refer to `GuardBootstrap.apply` |
 | `ValueError` | `compile_all`, the revision hook, `BootstrapConfig.validated`, `SchemaNames.derived` | a compile rule, an FK whose target is not compiled with it, a revision that would leave a table unprotected, or an invalid name |
 
 ### Other dialects
@@ -1676,7 +1683,7 @@ unmarked table pays nothing.
   leaves its role in place; see
   [Adding users and upgrading loom](#adding-users-and-upgrading-loom).
 - **Process-wide scope sources.** Scope sources are registered per process.
-  Each application gets its own authorization product from its project's
+  Each application gets its own authorization policy from its project's
   `loom.authz` entry point.
 - **Elevation inputs.** {meth}`~loom.core.authz.ElevableScope.elevate` trusts the
   `catalog=` it receives and does not

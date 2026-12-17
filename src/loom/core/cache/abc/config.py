@@ -1,12 +1,20 @@
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, Final
 
 import msgspec
 
+from loom.core.config.errors import ConfigError
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import RedactedMap
+
+_SIMPLE_MEMORY_CACHE: Final = "SimpleMemoryCache"
+_BOUNDED_MEMORY_CACHE: Final = "loom.core.cache.memory.BoundedMemoryCache"
+_DEFAULT_ALIAS: Final = "default"
+_MAX_SIZE: Final = "max_size"
+_MAX_BYTES: Final = "max_bytes"
 
 
 class CacheConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fields=True):
@@ -95,7 +103,7 @@ class CacheConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
     """
 
     enabled: bool = True
-    aiocache_alias: str = "default"
+    aiocache_alias: str = _DEFAULT_ALIAS
     counter_alias: str | None = None
     aiocache_config: RedactedMap = msgspec.field(default_factory=RedactedMap.empty)
     default_ttl: int = 200
@@ -109,7 +117,7 @@ class CacheConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
         if not 0.0 <= self.ttl_jitter < 1.0:
             msg = "ttl_jitter must be in [0, 1)"
             raise InvalidValue(msg)
-        for name, bound in (("max_size", self.max_size), ("max_bytes", self.max_bytes)):
+        for name, bound in ((_MAX_SIZE, self.max_size), (_MAX_BYTES, self.max_bytes)):
             if bound is not None and bound < 1:
                 raise InvalidValue(f"{name} must be at least 1")
 
@@ -117,6 +125,48 @@ class CacheConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
     def effective_counter_alias(self) -> str:
         """Return the resolved counter alias, falling back to ``aiocache_alias``."""
         return self.counter_alias or self.aiocache_alias
+
+    def require_declared_aliases(self) -> None:
+        """Refuse a data or counter alias that has no entry in ``aiocache_config``.
+
+        The ``default`` alias is exempt: :meth:`~loom.core.cache.CacheGateway.apply_config` supplies
+        a fallback for it.
+        """
+        for declared in (self.aiocache_alias, self.effective_counter_alias):
+            if declared != _DEFAULT_ALIAS and declared not in self.aiocache_config:
+                raise ConfigError(
+                    f"Cache alias {declared!r} is declared but missing from 'aiocache_config'."
+                )
+
+    def aiocache_entry(self, backend_cfg: Any) -> Any:
+        """Return the aiocache entry for one alias.
+
+        Non-dict entries are forwarded as they are.  Dict entries are copied, and a
+        bounded ``SimpleMemoryCache`` entry becomes a ``BoundedMemoryCache`` one.
+        """
+        if not isinstance(backend_cfg, dict):
+            return backend_cfg
+        entry: dict[str, Any] = backend_cfg
+        if self._is_bounded(entry) and _SIMPLE_MEMORY_CACHE in str(entry.get("cache", "")):
+            return self._bounded_memory_entry(entry)
+        return dict(entry)
+
+    def _is_bounded(self, entry: Mapping[str, Any]) -> bool:
+        """Return ``True`` when the config or the entry itself sets a memory bound."""
+        return (
+            self.max_size is not None
+            or self.max_bytes is not None
+            or _MAX_SIZE in entry
+            or _MAX_BYTES in entry
+        )
+
+    def _bounded_memory_entry(self, entry: Mapping[str, Any]) -> dict[str, Any]:
+        """Copy *entry* onto ``BoundedMemoryCache``; the entry's own bounds win."""
+        bounded = {**entry, "cache": _BOUNDED_MEMORY_CACHE}
+        for key, bound in ((_MAX_SIZE, self.max_size), (_MAX_BYTES, self.max_bytes)):
+            if bound is not None:
+                bounded.setdefault(key, bound)
+        return bounded
 
     @classmethod
     def from_mapping(cls, data: dict[str, Any]) -> CacheConfig:
@@ -129,11 +179,11 @@ class CacheConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
             A validated ``CacheConfig`` instance.
         """
         raw_counter_alias = data.get("counter_alias")
-        raw_max_size = data.get("max_size")
-        raw_max_bytes = data.get("max_bytes")
+        raw_max_size = data.get(_MAX_SIZE)
+        raw_max_bytes = data.get(_MAX_BYTES)
         return cls(
             enabled=bool(data.get("enabled", True)),
-            aiocache_alias=str(data.get("aiocache_alias", "default")),
+            aiocache_alias=str(data.get("aiocache_alias", _DEFAULT_ALIAS)),
             counter_alias=str(raw_counter_alias) if raw_counter_alias is not None else None,
             aiocache_config=RedactedMap(
                 dict(data.get("aiocache_config") or data.get("aiocache") or {})

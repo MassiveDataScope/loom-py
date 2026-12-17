@@ -15,7 +15,7 @@ from loom.core.checks import (
     DeployCheckError,
     DeployReport,
 )
-from loom.core.config import ConfigContext
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.environment import Environment
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -24,6 +24,7 @@ from loom.testing import make
 from tests.helpers.composition import WriteConfig, composition_project
 from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory
 from tests.helpers.lambda_jobs import jobs_trigger
+from tests.helpers.package_writer import PackageWriter
 from tests.unit.rest import served_apis
 
 _JWT = {"secret_path": "${secrets:/acme/jwt}", "audience": "acme-api", "issuer": "acme-idp"}
@@ -65,6 +66,35 @@ class TestStartUpAndCheckParity(_ReportParity):
         assert started is not None
         assert self._ids(report) == self._ids(started)
         assert "loom.audit.W001" in self._ids(started)
+
+
+class TestDiscoveredModelDeclarations:
+    def test_check_refuses_a_store_filled_key_after_a_forward_reference_resolves(
+        self, write_config: WriteConfig, write_package: PackageWriter
+    ) -> None:
+        package = "deferred_key_models"
+        write_package(
+            package,
+            {
+                "__init__.py": """\
+from datetime import datetime
+from loom.core.model import BaseModel, BusinessKey, CreatedAtField
+
+class Order(BaseModel):
+    __tablename__ = "orders"
+    __business_key__ = BusinessKey("stamp")
+    stamp: "Timestamp" = CreatedAtField()
+
+Timestamp = datetime
+"""
+            },
+        )
+        project = Project.as_written(
+            write_config({"app": {"name": "orders", "packages": [package]}}), environment="test"
+        )
+
+        with pytest.raises(ConfigError, match=r"^Order\.stamp is in __business_key__"):
+            project.check()
 
 
 class TestLambdaHttpParity(_ReportParity):

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import io
+import json
+import logging
 from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Unpack
@@ -11,12 +14,31 @@ import pytest
 from loom.core.authz import ElevableScope
 from loom.core.checks import UNSCOPED, CheckRun, CheckScope, DeployReport
 from loom.core.config import ConfigContext
+from loom.core.config.observability import OtelConfig
+from loom.core.environment import Environment
+from loom.core.environment_variables import LAMBDA_LOG_FORMAT_VARIABLE
+from loom.core.logger.identity import LogIdentity
+from loom.core.observability.observability import Observability
+from loom.core.observability.observer.log import LogLifecycleObserver
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.testing import make
 from tests.helpers.deploy_checks import EMPTY_SCAN, DeployReportFactory, DeployRunOverrides
+from tests.helpers.loggers import (
+    APP,
+    JSON_SETTINGS,
+    LAMBDA_SETTINGS,
+    TEXT_SETTINGS,
+    CapturedOtelLogs,
+    LambdaLoggerHandler,
+    Output,
+    configured,
+    logfmt_fields,
+)
 
 if TYPE_CHECKING:
-    from tests.helpers.elevation import Product
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from tests.helpers.elevation import EditorPolicy
 
 
 @pytest.fixture
@@ -68,15 +90,91 @@ def unreadable_config(request: pytest.FixtureRequest, tmp_path: Path) -> Iterato
 
 
 @pytest.fixture
-def elevation_product() -> Product:
+def elevation_policy() -> EditorPolicy:
     """The permissions mapped by the unit elevation scenarios."""
-    from tests.helpers.elevation import Product
+    from tests.helpers.elevation import EditorPolicy
     from tests.unit.core.authz._elevation_doubles import CATALOG, WRITE
 
-    return make(Product, catalog=CATALOG, elevations={"editor": WRITE}, delegate=WRITE)
+    return make(EditorPolicy, catalog=CATALOG, elevations={"editor": WRITE}, delegate=WRITE)
 
 
 @pytest.fixture
-def editor_scope(elevation_product: Product) -> ElevableScope:
-    """An editor scope resolved with the unit tests' authorization product."""
-    return make(ElevableScope, scope="editor", product=elevation_product)
+def editor_scope(elevation_policy: EditorPolicy) -> ElevableScope:
+    """An editor scope resolved with the unit tests' authorization policy."""
+    return make(ElevableScope, scope="editor", policy=elevation_policy)
+
+
+@pytest.fixture
+def otel_handler() -> Iterator[CapturedOtelLogs]:
+    from opentelemetry.sdk._logs.export import InMemoryLogRecordExporter
+
+    from loom.core.observability.observer.otel import OtelExport
+
+    exporter = InMemoryLogRecordExporter()
+    identity = make(LogIdentity, environment=Environment.PRODUCTION, **APP)
+    handler = OtelExport(
+        make(OtelConfig, endpoint=None), service_name=APP["service_name"]
+    ).build_log_export(
+        identity,
+        exporter=exporter,
+    )
+    yield CapturedOtelLogs(handler=handler, exporter=exporter)
+    logging.getLogger().removeHandler(handler)
+    handler.close()
+
+
+@pytest.fixture
+def otel_export(otel_handler: CapturedOtelLogs) -> Output:
+    configured(JSON_SETTINGS, extra_handlers=[otel_handler.handler], stream=io.StringIO(), **APP)
+    exporter = otel_handler.exporter
+
+    def read() -> str:
+        otel_handler.handler.flush()
+        return "\n".join(
+            json.dumps(
+                {**item.resource.attributes, **(item.log_record.attributes or {})}, default=str
+            )
+            for item in exporter.get_finished_logs()
+        )
+
+    return make(Output, read=read)
+
+
+@pytest.fixture
+def stdout_json() -> Output:
+    stream = io.StringIO()
+    configured(JSON_SETTINGS, stream=stream, **APP)
+    return make(Output, read=stream.getvalue)
+
+
+@pytest.fixture
+def stdout_text() -> Output:
+    stream = io.StringIO()
+    configured(TEXT_SETTINGS, environment=Environment.DEVELOPMENT, stream=stream, **APP)
+    return make(Output, read=stream.getvalue, parse=logfmt_fields)
+
+
+@pytest.fixture
+def output(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Output:
+    if request.param in ("lambda_text", "lambda_json"):
+        handler: LambdaLoggerHandler = request.getfixturevalue("runtime_handler")
+        monkeypatch.setenv(
+            LAMBDA_LOG_FORMAT_VARIABLE, "Text" if request.param == "lambda_text" else "JSON"
+        )
+        configured(LAMBDA_SETTINGS, **APP)
+        return make(Output, read=handler.read)
+    return request.getfixturevalue(request.param)
+
+
+@pytest.fixture
+def traced() -> Iterator[tuple[Observability, InMemorySpanExporter]]:
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("acceptance")
+    yield Observability([LogLifecycleObserver()], tracer=tracer), exporter
+    provider.shutdown()

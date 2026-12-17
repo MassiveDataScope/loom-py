@@ -34,7 +34,7 @@ from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWor
 from loom.testing import make
 from tests.helpers.jobs import JobKernel
 from tests.helpers.persistence import open_session_manager_at
-from tests.integration.rls.conftest import U1, NotesProduct
+from tests.integration.rls.conftest import U1, NotesPolicy
 from tests.integration.rls.conftest import pg_admin_uri_b as pg_admin_uri_b
 from tests.unit.core.cache._doubles import CountingCacheStore
 
@@ -256,7 +256,7 @@ async def restricted_notes(
                     manager, RestrictedNote, cursor_codec=CursorCodec.disabled()
                 )
                 sink = ScopedElevationSink(
-                    {AUDIT: SQLAlchemyStoreElevation(manager)}, make(NotesProduct)
+                    {AUDIT: SQLAlchemyStoreElevation(manager)}, make(NotesPolicy)
                 )
                 yield repository, probe, role, sink
         finally:
