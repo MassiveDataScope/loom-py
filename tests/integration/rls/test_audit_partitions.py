@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
 from loom.core.config import ConfigError
-from loom.stores.sqlalchemy.rls import PartitionRun, verify
+from loom.stores.sqlalchemy.rls import PartitionRun
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.integrity import AUDIT_HORIZON_MONTHS, AuditLog
 from tests.integration.agnosticism import bookkeeping, journal
@@ -106,7 +106,7 @@ class TestAuditPartitions:
         application = application_for(bookkeeping, database, tmp_path, schema=schema)
         current = f"audit_log_p{dt.datetime.now(dt.UTC):%Y%m}"
 
-        listed = (await verify(database.superuser, application)).expired_audit_partitions
+        listed = (await application.verify(database.superuser)).expired_audit_partitions
         with pytest.raises(DBAPIError, match="within the 12-month retention"):
             await database.migrator_user.execute(
                 f"SELECT drop_expired_audit_partition('{current}')"

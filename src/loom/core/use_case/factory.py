@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from typing import Any, NamedTuple, TypeVar, cast
 
 from loom.core.di.container import LoomContainer
-from loom.core.di.graph import BINDING_REFUSALS, ClassNode, DependencyGraphError
+from loom.core.di.graph import ClassNode, DependencyGraphError
 from loom.core.di.introspection import (
     Constructor,
     RepoDependency,
@@ -177,7 +177,7 @@ class UseCaseFactory:
         for component, parameter, model in (*self._main_repository_reads(), *reads):
             if not self._container.has_repo_mapping(model):
                 raise UnservedModelError.for_parameter(component, parameter, model)
-        self.graph.analyse(map(ClassNode, self._registered), BINDING_REFUSALS)
+        self.graph.analyse(map(ClassNode, self._registered), self.graph.binding_refusals)
         for use_case_type in self._registered:
             self._container.compiled(use_case_type)
 

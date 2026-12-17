@@ -26,7 +26,7 @@ from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls import PartitionRun, verify
+from loom.stores.sqlalchemy.rls import PartitionRun
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
@@ -111,7 +111,7 @@ class TestPartitions:
             f"WHERE rel = '{schema}.note_events'::regclass"
         )
         assert await database.superuser_user.scalar(registered) == 1
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
         assert report.ok, report.findings
 
     async def test_partitions_are_created_registered_and_protected_idempotently(
@@ -144,7 +144,7 @@ class TestPartitions:
         assert await database.superuser_user.scalar(bounds) == (
             "FOR VALUES FROM ('2026-02-01 00:00:00+00') TO ('2026-03-01 00:00:00+00')"
         )
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
         assert report.ok, report.findings
 
     async def test_g5_scoped_reads_through_the_parent_and_a_partition_are_filtered(
@@ -334,7 +334,7 @@ class TestPartitions:
             await PartitionRun.detach_range_partitions(
                 database.migrator, application, notes.NoteEvent, JAN, february, drop=True
             )
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
         assert report.ok, report.findings
 
     async def test_a_guard_without_partition_support_is_reported_as_pending(
@@ -386,7 +386,7 @@ class TestPartitions:
             f"WHERE rel = '{schema}.{MONTHS[0]}'::regclass",
         )
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         assert {(f.table, f.check) for f in report.findings} == {
             (MONTHS[0], "partition.registration")
@@ -427,7 +427,7 @@ class TestForeignParent:
     ) -> None:
         database, application = foreign_parent
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         registry_checks = {"registry", "partition.registration"}
         assert [(f.check, f.actual) for f in report.findings if f.check in registry_checks] == [

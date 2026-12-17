@@ -164,6 +164,8 @@ def ColumnField(
     ``derived`` marks a field the model and the repository fill from the
     model's ``__business_key__`` with that formula: the single primary-key
     field and, beside a derived primary key, any other ``str`` field.
+
+    A callable ``default`` is called for each instance that needs the default value.
     """
     selected_type = db_type or column_type
     return cast(

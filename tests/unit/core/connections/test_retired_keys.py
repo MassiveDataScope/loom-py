@@ -12,7 +12,7 @@ from loom.core.connections import AwsClientConfig, ClickHouseConnection, MongoCo
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.profile import SERVER_PROFILE
-from loom.core.stores.sql.config import reject_retired_sql_keys
+from loom.core.stores.sql.config import SqlConfig
 from loom.etl.storage._config import normalise_storage_section
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
 from loom.streaming.mongo._config import load_mongo_config
@@ -82,9 +82,11 @@ class TestRetiredConnectionKeys:
     def test_sql_connections(self, retired: str, value: Any, replacement: str) -> None:
         raw = {"connections": {"analytics": {"backend": "clickhouse", "url": "x", retired: value}}}
 
-        named = _names("sql.connections.analytics", retired, replacement)
-        with pytest.raises(ConfigError, match=named):
-            reject_retired_sql_keys(raw)
+        path = "sql.connections.analytics"
+        with pytest.raises(ConfigError) as error:
+            SqlConfig.reject_retired(raw)
+
+        assert str(error.value) == f"{path}.{retired} was removed; use {path}.{replacement}"
 
     def test_the_sql_registry_refuses_a_retired_key_before_decoding(self) -> None:
         pytest.importorskip("clickhouse_connect")

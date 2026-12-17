@@ -35,7 +35,6 @@ from loom.core.stores.uow.coordinator import Committed, RolledBack
 from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case import Elevable, Input, Joined, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
-from loom.stores.sqlalchemy.rls.verify import verify
 from loom.stores.sqlalchemy.session_manager import SessionManager
 from tests.helpers.composition import Serving, WithOverrides, composition_project
 from tests.integration.agnosticism import memos, notes
@@ -281,7 +280,7 @@ async def two_stores(notes_wiring: None, create_store: StoreFactory, tmp_path: P
     default = await create_store(DEFAULT_STORE, notes, f"cn_{suffix}")
     audit = await create_store(AUDIT, memos, f"cm_{suffix}")
     audit_app = application_for(memos, audit, tmp_path, schema=audit.schema, store=AUDIT)
-    assert (await verify(audit.superuser, audit_app)).ok
+    assert (await audit_app.verify(audit.superuser)).ok
     note_rows = ", ".join(f"('{o}', 'ana', '{b}')" for o, bs in NOTES.items() for b in bs)
     memo_rows = ", ".join(f"('{o}', '{b}')" for o, bs in MEMOS.items() for b in bs)
     await default.bypass_user.execute(

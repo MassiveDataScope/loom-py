@@ -66,7 +66,7 @@ class LoomStructMeta(msgspec.StructMeta):
     Each intercepted attribute is replaced with ``UNSET`` as its default,
     and the type annotation is widened to ``T | UnsetType`` so that
     ``omit_defaults=True`` strips unloaded fields from serialisation output.
-    Column declarations with forward references are validated when read.
+    Column and key declarations are validated once their references resolve.
     """
 
     def __new__(
@@ -115,10 +115,10 @@ class LoomStructMeta(msgspec.StructMeta):
                     annotations.resolve(hint) if isinstance(hint, str) else hint
                 ) | UnsetType
 
-        derives_here = any(spec.field.derived is not None for spec in columns.values())
-        derives_inherited = any(getattr(base, _DERIVES_KEY, False) for base in bases)
+        has_local_key_derivation = any(spec.field.derived is not None for spec in columns.values())
+        has_inherited_key_derivation = any(getattr(base, _DERIVES_KEY, False) for base in bases)
         own_post_init = namespace.get("__post_init__")
-        if derives_here or (derives_inherited and own_post_init is not None):
+        if has_local_key_derivation or (has_inherited_key_derivation and own_post_init is not None):
             namespace["__post_init__"] = LoomStructMeta._deriving_post_init(
                 own_post_init or LoomStructMeta._inherited_post_init(bases)
             )
@@ -129,10 +129,12 @@ class LoomStructMeta(msgspec.StructMeta):
         struct_cls.__loom_columns__ = columns
         struct_cls.__loom_relations__ = relations
         struct_cls.__loom_projections__ = projections
-        setattr(struct_cls, _DERIVES_KEY, derives_here or derives_inherited)
+        setattr(struct_cls, _DERIVES_KEY, has_local_key_derivation or has_inherited_key_derivation)
         struct_cls.__loom_column_names__ = ColumnNames(struct_cls)
         with suppress(NameError):
             ModelDeclaration.column_sources(struct_cls)
+            with suppress(LookupError):
+                ModelDeclaration(struct_cls).read_business_key()
         return struct_cls
 
     @property
@@ -166,7 +168,7 @@ class BaseModel(LoomStruct, metaclass=LoomStructMeta):
     Without one, it is a plain Loom model with fields and metadata.
     Column metadata is optional via ``ColumnField(...)``. ``__store__`` names
     the store holding the model, ``default`` when left out
-    (:func:`loom.core.stores.catalog.store_of`). A model default factory must
+    (:attr:`loom.core.model.introspection.ModelDeclaration.store`). A model default factory must
     return a value of the declared field type, as Loom trusts its result.
     """
 

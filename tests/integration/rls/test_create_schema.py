@@ -11,7 +11,6 @@ from loom.core.config import ConfigContext, ConfigError
 from loom.core.stores.profile import SERVER_PROFILE
 from loom.stores.sqlalchemy.alembic import StoreSchema
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
-from loom.stores.sqlalchemy.rls import verify
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -208,7 +207,7 @@ class TestCreateSchema:
         database, application = damaged_guard
         guard = f"loom_guard_{database.schema}"
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         assert [f.actual for f in report.findings if f.check == "guard.event_triggers"] == [
             f"{guard}_ddl: missing or misconfigured",

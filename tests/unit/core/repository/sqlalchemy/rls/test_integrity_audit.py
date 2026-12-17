@@ -14,7 +14,6 @@ from loom.stores.sqlalchemy.rls.integrity import (
     EXPIRED_AUDIT_PARTITIONS,
     OLDEST_EXPIRED_AUDIT_PARTITION,
     AuditLog,
-    Problem,
     audit_shape_problems,
 )
 
@@ -25,61 +24,66 @@ class TestIntegrityAudit:
 
     def test_a_missing_log_names_the_log(self) -> None:
         [problem] = audit_shape_problems(())
-
-        assert (problem.check, problem.subject, problem.actual) == (
+        assert (problem.check, problem.subject, problem.expected, problem.actual) == (
             "audit.shape",
             "audit_log",
+            "the pinned shape",
             "missing",
         )
 
-    def test_a_changed_column_names_the_column(self) -> None:
-        changed = tuple(
-            "subject text" if line.startswith("subject ") else line for line in AUDIT_LOG_SHAPE
+    @pytest.mark.parametrize(
+        ("remove", "add"),
+        [
+            ("subject text not null", "subject text"),
+            ("", "note text"),
+            ("index CREATE INDEX audit_log_trace_idx ON ONLY audit_log USING btree (trace_id)", ""),
+            ("constraint PRIMARY KEY (at, id)", "constraint PRIMARY KEY (id)"),
+        ],
+        ids=["changed-column", "added-column", "dropped-index", "changed-key"],
+    )
+    def test_shape_differences(self, remove: str, add: str) -> None:
+        shape = list(AUDIT_LOG_SHAPE)
+        if remove:
+            index = shape.index(remove)
+            shape[index : index + 1] = [add] if add else []
+        else:
+            shape.append(add)
+
+        [problem] = audit_shape_problems(shape)
+        assert (problem.check, problem.subject, problem.expected, problem.actual) == (
+            "audit.shape",
+            "audit_log",
+            remove or "nothing else",
+            add or "none",
         )
-
-        [problem] = audit_shape_problems(changed)
-
-        assert problem.check == "audit.shape"
-        assert "subject text not null" in problem.expected
-        assert "subject text" in problem.actual
-
-    def test_an_added_column_is_a_problem(self) -> None:
-        assert audit_shape_problems((*AUDIT_LOG_SHAPE, "note text")) != []
-
-    def test_a_dropped_index_names_the_index(self) -> None:
-        dropped = tuple(line for line in AUDIT_LOG_SHAPE if "audit_log_trace_idx" not in line)
-
-        [problem] = audit_shape_problems(dropped)
-
-        assert "audit_log_trace_idx" in problem.expected
-        assert problem.actual == "none"
-
-    def test_a_changed_primary_key_is_a_problem(self) -> None:
-        changed = tuple(
-            "constraint PRIMARY KEY (id)" if line == "constraint PRIMARY KEY (at, id)" else line
-            for line in AUDIT_LOG_SHAPE
-        )
-
-        [problem] = audit_shape_problems(changed)
-
-        assert problem.expected == "constraint PRIMARY KEY (at, id)"
-        assert problem.actual == "constraint PRIMARY KEY (id)"
 
     def test_drop_expired_takes_the_oldest_of_the_partitions_verify_lists(self) -> None:
         assert OLDEST_EXPIRED_AUDIT_PARTITION == EXPIRED_AUDIT_PARTITIONS + " LIMIT 1"
 
     @pytest.mark.parametrize(
-        "check",
+        ("check", "allows_revision_read"),
         [
-            lambda log: log.startup_problems(audited=False, guard="g"),
-            lambda log: log.trigger_problems(()),
+            (lambda log: log.startup_problems(audited=False, guard="g"), False),
+            (lambda log: log.trigger_problems(()), False),
+            (lambda log: log.state("g"), True),
+            (lambda log: log.shape_findings(), False),
         ],
-        ids=["startup", "triggers of nothing recorded"],
+        ids=["startup", "triggers", "state-on-supported-guard", "shape"],
     )
-    async def test_a_startup_check_of_a_log_without_a_schema_is_refused_before_any_statement(
-        self, check: Callable[[AuditLog], Awaitable[list[Problem]]]
+    async def test_schema_reads_refuse_an_unnamed_log(
+        self,
+        check: Callable[[AuditLog], Awaitable[object]],
+        allows_revision_read: bool,
+        unnamed_audit_log: AuditLog,
     ) -> None:
-        log = AuditLog.on(cast(AsyncConnection, object()))
-
-        with pytest.raises(InvalidUse, match=r"AuditLog\.on\(connection, schema=\.\.\.\)"):
+        log = (
+            unnamed_audit_log
+            if allows_revision_read
+            else AuditLog.on(cast(AsyncConnection, object()))
+        )
+        with pytest.raises(InvalidUse) as raised:
             await check(log)
+        assert str(raised.value) == (
+            "the audit log's startup checks name their schema: "
+            "build it with AuditLog.on(connection, schema=...)"
+        )
