@@ -17,7 +17,7 @@ from typing import Any
 
 from loom.core.errors import InvalidValue
 from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.engines._predicate import sql_literal
+from loom.etl.engines._predicate import SqlPredicateDialect
 
 _PLACEHOLDER = re.compile(r"\{\{([^{}]+)\}\}")
 
@@ -51,4 +51,4 @@ def _resolve_placeholder(expr: str, params: Any) -> str:
         raise InvalidValue("resolve_sql: only 'params.x.y' expressions allowed")
     if not all(p.isidentifier() for p in parts):
         raise InvalidValue("resolve_sql: invalid expression")
-    return sql_literal(ParamExpr(tuple(parts[1:])).resolve(params))
+    return SqlPredicateDialect.literal(ParamExpr(tuple(parts[1:])).resolve(params))

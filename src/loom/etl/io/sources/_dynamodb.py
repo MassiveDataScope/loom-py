@@ -21,7 +21,7 @@ from loom.etl.declarative.source._specs import DynamoDBSourceSpec, ExtraFieldsMo
 from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.io.sources._dynamodb_items import normalize_dynamo_item
-from loom.etl.io.sources._dynamodb_predicate import predicate_to_dynamo
+from loom.etl.io.sources._dynamodb_predicate import DynamoFilterExpression
 from loom.etl.io.sources._mongo_batch import (
     BatchProcessorProtocol,
     MongoBatchProcessor,
@@ -129,7 +129,7 @@ class DynamoDBSourceReader:
         names: dict[str, str] = {}
         values: dict[str, dict[str, Any]] = {}
         if spec.filter is not None:
-            compiled = predicate_to_dynamo(spec.filter, params_instance)
+            compiled = DynamoFilterExpression.from_predicate(spec.filter, params_instance)
             kwargs["FilterExpression"] = compiled.expression
             names.update(compiled.attribute_names)
             values.update(compiled.attribute_values)

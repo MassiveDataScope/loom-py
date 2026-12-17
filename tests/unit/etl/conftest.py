@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import importlib
 import shutil
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from datetime import date
 from pathlib import Path
+from types import ModuleType
 from typing import TYPE_CHECKING
 
 import pytest
@@ -107,6 +109,24 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
     target = Path("tests/unit/etl/test_module_contracts.py").as_posix()
     items.sort(key=lambda item: target in item.nodeid)
+
+
+@pytest.fixture
+def reload_module() -> Generator[Callable[[str], ModuleType], None, None]:
+    """Reload modules for one test and restore the objects already imported by the suite."""
+    namespaces: dict[ModuleType, dict[str, object]] = {}
+
+    def reload(name: str) -> ModuleType:
+        module = importlib.import_module(name)
+        if module not in namespaces:
+            namespaces[module] = vars(module).copy()
+        return importlib.reload(module)
+
+    yield reload
+
+    for module, namespace in reversed(namespaces.items()):
+        vars(module).clear()
+        vars(module).update(namespace)
 
 
 @pytest.fixture

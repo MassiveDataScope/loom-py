@@ -1,9 +1,8 @@
-"""Tests for SQL runtime helpers: resolve_sql, predicate_to_sql, and StepSQL."""
+"""Tests for SQL runtime helpers: resolve_sql, SqlPredicateDialect, and StepSQL."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import polars as pl
@@ -13,36 +12,25 @@ from loom.etl import col, params
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.source import FromTable, Sources
 from loom.etl.declarative.target import IntoTable
-from loom.etl.engines._predicate import predicate_to_sql
+from loom.etl.engines._predicate import SqlPredicateDialect
 from loom.etl.executor import ETLExecutor
 from loom.etl.pipeline._sql import resolve_sql
 from loom.etl.pipeline._step_sql import StepSQL, _extract_stepsql_types
-
-
-@dataclass(frozen=True)
-class _SqlParams:
-    run_date: date
-    countries: tuple[str, ...]
-    active: bool
-
-
-def _params() -> _SqlParams:
-    return _SqlParams(run_date=date(2024, 1, 15), countries=("ES", "FR"), active=True)
+from tests.unit.etl.sql.doubles import SqlParams
 
 
 class TestResolveSql:
-    def test_resolve_sql_interpolates_nested_params_as_safe_literals(self) -> None:
+    def test_resolve_sql_interpolates_nested_params_as_safe_literals(
+        self, sql_run_params: SqlParams
+    ) -> None:
         query = (
             "SELECT * FROM orders "
             "WHERE year = {{ params.run_date.year }} "
             "AND country IN ({{ params.countries.0 }})"
         )
 
-        # list index access is intentionally disallowed (non-identifier);
-        # only attribute chains are valid by design.
-        params = _params()
         with pytest.raises(ValueError, match="invalid expression"):
-            resolve_sql(query, params)
+            resolve_sql(query, sql_run_params)
 
         valid = (
             "SELECT * FROM orders "
@@ -50,7 +38,7 @@ class TestResolveSql:
             "AND active = {{ params.active }}"
         )
         assert (
-            resolve_sql(valid, _params())
+            resolve_sql(valid, sql_run_params)
             == "SELECT * FROM orders WHERE year = 2024 AND active = TRUE"
         )
 
@@ -61,19 +49,21 @@ class TestResolveSql:
             ("SELECT {{ params.run-date }}", ValueError, "invalid expression"),
             ("SELECT {{ params.missing }}", AttributeError, "missing"),
         ],
+        ids=["wrong-root", "invalid-identifier", "missing-field"],
     )
-    def test_resolve_sql_errors(self, sql: str, exc: type[Exception], match: str) -> None:
-        params = _params()
+    def test_resolve_sql_errors(
+        self, sql_run_params: SqlParams, sql: str, exc: type[Exception], match: str
+    ) -> None:
         with pytest.raises(exc, match=match):
-            resolve_sql(sql, params)
+            resolve_sql(sql, sql_run_params)
 
 
-class TestPredicateToSql:
-    def test_predicate_to_sql_supports_composition_and_param_resolution(self) -> None:
+class TestSqlPredicateDialect:
+    def test_supports_composition_and_param_resolution(self, sql_run_params: SqlParams) -> None:
         node = ((col("year") == params.run_date.year) & (col("active") == params.active)) | (
             col("country").isin(params.countries)
         )
-        sql = predicate_to_sql(node, _params())
+        sql = SqlPredicateDialect(sql_run_params).render(node)
         assert sql == "((year = 2024) AND (active = TRUE)) OR (country IN ('ES', 'FR'))"
 
     @pytest.mark.parametrize(
@@ -90,30 +80,36 @@ class TestPredicateToSql:
             ),
             (~(col("active") == True), "NOT (active = TRUE)"),  # noqa: E712
         ],
+        ids=["gt", "ge", "lt", "le", "ne", "datetime", "not"],
     )
-    def test_predicate_to_sql_binary_and_unary_forms(self, node: Any, expected: str) -> None:
-        assert predicate_to_sql(node, _params()) == expected
+    def test_binary_and_unary_forms(
+        self, sql_run_params: SqlParams, node: Any, expected: str
+    ) -> None:
+        assert SqlPredicateDialect(sql_run_params).render(node) == expected
 
-    def test_predicate_to_sql_raises_on_unsupported_node(self) -> None:
-        params = _params()
+    def test_raises_on_unsupported_node(self, sql_run_params: SqlParams) -> None:
         with pytest.raises(TypeError, match="unsupported node type"):
-            predicate_to_sql(object(), params)  # type: ignore[arg-type]
+            SqlPredicateDialect(sql_run_params).render(object())  # type: ignore[arg-type]
 
 
-class _StaticStep(StepSQL[_SqlParams, pl.LazyFrame]):
+class _StaticStep(StepSQL[SqlParams, pl.LazyFrame]):
     sql = "SELECT id, amount FROM orders"
 
 
-class _DynamicStep(StepSQL[_SqlParams, pl.LazyFrame]):
+class _DynamicStep(StepSQL[SqlParams, pl.LazyFrame]):
     @staticmethod
-    def sql(p: _SqlParams) -> str:
+    def sql(p: SqlParams) -> str:
         return f"SELECT id, {p.run_date.year} AS run_year FROM orders"
 
 
 class TestStepSqlRender:
-    def test_stepsql_renders_query_from_static_and_dynamic_sql(self) -> None:
-        assert _StaticStep().render_sql(_params()) == "SELECT id, amount FROM orders"
-        assert _DynamicStep().render_sql(_params()) == "SELECT id, 2024 AS run_year FROM orders"
+    def test_stepsql_renders_query_from_static_and_dynamic_sql(
+        self, sql_run_params: SqlParams
+    ) -> None:
+        assert _StaticStep().render_sql(sql_run_params) == "SELECT id, amount FROM orders"
+        assert (
+            _DynamicStep().render_sql(sql_run_params) == "SELECT id, 2024 AS run_year FROM orders"
+        )
 
 
 class _ExecReader:
@@ -154,21 +150,21 @@ class _ExecWriter:
         self.written = frame
 
 
-class _RouteStep(StepSQL[_SqlParams, object]):
+class _RouteStep(StepSQL[SqlParams, object]):
     sources = Sources(frame=FromTable("raw.frame"))
     target = IntoTable("staging.out").replace()
     sql = "SELECT 1 AS value"
 
 
 class TestStepSqlExecution:
-    def test_stepsql_executor_delegates_sql_to_reader(self) -> None:
+    def test_stepsql_executor_delegates_sql_to_reader(self, sql_run_params: SqlParams) -> None:
         plan = ETLCompiler().compile_step(_RouteStep)
         sentinel = object()
         source_frame = object()
         reader = _ExecReader(source_frame, sentinel)
         writer = _ExecWriter()
 
-        ETLExecutor(reader, writer).run_step(plan, _params())
+        ETLExecutor(reader, writer).run_step(plan, sql_run_params)
 
         assert reader.captured_query == "SELECT 1 AS value"
         assert reader.captured_frames == {"frame": source_frame}
@@ -180,10 +176,9 @@ class TestStepSqlExecution:
 
         assert _extract_stepsql_types(_Plain) == (None, None)
 
-    def test_base_stepsql_execute_raises_not_implemented(self) -> None:
+    def test_base_stepsql_execute_raises_not_implemented(self, sql_run_params: SqlParams) -> None:
         step_sql = StepSQL()
-        params = _params()
         with pytest.raises(
             NotImplementedError, match="executed by ETLExecutor via SQLExecutor.execute_sql"
         ):
-            step_sql.execute(params)  # type: ignore[misc]
+            step_sql.execute(sql_run_params)  # type: ignore[misc]

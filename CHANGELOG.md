@@ -4,6 +4,10 @@
 
 ## 💥 Breaking
 
+- **ETL:** Removed `fold_predicate` and `PredicateDialect` from
+  `loom.etl.declarative.expr`. The internal `sql_literal` and `predicate_to_*`
+  helpers were removed. ClickHouse predicates render Python `None` as `NULL`.
+
 - **ETL:** Every comparison and `isin` in a `where()` or `replace_where`
   predicate has `col(...)` on the left and a value or `params.x` on the right,
   in every source. A predicate node with a literal or param on the left

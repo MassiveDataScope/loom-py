@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Iterator
-from functools import singledispatch
-from typing import Any, Protocol, TypeVar
+from typing import Any, Generic, TypeAlias, TypeVar
 
 from loom.core.errors import InvalidType
 from loom.core.expr.nodes import (
@@ -25,39 +25,68 @@ from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.expr._refs import UnboundColumnRef
 
 T = TypeVar("T")
+ComparisonKind: TypeAlias = type[EqExpr | NeExpr | GtExpr | GeExpr | LtExpr | LeExpr]
+_COMPARISON_KINDS: tuple[ComparisonKind, ...] = (EqExpr, NeExpr, GtExpr, GeExpr, LtExpr, LeExpr)
 
 
-class PredicateDialect(Protocol[T]):
-    """Backend renderer for predicate fold output type ``T``."""
+class PredicateDialect(ABC, Generic[T]):
+    """Render a source predicate for one store, with the run params resolved."""
 
-    def column(self, name: str) -> T: ...
+    def __init__(self, params: object) -> None:
+        self._params = params
 
-    def literal(self, value: Any) -> T: ...
+    def render(self, node: ExprNode) -> T:
+        """Render the predicate, evaluating operands from left to right."""
+        match node:
+            case AndExpr(left=left, right=right):
+                return self.and_(self.render(left), self.render(right))
+            case OrExpr(left=left, right=right):
+                return self.or_(self.render(left), self.render(right))
+            case NotExpr(operand=operand):
+                return self.not_(self.render(operand))
+            case InExpr(ref=ref, values=values):
+                return self.in_(self._column(ref), self._values(values))
+            case EqExpr() | NeExpr() | GtExpr() | GeExpr() | LtExpr() | LeExpr():
+                kind = next(kind for kind in _COMPARISON_KINDS if isinstance(node, kind))
+                return self.comparison(kind, self._column(node.left), self._value(node.right))
+            case _:
+                raise InvalidType(f"predicate: unsupported node type {type(node)!r}")
 
-    def eq(self, left: T, right: T) -> T: ...
+    @abstractmethod
+    def comparison(self, kind: ComparisonKind, column: str, value: object) -> T: ...
 
-    def ne(self, left: T, right: T) -> T: ...
+    @abstractmethod
+    def in_(self, column: str, values: tuple[object, ...]) -> T: ...
 
-    def gt(self, left: T, right: T) -> T: ...
-
-    def ge(self, left: T, right: T) -> T: ...
-
-    def lt(self, left: T, right: T) -> T: ...
-
-    def le(self, left: T, right: T) -> T: ...
-
-    def in_(self, ref: T, values: tuple[Any, ...]) -> T: ...
-
+    @abstractmethod
     def and_(self, left: T, right: T) -> T: ...
 
+    @abstractmethod
     def or_(self, left: T, right: T) -> T: ...
 
+    @abstractmethod
     def not_(self, operand: T) -> T: ...
 
+    @staticmethod
+    def _column(term: object) -> str:
+        if not isinstance(term, UnboundColumnRef):
+            raise InvalidType(
+                f"predicate: the left side of a comparison must be col(...), got {term!r}"
+            )
+        return term.name
 
-def fold_predicate(node: ExprNode, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    """Fold a predicate AST with a backend dialect, resolving params from *params_instance*."""
-    return _fold(node, params_instance, dialect)
+    def _value(self, term: object) -> Any:
+        if isinstance(term, ParamExpr):
+            return term.resolve(self._params)
+        if isinstance(term, BoolOps):
+            raise InvalidType(
+                f"predicate: the right side of a comparison must be a value or params.x, "
+                f"got {term!r}; compare columns in the step"
+            )
+        return term
+
+    def _values(self, values: object) -> tuple[object, ...]:
+        return tuple(self._value(item) for item in self._value(values))
 
 
 def columns_in(*predicates: ExprNode) -> tuple[str, ...]:
@@ -93,117 +122,4 @@ def _column_name(term: Any) -> Iterator[str]:
         yield term.name
 
 
-@singledispatch
-def _fold(node: object, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    raise InvalidType(f"fold_predicate: unsupported node type {type(node)!r}")
-
-
-def _column(term: Any, dialect: PredicateDialect[T]) -> T:
-    if not isinstance(term, UnboundColumnRef):
-        raise InvalidType(
-            f"predicate: the left side of a comparison must be col(...), got {term!r}"
-        )
-    return dialect.column(term.name)
-
-
-def _resolved(term: Any, params_instance: Any) -> Any:
-    if isinstance(term, ParamExpr):
-        return term.resolve(params_instance)
-    if isinstance(term, BoolOps):
-        raise InvalidType(
-            f"predicate: the right side of a comparison must be a value or params.x, "
-            f"got {term!r}; compare columns in the step"
-        )
-    return term
-
-
-def _value(term: Any, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    return dialect.literal(_resolved(term, params_instance))
-
-
-def _in_values(values: Any, params_instance: Any) -> tuple[Any, ...]:
-    return tuple(_resolved(item, params_instance) for item in _resolved(values, params_instance))
-
-
-def _binary(
-    op: str,
-    left: Any,
-    right: Any,
-    params_instance: Any,
-    dialect: PredicateDialect[T],
-) -> T:
-    lhs = _column(left, dialect)
-    rhs = _value(right, params_instance, dialect)
-    if op == "eq":
-        return dialect.eq(lhs, rhs)
-    if op == "ne":
-        return dialect.ne(lhs, rhs)
-    if op == "gt":
-        return dialect.gt(lhs, rhs)
-    if op == "ge":
-        return dialect.ge(lhs, rhs)
-    if op == "lt":
-        return dialect.lt(lhs, rhs)
-    if op == "le":
-        return dialect.le(lhs, rhs)
-    raise InvalidType("fold_predicate: unsupported binary operator")
-
-
-@_fold.register(EqExpr)
-def _(node: EqExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    return _binary("eq", node.left, node.right, params_instance, dialect)
-
-
-@_fold.register(NeExpr)
-def _(node: NeExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    return _binary("ne", node.left, node.right, params_instance, dialect)
-
-
-@_fold.register(GtExpr)
-def _(node: GtExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    return _binary("gt", node.left, node.right, params_instance, dialect)
-
-
-@_fold.register(GeExpr)
-def _(node: GeExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    return _binary("ge", node.left, node.right, params_instance, dialect)
-
-
-@_fold.register(LtExpr)
-def _(node: LtExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    return _binary("lt", node.left, node.right, params_instance, dialect)
-
-
-@_fold.register(LeExpr)
-def _(node: LeExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    return _binary("le", node.left, node.right, params_instance, dialect)
-
-
-@_fold.register(InExpr)
-def _(node: InExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    ref = _column(node.ref, dialect)
-    return dialect.in_(ref, _in_values(node.values, params_instance))
-
-
-@_fold.register(AndExpr)
-def _(node: AndExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    return dialect.and_(
-        _fold(node.left, params_instance, dialect),
-        _fold(node.right, params_instance, dialect),
-    )
-
-
-@_fold.register(OrExpr)
-def _(node: OrExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    return dialect.or_(
-        _fold(node.left, params_instance, dialect),
-        _fold(node.right, params_instance, dialect),
-    )
-
-
-@_fold.register(NotExpr)
-def _(node: NotExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    return dialect.not_(_fold(node.operand, params_instance, dialect))
-
-
-__all__ = ["PredicateDialect", "columns_in", "fold_predicate"]
+__all__ = ["PredicateDialect", "columns_in"]

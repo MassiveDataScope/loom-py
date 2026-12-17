@@ -1,4 +1,4 @@
-"""Tests for predicate_to_mongo."""
+"""Tests for MongoPredicateDialect."""
 
 from __future__ import annotations
 
@@ -9,12 +9,8 @@ import pytest
 
 from loom.core.errors import InvalidType
 from loom.etl.declarative.expr import col
-from loom.etl.io.sources._mongo_predicate import predicate_to_mongo
+from loom.etl.io.sources._mongo_predicate import MongoPredicateDialect
 from loom.testing import make
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -26,9 +22,7 @@ class StatusYearParams:
 NO_PARAMS: Any = None
 
 
-# ---------------------------------------------------------------------------
-# predicate_to_mongo — basic operators
-# ---------------------------------------------------------------------------
+_DIALECT = MongoPredicateDialect(NO_PARAMS)
 
 
 class TestEqExpr:
@@ -41,70 +35,65 @@ class TestEqExpr:
     )
     def test_eq_literal(self, value: object, column: str) -> None:
         node = col(column) == value
-        assert predicate_to_mongo(node, NO_PARAMS) == {column: value}
+        assert _DIALECT.render(node) == {column: value}
 
 
 class TestNeExpr:
     def test_ne(self) -> None:
         node = col("status") != "cancelled"
-        assert predicate_to_mongo(node, NO_PARAMS) == {"status": {"$ne": "cancelled"}}
+        assert _DIALECT.render(node) == {"status": {"$ne": "cancelled"}}
 
 
 class TestComparisonExprs:
     def test_gt(self) -> None:
-        assert predicate_to_mongo(col("amount") > 100, NO_PARAMS) == {"amount": {"$gt": 100}}
+        assert _DIALECT.render(col("amount") > 100) == {"amount": {"$gt": 100}}
 
     def test_gte(self) -> None:
-        assert predicate_to_mongo(col("amount") >= 100, NO_PARAMS) == {"amount": {"$gte": 100}}
+        assert _DIALECT.render(col("amount") >= 100) == {"amount": {"$gte": 100}}
 
     def test_lt(self) -> None:
-        assert predicate_to_mongo(col("amount") < 100, NO_PARAMS) == {"amount": {"$lt": 100}}
+        assert _DIALECT.render(col("amount") < 100) == {"amount": {"$lt": 100}}
 
     def test_lte(self) -> None:
-        assert predicate_to_mongo(col("amount") <= 100, NO_PARAMS) == {"amount": {"$lte": 100}}
+        assert _DIALECT.render(col("amount") <= 100) == {"amount": {"$lte": 100}}
 
 
 class TestInExpr:
     def test_in_tuple(self) -> None:
         node = col("status").isin(("active", "pending", "shipped"))
-        result = predicate_to_mongo(node, NO_PARAMS)
+        result = _DIALECT.render(node)
         assert result == {"status": {"$in": ["active", "pending", "shipped"]}}
 
     def test_in_list(self) -> None:
         node = col("_id").isin(["id1", "id2"])
-        assert predicate_to_mongo(node, NO_PARAMS) == {"_id": {"$in": ["id1", "id2"]}}
+        assert _DIALECT.render(node) == {"_id": {"$in": ["id1", "id2"]}}
 
 
 class TestAndExpr:
     def test_and_two_predicates(self) -> None:
         node = (col("status") == "active") & (col("year") == 2024)
-        result = predicate_to_mongo(node, NO_PARAMS)
+        result = _DIALECT.render(node)
         assert result == {"$and": [{"status": "active"}, {"year": 2024}]}
 
 
 class TestOrExpr:
     def test_or_two_predicates(self) -> None:
         node = (col("status") == "active") | (col("status") == "pending")
-        result = predicate_to_mongo(node, NO_PARAMS)
+        result = _DIALECT.render(node)
         assert result == {"$or": [{"status": "active"}, {"status": "pending"}]}
 
 
 class TestNotExpr:
     def test_not(self) -> None:
         node = ~(col("status") == "cancelled")
-        result = predicate_to_mongo(node, NO_PARAMS)
+        result = _DIALECT.render(node)
         assert result == {"$nor": [{"status": "cancelled"}]}
 
 
 class TestUnsupportedNodeRaises:
     def test_raw_string_raises(self) -> None:
         with pytest.raises(InvalidType, match="unsupported node type"):
-            predicate_to_mongo("not_a_node", NO_PARAMS)
-
-
-# ---------------------------------------------------------------------------
-# predicate_to_mongo — param resolution
-# ---------------------------------------------------------------------------
+            _DIALECT.render("not_a_node")  # type: ignore[arg-type]
 
 
 class TestParamResolution:
@@ -112,12 +101,12 @@ class TestParamResolution:
         from loom.etl.declarative.expr import params as P
 
         node = col("status") == P.status
-        result = predicate_to_mongo(node, make(StatusYearParams, status="shipped"))
+        result = MongoPredicateDialect(make(StatusYearParams, status="shipped")).render(node)
         assert result == {"status": "shipped"}
 
     def test_gte_with_param(self) -> None:
         from loom.etl.declarative.expr import params as P
 
         node = col("year") >= P.year
-        result = predicate_to_mongo(node, make(StatusYearParams, year=2023))
+        result = MongoPredicateDialect(make(StatusYearParams, year=2023)).render(node)
         assert result == {"year": {"$gte": 2023}}

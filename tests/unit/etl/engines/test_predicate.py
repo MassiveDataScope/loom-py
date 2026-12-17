@@ -7,11 +7,9 @@ from datetime import date
 import pytest
 
 from loom.core.errors import InvalidValue
-from loom.core.expr.nodes import (
-    ExprNode,
-)
+from loom.core.expr.nodes import ExprNode
 from loom.etl import col
-from loom.etl.engines._predicate import partition_predicate, predicate_to_sql, sql_literal
+from loom.etl.engines._predicate import SqlPredicateDialect, partition_predicate
 
 
 class TestSqlLiteral:
@@ -26,9 +24,10 @@ class TestSqlLiteral:
             (3.14, "3.14"),
             (None, "NULL"),
         ],
+        ids=["string", "apostrophe", "true", "false", "integer", "float", "null"],
     )
     def test_a_value_renders_as_its_sql_literal(self, value: object, expected: str) -> None:
-        assert sql_literal(value) == expected
+        assert SqlPredicateDialect.literal(value) == expected
 
 
 class TestPartitionFiltering:
@@ -116,4 +115,4 @@ class TestSqlInPredicate:
     def test_an_in_predicate_renders_each_value_as_its_sql_literal(
         self, node: ExprNode, expected: str
     ) -> None:
-        assert predicate_to_sql(node, None) == expected
+        assert SqlPredicateDialect(None).render(node) == expected

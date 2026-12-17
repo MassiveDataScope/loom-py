@@ -25,7 +25,7 @@ from loom.etl.io.sources._mongo_batch import (
     normalize_null_dtypes,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
-from loom.etl.io.sources._mongo_predicate import predicate_to_mongo
+from loom.etl.io.sources._mongo_predicate import MongoPredicateDialect
 from loom.etl.io.sources._scan_request import ScanRequest
 from loom.etl.io.sources._serialization import _serialization_stats
 from loom.etl.schema._schema import LoomDtype
@@ -65,7 +65,9 @@ class MongoSourceReader:
             )
 
         collection = self._client[self._database][spec.collection]
-        filter_dict = predicate_to_mongo(spec.filter, params_instance) if spec.filter else {}
+        filter_dict = (
+            MongoPredicateDialect(params_instance).render(spec.filter) if spec.filter else {}
+        )
         projection = dict.fromkeys(spec.projection, 1) if spec.projection else None
 
         declared_schema, schema_str_fields = self._resolve_declared_schema(spec)

@@ -22,45 +22,31 @@ See https://docs.pola.rs/api/python/stable/reference/lazyframe/api/polars.LazyFr
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable
 
 import polars as pl
 
-from loom.core.expr.nodes import (
-    ExprNode,
-)
-from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
+from loom.core.expr.nodes import EqExpr, GeExpr, GtExpr, LeExpr, LtExpr, NeExpr
+from loom.etl.declarative.expr._predicate_dialect import ComparisonKind, PredicateDialect
 
 
-class _PolarsPredicateDialect(PredicateDialect[pl.Expr]):
-    """Render predicate nodes as Polars expressions."""
+class PolarsPredicateDialect(PredicateDialect[pl.Expr]):
+    """Render predicate nodes as Polars expressions for lazy filters."""
 
-    def column(self, name: str) -> pl.Expr:
-        return pl.col(name)
+    _OPERATORS: dict[ComparisonKind, Callable[[pl.Expr, pl.Expr], pl.Expr]] = {
+        EqExpr: pl.Expr.eq,
+        NeExpr: pl.Expr.ne,
+        GtExpr: pl.Expr.gt,
+        GeExpr: pl.Expr.ge,
+        LtExpr: pl.Expr.lt,
+        LeExpr: pl.Expr.le,
+    }
 
-    def literal(self, value: Any) -> pl.Expr:
-        return pl.lit(value)
+    def comparison(self, kind: ComparisonKind, column: str, value: object) -> pl.Expr:
+        return self._OPERATORS[kind](pl.col(column), pl.lit(value))
 
-    def eq(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left == right
-
-    def ne(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left != right
-
-    def gt(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left > right
-
-    def ge(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left >= right
-
-    def lt(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left < right
-
-    def le(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
-        return left <= right
-
-    def in_(self, ref: pl.Expr, values: tuple[Any, ...]) -> pl.Expr:
-        return ref.is_in(list(values))
+    def in_(self, column: str, values: tuple[object, ...]) -> pl.Expr:
+        return pl.col(column).is_in(list(values))
 
     def and_(self, left: pl.Expr, right: pl.Expr) -> pl.Expr:
         return left & right
@@ -70,22 +56,3 @@ class _PolarsPredicateDialect(PredicateDialect[pl.Expr]):
 
     def not_(self, operand: pl.Expr) -> pl.Expr:
         return ~operand
-
-
-_POLARS_PREDICATE_DIALECT = _PolarsPredicateDialect()
-
-
-def predicate_to_polars(node: ExprNode, params_instance: Any) -> pl.Expr:
-    """Convert *node* to ``polars.Expr`` for ``LazyFrame.filter``.
-
-    Args:
-        node: Root predicate node from the column / param DSL.
-        params_instance: Concrete params that resolve the ``ParamExpr`` leaves.
-
-    Returns:
-        A Polars expression; scans push it down for partition and row-group pruning.
-
-    Raises:
-        InvalidType: When the tree holds an unsupported node type.
-    """
-    return fold_predicate(node, params_instance, _POLARS_PREDICATE_DIALECT)

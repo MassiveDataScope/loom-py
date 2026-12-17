@@ -42,8 +42,8 @@ from loom.etl.engines._historify import HistorifyOps, scd2_transform
 from loom.etl.engines._merge import MergePlan
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines._predicate import (
+    SqlPredicateDialect,
     partition_predicate,
-    predicate_to_sql,
 )
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.lineage._records import LineageRecord, get_lineage_schema
@@ -125,43 +125,6 @@ class _PreparedWrite(Generic[FrameT, PhysicalTableT]):
     def with_frame(self, frame: FrameT) -> Self:
         """This write with *frame* in place of its rows, on the same table snapshot."""
         return replace(self, frame=frame)
-
-
-def _ensure_can_create_missing_table(
-    *,
-    ref: TableRef,
-    schema_mode: SchemaMode,
-    missing_table_policy: MissingTablePolicy,
-) -> None:
-    """Validate whether the write path may create a missing destination table."""
-    if _can_create_missing_table(
-        schema_mode=schema_mode, missing_table_policy=missing_table_policy
-    ):
-        return
-    advice = _missing_table_advice(missing_table_policy)
-    raise SchemaNotFoundError(f"Destination table does not yet exist: {ref.ref}. {advice}")
-
-
-def _missing_table_advice(missing_table_policy: MissingTablePolicy) -> str:
-    """Return the ways to create a missing table that work under *missing_table_policy*."""
-    if missing_table_policy is MissingTablePolicy.ERROR:
-        return (
-            "storage.missing_table_policy='error' never creates it: "
-            "set storage.missing_table_policy='create' "
-            "(or 'schema_mode' with SchemaMode.OVERWRITE), or create the table first."
-        )
-    return "Use SchemaMode.OVERWRITE or set storage.missing_table_policy='create'."
-
-
-def _can_create_missing_table(
-    *,
-    schema_mode: SchemaMode,
-    missing_table_policy: MissingTablePolicy,
-) -> bool:
-    """Return ``True`` when table creation is allowed for missing destination."""
-    if missing_table_policy is MissingTablePolicy.ERROR:
-        return False
-    return missing_table_policy is MissingTablePolicy.CREATE or schema_mode is SchemaMode.OVERWRITE
 
 
 class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTableT]):
@@ -374,11 +337,22 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
             SchemaNotFoundError: Neither ``spec.schema_mode`` nor the missing-table
                 policy allows creating the table.
         """
-        _ensure_can_create_missing_table(
-            ref=table.ref,
-            schema_mode=spec.schema_mode,
-            missing_table_policy=self._missing_table_policy,
-        )
+        ref = table.ref
+        schema_mode = spec.schema_mode
+        if self._missing_table_policy is MissingTablePolicy.ERROR:
+            advice = (
+                "storage.missing_table_policy='error' never creates it: "
+                "set storage.missing_table_policy='create' "
+                "(or 'schema_mode' with SchemaMode.OVERWRITE), or create the table first."
+            )
+        elif (
+            self._missing_table_policy is MissingTablePolicy.CREATE
+            or schema_mode is SchemaMode.OVERWRITE
+        ):
+            return
+        else:
+            advice = "Use SchemaMode.OVERWRITE or set storage.missing_table_policy='create'."
+        raise SchemaNotFoundError(f"Destination table does not yet exist: {ref.ref}. {advice}")
 
     def _create_missing(
         self,
@@ -528,7 +502,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         streaming: bool,
     ) -> None:
         """Replace where policy: compile predicate → check exists → create OR align → write."""
-        predicate = predicate_to_sql(spec.replace_predicate, params_instance)
+        predicate = SqlPredicateDialect(params_instance).render(spec.replace_predicate)
         self._replace_matching(frame, table, spec, predicate, streaming)
 
     def _replace_matching(

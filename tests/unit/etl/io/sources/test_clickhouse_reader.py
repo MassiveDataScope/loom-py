@@ -14,18 +14,11 @@ from loom.etl.declarative.expr import col
 from loom.etl.declarative.source import FromClickHouse
 from loom.etl.io.sources._clickhouse import ClickHouseSourceReader
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
+from loom.testing import make
 from tests.helpers.loggers import CapturedLog
 
 _ARROW_SUFFIX = ".arrow"
 _TEMP_MARKER = "loom-clickhouse-"
-
-
-def _extract_arrow_path(plan: str) -> str | None:
-    for raw_token in plan.split():
-        token = raw_token.strip("\"'[]")
-        if _TEMP_MARKER in token and token.endswith(_ARROW_SUFFIX) and token.startswith("/"):
-            return token
-    return None
 
 
 @dataclass(frozen=True)
@@ -55,8 +48,8 @@ class TestClickHouseReaderArrowPath:
             .columns("id", "amount")
             .with_schema(
                 (
-                    ColumnSchema("id", LoomDtype.INT64, nullable=False),
-                    ColumnSchema("amount", LoomDtype.FLOAT64),
+                    make(ColumnSchema, name="id", dtype=LoomDtype.INT64, nullable=False),
+                    make(ColumnSchema, name="amount", dtype=LoomDtype.FLOAT64),
                 )
             )
             .distinct()
@@ -79,8 +72,8 @@ class TestClickHouseReaderArrowPath:
             .columns("id")
             .with_schema(
                 (
-                    ColumnSchema("id", LoomDtype.INT64),
-                    ColumnSchema("amount", LoomDtype.FLOAT64),
+                    make(ColumnSchema, name="id", dtype=LoomDtype.INT64),
+                    make(ColumnSchema, name="amount", dtype=LoomDtype.FLOAT64),
                 )
             )
             .unbounded()
@@ -100,7 +93,7 @@ class TestClickHouseReaderArrowPath:
             FromClickHouse("analytics.cdc_events")
             .where(
                 col("source_time")
-                >= _Params(updated_at_from=datetime(2026, 5, 25, tzinfo=UTC)).updated_at_from
+                >= make(_Params, updated_at_from=datetime(2026, 5, 25, tzinfo=UTC)).updated_at_from
             )
             .unbounded()
             ._to_spec("events")
@@ -112,6 +105,15 @@ class TestClickHouseReaderArrowPath:
             "SELECT * FROM `analytics`.`cdc_events`"
             " WHERE (source_time >= toDateTime64('2026-05-25 00:00:00', 3, 'UTC'))"
         ]
+
+    def test_renders_none_as_null_in_predicate(self) -> None:
+        client = _FakeArrowClient(pa.table({"deleted_at": [None]}))
+        reader = ClickHouseSourceReader(client=client)
+        spec = FromClickHouse("events").where(col("deleted_at").isin((None,)))._to_spec("events")
+
+        reader.read(spec, object())
+
+        assert client.queries == ["SELECT * FROM `events` WHERE (deleted_at IN (NULL))"]
 
     def test_the_query_record_carries_no_predicate_value(
         self, caplog: pytest.LogCaptureFixture
@@ -210,6 +212,14 @@ class _FakeStreamingClient:
 
 
 class TestClickHouseReaderStreamingPath:
+    @staticmethod
+    def _extract_arrow_path(plan: str) -> str | None:
+        for raw_token in plan.split():
+            token = raw_token.strip("\"'[]")
+            if _TEMP_MARKER in token and token.endswith(_ARROW_SUFFIX) and token.startswith("/"):
+                return token
+        return None
+
     def test_read_streaming_spools_batches_to_ipc(self) -> None:
         batches = [
             pa.table({"id": [1, 2]}),
@@ -250,7 +260,7 @@ class TestClickHouseReaderStreamingPath:
         # Resolve the backing file path from the LazyFrame plan and assert it
         # is a valid Arrow IPC File (has footer) and not a bare IPC Stream.
         plan = lazy.explain()
-        path = _extract_arrow_path(plan)
+        path = self._extract_arrow_path(plan)
         assert path is not None, f"Could not find IPC path in plan: {plan}"
 
         # File format must open successfully.

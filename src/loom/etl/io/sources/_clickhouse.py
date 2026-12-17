@@ -22,8 +22,8 @@ except ImportError:
     _pa = None  # type: ignore[assignment]
 
 from loom.core.connections import ClickHouseConnection
-from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 from loom.etl.declarative.source._specs import ClickHouseSourceSpec
+from loom.etl.engines._predicate import SqlPredicateDialect
 from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.io._clickhouse_connection import open_client, resolve_connection
@@ -33,59 +33,18 @@ from loom.etl.schema._schema import ColumnSchema
 _log = logging.getLogger(__name__)
 
 
-class _ClickHousePredicateDialect(PredicateDialect[str]):
-    """Render predicate nodes as ClickHouse SQL fragments."""
+class ClickHousePredicateDialect(SqlPredicateDialect):
+    """Render SQL predicates with ClickHouse date and datetime literals."""
 
-    def column(self, name: str) -> str:
-        return name
-
-    def literal(self, value: Any) -> str:
-        if isinstance(value, bool):
-            return "TRUE" if value else "FALSE"
+    @classmethod
+    def literal(cls, value: object) -> str:
         if isinstance(value, datetime):
             value_utc = value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
             timestamp = value_utc.strftime("%Y-%m-%d %H:%M:%S")
             return f"toDateTime64('{timestamp}', 3, 'UTC')"
         if isinstance(value, date):
             return f"toDate('{value.isoformat()}')"
-        if isinstance(value, str):
-            escaped = value.replace("'", "''")
-            return f"'{escaped}'"
-        return str(value)
-
-    def eq(self, left: str, right: str) -> str:
-        return f"{left} = {right}"
-
-    def ne(self, left: str, right: str) -> str:
-        return f"{left} != {right}"
-
-    def gt(self, left: str, right: str) -> str:
-        return f"{left} > {right}"
-
-    def ge(self, left: str, right: str) -> str:
-        return f"{left} >= {right}"
-
-    def lt(self, left: str, right: str) -> str:
-        return f"{left} < {right}"
-
-    def le(self, left: str, right: str) -> str:
-        return f"{left} <= {right}"
-
-    def in_(self, ref: str, values: tuple[Any, ...]) -> str:
-        formatted = ", ".join(self.literal(value) for value in values)
-        return f"{ref} IN ({formatted})"
-
-    def and_(self, left: str, right: str) -> str:
-        return f"({left}) AND ({right})"
-
-    def or_(self, left: str, right: str) -> str:
-        return f"({left}) OR ({right})"
-
-    def not_(self, operand: str) -> str:
-        return f"NOT ({operand})"
-
-
-_CLICKHOUSE_PREDICATE_DIALECT = _ClickHousePredicateDialect()
+        return super().literal(value)
 
 
 class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
@@ -137,7 +96,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
         """
         client = self._client or self._get_client()
         query = self._build_query(spec, params_instance)
-        _log_query_start(spec)
+        self._log_query_start(spec)
         started = time.perf_counter()
         frame, rows = self._query_to_frame(client, query)
         _log.info(
@@ -174,7 +133,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
         """
         client = self._client or self._get_client()
         query = self._build_query(spec, params_instance)
-        _log_query_start(spec)
+        self._log_query_start(spec)
         started = time.perf_counter()
         frame, rows, batches = self._stream_query_to_frame(client, query)
         _log.info(
@@ -223,10 +182,8 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
         distinct = "DISTINCT " if spec.distinct else ""
         query = f"SELECT {distinct}{columns} FROM {self._quote_identifier(spec.table_ref.ref)}"
 
-        predicates = tuple(
-            fold_predicate(pred, params_instance, _CLICKHOUSE_PREDICATE_DIALECT)
-            for pred in spec.predicates
-        )
+        dialect = ClickHousePredicateDialect(params_instance)
+        predicates = tuple(dialect.render(pred) for pred in spec.predicates)
         if predicates:
             query += " WHERE " + " AND ".join(f"({pred})" for pred in predicates)
         return query
@@ -308,16 +265,16 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
         exprs = [pl.col(col.name).cast(frame_type_to_polars(col.dtype)) for col in schema]
         return frame.with_columns(exprs)
 
-
-def _log_query_start(spec: ClickHouseSourceSpec) -> None:
-    _log.debug(
-        EtlEvent.SOURCE_QUERY_STARTED,
-        extra={
-            EtlKey.TABLE: spec.table_ref.ref,
-            EtlKey.COLUMNS: list(spec.columns) if spec.columns else None,
-            EtlKey.PREDICATES: len(spec.predicates),
-        },
-    )
+    @staticmethod
+    def _log_query_start(spec: ClickHouseSourceSpec) -> None:
+        _log.debug(
+            EtlEvent.SOURCE_QUERY_STARTED,
+            extra={
+                EtlKey.TABLE: spec.table_ref.ref,
+                EtlKey.COLUMNS: list(spec.columns) if spec.columns else None,
+                EtlKey.PREDICATES: len(spec.predicates),
+            },
+        )
 
 
 __all__ = ["ClickHouseSourceReader"]
