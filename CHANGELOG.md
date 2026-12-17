@@ -8,6 +8,9 @@
   `loom.core.cache.CachedCalls.of(container)`. Custom binders must subclass
   `CachedCalls` and implement `wrap`.
 
+- **testing:** `loom.testing.serialize_plan(plan)` is now `ExecutionPlan.snapshot()`, a method of the compiled plan (`plan.snapshot()`); the output is unchanged.
+
+- **job:** `flush_pending_dispatches()` and `clear_pending_dispatches()` are internal: the guides no longer show them and they are not part of the public API. A test records dispatches with `RecordingJobTransport` on a composed application, or tests a job's effects inline with `TestApp`.
 - **authz:** Rename `AuthzProduct` to `AuthzPolicy`, the module
   `loom.core.authz.product` to `loom.core.authz.policy`,
   `Project.authz_product` to `Project.authz_policy`,

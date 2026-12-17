@@ -8,7 +8,6 @@ import os
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime, tzinfo
-from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -26,7 +25,7 @@ from loom.core.model.enums import StoreFill
 from loom.core.plugins.entrypoints import InstalledEntryPoints, list_entry_points
 from loom.core.resources import Resource
 from loom.testing import make
-from loom.testing.golden import GoldenHarness, _serialize_result, serialize_plan
+from loom.testing.golden import GoldenHarness, _serialize_result
 from loom.testing.jobs import JobTestData
 from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.aws import ACCOUNT, FAKE_KEY, REGION, drop_sdk_overrides, is_moto_answering
@@ -363,29 +362,25 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     helpers to the end of the global test run.
     """
 
-    items.sort(key=_is_reload_contract_item)
+    reloads: dict[Path, bool] = {}
+
+    def reloads_modules(item: pytest.Item) -> bool:
+        path = Path(str(item.path))
+        if path not in reloads:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except OSError:
+                text = ""
+            reloads[path] = any(
+                call in text
+                for call in ("importlib.reload(", "_reload_module(", "_reload_modules(")
+            )
+        return reloads[path]
+
+    items.sort(key=reloads_modules)
     for item in items:
         if item.get_closest_marker("live"):
             item.add_marker(pytest.mark.enable_socket)
-
-
-def _is_reload_contract_item(item: pytest.Item) -> bool:
-    path_obj = getattr(item, "path", None)
-    if isinstance(path_obj, Path):
-        return _file_has_reload_calls(path_obj)
-    fspath = getattr(item, "fspath", None)
-    if fspath is None:
-        return False
-    return _file_has_reload_calls(Path(str(fspath)))
-
-
-@lru_cache(maxsize=512)
-def _file_has_reload_calls(path: Path) -> bool:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return False
-    return "importlib.reload(" in text or "_reload_module(" in text or "_reload_modules(" in text
 
 
 @pytest.fixture
@@ -410,7 +405,7 @@ def assert_plan_snapshot(update_golden: bool) -> Any:
 
     def _assert(plan: ExecutionPlan, name: str) -> None:
         snapshot_path = _PLANS_DIR / f"{name}.json"
-        current = json.dumps(serialize_plan(plan), indent=2, sort_keys=True)
+        current = json.dumps(plan.snapshot(), indent=2, sort_keys=True)
 
         if update_golden or not snapshot_path.exists():
             _PLANS_DIR.mkdir(parents=True, exist_ok=True)
