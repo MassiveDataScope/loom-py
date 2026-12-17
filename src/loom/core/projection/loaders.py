@@ -7,8 +7,6 @@ from typing import Any, Protocol, TypeGuard, TypeVar
 import msgspec
 
 from loom.core.errors import InvalidType
-from loom.core.model.inference import AnnotatedClass, Annotation
-from loom.core.model.introspection import ModelDeclaration
 
 _MISSING = object()
 
@@ -262,52 +260,3 @@ class _MemoryJoinFieldsLoader:
             {field_name: getattr(row, field_name, None) for field_name in self.value_columns}
             for row in rows
         ]
-
-
-def build_memory_loader(loader: Any, rel_name: str) -> Any:
-    """Convert a public loader descriptor to its memory-path counterpart.
-
-    Args:
-        loader: A projection loader descriptor, or any custom loader.
-        rel_name: The relation attribute name to read from the object.
-
-    Returns:
-        The memory-path loader built by the descriptor, or ``loader`` unchanged
-        when it is not a registered descriptor.
-    """
-    if is_projection_descriptor(loader):
-        return loader.build_memory_loader(rel_name)
-    return loader
-
-
-def find_relation_name_for_loader(loader: Any, parent_model: type) -> str | None:
-    """Find the relation attribute on ``parent_model`` that matches ``loader.model``.
-
-    If ``loader.via`` is set it is returned directly. Otherwise, the model's
-    type hints are scanned for a relation attribute whose annotation resolves
-    to ``loader.model`` (unwrapping ``list[X]``, ``X | UnsetType``, etc.).
-
-    Args:
-        loader: A projection loader descriptor, or any custom loader.
-        parent_model: The domain model class that owns the projection.
-
-    Returns:
-        The relation attribute name, or ``None`` if no match is found.
-    """
-    if not is_projection_descriptor(loader):
-        return None
-    if loader.via is not None:
-        return loader.via
-
-    hints = AnnotatedClass(parent_model).type_hints()
-    if not hints:
-        return None
-
-    target_model = loader.model
-    for rel_name in ModelDeclaration(parent_model).relations:
-        hint = hints.get(rel_name)
-        if hint is None:
-            continue
-        if Annotation(hint).model_type() is target_model:
-            return rel_name
-    return None

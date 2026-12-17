@@ -41,6 +41,7 @@ from loom.core.store_key import DEFAULT_STORE, StoreKey, store_key
 
 if TYPE_CHECKING:
     from loom.core.model.base import BaseModel
+    from loom.core.projection.loaders import ProjectionDescriptor
 
 
 _RETIRED_ATTRIBUTE: Final = "__database__"
@@ -494,6 +495,25 @@ class ModelDeclaration:
     def relations(self) -> dict[str, Relation]:
         """The relations registered by ``LoomStructMeta``."""
         return self._inherited_metadata("__loom_relations__")
+
+    def relation_name_for(self, loader: ProjectionDescriptor) -> str | None:
+        """Return the explicit ``via`` or the first relation annotated for the loader's model.
+
+        Return None when no declared relation annotation matches the target.
+        """
+        if loader.via is not None:
+            return loader.via
+
+        hints = AnnotatedClass(self.model).type_hints()
+        if not hints:
+            return None
+
+        target_model = loader.model
+        for name in self.relations:
+            hint = hints.get(name)
+            if hint is not None and Annotation(hint).model_type() is target_model:
+                return name
+        return None
 
     def read_only_message(self, name: str) -> str:
         """Explain how to write related data for a read-only model field."""

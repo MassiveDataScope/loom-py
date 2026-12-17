@@ -5,9 +5,7 @@
 ## 💥 Breaking
 
 - **projection:** Build plans with `ProjectionPlan.from_projections` or
-  `ProjectionPlan.from_steps` and run them with `plan.execute`. When a
-  projection declaration has both an invalid loader and a dependency cycle,
-  plan construction reports the invalid loader first.
+  `ProjectionPlan.from_steps` and run them with `plan.execute`.
 - **stores:** Replace `scope_protection_hook(schema)` with
   `ScopeProtectionRewriter(schema)` from `loom.stores.sqlalchemy.migrations`.
   Pass the instance as Alembic's `process_revision_directives` callback.

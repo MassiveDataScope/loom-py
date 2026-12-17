@@ -7,12 +7,11 @@ from typing import Any
 import pytest
 
 from loom.core.errors import InternalError
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.projection.loaders import (
     CountLoader,
     ExistsLoader,
     JoinFieldsLoader,
-    _MemoryCountLoader,
-    build_memory_loader,
     is_projection_descriptor,
     projection_descriptor,
     projection_descriptor_types,
@@ -43,90 +42,49 @@ class _CountSubclass(CountLoader):
     """A descriptor specialisation, to pin subclass resolution on both sides."""
 
 
-# Every registered descriptor needs one sample instance here: the completeness
-# test below fails when a new descriptor is added without one.
-_DESCRIPTOR_SAMPLES: tuple[Any, ...] = (
-    make(CountLoader, model=AcmeNote),
-    make(ExistsLoader, model=AcmeNote),
-    make(JoinFieldsLoader, model=AcmeNote, value_columns=("id",)),
+_CASES = (
+    (make(CountLoader, model=AcmeNote), _SqlCountLoader),
+    (make(ExistsLoader, model=AcmeNote), _SqlExistsLoader),
+    (make(JoinFieldsLoader, model=AcmeNote, value_columns=("id", "title")), _SqlJoinFieldsLoader),
 )
 
 
-class TestRegistryCompleteness:
-    def test_every_descriptor_has_a_sql_factory(self) -> None:
-        missing = [
-            descriptor.__name__
-            for descriptor in projection_descriptor_types()
-            if descriptor not in _SQL_LOADER_FACTORIES
-        ]
+class TestDescriptorRegistry:
+    def test_descriptor_types_match_the_sql_factory_table(self) -> None:
+        assert set(projection_descriptor_types()) == set(_SQL_LOADER_FACTORIES)
 
-        assert missing == []
+    def test_samples_cover_descriptors(self) -> None:
+        assert {type(descriptor) for descriptor, _ in _CASES} == set(projection_descriptor_types())
 
-    def test_every_descriptor_builds_a_memory_loader(self) -> None:
-        for descriptor in _DESCRIPTOR_SAMPLES:
-            memory_loader = descriptor.build_memory_loader("notes")
+    @pytest.mark.parametrize(("descriptor", "_sql_type"), _CASES, ids=["count", "exists", "join"])
+    def test_registered_descriptors_build_memory_loaders(
+        self, descriptor: Any, _sql_type: type
+    ) -> None:
+        assert callable(descriptor.build_memory_loader("notes").load_from_object)
 
-            assert callable(getattr(memory_loader, "load_from_object", None))
-
-    def test_every_descriptor_is_covered_by_a_sample(self) -> None:
-        covered = {type(sample) for sample in _DESCRIPTOR_SAMPLES}
-
-        assert covered == set(projection_descriptor_types())
-
-    def test_sql_factory_table_has_no_entry_without_a_descriptor(self) -> None:
-        unregistered = [
-            descriptor.__name__
-            for descriptor in _SQL_LOADER_FACTORIES
-            if descriptor not in projection_descriptor_types()
-        ]
-
-        assert unregistered == []
-
-
-class TestIsProjectionDescriptor:
-    @pytest.mark.parametrize("descriptor", _DESCRIPTOR_SAMPLES)
-    def test_true_for_a_registered_descriptor(self, descriptor: Any) -> None:
+    @pytest.mark.parametrize(("descriptor", "_sql_type"), _CASES, ids=["count", "exists", "join"])
+    def test_recognizes_registered_descriptors(self, descriptor: Any, _sql_type: type) -> None:
         assert is_projection_descriptor(descriptor) is True
 
-    def test_true_for_a_descriptor_subclass(self) -> None:
+    def test_recognizes_subclasses(self) -> None:
         assert is_projection_descriptor(make(_CountSubclass, model=AcmeNote)) is True
 
-    def test_false_for_a_custom_loader(self) -> None:
+    def test_does_not_recognize_custom_loaders(self) -> None:
         assert is_projection_descriptor(_CustomLoader()) is False
 
 
-class TestBuildMemoryLoader:
-    def test_delegates_to_the_descriptor(self) -> None:
-        loader = build_memory_loader(make(CountLoader, model=AcmeNote), "notes")
-
-        assert loader == _MemoryCountLoader(relation="notes")
-
-    def test_join_fields_carries_its_value_columns(self) -> None:
-        loader = build_memory_loader(
-            make(JoinFieldsLoader, model=AcmeNote, value_columns=("id", "title")), "notes"
-        )
-
-        assert loader.value_columns == ("id", "title")
-
-    def test_returns_a_custom_loader_unchanged(self) -> None:
-        custom = _CustomLoader()
-
-        assert build_memory_loader(custom, "notes") is custom
+class TestDescriptorRelationLookup:
+    def test_explicit_via_takes_precedence_over_declared_relations(self) -> None:
+        declaration = make(ModelDeclaration, model=object)
+        loader = make(CountLoader, model=AcmeNote, via="notes")
+        assert declaration.relation_name_for(loader) == "notes"
 
 
 class TestBuildSqlLoader:
     @pytest.mark.parametrize(
         ("descriptor", "expected"),
-        [
-            pytest.param(make(CountLoader, model=AcmeNote), _SqlCountLoader, id="count"),
-            pytest.param(make(ExistsLoader, model=AcmeNote), _SqlExistsLoader, id="exists"),
-            pytest.param(
-                make(JoinFieldsLoader, model=AcmeNote, value_columns=("id",)),
-                _SqlJoinFieldsLoader,
-                id="join-fields",
-            ),
-            pytest.param(make(_CountSubclass, model=AcmeNote), _SqlCountLoader, id="subclass"),
-        ],
+        [*_CASES, (make(_CountSubclass, model=AcmeNote), _SqlCountLoader)],
+        ids=["count", "exists", "join", "subclass"],
     )
     def test_selects_the_registered_loader(
         self, sql_projection: SqlProjection, descriptor: Any, expected: type

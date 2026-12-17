@@ -3,7 +3,7 @@ from __future__ import annotations
 import inspect
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from graphlib import CycleError, TopologicalSorter
+from graphlib import TopologicalSorter
 from typing import Any, Protocol, Self
 
 from loom.core.errors import InternalError, InvalidType, InvalidValue
@@ -87,22 +87,14 @@ class ProjectionPlan:
 
         Raises:
             InvalidType: If a loader supports neither execution path.
-            CycleError: If dependencies form a cycle and all loaders are valid.
+            CycleError: If dependencies form a cycle.
         """
         steps = {name: ProjectionStep._resolve(name, proj) for name, proj in projections.items()}
-        try:
-            plan = cls.from_steps(steps)
-        except CycleError as error:
-            cycle = error
-        else:
-            for level in plan.levels:
-                for step in level:
-                    step._validate_loader()
-            return plan
-
-        for step in steps.values():
-            step._validate_loader()
-        raise cycle
+        plan = cls.from_steps(steps)
+        for level in plan.levels:
+            for step in level:
+                step._validate_loader()
+        return plan
 
     @classmethod
     def from_steps(cls, steps: Mapping[str, ProjectionStep]) -> Self:

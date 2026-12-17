@@ -67,8 +67,6 @@ from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.projection.loaders import (
     ProjectionDescriptor,
-    build_memory_loader,
-    find_relation_name_for_loader,
     is_projection_descriptor,
 )
 from loom.core.projection.plan import ProjectionPlan, ProjectionStep
@@ -1006,10 +1004,10 @@ class _ProfileCompilation:
         step = self._relation_for_loader(loader)
         if step is not None:
             if step.attr in loaded_relations:
-                return build_memory_loader(loader, step.attr), True
+                return loader.build_memory_loader(step.attr), True
             return SqlProjection(step).build_loader(loader), False
 
-        relation = find_relation_name_for_loader(loader, self.struct_cls)
+        relation = ModelDeclaration(self.struct_cls).relation_name_for(loader)
         if relation is None:
             raise InvalidValue(
                 f"Projection '{name}': no relation found for "
@@ -1017,7 +1015,7 @@ class _ProfileCompilation:
                 f"on {self.struct_cls.__name__}. "
                 "Ensure the model has a relation typed with the target class."
             )
-        return build_memory_loader(loader, relation), True
+        return loader.build_memory_loader(relation), True
 
     def _relation_for_loader(self, loader: ProjectionDescriptor) -> CoreRelationStep | None:
         via = getattr(loader, "via", None)
