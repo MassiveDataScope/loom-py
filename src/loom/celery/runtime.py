@@ -50,7 +50,7 @@ from celery.signals import (  # type: ignore[import-untyped]
     worker_shutdown,
 )
 
-from loom.celery.config import CeleryConfig, create_celery_app
+from loom.celery.config import CeleryConfig
 from loom.celery.event import CeleryEvent
 from loom.celery.runner import (
     REDELIVERY,
@@ -345,7 +345,7 @@ class CeleryRuntime:
         process_bridge = self._process_bridge_type.from_config(
             declared.celery.runtime, application.jobs
         )
-        celery_app = create_celery_app(declared.celery)
+        celery_app = declared.celery.create_app()
         if declared.jobs:
             policies = application.job_settings.describe_retries(REDELIVERY, declared.jobs)
             _log.info(JobEvent.RETRY_POLICIES_DESCRIBED, extra={JobKey.RETRY_POLICIES: policies})

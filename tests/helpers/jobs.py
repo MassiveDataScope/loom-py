@@ -5,10 +5,8 @@ from __future__ import annotations
 import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from loom.celery.runner import _CeleryProcessBridge, _WorkerTasks
-from loom.celery.service import CeleryJobTransport
 from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
@@ -33,8 +31,11 @@ from loom.jobs.aws.queue import QueueConfig
 from loom.jobs.aws.sqs import SQSConfig, SQSJobTransport
 from loom.jobs.inline import AsyncioJobTimer, InlineJobTransport
 from loom.testing import make
-from tests.helpers.celery import BrokerMessage, CeleryBroker
 from tests.helpers.composition import composition_project
+
+if TYPE_CHECKING:
+    from loom.celery.runner import _CeleryProcessBridge, _WorkerTasks
+    from tests.helpers.celery import BrokerMessage
 
 DEFAULT_QUEUE = "celery"
 BROKER = {"broker_url": "memory://", "result_backend": "cache+memory://"}
@@ -200,6 +201,8 @@ class CeleryServiceFixture(JobService):
         settings: JobSettings | None = None,
         callbacks: DispatchableCallbacks = ANY_CALLBACKS,
     ) -> None:
+        from loom.celery.service import CeleryJobTransport
+
         super().__init__(
             CeleryJobTransport(
                 app, execution_observer=execution_observer, observability=observability
@@ -296,6 +299,8 @@ class JobKernel:
         observability: Observability | None = None,
         execution_observer: ExecutionObserver | None = None,
     ) -> _WorkerTasks:
+        from loom.celery.runner import _WorkerTasks
+
         return make(
             _WorkerTasks,
             celery_app=app,
@@ -328,6 +333,9 @@ class CeleryWorker:
     TASK_ID = "task-1"
 
     def __init__(self, *, settings: JobSettings | None = None, initialized: bool = True) -> None:
+        from loom.celery.runner import _CeleryProcessBridge
+        from tests.helpers.celery import CeleryBroker
+
         self.broker = CeleryBroker([DEFAULT_QUEUE])
         self.kernel = JobKernel()
         self.runtime = make(_CeleryProcessBridge)

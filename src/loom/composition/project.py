@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import functools
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, TextIO, TypeVar
+from typing import TYPE_CHECKING, Final, TextIO, TypeVar
 
 from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
@@ -17,7 +17,7 @@ from loom.core.authz.product import AUTHZ_ENTRY_POINT_GROUP, AuthzProduct
 from loom.core.checks import CheckRun, CheckScope, DeployReport
 from loom.core.config import ConfigContext, ConfigError, ConfigResolver, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
-from loom.core.config.keys import INTERPOLATION
+from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION
 from loom.core.config.loader import convert_section
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.engine.declared_observers import check_written_execution_observers
@@ -40,6 +40,24 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+
+def _fastapi() -> Runtime[object]:
+    from loom.http.fastapi.runtime import FastAPIRuntime
+
+    return FastAPIRuntime()
+
+
+def _lambda(function: str | None = None) -> Runtime[object]:
+    from loom.serverless.aws.lambda_.handler import LambdaRuntime
+
+    return LambdaRuntime(function=function)
+
+
+_BUILTIN_ENTRIES: Final[Mapping[str, Callable[[], Runtime[object]]]] = {
+    FASTAPI_ENTRY: _fastapi,
+    "lambda": _lambda,
+}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -407,6 +425,14 @@ class Project:
             },
         )
         return application
+
+    def entry_runtime(self) -> Runtime[object]:
+        """Build the runtime named by the application entry."""
+        entry = self.app.entry
+        if entry is None:
+            raise ConfigError("create_app needs runtime= or app.entry")
+        builtin = _BUILTIN_ENTRIES.get(entry)
+        return builtin() if builtin is not None else _lambda(entry)
 
     def serve(
         self,

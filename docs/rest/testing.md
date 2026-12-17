@@ -280,7 +280,7 @@ Every model needs its own `__tablename__`. It indexes tables and stores like a c
 
 ## Integration tests
 
-`RepositoryIntegrationHarness` (via `build_repository_harness`) seeds real
+`RepositoryIntegrationHarness.from_models(...)` builds a harness that seeds real
 SQLAlchemy repositories with declarative scenarios. It takes the `CursorCodec`
 its repositories issue cursors with; `CursorCodec(signing="ephemeral")` suits
 most tests, and `CursorCodec(signing="unsigned")` lets a test write a token by

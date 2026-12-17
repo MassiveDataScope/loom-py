@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Self
 
 import msgspec
 
@@ -38,6 +38,60 @@ class RepositoryIntegrationHarness:
         for entity_name, context in self._entities.items():
             setattr(self, entity_name, context)
 
+    @classmethod
+    def from_models(
+        cls,
+        *,
+        session_manager: SessionManager,
+        cursor_codec: CursorCodec,
+        models: Mapping[str, type[Any]],
+        repositories: Mapping[str, Any] | None = None,
+        load_order: tuple[str, ...] = (),
+    ) -> Self:
+        """Build a repository integration harness with generic/default repositories.
+
+        A supplied repository is used as is. Otherwise a model's repository is
+        built the way a SQLAlchemy store builds it: by the registered builder when
+        one is declared, as the registered ``SQLAlchemyRepository`` subclass or a
+        plain ``SQLAlchemyRepository`` over the session manager, or, for a
+        registered class outside that family, with no arguments.
+
+        Args:
+            session_manager: Shared SQLAlchemy session manager.
+            cursor_codec: Codec the default repositories issue and verify cursors
+                with; ``CursorCodec(signing="ephemeral")`` suits most tests.
+            models: Mapping ``entity_key -> model class``.
+            repositories: Optional mapping ``entity_key -> repository instance``.
+            load_order: Optional seed load order.
+
+        Returns:
+            Configured repository integration harness.
+        """
+        store_builder = SQLAlchemyRepositoryBuilder(
+            session_manager=session_manager, cursor_codec=cursor_codec
+        )
+        entities: dict[str, EntityHarness] = {}
+        for entity_name, model in models.items():
+            repository = None
+            if repositories is not None:
+                repository = repositories.get(entity_name)
+            if repository is None:
+                registration = get_repository_registration(model) or RepositoryRegistration(
+                    model=model, repository_type=SQLAlchemyRepository
+                )
+                repository = registration.builder_for(store_builder, SQLAlchemyRepository)(
+                    RepositoryBuildContext(
+                        model=model, repository_type=registration.repository_type
+                    )
+                )
+            entities[entity_name] = EntityHarness(repository=repository)
+
+        return cls(
+            session_manager=session_manager,
+            entities=entities,
+            load_order=load_order,
+        )
+
     def __getattr__(self, name: str) -> EntityHarness:
         entity = self._entities.get(name)
         if entity is None:
@@ -57,54 +111,3 @@ class RepositoryIntegrationHarness:
                 )
             for contract in scenario.get(entity_name, []):
                 await entity_context.repository.create(contract)
-
-
-def build_repository_harness(
-    *,
-    session_manager: SessionManager,
-    cursor_codec: CursorCodec,
-    models: Mapping[str, type[Any]],
-    repositories: Mapping[str, Any] | None = None,
-    load_order: tuple[str, ...] = (),
-) -> RepositoryIntegrationHarness:
-    """Build a repository integration harness with generic/default repositories.
-
-    A supplied repository is used as is. Otherwise a model's repository is
-    built the way a SQLAlchemy store builds it: by the registered builder when
-    one is declared, as the registered ``SQLAlchemyRepository`` subclass or a
-    plain ``SQLAlchemyRepository`` over the session manager, or, for a
-    registered class outside that family, with no arguments.
-
-    Args:
-        session_manager: Shared SQLAlchemy session manager.
-        cursor_codec: Codec the default repositories issue and verify cursors
-            with; ``CursorCodec(signing="ephemeral")`` suits most tests.
-        models: Mapping ``entity_key -> model class``.
-        repositories: Optional mapping ``entity_key -> repository instance``.
-        load_order: Optional seed load order.
-
-    Returns:
-        Configured repository integration harness.
-    """
-    store_builder = SQLAlchemyRepositoryBuilder(
-        session_manager=session_manager, cursor_codec=cursor_codec
-    )
-    entities: dict[str, EntityHarness] = {}
-    for entity_name, model in models.items():
-        repository = None
-        if repositories is not None:
-            repository = repositories.get(entity_name)
-        if repository is None:
-            registration = get_repository_registration(model) or RepositoryRegistration(
-                model=model, repository_type=SQLAlchemyRepository
-            )
-            repository = registration.builder_for(store_builder, SQLAlchemyRepository)(
-                RepositoryBuildContext(model=model, repository_type=registration.repository_type)
-            )
-        entities[entity_name] = EntityHarness(repository=repository)
-
-    return RepositoryIntegrationHarness(
-        session_manager=session_manager,
-        entities=entities,
-        load_order=load_order,
-    )
