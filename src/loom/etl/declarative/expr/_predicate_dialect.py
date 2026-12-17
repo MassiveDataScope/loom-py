@@ -45,21 +45,10 @@ class PredicateDialect(ABC, Generic[T]):
                 return self.not_(self.render(operand))
             case InExpr(ref=ref, values=values):
                 return self.in_(self._column(ref), self._values(values))
-            case EqExpr():
-                kind: ComparisonKind = EqExpr
-            case NeExpr():
-                kind = NeExpr
-            case GtExpr():
-                kind = GtExpr
-            case GeExpr():
-                kind = GeExpr
-            case LtExpr():
-                kind = LtExpr
-            case LeExpr():
-                kind = LeExpr
+            case EqExpr() | NeExpr() | GtExpr() | GeExpr() | LtExpr() | LeExpr():
+                return self.comparison(type(node), self._column(node.left), self._value(node.right))
             case _:
-                raise InvalidType(f"fold_predicate: unsupported node type {type(node)!r}")
-        return self.comparison(kind, self._column(node.left), self._value(node.right))
+                raise InvalidType(f"predicate: unsupported node type {type(node)!r}")
 
     @abstractmethod
     def comparison(self, kind: ComparisonKind, column: str, value: object) -> T: ...

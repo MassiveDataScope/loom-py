@@ -73,7 +73,7 @@ class _DynamoPredicateDialect(PredicateDialect[str]):
 
     def in_(self, column: str, values: tuple[object, ...]) -> str:
         if not values:
-            raise InvalidValue("predicate_to_dynamo: IN requires at least one value.")
+            raise InvalidValue("predicate: IN requires at least one value.")
         placeholders = ", ".join(self._value_alias(value) for value in values)
         return f"{self._name_alias(column)} IN ({placeholders})"
 
