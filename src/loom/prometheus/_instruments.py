@@ -1,14 +1,14 @@
 """Declarative construction and process-wide caching of Prometheus instruments.
 
 Internal module.  Each adapter in :mod:`loom.prometheus` declares a table of
-:class:`InstrumentSpec` values and asks :func:`cached_instruments` for the
-matching instruments::
+:class:`InstrumentSpec` values and resolves that table through the
+shared instrument cache::
 
     _REQUESTS = counter_spec("loom_usecase_requests", "Executions by outcome.", "usecase")
     _SPECS = (_REQUESTS,)
 
-    instruments = cached_instruments(registry, _SPECS)
-    requests_total = instruments[_REQUESTS]  # typed as Counter
+    instruments = instrument_cache.for_registry(registry, _SPECS)
+    requests_total = instruments[_REQUESTS]
 """
 
 from __future__ import annotations
@@ -36,6 +36,14 @@ class InstrumentKind(Enum):
     COUNTER = "counter"
     HISTOGRAM = "histogram"
 
+    def _factory(self) -> type[MetricWrapperBase]:
+        """Return the prometheus_client class for this kind."""
+        factories: dict[InstrumentKind, type[MetricWrapperBase]] = {
+            InstrumentKind.COUNTER: Counter,
+            InstrumentKind.HISTOGRAM: Histogram,
+        }
+        return factories[self]
+
 
 @dataclass(frozen=True)
 class InstrumentSpec(Generic[_InstrumentT]):
@@ -55,6 +63,49 @@ class InstrumentSpec(Generic[_InstrumentT]):
     name: str
     documentation: str
     labelnames: tuple[str, ...]
+
+    def _resolve(
+        self,
+        cache: dict[str, MetricWrapperBase],
+        registry: CollectorRegistry,
+    ) -> MetricWrapperBase:
+        """Return the instrument from the registry's name cache, building it as needed.
+
+        Raises:
+            InvalidValue: If the cached instrument has a different kind or labels.
+        """
+        cached = cache.get(self.name)
+        if cached is None:
+            cached = self._build(registry)
+            cache[self.name] = cached
+            return cached
+        self._reject_mismatch(cached)
+        return cached
+
+    def _reject_mismatch(self, cached: MetricWrapperBase) -> None:
+        """Check the instrument already registered under this spec's name.
+
+        Raises:
+            InvalidValue: If kind or label names differ from the cached instrument.
+        """
+        labelnames = tuple(cached._labelnames)  # noqa: SLF001
+        if isinstance(cached, self.kind._factory()) and labelnames == self.labelnames:
+            return
+        message = (
+            f"Metric {self.name!r} is already registered as {type(cached).__name__} "
+            f"with labels {labelnames}, cannot build it as {self.kind.value} "
+            f"with labels {self.labelnames}."
+        )
+        raise InvalidValue(message)
+
+    def _build(self, registry: CollectorRegistry) -> MetricWrapperBase:
+        """Build and register the instrument described by this spec."""
+        return self.kind._factory()(
+            self.name,
+            self.documentation,
+            self.labelnames,
+            registry=registry,
+        )
 
 
 def counter_spec(name: str, documentation: str, *labelnames: str) -> InstrumentSpec[Counter]:
@@ -110,125 +161,46 @@ class InstrumentSet:
         return cast("_InstrumentT", self._instruments[spec])
 
 
-_CACHE_BY_REGISTRY: WeakKeyDictionary[CollectorRegistry, dict[str, MetricWrapperBase]] = (
-    WeakKeyDictionary()
-)
-_CACHE_LOCK = Lock()
+class InstrumentCache:
+    """Share one instrument per metric name and live registry."""
+
+    def __init__(self) -> None:
+        self._by_registry: WeakKeyDictionary[CollectorRegistry, dict[str, MetricWrapperBase]] = (
+            WeakKeyDictionary()
+        )
+        self._lock = Lock()
+
+    def for_registry(
+        self,
+        registry: CollectorRegistry | None,
+        specs: Sequence[InstrumentSpec[Any]],
+    ) -> InstrumentSet:
+        """Return the instruments for *specs* bound to *registry*.
+
+        Every registry holds at most one instrument per metric name, built on first
+        request and reused afterwards, so several adapters sharing a registry share
+        its instruments instead of colliding on duplicate collectors.  Passing the
+        global default registry explicitly is the same registry as passing ``None``.
+        Registries keep separate instruments from each other, and a
+        garbage-collected registry releases its own.  The first spec to claim a name
+        fixes its documentation.
+
+        Args:
+            registry: Target ``CollectorRegistry``, or ``None`` for the global
+                default registry.
+            specs: Instrument table to build.
+
+        Returns:
+            Set of instruments, addressable by the specs in *specs*.
+
+        Raises:
+            InvalidValue: If a spec asks for a metric name the registry already holds
+                as a different instrument kind or with different label names.
+        """
+        target = registry if registry is not None else REGISTRY
+        with self._lock:
+            cache = self._by_registry.setdefault(target, {})
+            return InstrumentSet({spec: spec._resolve(cache, target) for spec in specs})
 
 
-def cached_instruments(
-    registry: CollectorRegistry | None,
-    specs: Sequence[InstrumentSpec[Any]],
-) -> InstrumentSet:
-    """Return the instruments for *specs* bound to *registry*.
-
-    Every registry holds at most one instrument per metric name, built on first
-    request and reused afterwards, so several adapters sharing a registry share
-    its instruments instead of colliding on duplicate collectors.  Passing the
-    global default registry explicitly is the same registry as passing ``None``.
-    Registries keep separate instruments from each other, and a
-    garbage-collected registry releases its own.  The first spec to claim a name
-    fixes its documentation.
-
-    Args:
-        registry: Target ``CollectorRegistry``, or ``None`` for the global
-            default registry.
-        specs: Instrument table to build.
-
-    Returns:
-        Set of instruments, addressable by the specs in *specs*.
-
-    Raises:
-        ValueError: If a spec asks for a metric name the registry already holds
-            as a different instrument kind or with different label names.
-    """
-    target = registry if registry is not None else REGISTRY
-    with _CACHE_LOCK:
-        cache = _CACHE_BY_REGISTRY.setdefault(target, {})
-        return InstrumentSet({spec: _resolve(cache, target, spec) for spec in specs})
-
-
-def _resolve(
-    cache: dict[str, MetricWrapperBase],
-    registry: CollectorRegistry,
-    spec: InstrumentSpec[Any],
-) -> MetricWrapperBase:
-    """Return the cached instrument for *spec*, building it on first request.
-
-    Args:
-        cache: Instrument-by-name cache owned by *registry*.
-        registry: Target ``CollectorRegistry``.
-        spec: Instrument to resolve.
-
-    Returns:
-        The instrument registered under ``spec.name``.
-
-    Raises:
-        ValueError: If the cached instrument under ``spec.name`` was built for a
-            different instrument kind or with different label names.
-    """
-    cached = cache.get(spec.name)
-    if cached is None:
-        cached = _build_instrument(registry, spec)
-        cache[spec.name] = cached
-        return cached
-    _reject_mismatch(cached, spec)
-    return cached
-
-
-def _reject_mismatch(cached: MetricWrapperBase, spec: InstrumentSpec[Any]) -> None:
-    """Check that *cached* is the instrument *spec* asks for.
-
-    Args:
-        cached: Instrument already registered under ``spec.name``.
-        spec: Instrument being resolved.
-
-    Raises:
-        ValueError: If kind or label names differ from the cached instrument.
-    """
-    labelnames = tuple(cached._labelnames)  # noqa: SLF001
-    if isinstance(cached, _factory(spec.kind)) and labelnames == spec.labelnames:
-        return
-    message = (
-        f"Metric {spec.name!r} is already registered as {type(cached).__name__} "
-        f"with labels {labelnames}, cannot build it as {spec.kind.value} "
-        f"with labels {spec.labelnames}."
-    )
-    raise InvalidValue(message)
-
-
-def _build_instrument(
-    registry: CollectorRegistry,
-    spec: InstrumentSpec[Any],
-) -> MetricWrapperBase:
-    """Build the instrument described by *spec* on *registry*.
-
-    Args:
-        registry: Target ``CollectorRegistry``.
-        spec: Instrument to build.
-
-    Returns:
-        The freshly registered instrument.
-    """
-    return _factory(spec.kind)(
-        spec.name,
-        spec.documentation,
-        spec.labelnames,
-        registry=registry,
-    )
-
-
-def _factory(kind: InstrumentKind) -> type[MetricWrapperBase]:
-    """Return the prometheus_client class that builds instruments of *kind*.
-
-    Args:
-        kind: Instrument type to build.
-
-    Returns:
-        The instrument class.
-    """
-    factories: dict[InstrumentKind, type[MetricWrapperBase]] = {
-        InstrumentKind.COUNTER: Counter,
-        InstrumentKind.HISTOGRAM: Histogram,
-    }
-    return factories[kind]
+instrument_cache = InstrumentCache()
