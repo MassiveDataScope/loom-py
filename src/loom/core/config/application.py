@@ -18,7 +18,6 @@ from loom.core.config.context import ConfigContext
 from loom.core.config.entry_points import EntryPointGroup
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
-from loom.core.config.overrides import load_application_config
 from loom.core.config.resolver import ConfigResolver
 from loom.core.environment import Environment, process_variables
 from loom.core.locator import DEFAULT_CODE_PATH
@@ -131,7 +130,7 @@ class LoadedConfig:
             for file in resolved.config_source_paths(source)
         ]
         return cls(
-            config=load_application_config(
+            config=ConfigContext.for_application(
                 *files,
                 resolvers=resolvers,
                 keyed_collections=keyed_collections,

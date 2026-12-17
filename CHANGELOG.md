@@ -4,6 +4,9 @@
 
 ## 💥 Breaking
 
+- **config:** Replace `loom.core.config.overrides.load_application_config(...)` with
+  `ConfigContext.for_application(...)`, which takes the same arguments.
+
 - **core:** internal helpers leave the package exports: `loom.core.config` (`merge_resolvers`, `with_default_resolvers`, `default_resolvers`, `expand_config_glob`, `is_cloud_uri`, `parse_failure_detail`), `loom.core.logger` (`current_log_fields`), `loom.core.stores.repository` (`get_repository_registration`, `require_cursor_sort`), and `loom.core.environment` exports only `Environment`. The reference now states which names are public, and marks `loom.streaming` provisional.
 - **AI HTTP:** `loom.http.fastapi.agents.response` and
   `loom.http.fastapi.agents.streaming` are internal adapter modules and have been

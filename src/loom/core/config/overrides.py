@@ -62,18 +62,16 @@ from dataclasses import dataclass, field
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Final, Self
 
-from loom.core.config.context import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.config.event import ConfigEvent, ConfigKey
 from loom.core.config.keys import INTERPOLATION, ConfigSection
-from loom.core.config.loader import config_strings, load_config
+from loom.core.config.loader import config_strings
 from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import OVERRIDE_PREFIX
 
 if TYPE_CHECKING:
     from omegaconf import DictConfig
 
-    from loom.core.config.resolver import ConfigResolver
 
 _logger = logging.getLogger(__name__)
 
@@ -138,70 +136,65 @@ _SHARED_STORE_SETTINGS: Final = tuple(ConfigSection.STORES_SETTINGS.split("."))
 _KNOWN_SECTIONS: Final = frozenset(str(key).split(".", 1)[0] for key in ConfigSection)
 
 
-def load_application_config(
-    *paths: str,
-    resolvers: Sequence[ConfigResolver] = (),
-    keyed_collections: Sequence[str] = (),
-    environment: Environment | str | None = None,
-) -> ConfigContext:
-    """Load an application's configuration files, then apply the ``LOOM__*`` variables.
+@dataclass(frozen=True, slots=True)
+class ApplicationOverrides:
+    """The ``LOOM__*`` variables of the process and the environment deciding what they set."""
 
-    Args:
-        *paths: Files merged left to right, as :func:`load_config` merges them.
-        resolvers: Resolvers for ``${name:key}`` placeholders.
-        keyed_collections: Dotted paths of the collections merged by key.
-        environment: Environment deciding which keys an override may set,
-            resolved like :meth:`~loom.core.environment.Environment.resolve`
-            when ``None``.
+    environment: Environment
+    variables: dict[str, str] = field(repr=False)
 
-    Returns:
-        The merged configuration.
+    @classmethod
+    def from_process(cls, environment: Environment | str | None = None) -> Self:
+        """Read the override variables of the running process.
 
-    Raises:
-        ConfigError: When a file cannot be loaded; when ``config.overridable``
-            is not a literal list of dotted keys or an entry opens a protected
-            key, checked at every load; or when a ``LOOM__*`` variable names
-            no known section, a key off the allowlist in a deployed
-            environment or ``config``, has an empty or malformed level,
-            collides with another variable, replaces a declared structure,
-            reaches inside an interpolated key, holds ``${``, or does not
-            parse or merge. The error names the variable, never the value.
-            Also when the result declares a retired persistence key
-            (``database``, ``persistence``, ...), naming its
-            ``stores`` replacement.
-    """
-    config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
-    from omegaconf import OmegaConf
+        Args:
+            environment: Environment deciding which keys an override may set,
+                resolved like :meth:`~loom.core.environment.Environment.resolve`
+                when ``None``.
+        """
+        return cls(Environment.resolve(environment), process_variables.override_variables())
 
-    resolved = Environment.resolve(environment)
-    variables = process_variables.override_variables()
-    written = OmegaConf.to_container(config, resolve=False)
-    allowlist = _Allowlist.declared_in(written)
-    overrides = [
-        _VariableOverride.from_variable(name, value, written) for name, value in variables.items()
-    ]
-    _VariableOverride.refuse_collisions(overrides)
-    for override in overrides:
-        if override.sets_allowlist:
-            raise ConfigError(
-                f"{override.name} overrides {override.key!r}; {_ALLOWLIST_KEY} is declared "
-                "only in the configuration files, where it is reviewed"
+    def apply(self, config: DictConfig) -> DictConfig:
+        """Merge the variables into *config*, loaded from the files as written.
+
+        Raises:
+            ConfigError: When ``config.overridable`` is not a literal list of
+                dotted keys or an entry opens a protected key, checked at every
+                load; or when a ``LOOM__*`` variable names no known section, a
+                key off the allowlist in a deployed environment or ``config``,
+                has an empty or malformed level, collides with another variable,
+                replaces a declared structure, reaches inside an interpolated
+                key, holds ``${``, or does not parse or merge. The error names
+                the variable, never the value.
+        """
+        from omegaconf import OmegaConf
+
+        written = OmegaConf.to_container(config, resolve=False)
+        allowlist = _Allowlist.declared_in(written)
+        overrides = [
+            _VariableOverride.from_variable(name, value, written)
+            for name, value in self.variables.items()
+        ]
+        _VariableOverride.refuse_collisions(overrides)
+        for override in overrides:
+            if override.sets_allowlist:
+                raise ConfigError(
+                    f"{override.name} overrides {override.key!r}; {_ALLOWLIST_KEY} is declared "
+                    "only in the configuration files, where it is reviewed"
+                )
+            if self.environment.is_deployed:
+                allowlist.require(override, self.environment)
+        ordered = sorted(overrides, key=attrgetter("key"))
+        for override in ordered:
+            if self.environment.is_deployed:
+                override.refuse_import(self.environment)
+            config = override.merge_into(config)
+        if ordered:
+            _logger.warning(
+                ConfigEvent.KEYS_OVERRIDDEN,
+                extra={ConfigKey.KEYS: [override.key for override in ordered]},
             )
-        if resolved.is_deployed:
-            allowlist.require(override, resolved)
-    ordered = sorted(overrides, key=attrgetter("key"))
-    for override in ordered:
-        if resolved.is_deployed:
-            override.refuse_import(resolved)
-        config = override.merge_into(config)
-    if ordered:
-        _logger.warning(
-            ConfigEvent.KEYS_OVERRIDDEN,
-            extra={ConfigKey.KEYS: [override.key for override in ordered]},
-        )
-    context = ConfigContext(config)
-    context.reject_retired_sections()
-    return context
+        return config
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,4 +401,4 @@ def _declared(node: Any, level: str) -> str:
     return level.lower()
 
 
-__all__ = ["OVERRIDABLE", "load_application_config"]
+__all__ = ["OVERRIDABLE", "ApplicationOverrides"]
