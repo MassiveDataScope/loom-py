@@ -16,39 +16,11 @@ from __future__ import annotations
 import functools
 from typing import Any
 
-from loom.connections.aws._resolver_client import build_resolver_client
+from loom.connections.aws._resolver_client import ResolverClient
 from loom.connections.aws.clients import AwsClients
 from loom.core.config.errors import ConfigError
 from loom.core.config.resolution import resolve_cached
 from loom.core.connections.aws import AwsClientSource, aws_error_code
-
-
-def _fetch_parameter(client: Any, name: str, with_decryption: bool, *, label: str) -> str:
-    """Fetch a single parameter value from AWS SSM.
-
-    Args:
-        client: Boto3 SSM client.
-        name: Fully-qualified SSM parameter name, with ``%VAR%`` tokens
-            already expanded.
-        with_decryption: Whether to decrypt SecureString parameters.
-        label: Key as written in the configuration (unexpanded); used only
-            in error messages so that they never carry expanded values.
-
-    Returns:
-        The parameter value as a string.
-
-    Raises:
-        ConfigError: On any SSM API error. The message carries the AWS error
-            code (or the exception type name when absent), never the expanded
-            *name*. The chained cause may carry the expanded *name*.
-    """
-    try:
-        result = client.get_parameter(Name=name, WithDecryption=with_decryption)
-    except Exception as exc:
-        raise ConfigError(
-            f"Failed to fetch SSM parameter {label!r}: {aws_error_code(exc)}"
-        ) from exc
-    return str(result["Parameter"]["Value"])
 
 
 class SsmResolver:
@@ -95,8 +67,7 @@ class SsmResolver:
         with_decryption: bool = True,
         clients: AwsClientSource | None = None,
     ) -> None:
-        self._clients = clients or AwsClients()
-        self._region = region
+        self._client = ResolverClient(clients or AwsClients(), "ssm", region, "SsmResolver")
         self._with_decryption = with_decryption
         self._unbound: dict[Any, Any] = {}
 
@@ -142,8 +113,32 @@ class SsmResolver:
             name=self.name,
             label="SSM",
             unbound=self._unbound,
-            client=lambda: build_resolver_client(
-                self._clients, "ssm", self._region, resolver="SsmResolver", root=_root_
-            ),
-            fetch=functools.partial(_fetch_parameter, with_decryption=self._with_decryption),
+            client=functools.partial(self._client.build, _root_),
+            fetch=self._fetch_parameter,
         )
+
+    def _fetch_parameter(self, client: Any, name: str, *, label: str) -> str:
+        """Fetch a single parameter value from AWS SSM.
+
+        Args:
+            client: Boto3 SSM client.
+            name: Fully-qualified SSM parameter name, with ``%VAR%`` tokens
+                already expanded.
+            label: Key as written in the configuration (unexpanded); used only
+                in error messages so that they never carry expanded values.
+
+        Returns:
+            The parameter value as a string.
+
+        Raises:
+            ConfigError: On any SSM API error. The message carries the AWS error
+                code (or the exception type name when absent), never the expanded
+                *name*. The chained cause may carry the expanded *name*.
+        """
+        try:
+            result = client.get_parameter(Name=name, WithDecryption=self._with_decryption)
+        except Exception as exc:
+            raise ConfigError(
+                f"Failed to fetch SSM parameter {label!r}: {aws_error_code(exc)}"
+            ) from exc
+        return str(result["Parameter"]["Value"])

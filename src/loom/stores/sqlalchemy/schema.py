@@ -67,11 +67,9 @@ from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.projection.loaders import (
     ProjectionDescriptor,
-    build_memory_loader,
-    find_relation_name_for_loader,
     is_projection_descriptor,
 )
-from loom.core.projection.plan import ProjectionStep, build_projection_plan_from_steps
+from loom.core.projection.plan import ProjectionPlan, ProjectionStep
 from loom.core.schema_names import MAX_IDENTIFIER_LENGTH, naming_convention
 from loom.core.stores.catalog import StoreKey, StoreModels
 from loom.stores.sqlalchemy.core_model import CoreModel, CoreProfilePlan, CoreRelationStep
@@ -138,7 +136,7 @@ class SqlCompilation:
 
     @contextmanager
     def _batch(self) -> Generator[SqlCompilation, None, None]:
-        candidate = replace(
+        candidate: SqlCompilation = replace(
             self,
             compiled=self.compiled.copy(),
             model_tables=self.model_tables.copy(),
@@ -959,7 +957,7 @@ class _ProfileCompilation:
             plans[profile] = CoreProfilePlan(
                 columns=self.columns,
                 relation_steps=profile_steps,
-                projection_plan=build_projection_plan_from_steps(projection_steps),
+                projection_plan=ProjectionPlan.from_steps(projection_steps),
                 id_attr=declaration.id_attribute,
             )
         self._refuse_composite_key_loads(declaration.id_attributes, plans)
@@ -1006,10 +1004,10 @@ class _ProfileCompilation:
         step = self._relation_for_loader(loader)
         if step is not None:
             if step.attr in loaded_relations:
-                return build_memory_loader(loader, step.attr), True
+                return loader.build_memory_loader(step.attr), True
             return SqlProjection(step).build_loader(loader), False
 
-        relation = find_relation_name_for_loader(loader, self.struct_cls)
+        relation = ModelDeclaration(self.struct_cls).relation_name_for(loader)
         if relation is None:
             raise InvalidValue(
                 f"Projection '{name}': no relation found for "
@@ -1017,7 +1015,7 @@ class _ProfileCompilation:
                 f"on {self.struct_cls.__name__}. "
                 "Ensure the model has a relation typed with the target class."
             )
-        return build_memory_loader(loader, relation), True
+        return loader.build_memory_loader(relation), True
 
     def _relation_for_loader(self, loader: ProjectionDescriptor) -> CoreRelationStep | None:
         via = getattr(loader, "via", None)

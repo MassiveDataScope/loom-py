@@ -27,6 +27,7 @@ from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.query import FilterParams, PageParams
 from loom.core.stores.uow.scope import current_scope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
+from loom.stores.sqlalchemy.query_compiler.filters import FilterCompiler
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import SqlCompilation, compile_all, get_metadata, reset_registry
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -51,6 +52,8 @@ from ...conftest import RecordingSession, RecordingSessionManager
 from ._doubles import (
     _RANKS,
     AUDIT,
+    RepositoryModel,
+    TypedRepositoryFor,
     _Asset,
     _AuditRows,
     _Badge,
@@ -531,6 +534,30 @@ async def typed_session_manager(sqlite_manager_for: SessionManagerFactory) -> Se
 
 
 LookupValue = Callable[[SQLAlchemyRepository[Any, int], str, object], Awaitable[object]]
+
+
+@pytest.fixture
+def filter_compiler_for() -> Callable[[type[BaseModel]], FilterCompiler]:
+    def build(model: type[BaseModel]) -> FilterCompiler:
+        compilation = SqlCompilation.for_metadata(get_metadata())
+        compilation.compile_all(model)
+        sa_model = compilation.sa_model(model)
+        assert sa_model is not None
+        return FilterCompiler(sa_model, frozenset())
+
+    return build
+
+
+@pytest.fixture
+def typed_repository_for(
+    typed_session_manager: SessionManager, ephemeral_cursor_codec: CursorCodec
+) -> TypedRepositoryFor:
+    def build(model: type[RepositoryModel]) -> SQLAlchemyRepository[RepositoryModel, int]:
+        return SQLAlchemyRepository(
+            session_manager=typed_session_manager, model=model, cursor_codec=ephemeral_cursor_codec
+        )
+
+    return build
 
 
 @pytest.fixture(

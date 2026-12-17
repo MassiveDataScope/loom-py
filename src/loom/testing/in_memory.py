@@ -34,16 +34,8 @@ from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
 from loom.core.model.keys import PrimaryKey
-from loom.core.projection.loaders import (
-    build_memory_loader,
-    find_relation_name_for_loader,
-    is_projection_descriptor,
-)
-from loom.core.projection.plan import (
-    ProjectionPlan,
-    build_projection_plan,
-    execute_projection_plan,
-)
+from loom.core.projection.loaders import is_projection_descriptor
+from loom.core.projection.plan import ProjectionPlan
 from loom.core.stores.repository import (
     BulkCreatable,
     Creatable,
@@ -255,9 +247,8 @@ class InMemoryRepository(
         if plan is None:
             return entities
 
-        projection_values = await execute_projection_plan(
-            plan,
-            objs=entities,
+        projection_values = await plan.execute(
+            entities,
             id_attr=self._key.names[0],
             backend_context=None,
         )
@@ -346,24 +337,25 @@ class InMemoryRepository(
             return None
 
         resolved = self._resolve_memory_loaders(active)
-        compiled = build_projection_plan(resolved)
+        compiled = ProjectionPlan.from_projections(resolved)
         self._projection_plans[profile] = compiled
         return compiled
 
     def _resolve_memory_loaders(self, projections: dict[str, Any]) -> dict[str, Any]:
         """Replace public loader descriptors with memory-path loaders."""
+        declaration = ModelDeclaration(self._entity_type)
         result: dict[str, Any] = {}
         for name, proj in projections.items():
             loader = proj.loader
             if is_projection_descriptor(loader):
-                rel_name = find_relation_name_for_loader(loader, self._entity_type)
+                rel_name = declaration.relation_name_for(loader)
                 if rel_name is None:
                     raise InvalidValue(
                         f"InMemoryRepository: cannot resolve '{name}' loader "
                         f"({type(loader).__name__}(model={loader.model.__name__})). "
                         "Provide 'via' on the loader or annotate the relation with the target type."
                     )
-                result[name] = replace(proj, loader=build_memory_loader(loader, rel_name))
+                result[name] = replace(proj, loader=loader.build_memory_loader(rel_name))
             else:
                 result[name] = proj
         return result
@@ -373,9 +365,8 @@ class InMemoryRepository(
         if plan is None:
             return entity
 
-        result = await execute_projection_plan(
-            plan,
-            objs=[entity],
+        result = await plan.execute(
+            [entity],
             id_attr=self._key.names[0],
             backend_context=None,
         )
