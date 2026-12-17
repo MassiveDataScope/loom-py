@@ -166,8 +166,13 @@ _VALID = ", ".join(member.value for member in Environment)
 class _ProcessVariables:
     """Read and scope variables in the live process environment."""
 
-    def __init__(self, variables: MutableMapping[str, str]) -> None:
-        self._variables = variables
+    def __init__(self, variables: MutableMapping[str, str] | None = None) -> None:
+        self._own = variables
+
+    @property
+    def _variables(self) -> MutableMapping[str, str]:
+        """The mapping given, or ``os.environ`` as it is at the moment of the read."""
+        return os.environ if self._own is None else self._own
 
     def loom_variable(self, name: str) -> str | None:
         """Return the value of the ``LOOM_*`` variable *name*, or ``None`` when unset.
@@ -263,7 +268,7 @@ class _ProcessVariables:
         )
 
 
-process_variables = _ProcessVariables(os.environ)
+process_variables = _ProcessVariables()
 
 
 def select_config_sources(

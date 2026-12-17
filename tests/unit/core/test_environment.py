@@ -9,6 +9,7 @@ directory: ``base.yaml`` first, then ``<environment>.yaml`` when present.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +30,11 @@ class TestResolveEnvironment:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "development")
 
         assert Environment.resolve() is Environment.DEVELOPMENT
+
+    def test_a_replaced_process_environment_is_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(os, "environ", {ENVIRONMENT_VARIABLE: "staging"})
+
+        assert Environment.resolve() is Environment.STAGING
 
     def test_an_explicit_argument_overrides_the_variable(
         self, monkeypatch: pytest.MonkeyPatch
