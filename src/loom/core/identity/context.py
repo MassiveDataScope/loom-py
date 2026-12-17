@@ -38,8 +38,9 @@ import logging
 import math
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar, Token
+from types import TracebackType
 
 import msgspec
 
@@ -136,10 +137,9 @@ class IdentityContext(msgspec.Struct, frozen=True, gc=False):
         return Delegation.from_caller(self.caller, self.deadline)
 
     @classmethod
-    @contextmanager
     def as_transport_caller(
         cls, identity: Identity | None, *, until: float | None = None
-    ) -> Generator[None]:
+    ) -> AbstractContextManager[None]:
         """Install the verified caller for the block, then restore the previous context.
 
         Replacing a different caller is logged as ``loom.identity.caller_switched``.
@@ -159,17 +159,7 @@ class IdentityContext(msgspec.Struct, frozen=True, gc=False):
             with IdentityContext.as_transport_caller(identity):
                 await handle_request()
         """
-        token = _acting.set(cls.delegated(identity, until=until))
-        try:
-            previous = token.old_value
-            if previous is not Token.MISSING:
-                if previous.work is not None:
-                    raise IdentityFixed()
-                if previous.caller is not None and previous.caller is not identity:
-                    previous.report_switch(identity, "transport")
-            yield
-        finally:
-            _acting.reset(token)
+        return _TransportCaller(cls, identity, until)
 
     @classmethod
     def limit_delegation_to(cls, seconds: float) -> None:
@@ -290,6 +280,49 @@ class IdentityContext(msgspec.Struct, frozen=True, gc=False):
                 LogField.USE_CASE: what,
             },
         )
+
+
+class _TransportCaller:
+    """Own the caller installation and restore it if reporting or the body raises."""
+
+    __slots__ = ("_context_type", "_identity", "_token", "_until")
+
+    def __init__(
+        self, context_type: type[IdentityContext], identity: Identity | None, until: float | None
+    ) -> None:
+        self._context_type = context_type
+        self._identity = identity
+        self._until = until
+        self._token: Token[IdentityContext] | None = None
+
+    def __enter__(self) -> None:
+        if self._token is not None:
+            raise RuntimeError("This transport caller is already installed")
+        identity = self._identity
+        token = _acting.set(self._context_type.delegated(identity, until=self._until))
+        self._token = token
+        try:
+            previous = token.old_value
+            if previous is not Token.MISSING:
+                if previous.work is not None:
+                    raise IdentityFixed()
+                if previous.caller is not None and previous.caller is not identity:
+                    previous.report_switch(identity, "transport")
+        except BaseException:
+            _acting.reset(token)
+            self._token = None
+            raise
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        token = self._token
+        if token is not None:
+            _acting.reset(token)
+            self._token = None
 
 
 DEFAULT_MAX_DELEGATION_SECONDS = 3600.0

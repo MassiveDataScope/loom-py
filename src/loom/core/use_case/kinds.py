@@ -58,26 +58,38 @@ class ElevableResolver(ExecutionResolver):
         return ElevableScope(cast(_ElevableMarker, declaration).scope, self._policy)
 
 
-def declare_kinds(kinds: ExecutionKinds, policy: AuthzPolicy | None = None) -> None:
-    """Declare the use-case markers on *kinds* and refuse inputs in constructors.
-
-    ``Caller()`` is :data:`CALLER`, resolved by :class:`CallerResolver`;
-    ``Elevable()`` is :data:`ELEVABLE`, resolved by :class:`ElevableResolver`.
-    ``Agent()`` is :data:`AGENT` and ``Mcp()`` is :data:`MCP`, whose resolvers
-    the AI runtime binds. A constructor declaring an input marker is refused.
+class UseCaseKinds:
+    """Configure an execution registry for use-case markers and resolvers.
 
     Args:
-        kinds: The registry to declare on.
-        policy: The authorization policy captured by the elevation resolver.
-
-    Raises:
-        InvalidUse: When *kinds* already has a caller or elevation resolver.
+        registry: The execution registry this configuration writes to.
     """
-    kinds.declare_type(_CallerMarker, CALLER)
-    kinds.declare_type(_ElevableMarker, ELEVABLE)
-    kinds.declare_type(_AgentMarker, AGENT)
-    kinds.declare_type(_McpMarker, MCP)
-    for marker in _INPUT_MARKERS:
-        kinds.refuse(marker, f"{marker.spelling} declares an input of execute(), not a dependency")
-    kinds.register(CALLER, CallerResolver())
-    kinds.register(ELEVABLE, ElevableResolver(policy))
+
+    __slots__ = ("_registry",)
+
+    def __init__(self, registry: ExecutionKinds) -> None:
+        self._registry = registry
+
+    def declare(self, policy: AuthzPolicy | None = None) -> None:
+        """Declare execution markers and refuse input markers in constructors.
+
+        This binds the caller and elevation resolvers. The AI runtime binds
+        the agent and MCP resolvers.
+
+        Args:
+            policy: The authorization policy captured by the elevation resolver.
+
+        Raises:
+            InvalidUse: When the registry already has a caller or elevation resolver.
+        """
+        registry = self._registry
+        registry.declare_type(_CallerMarker, CALLER)
+        registry.declare_type(_ElevableMarker, ELEVABLE)
+        registry.declare_type(_AgentMarker, AGENT)
+        registry.declare_type(_McpMarker, MCP)
+        for marker in _INPUT_MARKERS:
+            registry.refuse(
+                marker, f"{marker.spelling} declares an input of execute(), not a dependency"
+            )
+        registry.register(CALLER, CallerResolver())
+        registry.register(ELEVABLE, ElevableResolver(policy))

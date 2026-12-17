@@ -12,6 +12,8 @@
   with `with IdentityContext.as_transport_caller(identity, until=...):`.
   Replace `configure_delegation(seconds)` with
   `IdentityContext.limit_delegation_to(seconds)`.
+  Transport caller switches propagate the original reporting exception after
+  restoring the previous caller, including when reporting raises `StopIteration`.
 
 - **execution:** In `loom.core.execution`, replace `current_execution()` with
   `ExecutionContext.find_current()`, `per_execution(key, make)` with
@@ -19,6 +21,14 @@
   `ExecutionContext.has_ended()`, `execution_identity()` with
   `ExecutionContext.identity()`, and `live_execution_identity()` with
   `ExecutionContext.live_identity()`.
+
+- **invocation scope:** In `loom.core.stores.uow.scope`, replace `current_scope()`
+  with `InvocationScope.find_current()`, `current_participant(...)` with
+  `InvocationScope.find_participant(...)`, `current_handle(...)` with
+  `InvocationScope.find_handle(...)`, `refuse_write_under_read_only(...)` with
+  `InvocationScope.refuse_write_under_read_only(...)`, `unscoped()` with
+  `InvocationScope.suspended()`, and `refuse_inside_open_scope(...)` with
+  `InvocationScope.refuse_inside_open_scope(...)`.
 
 - **config:** Replace `loom.core.config.overrides.load_application_config(...)` with
   `ConfigContext.for_application(...)`, which takes the same arguments.

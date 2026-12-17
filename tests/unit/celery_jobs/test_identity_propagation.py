@@ -17,15 +17,20 @@ import pytest
 from loom.celery.service import CeleryJobTransport
 from loom.core.errors import Unauthenticated
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
 from loom.core.use_case.markers import Caller
+from loom.testing import make
 from tests.helpers.celery import CeleryBroker
 from tests.helpers.jobs import CeleryWorker
 
-CALLER = Identity(
-    subject="user-1", roles=("role_a",), attributes={"email": "ada@example.com"}, mechanism="jwt"
+CALLER = make(
+    Identity,
+    subject="user-1",
+    roles=("role_a",),
+    attributes={"email": "ada@example.com"},
+    mechanism="jwt",
 )
 
 
@@ -63,7 +68,7 @@ def dispatched_identity() -> Callable[[Identity | None], Awaitable[dict[str, Any
             IdentityContext.as_transport_caller(identity) if identity is not None else nullcontext()
         ):
             JobService(CeleryJobTransport(broker.app)).dispatch_after_commit(ReportJob)
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
         (message,) = broker.sent()
         carried: dict[str, Any] | None = message.kwargs["identity"]
         return carried

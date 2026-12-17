@@ -340,7 +340,7 @@ class ExecutionContext:
         acting = _acting_now()
         identity, context = acting.caller, acting.work
         if identity is None or not isinstance(context, cls):
-            raise _no_identity(context)
+            raise cls._no_identity(context)
         if context.ended:
             acting.refuse_expired()
         return identity
@@ -361,9 +361,16 @@ class ExecutionContext:
         acting = _acting_now()
         identity, context = acting.caller, acting.work
         if identity is None or context is None:
-            raise _no_identity(context)
+            raise cls._no_identity(context)
         acting.refuse_expired()
         return identity
+
+    @staticmethod
+    def _no_identity(context: object) -> ExecutionRequired | Unauthenticated:
+        """Return the error for an identity read without an execution or a caller."""
+        if context is None or context is _NO_EXECUTION:
+            return ExecutionRequired(_NO_EXECUTION_MESSAGE)
+        return Unauthenticated(_NO_CALLER_MESSAGE)
 
 
 _CACHE_ALLOCATION_LOCK = threading.Lock()
@@ -416,13 +423,6 @@ A value of its own, not :data:`_NO_EXECUTION_ACTING`: no later close or
 :class:`NoExecution` exit can bring back an execution or a caller a misuse
 may have ended.
 """
-
-
-def _no_identity(context: object) -> ExecutionRequired | Unauthenticated:
-    """The error of an identity read outside an execution or in one acting with no caller."""
-    if context is None or context is _NO_EXECUTION:
-        return ExecutionRequired(_NO_EXECUTION_MESSAGE)
-    return Unauthenticated(_NO_CALLER_MESSAGE)
 
 
 class ExecutionScope:

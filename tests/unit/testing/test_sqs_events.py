@@ -13,10 +13,10 @@ import pytest
 from loom.composition import AppConfig
 from loom.core.config import ConfigContext
 from loom.core.identity import Identity, IdentityContext
-from loom.core.job.context import clear_pending_dispatches, flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.job import Job
 from loom.serverless.aws.lambda_ import LambdaHandler, LambdaRuntime
-from loom.testing import TEST_QUEUE, LambdaEvent
+from loom.testing import TEST_QUEUE, LambdaEvent, make
 from tests.helpers.aws import REGION
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.composition import composition_project
@@ -28,7 +28,7 @@ from tests.helpers.sqs import FakeSqs
 pytestmark = pytest.mark.timeout(30)
 
 _SEEN: list[tuple[str, str]] = []
-_ALICE = Identity(subject="alice", roles=("buyer",), mechanism="jwt")
+_ALICE = make(Identity, subject="alice", roles=("buyer",), mechanism="jwt")
 
 
 class MarkJob(Job[None]):
@@ -151,9 +151,9 @@ class TestSQSEvents:
                 service.dispatch_after_commit(
                     MarkJob, params={"marker": "a"}, payload={"n": 1}, queue="emails"
                 )
-                await flush_pending_dispatches()
+                await pending_dispatches.flush()
         finally:
-            clear_pending_dispatches()
+            pending_dispatches.clear()
 
         event = LambdaEvent.jobs(MarkJob, {"n": 1}, params={"marker": "a"}, identity=_ALICE)
         expected = json.loads(event["Records"][0]["body"])

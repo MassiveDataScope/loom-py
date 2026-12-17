@@ -19,17 +19,14 @@ from tests.helpers.loggers import CapturedLog, install_subject_key
 
 
 @pytest.fixture
-def window(monkeypatch: pytest.MonkeyPatch) -> float:
-    """A delegation window of one minute, for this test only.
-
-    The window is process-global, as the composition sets it: *monkeypatch*
-    gives the previous value back, even when the test composes an
-    application that sets its own.
-    """
+def window() -> Iterator[float]:
+    """Set a one-minute delegation window and restore the process setting after the test."""
     previous = identity_context._max_delegation_seconds  # pyright: ignore[reportPrivateUsage]
-    monkeypatch.setattr(identity_context, "_max_delegation_seconds", previous)
     IdentityContext.limit_delegation_to(60.0)
-    return 60.0
+    try:
+        yield 60.0
+    finally:
+        IdentityContext.limit_delegation_to(previous)
 
 
 @pytest.fixture

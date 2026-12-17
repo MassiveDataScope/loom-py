@@ -28,7 +28,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.errors import JobTimeoutError
 from loom.core.job.config import JobShutdown, ShutdownMode
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.delivery import JobDelivery
 from loom.core.job.event import JobEvent, JobKey
 from loom.core.job.job import Job
@@ -196,7 +196,7 @@ class TestInlineTimer:
         service = application.kernel.container.resolve(JobService)
 
         handle = service.dispatch_after_commit(AcmePingJob, countdown=60)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         with pytest.raises(JobTimeoutError):
             handle.wait()
         await timer.advance(59)
@@ -217,7 +217,7 @@ class TestInlineTimer:
         service = application.kernel.container.resolve(JobService)
 
         service.dispatch_after_commit(AcmePingJob, countdown=60)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert timer.pending == 1
         assert [resource.kind for resource in application.resources].count(ResourceKind.TIMER) == 1

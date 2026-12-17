@@ -24,7 +24,7 @@ from loom.core.engine.execution_observer import ExecutionObserver, NullExecution
 from loom.core.identity import Identity
 from loom.core.job.callback import ANY_CALLBACKS, DispatchableCallbacks
 from loom.core.job.config import CANCEL_AT_SHUTDOWN, JobSettings, JobShutdown
-from loom.core.job.context import add_pending_publish
+from loom.core.job.context import pending_dispatches
 from loom.core.job.delivery import JobDelivery
 from loom.core.job.dispatch import JobDispatch
 from loom.core.job.envelope import JobEnvelope
@@ -269,7 +269,7 @@ class RecordingJobTransport:
     def send_after_commit(self, dispatch: JobDispatch) -> JobHandle[Any]:
         """Record a snapshot once the caller's unit of work commits."""
         record, handle = self._record(dispatch)
-        add_pending_publish(functools.partial(self.dispatched.append, record))
+        pending_dispatches.enqueue_publish(functools.partial(self.dispatched.append, record))
         return handle
 
     async def send(self, dispatch: JobDispatch) -> JobHandle[Any]:

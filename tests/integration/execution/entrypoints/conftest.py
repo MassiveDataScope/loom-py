@@ -21,7 +21,9 @@ from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.job.config import JobSettings
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.use_case.factory import UseCaseFactory
+from loom.core.stores.repository.registration import classify_key
+from loom.core.use_case.factory import UseCaseFactory, main_repository
+from loom.core.use_case.kinds import UseCaseKinds
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import LambdaTestClient, make
@@ -31,10 +33,14 @@ from tests.helpers.composition import WithOverrides, write_project
 from .doubles import (
     ALICE,
     AcmeAuthenticator,
+    AcmeFailingJob,
+    AcmeGreeter,
+    AcmeGreeting,
+    AcmeProbe,
+    AcmeProbeJob,
     AcmeRouted,
     AcmeSession,
     CallbackLog,
-    probe_factory,
 )
 
 if TYPE_CHECKING:
@@ -70,7 +76,16 @@ def callback_log() -> CallbackLog:
 
 @pytest.fixture
 def factory(callback_log: CallbackLog) -> UseCaseFactory:
-    return probe_factory(callback_log)
+    """A factory serving :class:`AcmeSession` per execution and the log to callbacks."""
+    container = LoomContainer(classify_key=classify_key, implicit=main_repository)
+    UseCaseKinds(container.kinds).declare()
+    container.register(AcmeSession, AcmeSession, scope=Scope.REQUEST)
+    container.register(AcmeGreeter, AcmeGreeter, scope=Scope.APPLICATION)
+    container.register_instance(CallbackLog, callback_log)
+    factory = UseCaseFactory(container)
+    for built in (AcmeProbe, AcmeProbeJob, AcmeFailingJob, AcmeRouted, AcmeGreeting):
+        factory.register(built)
+    return factory
 
 
 @pytest.fixture

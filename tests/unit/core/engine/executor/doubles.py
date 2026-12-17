@@ -26,7 +26,7 @@ from loom.core.stores.uow.coordinator import Participant
 from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.core.use_case import Joined
 from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import UseCaseKinds
 from loom.core.use_case.markers import Agent, Caller, Exists, Input, Load, LoadById, Mcp, OnMissing
 from loom.core.use_case.use_case import UseCase
 from loom.testing import make
@@ -38,10 +38,10 @@ from .._lifecycle_doubles import Body, Run
 # Callers
 # ---------------------------------------------------------------------------
 
-ALICE = Identity(subject="acme-alice", mechanism="test")
-ANA = Identity(subject="acme-ana", mechanism="test")
-BOB = Identity(subject="acme-bob", mechanism="test")
-PROMOTED_ALICE = Identity(subject="acme-alice", mechanism="test", roles=("admin",))
+ALICE = make(Identity, subject="acme-alice", mechanism="test")
+ANA = make(Identity, subject="acme-ana", mechanism="test")
+BOB = make(Identity, subject="acme-bob", mechanism="test")
+PROMOTED_ALICE = make(Identity, subject="acme-alice", mechanism="test", roles=("admin",))
 """Alice with other roles: the same subject."""
 
 
@@ -147,7 +147,7 @@ def serves_session(container: LoomContainer) -> None:
 def session_factory() -> UseCaseFactory:
     """A factory whose container serves :class:`AcmeSession` per execution."""
     container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    declare_kinds(container.kinds)
+    UseCaseKinds(container.kinds).declare()
     serves_session(container)
     built = UseCaseFactory(container)
     for use_case in (AcmeProbe, AcmeBroken, AcmeBrokenJob):

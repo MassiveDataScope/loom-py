@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from loom.core.errors.summary import ErrorSummary
 from loom.core.identity import IdentityContext
 from loom.core.job.callback import CallbackOutcome, JobCallback
-from loom.core.job.context import add_pending_dispatch
+from loom.core.job.context import pending_dispatches
 from loom.core.job.delivery import JobDelivery
 from loom.core.job.dispatch import JobDispatch
 from loom.core.job.handle import InlineOutcome, JobHandle
@@ -92,7 +92,7 @@ class InlineJobTransport:
     def send_after_commit(self, dispatch: JobDispatch) -> JobHandle[Any]:
         """Enqueue the run on the timer once the caller's unit of work commits."""
         pending, handle = self._build_pending(dispatch)
-        add_pending_dispatch(functools.partial(self._schedule, pending, dispatch.countdown))
+        pending_dispatches.enqueue(functools.partial(self._schedule, pending, dispatch.countdown))
         return handle
 
     async def send(self, dispatch: JobDispatch) -> JobHandle[Any]:

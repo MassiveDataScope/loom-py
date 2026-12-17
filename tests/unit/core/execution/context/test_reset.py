@@ -13,9 +13,10 @@ import pytest
 
 from loom.core.execution import ExecutionContext, ExecutionRequired, ExecutionScope, NoExecution
 from loom.core.identity import Identity
+from loom.testing import make
 
-_ALICE = Identity(subject="acme-alice", mechanism="test")
-_BOB = Identity(subject="acme-bob", mechanism="test")
+_ALICE = make(Identity, subject="acme-alice", mechanism="test")
+_BOB = make(Identity, subject="acme-bob", mechanism="test")
 
 
 class TestMisusedExecutionTokens:

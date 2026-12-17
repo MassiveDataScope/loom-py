@@ -31,7 +31,7 @@ from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
 from loom.core.identity import NO_DELEGATION, Delegation, Identity, IdentityContext
 from loom.core.job import JobService
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.handle import JobHandle
 from loom.core.log_names import LogField
@@ -107,7 +107,7 @@ class ShipmentScenario:
         with IdentityContext.as_transport_caller(caller):
             handle = application.jobs.dispatch_after_commit(TrackShipmentJob, params=self.params)
 
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await application.jobs.wait_until_idle()
         return handle
 

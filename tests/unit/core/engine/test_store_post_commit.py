@@ -28,11 +28,7 @@ from loom.core.engine.post_commit import (
     PostCommitKey,
 )
 from loom.core.errors import StoresNotCommittedError
-from loom.core.job.context import (
-    add_pending_dispatch,
-    add_pending_publish,
-    clear_pending_dispatches,
-)
+from loom.core.job.context import pending_dispatches
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec, RepoFor
@@ -180,14 +176,14 @@ class _Stores:
             channel = InvocationScope.store_channel()
             assert channel is not None
             channel.enqueue_priority(self.mark(f"{label}.priority"))
-            add_pending_publish(self.mark(f"{label}.publish"))
-            add_pending_dispatch(self.mark(f"{label}.plain"))
+            pending_dispatches.enqueue_publish(self.mark(f"{label}.publish"))
+            pending_dispatches.enqueue(self.mark(f"{label}.plain"))
 
         return step
 
     def dispatch(self, label: str) -> Step:
         async def step() -> None:
-            add_pending_dispatch(self.mark(label))
+            pending_dispatches.enqueue(self.mark(label))
 
         return step
 
@@ -438,7 +434,7 @@ class TestStorePostCommit:
         self, stores: _Stores
     ) -> None:
         async def clear() -> None:
-            clear_pending_dispatches()
+            pending_dispatches.clear()
 
         use_case = _OnDefault(
             stores.write_order(),
@@ -459,7 +455,7 @@ class TestStorePostCommit:
 
         async def late() -> None:  # outlives the use case, sharing its context
             await settled.wait()
-            add_pending_dispatch(stores.mark("late"))
+            pending_dispatches.enqueue(stores.mark("late"))
             queued.set()
 
         async def wait_for_late() -> None:  # runs in the drain, after the settlement
@@ -498,7 +494,7 @@ class TestStorePostCommit:
             channel.enqueue_priority(gate)
 
         async def publish() -> None:
-            add_pending_publish(published.set)
+            pending_dispatches.enqueue_publish(published.set)
 
         use_case = _OnDefault(
             stores.write_order(),
@@ -575,7 +571,7 @@ class TestStorePostCommit:
         FAILURES[AUDIT] = failure
 
         async def send() -> None:
-            add_pending_publish(_Send())
+            pending_dispatches.enqueue_publish(_Send())
 
         use_case = _OnDefault(
             stores.write_order(), stores.run(_OnAudit(stores.write_entry(), send))

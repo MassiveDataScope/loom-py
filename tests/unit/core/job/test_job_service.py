@@ -9,7 +9,7 @@ import pytest
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import JobTimeoutError
-from loom.core.job.context import clear_pending_dispatches, flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.handle import JobHandle
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
@@ -31,7 +31,7 @@ class _ReportJob(Job[str]):
 
 @pytest.fixture(autouse=True)
 def _no_leftover_dispatches() -> None:
-    clear_pending_dispatches()
+    pending_dispatches.clear()
 
 
 @pytest.fixture
@@ -70,7 +70,7 @@ class TestJobService:
         expected: dict[str, list[type[Job[str]]]],
     ) -> None:
         handle = service.dispatch_after_commit(job_type, queue=queue)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         sent = {
             "default": [record.job_type for record in default.dispatched],
@@ -100,7 +100,7 @@ class TestJobService:
         self, service: JobService, emails: RecordingJobTransport
     ) -> None:
         group = service.dispatch_parallel([(EmailJob, {}), (EmailJob, {})])
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert len(group.handles) == 2
         assert len(emails.dispatched) == 2
@@ -112,7 +112,7 @@ class TestJobService:
         emails: RecordingJobTransport,
     ) -> None:
         group = service.dispatch_parallel([(_ReportJob, {}), (EmailJob, {}), (_ReportJob, {})])
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert [handle.queue for handle in group.handles] == ["reports", "emails", "reports"]
         assert (len(default.dispatched), len(emails.dispatched)) == (2, 1)

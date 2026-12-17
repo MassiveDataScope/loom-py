@@ -30,7 +30,7 @@ from loom.core.errors import (
     StoresNotCommittedError,
     UndeclaredStoreWrite,
 )
-from loom.core.job.context import add_pending_dispatch
+from loom.core.job.context import pending_dispatches
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.uow.coordinator import (
@@ -781,7 +781,7 @@ class TestWithoutAUnitOfWork:
 
         class _DispatchNoUoW(UseCase[Any, str]):
             async def execute(self) -> str:
-                add_pending_dispatch(lambda: ran.append("ran"))
+                pending_dispatches.enqueue(lambda: ran.append("ran"))
                 ran.append("executed")
                 return "ok"
 
@@ -818,7 +818,7 @@ class TestWithoutAUnitOfWork:
             raise ConnectionError("acme broker down")
 
         async def body() -> None:
-            add_pending_dispatch(fail)
+            pending_dispatches.enqueue(fail)
 
         with pytest.raises(PostCommitError) as raised:
             await executor.execute(Run(body))

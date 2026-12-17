@@ -32,7 +32,7 @@ from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.uow.coordinator import Coordinator
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.invoker import AppInvoker, ApplicationInvoker
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import UseCaseKinds
 from loom.core.use_case.registry import UseCaseRegistry
 
 _log = logging.getLogger(__name__)
@@ -278,11 +278,11 @@ class KernelRecipe:
         :func:`~loom.core.stores.repository.registration.classify_key`, a use case
         built through ``UseCase.__init__`` gets its main repository
         (:func:`~loom.core.use_case.factory.main_repository`), and the kinds
-        are declared (:func:`~loom.core.use_case.kinds.declare_kinds`) before
+        are declared (:meth:`~loom.core.use_case.kinds.UseCaseKinds.declare`) before
         anything is registered.
         """
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        declare_kinds(container.kinds, policy)
+        UseCaseKinds(container.kinds).declare(policy)
         return container
 
     @overload

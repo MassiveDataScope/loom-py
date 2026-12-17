@@ -19,7 +19,7 @@ from loom.core.command import Command
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import StoresNotCommittedError
-from loom.core.job.context import add_pending_dispatch
+from loom.core.job.context import pending_dispatches
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec
@@ -82,7 +82,7 @@ class _WriteEntry(UseCase[_Entry, None]):
 
     async def execute(self) -> None:
         await self.entries.create(_New(ref="mongo", id=1))
-        add_pending_dispatch(lambda: self.ran.append("mongo"))
+        pending_dispatches.enqueue(lambda: self.ran.append("mongo"))
 
 
 class _WriteOrderThenEntry(UseCase[_Order, None]):
@@ -91,7 +91,7 @@ class _WriteOrderThenEntry(UseCase[_Order, None]):
 
     async def execute(self) -> None:
         await self.orders.create(_New(ref="sql"))
-        add_pending_dispatch(lambda: self.nested.ran.append("sql"))
+        pending_dispatches.enqueue(lambda: self.nested.ran.append("sql"))
         await self.executor.execute(self.nested)
 
 

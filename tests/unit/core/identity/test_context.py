@@ -29,7 +29,7 @@ _WORK = object()
 """Stands for the work fixing the identity: opaque to the identity layer."""
 
 
-def _switched(switches: CapturedLog) -> list[tuple[object, object, object]]:
+def _switched(events: list[tuple[str, dict[str, object]]]) -> list[tuple[object, object, object]]:
     subject_of = {user_hash(subject): subject for subject in (_ALICE.subject, _BOB.subject)}
     return [
         (
@@ -37,7 +37,7 @@ def _switched(switches: CapturedLog) -> list[tuple[object, object, object]]:
             subject_of.get(fields.get(LogField.USER_HASH)),
             fields[LogField.USE_CASE],
         )
-        for event, fields in switches.events
+        for event, fields in events
         if event == IdentityEvent.CALLER_SWITCHED
     ]
 
@@ -70,11 +70,11 @@ class TestTheCarrier:
         self, window: float, until: float
     ) -> None:
         """A tampered or skewed deadline is clamped to ``now + window``."""
-        with acting_as(_ALICE, until=time.time() + until):
+        before = time.time()
+        with acting_as(_ALICE, until=before + until):
             _, deadline = IdentityContext.current().delegation
 
-        assert deadline is not None
-        assert deadline <= time.time() + window
+        assert_new_delegation(deadline, before, window)
 
     def test_no_caller_has_no_deadline(self) -> None:
         with IdentityContext.as_transport_caller(None, until=_LATER):
@@ -126,7 +126,7 @@ class TestATransportSwitch:
         ):
             pass
 
-        assert _switched(switches) == [("alice", "bob", "transport")]
+        assert _switched(switches.events) == [("alice", "bob", "transport")]
 
     @pytest.mark.parametrize(
         ("acting", "installed"),
@@ -144,14 +144,15 @@ class TestATransportSwitch:
 
         assert switches.events == []
 
-    def test_a_failing_report_leaves_the_previous_caller_installed(
-        self,
+    @pytest.mark.parametrize("error_type", [RuntimeError, StopIteration], ids=["runtime", "stop"])
+    def test_a_failing_report_propagates_and_restores_the_caller(
+        self, error_type: type[Exception]
     ) -> None:
-        """The switch is not half done: the caller it would replace still acts."""
+        failure = error_type("logging failed")
 
         class AcmeBrokenHandler(logging.Handler):
             def emit(self, record: logging.LogRecord) -> None:
-                raise RuntimeError("acme logger down")
+                raise failure
 
         broken = AcmeBrokenHandler()
         log = logging.getLogger(identity_context.__name__)
@@ -159,10 +160,11 @@ class TestATransportSwitch:
         try:
             with acting_as(_ALICE):
                 with (
-                    pytest.raises(RuntimeError, match="acme logger down"),
+                    pytest.raises(error_type, match="logging failed") as raised,
                     IdentityContext.as_transport_caller(_BOB),
                 ):
                     pass
+                assert raised.value is failure
                 assert IdentityContext.current().caller is _ALICE
         finally:
             log.removeHandler(broken)
@@ -208,7 +210,7 @@ class TestPinnedFor:
             _LATER,
             _WORK,
         )
-        assert _switched(switches) == logged
+        assert _switched(switches.events) == logged
 
     @pytest.mark.parametrize("deadline", [_PASSED, math.nan], ids=["passed", "not-a-number"])
     @pytest.mark.parametrize(
@@ -233,7 +235,7 @@ class TestPinnedFor:
 
         assert pinned.caller is _BOB
         assert_new_delegation(pinned.deadline, before, window)
-        assert _switched(switches) == [("alice", "bob", "AcmeUseCase")]
+        assert _switched(switches.events) == [("alice", "bob", "AcmeUseCase")]
 
     def test_no_caller_given_under_one_is_a_logged_switch_with_no_deadline(
         self, switches: CapturedLog
@@ -244,7 +246,7 @@ class TestPinnedFor:
 
         assert (pinned.effective, pinned.caller, pinned.deadline) == (ANONYMOUS, None, math.inf)
         pinned.refuse_expired()
-        assert _switched(switches) == [("alice", None, "AcmeUseCase")]
+        assert _switched(switches.events) == [("alice", None, "AcmeUseCase")]
 
     def test_a_caller_given_with_nothing_acting_is_the_transport_s_and_no_switch(
         self, switches: CapturedLog
@@ -260,7 +262,7 @@ class TestPinnedFor:
 
         outer.pinned_for(_ALICE, _WORK, "AcmeUseCase")
 
-        assert _switched(switches) == [(None, "alice", "AcmeUseCase")]
+        assert _switched(switches.events) == [(None, "alice", "AcmeUseCase")]
 
 
 @pytest.mark.usefixtures("window")

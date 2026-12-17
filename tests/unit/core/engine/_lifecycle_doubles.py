@@ -11,7 +11,7 @@ import pytest
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.job.context import add_pending_dispatch
+from loom.core.job.context import pending_dispatches
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.use_case import UseCase
@@ -68,7 +68,7 @@ class Broker:
                 raise ConnectionError("broker down")
             self.sent.append(job_name)
 
-        add_pending_dispatch(send)
+        pending_dispatches.enqueue(send)
         self._log(f"dispatch.queued({job_name})")
 
 

@@ -24,7 +24,7 @@ from loom.core.errors import (
 )
 from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS, IdentityContext
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.log_names import LogField
 from loom.core.tracing import reset_trace_id, set_trace_id
 from loom.core.use_case.factory import UseCaseFactory
@@ -225,7 +225,7 @@ class TestBuildFailure:
         service = InlineServiceFixture(factory, make_executor())
 
         service.dispatch_after_commit(AcmeBrokenJob, on_failure=on_failure)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.wait_until_idle()
 
         assert [(event, fields[LogField.USE_CASE]) for event, fields in logger.errors] == [

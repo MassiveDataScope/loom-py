@@ -8,25 +8,21 @@ from typing import Any
 
 import pytest
 
-from loom.core.di.container import LoomContainer
-from loom.core.di.scope import Scope as DiScope
 from loom.core.errors import Unauthenticated
 from loom.core.execution import ExecutionContext, ExecutionRequired
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
-from loom.core.stores.repository.registration import classify_key
 from loom.core.tracing import get_trace_id
-from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.delegation import acting_as
 
-ALICE = Identity(subject="acme-alice", mechanism="test")
-BOB = Identity(subject="acme-bob", mechanism="test")
+ALICE = make(Identity, subject="acme-alice", mechanism="test")
+BOB = make(Identity, subject="acme-bob", mechanism="test")
 
 CALLERS = pytest.mark.parametrize(
     ("caller", "subject"),
@@ -263,19 +259,6 @@ class AcmeRecordingFactory:
 # ---------------------------------------------------------------------------
 # Wiring
 # ---------------------------------------------------------------------------
-
-
-def probe_factory(log: CallbackLog) -> UseCaseFactory:
-    """A factory serving :class:`AcmeSession` per execution and ``log`` to callbacks."""
-    container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    declare_kinds(container.kinds)
-    container.register(AcmeSession, AcmeSession, scope=DiScope.REQUEST)
-    container.register(AcmeGreeter, AcmeGreeter, scope=DiScope.APPLICATION)
-    container.register_instance(CallbackLog, log)
-    factory = UseCaseFactory(container)
-    for built in (AcmeProbe, AcmeProbeJob, AcmeFailingJob, AcmeRouted, AcmeGreeting):
-        factory.register(built)
-    return factory
 
 
 class AcmeAuthenticator:

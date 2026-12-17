@@ -9,11 +9,7 @@ import pytest
 
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import PostCommitError
-from loom.core.job.context import (
-    add_pending_dispatch,
-    clear_pending_dispatches,
-    flush_pending_dispatches,
-)
+from loom.core.job.context import pending_dispatches
 
 
 @pytest.fixture
@@ -30,22 +26,22 @@ def bound_channel() -> Iterator[PostCommitChannel]:
 class TestPendingDispatches:
     async def test_add_and_flush_sync_callable(self) -> None:
         calls: list[str] = []
-        add_pending_dispatch(lambda: calls.append("a"))
-        add_pending_dispatch(lambda: calls.append("b"))
-        await flush_pending_dispatches()
+        pending_dispatches.enqueue(lambda: calls.append("a"))
+        pending_dispatches.enqueue(lambda: calls.append("b"))
+        await pending_dispatches.flush()
         assert calls == ["a", "b"]
 
     async def test_flush_clears_queue(self) -> None:
-        add_pending_dispatch(lambda: None)
-        await flush_pending_dispatches()
+        pending_dispatches.enqueue(lambda: None)
+        await pending_dispatches.flush()
         # second flush should be a no-op
         calls: list[str] = []
-        add_pending_dispatch(lambda: calls.append("x"))
-        await flush_pending_dispatches()
+        pending_dispatches.enqueue(lambda: calls.append("x"))
+        await pending_dispatches.flush()
         assert calls == ["x"]
 
     async def test_flush_empty_queue_is_noop(self) -> None:
-        await flush_pending_dispatches()  # must not raise
+        await pending_dispatches.flush()  # must not raise
 
     async def test_flush_async_callable_is_awaited(self) -> None:
         calls: list[str] = []
@@ -54,8 +50,8 @@ class TestPendingDispatches:
             await asyncio.sleep(0)
             calls.append("async")
 
-        add_pending_dispatch(_async_fn)
-        await flush_pending_dispatches()
+        pending_dispatches.enqueue(_async_fn)
+        await pending_dispatches.flush()
         assert calls == ["async"]
 
     @pytest.mark.parametrize(
@@ -69,9 +65,9 @@ class TestPendingDispatches:
     )
     async def test_clear_discards_the_job(self, job: str) -> None:
         calls: list[str] = []
-        add_pending_dispatch(lambda: calls.append(job))
-        clear_pending_dispatches()
-        await flush_pending_dispatches()
+        pending_dispatches.enqueue(lambda: calls.append(job))
+        pending_dispatches.clear()
+        await pending_dispatches.flush()
         assert calls == []
 
     async def test_contextvar_isolated_between_tasks(self) -> None:
@@ -79,12 +75,12 @@ class TestPendingDispatches:
         task_calls: dict[str, list[str]] = {"a": [], "b": []}
 
         async def task_a() -> None:
-            add_pending_dispatch(lambda: task_calls["a"].append("a"))
-            await flush_pending_dispatches()
+            pending_dispatches.enqueue(lambda: task_calls["a"].append("a"))
+            await pending_dispatches.flush()
 
         async def task_b() -> None:
-            add_pending_dispatch(lambda: task_calls["b"].append("b"))
-            await flush_pending_dispatches()
+            pending_dispatches.enqueue(lambda: task_calls["b"].append("b"))
+            await pending_dispatches.flush()
 
         await asyncio.gather(task_a(), task_b())
 
@@ -93,15 +89,15 @@ class TestPendingDispatches:
 
     async def test_contextvar_default_not_shared(self) -> None:
         """Appending in one context must not affect a fresh context."""
-        add_pending_dispatch(lambda: None)
+        pending_dispatches.enqueue(lambda: None)
 
         calls: list[str] = []
 
         async def fresh_context() -> None:
             # A task spawned before any dispatch exists starts with no channel of its own.
-            await flush_pending_dispatches()
-            add_pending_dispatch(lambda: calls.append("fresh"))
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
+            pending_dispatches.enqueue(lambda: calls.append("fresh"))
+            await pending_dispatches.flush()
 
         task = asyncio.ensure_future(fresh_context())
         await task
@@ -116,10 +112,10 @@ class TestPendingDispatches:
         bound_channel: PostCommitChannel,
     ) -> None:
         calls: list[str] = []
-        add_pending_dispatch(lambda: calls.append("queued"))
+        pending_dispatches.enqueue(lambda: calls.append("queued"))
 
         with pytest.raises(RuntimeError, match="UseCaseExecutor owns the post-commit channel"):
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
 
         await bound_channel.drain(committed=False)
         assert calls == ["queued"]
@@ -129,9 +125,9 @@ class TestPendingDispatches:
         bound_channel: PostCommitChannel,
     ) -> None:
         calls: list[str] = []
-        add_pending_dispatch(lambda: calls.append("must-not-run"))
+        pending_dispatches.enqueue(lambda: calls.append("must-not-run"))
 
-        clear_pending_dispatches()
+        pending_dispatches.clear()
 
         await bound_channel.drain(committed=False)
         assert calls == []
@@ -142,9 +138,9 @@ class TestPendingDispatches:
         def _fail() -> None:
             raise ConnectionError("broker down")
 
-        add_pending_dispatch(_fail)
+        pending_dispatches.enqueue(_fail)
 
         with pytest.raises(PostCommitError) as info:
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
 
         assert info.value.committed is False

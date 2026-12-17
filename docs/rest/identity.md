@@ -201,9 +201,13 @@ app:
   interface that generates no CRUD route.
 - `Agent()`, `Mcp()` and `Input()` are accepted on a public route; the handle runs as
   the anonymous caller.
-- Not detected at start-up: `Caller()` taken by a constructor (of the use case or of a
-  dependency) and `IdentityContext.current().effective` read in a use case
-  body. Both see no caller and fail closed at run time.
+- A constructor (of the use case or a dependency) that declares `Caller()` fails
+  closed at run time. Reading `IdentityContext.current().effective` in the
+  use case body returns `ANONYMOUS`. Use a protected route and declare
+  [`Caller()` on `execute()`](#reading-the-caller-from-a-use-case) to require an
+  authenticated caller. For an explicit check on an ambient identity, call
+  `IdentityContext.current().effective.require_subject()`, which raises
+  `Unauthenticated` for `ANONYMOUS`.
 
 A public route never asks the authentication mechanism: a token sent to it is
 ignored, the use case runs as the anonymous caller, and the route keeps answering
