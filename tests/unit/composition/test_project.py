@@ -197,7 +197,7 @@ class TestAuthzPolicy:
         assert project.authz_policy is None
 
     @pytest.mark.parametrize("as_factory", [False, True], ids=["object", "factory"])
-    def test_returns_and_caches_the_entry_product(
+    def test_returns_and_caches_the_entry_policy(
         self,
         authz_project: Project,
         elevation_policy: EditorPolicy,

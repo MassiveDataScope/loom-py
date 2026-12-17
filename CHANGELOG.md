@@ -8,9 +8,13 @@
   `loom.core.authz.product` to `loom.core.authz.policy`,
   `Project.authz_product` to `Project.authz_policy`,
   `create_kernel(authz_product=)` to `create_kernel(authz_policy=)`,
-  `ElevableScope.product` to `ElevableScope.policy`, and
+  `ElevableScope.product` to `ElevableScope.policy`,
+  `ScopedElevationSink(stores, product=)` to `ScopedElevationSink(stores, policy=)`, and
   `DeferredScopedSettings.provider(..., product=)` to
-  `DeferredScopedSettings.provider(..., application_settings=)`.
+  `DeferredScopedSettings.provider(..., application_settings=)`. Error messages
+  say "authorization policy" and "application settings", and the
+  `component` of `ElevableScopeInSeveralStores.issue` is now
+  `"AuthzPolicy.elevations"`.
 
 - **rls:** Replace `audit_state(conn, schema, guard)` and
   `audit_shape_findings(conn, schema)` with
@@ -44,7 +48,7 @@
   The process-wide `register_authz_product`, `clear_authz_product`,
   `loom.core.authz.load_authz_product`, and `require_authz_product` functions
   are removed. `loom.stores.sqlalchemy.rls.validate_elevations` moves to
-  `ScopedElevationSink.validate_elevations`. `loom.core.authz.policy.ENTRY_POINT_GROUP`
+  `ScopedElevationSink.validate_elevations`. `loom.core.authz.product.ENTRY_POINT_GROUP`
   is renamed `AUTHZ_ENTRY_POINT_GROUP`.
 
 - **authz:** Declare each write scope a use case may elevate with

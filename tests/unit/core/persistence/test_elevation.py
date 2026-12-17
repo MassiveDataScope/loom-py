@@ -68,6 +68,7 @@ class TestValidateElevations:
             ScopedElevationSink.validate_elevations(policy, stores)
 
         assert refused.value.issue.code is ElevationErrorCode.ELEVABLE_SCOPE_IN_SEVERAL_STORES
+        assert refused.value.issue.component == "AuthzPolicy.elevations"
         assert "stores audit, default all declare it" in str(refused.value)
 
     def test_a_shared_scope_that_is_never_elevated_is_allowed(self) -> None:

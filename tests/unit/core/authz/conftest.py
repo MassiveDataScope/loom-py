@@ -35,7 +35,7 @@ def composition_rules() -> CompositionRules:
 
 
 @pytest.fixture
-def product_with_admin() -> EditorPolicy:
+def policy_with_admin() -> EditorPolicy:
     """Map editor elevation to a permission held by the admin role alone."""
     catalog = RoleCatalog(
         (WRITE, MANAGE),
