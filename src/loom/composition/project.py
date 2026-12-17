@@ -4,20 +4,20 @@ from __future__ import annotations
 
 import functools
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, TextIO, TypeVar
+from typing import TYPE_CHECKING, Final, TextIO, TypeVar
 
 from loom.composition.application import Application
 from loom.composition.event import CompositionEvent, CompositionKey
 from loom.composition.phases import Composition, PhaseClock
 from loom.connections.resolvers import with_built_in_resolvers
-from loom.core.authz.product import AUTHZ_ENTRY_POINT_GROUP, AuthzProduct
+from loom.core.authz.policy import AUTHZ_ENTRY_POINT_GROUP, AuthzPolicy
 from loom.core.checks import CheckRun, CheckScope, DeployReport
 from loom.core.config import ConfigContext, ConfigError, ConfigResolver, ConfigSection
 from loom.core.config.application import AppConfig, LoadedConfig
-from loom.core.config.keys import INTERPOLATION
+from loom.core.config.keys import FASTAPI_ENTRY, INTERPOLATION
 from loom.core.config.loader import convert_section
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.engine.declared_observers import check_written_execution_observers
@@ -25,6 +25,7 @@ from loom.core.environment import Environment, select_config_sources
 from loom.core.job.config import JobShutdown
 from loom.core.locator import DEFAULT_CODE_PATH, add_code_path
 from loom.core.log_names import LogField
+from loom.core.model.introspection import ModelKeys
 from loom.core.observability.config import ObservabilityConfig
 from loom.core.observability.observability import Observability
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -39,6 +40,24 @@ if TYPE_CHECKING:
 _log = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+
+def _fastapi() -> Runtime[object]:
+    from loom.http.fastapi.runtime import FastAPIRuntime
+
+    return FastAPIRuntime()
+
+
+def _lambda(function: str | None = None) -> Runtime[object]:
+    from loom.serverless.aws.lambda_.handler import LambdaRuntime
+
+    return LambdaRuntime(function=function)
+
+
+_BUILTIN_ENTRIES: Final[Mapping[str, Callable[[], Runtime[object]]]] = {
+    FASTAPI_ENTRY: _fastapi,
+    "lambda": _lambda,
+}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -276,10 +295,13 @@ class Project:
                 invalid, a REST declaration start-up would refuse, an entry of
                 ``observability.execution_observers`` is not an execution
                 observer, or the section of a discovered ``ConfiguredInstaller``
-                is missing or invalid, as at start-up.
+                is missing or invalid, as at start-up, or a discovered model's
+                business key names a store-filled field.
         """
         report = self.check_run.run(CheckScope.declared_by(self.config, excluded=excluded))
         self.discovered.check_installers(self.config)
+        for model in self.discovered.models:
+            ModelKeys.business_key(model)
         JobShutdown.check_written(self.config)
         check_written_execution_observers(self.config)
         return report
@@ -305,22 +327,22 @@ class Project:
         )
 
     @functools.cached_property
-    def authz_product(self) -> AuthzProduct | None:
-        """Cache the first authorization product during serial startup.
+    def authz_policy(self) -> AuthzPolicy | None:
+        """Cache the first authorization policy during serial startup.
 
         Return None when the project declares no authorization entry.
 
         Raises:
-            TypeError: When the entry's object or factory result is not an AuthzProduct.
+            TypeError: When the entry's object or factory result is not an AuthzPolicy.
         """
         entry = next(iter(self.installed.in_group(AUTHZ_ENTRY_POINT_GROUP)), None)
         if entry is None:
             return None
         loaded: object = entry.load()
-        product = loaded() if callable(loaded) else loaded
-        if not isinstance(product, AuthzProduct):
-            raise TypeError("an authz entry point does not provide an AuthzProduct")
-        return product
+        policy = loaded() if callable(loaded) else loaded
+        if not isinstance(policy, AuthzPolicy):
+            raise TypeError("an authz entry point does not provide an AuthzPolicy")
+        return policy
 
     @functools.cached_property
     def check_run(self) -> CheckRun:
@@ -403,6 +425,14 @@ class Project:
             },
         )
         return application
+
+    def entry_runtime(self) -> Runtime[object]:
+        """Build the runtime named by the application entry."""
+        entry = self.app.entry
+        if entry is None:
+            raise ConfigError("create_app needs runtime= or app.entry")
+        builtin = _BUILTIN_ENTRIES.get(entry)
+        return builtin() if builtin is not None else _lambda(entry)
 
     def serve(
         self,

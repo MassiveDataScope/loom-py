@@ -8,7 +8,7 @@ rather than filtering the raw list.
 
 from __future__ import annotations
 
-from loom.core.identity import current_identity
+from loom.core.identity import IdentityContext
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
 
 
@@ -24,7 +24,7 @@ class EventCollector:
 
     def on_event(self, event: LifecycleEvent) -> None:
         """Record one lifecycle event with the subject acting when it was emitted."""
-        self._acted.append((event, current_identity().subject))
+        self._acted.append((event, IdentityContext.current().effective.subject))
 
     @property
     def events(self) -> list[LifecycleEvent]:

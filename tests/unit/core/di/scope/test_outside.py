@@ -10,10 +10,10 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.execution import ExecutionRequired, ExecutionScope, execution_identity
+from loom.core.execution import ExecutionContext, ExecutionRequired, ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.use_case import Agent
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import UseCaseKinds
 
 
 class AcmeTriage:
@@ -25,30 +25,30 @@ class AcmeTriage:
 
 class AcmeIdentityResolver:
     def resolve(self, declaration: object, annotation: object) -> tuple[str, Identity]:
-        return declaration.name, execution_identity()
-
-
-def _bound(scope: Scope) -> LoomContainer:
-    container = LoomContainer()
-    declare_kinds(container.kinds)
-    UseCaseExecutor(
-        UseCaseCompiler(), resolvers=container.kinds, agent_resolver=AcmeIdentityResolver()
-    )
-    container.register(AcmeTriage, AcmeTriage, scope=scope)
-    return container
+        return declaration.name, ExecutionContext.identity()
 
 
 class TestResolutionOutsideAnExecution:
+    @staticmethod
+    def _bound(scope: Scope) -> LoomContainer:
+        container = LoomContainer()
+        UseCaseKinds(container.kinds).declare()
+        UseCaseExecutor(
+            UseCaseCompiler(), resolvers=container.kinds, agent_resolver=AcmeIdentityResolver()
+        )
+        container.register(AcmeTriage, AcmeTriage, scope=scope)
+        return container
+
     def test_a_singleton_first_resolved_inside_an_execution_through_an_identity_resolver_fails(
         self,
     ) -> None:
-        container = _bound(Scope.APPLICATION)
+        container = self._bound(Scope.APPLICATION)
 
         with ExecutionScope(ANONYMOUS), pytest.raises(ExecutionRequired):
             container.resolve(AcmeTriage)
 
     def test_a_per_execution_adapter_resolves_its_handle_as_the_caller(self) -> None:
-        container = _bound(Scope.REQUEST)
+        container = self._bound(Scope.REQUEST)
 
         with ExecutionScope(ANONYMOUS):
             triage = container.resolve(AcmeTriage)
@@ -56,7 +56,7 @@ class TestResolutionOutsideAnExecution:
         assert triage.agent == ("acme-triage", ANONYMOUS)
 
     def test_a_per_execution_adapter_resolved_outside_an_execution_fails_closed(self) -> None:
-        container = _bound(Scope.REQUEST)
+        container = self._bound(Scope.REQUEST)
 
         with pytest.raises(ExecutionRequired):
             container.resolve(AcmeTriage)

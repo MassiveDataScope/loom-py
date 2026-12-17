@@ -10,9 +10,9 @@ import pytest
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import UndeclaredStoreWrite
-from loom.core.job.context import add_pending_dispatch
+from loom.core.job.context import pending_dispatches
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.use_case import UseCase
 from loom.stores.sqlalchemy.transactional import transactional
 
@@ -89,7 +89,7 @@ class TestNestedExecutionOwnership:
                     log(f"action.channel_bound={PostCommitChannel.active_channel() is not None}")
                     await executor.execute(Ok(), params={"value": "again"})
 
-                add_pending_dispatch(run_again)
+                pending_dispatches.enqueue(run_again)
                 return value
 
         await executor.execute(_FromAction(), params={"value": "x"})
@@ -126,7 +126,8 @@ class TestNestedExecutionOwnership:
                     await service.hang()
                 finally:
                     observed.append(
-                        PostCommitChannel.active_channel() is None and current_scope() is None
+                        PostCommitChannel.active_channel() is None
+                        and InvocationScope.find_current() is None
                     )
 
             task = asyncio.create_task(run())

@@ -23,9 +23,10 @@ import inspect
 import logging
 import math
 import random
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
 import msgspec
 
@@ -50,34 +51,70 @@ class _Unrenderable(Exception):
     """An argument has no canonical rendering, so the call gets no key."""
 
 
-class CachedCalls(Protocol):
+class CachedCalls(ABC):
     """Binder that turns declared coroutines into cached ones."""
 
+    __slots__ = ("_warn_once",)
+
+    def __init__(self) -> None:
+        self._warn_once = _WarnOnce()
+
+    @classmethod
+    def of(cls, container: LoomContainer) -> CachedCalls:
+        """Return the container's binder, or a fresh pass-through if unbound."""
+        calls: CachedCalls | None = container.resolve_or_none(CachedCalls)
+        return _UnconfiguredCalls() if calls is None else calls
+
+    @abstractmethod
     def wrap(self, func: AsyncCallable) -> AsyncCallable:
         """Return the cached form of *func*, or *func* itself."""
         ...
 
     def wrap_methods(self, obj: object) -> list[AsyncCallable]:
-        """Return the public coroutine methods of *obj*, cached where declared."""
-        ...
+        """Wrap each public coroutine method of *obj* in declaration order.
 
+        Base class methods come first. Every public coroutine method is
+        included, so adding a public helper to a toolset publishes a tool.
+        """
+        return [self.wrap(method) for method in self._coroutine_methods(obj)]
 
-def cached_calls(container: LoomContainer) -> CachedCalls:
-    """Return the container's binder, or a pass-through when it has none.
+    def _coroutine_methods(self, obj: object) -> list[AsyncCallable]:
+        """Return the public coroutine methods of *obj*, base classes first.
 
-    A container built outside the two bootstraps that apply the cache module
-    has no binding, and :meth:`LoomContainer.resolve` raises for one. A factory
-    called with such a container gets the announcing pass-through instead, so
-    it never has to guess how its application was built.
+        The MRO is walked in reverse and each class dictionary in its own order, so
+        a method keeps the position of the class that first declared it and an
+        override does not jump to the end. The **class attribute** is what decides,
+        not the instance one: reading the instance would evaluate a property, and a
+        property is not a tool. A ``staticmethod`` or ``classmethod`` is unwrapped
+        before the question is asked, so an async one is published like any other
+        coroutine method.
 
-    Args:
-        container: Container handed to the factory.
+        A subclass that shadows a base's coroutine with something that is not one —
+        a property, a plain ``def`` — unpublishes it, because the published object
+        would not be awaitable. That is announced (``CacheEvent.CALL_OVERRIDDEN_BY_SYNC``):
+        a tool disappearing from a toolset is exactly the kind of change nobody
+        notices until an agent stops using it.
 
-    Returns:
-        The registered binder, or a fresh pass-through.
-    """
-    calls: CachedCalls | None = container.resolve_or_none(CachedCalls)
-    return _UnconfiguredCalls() if calls is None else calls
+        Args:
+            obj: Instance whose methods are being published.
+
+        Returns:
+            The bound methods, in declaration order.
+        """
+        names: dict[str, None] = {}
+        for cls in reversed(type(obj).__mro__):
+            for name, attribute in cls.__dict__.items():
+                if name.startswith("_"):
+                    continue
+                if _publishes_coroutine(attribute):
+                    names[name] = None
+                elif name in names:
+                    del names[name]
+                    self._warn_once.emit(
+                        CacheEvent.CALL_OVERRIDDEN_BY_SYNC,
+                        f"{cls.__qualname__}.{name}",
+                    )
+        return [cast(AsyncCallable, getattr(obj, name)) for name in names]
 
 
 def _discriminated(value: Any, rendered: Any) -> list[Any]:
@@ -314,57 +351,6 @@ def _publishes_coroutine(attribute: object) -> bool:
     return inspect.iscoroutinefunction(attribute)
 
 
-def _log_abandoned_call(key: str, error: BaseException) -> None:
-    """Report a detached load that failed with no caller left to receive it.
-
-    The body of a cached call is arbitrary application code, so a failure the
-    single flight can hand to nobody would otherwise disappear entirely.
-    """
-    logging.getLogger(__name__).warning(
-        CacheEvent.LOAD_ABANDONED, extra={CacheKey.KEY: key}, exc_info=error
-    )
-
-
-def _coroutine_methods(obj: object, warn_once: _WarnOnce) -> list[AsyncCallable]:
-    """Return the public coroutine methods of *obj*, base classes first.
-
-    The MRO is walked in reverse and each class dictionary in its own order, so
-    a method keeps the position of the class that first declared it and an
-    override does not jump to the end. The **class attribute** is what decides,
-    not the instance one: reading the instance would evaluate a property, and a
-    property is not a tool. A ``staticmethod`` or ``classmethod`` is unwrapped
-    before the question is asked, so an async one is published like any other
-    coroutine method.
-
-    A subclass that shadows a base's coroutine with something that is not one —
-    a property, a plain ``def`` — unpublishes it, because the published object
-    would not be awaitable. That is announced (``CacheEvent.CALL_OVERRIDDEN_BY_SYNC``):
-    a tool disappearing from a toolset is exactly the kind of change nobody
-    notices until an agent stops using it.
-
-    Args:
-        obj: Instance whose methods are being published.
-        warn_once: Announcer of the binder asking for the methods.
-
-    Returns:
-        The bound methods, in declaration order.
-    """
-    names: dict[str, None] = {}
-    for cls in reversed(type(obj).__mro__):
-        for name, attribute in cls.__dict__.items():
-            if name.startswith("_"):
-                continue
-            if _publishes_coroutine(attribute):
-                names[name] = None
-            elif name in names:
-                del names[name]
-                warn_once.emit(
-                    CacheEvent.CALL_OVERRIDDEN_BY_SYNC,
-                    f"{cls.__qualname__}.{name}",
-                )
-    return [cast(AsyncCallable, getattr(obj, name)) for name in names]
-
-
 class _WarnOnce:
     """Per-instance memory of which warning was already emitted for which call.
 
@@ -423,7 +409,7 @@ class _WarnOnce:
         )
 
 
-class _ConfiguredCalls:
+class _ConfiguredCalls(CachedCalls):
     """Binder over a live cache backend.
 
     Args:
@@ -441,11 +427,11 @@ class _ConfiguredCalls:
         flight: SingleFlight,
         rng: random.Random,
     ) -> None:
+        super().__init__()
         self._config = config
         self._cache = cache
         self._flight = flight
         self._rng = rng
-        self._warn_once = _WarnOnce()
 
     def wrap(self, func: AsyncCallable) -> AsyncCallable:
         """Return the cached form of *func*.
@@ -480,19 +466,16 @@ class _ConfiguredCalls:
         wrapper.__annotations__ = resolve_type_hints(func, include_extras=True)
         return wrapper
 
-    def wrap_methods(self, obj: object) -> list[AsyncCallable]:
-        """Return the public coroutine methods of *obj*, cached where declared.
+    @staticmethod
+    def _log_abandoned_call(key: str, error: BaseException) -> None:
+        """Report a detached load that failed with no caller left to receive it.
 
-        Every public coroutine method is published, so adding a public helper
-        to a toolset class publishes a tool.
-
-        Args:
-            obj: Instance to publish.
-
-        Returns:
-            The bound methods, in declaration order, base class first.
+        The body of a cached call is arbitrary application code, so a failure the
+        single flight can hand to nobody would otherwise disappear entirely.
         """
-        return [self.wrap(method) for method in _coroutine_methods(obj, self._warn_once)]
+        logging.getLogger(__name__).warning(
+            CacheEvent.LOAD_ABANDONED, extra={CacheKey.KEY: key}, exc_info=error
+        )
 
     async def _call(self, spec: _CallSpec, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
         """Serve one call from the cache, or load it once and store it."""
@@ -599,7 +582,7 @@ class _ConfiguredCalls:
         return max(1, round(ttl + self._rng.uniform(-spread, spread)))
 
 
-class _UnconfiguredCalls:
+class _UnconfiguredCalls(CachedCalls):
     """Pass-through binder for a deployment with no usable ``cache:`` section.
 
     It announces, once per marked coroutine it is asked to bind, that the
@@ -607,10 +590,7 @@ class _UnconfiguredCalls:
     its bill.
     """
 
-    __slots__ = ("_warn_once",)
-
-    def __init__(self) -> None:
-        self._warn_once = _WarnOnce()
+    __slots__ = ()
 
     def wrap(self, func: AsyncCallable) -> AsyncCallable:
         """Return *func* unchanged, announcing it when it is marked.
@@ -624,14 +604,3 @@ class _UnconfiguredCalls:
         if declares_cache_call(func) is not None:
             self._warn_once(CacheEvent.CALL_NOT_CONFIGURED, func)
         return func
-
-    def wrap_methods(self, obj: object) -> list[AsyncCallable]:
-        """Return the public coroutine methods of *obj*, all uncached.
-
-        Args:
-            obj: Instance to publish.
-
-        Returns:
-            The bound methods, in declaration order, base class first.
-        """
-        return [self.wrap(method) for method in _coroutine_methods(obj, self._warn_once)]

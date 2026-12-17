@@ -9,8 +9,10 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from loom.core.config import FileResolver, load_config, section, with_default_resolvers
+from loom.core.config import FileResolver, section
 from loom.core.config.errors import ConfigError
+from loom.core.config.loader import load_config
+from loom.core.config.resolver import with_default_resolvers
 from loom.core.model.redaction import Secret
 from loom.http.auth.config import JwtIssuerConfig
 

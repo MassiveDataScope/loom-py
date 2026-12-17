@@ -2,7 +2,7 @@
 
 A callback is work its job's dispatch caused, so it acts as the dispatcher:
 a handle (which reads the execution identity at call time, D2), a constructor
-``Caller()`` and ``current_identity()`` all see that caller. A dispatch with
+``Caller()`` and ``IdentityContext.current().effective`` all see that caller. A dispatch with
 no caller gives callbacks none, and they fail closed.
 """
 
@@ -14,8 +14,8 @@ import pytest
 
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import Unauthenticated
-from loom.core.execution import current_execution
-from loom.core.job.callback import CallbackOutcome, notify
+from loom.core.execution import ExecutionContext
+from loom.core.job.callback import CallbackOutcome
 from loom.core.job.job import Job
 from loom.core.use_case.factory import UseCaseFactory
 from tests.helpers.delegation import acting_as
@@ -120,16 +120,15 @@ class TestNotify:
         self, factory: UseCaseFactory, callback_log: CallbackLog, callback: type[AcmeCallback]
     ) -> None:
         with acting_as(ALICE):
-            await notify(factory, callback, CallbackOutcome.SUCCESS, job_id="acme-job", result=None)
-            await notify(
+            await CallbackOutcome.SUCCESS.notify(factory, callback, job_id="acme-job", result=None)
+            await CallbackOutcome.FAILURE.notify(
                 factory,
                 callback,
-                CallbackOutcome.FAILURE,
                 job_id="acme-job",
                 exc_type="LookupError",
                 exc_code="acme",
             )
-            assert current_execution() is None
+            assert ExecutionContext.find_current() is None
 
         assert callback_log == [
             ("built", AS_ALICE),
@@ -142,8 +141,8 @@ class TestNotify:
         self, factory: UseCaseFactory, callback_log: CallbackLog
     ) -> None:
         with acting_as(ALICE):
-            await notify(
-                factory, AcmeCallerCallback, CallbackOutcome.SUCCESS, job_id="acme-job", result=None
+            await CallbackOutcome.SUCCESS.notify(
+                factory, AcmeCallerCallback, job_id="acme-job", result=None
             )
 
         assert callback_log == [("caller", AS_ALICE)]
@@ -152,8 +151,8 @@ class TestNotify:
         self, factory: UseCaseFactory
     ) -> None:
         with pytest.raises(Unauthenticated, match="identity="):
-            await notify(
-                factory, AcmeCallerCallback, CallbackOutcome.SUCCESS, job_id="acme-job", result=None
+            await CallbackOutcome.SUCCESS.notify(
+                factory, AcmeCallerCallback, job_id="acme-job", result=None
             )
 
     async def test_past_the_dispatcher_s_deadline_nothing_is_built(
@@ -163,8 +162,21 @@ class TestNotify:
             acting_as(ALICE, until=time.time() - 1),
             pytest.raises(Unauthenticated, match="system identity"),
         ):
-            await notify(
-                factory, AcmeCallback, CallbackOutcome.SUCCESS, job_id="acme-job", result=None
+            await CallbackOutcome.SUCCESS.notify(
+                factory, AcmeCallback, job_id="acme-job", result=None
             )
 
         assert callback_log == []
+
+    @pytest.mark.parametrize(
+        "name", ["factory", "callback_type", "outcome"], ids=["factory", "callback-type", "outcome"]
+    )
+    def test_duplicate_payload_arguments_raise_at_the_call(
+        self, factory: UseCaseFactory, name: str
+    ) -> None:
+        payload = {name: None}
+
+        with pytest.raises(TypeError) as error:
+            CallbackOutcome.SUCCESS.notify(factory, AcmeCallback, **payload)
+
+        assert str(error.value) == f"notify() got multiple values for argument {name!r}"

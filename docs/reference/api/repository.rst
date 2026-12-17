@@ -18,6 +18,7 @@ SQLAlchemy adapter
 
    loom.stores.sqlalchemy
    loom.stores.sqlalchemy.alembic
+   loom.stores.sqlalchemy.engine
    loom.stores.sqlalchemy.rls
    loom.stores.sqlalchemy.rls.guard_manifest
    loom.stores.sqlalchemy.rls.integrity

@@ -18,7 +18,7 @@ from loom.core.execution import ExecutionRequired, ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import UseCaseKinds
 from loom.core.use_case.markers import Caller, Elevable
 from loom.core.use_case.use_case import UseCase
 from loom.testing import make
@@ -72,7 +72,7 @@ class TestConstructionBuild:
 
     def test_a_constructor_caller_needs_an_execution_to_build(self) -> None:
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        declare_kinds(container.kinds)
+        UseCaseKinds(container.kinds).declare()
         factory = UseCaseFactory(container)
 
         with pytest.raises(ExecutionRequired):

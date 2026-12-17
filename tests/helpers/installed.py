@@ -5,7 +5,7 @@ from __future__ import annotations
 import functools
 from importlib.metadata import EntryPoint
 
-from loom.core.authz.product import AUTHZ_ENTRY_POINT_GROUP
+from loom.core.authz.policy import AUTHZ_ENTRY_POINT_GROUP
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 
 
@@ -35,7 +35,7 @@ class LoadedEntryPoint(EntryPoint):
     @classmethod
     def with_authz(cls, installed: InstalledEntryPoints, target: object) -> InstalledEntryPoints:
         """Supply the authorization entry in an installed-entry snapshot."""
-        return installed.with_entries(cls("product", AUTHZ_ENTRY_POINT_GROUP, target))
+        return installed.with_entries(cls("policy", AUTHZ_ENTRY_POINT_GROUP, target))
 
     def load(self) -> object:
         """Return the object given, importing nothing."""

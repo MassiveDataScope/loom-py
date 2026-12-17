@@ -8,7 +8,8 @@ from typing import Any, TypeVar, cast
 from loom.core.di.container import LoomContainer
 from loom.core.errors import InvalidValue, UnknownKey
 from loom.core.model import BaseModel
-from loom.core.stores.catalog import StoreKey, StoreModels, store_of
+from loom.core.model.introspection import ModelDeclaration
+from loom.core.stores.catalog import StoreKey, StoreModels
 from loom.core.stores.repository.capabilities import RepoFor
 from loom.core.stores.repository.registry import RepositoryToken
 
@@ -51,7 +52,7 @@ class RepositoryCatalog:
             key = RepositoryToken(model)
             container.register_instance(key, repository)
             container.register_repo(model, key)
-            models.setdefault(store_of(model), []).append(model)
+            models.setdefault(ModelDeclaration(model).store, []).append(model)
         return cls(container, models)
 
     def __getitem__(self, model: type[ModelT]) -> RepoFor[ModelT]:

@@ -19,11 +19,11 @@ from loom.core.execution import (
     ExecutionResolver,
     Kind,
 )
-from loom.core.identity import Identity, current_caller
+from loom.core.identity import Identity, IdentityContext
 from loom.core.log_names import LogField
 from loom.core.logger import log_context
 from loom.core.stores.uow.coordinator import Coordinator
-from loom.core.stores.uow.scope import current_scope, refuse_write_under_read_only
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.kinds import AGENT, MCP
 
 if TYPE_CHECKING:
@@ -319,9 +319,9 @@ class UseCaseExecutor:
                 honoured when ``plan.read_only`` is ``True``.
             identity: Verified caller for this execution, supplied by the
                 transport.  ``None`` acts as the identity acting
-                (:func:`~loom.core.identity.current_caller`: the enclosing
+                (``IdentityContext.current().caller``, the enclosing
                 execution's, the transport's, or the one a task inherited),
-                else with no caller (``current_identity()`` then reads
+                else with no caller (``IdentityContext.current().effective`` then reads
                 ``ANONYMOUS``).  Another identity than the one acting is an
                 explicit switch: logged as ``loom.identity.caller_switched``.
                 Required, given or acting, when the plan declares a
@@ -355,7 +355,7 @@ class UseCaseExecutor:
         """
         return await self._execute(
             type(compilable),
-            _handed_instance,
+            lambda instance: instance,
             compilable,
             ExecutionInputs(params, payload, dependencies, load_overrides),
             identity,
@@ -389,7 +389,7 @@ class UseCaseExecutor:
         (:func:`~loom.core.engine.boundaries.outside_departed_execution`), still acting as the
         same caller within its delegation window.
         """
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         if scope is not None and scope.closed:
             with outside_departed_execution():
                 return await self._execute(
@@ -403,10 +403,10 @@ class UseCaseExecutor:
                 plan = self._plan_for(use_case_type)
                 read_only = read_only or plan.read_only
                 if identity is None:
-                    identity = current_caller()
+                    identity = IdentityContext.current().caller
                 execution = ExecutionContext.entered(identity, use_case)
                 if not read_only:
-                    refuse_write_under_read_only(f"{use_case}, which writes,")
+                    InvocationScope.refuse_write_under_read_only(f"{use_case}, which writes,")
                 phase = Phase.BUILD
                 compilable = build(target)
             except Exception as exc:
@@ -436,8 +436,3 @@ class UseCaseExecutor:
         if isinstance(plan, ExecutionPlan):
             return plan
         return self._compiler.compile(uc_type)
-
-
-def _handed_instance(compilable: Compilable) -> Compilable:
-    """What :meth:`UseCaseExecutor.execute` builds: the instance it was handed."""
-    return compilable

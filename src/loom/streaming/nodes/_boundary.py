@@ -7,7 +7,7 @@ from typing import ClassVar, Generic, Protocol, TypeVar
 
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct, LoomStruct
-from loom.core.routing import LogicalRef, as_logical_ref
+from loom.core.routing import LogicalRef
 from loom.streaming.core._message import Message
 
 PayloadT = TypeVar("PayloadT", bound=LoomStruct | LoomFrozenStruct, contravariant=True)
@@ -32,7 +32,7 @@ class FromTopic(LoomFrozenStruct, Generic[PayloadT], frozen=True):
     @property
     def logical_ref(self) -> LogicalRef:
         """Logical input reference."""
-        return as_logical_ref(self.name)
+        return LogicalRef.of(self.name)
 
 
 class FromMultiTypeTopic(LoomFrozenStruct, Generic[MultiPayloadT], frozen=True):
@@ -80,7 +80,7 @@ class FromMultiTypeTopic(LoomFrozenStruct, Generic[MultiPayloadT], frozen=True):
     @property
     def logical_ref(self) -> LogicalRef:
         """Logical input reference."""
-        return as_logical_ref(self.name)
+        return LogicalRef.of(self.name)
 
 
 class IntoTopic(LoomFrozenStruct, Generic[PayloadT], frozen=True):
@@ -109,7 +109,7 @@ class IntoTopic(LoomFrozenStruct, Generic[PayloadT], frozen=True):
     @property
     def logical_ref(self) -> LogicalRef:
         """Logical output reference."""
-        return as_logical_ref(self.name)
+        return LogicalRef.of(self.name)
 
 
 class PartitionStrategy(Protocol[PayloadT]):

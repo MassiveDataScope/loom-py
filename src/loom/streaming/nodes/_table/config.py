@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from loom.core.config import ConfigContext, ConfigError, reject_retired_keys
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.connections.clickhouse import ClickHouseConnection
 from loom.core.errors import InvalidValue
 from loom.core.stores.catalog import (
@@ -67,7 +67,7 @@ def resolve_sqlalchemy_table_config(
     sink_key, section = _store_sink_section(
         node, ctx, remedy="set 'store' for a stores.<name> section or 'url' inline, not both"
     )
-    reject_retired_keys(section, sink_key, DatabaseConfig)
+    DatabaseConfig.reject_retired(section, sink_key)
     sink = SqlAlchemySinkConfig.from_config(section, default_table=node.table)
     if sink.store:
         spec = catalog.require(

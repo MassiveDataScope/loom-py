@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from loom.core.authz.elevation import ElevationFrame
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidUse, InvalidValue
-from loom.core.identity.context import current_identity
+from loom.core.identity.context import IdentityContext
 from loom.core.identity.identity import ON_BEHALF_OF_ATTRIBUTE
 from loom.core.model.scoped import ScopedTables
 from loom.core.stores.database import require_schema_key
@@ -59,35 +59,37 @@ class _ScopedProvider:
         self,
         scopes: Mapping[str, bool],
         sources: Mapping[str, ScopeSource],
-        product: SessionSettings | None,
+        application_settings: SessionSettings | None,
     ) -> None:
         self._scopes = dict(scopes)
         self._sources = dict(sources)
-        self._product = product
+        self._settings = application_settings
 
     def __call__(self) -> Mapping[str, str]:
         active = ElevationFrame.active_scopes()
-        settings = dict(self._product_settings())
+        settings = dict(self._application_settings())
         for scope, elevable in self._scopes.items():
             value = self._sources[scope]()
             settings[scope_setting(scope)] = "" if value is None else str(value)
             if elevable:
                 settings[elevation_setting(scope)] = "on" if scope in active else ""
-        identity = current_identity()
+        identity = IdentityContext.current().effective
         settings[ACTOR_SUBJECT] = identity.subject
         settings[ACTOR_MECHANISM] = identity.mechanism
         settings[ACTOR_ON_BEHALF_OF] = identity.attribute(ON_BEHALF_OF_ATTRIBUTE) or ""
         settings[TRACE_ID] = get_trace_id() or ""
         return settings
 
-    def _product_settings(self) -> Mapping[str, str]:
-        """The product's keys, refused when one sits in the ``loom.`` namespace."""
-        values = self._product() if self._product is not None else None
+    def _application_settings(self) -> Mapping[str, str]:
+        """The application's keys, refused when one sits in the ``loom.`` namespace."""
+        values = self._settings() if self._settings is not None else None
         if not values:
             return {}
         intruding = sorted(key for key in values if key.lower().startswith(SETTING_NAMESPACE))
         if intruding:
-            raise InvalidValue(f"product settings may not use the {SETTING_NAMESPACE} namespace")
+            raise InvalidValue(
+                f"application settings may not use the {SETTING_NAMESPACE} namespace"
+            )
         return values
 
 
@@ -129,20 +131,22 @@ class DeferredScopedSettings:
     def provider(
         self,
         scoped: ScopedTables,
-        product: SessionSettings | None = None,
+        application_settings: SessionSettings | None = None,
     ) -> Callable[[], Mapping[str, str]]:
-        """The session provider for ``scoped``, with ``product``'s keys merged in.
+        """The session provider for ``scoped``, with ``application_settings``'s keys merged in.
 
         Raises:
             ConfigError: When ``schema.scopes`` is not declared, a declared scope
                 has no source, or a binding is malformed or names an
                 unregistered source.
-            InvalidValue: At call time, when the product emits a key under ``loom.``.
+            InvalidValue: At call time, when the application emits a key under ``loom.``.
         """
         sources = self._declared_sources(scoped)
         self._require_sources(scoped, sources)
         return _ScopedProvider(
-            scoped.declared_scopes, bind_sources(sources, path=self._path), product
+            scoped.declared_scopes,
+            bind_sources(sources, path=self._path),
+            application_settings,
         )
 
     def _declared_sources(self, scoped: ScopedTables) -> dict[str, str]:

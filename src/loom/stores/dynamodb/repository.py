@@ -33,7 +33,6 @@ from loom.core.errors import Conflict, InvalidValue
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import StoreFill
 from loom.core.model.introspection import ModelDeclaration, ModelKeys
-from loom.core.stores.catalog import store_of
 from loom.core.stores.repository import (
     BulkCreatable,
     Creatable,
@@ -53,7 +52,7 @@ from loom.core.stores.repository.record import (
     WriteCapabilities,
 )
 from loom.core.stores.uow.coordinator import Participant
-from loom.core.stores.uow.scope import InvocationScope, current_scope
+from loom.core.stores.uow.scope import InvocationScope
 
 _CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailedException"
 _CONDITION_FAILED_REASON = "ConditionalCheckFailed"
@@ -124,7 +123,7 @@ class DynamoDBRepository(
         self._writes = RecordWrites(
             model, WriteCapabilities({**CLIENT_FILL_GENERATORS, **generators})
         )
-        self._store = store_of(model)
+        self._store = ModelDeclaration(model).store
         self._id_attr = ModelDeclaration(model).single_id_attribute(
             why_single="the repository keys each item by one partition key"
         )
@@ -309,7 +308,7 @@ class DynamoDBRepository(
 
     def _check_write(self) -> tuple[InvocationScope | None, Participant | None]:
         """Pass a write through the invocation scope's checkpoint, on the event loop."""
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         if scope is None:
             return None, None
         return scope, scope.participant_for(self._store, self._client, write=True, record=False)

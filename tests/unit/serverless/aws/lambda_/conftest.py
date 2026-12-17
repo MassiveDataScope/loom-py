@@ -12,7 +12,7 @@ import pytest
 from loom.composition import AppConfig, Application, Project
 from loom.core.config import ConfigContext
 from loom.core.errors import PostCommitError, StoresNotCommittedError
-from loom.core.identity import Identity, current_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.job.job import Job
 from loom.core.observability.observability import Observability
 from loom.core.resources import Resource, ResourceKind
@@ -69,7 +69,7 @@ def probe() -> tuple[type[Job[None]], Probe]:
 
     class ProbeJob(Job[None]):
         def execute(self, marker: str) -> None:
-            state.seen.append((marker, current_identity().subject, get_trace_id()))
+            state.seen.append((marker, IdentityContext.current().effective.subject, get_trace_id()))
             state.loops.append(asyncio.get_running_loop())
             if marker == "interrupt":
                 raise KeyboardInterrupt

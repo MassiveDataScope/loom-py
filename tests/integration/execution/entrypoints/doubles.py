@@ -8,30 +8,21 @@ from typing import Any
 
 import pytest
 
-from loom.core.di.container import LoomContainer
-from loom.core.di.scope import Scope as DiScope
 from loom.core.errors import Unauthenticated
-from loom.core.execution import ExecutionRequired, current_execution, execution_identity
-from loom.core.identity import (
-    ANONYMOUS,
-    Identity,
-    current_caller,
-    current_identity,
-)
+from loom.core.execution import ExecutionContext, ExecutionRequired
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.job.callback import JobCallback
 from loom.core.job.job import Job
-from loom.core.stores.repository.registration import classify_key
 from loom.core.tracing import get_trace_id
-from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.markers import Caller
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
 from loom.testing import make
 from tests.helpers.delegation import acting_as
 
-ALICE = Identity(subject="acme-alice", mechanism="test")
-BOB = Identity(subject="acme-bob", mechanism="test")
+ALICE = make(Identity, subject="acme-alice", mechanism="test")
+BOB = make(Identity, subject="acme-bob", mechanism="test")
 
 CALLERS = pytest.mark.parametrize(
     ("caller", "subject"),
@@ -56,7 +47,7 @@ class AcmeSession:
 
     def __init__(self, caller: Identity = Caller()) -> None:
         self.caller = caller
-        self.execution = current_execution()
+        self.execution = ExecutionContext.find_current()
         self.trace_id = get_trace_id()
 
 
@@ -68,7 +59,7 @@ class AcmeProbe(UseCase[Any, "AcmeProbe"]):
         self.ran_in: object = None
 
     async def execute(self) -> AcmeProbe:
-        self.ran_in = current_execution()
+        self.ran_in = ExecutionContext.find_current()
         return self
 
 
@@ -80,7 +71,7 @@ class AcmeProbeJob(Job["AcmeProbeJob"]):
         self.ran_in: object = None
 
     async def execute(self) -> AcmeProbeJob:
-        self.ran_in = current_execution()
+        self.ran_in = ExecutionContext.find_current()
         return self
 
 
@@ -109,8 +100,8 @@ class AcmeRouted(UseCase[Any, dict[str, Any]]):
         return {
             "built_as": self.session.caller.subject,
             "runs_as": caller.subject,
-            "same_execution": self.session.execution is current_execution() is not None,
-            "ambient": current_identity().subject,
+            "same_execution": self.session.execution is ExecutionContext.find_current() is not None,
+            "ambient": IdentityContext.current().effective.subject,
         }
 
 
@@ -119,12 +110,12 @@ class AcmeBuiltAs(UseCase[Any, dict[str, Any]]):
 
     def __init__(self, caller: Identity = Caller()) -> None:
         self.caller = caller
-        self.built_in = current_execution()
+        self.built_in = ExecutionContext.find_current()
 
     async def execute(self) -> dict[str, Any]:
         return {
             "built_as": self.caller.subject,
-            "same_execution": self.built_in is current_execution() is not None,
+            "same_execution": self.built_in is ExecutionContext.find_current() is not None,
         }
 
 
@@ -146,7 +137,7 @@ class AcmeGreeting(UseCase[Any, dict[str, str]]):
         return {
             "greeting": self.greeter.greet(self.caller.subject),
             "runs_as": caller.subject,
-            "ambient": current_identity().subject,
+            "ambient": IdentityContext.current().effective.subject,
         }
 
 
@@ -172,16 +163,16 @@ class Seen:
     @classmethod
     def now(cls) -> Seen:
         """What a handle reading the execution identity at call time would get here."""
-        execution = current_execution()
+        execution = ExecutionContext.find_current()
         try:
-            handle = execution_identity().subject
+            handle = ExecutionContext.identity().subject
         except (ExecutionRequired, Unauthenticated) as exc:
             handle = type(exc).__name__
         return make(
             cls,
             in_execution=execution is not None,
-            caller=current_caller(),
-            ambient=current_identity(),
+            caller=IdentityContext.current().caller,
+            ambient=IdentityContext.current().effective,
             handle=handle,
         )
 
@@ -268,19 +259,6 @@ class AcmeRecordingFactory:
 # ---------------------------------------------------------------------------
 # Wiring
 # ---------------------------------------------------------------------------
-
-
-def probe_factory(log: CallbackLog) -> UseCaseFactory:
-    """A factory serving :class:`AcmeSession` per execution and ``log`` to callbacks."""
-    container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    declare_kinds(container.kinds)
-    container.register(AcmeSession, AcmeSession, scope=DiScope.REQUEST)
-    container.register(AcmeGreeter, AcmeGreeter, scope=DiScope.APPLICATION)
-    container.register_instance(CallbackLog, log)
-    factory = UseCaseFactory(container)
-    for built in (AcmeProbe, AcmeProbeJob, AcmeFailingJob, AcmeRouted, AcmeGreeting):
-        factory.register(built)
-    return factory
 
 
 class AcmeAuthenticator:

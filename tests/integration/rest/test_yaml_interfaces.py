@@ -20,11 +20,12 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.http.fastapi.app import create_app
 from loom.rest.autocrud import GeneratedCrud
 from loom.rest.config import RestInterfaceConfigError
 from loom.rest.selection import InterfaceCompilationError
+from loom.testing import make
 
 from .conftest import module_name, write_project
 
@@ -400,11 +401,11 @@ class TestRequiresRolesFromConfig:
             },
         )
         app = create_app(config_path)
-        token = set_identity(Identity(subject="user-1", roles=("reader",), mechanism="test"))
-        try:
+        with IdentityContext.as_transport_caller(
+            make(Identity, subject="user-1", roles=("reader",), mechanism="test")
+        ):
             response = TestClient(app).get("/gadgets/")
-        finally:
-            reset_identity(token)
+
         assert response.status_code == 403
 
     def test_a_caller_holding_the_declared_role_is_served(self, tmp_path: Path) -> None:
@@ -423,12 +424,14 @@ class TestRequiresRolesFromConfig:
             },
         )
         app = create_app(config_path)
-        token = set_identity(Identity(subject="user-1", roles=("admin",), mechanism="test"))
-        try:
-            with TestClient(app) as client:
-                response = client.get("/gadgets/")
-        finally:
-            reset_identity(token)
+        with (
+            IdentityContext.as_transport_caller(
+                make(Identity, subject="user-1", roles=("admin",), mechanism="test")
+            ),
+            TestClient(app) as client,
+        ):
+            response = client.get("/gadgets/")
+
         assert response.status_code == 200
 
     def test_an_unauthenticated_caller_is_refused(self, tmp_path: Path) -> None:

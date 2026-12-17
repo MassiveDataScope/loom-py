@@ -41,7 +41,7 @@ from loom.ai.execution._turn import RunStream, TurnCallbacks
 from loom.core.command import Command
 from loom.core.di import LoomContainer
 from loom.core.errors import Forbidden
-from loom.core.execution import ExecutionScope, execution_identity
+from loom.core.execution import ExecutionContext, ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.use_case import Caller, Input, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
@@ -1426,8 +1426,8 @@ class TestRunIsolation:
 
         with ExecutionScope(consumer):
             async with host, host.run_stream(_AGENT, "prompt", identity=identity):
-                acting = execution_identity()
-            restored = execution_identity()
+                acting = ExecutionContext.identity()
+            restored = ExecutionContext.identity()
 
         assert (acting, restored) == (identity, consumer)
 

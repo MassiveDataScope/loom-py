@@ -22,7 +22,7 @@ from loom.core.engine.post_commit import (
     PostCommitKey,
 )
 from loom.core.errors import PostCommitError
-from loom.core.job.context import clear_pending_dispatches, flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobKey
 from loom.core.job.job import Job
@@ -96,7 +96,7 @@ class _ClientError(Exception):
 @pytest.fixture(autouse=True)
 def _no_leftover_dispatches() -> Iterator[None]:
     yield
-    clear_pending_dispatches()
+    pending_dispatches.clear()
 
 
 @pytest.fixture
@@ -128,15 +128,6 @@ def service(tmp_path: Path, client: SQSClient, compose: Compose) -> JobService:
 
 def _sqs_config(**knobs: Any) -> dict[str, Any]:
     return {**_CONFIG, "sqs": {**_CONFIG["sqs"], **knobs}}
-
-
-async def _sent(
-    service: JobService, client: SQSClient, job: type[Job[Any]], **options: Any
-) -> tuple[str, dict[str, Any]]:
-    handle = service.dispatch_after_commit(job, **options)
-    await flush_pending_dispatches()
-    (request,) = client.requests
-    return handle.job_id, request
 
 
 def _logged(caplog: pytest.LogCaptureFixture, event: str) -> list[dict[str, Any]]:
@@ -218,10 +209,19 @@ class TestSQSProducer:
 
 
 class TestSQSDispatch:
+    @staticmethod
+    async def _sent(
+        service: JobService, client: SQSClient, job: type[Job[Any]], **options: Any
+    ) -> tuple[str, dict[str, Any]]:
+        handle = service.dispatch_after_commit(job, **options)
+        await pending_dispatches.flush()
+        (request,) = client.requests
+        return handle.job_id, request
+
     async def test_a_standard_queue_message_has_no_group_or_deduplication_id(
         self, service: JobService, client: SQSClient
     ) -> None:
-        _, request = await _sent(service, client, EmailJob, countdown=30)
+        _, request = await self._sent(service, client, EmailJob, countdown=30)
 
         assert (request["QueueUrl"], request["DelaySeconds"]) == (_URL, 30)
         assert {"MessageGroupId", "MessageDeduplicationId"}.isdisjoint(request)
@@ -230,7 +230,7 @@ class TestSQSDispatch:
         self, service: JobService, client: SQSClient
     ) -> None:
         note = "\x00\x1f\t \U0001f600"
-        _, request = await _sent(service, client, EmailJob, payload={"note": note})
+        _, request = await self._sent(service, client, EmailJob, payload={"note": note})
 
         assert JobEnvelope.from_json(request["MessageBody"]).payload == {"note": note}
 
@@ -238,7 +238,9 @@ class TestSQSDispatch:
     async def test_a_fifo_queue_gets_a_hashed_group_and_the_task_as_deduplication_id(
         self, service: JobService, client: SQSClient, customer: object
     ) -> None:
-        task_id, request = await _sent(service, client, OrderJob, payload={"customer": customer})
+        task_id, request = await self._sent(
+            service, client, OrderJob, payload={"customer": customer}
+        )
 
         assert request["QueueUrl"] == _FIFO_URL
         assert request["MessageGroupId"] == hashlib.sha256(str(customer).encode()).hexdigest()
@@ -284,7 +286,7 @@ class TestSQSDispatch:
         section = {"ReportJob": {"queue": "emails", "countdown": 7, "priority": 3}}
         service = compose(tmp_path, {**_CONFIG, "jobs": section}, client, ReportJob)
 
-        _, request = await _sent(service, client, ReportJob, priority=3)
+        _, request = await self._sent(service, client, ReportJob, priority=3)
 
         assert (request["QueueUrl"], request["DelaySeconds"]) == (_URL, 7)
         assert (ReportJob.__queue__, ReportJob.__countdown__) == ("reports", 0)
@@ -328,7 +330,7 @@ class TestSQSDispatch:
     ) -> None:
         with pytest.raises(SQSDispatchError) as raised:
             service.dispatch_after_commit(job, **options)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert (raised.value.code, raised.value.is_retryable) == (code, False)
         assert client.requests == []
@@ -339,7 +341,7 @@ class TestSQSDispatch:
         service = compose(tmp_path, _sqs_config(batch=False), SQSClient(_ClientError()), EmailJob)
         handle = service.dispatch_after_commit(EmailJob)
         with pytest.raises(PostCommitError) as raised:
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
 
         (failure,) = raised.value.failures
         assert isinstance(failure, SQSDispatchError)
@@ -372,7 +374,7 @@ class TestSQSDispatch:
             service.dispatch_after_commit(EmailJob, payload={"secret": "hunter2"}).job_id
         ] = refusals
         with pytest.raises(PostCommitError) as raised:
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
 
         assert "hunter2" not in f"{raised.value.failures!r} {[r.msg for r in caplog.records]}"
 
@@ -407,7 +409,7 @@ class TestSQSDispatch:
             service.dispatch_after_commit(job, payload={"customer": n}).job_id
             for n, job in enumerate([EmailJob, OrderJob, EmailJob, OrderJob, EmailJob])
         ]
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert client.batches == [(_URL, ids[0::2]), (_FIFO_URL, ids[1::2])]
         fifo = [request for request in client.requests if request["QueueUrl"] == _FIFO_URL]
@@ -426,7 +428,7 @@ class TestSQSDispatch:
             service.dispatch_after_commit(EmailJob)
             service.dispatch_after_commit(OrderJob, payload={"customer": n})
         await service.dispatch_now(EmailJob)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert fake.metadata_calls == 0
         assert set(fake.calls) <= {"send_message", "send_message_batch"}
@@ -453,7 +455,7 @@ class TestSQSDispatch:
         ids = [
             service.dispatch_after_commit(EmailJob, payload={"blob": blob}).job_id for _ in range(7)
         ]
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert [len(chunk) for _, chunk in client.batches] == sizes
         assert [task for _, chunk in client.batches for task in chunk] == ids
@@ -464,7 +466,7 @@ class TestSQSDispatch:
         service = compose(tmp_path, _sqs_config(batch=False), client, EmailJob)
         service.dispatch_after_commit(EmailJob)
         service.dispatch_after_commit(EmailJob)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert (len(client.requests), client.batches) == (2, [])
         assert all("Id" not in request for request in client.requests)
@@ -479,7 +481,7 @@ class TestSQSDispatch:
         )
         service.dispatch_after_commit(EmailJob)
         service.dispatch_after_commit(OrderJob, payload={"customer": 1})
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert (client.peak, len(client.requests)) == (concurrent, 2)
 
@@ -500,7 +502,7 @@ class TestSQSDispatch:
     ) -> None:
         first, second = (service.dispatch_after_commit(EmailJob).job_id for _ in range(2))
         client.refuse[first] = 1
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert client.batches == [(_URL, [first, second]), (_URL, [first])]
         assert len(client.requests) == 2
@@ -512,7 +514,7 @@ class TestSQSDispatch:
         service.dispatch_after_commit(EmailJob)
         client.refuse[refused] = 2
         with pytest.raises(PostCommitError) as raised:
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
 
         (failure,) = raised.value.failures
         assert isinstance(failure, SQSDispatchError)
@@ -530,7 +532,7 @@ class TestSQSDispatch:
         ]
         client.refuse[ids[1]] = 1
         with pytest.raises(PostCommitError) as raised:
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
 
         (failure,) = raised.value.failures
         assert isinstance(failure, SQSDispatchError)
@@ -548,7 +550,7 @@ class TestSQSDispatch:
         service = compose(tmp_path, _CONFIG, client, EmailJob)
         ids = [service.dispatch_after_commit(EmailJob).job_id for _ in range(2)]
         with pytest.raises(PostCommitError) as raised:
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
 
         (failure,) = raised.value.failures
         assert isinstance(failure, SQSDispatchError)

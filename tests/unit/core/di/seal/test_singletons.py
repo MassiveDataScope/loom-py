@@ -8,7 +8,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.graph import ClassNode, DependencyGraph, DependencyGraphError
 from loom.core.di.introspection import RepoDependency, SignatureReader
 from loom.core.di.scope import Scope
-from loom.core.execution import ExecutionScope, current_execution
+from loom.core.execution import ExecutionContext, ExecutionScope
 from loom.core.identity import ANONYMOUS
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository.registration import classify_key
@@ -32,7 +32,7 @@ class AcmeExecutionClock:
     seen: list[object] = []
 
     def __init__(self) -> None:
-        AcmeExecutionClock.seen.append(current_execution())
+        AcmeExecutionClock.seen.append(ExecutionContext.find_current())
 
 
 class AcmeExecutionRates:

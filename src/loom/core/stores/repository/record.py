@@ -25,7 +25,7 @@ from loom.core.model.types import ColumnType
 from loom.core.stores.repository.capabilities import OnConflict
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.repository import OutputT
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 
 UTC_NOW = partial(datetime.now, UTC)
 CLIENT_FILL_GENERATORS: Mapping[StoreFill, Callable[[], Any]] = MappingProxyType(
@@ -440,7 +440,7 @@ class RecordCreation(ABC, Generic[OutputT]):
             self._require_business_key_target()
         writes = [self._writes.materialize(self._writes.creation(item)) for item in data]
         created = await self._insert(writes, on_conflict)
-        if created and (scope := current_scope()) is not None:
+        if created and (scope := InvocationScope.find_current()) is not None:
             scope.collect_mutation(
                 lambda: MutationEvent.written(self._writes.schema, "create", created, writes)
             )
@@ -490,7 +490,7 @@ class RecordUpdate(ABC, Generic[OutputT]):
             return await self.get_by_id(obj_id)
         write = self._writes.materialize(write)
         updated = await self._apply(obj_id, write)
-        if updated is not None and (scope := current_scope()) is not None:
+        if updated is not None and (scope := InvocationScope.find_current()) is not None:
             scope.collect_mutation(
                 lambda: MutationEvent.written(self._writes.schema, "update", (updated,), (write,))
             )

@@ -22,12 +22,12 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
-from loom.core.authz import AuthzProduct, ElevableScope, Scope
+from loom.core.authz import AuthzPolicy, ElevableScope, Scope
 from loom.core.authz.elevation import ElevationFrame, ElevationSink
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
 from loom.core.errors import UndeclaredStoreWrite
-from loom.core.identity import Identity, current_identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.identity.identity import ANONYMOUS
 from loom.core.stores import StoreWiring
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_binding
@@ -39,10 +39,11 @@ from loom.core.stores.elevation import (
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
+from loom.testing import make
 from tests.helpers.persistence import build_backend
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
@@ -197,11 +198,11 @@ class Store:
             raise RuntimeError(f"store {self.key!r} serves no unit of work")
         return factory.create()
 
-    def sink(self, product: AuthzProduct | None) -> ElevationSink:
+    def sink(self, policy: AuthzPolicy | None) -> ElevationSink:
         """The composition's sink over this store alone, from the elevation its wiring exposes."""
         if self.elevation is None:
             raise RuntimeError(f"store {self.key!r} exposes no elevation")
-        return ScopedElevationSink({self.key: self.elevation}, product)
+        return ScopedElevationSink({self.key: self.elevation}, policy)
 
     def checked_out(self) -> int:
         pool = self.manager.engine.sync_engine.pool
@@ -235,11 +236,8 @@ async def _as(subject: str | None, call: Callable[[], Awaitable[T]]) -> T:
     """Run *call* as *subject*, anonymous when ``None``."""
     if subject is None:
         return await call()
-    token = set_identity(Identity(subject=subject))
-    try:
+    with IdentityContext.as_transport_caller(make(Identity, subject=subject)):
         return await call()
-    finally:
-        reset_identity(token)
 
 
 def _active(store: Store) -> AsyncSession:
@@ -450,7 +448,7 @@ class TestTwoStores:
             }
             checked_out = {key: store.checked_out() for key, store in stores.items()}
             residue = {key: await _residue(store) for key, store in stores.items()}
-            context = (current_scope(), current_identity())
+            context = (InvocationScope.find_current(), IdentityContext.current().effective)
 
         assert names[DEFAULT_STORE] != names[AUDIT]
         assert foreign == {DEFAULT_STORE: 0, AUDIT: 0}
@@ -535,7 +533,7 @@ class TestTwoStores:
             for store in stores.values():
                 await _active(store).execute(OWNER)
             async with ElevationFrame.open(
-                owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.product)
+                owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.policy)
             ):
                 await notes_editor_scope.elevate(DECISION, at=Scope.from_segments(U1))
                 return {
@@ -558,7 +556,7 @@ class TestTwoStores:
             InvocationScope.open(_both(stores)) as scope,
             scope.frame(Frame(elevated)),
             ElevationFrame.open(
-                owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.product)
+                owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.policy)
             ),
         ):
             await notes_editor_scope.elevate(DECISION, at=Scope.from_segments(U1))

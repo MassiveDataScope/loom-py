@@ -8,8 +8,9 @@ from typing import Any
 
 import pytest
 
-from loom.core.config import ConfigError, expand_config_glob, load_config
-from loom.core.config._includes import canonical_key, resolve_include
+from loom.core.config import ConfigError
+from loom.core.config._includes import canonical_key, expand_config_glob, resolve_include
+from loom.core.config.loader import load_config
 
 _PARTS = {"parts/b.yaml": "b: 1\n", "parts/a.yaml": "a: 1\n", "parts/c.yaml": "c: 1\nb: 0\n"}
 

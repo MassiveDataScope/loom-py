@@ -24,6 +24,7 @@ import pytest
 import yaml
 
 from loom.core.concurrency import run_to_completion
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE
 from loom.core.model import LoomStruct
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.repository.registry import repository_for
@@ -348,3 +349,8 @@ def cross_store_config(tmp_path: Path) -> Path:
         )
     )
     return path
+
+
+@pytest.fixture
+def no_selector(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(ENVIRONMENT_VARIABLE, raising=False)

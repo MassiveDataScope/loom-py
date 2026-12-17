@@ -558,7 +558,7 @@ algorithm and no `algorithms` list: `public_keys: {"2026-08": {alg: EdDSA, pem: 
   {class}`~loom.core.identity.Identity` published for the request; on failure
   the response is a 401 with the standard error body, a `WWW-Authenticate` challenge
   and no hint about the cryptographic reason. Read the caller in a use case with
-  `Caller()` or `current_identity()` — the raw claims are deliberately not exposed.
+  `Caller()` or `IdentityContext.current().effective`. Both expose the verified identity.
 - **The identity roles are consumed** by the SQL endpoints when `roles_claim` is set:
   that is where an authenticated caller becomes a set of ClickHouse roles
   ({ref}`sql-threat-model`).

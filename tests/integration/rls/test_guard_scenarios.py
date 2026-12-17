@@ -2,7 +2,7 @@
 
 Three synthetic products share one database. Every label below is a line of
 ``gate-evidence/fixture-round7.tail.sql``; the SQL is the fixture's, the guard
-is the one ``apply_bootstrap`` installed. Scenarios keep the fixture's order
+is the one ``GuardBootstrap.apply`` installed. Scenarios keep the fixture's order
 because some of them commit state the next ones rely on.
 """
 
@@ -25,9 +25,10 @@ from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
     DatabaseUser,
+    GuardBootstrap,
     SchemaNames,
-    apply_bootstrap,
 )
+from loom.testing import make
 
 pytestmark = pytest.mark.integration
 
@@ -87,8 +88,8 @@ def guarded(module_database_uri: str, module_created_roles: set[str]) -> Guarded
     for schema in SCHEMAS:
         module_created_roles.update(f"{schema}_{suffix}" for suffix in suffixes)
         asyncio.run(
-            apply_bootstrap(
-                DatabaseConfig(url=Dsn(module_database_uri)), _config(schema), passwords={}
+            make(GuardBootstrap, config=_config(schema)).apply(
+                make(DatabaseConfig, url=Dsn(module_database_uri)), passwords={}
             )
         )
     module_created_roles.add("notes_new")

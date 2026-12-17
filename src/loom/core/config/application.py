@@ -18,14 +18,8 @@ from loom.core.config.context import ConfigContext
 from loom.core.config.entry_points import EntryPointGroup
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
-from loom.core.config.overrides import load_application_config
 from loom.core.config.resolver import ConfigResolver
-from loom.core.environment import (
-    Environment,
-    config_source_paths,
-    resolve_config_dir,
-    resolve_environment,
-)
+from loom.core.environment import Environment, process_variables
 from loom.core.locator import DEFAULT_CODE_PATH
 
 
@@ -115,12 +109,12 @@ class LoadedConfig:
 
         A file or cloud URI loads alone; a directory loads ``base.yaml`` then
         the overlay of *environment*, if present. With no source, the directory
-        :func:`~loom.core.environment.resolve_config_dir` returns is loaded.
+        :meth:`~loom.core.environment._ProcessVariables.resolve_config_dir` returns is loaded.
 
         Args:
             *sources: Configuration files, cloud URIs or directories, in merge order.
             environment: Environment picking the overlays, resolved like
-                :func:`~loom.core.environment.resolve_environment` when ``None``.
+                :meth:`~loom.core.environment.Environment.resolve` when ``None``.
             resolvers: Resolvers for ``${name:key}`` placeholders, registered as
                 given; loom's entry points pass the built-in ones.
             keyed_collections: Dotted paths of the collections merged by key.
@@ -129,14 +123,14 @@ class LoadedConfig:
             ConfigError: When a source is missing, a directory has no
                 ``base.yaml`` or the configuration is invalid.
         """
-        resolved = resolve_environment(environment)
+        resolved = Environment.resolve(environment)
         files = [
             file
-            for source in sources or (resolve_config_dir(),)
-            for file in config_source_paths(source, resolved)
+            for source in sources or (process_variables.resolve_config_dir(),)
+            for file in resolved.config_source_paths(source)
         ]
         return cls(
-            config=load_application_config(
+            config=ConfigContext.for_application(
                 *files,
                 resolvers=resolvers,
                 keyed_collections=keyed_collections,

@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 from loom.core.errors import Conflict, ScopeOwnershipError
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import Uncertain
-from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.testing import make
 from tests.integration.support.scope_doubles import BusinessError, Run
 
@@ -182,7 +182,7 @@ class TestInvocationScope:
             except BusinessError:
                 pass
             finally:
-                clean.append(current_scope() is None)
+                clean.append(InvocationScope.find_current() is None)
 
         for index in range(100):
             task = asyncio.create_task(invoke(index))

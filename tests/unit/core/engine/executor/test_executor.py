@@ -13,11 +13,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from loom.core.bootstrap.kernel import create_kernel
+from loom.core.bootstrap.kernel import Kernel
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import InvalidUse, UndeclaredStoreWrite
-from loom.core.execution import ExecutionContext, current_execution
+from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
@@ -70,7 +70,7 @@ class TestRun:
         assert JOURNAL.entries == []
 
     async def test_the_kernel_executor_builds_with_its_factory(self) -> None:
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=AcmeSettings(), use_cases=[AcmeProbe], modules=[serves_session]
         )
 
@@ -159,8 +159,8 @@ class TestBuiltInsideTheExecution:
 
         class Resolver:
             def resolve(self, declaration: object, annotation: object) -> ExecutionContext | None:
-                assert current_execution() is not None
-                seen.append(current_execution())
+                assert ExecutionContext.find_current() is not None
+                seen.append(ExecutionContext.find_current())
                 return seen[-1]
 
         executor = UseCaseExecutor(

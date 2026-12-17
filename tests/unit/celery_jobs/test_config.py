@@ -1,22 +1,15 @@
-"""Unit tests for CeleryConfig, JobConfig and create_celery_app."""
+"""Unit tests for Celery and job configuration."""
 
 from __future__ import annotations
 
 import msgspec
 import pytest
 
-from loom.celery.config import (
-    CeleryConfig,
-    CeleryRuntimeConfig,
-    create_celery_app,
-)
+from loom.celery.config import CeleryConfig, CeleryRuntimeConfig
 from loom.core.config.convert import convert_config
 from loom.core.job.config import JobConfig, RetryConfig
 from loom.core.model.redaction import Dsn
-
-# ---------------------------------------------------------------------------
-# CeleryConfig
-# ---------------------------------------------------------------------------
+from loom.testing import make
 
 
 class TestCeleryConfig:
@@ -63,6 +56,57 @@ class TestCeleryConfig:
         cfg2 = CeleryConfig(broker_url=Dsn("r://b"), result_backend=Dsn("r://r"))
         assert cfg1.queues is not cfg2.queues
 
+    def test_the_application_takes_the_broker_and_the_result_backend(self) -> None:
+        cfg = make(
+            CeleryConfig, broker_url=Dsn("redis://b:6379/0"), result_backend=Dsn("redis://r:6379/1")
+        )
+
+        app = cfg.create_app()
+
+        assert (app.conf.broker_url, app.conf.result_backend) == (
+            "redis://b:6379/0",
+            "redis://r:6379/1",
+        )
+
+    def test_the_application_takes_every_other_field_of_the_config(self) -> None:
+        settings = {
+            "worker_concurrency": 8,
+            "worker_max_tasks_per_child": 30,
+            "worker_prefetch_multiplier": 3,
+            "task_always_eager": True,
+            "timezone": "Europe/Madrid",
+            "enable_utc": False,
+            "task_serializer": "pickle",
+            "result_serializer": "yaml",
+            "accept_content": ["json", "yaml"],
+            "task_default_queue": "heavy",
+        }
+        cfg = make(CeleryConfig, **settings)
+
+        app = cfg.create_app()
+
+        assert {key: app.conf[key] for key in settings} == settings
+
+    def test_without_queues_celery_creates_them_on_demand(self) -> None:
+        cfg = make(CeleryConfig)
+
+        app = cfg.create_app()
+
+        assert app.conf.task_queues is None
+
+    def test_the_queues_of_the_config_are_declared(self) -> None:
+        cfg = make(CeleryConfig, queues=["default", "heavy"])
+
+        app = cfg.create_app()
+
+        assert [queue.name for queue in app.conf.task_queues] == ["default", "heavy"]
+
+    def test_a_default_queue_that_is_not_declared_is_refused(self) -> None:
+        cfg = make(CeleryConfig, queues=["heavy"])
+
+        with pytest.raises(ValueError, match="task_default_queue is not declared"):
+            cfg.create_app()
+
 
 class TestCeleryRuntimeConfig:
     def test_defaults(self) -> None:
@@ -77,11 +121,6 @@ class TestCeleryRuntimeConfig:
         assert cfg.backend == "trio"
         assert cfg.use_uvloop is True
         assert cfg.shutdown_timeout_ms == 10
-
-
-# ---------------------------------------------------------------------------
-# JobConfig
-# ---------------------------------------------------------------------------
 
 
 class TestJobConfig:
@@ -103,68 +142,3 @@ class TestJobConfig:
         cfg = msgspec.convert({"queue": "prices"}, JobConfig, strict=False)
         assert cfg.queue == "prices"
         assert cfg.retry == RetryConfig()
-
-
-# ---------------------------------------------------------------------------
-# create_celery_app
-# ---------------------------------------------------------------------------
-
-
-class TestCreateCeleryApp:
-    def test_the_application_takes_the_broker_and_the_result_backend(self) -> None:
-        cfg = CeleryConfig(
-            broker_url=Dsn("redis://b:6379/0"), result_backend=Dsn("redis://r:6379/1")
-        )
-
-        app = create_celery_app(cfg)
-
-        assert (app.conf.broker_url, app.conf.result_backend) == (
-            "redis://b:6379/0",
-            "redis://r:6379/1",
-        )
-
-    def test_the_application_takes_every_other_field_of_the_config(self) -> None:
-        cfg = CeleryConfig(
-            broker_url=Dsn("redis://b/0"),
-            result_backend=Dsn("redis://r/1"),
-            worker_concurrency=8,
-            task_always_eager=True,
-            timezone="Europe/Madrid",
-        )
-
-        app = create_celery_app(cfg)
-
-        assert (app.conf.worker_concurrency, app.conf.task_always_eager, app.conf.timezone) == (
-            8,
-            True,
-            "Europe/Madrid",
-        )
-
-    def test_without_queues_celery_creates_them_on_demand(self) -> None:
-        cfg = CeleryConfig(broker_url=Dsn("redis://b/0"), result_backend=Dsn("redis://r/1"))
-
-        app = create_celery_app(cfg)
-
-        assert app.conf.task_queues is None
-
-    def test_the_queues_of_the_config_are_declared(self) -> None:
-        cfg = CeleryConfig(
-            broker_url=Dsn("redis://b/0"),
-            result_backend=Dsn("redis://r/1"),
-            queues=["default", "heavy"],
-        )
-
-        app = create_celery_app(cfg)
-
-        assert [queue.name for queue in app.conf.task_queues] == ["default", "heavy"]
-
-    def test_a_default_queue_that_is_not_declared_is_refused(self) -> None:
-        cfg = CeleryConfig(
-            broker_url=Dsn("redis://b/0"),
-            result_backend=Dsn("redis://r/1"),
-            queues=["heavy"],
-            task_default_queue="default",
-        )
-
-        with pytest.raises(ValueError, match="task_default_queue is not declared"):
-            create_celery_app(cfg)

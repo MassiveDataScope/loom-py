@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
 from loom.testing.agents import ContractScenario, FakeAgentEngine, agent_engine_contract_suite
-from loom.testing.golden import GoldenHarness, serialize_plan
+from loom.testing.golden import GoldenHarness
 from loom.testing.in_memory import InMemoryRepository
 from loom.testing.jobs import (
     DispatchedJob,
@@ -29,11 +29,7 @@ if TYPE_CHECKING:
     from loom.testing.jwt_auth import JwtTestAuth, jwt_test_auth
     from loom.testing.lambda_http import LambdaTestClient
     from loom.testing.lambda_jobs import LambdaWorker
-    from loom.testing.repository_harness import (
-        RepositoryIntegrationHarness,
-        ScenarioDict,
-        build_repository_harness,
-    )
+    from loom.testing.repository_harness import RepositoryIntegrationHarness, ScenarioDict
 
 __all__ = [
     "AgentHandleDouble",
@@ -63,10 +59,8 @@ __all__ = [
     "TestApp",
     "UseCaseTest",
     "agent_engine_contract_suite",
-    "build_repository_harness",
     "jwt_test_auth",
     "make",
-    "serialize_plan",
 ]
 
 
@@ -85,6 +79,21 @@ class _LazyExport:
     modules: tuple[str, ...]
     dependencies: tuple[str, ...] = ()
     hint: str = ""
+
+    def load(self, name: str) -> Any:
+        """Import the configured modules and return *name*.
+
+        Raises:
+            ImportError: Naming the extra to install when the missing module is one
+                of the export's dependencies; any other ImportError as it is.
+        """
+        try:
+            modules = [importlib.import_module(module) for module in self.modules]
+        except ImportError as exc:
+            if (exc.name or "").partition(".")[0] not in self.dependencies:
+                raise
+            raise ImportError(self.hint.format(name=name)) from exc
+        return getattr(modules[0], name)
 
 
 _DATA = _LazyExport(
@@ -126,10 +135,7 @@ _LAZY_EXPORTS: Final = {
     "TestApp": _TEST_APP,
     **dict.fromkeys(("SampleFactory", "make"), _DATA),
     **dict.fromkeys(("JwtTestAuth", "jwt_test_auth"), _JWT),
-    **dict.fromkeys(
-        ("RepositoryIntegrationHarness", "ScenarioDict", "build_repository_harness"),
-        _REPOSITORY_HARNESS,
-    ),
+    **dict.fromkeys(("RepositoryIntegrationHarness", "ScenarioDict"), _REPOSITORY_HARNESS),
 }
 
 
@@ -138,20 +144,4 @@ def __getattr__(name: str) -> Any:
     export = _LAZY_EXPORTS.get(name)
     if export is None:
         raise AttributeError(name)
-    return _load_export(name, export)
-
-
-def _load_export(name: str, export: _LazyExport) -> Any:
-    """Import the modules of *export* and return *name*.
-
-    Raises:
-        ImportError: Naming the extra to install when the missing module is one
-            of the export's dependencies; any other ImportError as it is.
-    """
-    try:
-        modules = [importlib.import_module(module) for module in export.modules]
-    except ImportError as exc:
-        if (exc.name or "").partition(".")[0] not in export.dependencies:
-            raise
-        raise ImportError(export.hint.format(name=name)) from exc
-    return getattr(modules[0], name)
+    return export.load(name)

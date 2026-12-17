@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from loom.core.errors import InvalidValue
 from loom.core.execution import ExecutionScope
-from loom.core.identity import current_caller
+from loom.core.identity import IdentityContext
 from loom.core.symbols import qualified_name
 
 if TYPE_CHECKING:
@@ -61,6 +61,7 @@ class JobCallback:
         """
 
 
+_NOTIFY_PARAMETERS = frozenset({"factory", "callback_type", "outcome"})
 _HOOK_ARGUMENTS = frozenset({"job_id", "result", "exc_type", "exc_code"})
 
 
@@ -81,6 +82,39 @@ class CallbackOutcome(StrEnum):
         """
         hook: Callable[..., Any] = getattr(callback, f"on_{self}")
         return hook
+
+    def notify(
+        self, factory: UseCaseFactory, callback_type: type[Any], /, **arguments: Any
+    ) -> Coroutine[Any, Any, None]:
+        """Run this outcome's callback in an execution as the acting caller.
+
+        Await the returned coroutine to run the hook. A constructor ``Caller()``
+        and a handle fail closed when no caller acts.
+
+        Args:
+            factory: Builds the callback with its dependencies.
+            callback_type: The :class:`JobCallback` class to build.
+            **arguments: The hook's keyword arguments: ``job_id``, then
+                ``result`` or ``exc_type`` and ``exc_code``, then the dispatch
+                payload.
+
+        Raises:
+            DelegationExpired: Past the caller's deadline.
+            TypeError: At the call, if a forwarded keyword is named ``factory``,
+                ``callback_type`` or ``outcome``.
+        """
+        for name in arguments:
+            if name in _NOTIFY_PARAMETERS:
+                raise TypeError(f"notify() got multiple values for argument {name!r}")
+        return self._call_hook(factory, callback_type, arguments)
+
+    async def _call_hook(
+        self, factory: UseCaseFactory, callback_type: type[Any], arguments: Mapping[str, Any]
+    ) -> None:
+        with ExecutionScope(IdentityContext.current().caller, what=callback_type.__qualname__):
+            reply = self.hook(factory.build(callback_type))(**arguments)
+            if reply is not None and inspect.isawaitable(reply):
+                await reply
 
 
 class DispatchableCallbacks:
@@ -144,27 +178,3 @@ class _AnyCallbacks(DispatchableCallbacks):
 
 ANY_CALLBACKS = _AnyCallbacks()
 """The callbacks of a service built by hand: any class may be attached."""
-
-
-async def notify(
-    factory: UseCaseFactory, callback_type: type[Any], outcome: CallbackOutcome, **arguments: Any
-) -> None:
-    """Build *callback_type* and call its hook for *outcome* in one execution as the caller acting.
-
-    With no caller, a constructor ``Caller()`` and a handle fail closed.
-
-    Args:
-        factory: Builds the callback with its dependencies.
-        callback_type: The :class:`JobCallback` class to build.
-        outcome: How the job ended.
-        **arguments: The hook's keyword arguments: ``job_id``, then
-            ``result`` or ``exc_type`` and ``exc_code``, then the dispatch
-            payload.
-
-    Raises:
-        DelegationExpired: Past the caller's deadline.
-    """
-    with ExecutionScope(current_caller(), what=callback_type.__qualname__):
-        reply = outcome.hook(factory.build(callback_type))(**arguments)
-        if reply is not None and inspect.isawaitable(reply):
-            await reply

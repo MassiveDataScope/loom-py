@@ -13,6 +13,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
 from loom.core.config.loader import load_config
 from loom.core.config.loader import section as _section
+from loom.core.config.retired import retired_database_keys, retired_persistence_keys
 from loom.core.errors import InvalidType
 from loom.core.model.types import PositiveSeconds
 
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
     from omegaconf import DictConfig
 
     from loom.core.config.resolver import ConfigResolver
+    from loom.core.environment import Environment
 
 T = TypeVar("T")
 
@@ -70,7 +72,7 @@ class ConfigContext:
         Files are merged left-to-right; later files override earlier ones.
         Accepts local paths and cloud URIs (``s3://``, ``gs://``, …). The
         ``LOOM__*`` variables are not applied: an application's configuration
-        loads through :func:`loom.core.config.overrides.load_application_config`.
+        loads through :meth:`for_application`.
 
         Args:
             *paths: One or more local paths or cloud URIs.
@@ -90,6 +92,37 @@ class ConfigContext:
             load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections),
             binder=binder,
         )
+
+    @classmethod
+    def for_application(
+        cls,
+        *paths: str,
+        resolvers: Sequence[ConfigResolver] = (),
+        keyed_collections: Sequence[str] = (),
+        environment: Environment | str | None = None,
+    ) -> ConfigContext:
+        """Load an application's configuration files, then apply the ``LOOM__*`` variables.
+
+        Args:
+            *paths: Files merged left to right, as :meth:`from_yaml` merges them.
+            resolvers: Resolvers for ``${name:key}`` placeholders.
+            keyed_collections: Dotted paths of the collections merged by key.
+            environment: Environment deciding which keys an override may set,
+                resolved like :meth:`~loom.core.environment.Environment.resolve`
+                when ``None``.
+
+        Raises:
+            ConfigError: When a file cannot be loaded, an override is refused
+                (see :meth:`~loom.core.config.overrides.ApplicationOverrides.apply`),
+                or the result declares a retired persistence key (``database``,
+                ``persistence``, ...), naming its ``stores`` replacement.
+        """
+        from loom.core.config.overrides import ApplicationOverrides
+
+        config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
+        context = cls(ApplicationOverrides.from_process(environment).apply(config))
+        context.reject_retired_sections()
+        return context
 
     @classmethod
     def from_dict(
@@ -158,6 +191,25 @@ class ConfigContext:
         from omegaconf import OmegaConf
 
         return cast("dict[str, Any]", OmegaConf.to_container(self._config, resolve=False))
+
+    def reject_retired_sections(self) -> None:
+        """Fail when the configuration declares persistence outside ``stores``.
+
+        ``database``, ``database.<name>`` and ``persistence`` were replaced by the
+        ``stores.<name>`` sections and ``stores.settings``. Reading them next to
+        ``stores`` would mix two contracts, so every load refuses them and names
+        the replacement. The sections are read as written: no placeholder resolves.
+
+        Raises:
+            ConfigError: Naming every retired key found and its ``stores.``
+                replacement.
+        """
+        problems = [
+            *retired_database_keys(self.raw("database")),
+            *retired_persistence_keys(self.raw("persistence")),
+        ]
+        if problems:
+            raise ConfigError("; ".join(problems) + " (ADR 0008)")
 
     def section_optional(self, key: str | ConfigSection, target: type[T]) -> T | None:
         """Extract *key* as *target* when present, otherwise return ``None``.

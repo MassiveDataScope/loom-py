@@ -31,7 +31,7 @@ from typing import Any
 
 from loom.core.command import Command
 from loom.core.errors import ForeignSessionError, NotFound
-from loom.core.identity import current_identity
+from loom.core.identity import IdentityContext
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.markers import Input
 from loom.core.use_case.use_case import UseCase
@@ -95,7 +95,7 @@ class AdminLevel(UseCase[Item, int]):
 class WhoAmI(UseCase[Item, dict[str, Any]]):
     async def execute(self) -> dict[str, Any]:
         SEEN.append((asyncio.get_running_loop(), self.main_repo.session_manager.active_session))
-        return {"subject": current_identity().subject}
+        return {"subject": IdentityContext.current().effective.subject}
 
 
 class ItemInterface(RestInterface[Item]):

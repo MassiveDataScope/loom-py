@@ -57,22 +57,21 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Final
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from operator import attrgetter
+from typing import TYPE_CHECKING, Any, Final, Self
 
-from loom.core.config.context import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.config.event import ConfigEvent, ConfigKey
 from loom.core.config.keys import INTERPOLATION, ConfigSection
-from loom.core.config.loader import config_strings, load_config
-from loom.core.config.retired import reject_retired_sections
-from loom.core.environment import Environment, override_variables, resolve_environment
+from loom.core.config.loader import config_strings
+from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import OVERRIDE_PREFIX
 
 if TYPE_CHECKING:
     from omegaconf import DictConfig
 
-    from loom.core.config.resolver import ConfigResolver
 
 _logger = logging.getLogger(__name__)
 
@@ -137,102 +136,253 @@ _SHARED_STORE_SETTINGS: Final = tuple(ConfigSection.STORES_SETTINGS.split("."))
 _KNOWN_SECTIONS: Final = frozenset(str(key).split(".", 1)[0] for key in ConfigSection)
 
 
-def load_application_config(
-    *paths: str,
-    resolvers: Sequence[ConfigResolver] = (),
-    keyed_collections: Sequence[str] = (),
-    environment: Environment | str | None = None,
-) -> ConfigContext:
-    """Load an application's configuration files, then apply the ``LOOM__*`` variables.
+@dataclass(frozen=True, slots=True)
+class ApplicationOverrides:
+    """The ``LOOM__*`` variables of the process and the environment deciding what they set."""
 
-    Args:
-        *paths: Files merged left to right, as :func:`load_config` merges them.
-        resolvers: Resolvers for ``${name:key}`` placeholders.
-        keyed_collections: Dotted paths of the collections merged by key.
-        environment: Environment deciding which keys an override may set,
-            resolved like :func:`~loom.core.environment.resolve_environment`
-            when ``None``.
+    environment: Environment
+    variables: dict[str, str] = field(repr=False)
 
-    Returns:
-        The merged configuration.
+    @classmethod
+    def from_process(cls, environment: Environment | str | None = None) -> Self:
+        """Read the override variables of the running process.
 
-    Raises:
-        ConfigError: When a file cannot be loaded; when ``config.overridable``
-            is not a literal list of dotted keys or an entry opens a protected
-            key, checked at every load; or when a ``LOOM__*`` variable names
-            no known section, a key off the allowlist in a deployed
-            environment or ``config``, has an empty or malformed level,
-            collides with another variable, replaces a declared structure,
-            reaches inside an interpolated key, holds ``${``, or does not
-            parse or merge. The error names the variable, never the value.
-            Also when the result declares a retired persistence key
-            (``database``, ``persistence``, ...), naming its
-            ``stores`` replacement.
-    """
-    config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
-    resolved = resolve_environment(environment)
-    context = ConfigContext(_apply_overrides(config, override_variables(), resolved))
-    reject_retired_sections(context)
-    return context
+        Args:
+            environment: Environment deciding which keys an override may set,
+                resolved like :meth:`~loom.core.environment.Environment.resolve`
+                when ``None``.
+        """
+        return cls(Environment.resolve(environment), process_variables.override_variables())
 
+    def apply(self, config: DictConfig) -> DictConfig:
+        """Merge the variables into *config*, loaded from the files as written.
 
-def _apply_overrides(
-    config: DictConfig, variables: Mapping[str, str], environment: Environment
-) -> DictConfig:
-    from omegaconf import OmegaConf
+        Raises:
+            ConfigError: When ``config.overridable`` is not a literal list of
+                dotted keys or an entry opens a protected key, checked at every
+                load; or when a ``LOOM__*`` variable names no known section, a
+                key off the allowlist in a deployed environment or ``config``,
+                has an empty or malformed level, collides with another variable,
+                replaces a declared structure, reaches inside an interpolated
+                key, holds ``${``, or does not parse or merge. The error names
+                the variable, never the value.
+        """
+        from omegaconf import OmegaConf
 
-    written = OmegaConf.to_container(config, resolve=False)
-    declared = _declared_allowlist(written)
-    if not variables:
-        return config
-    keys = {name: _leaf_key(written, name) for name in variables}
-    _refuse_collisions(keys)
-    for name, key in keys.items():
-        if key.split(".", 1)[0].casefold() == _ALLOWLIST_SECTION:
-            raise ConfigError(
-                f"{name} overrides {key!r}; {_ALLOWLIST_KEY} is declared only in the "
-                "configuration files, where it is reviewed"
+        written = OmegaConf.to_container(config, resolve=False)
+        allowlist = _Allowlist.declared_in(written)
+        overrides = [
+            _VariableOverride.from_variable(name, value, written)
+            for name, value in self.variables.items()
+        ]
+        _VariableOverride.refuse_collisions(overrides)
+        for override in overrides:
+            if override.sets_allowlist:
+                raise ConfigError(
+                    f"{override.name} overrides {override.key!r}; {_ALLOWLIST_KEY} is declared "
+                    "only in the configuration files, where it is reviewed"
+                )
+            if self.environment.is_deployed:
+                allowlist.require(override, self.environment)
+        ordered = sorted(overrides, key=attrgetter("key"))
+        for override in ordered:
+            if self.environment.is_deployed:
+                override.refuse_import(self.environment)
+            config = override.merge_into(config)
+        if ordered:
+            _logger.warning(
+                ConfigEvent.KEYS_OVERRIDDEN,
+                extra={ConfigKey.KEYS: [override.key for override in ordered]},
             )
-        if environment.is_deployed:
-            _require_allowlisted(name, key, (*OVERRIDABLE, *declared), environment)
-    merged: Any = config
-    for name, key in sorted(keys.items(), key=lambda item: item[1]):
-        layer = _parsed(name, key, variables[name])
-        if environment.is_deployed:
-            _require_no_import(name, key, layer, environment)
-        merged = _merged(merged, name, key, layer)
-    _logger.warning(ConfigEvent.KEYS_OVERRIDDEN, extra={ConfigKey.KEYS: sorted(keys.values())})
-    result: DictConfig = merged
-    return result
+        return config
 
 
-def _parsed(name: str, key: str, value: str) -> Any:
-    """Parse one override into a dotlist layer holding a single literal leaf."""
-    from omegaconf import OmegaConf
+@dataclass(frozen=True, slots=True)
+class _VariableOverride:
+    """One environment variable and the configuration leaf it sets."""
 
-    try:
-        layer = OmegaConf.from_dotlist([f"{key}={value}"])
-        written = OmegaConf.to_container(layer, resolve=False)
-    except Exception:
-        raise ConfigError(f"{name} does not parse as a value for {key!r}") from None
-    if any(INTERPOLATION in text for _, text in config_strings(written)):
-        raise ConfigError(f"{name} holds an interpolation; override values are literals")
-    leaf: Any = written
-    for level in key.split("."):
-        leaf = leaf[level]
-    if _holds_mapping(leaf):
-        raise ConfigError(f"{name} is or holds a mapping; an override sets one leaf value")
-    return layer
+    name: str
+    key: str
+    value: str = field(repr=False)
+
+    @classmethod
+    def from_variable(cls, name: str, value: str, written: Any) -> Self:
+        """Resolve the variable against the configuration files as written."""
+        levels = cls._parse_override_levels(name)
+        keys, node = cls._walk_override_path(written, name, levels)
+        section = keys[0]
+        if section not in _KNOWN_SECTIONS and not (
+            isinstance(written, dict) and section in written
+        ):
+            raise ConfigError(
+                f"{name} names no known configuration section {section!r}; "
+                "check the variable for a typo"
+            )
+        key = ".".join(keys)
+        if _holds_mapping(node):
+            raise ConfigError(
+                f"{name} targets {key!r}, which the files declare as a structure; an override "
+                "sets one leaf value"
+            )
+        return cls(name, key, value)
+
+    @staticmethod
+    def _parse_override_levels(name: str) -> list[str]:
+        """The levels of the variable *name*, each letters, digits and underscores."""
+        levels = name[len(OVERRIDE_PREFIX) :].split(_SEPARATOR)
+        if not all(_LEVEL.fullmatch(level) for level in levels):
+            raise ConfigError(
+                f"{name} has an empty or malformed level; a level is letters, digits and "
+                "underscores, separated by '__'"
+            )
+        return levels
+
+    @staticmethod
+    def _walk_override_path(written: Any, name: str, levels: list[str]) -> tuple[list[str], Any]:
+        """The keys *levels* name in *written*, cased as declared, and the node they reach."""
+        node: Any = written
+        keys: list[str] = []
+        for level in levels:
+            if isinstance(node, str) and INTERPOLATION in node:
+                raise ConfigError(
+                    f"{name} reaches inside {'.'.join(keys)!r}, which is an interpolation; "
+                    "override the whole key in the files instead"
+                )
+            key = _declared(node, level)
+            keys.append(key)
+            node = node.get(key) if isinstance(node, dict) else None
+        return keys, node
+
+    @classmethod
+    def refuse_collisions(cls, overrides: Sequence[Self]) -> None:
+        """Refuse overrides that name the same key or a key and its ancestor."""
+        ordered = sorted(overrides, key=lambda override: override.key.casefold())
+        for first, second in zip(ordered, ordered[1:], strict=False):
+            folded, other_folded = first.key.casefold(), second.key.casefold()
+            if folded == other_folded or other_folded.startswith(f"{folded}."):
+                raise ConfigError(
+                    f"{first.name} and {second.name} set the same key or one inside the other"
+                )
+
+    @property
+    def sets_allowlist(self) -> bool:
+        """Whether the override targets the section that declares the allowlist."""
+        return self.key.split(".", 1)[0].casefold() == _ALLOWLIST_SECTION
+
+    @property
+    def layer(self) -> DictConfig:
+        """The dotlist layer holding this override's single literal leaf.
+
+        Raises:
+            ConfigError: When the value does not parse, holds an interpolation or sets a mapping.
+        """
+        from omegaconf import OmegaConf
+
+        try:
+            layer = OmegaConf.from_dotlist([f"{self.key}={self.value}"])
+            written = OmegaConf.to_container(layer, resolve=False)
+        except Exception:
+            raise ConfigError(f"{self.name} does not parse as a value for {self.key!r}") from None
+        if any(INTERPOLATION in text for _, text in config_strings(written)):
+            raise ConfigError(f"{self.name} holds an interpolation; override values are literals")
+        leaf: Any = written
+        for level in self.key.split("."):
+            leaf = leaf[level]
+        if _holds_mapping(leaf):
+            raise ConfigError(f"{self.name} is or holds a mapping; an override sets one leaf value")
+        return layer
+
+    def refuse_import(self, environment: Environment) -> None:
+        """Refuse a job service import reference in a deployed environment."""
+        layer = self.layer
+        from omegaconf import OmegaConf
+
+        parsed = config_strings(OmegaConf.to_container(layer, resolve=False))
+        if self.key.casefold() == "app.job_service" and any(":" in text for _, text in parsed):
+            raise ConfigError(
+                f"{self.name} sets {self.key!r} to a module:Class reference, which is refused in "
+                f"{str(environment)!r}: set it in the reviewed configuration files"
+            )
+
+    def merge_into(self, config: DictConfig) -> DictConfig:
+        """Merge this override into the configuration."""
+        from omegaconf import OmegaConf
+        from omegaconf.errors import OmegaConfBaseException
+
+        layer = self.layer
+        try:
+            merged: Any = OmegaConf.merge(config, layer)
+        except OmegaConfBaseException:
+            raise ConfigError(f"{self.name} does not merge into {self.key!r}") from None
+        result: DictConfig = merged
+        return result
 
 
-def _require_no_import(name: str, key: str, layer: Any, environment: Environment) -> None:
-    from omegaconf import OmegaConf
+@dataclass(frozen=True, slots=True)
+class _Allowlist:
+    """The keys environment variables may set in a deployed environment."""
 
-    parsed = config_strings(OmegaConf.to_container(layer, resolve=False))
-    if key.casefold() == "app.job_service" and any(":" in text for _, text in parsed):
+    entries: tuple[str, ...]
+
+    @classmethod
+    def declared_in(cls, written: Any) -> Self:
+        """Validate the written allowlist and extend the built-in operational keys."""
+        section = written.get(_ALLOWLIST_SECTION) if isinstance(written, dict) else None
+        entries = section.get(_ALLOWLIST_FIELD, []) if isinstance(section, dict) else []
+        valid = isinstance(entries, list) and all(
+            isinstance(entry, str) and _ENTRY.fullmatch(entry) for entry in entries
+        )
+        if not valid:
+            raise ConfigError(
+                f"{_ALLOWLIST_KEY} must be a literal list of dotted keys, "
+                "'*' standing for one level"
+            )
+        for entry in entries:
+            cls._refuse_protected(entry)
+        return cls((*OVERRIDABLE, *entries))
+
+    @staticmethod
+    def _refuse_protected(entry: str) -> None:
+        """Refuse an entry with ``*`` first, or one that can match a key under a protected one."""
+        levels = entry.casefold().split(".")
+        opens_protected = any(
+            len(levels) >= len(protected)
+            and all(
+                part == "*" or level in ("*", part)
+                for level, part in zip(levels, protected, strict=False)
+            )
+            for protected in _PROTECTED
+        )
+        if levels[0] == "*" or opens_protected:
+            raise ConfigError(
+                f"{_ALLOWLIST_KEY} entry {entry!r} opens a key no override may set: '*' as the "
+                "first level, checks, config, stores.settings.cursors, aws, sqs.queues, "
+                "lambda.functions.*.trigger, lambda.handler or app.packages"
+            )
+
+    def require(self, override: _VariableOverride, environment: Environment) -> None:
+        """Refuse an override absent from the effective allowlist."""
+        levels = override.key.casefold().split(".")
+        shared = levels[: len(_SHARED_STORE_SETTINGS)] == list(_SHARED_STORE_SETTINGS)
+        for entry in self.entries:
+            parts = entry.casefold().split(".")
+            if len(parts) == len(levels) and all(
+                part in ("*", level) for part, level in zip(parts, levels, strict=True)
+            ):
+                if shared and parts[1] == "*":
+                    continue
+                return
+        reason = (
+            f"; {ConfigSection.STORES_SETTINGS} holds the settings every store shares and is no "
+            "store, so no 'stores.*' entry opens it"
+            if shared
+            else ""
+        )
         raise ConfigError(
-            f"{name} sets {key!r} to a module:Class reference, which is refused in "
-            f"{str(environment)!r}: set it in the reviewed configuration files"
+            f"{override.name} sets {override.key!r}, which is not overridable in "
+            f"{str(environment)!r}: loom allows its operational keys and those listed under "
+            f"{_ALLOWLIST_KEY} in the "
+            f"reviewed configuration files{reason}"
         )
 
 
@@ -243,129 +393,6 @@ def _holds_mapping(node: Any) -> bool:
     return isinstance(node, list) and any(_holds_mapping(item) for item in node)
 
 
-def _merged(config: Any, name: str, key: str, layer: Any) -> Any:
-    from omegaconf import OmegaConf
-    from omegaconf.errors import OmegaConfBaseException
-
-    try:
-        return OmegaConf.merge(config, layer)
-    except OmegaConfBaseException:
-        raise ConfigError(f"{name} does not merge into {key!r}") from None
-
-
-def _refuse_collisions(keys: Mapping[str, str]) -> None:
-    ordered = sorted(keys.items(), key=lambda item: item[1].casefold())
-    for (first, key), (second, other) in zip(ordered, ordered[1:], strict=False):
-        folded, other_folded = key.casefold(), other.casefold()
-        if folded == other_folded or other_folded.startswith(f"{folded}."):
-            raise ConfigError(f"{first} and {second} set the same key or one inside the other")
-
-
-def _leaf_key(written: Any, name: str) -> str:
-    keys, node = _walk_override_path(written, name, _parse_override_levels(name))
-    section = keys[0]
-    if section not in _KNOWN_SECTIONS and not (isinstance(written, dict) and section in written):
-        raise ConfigError(
-            f"{name} names no known configuration section {section!r}; "
-            "check the variable for a typo"
-        )
-    key = ".".join(keys)
-    if _holds_mapping(node):
-        raise ConfigError(
-            f"{name} targets {key!r}, which the files declare as a structure; an override "
-            "sets one leaf value"
-        )
-    return key
-
-
-def _parse_override_levels(name: str) -> list[str]:
-    """The levels of the variable *name*, each letters, digits and underscores."""
-    levels = name[len(OVERRIDE_PREFIX) :].split(_SEPARATOR)
-    if not all(_LEVEL.fullmatch(level) for level in levels):
-        raise ConfigError(
-            f"{name} has an empty or malformed level; a level is letters, digits and "
-            "underscores, separated by '__'"
-        )
-    return levels
-
-
-def _walk_override_path(written: Any, name: str, levels: list[str]) -> tuple[list[str], Any]:
-    """The keys *levels* name in *written*, cased as declared, and the node they reach."""
-    node: Any = written
-    keys: list[str] = []
-    for level in levels:
-        if isinstance(node, str) and INTERPOLATION in node:
-            raise ConfigError(
-                f"{name} reaches inside {'.'.join(keys)!r}, which is an interpolation; "
-                "override the whole key in the files instead"
-            )
-        key = _declared(node, level)
-        keys.append(key)
-        node = node.get(key) if isinstance(node, dict) else None
-    return keys, node
-
-
-def _declared_allowlist(written: Any) -> tuple[str, ...]:
-    """Return ``config.overridable`` as the files declare it, a literal list of dotted keys."""
-    section = written.get(_ALLOWLIST_SECTION) if isinstance(written, dict) else None
-    entries = section.get(_ALLOWLIST_FIELD, []) if isinstance(section, dict) else []
-    valid = isinstance(entries, list) and all(
-        isinstance(entry, str) and _ENTRY.fullmatch(entry) for entry in entries
-    )
-    if not valid:
-        raise ConfigError(
-            f"{_ALLOWLIST_KEY} must be a literal list of dotted keys, '*' standing for one level"
-        )
-    for entry in entries:
-        _refuse_protected(entry)
-    return tuple(entries)
-
-
-def _refuse_protected(entry: str) -> None:
-    """Refuse an entry with ``*`` first, or one that can match a key under a protected one."""
-    levels = entry.casefold().split(".")
-    opens_protected = any(
-        len(levels) >= len(protected)
-        and all(
-            part == "*" or level in ("*", part)
-            for level, part in zip(levels, protected, strict=False)
-        )
-        for protected in _PROTECTED
-    )
-    if levels[0] == "*" or opens_protected:
-        raise ConfigError(
-            f"{_ALLOWLIST_KEY} entry {entry!r} opens a key no override may set: '*' as the "
-            "first level, checks, config, stores.settings.cursors, aws, sqs.queues, "
-            "lambda.functions.*.trigger, lambda.handler or app.packages"
-        )
-
-
-def _require_allowlisted(
-    name: str, key: str, allowlist: Sequence[str], environment: Environment
-) -> None:
-    levels = key.casefold().split(".")
-    shared = levels[: len(_SHARED_STORE_SETTINGS)] == list(_SHARED_STORE_SETTINGS)
-    for entry in allowlist:
-        parts = entry.casefold().split(".")
-        if len(parts) == len(levels) and all(
-            part in ("*", level) for part, level in zip(parts, levels, strict=True)
-        ):
-            if shared and parts[1] == "*":
-                continue
-            return
-    reason = (
-        f"; {ConfigSection.STORES_SETTINGS} holds the settings every store shares and is no "
-        "store, so no 'stores.*' entry opens it"
-        if shared
-        else ""
-    )
-    raise ConfigError(
-        f"{name} sets {key!r}, which is not overridable in {str(environment)!r}: loom "
-        f"allows its operational keys and those listed under {_ALLOWLIST_KEY} in the "
-        f"reviewed configuration files{reason}"
-    )
-
-
 def _declared(node: Any, level: str) -> str:
     if isinstance(node, dict):
         for key in node:
@@ -374,4 +401,4 @@ def _declared(node: Any, level: str) -> str:
     return level.lower()
 
 
-__all__ = ["OVERRIDABLE", "load_application_config"]
+__all__ = ["OVERRIDABLE", "ApplicationOverrides"]

@@ -129,7 +129,7 @@ class TestPrivateRouteLock:
 
         assert [credentials.path for credentials in authenticator.seen] == [LOCKED_PATH]
 
-    async def test_concurrent_callers_never_cross(
+    async def test_callers_in_concurrent_requests_never_cross(
         self, locked_route_app: LockedRouteApp, asgi_client: AsgiClient
     ) -> None:
         """Two requests in flight must each keep their own identity."""

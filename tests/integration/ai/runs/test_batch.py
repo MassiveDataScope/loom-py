@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from loom.ai.etl._batch import Batch
 from loom.ai.etl._ledger import SpendLedger
-from loom.core.execution import current_execution
+from loom.core.execution import ExecutionContext
 from loom.core.identity import Identity
 
 from .doubles import AGENT, AcmeActingEngine, MakeRuntime
@@ -31,4 +31,4 @@ class TestAnEtlBatch:
         assert [outcome.error for outcome in outcomes] == [None, None, None]
         assert engine.acting == [Identity(subject=f"etl:{AGENT}")] * 6
         assert engine.in_execution == [True] * 6
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None

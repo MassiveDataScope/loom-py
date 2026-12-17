@@ -48,6 +48,4 @@ Interoperability
 
    loom.ai.a2a
    loom.http.fastapi.agents.endpoints
-   loom.http.fastapi.agents.response
-   loom.http.fastapi.agents.streaming
    loom.http.fastapi.a2a.server

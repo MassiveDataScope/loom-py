@@ -16,7 +16,7 @@ from loom.core.engine.events import AbandonReason, EventKind
 from loom.core.errors import JobFailedError, JobTimeoutError
 from loom.core.job.callback import JobCallback
 from loom.core.job.config import JobShutdown, ShutdownMode
-from loom.core.job.context import clear_pending_dispatches, flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.delivery import JobDelivery
 from loom.core.job.event import JobEvent
 from loom.core.job.job import Job
@@ -109,7 +109,7 @@ def _forget_runs() -> Iterator[None]:
     Counted.runs.clear()
     Notify.failures.clear()
     yield
-    clear_pending_dispatches()
+    pending_dispatches.clear()
 
 
 class TestCountdown:
@@ -117,7 +117,7 @@ class TestCountdown:
         acme = Acme()
         handle = acme.service.dispatch_after_commit(SucceedingJob, countdown=60)
 
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await acme.timer.advance(59)
         assert acme.runs == []
         await acme.timer.advance(1)

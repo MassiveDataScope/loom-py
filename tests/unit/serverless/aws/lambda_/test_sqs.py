@@ -19,7 +19,7 @@ from loom.core.discovery.base import AppComponents
 from loom.core.discovery.scanner import PackageScanner
 from loom.core.errors import PostCommitError
 from loom.core.errors.summary import ErrorSummary
-from loom.core.identity import ANONYMOUS, current_identity
+from loom.core.identity import ANONYMOUS, IdentityContext
 from loom.core.job.event import JobEvent
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
@@ -169,7 +169,7 @@ class TestSQSHandler:
             ("b", "bob", "trace-b"),
             ("c", "", None),
         ]
-        assert current_identity() is ANONYMOUS
+        assert IdentityContext.current().effective is ANONYMOUS
         assert get_trace_id() is None
 
     def test_fifty_warm_invocations_open_once_on_one_loop(
@@ -341,7 +341,7 @@ print([name for name in loaded if name in sys.modules])
     ) -> None:
         records = [record("1", "fail", identity={"subject": "alice"}, trace_id="child")]
         handler({"Records": records}, None)
-        assert current_identity() is ANONYMOUS
+        assert IdentityContext.current().effective is ANONYMOUS
         assert get_trace_id() is None
 
     def test_outer_trace_survives_batch(

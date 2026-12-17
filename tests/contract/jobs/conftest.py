@@ -21,12 +21,12 @@ import pytest
 from celery import Celery  # type: ignore[import-untyped]
 from celery.exceptions import Retry  # type: ignore[import-untyped]
 
-from loom.celery.runner import _CeleryProcessBridge, _make_job_task
+from loom.celery.runner import _CeleryProcessBridge
 from loom.celery.service import CeleryJobTransport
 from loom.connections.aws import AwsClients
 from loom.core.identity import Delegation
 from loom.core.job.config import JobSettings
-from loom.core.job.context import clear_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.delivery import JobDelivery
 from loom.core.job.envelope import TASK_JOB_PREFIX, JobEnvelope
 from loom.core.job.job import Job
@@ -50,6 +50,7 @@ from loom.jobs.aws.queue import (
 )
 from loom.jobs.aws.settlement import SQSJobSettlement
 from loom.jobs.aws.sqs import SQSConfig, SQSJobTransport
+from loom.testing import make
 from loom.testing.jobs import DispatchedJob, JobTestData, ManualTimer, RecordingJobTransport
 from tests.helpers.aws import ACCOUNT
 from tests.helpers.aws_island import FakeAwsIsland
@@ -217,7 +218,7 @@ class CeleryDriver:
 
     def __init__(self, kernel: JobKernel) -> None:
         self._kernel = kernel
-        self._runtime = _CeleryProcessBridge()
+        self._runtime = make(_CeleryProcessBridge)
         self._runtime.initialize()
         self._app = Celery(broker="memory://", backend="cache+memory://")
 
@@ -232,14 +233,7 @@ class CeleryDriver:
         postponements: int = 0,
     ) -> Settlement:
         self._kernel.factory.register(job_type)
-        task = _make_job_task(
-            self._app,
-            job_type,
-            self._kernel.factory,
-            self._kernel.executor,
-            self._runtime,
-            settings=JobSettings(),
-        )
+        task = self._kernel.worker_tasks(self._app, self._runtime).register_job(job_type)
         return await asyncio.to_thread(self._run, task, attempt, postponements)
 
     @staticmethod
@@ -439,4 +433,4 @@ def wire(request: pytest.FixtureRequest) -> Wire:
 @pytest.fixture(autouse=True)
 def _no_leftover_dispatches() -> Iterator[None]:
     yield
-    clear_pending_dispatches()
+    pending_dispatches.clear()

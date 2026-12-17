@@ -14,7 +14,7 @@ from collections.abc import Callable, Mapping
 
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
-from loom.core.identity import current_identity
+from loom.core.identity import IdentityContext
 
 ScopeSource = Callable[[], object | None]
 
@@ -82,8 +82,8 @@ def _source(scope: str, binding: str, *, path: str) -> ScopeSource:
 
 
 def _subject() -> str | None:
-    return current_identity().subject or None
+    return IdentityContext.current().effective.subject or None
 
 
 def _attribute(name: str) -> object | None:
-    return current_identity().attribute(name)
+    return IdentityContext.current().effective.attribute(name)

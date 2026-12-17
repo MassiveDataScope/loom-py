@@ -19,7 +19,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from loom.core.cache import CacheConfig, CachedRepository
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.model import BaseModel
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.database import PoolConfig
@@ -34,7 +34,7 @@ from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWor
 from loom.testing import make
 from tests.helpers.jobs import JobKernel
 from tests.helpers.persistence import open_session_manager_at
-from tests.integration.rls.conftest import U1, NotesProduct
+from tests.integration.rls.conftest import U1, NotesPolicy
 from tests.integration.rls.conftest import pg_admin_uri_b as pg_admin_uri_b
 from tests.unit.core.cache._doubles import CountingCacheStore
 
@@ -210,11 +210,8 @@ async def projected_entry(
 
 @pytest.fixture
 def notes_identity() -> Iterator[None]:
-    token = set_identity(make(Identity, subject=U1))
-    try:
+    with IdentityContext.as_transport_caller(make(Identity, subject=U1)):
         yield
-    finally:
-        reset_identity(token)
 
 
 @pytest.fixture
@@ -256,7 +253,7 @@ async def restricted_notes(
                     manager, RestrictedNote, cursor_codec=CursorCodec.disabled()
                 )
                 sink = ScopedElevationSink(
-                    {AUDIT: SQLAlchemyStoreElevation(manager)}, make(NotesProduct)
+                    {AUDIT: SQLAlchemyStoreElevation(manager)}, make(NotesPolicy)
                 )
                 yield repository, probe, role, sink
         finally:

@@ -9,6 +9,7 @@ from typing import Any
 import msgspec
 import pytest
 
+import loom.core.config as config_api
 from loom.core.config.errors import ConfigError
 from loom.core.config.loader import load_config, section
 
@@ -36,6 +37,11 @@ class AppSettings:
 # ---------------------------------------------------------------------------
 # load_config — single file
 # ---------------------------------------------------------------------------
+
+
+class TestConfigExports:
+    def test_internal_loader_is_absent_from_the_package(self) -> None:
+        assert not hasattr(config_api, "load_config")
 
 
 class TestLoadConfigFiles:

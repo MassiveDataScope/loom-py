@@ -2,7 +2,7 @@
 
 :meth:`~CeleryJobTransport.send_after_commit` enqueues a sync callable on the
 post-commit channel of the current execution (:mod:`loom.core.engine.post_commit`,
-through :func:`~loom.core.job.context.add_pending_publish`).  No broker call is
+through :meth:`~loom.core.job.context.PendingDispatches.enqueue_publish`).  No broker call is
 made there; the ``send_task`` runs when the executor drains the channel after the
 Unit of Work has closed, or at the end of an execution without one.
 :meth:`~CeleryJobTransport.send` publishes at once, off the event loop.
@@ -39,7 +39,7 @@ from loom.core.engine.execution_observer import NullExecutionObserver
 from loom.core.engine.post_commit import ActionSubject
 from loom.core.errors.summary import ErrorSummary
 from loom.core.job.callback import CallbackOutcome
-from loom.core.job.context import add_pending_publish
+from loom.core.job.context import pending_dispatches
 from loom.core.job.dispatch import JobDispatch
 from loom.core.job.handle import JobHandle
 from loom.core.log_names import LogField
@@ -186,7 +186,7 @@ class CeleryJobTransport:
     def send_after_commit(self, dispatch: JobDispatch) -> JobHandle[Any]:
         """Queue the broker send for the successful post-commit flush."""
         pending, handle = self._build_pending(dispatch)
-        add_pending_publish(pending)
+        pending_dispatches.enqueue_publish(pending)
         return handle
 
     async def send(self, dispatch: JobDispatch) -> JobHandle[Any]:

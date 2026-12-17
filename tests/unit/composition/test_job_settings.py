@@ -14,7 +14,7 @@ import pytest
 
 from loom.composition import Application
 from loom.core.config import ConfigError
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.event import JobEvent, JobKey
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
@@ -48,19 +48,6 @@ def _compose(
     return project.compose(JobsAdapter(_ReportJob))
 
 
-async def _sent(application: Application) -> dict[str, Any] | None:
-    """The routing the broker got when *application* dispatched the job; ``None`` if not sent."""
-    broker = CeleryBroker(["default", "reports"])
-    service = application.kernel.container.resolve(JobService)
-    service.dispatch_after_commit(_ReportJob)
-    await flush_pending_dispatches()
-    sent = broker.sent()
-    if not sent:
-        return None
-    (message,) = sent
-    return {key: getattr(message, key) for key in _DECLARED}
-
-
 def _in_order(configured_first: bool) -> list[tuple[str, dict[str, Any] | None]]:
     order: list[tuple[str, dict[str, Any] | None]] = [
         ("configured", {"_ReportJob": _CONFIGURED}),
@@ -75,6 +62,19 @@ _ORDERS = pytest.mark.parametrize(
 
 
 class TestJobSettings:
+    @staticmethod
+    async def _sent(application: Application) -> dict[str, Any] | None:
+        """Return the broker's routing for the job, or ``None`` if it was never sent."""
+        broker = CeleryBroker(["default", "reports"])
+        service = application.kernel.container.resolve(JobService)
+        service.dispatch_after_commit(_ReportJob)
+        await pending_dispatches.flush()
+        sent = broker.sent()
+        if not sent:
+            return None
+        (message,) = sent
+        return {key: getattr(message, key) for key in _DECLARED}
+
     @_ORDERS
     async def test_each_application_dispatches_with_its_own_job_section(
         self, tmp_path: Path, configured_first: bool
@@ -82,7 +82,7 @@ class TestJobSettings:
         order = _in_order(configured_first)
         applications = {name: _compose(tmp_path, name, jobs) for name, jobs in order}
 
-        sent = {name: await _sent(application) for name, application in applications.items()}
+        sent = {name: await self._sent(application) for name, application in applications.items()}
 
         assert sent == {
             "configured": {
@@ -110,7 +110,7 @@ class TestJobSettings:
             for name, jobs in _in_order(configured_first)
         }
 
-        sent = {name: await _sent(application) for name, application in applications.items()}
+        sent = {name: await self._sent(application) for name, application in applications.items()}
 
         assert sent["plain"] is None
         assert sent["configured"] is not None

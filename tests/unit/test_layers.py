@@ -292,6 +292,7 @@ class TestFrameworkImporters:
             ),
             pytest.param(("fasta2a",), "loom.http.fastapi.a2a", [], id="fasta2a"),
         ],
+        ids=["fastapi", "fasta2a"],
     )
     def test_outside_its_adapter_only_the_named_modules_import_a_framework(
         self, frameworks: tuple[str, ...], adapter: str, named: list[str]
@@ -360,12 +361,10 @@ class TestImportByName:
 _IDENTITY, _IDENTITY_CONTEXT = "loom.core.identity", "loom.core.identity.context"
 _EXECUTION = "loom.core.execution.context"
 _WRITERS: dict[str, tuple[str, ...]] = {
-    "set_identity": (
+    "as_transport_caller": (
         _IDENTITY,
         _IDENTITY_CONTEXT,
         "loom.http.auth.middleware",
-        "loom.core.job.envelope",
-        "loom.jobs.inline.transport",
     ),
     "pinned_for": (_IDENTITY_CONTEXT, _EXECUTION),
     "enter": (
@@ -373,7 +372,7 @@ _WRITERS: dict[str, tuple[str, ...]] = {
         _EXECUTION,
         "loom.core.engine.executor",
     ),
-    "configure_delegation": (
+    "limit_delegation_to": (
         _IDENTITY,
         _IDENTITY_CONTEXT,
         "loom.composition.phases",
@@ -419,28 +418,22 @@ class TestIdentityWriters:
     @pytest.mark.parametrize(
         "source",
         [
-            "set_identity(a)",
-            "identity.set_identity(a)",
-            "install = set_identity",
-            "install = identity.set_identity",
-            "from loom.core.identity import set_identity as install",
-            "from loom.core.identity.context import set_identity",
+            "with IdentityContext.as_transport_caller(a): pass",
+            "with identity.IdentityContext.as_transport_caller(a): pass",
+            "install = IdentityContext.as_transport_caller",
         ],
         ids=[
-            "plain-call",
-            "qualified-call",
-            "name-load",
+            "class-method",
+            "qualified-class-method",
             "attribute-load",
-            "aliased-import",
-            "module-import",
         ],
     )
     def test_the_check_sees_every_way_to_reach_a_writer(self, source: str) -> None:
-        assert "set_identity" in _read_names(ast.parse(source))
+        assert "as_transport_caller" in _read_names(ast.parse(source))
 
-    def test_the_check_ignores_the_reset(self) -> None:
-        assert "set_identity" not in _read_names(
-            ast.parse("reset_identity(t)\nfrom x import reset_identity")
+    def test_the_check_allows_reading_the_context(self) -> None:
+        assert "as_transport_caller" not in _read_names(
+            ast.parse("from loom.core.identity import IdentityContext\nIdentityContext.current()")
         )
 
 

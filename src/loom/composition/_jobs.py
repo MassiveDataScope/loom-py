@@ -67,140 +67,148 @@ class JobTransportContext:
 _Built = tuple[JobTransport, tuple[Resource, ...]]
 
 
-def _celery_config(ctx: ConfigContext) -> CeleryConfig:
-    try:
-        from loom.celery.config import CeleryConfig
-    except ImportError as exc:
-        raise JobTransportError(
-            "jobs are routed to celery, but the loom[celery] extra is not installed"
-        ) from exc
-    return ctx.section(ConfigSection.CELERY, CeleryConfig)
+@dataclass(frozen=True, slots=True)
+class JobTransports:
+    """Builds the transports one application's job service sends through."""
 
+    context: JobTransportContext
 
-def _celery_transport(context: JobTransportContext, celery_cfg: CeleryConfig) -> _Built:
-    from loom.celery.config import create_celery_app
-    from loom.celery.service import CeleryJobTransport
+    def build(
+        self, name: str | None
+    ) -> tuple[JobTransport, Mapping[str, JobTransport], tuple[Resource, ...]]:
+        """Build the default transport, routes by queue, and resources to close."""
+        if name is None:
+            transport, resources = self._implicit()
+            return transport, {}, resources
+        return self._routed(name)
 
-    try:
-        app = create_celery_app(celery_cfg)
-    except ValueError as exc:
-        raise JobTransportError(f"the celery section is invalid: {exc}") from exc
-    service = CeleryJobTransport(
-        app,
-        execution_observer=context.execution_observer,
-        observability=context.observability,
-    )
-    closer = Resource(
-        kind=ResourceKind.CELERY,
-        name="jobs",
-        manager=closing(lambda: asyncio.to_thread(service.close)),
-    )
-    return service, (closer,)
+    def _celery_config(self) -> CeleryConfig:
+        try:
+            from loom.celery.config import CeleryConfig
+        except ImportError as exc:
+            raise JobTransportError(
+                "jobs are routed to celery, but the loom[celery] extra is not installed"
+            ) from exc
+        return self.context.config.section(ConfigSection.CELERY, CeleryConfig)
 
+    def _celery_over(self, celery_cfg: CeleryConfig) -> _Built:
+        from loom.celery.service import CeleryJobTransport
 
-def _inline(context: JobTransportContext) -> _Built:
-    timer = context.timer
-    can_wait = timer is not None or context.can_wait_in_process
-    if timer is None:
-        timer = AsyncioJobTimer(
-            context.settings.shutdown, execution_observer=context.execution_observer
+        try:
+            app = celery_cfg.create_app()
+        except ValueError as exc:
+            raise JobTransportError(f"the celery section is invalid: {exc}") from exc
+        service = CeleryJobTransport(
+            app,
+            execution_observer=self.context.execution_observer,
+            observability=self.context.observability,
         )
-        if can_wait and not context.settings.shutdown.is_waiting:
-            _log.warning(CompositionEvent.INLINE_JOBS_HELD_IN_MEMORY)
-    service = InlineJobTransport(
-        context.factory,
-        context.executor,
-        timer=timer,
-        can_wait_in_process=can_wait,
-        execution_observer=context.execution_observer,
-    )
-    resources = (Resource(kind=ResourceKind.TIMER, name="jobs", manager=closing(timer.close)),)
-    if context.jobs:
-        policies = context.settings.describe_retries(service.redelivery, context.jobs)
-        _log.info(JobEvent.RETRY_POLICIES_DESCRIBED, extra={JobKey.RETRY_POLICIES: policies})
-    return service, resources
-
-
-def _celery(context: JobTransportContext) -> _Built:
-    return _celery_transport(context, _celery_config(context.config))
-
-
-def _sqs(context: JobTransportContext) -> _Built:
-    from loom.jobs.aws.sqs import build_transport
-
-    try:
-        return build_transport(context), ()
-    except MissingExtraError as exc:
-        raise JobTransportError(
-            "app.job_service is sqs, but the loom[aws] extra is not installed"
-        ) from exc
-
-
-_BUILTIN_JOB_TRANSPORTS: Final[Mapping[str, Callable[[JobTransportContext], _Built]]] = {
-    "inline": _inline,
-    "celery": _celery,
-    "sqs": _sqs,
-}
-"""Each built-in transport by name; its section is the one named alike."""
-
-
-def _transport(name: str, context: JobTransportContext) -> _Built:
-    builtin = _BUILTIN_JOB_TRANSPORTS.get(name)
-    if builtin is not None:
-        return builtin(context)
-    if ":" not in name:
-        raise JobTransportError(
-            f"app.job_service {name!r} names no job transport: use "
-            f"{', '.join(_BUILTIN_JOB_TRANSPORTS)} or a module:Class reference"
+        closer = Resource(
+            kind=ResourceKind.CELERY,
+            name="jobs",
+            manager=closing(lambda: asyncio.to_thread(service.close)),
         )
-    transport_type = cast(Callable[[JobTransportContext], JobTransport], import_symbol(name))
-    return transport_type(context), ()
+        return service, (closer,)
 
-
-def _routed(
-    context: JobTransportContext, default: str
-) -> tuple[JobTransport, Mapping[str, JobTransport], tuple[Resource, ...]]:
-    """Build the default transport and routes for the configured Celery queues."""
-    if default == "celery" or not context.config.has("celery.queues"):
-        transport, resources = _transport(default, context)
-        return transport, {}, resources
-    celery_cfg = _celery_config(context.config)
-    queues = [queue for queue in celery_cfg.queues if queue != celery_cfg.task_default_queue]
-    served = tuple(
-        job for job in context.jobs if context.settings.options_for(job).queue not in queues
-    )
-    transport, resources = _transport(default, replace(context, jobs=served))
-    if not queues:
-        return transport, {}, resources
-    celery, closers = _celery_transport(context, celery_cfg)
-    return transport, dict.fromkeys(queues, celery), (*resources, *closers)
-
-
-def _implicit(context: JobTransportContext) -> _Built:
-    """Today's rule without ``app.job_service``: Celery when configured and installed."""
-    ctx = context.config
-    configured = ctx.has(ConfigSection.CELERY)
-    installed = configured or importlib.util.find_spec("celery") is not None
-    if installed:
-        warnings.warn(
-            "app.job_service is not set: the job service follows the celery section. "
-            "Set app.job_service to inline or celery; the implicit choice is deprecated.",
-            DeprecationWarning,
-            stacklevel=3,
+    def _inline(self) -> _Built:
+        context = self.context
+        timer = context.timer
+        can_wait = timer is not None or context.can_wait_in_process
+        if timer is None:
+            timer = AsyncioJobTimer(
+                context.settings.shutdown, execution_observer=context.execution_observer
+            )
+            if can_wait and not context.settings.shutdown.is_waiting:
+                _log.warning(CompositionEvent.INLINE_JOBS_HELD_IN_MEMORY)
+        service = InlineJobTransport(
+            context.factory,
+            context.executor,
+            timer=timer,
+            can_wait_in_process=can_wait,
+            execution_observer=context.execution_observer,
         )
-    if not configured:
+        resources = (Resource(kind=ResourceKind.TIMER, name="jobs", manager=closing(timer.close)),)
+        if context.jobs:
+            policies = context.settings.describe_retries(service.redelivery, context.jobs)
+            _log.info(JobEvent.RETRY_POLICIES_DESCRIBED, extra={JobKey.RETRY_POLICIES: policies})
+        return service, resources
+
+    def _celery(self) -> _Built:
+        return self._celery_over(self._celery_config())
+
+    def _sqs(self) -> _Built:
+        from loom.jobs.aws.sqs import build_transport
+
+        try:
+            return build_transport(self.context), ()
+        except MissingExtraError as exc:
+            raise JobTransportError(
+                "app.job_service is sqs, but the loom[aws] extra is not installed"
+            ) from exc
+
+    def _named(self, name: str) -> _Built:
+        builtin = _BUILTIN_JOB_TRANSPORTS.get(name)
+        if builtin is not None:
+            return builtin(self)
+        if ":" not in name:
+            raise JobTransportError(
+                f"app.job_service {name!r} names no job transport: use "
+                f"{', '.join(_BUILTIN_JOB_TRANSPORTS)} or a module:Class reference"
+            )
+        transport_type = cast(Callable[[JobTransportContext], JobTransport], import_symbol(name))
+        return transport_type(self.context), ()
+
+    def _routed(
+        self, default: str
+    ) -> tuple[JobTransport, Mapping[str, JobTransport], tuple[Resource, ...]]:
+        """Build the default transport and routes for the configured Celery queues."""
+        context = self.context
+        if default == "celery" or not context.config.has("celery.queues"):
+            transport, resources = self._named(default)
+            return transport, {}, resources
+        celery_cfg = self._celery_config()
+        queues = [queue for queue in celery_cfg.queues if queue != celery_cfg.task_default_queue]
+        served = tuple(
+            job for job in context.jobs if context.settings.options_for(job).queue not in queues
+        )
+        transport, resources = JobTransports(replace(context, jobs=served))._named(default)
+        if not queues:
+            return transport, {}, resources
+        celery, closers = self._celery_over(celery_cfg)
+        return transport, dict.fromkeys(queues, celery), (*resources, *closers)
+
+    def _implicit(self) -> _Built:
+        """Today's rule without ``app.job_service``: Celery when configured and installed."""
+        configured = self.context.config.has(ConfigSection.CELERY)
+        installed = configured or importlib.util.find_spec("celery") is not None
         if installed:
             warnings.warn(
-                "Celery config section is missing — falling back to InlineJobTransport. "
-                "Add a 'celery' section to your config to suppress this.",
-                stacklevel=3,
+                "app.job_service is not set: the job service follows the celery section. "
+                "Set app.job_service to inline or celery; the implicit choice is deprecated.",
+                DeprecationWarning,
+                stacklevel=4,
             )
-        return _inline(context)
-    try:
-        celery_cfg = _celery_config(ctx)
-    except JobTransportError:
-        return _inline(context)
-    return _celery_transport(context, celery_cfg)
+        if not configured:
+            if installed:
+                warnings.warn(
+                    "Celery config section is missing — falling back to InlineJobTransport. "
+                    "Add a 'celery' section to your config to suppress this.",
+                    stacklevel=4,
+                )
+            return self._inline()
+        try:
+            celery_cfg = self._celery_config()
+        except JobTransportError:
+            return self._inline()
+        return self._celery_over(celery_cfg)
+
+
+_BUILTIN_JOB_TRANSPORTS: Final[Mapping[str, Callable[[JobTransports], _Built]]] = {
+    "inline": JobTransports._inline,
+    "celery": JobTransports._celery,
+    "sqs": JobTransports._sqs,
+}
+"""Each built-in transport by name; its section is the one named alike."""
 
 
 def configure_job_service(
@@ -267,11 +275,7 @@ def configure_job_service(
         else None,
         can_wait_in_process=can_wait_in_process,
     )
-    if transport is None:
-        default, resources = _implicit(context)
-        routes: Mapping[str, JobTransport] = {}
-    else:
-        default, routes, resources = _routed(context, transport)
+    default, routes, resources = JobTransports(context).build(transport)
     service = JobService(
         default,
         factory=context.factory,

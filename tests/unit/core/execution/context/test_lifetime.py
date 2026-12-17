@@ -23,18 +23,9 @@ from loom.core.execution import (
     ExecutionRequired,
     ExecutionScope,
     NoExecution,
-    current_execution,
-    execution_ended,
-    execution_identity,
-    per_execution,
 )
 from loom.core.execution.context import ExecutionContextEvent, ExecutionContextKey
-from loom.core.identity import (
-    Identity,
-    IdentityFixed,
-    current_caller,
-    set_identity,
-)
+from loom.core.identity import Identity, IdentityContext, IdentityFixed
 from loom.core.identity.context import IdentityEvent, IdentityKey
 from loom.core.log_names import LogField
 from tests.helpers.loggers import CapturedLog, user_hash
@@ -45,7 +36,7 @@ Outliving = Callable[..., Awaitable["asyncio.Task[object]"]]
 
 class TestATaskOutlivingItsExecution:
     async def test_keeps_acting_as_the_caller(self, outliving: Outliving) -> None:
-        task = await outliving(execution_identity)
+        task = await outliving(ExecutionContext.identity)
 
         assert await task is ACME_ALICE
 
@@ -56,7 +47,7 @@ class TestATaskOutlivingItsExecution:
 
         def late() -> object:
             past_the_window()
-            return execution_identity()
+            return ExecutionContext.identity()
 
         task = await outliving(late)
 
@@ -64,23 +55,27 @@ class TestATaskOutlivingItsExecution:
             await task
 
     async def test_an_execution_with_no_caller_still_has_none(self, outliving: Outliving) -> None:
-        task = await outliving(execution_identity, identity=None)
+        task = await outliving(ExecutionContext.identity, identity=None)
 
         with pytest.raises(Unauthenticated):
             await task
 
     async def test_sees_no_execution_in_progress(self, outliving: Outliving) -> None:
-        task = await outliving(current_execution)
+        task = await outliving(ExecutionContext.find_current)
 
         assert await task is None
 
     async def test_knows_its_execution_ended(self, outliving: Outliving) -> None:
-        task = await outliving(execution_ended)
+        task = await outliving(ExecutionContext.has_ended)
 
         assert await task is True
 
     async def test_cannot_change_who_it_acts_as(self, outliving: Outliving) -> None:
-        task = await outliving(lambda: set_identity(ACME_BOB))
+        def switch_caller() -> None:
+            with IdentityContext.as_transport_caller(ACME_BOB):
+                pass
+
+        task = await outliving(switch_caller)
 
         with pytest.raises(IdentityFixed):
             await task
@@ -90,7 +85,7 @@ class TestATaskOutlivingItsExecution:
     ) -> None:
         def as_bob() -> Identity:
             with ExecutionScope(ACME_BOB):
-                return execution_identity()
+                return ExecutionContext.identity()
 
         task = await outliving(as_bob)
 
@@ -112,7 +107,7 @@ class TestATaskOutlivingItsExecution:
         def reopen() -> Identity:
             token = ExecutionContext.entered(ACME_ALICE)
             try:
-                return execution_identity()
+                return ExecutionContext.identity()
             finally:
                 token.close()
 
@@ -141,7 +136,7 @@ class TestATaskOutlivingItsExecution:
     async def test_a_per_execution_value_built_before_the_end_raises_execution_closed(
         self, outliving: Outliving
     ) -> None:
-        session = per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        session = ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
 
         task = await outliving(session, inside=session)
 
@@ -151,14 +146,16 @@ class TestATaskOutlivingItsExecution:
     async def test_a_per_execution_value_never_built_raises_execution_closed(
         self, outliving: Outliving
     ) -> None:
-        task = await outliving(per_execution(AcmePerExecutionValue, AcmePerExecutionValue))
+        task = await outliving(
+            ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        )
 
         with pytest.raises(ExecutionClosed):
             await task
 
     def test_a_context_kept_past_its_end_refuses_get_and_store(self) -> None:
         with ExecutionScope(ACME_ALICE):
-            context = current_execution()
+            context = ExecutionContext.find_current()
             assert context is not None
             context.store("acme-report", 0)
 
@@ -170,7 +167,9 @@ class TestATaskOutlivingItsExecution:
     async def test_the_error_names_the_supported_paths_for_background_work(
         self, outliving: Outliving
     ) -> None:
-        task = await outliving(per_execution(AcmePerExecutionValue, AcmePerExecutionValue))
+        task = await outliving(
+            ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        )
 
         with pytest.raises(ExecutionClosed) as caught:
             await task
@@ -182,7 +181,9 @@ class TestATaskOutlivingItsExecution:
     async def test_each_refused_read_logs_the_guidance_once_without_the_caller(
         self, outliving: Outliving, recorded: CapturedLog
     ) -> None:
-        task = await outliving(per_execution(AcmePerExecutionValue, AcmePerExecutionValue))
+        task = await outliving(
+            ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        )
 
         with pytest.raises(ExecutionClosed):
             await task
@@ -195,7 +196,9 @@ class TestATaskOutlivingItsExecution:
         assert ACME_ALICE.subject not in repr(recorded.events)
 
     async def test_execution_closed_is_an_execution_required(self, outliving: Outliving) -> None:
-        task = await outliving(per_execution(AcmePerExecutionValue, AcmePerExecutionValue))
+        task = await outliving(
+            ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        )
 
         with pytest.raises(ExecutionRequired):
             await task
@@ -209,7 +212,7 @@ class TestATaskOutlivingItsExecution:
         with ExecutionScope(ACME_ALICE):
             value = AcmePerExecutionValue()
             kept = weakref.ref(value)
-            context = current_execution()
+            context = ExecutionContext.find_current()
             assert context is not None
             context.store(AcmePerExecutionValue, value)
             task = asyncio.create_task(late())
@@ -224,11 +227,11 @@ class TestATaskOutlivingItsExecution:
         self,
     ) -> None:
         release = threading.Event()
-        session = per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        session = ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
 
         def late() -> object:
             release.wait(timeout=5)
-            identity = execution_identity()
+            identity = ExecutionContext.identity()
             try:
                 session()
             except ExecutionClosed:
@@ -245,15 +248,15 @@ class TestATaskOutlivingItsExecution:
 class TestWorkAwaitedInsideItsExecution:
     def test_it_has_not_ended(self) -> None:
         with ExecutionScope(ACME_ALICE):
-            assert execution_ended() is False
-        assert execution_ended() is False
+            assert ExecutionContext.has_ended() is False
+        assert ExecutionContext.has_ended() is False
 
     async def test_gathered_children_read_the_identity_and_share_the_cache(self) -> None:
-        session = per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        session = ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
 
         async def child() -> tuple[Identity, object]:
             await asyncio.sleep(0)
-            return execution_identity(), session()
+            return ExecutionContext.identity(), session()
 
         with ExecutionScope(ACME_ALICE):
             seen = await asyncio.gather(child(), child())
@@ -264,7 +267,7 @@ class TestWorkAwaitedInsideItsExecution:
     async def test_task_group_children_read_the_identity(self) -> None:
         async def child() -> Identity:
             await asyncio.sleep(0)
-            return execution_identity()
+            return ExecutionContext.identity()
 
         with ExecutionScope(ACME_ALICE):
             async with asyncio.TaskGroup() as group:
@@ -275,7 +278,7 @@ class TestWorkAwaitedInsideItsExecution:
     async def test_an_awaited_task_reads_the_identity(self) -> None:
         async def child() -> Identity:
             await asyncio.sleep(0)
-            return execution_identity()
+            return ExecutionContext.identity()
 
         with ExecutionScope(ACME_ALICE):
             seen = await asyncio.create_task(child())
@@ -283,11 +286,11 @@ class TestWorkAwaitedInsideItsExecution:
         assert seen is ACME_ALICE
 
     async def test_to_thread_reads_the_identity_and_the_execution_value(self) -> None:
-        session = per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        session = ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
 
         with ExecutionScope(ACME_ALICE):
             built = session()
-            seen = await asyncio.to_thread(lambda: (execution_identity(), session()))
+            seen = await asyncio.to_thread(lambda: (ExecutionContext.identity(), session()))
 
         assert seen == (ACME_ALICE, built)
 
@@ -301,7 +304,7 @@ class TestWorkAwaitedInsideItsExecution:
                     started.set()
                     await asyncio.Event().wait()
                 finally:
-                    teardown.append(execution_identity())
+                    teardown.append(ExecutionContext.identity())
 
         running = asyncio.create_task(body())
         await started.wait()
@@ -316,7 +319,7 @@ class TestWorkAwaitedInsideItsExecution:
     ) -> None:
         started, release = asyncio.Event(), asyncio.Event()
         children: list[asyncio.Task[object]] = []
-        session = per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        session = ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
 
         async def child() -> object:
             await release.wait()
@@ -342,7 +345,7 @@ class TestWorkAwaitedInsideItsExecution:
 class TestANestedExecutionEnding:
     async def test_closes_only_the_nested_execution(self) -> None:
         release = asyncio.Event()
-        session = per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        session = ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
 
         async def late() -> object:
             await release.wait()
@@ -357,7 +360,7 @@ class TestANestedExecutionEnding:
             with pytest.raises(ExecutionClosed):
                 await task
             assert session() is outer
-            assert execution_identity() is ACME_ALICE
+            assert ExecutionContext.identity() is ACME_ALICE
 
     @pytest.mark.parametrize(
         ("outer", "from_hash"),
@@ -373,8 +376,8 @@ class TestANestedExecutionEnding:
         """One switch policy, as ``executor.run(identity=)``; singletons are built in the second."""
         with outer:
             with ExecutionScope(ACME_BOB):
-                assert execution_identity() is ACME_BOB
-            assert current_caller() is (None if from_hash is None else ACME_ALICE)
+                assert ExecutionContext.identity() is ACME_BOB
+            assert IdentityContext.current().caller is (None if from_hash is None else ACME_ALICE)
 
         [switch] = switches.named(IdentityEvent.CALLER_SWITCHED)
         assert (switch.get(IdentityKey.PREVIOUS_USER_HASH), switch[LogField.USER_HASH]) == (
@@ -383,7 +386,7 @@ class TestANestedExecutionEnding:
         )
 
     def test_the_enclosing_execution_keeps_its_cache(self) -> None:
-        session = per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
+        session = ExecutionContext.per_execution(AcmePerExecutionValue, AcmePerExecutionValue)
 
         with ExecutionScope(ACME_ALICE):
             outer = session()

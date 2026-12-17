@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy.exc import PendingRollbackError
 
 from loom.core.errors import StoresNotCommittedError, UndeclaredStoreWrite, UnitOfWorkInsideScope
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.stores.uow.coordinator import Uncertain
 from tests.helpers.outliving import outlive
 from tests.integration.support.scope_doubles import BusinessError, Run
@@ -71,7 +71,7 @@ class TestDecoratedWrite:
         with expectation():
             await owner(writes, partial(operation, writes))
 
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         assert (
             writes.budget(),
             writes.probe.trace,
@@ -103,7 +103,7 @@ class TestDecoratedWrite:
         with pytest.raises(StoresNotCommittedError) as lost:
             await writes.decorated_owner(writes.create_and_queue)
 
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         assert (
             [type(outcome) for outcome in lost.value.outcome.stores],
             writes.budget(),
@@ -139,7 +139,7 @@ class TestDecoratedReadRefusal:
             with pytest.raises(UndeclaredStoreWrite, match="^a job dispatch is refused: the"):
                 await writes.audit.during_read(writes.queue)
             await writes.queue()
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
 
         await (await outlive(read_only_use_case, late))
 
@@ -183,7 +183,7 @@ class TestDecoratedReadRefusal:
             with pytest.raises(error):
                 await refused_write()
 
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         assert (
             writes.budget(),
             writes.probe.trace,

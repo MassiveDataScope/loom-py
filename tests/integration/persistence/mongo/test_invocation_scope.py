@@ -19,7 +19,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import ScopeOwnershipError
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 from tests.integration.support.scope_doubles import BusinessError, Run
 
@@ -140,7 +140,7 @@ class TestInvocationScope:
             except BusinessError:
                 pass
             finally:
-                clean.append(current_scope() is None)
+                clean.append(InvocationScope.find_current() is None)
 
         for index in range(100):
             task = asyncio.create_task(invoke(index))

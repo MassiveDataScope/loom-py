@@ -19,7 +19,7 @@ from loom.core.errors import (
     StoresNotCommittedError,
 )
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork
 
@@ -73,7 +73,7 @@ def transactional(
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> T:
         _reject_repository_owner(self)
         manager = _require_session_manager(self)
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         if scope is not None and not scope.closed:
             scope.require_enlisted(manager.store, manager)
             _log.debug(
@@ -87,7 +87,7 @@ def transactional(
 
         try:
             async with SQLAlchemyUnitOfWork(manager):
-                scope = current_scope()
+                scope = InvocationScope.find_current()
                 assert scope is not None and scope.post_commit is not None
                 scope.mutations = []
                 result = await method(self, *args, **kwargs)

@@ -35,10 +35,11 @@ from sqlalchemy.pool import NullPool
 from loom.composition import Application, Project
 from loom.core.authz import Decision, ElevableScope, Grant, Permission, Role, RoleCatalog, Scope
 from loom.core.authz.elevation import ElevationFrame, ElevationSink
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.redaction import Dsn
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.stores.catalog import DEFAULT_STORE, StoreKey, store_of
+from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.database import DatabaseConfig
 from loom.core.use_case.invoker import AppInvoker
 from loom.stores.sqlalchemy.alembic import AlembicAttribute, StoreSchema
@@ -264,8 +265,8 @@ def bootstrap_factory(database_uri: str, created_roles: set[str]) -> BootstrapFa
             BootstrapConfig,
             DatabaseRoles,
             DatabaseUser,
+            GuardBootstrap,
             SchemaNames,
-            apply_bootstrap,
         )
 
         passwords = {
@@ -297,8 +298,8 @@ def bootstrap_factory(database_uri: str, created_roles: set[str]) -> BootstrapFa
                 *passwords,
             }
         )
-        await apply_bootstrap(
-            DatabaseConfig(url=Dsn(database_uri)), config, passwords, revisions=revisions
+        await make(GuardBootstrap, config=config, revisions=revisions).apply(
+            make(DatabaseConfig, url=Dsn(database_uri)), passwords
         )
         base = ScopedDatabase(
             schema=schema,
@@ -406,7 +407,7 @@ def create_store(
 
     async def create(server: StoreKey, product: ModuleType, schema: str) -> ScopedDatabase:
         database = await servers[server](schema)
-        store = store_of(product.MODELS[0])
+        store = make(ModelDeclaration, model=product.MODELS[0]).store
         application = application_for(product, database, tmp_path, schema=schema, store=store)
         await application.create_tables(database.migrator)
         return database
@@ -428,8 +429,8 @@ DECISION = make(
 
 
 @dataclass
-class NotesProduct:
-    """The authorization product of the ``notes`` schema: ``editor`` elevates with ``MANAGE``."""
+class NotesPolicy:
+    """The authorization policy of the ``notes`` schema: ``editor`` elevates with ``MANAGE``."""
 
     catalog: RoleCatalog = CATALOG
     delegate: Permission = MANAGE
@@ -437,21 +438,21 @@ class NotesProduct:
 
 
 @pytest.fixture
-def notes_product() -> NotesProduct:
-    return make(NotesProduct)
+def notes_policy() -> NotesPolicy:
+    return make(NotesPolicy)
 
 
 @pytest.fixture
 def notes_installed(
-    installed: InstalledEntryPoints, notes_product: NotesProduct
+    installed: InstalledEntryPoints, notes_policy: NotesPolicy
 ) -> InstalledEntryPoints:
-    return LoadedEntryPoint.with_authz(installed, notes_product)
+    return LoadedEntryPoint.with_authz(installed, notes_policy)
 
 
 @pytest.fixture
-def notes_editor_scope(notes_product: NotesProduct) -> ElevableScope:
-    """The editor scope and product used to authorize the notes flows."""
-    return make(ElevableScope, scope="editor", product=notes_product)
+def notes_editor_scope(notes_policy: NotesPolicy) -> ElevableScope:
+    """The editor scope and policy used to authorize the notes flows."""
+    return make(ElevableScope, scope="editor", policy=notes_policy)
 
 
 @pytest.fixture
@@ -603,6 +604,66 @@ def noop_revision(tmp_path: Path) -> NoopRevision:
     return written
 
 
+class PartitionInstall(Protocol):
+    """Install the partitioned notes schema over the requested guard revisions."""
+
+    async def __call__(
+        self, revisions: GuardRevisions = GUARD_REVISIONS
+    ) -> tuple[str, ScopedDatabase, StoreSchema]: ...
+
+
+@pytest.fixture
+def partition_install(scoped_database: BootstrapFactory, tmp_path: Path) -> PartitionInstall:
+    """Build fresh partitioned notes schemas for a test."""
+
+    async def install(
+        revisions: GuardRevisions = GUARD_REVISIONS,
+    ) -> tuple[str, ScopedDatabase, StoreSchema]:
+        schema = f"np{secrets.token_hex(3)}"
+        database = await scoped_database(schema, revisions=revisions)
+        application = application_for(notes, database, tmp_path, schema=schema)
+        await application.create_tables(database.migrator)
+        return schema, database, application
+
+    return install
+
+
+@pytest.fixture
+async def first_revision_install(
+    partition_install: PartitionInstall,
+) -> tuple[str, ScopedDatabase, StoreSchema]:
+    """A schema created over a guard that holds only revision 1."""
+    return await partition_install(GUARD_REVISIONS.as_of(1))
+
+
+@pytest.fixture
+async def foreign_parent(
+    partition_install: PartitionInstall,
+) -> AsyncIterator[tuple[ScopedDatabase, StoreSchema]]:
+    """An installed ``notes`` whose guard registers ``stray`` under a parent outside the schema.
+
+    The parent is named ``note_events``, as the model's partitioned table, but
+    lives in another schema, so ``stray`` stands for no model table. The
+    registration is removed afterwards: the guard's event triggers assert it
+    on every later DDL in the database.
+    """
+    schema, database, application = await partition_install()
+    registry = f"loom_guard_{schema}.scoped_table"
+    await database.superuser_user.execute(
+        f"CREATE SCHEMA {schema}_other AUTHORIZATION {schema}_owner",
+        f"SET LOCAL ROLE {schema}_owner",
+        f"CREATE TABLE {schema}_other.note_events (at date NOT NULL) PARTITION BY RANGE (at)",
+        f"CREATE TABLE {schema}.stray PARTITION OF {schema}_other.note_events "
+        "FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
+        "RESET ROLE",
+        f"INSERT INTO {registry} VALUES ('{schema}.stray'::regclass, '[]'::jsonb, '{{}}')",
+    )
+    yield database, application
+    await database.superuser_user.execute(
+        f"DELETE FROM {registry} WHERE rel = '{schema}.stray'::regclass"
+    )
+
+
 @pytest.fixture
 async def damaged_guard(
     scoped_database: BootstrapFactory, tmp_path: Path
@@ -685,7 +746,7 @@ class NestedObservation:
 
 @pytest.fixture
 async def nested(
-    scoped_database: BootstrapFactory, tmp_path: Path, notes_product: NotesProduct
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_policy: NotesPolicy
 ) -> NestedObservation:
     """Observe the outer transaction before and after a nested elevation."""
     pid = text("SELECT pg_backend_pid()")
@@ -699,28 +760,29 @@ async def nested(
             application.scoped
         ),
     )
-    identity = set_identity(make(Identity, subject=U1))
     try:
-        sink = sink_for(manager, "editor", product=notes_product)
-        insert = "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
-        async with (
-            ElevationFrame.open(owns_transaction=True, sink=sink),
-            SQLAlchemyUnitOfWork(manager),
-        ):
-            session = manager.active_session
-            assert session is not None
-            await session.execute(text(insert), {"body": "before nested"})
-            pid_before = (await session.execute(pid)).scalar_one()
-            async with ElevationFrame.open(owns_transaction=False, sink=sink):
-                await make(ElevableScope, scope="editor", product=notes_product).elevate(
-                    DECISION, at=Scope.from_segments(U1)
-                )
-                flag_inside = (await session.execute(text(FLAG))).scalar_one()
-            flag_after = (await session.execute(text(FLAG))).scalar_one()
-            pid_after = (await session.execute(pid)).scalar_one()
-            await session.execute(text(insert), {"body": "after nested"})
+        with IdentityContext.as_transport_caller(make(Identity, subject=U1)):
+            sink = sink_for(manager, "editor", policy=notes_policy)
+            insert = (
+                "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
+            )
+            async with (
+                ElevationFrame.open(owns_transaction=True, sink=sink),
+                SQLAlchemyUnitOfWork(manager),
+            ):
+                session = manager.active_session
+                assert session is not None
+                await session.execute(text(insert), {"body": "before nested"})
+                pid_before = (await session.execute(pid)).scalar_one()
+                async with ElevationFrame.open(owns_transaction=False, sink=sink):
+                    await make(ElevableScope, scope="editor", policy=notes_policy).elevate(
+                        DECISION, at=Scope.from_segments(U1)
+                    )
+                    flag_inside = (await session.execute(text(FLAG))).scalar_one()
+                flag_after = (await session.execute(text(FLAG))).scalar_one()
+                pid_after = (await session.execute(pid)).scalar_one()
+                await session.execute(text(insert), {"body": "after nested"})
     finally:
-        reset_identity(identity)
         await manager.close()
     engine = create_async_engine(database.bypass, poolclass=NullPool)
     try:
@@ -776,11 +838,8 @@ def ambient(request: pytest.FixtureRequest) -> Iterator[None]:
     if subject is None:
         yield
         return
-    token = set_identity(make(Identity, subject=subject))
-    try:
+    with IdentityContext.as_transport_caller(make(Identity, subject=subject)):
         yield
-    finally:
-        reset_identity(token)
 
 
 @dataclass(frozen=True)
@@ -820,8 +879,7 @@ async def elevation_app(
     from tests.integration.rls.apps.scoped_elevation import FLAGS
 
     FLAGS.clear()
-    identity = set_identity(make(Identity, subject=U1))
-    try:
+    with IdentityContext.as_transport_caller(make(Identity, subject=U1)):
         async with built.running():
             yield make(
                 ScopedElevationApplication,
@@ -831,8 +889,6 @@ async def elevation_app(
                 bodies_sql=f"SELECT string_agg(body, ',' ORDER BY body) FROM {schema}.notes",
                 bypass_user=database.bypass_user,
             )
-    finally:
-        reset_identity(identity)
 
 
 @pytest.fixture

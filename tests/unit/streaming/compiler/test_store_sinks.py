@@ -11,7 +11,6 @@ import yaml
 from omegaconf import DictConfig, OmegaConf
 
 from loom.core.config import ConfigContext, ConfigError
-from loom.core.config.overrides import load_application_config
 from loom.core.environment import Environment
 from loom.core.stores.database import DatabaseConfig
 from loom.streaming import (
@@ -140,7 +139,7 @@ class TestStoreSinkCompilation:
         )
 
         plan = compile_flow(
-            flow, config=load_application_config(str(path), environment=Environment.TEST)
+            flow, config=ConfigContext.for_application(str(path), environment=Environment.TEST)
         )
 
         sinks = list(plan.terminal_storage_sinks.values())

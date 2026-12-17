@@ -44,12 +44,13 @@ from loom.core.stores.catalog import (
 )
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
-from loom.stores.sqlalchemy.engine import connect_store
+from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.integrity import sqlstate_of
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings
 from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE, GuardPurpose, SchemaGuard
+from loom.stores.sqlalchemy.rls.verify import Report, _StoreVerifier
 from loom.stores.sqlalchemy.schema import SqlCompilation, configured_naming_convention
 from loom.stores.sqlalchemy.scoped_ddl import (
     DEFAULT_LOCK_TIMEOUT,
@@ -275,7 +276,7 @@ class StoreSchema:
         :meth:`RevisionLine.include_object` keeps autogenerate away from tables the
         models do not declare, and a registered partition of a partitioned scoped
         table is not registry drift. Policy and privilege drift belong to
-        ``verify``. Call it from a thread without a running loop.
+        :meth:`verify`. Call it from a thread without a running loop.
 
         The guard is built before anything is written on *config*.
 
@@ -294,6 +295,17 @@ class StoreSchema:
                 raise
             raise ConfigError(f"guard assertion failed: {exc.orig}") from exc
         asyncio.run(guard.require_matching_registry_at(self.migration_database(config)))
+
+    async def verify(self, url: str) -> Report:
+        """Compare the database with this schema's declaration.
+
+        The privileged reader's URL uses the store's driver arguments. A schema
+        without a guard declaration returns a clean report without connecting.
+
+        Raises:
+            ConfigError: When the URL does not fit the store section.
+        """
+        return await _StoreVerifier.verify(url, self)
 
     async def create_tables(
         self, migrator_url: str, *, lock_timeout: str = DEFAULT_LOCK_TIMEOUT
@@ -324,7 +336,7 @@ class StoreSchema:
             allow_unprotected=self.database.schema.allow_unprotected_dialect,
             path=self.path,
         )
-        async with connect_store(database) as connection, connection.begin():
+        async with StoreEngine(database).connect() as connection, connection.begin():
             if self.bootstrap is None:
                 await connection.run_sync(self.metadata.create_all)
             else:

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.command import Command
 from loom.core.di.container import LoomContainer
 from loom.core.model import BaseModel, ColumnField
@@ -54,7 +54,7 @@ class TestUseCaseInvoker:
 
     @pytest.mark.asyncio
     async def test_invoke_and_invoke_name_work_with_registry(self) -> None:
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=object(),
             use_cases=[_EchoUseCase],
         )
@@ -71,7 +71,7 @@ class TestUseCaseInvoker:
         self, invoker_repository: Callable[[LoomContainer], None]
     ) -> None:
         auto = GeneratedCrud(InvokerItem).use_cases()
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=object(),
             use_cases=[auto["create"], auto["update"], auto["get"]],
             modules=[invoker_repository],
@@ -91,6 +91,6 @@ class TestUseCaseInvoker:
 
     @pytest.mark.asyncio
     async def test_invoke_name_raises_for_missing_key(self) -> None:
-        runtime = create_kernel(config=object(), use_cases=[_EchoUseCase])
-        with pytest.raises(KeyError, match="not registered"):
+        runtime = Kernel.create(config=object(), use_cases=[_EchoUseCase])
+        with pytest.raises(KeyError, match=r"not registered.*Kernel\.create\(use_cases=\)"):
             await runtime.invoker.invoke_name("missing:key", payload={})

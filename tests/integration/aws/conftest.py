@@ -10,7 +10,8 @@ names its own resources with a uuid so reruns never collide.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -21,6 +22,7 @@ import yaml
 from botocore.config import Config  # type: ignore[import-untyped]
 from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[import-untyped]
 
+from loom.testing import make
 from tests.helpers.aws import FAKE_KEY, REGION, scrub_aws_environment
 
 URL_ENV_VAR = "LOOM_AWS_IT_URL"
@@ -89,3 +91,27 @@ def write_config(tmp_path: Path, aws_url: str) -> ConfigWriter:
         return path
 
     return write
+
+
+@dataclass(frozen=True, slots=True)
+class _Subscribed:
+    topic_arn: str
+    queue_url: str
+
+
+@pytest.fixture
+def subscribed(aws: AwsClientFactory) -> Iterator[_Subscribed]:
+    """A topic whose messages land, raw, in a queue the test reads."""
+    sns, sqs = aws("sns"), aws("sqs")
+    topic_arn = sns.create_topic(Name=unique("loom-it-flows"))["TopicArn"]
+    queue_url = sqs.create_queue(QueueName=unique("loom-it-flow-events"))["QueueUrl"]
+    queue_arn = sqs.get_queue_attributes(QueueUrl=queue_url, AttributeNames=["QueueArn"])
+    sns.subscribe(
+        TopicArn=topic_arn,
+        Protocol="sqs",
+        Endpoint=queue_arn["Attributes"]["QueueArn"],
+        Attributes={"RawMessageDelivery": "true"},
+    )
+    yield make(_Subscribed, topic_arn=topic_arn, queue_url=queue_url)
+    sns.delete_topic(TopicArn=topic_arn)
+    sqs.delete_queue(QueueUrl=queue_url)

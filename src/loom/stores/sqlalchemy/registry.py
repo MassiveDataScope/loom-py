@@ -11,7 +11,6 @@ from loom.core.stores.repository import (
     RepositoryBuildContext,
     RepositoryRegistrationModule,
 )
-from loom.core.stores.repository.cursor import register_cursor_codec
 from loom.stores.sqlalchemy.session_manager import SessionManager
 
 __all__ = ["SQLAlchemyRepositoryBuilder"]
@@ -31,7 +30,7 @@ class SQLAlchemyRepositoryBuilder:
         cursor_codec: Shared codec that issues and verifies cursor tokens: the
             one the registration module registered. A builder built by hand
             with another codec skips the deployed-environment refusal of an
-            opt-out that ``register_cursor_codec`` applies.
+            opt-out that ``CursorCodec.register_in`` applies.
     """
 
     session_manager: SessionManager
@@ -48,7 +47,7 @@ class SQLAlchemyRepositoryBuilder:
     def register_dependencies(self, container: LoomContainer) -> None:
         """Register the store's session manager, then the application's cursor codec."""
         self.session_manager.register(container)
-        register_cursor_codec(container, self.cursor_codec)
+        self.cursor_codec.register_in(container)
 
     def registration_module(
         self,

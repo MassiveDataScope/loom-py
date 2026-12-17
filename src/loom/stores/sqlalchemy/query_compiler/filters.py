@@ -1,4 +1,4 @@
-"""FilterSpec → SQLAlchemy WHERE clause compiler."""
+"""SQLAlchemy filter policy for a mapped model."""
 
 from __future__ import annotations
 
@@ -12,13 +12,9 @@ from loom.core.errors import InvalidValue
 from loom.core.stores.repository.query import FilterGroup, FilterOp, FilterSpec
 from loom.stores.sqlalchemy.query_compiler.errors import UnsafeFilterError
 from loom.stores.sqlalchemy.query_compiler.paths import resolve_column
-from loom.stores.sqlalchemy.query_compiler.subquery import (
-    compile_exists,
-    compile_not_exists,
-)
+from loom.stores.sqlalchemy.query_compiler.subquery import compile_exists, compile_not_exists
 from loom.stores.sqlalchemy.values import to_comparison_value
 
-_RELATION_OPS = frozenset([FilterOp.EXISTS, FilterOp.NOT_EXISTS])
 _SIMPLE_OPS: dict[FilterOp, Callable[[Any, Any], Any]] = {
     FilterOp.EQ: lambda col, value: col == value,
     FilterOp.NE: lambda col, value: col != value,
@@ -33,70 +29,66 @@ _SIMPLE_OPS: dict[FilterOp, Callable[[Any, Any], Any]] = {
 }
 
 
-def compile_filter_group(
-    sa_model: type[Any],
-    group: FilterGroup,
-    allowed_fields: frozenset[str],
-) -> Any:
-    """Compile a :class:`FilterGroup` into a SQLAlchemy boolean clause.
+class FilterCompiler:
+    """Compile filters for a mapped model with an optional field allowlist."""
 
-    Args:
-        sa_model: Root SQLAlchemy mapped model class.
-        group: Filter group to compile.
-        allowed_fields: Permitted field names.  Empty frozenset allows all.
+    def __init__(self, sa_model: type[Any], allowed_fields: frozenset[str]) -> None:
+        self._sa_model = sa_model
+        self._allowed_fields = allowed_fields
 
-    Returns:
-        A SQLAlchemy clause element (``and_`` or ``or_``).
+    def compile(self, group: FilterGroup) -> Any:
+        """Compile a :class:`FilterGroup` into a SQLAlchemy boolean clause.
 
-    Raises:
-        UnsafeFilterError: If a field is not in ``allowed_fields``.
-        FilterPathError: If a field path cannot be resolved.
-        BoundaryValidationError: ``query_validation``, for a ``time`` whose
-            offset the compared column cannot take.
-    """
-    clauses = [_compile_spec(sa_model, spec, allowed_fields) for spec in group.filters]
-    if group.op == "OR":
-        return or_(*clauses)
-    return and_(*clauses)
+        Args:
+            group: Filter group to compile.
 
+        Returns:
+            A SQLAlchemy clause element (``and_`` or ``or_``).
 
-def _compile_spec(
-    sa_model: type[Any],
-    spec: FilterSpec,
-    allowed_fields: frozenset[str],
-) -> Any:
-    root_field = spec.field.split(".")[0]
-    if allowed_fields and root_field not in allowed_fields:
-        raise UnsafeFilterError(root_field)
+        Raises:
+            UnsafeFilterError: If a field is not in ``allowed_fields``.
+            FilterPathError: If a field path cannot be resolved.
+            BoundaryValidationError: ``query_validation``, for a ``time`` whose
+                offset the compared column cannot take.
+        """
+        clauses = [self._compile_spec(spec) for spec in group.filters]
+        if group.op == "OR":
+            return or_(*clauses)
+        return and_(*clauses)
 
-    if spec.op == FilterOp.EXISTS:
-        return compile_exists(sa_model, spec.field)
-    if spec.op == FilterOp.NOT_EXISTS:
-        return compile_not_exists(sa_model, spec.field)
+    def _compile_spec(self, spec: FilterSpec) -> Any:
+        root_field = spec.field.split(".")[0]
+        if self._allowed_fields and root_field not in self._allowed_fields:
+            raise UnsafeFilterError(root_field)
 
-    col = resolve_column(sa_model, spec.field)
-    return _apply_op(col, spec.op, spec.value)
+        if spec.op == FilterOp.EXISTS:
+            return compile_exists(self._sa_model, spec.field)
+        if spec.op == FilterOp.NOT_EXISTS:
+            return compile_not_exists(self._sa_model, spec.field)
 
+        col = resolve_column(self._sa_model, spec.field)
+        return self._apply_op(col, spec.op, spec.value)
 
-def _apply_op(col: Any, op: FilterOp, value: Any) -> Any:
-    """Apply *op*, converting *value* as the repository converts a value it writes.
+    @staticmethod
+    def _apply_op(col: Any, op: FilterOp, value: Any) -> Any:
+        """Apply *op*, converting *value* as the repository converts a value it writes.
 
-    A ``time`` whose offset the column cannot take is refused, as
-    :func:`to_comparison_value` refuses it. A SQLAlchemy expression, and an
-    ``IN`` value that is a string or not iterable, reach SQLAlchemy as they
-    are.
+        A ``time`` whose offset the column cannot take is refused, as
+        :func:`to_comparison_value` refuses it. A SQLAlchemy expression, and an
+        ``IN`` value that is a string or not iterable, reach SQLAlchemy as they
+        are.
 
-    Raises:
-        InvalidValue: If *op* is not a supported operator.
-        BoundaryValidationError: ``query_validation``, for a refused ``time``.
-    """
-    handler = _SIMPLE_OPS.get(op)
-    if handler is None:
-        raise InvalidValue("op is not a supported FilterOp")
-    if isinstance(value, ClauseElement):
-        return handler(col, value)
-    if op is not FilterOp.IN:
-        return handler(col, to_comparison_value(col, value))
-    if isinstance(value, str | bytes) or not isinstance(value, Iterable):
-        return handler(col, value)
-    return handler(col, [to_comparison_value(col, item) for item in value])
+        Raises:
+            InvalidValue: If *op* is not a supported operator.
+            BoundaryValidationError: ``query_validation``, for a refused ``time``.
+        """
+        handler = _SIMPLE_OPS.get(op)
+        if handler is None:
+            raise InvalidValue("op is not a supported FilterOp")
+        if isinstance(value, ClauseElement):
+            return handler(col, value)
+        if op is not FilterOp.IN:
+            return handler(col, to_comparison_value(col, value))
+        if isinstance(value, str | bytes) or not isinstance(value, Iterable):
+            return handler(col, value)
+        return handler(col, [to_comparison_value(col, item) for item in value])

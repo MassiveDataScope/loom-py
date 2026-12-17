@@ -15,7 +15,7 @@ from celery import Celery
 from loom.celery.service import CallbackLink, CeleryJobTransport
 from loom.core.engine.events import EventKind
 from loom.core.job.callback import DispatchableCallbacks, JobCallback
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
@@ -78,7 +78,7 @@ class TestBrokerOptions:
         self, service: JobService, broker: CeleryBroker, given: int | None, expected: int
     ) -> None:
         service.dispatch_after_commit(HeavyJob, priority=given)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert [message.priority for message in broker.sent()] == [expected]
 
@@ -93,7 +93,7 @@ class TestBrokerOptions:
         expected: int | None,
     ) -> None:
         service.dispatch_after_commit(job)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert [message.soft_time_limit for message in broker.sent()] == [expected]
 
@@ -101,7 +101,7 @@ class TestBrokerOptions:
         self, service: JobService, broker: CeleryBroker
     ) -> None:
         service.dispatch_after_commit(EmailJob)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert [message.task for message in broker.sent()] == [JobEnvelope.wire_name_for(EmailJob)]
 
@@ -133,7 +133,7 @@ class TestCallbacks:
         self, service: JobService, broker: CeleryBroker
     ) -> None:
         service.dispatch_after_commit(EmailJob)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         (message,) = broker.sent()
         assert (message.callbacks, message.kwargs["failure_callback"]) == ([], None)
@@ -149,7 +149,7 @@ class TestCallbacks:
             )
         finally:
             reset_trace_id(token)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         (message,) = broker.sent()
         (link,) = message.callbacks
@@ -168,7 +168,7 @@ class TestCallbacks:
         self, service: JobService, broker: CeleryBroker
     ) -> None:
         service.dispatch_after_commit(EmailJob, on_failure=FailureCallback)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         (message,) = broker.sent()
         assert message.kwargs["failure_callback"] == "loom.callback_error.FailureCallback"
@@ -219,6 +219,6 @@ class TestEvents:
         service = JobService(CeleryJobTransport(broker.app, observability=recorder.runtime))
 
         service.dispatch_after_commit(EmailJob)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert recorder.names() == [f"transport:{JobEnvelope.wire_name_for(EmailJob)}"]

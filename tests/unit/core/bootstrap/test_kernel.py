@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from loom.core.bootstrap import BootstrapError, Kernel, create_kernel
+from loom.core.bootstrap import BootstrapError, Kernel
 from loom.core.bootstrap.kernel import BootstrapEvent, BootstrapKey
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
@@ -59,32 +59,30 @@ class _FinishCounting(OrderedCommits):
         return await super().finish(scope, error)
 
 
-@pytest.fixture
-def kernel() -> Kernel:
-    return create_kernel(config=AcmeKernelConfig(), use_cases=[_NoDepsUseCase])
-
-
 class TestCreateKernel:
-    def test_create_kernel_returns_kernel(self, kernel: Kernel) -> None:
-        assert isinstance(kernel, Kernel)
-        assert isinstance(kernel.executor, UseCaseExecutor)
+    def test_kernel_create_returns_an_instance_of_the_subclass(self) -> None:
+        class SpecializedKernel(Kernel): ...
 
-    def test_create_kernel_carries_container_compiler_and_factory(self, kernel: Kernel) -> None:
+        kernel = SpecializedKernel.create(config=AcmeKernelConfig(), use_cases=[])
+
+        assert type(kernel) is SpecializedKernel
+
+    def test_kernel_create_carries_container_compiler_and_factory(self, kernel: Kernel) -> None:
         assert isinstance(kernel.container, LoomContainer)
         assert isinstance(kernel.compiler, UseCaseCompiler)
         assert isinstance(kernel.factory, UseCaseFactory)
 
-    def test_create_kernel_compiles_all_use_cases(self, kernel: Kernel) -> None:
+    def test_kernel_create_compiles_all_use_cases(self, kernel: Kernel) -> None:
         assert kernel.compiler.get_plan(_NoDepsUseCase) is not None
 
-    def test_create_kernel_registers_config_in_container(self) -> None:
+    def test_kernel_create_registers_config_in_container(self) -> None:
         config = AcmeKernelConfig()
 
-        built = create_kernel(config=config, use_cases=[])
+        built = Kernel.create(config=config, use_cases=[])
 
         assert built.container.resolve(AcmeKernelConfig) is config
 
-    def test_create_kernel_executes_modules_in_order(self) -> None:
+    def test_kernel_create_executes_modules_in_order(self) -> None:
         order: list[int] = []
 
         def first(container: LoomContainer) -> None:
@@ -93,19 +91,19 @@ class TestCreateKernel:
         def second(container: LoomContainer) -> None:
             order.append(2)
 
-        create_kernel(config=AcmeKernelConfig(), use_cases=[], modules=[first, second])
+        Kernel.create(config=AcmeKernelConfig(), use_cases=[], modules=[first, second])
 
         assert order == [1, 2]
 
-    def test_create_kernel_modules_register_bindings(self) -> None:
-        built = create_kernel(
+    def test_kernel_create_modules_register_bindings(self) -> None:
+        built = Kernel.create(
             config=AcmeKernelConfig(), use_cases=[_RepoDepsUseCase], modules=[_register_repo]
         )
 
         assert built.container.is_registered(IOrderRepo)
 
-    def test_create_kernel_accepts_a_module_without_dunder_name(self) -> None:
-        built = create_kernel(
+    def test_kernel_create_accepts_a_module_without_dunder_name(self) -> None:
+        built = Kernel.create(
             config=AcmeKernelConfig(),
             use_cases=[_RepoDepsUseCase],
             modules=[partial(_register_repo, scope=Scope.APPLICATION)],
@@ -113,21 +111,21 @@ class TestCreateKernel:
 
         assert built.container.is_registered(IOrderRepo)
 
-    def test_create_kernel_factory_can_build_use_case(self) -> None:
-        built = create_kernel(
+    def test_kernel_create_factory_can_build_use_case(self) -> None:
+        built = Kernel.create(
             config=AcmeKernelConfig(), use_cases=[_RepoDepsUseCase], modules=[_register_repo]
         )
 
         assert isinstance(built.factory.build(_RepoDepsUseCase), _RepoDepsUseCase)
 
-    def test_create_kernel_reports_compilation_to_the_execution_observer(self) -> None:
+    def test_kernel_create_reports_compilation_to_the_execution_observer(self) -> None:
         events: list[ExecutionEvent] = []
 
         class RecordingExecutionObserver:
             def on_event(self, event: ExecutionEvent) -> None:
                 events.append(event)
 
-        create_kernel(
+        Kernel.create(
             config=AcmeKernelConfig(),
             use_cases=[_NoDepsUseCase],
             execution_observer=RecordingExecutionObserver(),
@@ -135,48 +133,48 @@ class TestCreateKernel:
 
         assert any(event.use_case_name == "_NoDepsUseCase" for event in events)
 
-    def test_create_kernel_registers_executor_in_container(self, kernel: Kernel) -> None:
+    def test_kernel_create_registers_executor_in_container(self, kernel: Kernel) -> None:
         resolved = kernel.container.resolve(UseCaseExecutor)
         assert resolved is kernel.executor
 
-    def test_create_kernel_executes_modules_before_validation(self) -> None:
+    def test_kernel_create_executes_modules_before_validation(self) -> None:
         class _Token:
             pass
 
         def _module(container: LoomContainer) -> None:
             container.register(_Token, _Token, scope=Scope.APPLICATION)
 
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=AcmeKernelConfig(), use_cases=[_NoDepsUseCase], modules=[_module]
         )
         assert isinstance(runtime.container.resolve(_Token), _Token)
 
-    async def test_create_kernel_runs_its_executor_through_the_coordinator_it_receives(
+    async def test_kernel_create_runs_its_executor_through_the_coordinator_it_receives(
         self,
     ) -> None:
         coordinator = _FinishCounting({DEFAULT_STORE: StubUnitOfWorkFactory(Log())})
 
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=AcmeKernelConfig(), use_cases=[_NoDepsUseCase], coordinator=coordinator
         )
         await runtime.executor.execute(_NoDepsUseCase())
 
         assert coordinator.finished == 1
 
-    def test_create_kernel_registers_the_environment_it_receives(self) -> None:
-        runtime = create_kernel(
+    def test_kernel_create_registers_the_environment_it_receives(self) -> None:
+        runtime = Kernel.create(
             config=AcmeKernelConfig(), use_cases=[_NoDepsUseCase], environment=Environment.STAGING
         )
 
         assert runtime.container.resolve(Environment) is Environment.STAGING
 
-    def test_create_kernel_without_an_environment_resolves_it(
+    def test_kernel_create_without_an_environment_resolves_it(
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "development")
 
-        runtime = create_kernel(config=AcmeKernelConfig(), use_cases=[_NoDepsUseCase])
+        runtime = Kernel.create(config=AcmeKernelConfig(), use_cases=[_NoDepsUseCase])
 
         assert runtime.container.resolve(Environment) is Environment.DEVELOPMENT
 
@@ -195,13 +193,13 @@ class TestCreateKernelFailures:
             pass
 
         with pytest.raises(BootstrapError):
-            create_kernel(config=AcmeKernelConfig(), use_cases=[BrokenUseCase])  # type: ignore[type-abstract]
+            Kernel.create(config=AcmeKernelConfig(), use_cases=[BrokenUseCase])  # type: ignore[type-abstract]
 
     def test_a_module_exception_raises_bootstrap_error_naming_the_module(self) -> None:
         with pytest.raises(
             BootstrapError, match=r"^Bootstrap failed in _refused_module: RuntimeError$"
         ):
-            create_kernel(config=AcmeKernelConfig(), use_cases=[], modules=[_refused_module])
+            Kernel.create(config=AcmeKernelConfig(), use_cases=[], modules=[_refused_module])
 
     @pytest.mark.parametrize(
         ("module", "registered"),
@@ -215,7 +213,7 @@ class TestCreateKernelFailures:
         registered: list[dict[str, str]],
     ) -> None:
         with caplog.at_level(logging.INFO), contextlib.suppress(BootstrapError):
-            create_kernel(config=AcmeKernelConfig(), use_cases=[], modules=[module])
+            Kernel.create(config=AcmeKernelConfig(), use_cases=[], modules=[module])
 
         assert CapturedLog(caplog).named(BootstrapEvent.MODULE_REGISTERED) == registered
 
@@ -231,7 +229,7 @@ class TestModuleSeesTheEnvironment:
             deployment = _Deployment(container.resolve(Environment))
             container.register(_Deployment, lambda: deployment, scope=Scope.APPLICATION)
 
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=AcmeKernelConfig(),
             use_cases=[_NoDepsUseCase],
             modules=[_module],

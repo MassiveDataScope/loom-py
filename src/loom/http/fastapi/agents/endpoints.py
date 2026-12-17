@@ -211,8 +211,9 @@ class AgentExposure:
     @cached_property
     def exposed(self) -> Mapping[str, AgentEndpointConfig]:
         """The agents opted into HTTP: an ``ai.endpoints`` stanza in force."""
+        endpoints = self.config.endpoints
         return MappingProxyType(
-            {name: endpoint for name, endpoint in self.config.endpoints.items() if endpoint.active}
+            {name: endpoint for name, endpoint in endpoints.items() if endpoint.is_active}
         )
 
     @cached_property

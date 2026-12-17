@@ -346,6 +346,7 @@ class TestTheTitleDecides:
             ("perf(core,logging): x", ""),
             ("chore(deps): bump a", ""),
             ("chore(deps-dev): bump b", ""),
+            ("fix(config,rls): x", ""),
         ],
     )
     def test_a_conventional_title_with_known_scopes_passes(
@@ -361,7 +362,9 @@ class TestTheTitleDecides:
             "Feat: x",
             "Merge branch 'a' into b",
             "wip stuff",
-            "fix(logger): x",
+            "fix(invented): x",
+            "fix(loom): x",
+            "fix(_historify): x",
             "feat(ai,lambda): x",
             "feat(,): x",
             "feat(core,): x",

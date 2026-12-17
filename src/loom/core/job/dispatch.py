@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
-from loom.core.identity import Delegation, captured_delegation
+from loom.core.identity import Delegation, IdentityContext
 from loom.core.job.callback import DispatchableCallbacks, JobCallback
 from loom.core.job.config import JobOptions
 from loom.core.job.envelope import JobEnvelope
@@ -52,7 +52,7 @@ class JobDispatch:
         """
         body = payload or {}
         callbacks.refuse(body, on_success, on_failure)
-        delegation = captured_delegation()
+        delegation = IdentityContext.current().delegation
         envelope = JobEnvelope.for_job(
             job_type,
             delegation=delegation,

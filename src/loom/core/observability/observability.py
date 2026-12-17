@@ -24,11 +24,10 @@ from typing import Self, TextIO
 from opentelemetry.trace import Link, NoOpTracer, Span, Tracer
 
 from loom.core.config.errors import ConfigError
-from loom.core.config.observability import DEFAULT_SERVICE_NAME
-from loom.core.environment import Environment, resolve_environment
+from loom.core.config.observability import DEFAULT_SERVICE_NAME, OtelConfig
+from loom.core.environment import Environment
 from loom.core.log_names import LogField
 from loom.core.logger.identity import LogIdentity, LogRuntime
-from loom.core.logger.install import configure_logging
 from loom.core.logger.subject import SubjectHasher
 from loom.core.observability.config import (
     ObservabilityConfig,
@@ -339,7 +338,7 @@ class Observability:
             config: Unified observability configuration.
             environment: Environment of the process; picks the default log
                 format and is written on every record. Resolved like
-                :func:`~loom.core.environment.resolve_environment` when ``None``.
+                :meth:`~loom.core.environment.Environment.resolve` when ``None``.
             service_name: ``app.name``, written on every log record and the OTEL Resource's
                 ``service.name`` unless the OTEL configuration names one.
             service_version: ``app.version``, written on every log record.
@@ -363,7 +362,7 @@ class Observability:
             )
 
         identity = LogIdentity(
-            environment=resolve_environment(environment),
+            environment=Environment.resolve(environment),
             service_name=service_name,
             service_version=service_version,
         )
@@ -374,15 +373,7 @@ class Observability:
             else otel_config.resolve_service_name(service_name)
         )
         if config.log.enabled:
-            handlers: list[logging.Handler] = []
-            if config.otel.exports_logs and otel_config is not None:
-                from loom.core.observability.observer.otel import OtelExport
-
-                handler = OtelExport(otel_config, service_name=otel_service).build_log_export(
-                    identity
-                )
-                handlers.append(handler)
-            configure_logging(config.log, identity, extra_handlers=handlers, stream=log_stream)
+            cls._install_logging(config, identity, otel_config, otel_service, log_stream)
         SubjectHasher(config.log.subject_key).install()
         observers: list[LifecycleObserver] = []
         if config.log.enabled:
@@ -412,6 +403,23 @@ class Observability:
             ),
             _log_identity=identity,
         )
+
+    @staticmethod
+    def _install_logging(
+        config: ObservabilityConfig,
+        identity: LogIdentity,
+        otel_config: OtelConfig | None,
+        otel_service: str,
+        log_stream: TextIO | None,
+    ) -> None:
+        """Install the log handler and any OTEL handler before observers can emit."""
+        handlers: list[logging.Handler] = []
+        if config.otel.exports_logs and otel_config is not None:
+            from loom.core.observability.observer.otel import OtelExport
+
+            handler = OtelExport(otel_config, service_name=otel_service).build_log_export(identity)
+            handlers.append(handler)
+        config.log.install(identity, extra_handlers=handlers, stream=log_stream)
 
     @classmethod
     def noop(cls) -> Self:

@@ -21,7 +21,7 @@ from loom.core.stores.uow.coordinator import (
     RolledBack,
     Uncertain,
 )
-from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWorkFactory
 from tests.helpers.driver_errors import sqlite_integrity_error
 
@@ -111,7 +111,7 @@ class TestSqlAlchemyUnitOfWorkContextManager:
         sm = RecordingSessionManager(session)
 
         async with SQLAlchemyUnitOfWork(sm):
-            scope = current_scope()
+            scope = InvocationScope.find_current()
             assert scope is not None
             assert scope.participants[sm.store].handle is session
 
@@ -121,7 +121,7 @@ class TestSqlAlchemyUnitOfWorkContextManager:
         async with uow:
             pass
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_the_context_manager_unpublishes_its_scope_when_the_block_raises(self) -> None:
         uow = SQLAlchemyUnitOfWork(RecordingSessionManager(make_session()))
@@ -130,7 +130,7 @@ class TestSqlAlchemyUnitOfWorkContextManager:
             async with uow:
                 raise ValueError("test error")
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_context_manager_commits_on_success(self) -> None:
         session = make_session()
@@ -166,7 +166,7 @@ class TestSqlAlchemyUnitOfWorkContextManager:
 
         assert session.count("rollback") == 1
         assert sm.exits == 1
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_close_failure_on_the_rollback_path_keeps_the_business_error(
         self,
@@ -186,7 +186,7 @@ class TestSqlAlchemyUnitOfWorkContextManager:
         assert session.count("rollback") == 1
         assert sm.exits == 1
         assert UowEvent.CLOSE_FAILED in caplog.text
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_close_failure_after_commit_is_logged_not_raised(
         self,
@@ -203,10 +203,10 @@ class TestSqlAlchemyUnitOfWorkContextManager:
 
         assert session.count("commit") == 1
         assert UowEvent.CLOSE_FAILED in caplog.text
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
         assert session.count("commit") == 1
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_a_second_cancellation_waits_for_the_rollback_then_closes(self) -> None:
         """The coordinator runs the rollback to completion; the scope is unpublished in the task."""
@@ -233,7 +233,7 @@ class TestSqlAlchemyUnitOfWorkContextManager:
                     entered.set()
                     await asyncio.Event().wait()
             finally:
-                observed.append(current_scope() is None)  # the task's own context
+                observed.append(InvocationScope.find_current() is None)  # the task's own context
 
         task = asyncio.create_task(run())
         await entered.wait()
@@ -270,7 +270,7 @@ class TestRollbackFailure:
         assert broken_rollback.session.count("rollback") == 1
         assert broken_rollback.manager.exits == 1
         assert UowEvent.ROLLBACK_FAILED in caplog.text
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
 
 # ---------------------------------------------------------------------------

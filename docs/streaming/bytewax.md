@@ -1,5 +1,11 @@
 # Bytewax Runtime
 
+```{admonition} Provisional API
+:class: important
+
+Provisional API: `loom.streaming` may change within the 12.x line. Pin your loom version if you depend on it.
+```
+
 `loom.streaming.bytewax` is the production adapter that turns a declarative
 `StreamFlow` into a real Bytewax dataflow.
 
@@ -165,7 +171,7 @@ runner = StreamingRunner.from_yaml(
 
 A resolver you pass with the same name as a built-in wins; a built-in default
 never replaces a resolver already registered earlier in the process, so
-calling the factory more than once is safe. `load_config` registers no
+calling the factory more than once is safe. `ConfigContext.from_yaml` registers no
 defaults, and resolvers passed to it explicitly replace an earlier registration
 of the same name.
 

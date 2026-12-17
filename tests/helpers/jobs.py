@@ -5,10 +5,8 @@ from __future__ import annotations
 import threading
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
-from loom.celery.runner import _CeleryProcessBridge, _make_callback_task, _make_job_task
-from loom.celery.service import CeleryJobTransport
 from loom.composition import AppConfig, Application, Project, Recipe
 from loom.core.config import ConfigContext
 from loom.core.di.container import LoomContainer
@@ -28,12 +26,16 @@ from loom.core.observability.observability import Observability
 from loom.core.stores.profile import WORKER_PROFILE
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import UseCaseKinds
 from loom.jobs.aws.queue import QueueConfig
 from loom.jobs.aws.sqs import SQSConfig, SQSJobTransport
 from loom.jobs.inline import AsyncioJobTimer, InlineJobTransport
-from tests.helpers.celery import BrokerMessage, CeleryBroker
+from loom.testing import make
 from tests.helpers.composition import composition_project
+
+if TYPE_CHECKING:
+    from loom.celery.runner import _CeleryProcessBridge, _WorkerTasks
+    from tests.helpers.celery import BrokerMessage
 
 DEFAULT_QUEUE = "celery"
 BROKER = {"broker_url": "memory://", "result_backend": "cache+memory://"}
@@ -199,6 +201,8 @@ class CeleryServiceFixture(JobService):
         settings: JobSettings | None = None,
         callbacks: DispatchableCallbacks = ANY_CALLBACKS,
     ) -> None:
+        from loom.celery.service import CeleryJobTransport
+
         super().__init__(
             CeleryJobTransport(
                 app, execution_observer=execution_observer, observability=observability
@@ -255,7 +259,7 @@ class JobKernel:
 
     def __init__(self) -> None:
         self.container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        declare_kinds(self.container.kinds)
+        UseCaseKinds(self.container.kinds).declare()
         self.factory = UseCaseFactory(self.container)
         self.executor = UseCaseExecutor(UseCaseCompiler())
 
@@ -286,6 +290,28 @@ class JobKernel:
     def invoke_envelope(self) -> Callable[[JobDelivery], Awaitable[Any]]:
         return EnvelopeInvocation(self.factory, self.executor, Observability.noop())
 
+    def worker_tasks(
+        self,
+        app: Any,
+        bridge: _CeleryProcessBridge,
+        settings: JobSettings | None = None,
+        *,
+        observability: Observability | None = None,
+        execution_observer: ExecutionObserver | None = None,
+    ) -> _WorkerTasks:
+        from loom.celery.runner import _WorkerTasks
+
+        return make(
+            _WorkerTasks,
+            celery_app=app,
+            factory=self.factory,
+            executor=self.executor,
+            bridge=bridge,
+            settings=settings or make(JobSettings),
+            observability=observability or Observability.noop(),
+            execution_observer=execution_observer,
+        )
+
 
 class CeleryWorker:
     """The Celery tasks of jobs and callbacks over the in-memory broker, run as a worker runs them.
@@ -307,11 +333,14 @@ class CeleryWorker:
     TASK_ID = "task-1"
 
     def __init__(self, *, settings: JobSettings | None = None, initialized: bool = True) -> None:
+        from loom.celery.runner import _CeleryProcessBridge
+        from tests.helpers.celery import CeleryBroker
+
         self.broker = CeleryBroker([DEFAULT_QUEUE])
         self.kernel = JobKernel()
-        self.runtime = _CeleryProcessBridge()
+        self.runtime = make(_CeleryProcessBridge)
         self.execution_observer = RecordingExecutionObserver()
-        self._settings = settings or JobSettings()
+        self._settings = settings or make(JobSettings)
         if initialized:
             self.runtime.initialize()
 
@@ -329,22 +358,20 @@ class CeleryWorker:
     def task(self, job_type: type[Job[Any]], observability: Observability | None = None) -> Any:
         """Register *job_type* and return its Celery task."""
         self.kernel.factory.register(job_type)
-        return _make_job_task(
-            self.broker.app,
-            job_type,
-            self.kernel.factory,
-            self.kernel.executor,
-            self.runtime,
-            self.execution_observer,
-            observability,
-            settings=self._settings,
-        )
+        return self._tasks(observability).register_job(job_type)
 
     def callback_task(self, callback_type: type[Any], outcome: CallbackOutcome) -> Any:
         """Register *callback_type* and return the task calling its hook for *outcome*."""
         self.kernel.factory.register(callback_type)
-        return _make_callback_task(
-            self.broker.app, callback_type, outcome, self.kernel.factory, self.runtime
+        return self._tasks().register_callback(callback_type, outcome)
+
+    def _tasks(self, observability: Observability | None = None) -> _WorkerTasks:
+        return self.kernel.worker_tasks(
+            self.broker.app,
+            self.runtime,
+            self._settings,
+            observability=observability,
+            execution_observer=self.execution_observer,
         )
 
     def run(

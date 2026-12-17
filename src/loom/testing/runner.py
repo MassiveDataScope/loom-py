@@ -22,7 +22,7 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.errors import InvalidUse
-from loom.core.execution import current_execution, execution_identity
+from loom.core.execution import ExecutionContext
 from loom.core.identity import Identity
 from loom.core.stores.repository import RepoFor
 from loom.core.use_case.use_case import UseCase
@@ -594,8 +594,8 @@ class _Doubles(Generic[_DoubleT]):
             loom.core.errors.Unauthenticated: Inside an execution acting with no caller.
             RuntimeError: When no double is registered under *key*.
         """
-        if current_execution() is not None:
-            execution_identity()
+        if ExecutionContext.find_current() is not None:
+            ExecutionContext.identity()
         double = self._doubles.get(key)
         if double is None:
             raise InvalidUse(

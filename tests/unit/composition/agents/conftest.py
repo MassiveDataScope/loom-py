@@ -10,7 +10,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.graph import DependencyGraph, Edge, Node
 from loom.core.di.introspection import Constructor
 from loom.core.engine.compiler import UseCaseCompiler
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import UseCaseKinds
 from tests.unit.composition.agents.doubles import (
     AcmeDelegating,
     AcmeDiamond,
@@ -27,7 +27,7 @@ from tests.unit.core.di.graph import acme
 @pytest.fixture
 def container() -> LoomContainer:
     container = acme.container()
-    declare_kinds(container.kinds)
+    UseCaseKinds(container.kinds).declare()
     return container
 
 

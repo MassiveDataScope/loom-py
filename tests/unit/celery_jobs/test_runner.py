@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import warnings
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import Callable, Coroutine
 from typing import Any, ClassVar
 
 import pytest
-from celery import Celery
 from celery.exceptions import Retry
 
 from loom.celery.constants import callback_task_name
 from loom.celery.errors import WorkerNotOpenError
-from loom.celery.runner import _CeleryProcessBridge, _make_callback_task
 from loom.core.engine.events import EventKind
 from loom.core.errors import (
     PostCommitError,
@@ -21,7 +19,7 @@ from loom.core.errors import (
     StoresNotCommittedError,
     UnitOfWorkInsideScope,
 )
-from loom.core.identity import Identity, current_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.job.callback import CallbackOutcome
 from loom.core.job.config import JobConfig, JobOptions, JobSettings, RetryConfig
 from loom.core.job.delivery import JobDelivery
@@ -40,6 +38,7 @@ from tests.helpers.spans import build_recorder, hex_trace
 
 WIRE_TRACE = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
 BACKOFF = Backoff(first_s=3, factor=3, max_s=300, jitter=False)
+pytestmark = pytest.mark.usefixtures("clear_job_observations")
 JOB_TASKS = f"{TASK_JOB_PREFIX}."
 
 
@@ -81,7 +80,7 @@ class CallerJob(Job[str]):
 
 class ContextJob(Job[str | None]):
     def execute(self) -> str | None:
-        caller = current_identity()
+        caller = IdentityContext.current().effective
         return caller.subject if caller.is_authenticated else None
 
 
@@ -131,19 +130,6 @@ class AbandoningJob(Job[None]):
         raise JobAbandonment("never")
 
 
-@pytest.fixture(autouse=True)
-def _forget_what_jobs_saw() -> None:
-    DeliveryJob.seen.clear()
-    TraceJob.seen.clear()
-
-
-@pytest.fixture
-def worker() -> Iterator[CeleryWorker]:
-    worker = CeleryWorker()
-    yield worker
-    worker.close()
-
-
 class TestRegistration:
     def test_the_task_is_named_after_the_job(self, worker: CeleryWorker) -> None:
         assert worker.task(DoubleJob).name == JobEnvelope.wire_name_for(DoubleJob)
@@ -161,7 +147,11 @@ class TestRegistration:
     def test_the_task_option(self, worker: CeleryWorker, option: str, expected: object) -> None:
         assert getattr(worker.task(DoubleJob), option) is expected
 
-    @pytest.mark.parametrize(("job", "expected"), [(UpperJob, 300), (DoubleJob, None)])
+    @pytest.mark.parametrize(
+        ("job", "expected"),
+        [(UpperJob, 300), (DoubleJob, None)],
+        ids=["UpperJob-300", "DoubleJob-None"],
+    )
     def test_the_soft_time_limit_is_the_timeout_of_the_job(
         self, worker: CeleryWorker, job: type[Job[Any]], expected: int | None
     ) -> None:
@@ -199,7 +189,7 @@ class TestExecution:
         self, worker: CeleryWorker
     ) -> None:
         assert worker.run(ContextJob, identity={"subject": "user-1"}) == "user-1"
-        assert not current_identity().is_authenticated
+        assert not IdentityContext.current().effective.is_authenticated
 
     def test_a_job_span_lands_in_the_trace_the_dispatcher_sent(self, worker: CeleryWorker) -> None:
         recorder = build_recorder()
@@ -237,7 +227,9 @@ class TestEagerRequest:
         with pytest.raises(RuntimeError, match="async bridge is not initialized"):
             worker.run(DoubleJob, params={"value": 1})
 
-    @pytest.mark.parametrize(("always_eager", "runs"), [(True, True), (False, False)])
+    @pytest.mark.parametrize(
+        ("always_eager", "runs"), [(True, True), (False, False)], ids=["True-True", "False-False"]
+    )
     def test_a_request_that_does_not_say_follows_the_eager_setting_of_the_application(
         self, always_eager: bool, runs: bool
     ) -> None:
@@ -327,7 +319,7 @@ class TestRetry:
 
         assert worker.published(JOB_TASKS) == []
 
-    @pytest.mark.parametrize("kind", NOT_RETRIED)
+    @pytest.mark.parametrize("kind", NOT_RETRIED, ids=NOT_RETRIED)
     def test_an_error_a_retry_cannot_help_is_raised_without_publishing_again(
         self, worker: CeleryWorker, kind: str
     ) -> None:
@@ -483,56 +475,29 @@ class CoroutineFromDef(Hooks):
 
 
 OUTCOMES = pytest.mark.parametrize(
-    ("outcome", "job_result", "arrived", "details"),
-    [
-        (CallbackOutcome.SUCCESS, ("acme",), {}, {"result": "acme"}),
-        (
-            CallbackOutcome.FAILURE,
-            (),
-            {"exc_type": "AcmeError", "exc_code": "acme_failed"},
-            {"exc_type": "AcmeError", "exc_code": "acme_failed"},
-        ),
-    ],
-    ids=["success", "failure"],
+    "outcome", (CallbackOutcome.SUCCESS, CallbackOutcome.FAILURE), ids=["success", "failure"]
 )
-"""Each outcome: what Celery passes positionally, the keyword arguments a failure is sent with,
-and the details the hook receives."""
-
-
-@pytest.fixture(autouse=True)
-def _forget_what_hooks_saw() -> None:
-    Hooks.seen.clear()
+_FAILURE = {"exc_type": "AcmeError", "exc_code": "acme_failed"}
 
 
 @OUTCOMES
 class TestCallbackTask:
     def test_the_task_is_named_after_its_callback_and_outcome(
-        self,
-        worker: CeleryWorker,
-        outcome: CallbackOutcome,
-        job_result: tuple[Any, ...],
-        arrived: dict[str, Any],
-        details: dict[str, Any],
+        self, worker: CeleryWorker, outcome: CallbackOutcome
     ) -> None:
-        task = worker.callback_task(Hooks, outcome)
-
-        assert task.name == callback_task_name(Hooks, outcome)
+        assert worker.callback_task(Hooks, outcome).name == callback_task_name(Hooks, outcome)
 
     @pytest.mark.parametrize("hooks", [Hooks, AsyncHooks], ids=["sync", "async"])
     def test_the_hook_receives_the_job_id_the_details_and_the_context(
         self,
         worker: CeleryWorker,
         outcome: CallbackOutcome,
-        job_result: tuple[Any, ...],
-        arrived: dict[str, Any],
-        details: dict[str, Any],
         hooks: type[Hooks],
     ) -> None:
-        task = worker.callback_task(hooks, outcome)
-
-        task.apply(
-            args=job_result,
-            kwargs={"job_id": "uuid-1", "context": {"order_id": 99}, **arrived},
+        args, arrived = self._result(outcome)
+        details = {"result": "acme"} if args else _FAILURE
+        worker.callback_task(hooks, outcome).apply(
+            args=args, kwargs={"job_id": "uuid-1", "context": {"order_id": 99}, **arrived}
         ).get()
 
         assert Hooks.seen == [("uuid-1", {**details, "order_id": 99})]
@@ -541,11 +506,9 @@ class TestCallbackTask:
         self,
         worker: CeleryWorker,
         outcome: CallbackOutcome,
-        job_result: tuple[Any, ...],
-        arrived: dict[str, Any],
-        details: dict[str, Any],
     ) -> None:
         task = worker.callback_task(CoroutineFromDef, outcome)
+        job_result, arrived = self._result(outcome)
 
         with warnings.catch_warnings():
             warnings.simplefilter("error", RuntimeWarning)
@@ -556,12 +519,10 @@ class TestCallbackTask:
     def test_an_async_hook_needs_the_bridge_unless_the_request_is_eager(
         self,
         outcome: CallbackOutcome,
-        job_result: tuple[Any, ...],
-        arrived: dict[str, Any],
-        details: dict[str, Any],
     ) -> None:
         worker = CeleryWorker(initialized=False)
         task = worker.callback_task(AsyncHooks, outcome)
+        job_result, arrived = self._result(outcome)
         kwargs = {"job_id": "x", "context": {}, **arrived}
 
         with pytest.raises(RuntimeError, match="async bridge is not initialized"):
@@ -569,6 +530,10 @@ class TestCallbackTask:
         task.apply(args=job_result, kwargs=kwargs).get()
 
         assert [job_id for job_id, _ in Hooks.seen] == ["x"]
+
+    @staticmethod
+    def _result(outcome: CallbackOutcome) -> tuple[tuple[str, ...], dict[str, str]]:
+        return (("acme",), {}) if outcome is CallbackOutcome.SUCCESS else ((), _FAILURE)
 
 
 class TwinJob(Job[int]):
@@ -600,9 +565,6 @@ class TestTwoApplicationsInOneProcess:
     def test_each_callback_task_belongs_to_its_own_application(
         self,
         outcome: CallbackOutcome,
-        job_result: tuple[Any, ...],
-        arrived: dict[str, Any],
-        details: dict[str, Any],
     ) -> None:
         workers = (CeleryWorker(initialized=False), CeleryWorker(initialized=False))
         tasks = [worker.callback_task(Hooks, outcome) for worker in workers]
@@ -629,26 +591,15 @@ class AsyncSeen(SyncSeen):
         self.seen.append((job_id, result))
 
 
-class Builds:
-    def build(self, callback_type: type[Any]) -> Any:
-        return callback_type()
-
-
 class TestLinkContextOnTheWorker:
     @pytest.mark.parametrize("callback", [SyncSeen, AsyncSeen], ids=["sync", "async"])
     def test_a_link_context_cannot_replace_the_reserved_arguments(
         self, callback: type[SyncSeen]
     ) -> None:
-        app = Celery("acme")
-        app.conf.task_always_eager = True
+        worker = CeleryWorker(initialized=False)
+        worker.broker.app.conf.task_always_eager = True
         callback.seen = []
-        task = _make_callback_task(
-            app,
-            callback,
-            CallbackOutcome.SUCCESS,
-            Builds(),
-            _CeleryProcessBridge(),  # type: ignore[arg-type]
-        )
+        task = worker.callback_task(callback, CallbackOutcome.SUCCESS)
 
         task.apply(
             args=("acme-result",),

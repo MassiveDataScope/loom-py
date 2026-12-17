@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
-from contextlib import AbstractContextManager, contextmanager
+from contextlib import AbstractContextManager
 from typing import Any
 
 import msgspec
 
 from loom.core.errors import MalformedJobMessage
 from loom.core.errors.summary import ErrorSummary
-from loom.core.identity import Delegation, Identity, reset_identity, set_identity
+from loom.core.identity import Delegation, Identity, IdentityContext
 from loom.core.job.job import Job
 from loom.core.model.struct import LoomFrozenStruct
-from loom.core.tracing import active_trace_id
 
 TASK_JOB_PREFIX = "loom.job"
 """Public prefix for fully qualified job names on the wire."""
@@ -84,32 +82,14 @@ class JobEnvelope(LoomFrozenStruct, frozen=True, kw_only=True):
     def act_as_caller(self) -> AbstractContextManager[Identity | None]:
         """Act as the caller and trace this message carries; yields that caller.
 
-        See :func:`resumed_delegation` for the contract.
+        See :meth:`~loom.core.identity.IdentityContext.as_dispatcher` for the contract.
         :meth:`~loom.core.identity.Delegation.decoded` turns an unreadable
         identity into no caller and an unreadable deadline into one that has
         expired.
         """
-        return resumed_delegation(Delegation.decoded(self.identity), self.trace_id)
+        return IdentityContext.as_dispatcher(Delegation.decoded(self.identity), self.trace_id)
 
     @property
     def job_name(self) -> str:
         """Return the unprefixed job qualname."""
         return self.job.removeprefix(f"{TASK_JOB_PREFIX}.")
-
-
-@contextmanager
-def resumed_delegation(delegation: Delegation, trace_id: str | None) -> Generator[Identity | None]:
-    """Act as *delegation*'s caller until its deadline, in *trace_id*, then restore both.
-
-    Yields that caller. The caller and the trace are the dispatch's, never what
-    the consumer's context held. No caller acts as no one; no trace leaves the
-    context's trace untouched. A caller with no deadline gets
-    ``now + identity.max_delegation_seconds``. A deadline already past refuses
-    the execution.
-    """
-    token = set_identity(delegation.caller, until=delegation.until)
-    try:
-        with active_trace_id(trace_id or None):
-            yield delegation.caller
-    finally:
-        reset_identity(token)

@@ -7,11 +7,12 @@ from typing import Any
 
 import pytest
 
-from loom.core.bootstrap import BootstrapError, create_kernel
+from loom.core.bootstrap import BootstrapError, Kernel
 from loom.core.di.graph import DependencyGraphError
 from loom.core.errors import MissingCaller
-from loom.core.execution import ExecutionRequired, ExecutionScope, execution_identity
+from loom.core.execution import ExecutionContext, ExecutionRequired, ExecutionScope
 from loom.core.identity import ANONYMOUS, NO_DELEGATION, Identity
+from loom.testing import make
 from tests.docs.examples.crm import CrmDirectory, CustomerDirectory, TriageTicket, crm_module
 from tests.docs.examples.doubles import RecordingNotifier, with_double
 from tests.docs.examples.identity import AuditStamp, Basket, baskets, captured_by_dispatch, stamp_as
@@ -22,7 +23,6 @@ from tests.docs.examples.invoicing import (
     IssueInvoice,
     MailSettings,
     invoicing_kernel,
-    issue_as,
 )
 from tests.docs.examples.refusals import ScheduleReminder, factory_module
 
@@ -32,7 +32,7 @@ class _FakeCrm:
     callers: list[str] = field(default_factory=list)
 
     async def call(self, tool: str, arguments: dict[str, Any], *, expect: type[Any]) -> Any:
-        self.callers.append(execution_identity().subject)
+        self.callers.append(ExecutionContext.identity().subject)
         return expect(email=arguments["email"], tier="gold")
 
 
@@ -46,7 +46,7 @@ class _FakeSummariser:
     callers: list[str] = field(default_factory=list)
 
     async def run(self, prompt: str) -> _Answer:
-        self.callers.append(execution_identity().subject)
+        self.callers.append(ExecutionContext.identity().subject)
         return _Answer(prompt.upper())
 
 
@@ -66,14 +66,18 @@ class TestPorts:
     async def test_the_use_case_gets_the_adapter_bound_behind_its_port(self, ada: Identity) -> None:
         kernel = invoicing_kernel()
 
-        assert await issue_as(kernel, ada, "INV-1") == "INV-1"
+        result = await kernel.invoker.for_identity(ada).invoke(
+            IssueInvoice, params={"invoice_id": "INV-1"}
+        )
+
+        assert result == "INV-1"
         assert isinstance(kernel.container.resolve(InvoiceNotifier), EmailInvoiceNotifier)
 
     async def test_the_adapter_receives_the_call_as_the_caller(self, ada: Identity) -> None:
-        notifier = EmailInvoiceNotifier(MailSettings(sender="billing@acme.test"))
+        notifier = EmailInvoiceNotifier(make(MailSettings, sender="billing@acme.test"))
         kernel = invoicing_kernel(lambda c: c.register_instance(InvoiceNotifier, notifier))
 
-        await issue_as(kernel, ada, "INV-1")
+        await kernel.invoker.for_identity(ada).invoke(IssueInvoice, params={"invoice_id": "INV-1"})
 
         assert notifier.sent == [f"billing@acme.test to {ada.subject}: INV-1"]
 
@@ -88,7 +92,7 @@ class TestMarkers:
     async def test_the_adapter_markers_resolve_per_call_as_the_caller(self, ada: Identity) -> None:
         crm, summariser = _FakeCrm(), _FakeSummariser()
         mcp, agents = _Resolver(crm), _Resolver(summariser)
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=AcmeConfig(),
             use_cases=[TriageTicket],
             modules=[crm_module],
@@ -113,13 +117,13 @@ class TestRefusals:
         with pytest.raises(
             BootstrapError, match="ScheduleReminder -> clock: ReminderClock"
         ) as caught:
-            create_kernel(config=AcmeConfig(), use_cases=[ScheduleReminder])
+            Kernel.create(config=AcmeConfig(), use_cases=[ScheduleReminder])
 
         assert isinstance(caught.value.__cause__, DependencyGraphError)
 
     def test_a_module_binding_a_kernel_key_is_refused(self) -> None:
         with pytest.raises(BootstrapError, match="binds UseCaseFactory"):
-            create_kernel(config=AcmeConfig(), use_cases=[], modules=[factory_module])
+            Kernel.create(config=AcmeConfig(), use_cases=[], modules=[factory_module])
 
 
 class TestIdentity:
@@ -135,7 +139,7 @@ class TestIdentity:
             AuditStamp().stamp("approved")
 
     def test_a_nested_execution_gets_its_own_per_execution_instances(self, ada: Identity) -> None:
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=AcmeConfig(), use_cases=[], modules=[lambda c: c.register(Basket, Basket)]
         )
 
@@ -159,6 +163,6 @@ class TestDoubles:
         notifier = RecordingNotifier()
         kernel = invoicing_kernel(with_double(notifier))
 
-        await issue_as(kernel, ada, "INV-7")
+        await kernel.invoker.for_identity(ada).invoke(IssueInvoice, params={"invoice_id": "INV-7"})
 
         assert notifier.issued == [("INV-7", "ada")]

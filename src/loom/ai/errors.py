@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Final, TypeAlias
 
 from loom.core.errors import Forbidden, Unauthenticated
 from loom.core.errors.codes import CompileIssue, IssueCode, Template
-from loom.core.execution import live_execution_identity
+from loom.core.execution import ExecutionContext
 from loom.core.stores.sql.abc import RoleNotAllowedError, RolesNotBoundError
 
 if TYPE_CHECKING:
@@ -1039,7 +1039,7 @@ def require_authenticated(who: str) -> Identity:
         AgentRunError: With ``UNAUTHORIZED`` when the identity acting is not
             authenticated.
     """
-    identity = live_execution_identity()
+    identity = ExecutionContext.live_identity()
     if not identity.is_authenticated:
         raise AgentRunError(
             AgentRunErrorCode.UNAUTHORIZED, f"{who} requires an authenticated caller"

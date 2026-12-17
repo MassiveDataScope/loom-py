@@ -28,7 +28,7 @@ import pytest
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.job.context import add_pending_dispatch
+from loom.core.job.context import pending_dispatches
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.use_case.use_case import UseCase
@@ -82,7 +82,7 @@ class _SlowDispatch(_GatedAction):
     """Queues the gated action as a plain, cancellable dispatch."""
 
     async def execute(self, value: str) -> str:
-        add_pending_dispatch(self._blocked)
+        pending_dispatches.enqueue(self._blocked)
         return value
 
 

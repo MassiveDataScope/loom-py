@@ -14,13 +14,7 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.observation import UseCaseEvent
 from loom.core.errors import NestedElevation, NestedIdentityMismatch, UndeclaredStoreWrite
-from loom.core.identity import (
-    Identity,
-    IdentityFixed,
-    current_caller,
-    current_identity,
-    set_identity,
-)
+from loom.core.identity import Identity, IdentityContext, IdentityFixed
 from loom.core.job.job import Job
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
@@ -62,7 +56,7 @@ class Interrupted(BaseException):
 
 class WhoAmIJob(Job[Identity]):
     async def execute(self) -> Identity:
-        return current_identity()
+        return IdentityContext.current().effective
 
 
 class _Factory:
@@ -71,7 +65,7 @@ class _Factory:
 
 
 async def _whoami() -> Identity:
-    return current_identity()
+    return IdentityContext.current().effective
 
 
 async def _caught(call: Body) -> BaseException | None:
@@ -162,7 +156,7 @@ class TestAmbientBinding:
         with ends():
             await executor.execute(Run(body), identity=ANA)
 
-        assert current_caller() is BOB
+        assert IdentityContext.current().caller is BOB
 
 
 class TestNestedIdentity:
@@ -183,7 +177,7 @@ class TestNestedIdentity:
         call = _child_call(executor, child_type(_whoami), BOB)
 
         async def body() -> tuple[BaseException | None, Identity]:
-            return await _caught(call), current_identity()
+            return await _caught(call), IdentityContext.current().effective
 
         refused, after = await executor.execute(Parent(body), identity=ANA)
 
@@ -209,8 +203,8 @@ class TestNestedIdentity:
     ) -> None:
         """No way to join ana's unit of work as bob: neither a silent switch nor an explicit one.
 
-        The silent switch (``set_identity`` inside the work) is refused outright,
-        and changes nothing: the child given no identity joins as ana. The
+        The transport caller switch inside work is refused outright. The child
+        given no identity still joins as ana. The
         explicit switch to bob is refused at the join.
         """
         inheriting = _child_call(executor, Child(_whoami), None)
@@ -218,12 +212,18 @@ class TestNestedIdentity:
 
         async def body() -> tuple[bool, Identity | None, object, BaseException | None]:
             try:
-                set_identity(BOB)
+                with IdentityContext.as_transport_caller(BOB):
+                    pass
             except IdentityFixed:
                 silent_refused = True
             else:
                 silent_refused = False
-            return silent_refused, current_caller(), await inheriting(), await _caught(as_bob)
+            return (
+                silent_refused,
+                IdentityContext.current().caller,
+                await inheriting(),
+                await _caught(as_bob),
+            )
 
         silent_refused, caller, joined_as, refused = await executor.execute(
             Parent(body), identity=ANA

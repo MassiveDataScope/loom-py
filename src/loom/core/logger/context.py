@@ -21,7 +21,7 @@ def log_context(fields: Mapping[str, object] = _NO_FIELDS, /, **named: object) -
     """Add *fields* to every log record emitted inside the block.
 
     The records of the application and of its libraries carry them once
-    :func:`~loom.core.logger.install.configure_logging` has installed loom's
+    :meth:`~loom.core.logger.settings.LogSettings.install` has installed loom's
     formats, which derive them when they write a record. The fields live in a context
     variable, so they follow the current thread or asyncio task and never reach a
     concurrent request. Blocks nest: an inner key shadows an outer one and the outer

@@ -8,9 +8,6 @@ with the migrator and reads them as the application users.
 from __future__ import annotations
 
 import datetime as dt
-import secrets
-from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -25,18 +22,19 @@ from loom.core.schema_names import sql_identifier
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.engine import connect_store
-from loom.stores.sqlalchemy.rls import PartitionRun, verify
-from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
+from loom.stores.sqlalchemy.engine import StoreEngine
+from loom.stores.sqlalchemy.rls import PartitionRun
+from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
 from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
+from loom.testing import make
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     SHARED_ROLES,
     BootstrapFactory,
     HandBuilt,
+    PartitionInstall,
     ScopedDatabase,
-    application_for,
 )
 
 pytestmark = pytest.mark.integration
@@ -47,26 +45,6 @@ JAN = dt.date(2026, 1, 1)
 APR = dt.date(2026, 4, 1)
 MAY = dt.date(2026, 5, 1)
 MONTHS = ("note_events_p202601", "note_events_p202602", "note_events_p202603")
-
-
-async def _installed(
-    scoped_database: BootstrapFactory,
-    tmp_path: Path,
-    revisions: GuardRevisions = GUARD_REVISIONS,
-) -> tuple[str, ScopedDatabase, StoreSchema]:
-    schema = f"np{secrets.token_hex(3)}"
-    database = await scoped_database(schema, revisions=revisions)
-    application = application_for(notes, database, tmp_path, schema=schema)
-    await application.create_tables(database.migrator)
-    return schema, database, application
-
-
-@pytest.fixture
-async def first_revision_install(
-    scoped_database: BootstrapFactory, tmp_path: Path
-) -> tuple[str, ScopedDatabase, StoreSchema]:
-    """A schema created over a guard that holds only revision 1."""
-    return await _installed(scoped_database, tmp_path, GUARD_REVISIONS.as_of(1))
 
 
 async def _scoped_count(url: str, table: str, owner: str | None) -> int:
@@ -96,9 +74,9 @@ async def _sqlstate(url: str, statement: str) -> str:
 
 class TestPartitions:
     async def test_the_compiled_parent_is_range_partitioned_and_protected(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, partition_install: PartitionInstall
     ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
+        schema, database, application = await partition_install()
 
         strategy = (
             "SELECT p.partstrat::text || ':' || a.attname FROM pg_partitioned_table p "
@@ -111,13 +89,13 @@ class TestPartitions:
             f"WHERE rel = '{schema}.note_events'::regclass"
         )
         assert await database.superuser_user.scalar(registered) == 1
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
         assert report.ok, report.findings
 
     async def test_partitions_are_created_registered_and_protected_idempotently(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, partition_install: PartitionInstall
     ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
+        schema, database, application = await partition_install()
 
         created = await PartitionRun.ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
@@ -144,13 +122,13 @@ class TestPartitions:
         assert await database.superuser_user.scalar(bounds) == (
             "FOR VALUES FROM ('2026-02-01 00:00:00+00') TO ('2026-03-01 00:00:00+00')"
         )
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
         assert report.ok, report.findings
 
     async def test_g5_scoped_reads_through_the_parent_and_a_partition_are_filtered(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, partition_install: PartitionInstall
     ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
+        schema, database, application = await partition_install()
         await PartitionRun.ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
         )
@@ -173,9 +151,9 @@ class TestPartitions:
         assert await _sqlstate(database.write, insert) == "42501"
 
     async def test_the_application_users_cannot_create_or_detach_partitions(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, partition_install: PartitionInstall
     ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
+        schema, database, application = await partition_install()
         await PartitionRun.ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
         )
@@ -242,9 +220,9 @@ class TestPartitions:
         assert str(refused.value).startswith(f"{store.path}.schema: {refusal}")
 
     async def test_partitions_created_in_a_rolled_back_transaction_do_not_exist(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, partition_install: PartitionInstall
     ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
+        schema, database, application = await partition_install()
         engine = create_async_engine(database.migrator, poolclass=NullPool)
         try:
             async with engine.connect() as connection:
@@ -266,9 +244,9 @@ class TestPartitions:
         assert await database.superuser_user.scalar(partitions) == 0
 
     async def test_a_python_error_mid_call_restores_the_path_of_the_callers_transaction(
-        self, scoped_database: BootstrapFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, partition_install: PartitionInstall, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
+        schema, database, application = await partition_install()
 
         def failing(value: str) -> str:
             if value == MONTHS[1]:
@@ -292,9 +270,9 @@ class TestPartitions:
             await engine.dispose()
 
     async def test_retention_detaches_or_drops_partitions_through_the_guard(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, partition_install: PartitionInstall
     ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
+        schema, database, application = await partition_install()
         await PartitionRun.ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
         )
@@ -334,7 +312,7 @@ class TestPartitions:
             await PartitionRun.detach_range_partitions(
                 database.migrator, application, notes.NoteEvent, JAN, february, drop=True
             )
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
         assert report.ok, report.findings
 
     async def test_a_guard_without_partition_support_is_reported_as_pending(
@@ -375,9 +353,9 @@ class TestPartitions:
         assert created == MONTHS
 
     async def test_verify_reports_a_partition_registered_unlike_its_parent(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, partition_install: PartitionInstall
     ) -> None:
-        schema, database, application = await _installed(scoped_database, tmp_path)
+        schema, database, application = await partition_install()
         await PartitionRun.ensure_range_partitions(
             database.migrator, application, notes.NoteEvent, JAN, APR
         )
@@ -386,39 +364,11 @@ class TestPartitions:
             f"WHERE rel = '{schema}.{MONTHS[0]}'::regclass",
         )
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         assert {(f.table, f.check) for f in report.findings} == {
             (MONTHS[0], "partition.registration")
         }
-
-
-@pytest.fixture
-async def foreign_parent(
-    scoped_database: BootstrapFactory, tmp_path: Path
-) -> AsyncIterator[tuple[ScopedDatabase, StoreSchema]]:
-    """An installed ``notes`` whose guard registers ``stray`` under a parent outside the schema.
-
-    The parent is named ``note_events``, as the model's partitioned table, but
-    lives in another schema, so ``stray`` stands for no model table. The
-    registration is removed afterwards: the guard's event triggers assert it
-    on every later DDL in the database.
-    """
-    schema, database, application = await _installed(scoped_database, tmp_path)
-    registry = f"loom_guard_{schema}.scoped_table"
-    await database.superuser_user.execute(
-        f"CREATE SCHEMA {schema}_other AUTHORIZATION {schema}_owner",
-        f"SET LOCAL ROLE {schema}_owner",
-        f"CREATE TABLE {schema}_other.note_events (at date NOT NULL) PARTITION BY RANGE (at)",
-        f"CREATE TABLE {schema}.stray PARTITION OF {schema}_other.note_events "
-        "FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')",
-        "RESET ROLE",
-        f"INSERT INTO {registry} VALUES ('{schema}.stray'::regclass, '[]'::jsonb, '{{}}')",
-    )
-    yield database, application
-    await database.superuser_user.execute(
-        f"DELETE FROM {registry} WHERE rel = '{schema}.stray'::regclass"
-    )
 
 
 class TestForeignParent:
@@ -427,7 +377,7 @@ class TestForeignParent:
     ) -> None:
         database, application = foreign_parent
 
-        report = await verify(database.superuser, application)
+        report = await application.verify(database.superuser)
 
         registry_checks = {"registry", "partition.registration"}
         assert [(f.check, f.actual) for f in report.findings if f.check in registry_checks] == [
@@ -440,23 +390,25 @@ class TestForeignParent:
         database, application = foreign_parent
         guard = SchemaGuard.from_store(application, purpose=GuardPurpose.MIGRATIONS)
 
-        async with connect_store(application.database.with_url(database.migrator)) as connection:
+        engine = make(StoreEngine, database=application.database.with_url(database.migrator))
+        async with engine.connect() as connection:
             with pytest.raises(ConfigError, match=r"missing \[\], unexpected \['stray'\]"):
                 await connection.run_sync(guard.require_matching_registry)
 
 
 class TestGuardRegistryRead:
     async def test_it_runs_only_the_registry_statement(
-        self, scoped_database: BootstrapFactory, tmp_path: Path
+        self, partition_install: PartitionInstall
     ) -> None:
-        schema, database, _ = await _installed(scoped_database, tmp_path)
+        schema, database, _ = await partition_install()
         guard = {"guard": f"loom_guard_{schema}"}
         statements: list[str] = []
 
         def record(_conn: object, _cursor: object, statement: str, *_: object) -> None:
             statements.append(statement)
 
-        async with connect_store(DatabaseConfig(url=Dsn(database.superuser))) as connection:
+        engine = make(StoreEngine, database=make(DatabaseConfig, url=Dsn(database.superuser)))
+        async with engine.connect() as connection:
             await connection.execute(text(scoped_ddl.GUARD_FIRST), guard)
             event.listen(connection.sync_engine, "before_cursor_execute", record)
             await connection.run_sync(GuardRegistry.read, schema=schema)
