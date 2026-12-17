@@ -5,7 +5,12 @@
 ## 💥 Breaking
 
 - **projection:** Build plans with `ProjectionPlan.from_projections` or
-  `ProjectionPlan.from_steps` and run them with `plan.execute`.
+  `ProjectionPlan.from_steps` and run them with `plan.execute`. The module
+  functions `build_memory_loader(loader, relation)` and
+  `find_relation_name_for_loader(model, loader)` are gone: guard with
+  `is_projection_descriptor(loader)`, then call `loader.build_memory_loader(relation)`
+  and `ModelDeclaration(model).relation_name_for(loader)`. A custom loader that is not a
+  descriptor is used as it is, as before.
 - **stores:** Replace `scope_protection_hook(schema)` with
   `ScopeProtectionRewriter(schema)` from `loom.stores.sqlalchemy.migrations`.
   Pass the instance as Alembic's `process_revision_directives` callback.
