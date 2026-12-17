@@ -31,6 +31,11 @@ class TestExpressions:
         assert isinstance(expr, EqExpr)
         assert expr.right == "ES"
 
+    def test_isin_reads_a_one_shot_iterator_once(self) -> None:
+        expr = RootRef("message").payload.country.isin(iter(("ES", "FR")))
+
+        assert expr.values == ("ES", "FR")
+
     def test_evaluate_expr_resolves_composed_predicates(self) -> None:
         msg = RootRef("message")
         message = _Message(
