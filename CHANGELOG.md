@@ -4,6 +4,10 @@
 
 ## 💥 Breaking
 
+- **cache:** Replace `loom.core.cache.cached_calls(container)` with
+  `loom.core.cache.CachedCalls.of(container)`. Custom binders must subclass
+  `CachedCalls` and implement `wrap` and `wrap_methods`.
+
 - **authz:** Rename `AuthzProduct` to `AuthzPolicy`, the module
   `loom.core.authz.product` to `loom.core.authz.policy`,
   `Project.authz_product` to `Project.authz_policy`,

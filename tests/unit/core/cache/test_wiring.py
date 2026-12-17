@@ -19,13 +19,7 @@ import msgspec
 import pytest
 from aiocache import caches
 
-from loom.core.cache import (
-    CacheConfig,
-    CachedCalls,
-    CachedRepository,
-    cache_call,
-    cached_calls,
-)
+from loom.core.cache import CacheConfig, CachedCalls, CachedRepository, cache_call
 from loom.core.cache.calls import AsyncCallable, _ConfiguredCalls, _UnconfiguredCalls
 from loom.core.cache.event import CacheEvent, CacheKey
 from loom.core.cache.keys import call_key
@@ -35,6 +29,7 @@ from loom.core.di.container import LoomContainer, ResolutionError
 from loom.core.errors import InvalidType
 from loom.core.stores.repository import RepositoryDecorator
 from loom.core.stores.repository.capabilities import Listable, Readable
+from loom.testing import make
 from tests.helpers.composition import SERIALIZED_BACKEND
 from tests.helpers.loggers import CapturedLog
 
@@ -305,10 +300,10 @@ async def fetch_answer(query: str) -> Answer:
     Returns:
         An answer built from *query*.
     """
-    return Answer(text=query)
+    return make(Answer, text=query)
 
 
-class _UserCalls:
+class _UserCalls(CachedCalls):
     """Binder a user module registered before loom's, which loom must keep."""
 
     def wrap(self, func: AsyncCallable) -> AsyncCallable:
@@ -325,7 +320,7 @@ class TestCachedCallsBinding:
     def test_a_section_binds_the_configured_binder(self, single_alias: CacheConfig) -> None:
         container = _container(cache_module(single_alias))
 
-        assert isinstance(cached_calls(container), _ConfiguredCalls)
+        assert isinstance(CachedCalls.of(container), _ConfiguredCalls)
 
     @pytest.mark.parametrize(
         "raw",
@@ -334,7 +329,7 @@ class TestCachedCallsBinding:
     def test_no_usable_section_binds_the_pass_through(self, raw: dict[str, Any]) -> None:
         """Bound, not merely returned: the announcing module must claim the slot.
 
-        ``cached_calls`` builds a fresh pass-through for a container that has
+        ``CachedCalls.of`` builds a fresh pass-through for a container that has
         no binding at all, so an ``isinstance`` check alone would pass with no
         registration whatsoever. The registration is what makes every factory
         in one container share a binder — and with it the once-set that keeps
@@ -343,8 +338,8 @@ class TestCachedCallsBinding:
         container = _container(cache_module_for(ConfigContext.from_dict(raw)))
 
         assert container.is_registered(CachedCalls)
-        assert isinstance(cached_calls(container), _UnconfiguredCalls)
-        assert cached_calls(container) is cached_calls(container)
+        assert isinstance(CachedCalls.of(container), _UnconfiguredCalls)
+        assert CachedCalls.of(container) is CachedCalls.of(container)
 
     def test_a_binder_registered_before_the_cache_module_is_kept(
         self, caplog: pytest.LogCaptureFixture, single_alias: CacheConfig
@@ -356,7 +351,7 @@ class TestCachedCallsBinding:
         with caplog.at_level(logging.WARNING, logger="loom.core.cache.wiring"):
             cache_module(single_alias)(container)
 
-        assert cached_calls(container) is user_calls
+        assert CachedCalls.of(container) is user_calls
         assert CapturedLog(caplog).named(CacheEvent.BINDING_KEPT) == [
             {CacheKey.SLOT: "CachedCalls", CacheKey.KEPT_BINDING: "_UserCalls"}
         ]
@@ -371,7 +366,7 @@ class TestCachedCallsBinding:
         cache_module(single_alias)(container)
 
         assert container.resolve(RepositoryDecorator) is _user_decorator
-        assert isinstance(cached_calls(container), _ConfiguredCalls)
+        assert isinstance(CachedCalls.of(container), _ConfiguredCalls)
 
     async def test_the_configured_binder_writes_to_the_data_alias(
         self, two_aliases: CacheConfig
@@ -384,9 +379,9 @@ class TestCachedCallsBinding:
         """
         container = _container(cache_module(two_aliases))
 
-        answer = await cached_calls(container).wrap(fetch_answer)("q")
+        answer = await CachedCalls.of(container).wrap(fetch_answer)("q")
 
-        assert answer == Answer(text="q")
+        assert answer == make(Answer, text="q")
         # The rendering the binder passes: every value labelled with its
         # qualified type, and the bound arguments as a list of pairs.
         key = call_key(
@@ -397,15 +392,6 @@ class TestCachedCallsBinding:
         )
         assert await _backend("data").exists(key)
         assert not await _backend("counters").exists(key)
-
-
-async def _until(condition: Callable[[], bool]) -> None:
-    """Yield the loop until *condition* holds, so a callback can run."""
-    for _ in range(200):
-        if condition():
-            return
-        await asyncio.sleep(0.005)
-    raise AssertionError("the condition never held")
 
 
 class TestTheBinderReportsAnAbandonedLoad:
@@ -431,21 +417,30 @@ class TestTheBinderReportsAnAbandonedLoad:
             await gate.wait()
             raise RuntimeError("upstream down")
 
-        wrapped = cached_calls(container).wrap(fail_later)
+        wrapped = CachedCalls.of(container).wrap(fail_later)
 
         with caplog.at_level(logging.WARNING, logger="loom.core.cache.calls"):
             # ensure_future, not create_task: wrap() is typed Awaitable, not Coroutine.
             caller = asyncio.ensure_future(wrapped("q"))
-            await _until(started.is_set)
+            await self._until(started.is_set)
             caller.cancel()
             gate.set()
             await asyncio.gather(caller, return_exceptions=True)
-            await _until(lambda: bool(_abandoned_warnings(caplog)))
+            await self._until(lambda: bool(self._abandoned_warnings(caplog)))
 
-        records = _abandoned_warnings(caplog)
+        records = self._abandoned_warnings(caplog)
         assert len(records) == 1
         assert CapturedLog(caplog).exception_types(CacheEvent.LOAD_ABANDONED) == [RuntimeError]
 
+    async def _until(self, condition: Callable[[], bool]) -> None:
+        """Yield the loop until *condition* holds, so a callback can run."""
+        for _ in range(200):
+            if condition():
+                return
+            await asyncio.sleep(0.005)
+        raise AssertionError("the condition never held")
 
-def _abandoned_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    return [record for record in caplog.records if CacheEvent.LOAD_ABANDONED in record.getMessage()]
+    def _abandoned_warnings(self, caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+        return [
+            record for record in caplog.records if CacheEvent.LOAD_ABANDONED in record.getMessage()
+        ]

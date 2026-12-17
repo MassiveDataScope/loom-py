@@ -174,7 +174,7 @@ backend evicts every cached entry of that entity at once.
 
 Not every expensive call is a repository read. `@cache_call` marks any
 coroutine function — an outbound search, an agent toolset method, a slow
-computation — and `cached_calls(container)` binds it at the composition root.
+computation — and `CachedCalls.of(container)` binds it at the composition root.
 The split is the one `@cached` uses: the decorator declares, the composition
 root binds, nothing global is touched.
 
@@ -217,14 +217,14 @@ time, naming the function.
 ### Wrapping methods
 
 ```python
-from loom.core.cache import cached_calls
+from loom.core.cache import CachedCalls
 
 
 def build_toolset(ctx: ToolsetContext) -> AbstractToolset[Any]:
-    return FunctionToolset(cached_calls(ctx.container).wrap_methods(SearchTools()))
+    return FunctionToolset(CachedCalls.of(ctx.container).wrap_methods(SearchTools()))
 ```
 
-`cached_calls(container)` returns the `CachedCalls` that boot built from the
+`CachedCalls.of(container)` returns the `CachedCalls` that boot built from the
 `cache:` section, or a pass-through when the application has no section. Always
 go through it: `container.resolve(CachedCalls)` raises for a container the
 bootstraps did not build, and a `kind: python` factory has no way to know

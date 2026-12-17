@@ -20,12 +20,7 @@ from typing import Any
 
 from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.abc.config import CacheConfig
-from loom.core.cache.calls import (
-    CachedCalls,
-    _ConfiguredCalls,
-    _log_abandoned_call,
-    _UnconfiguredCalls,
-)
+from loom.core.cache.calls import CachedCalls, _ConfiguredCalls, _UnconfiguredCalls
 from loom.core.cache.decorators import declares_cache_policy
 from loom.core.cache.dependency import GenerationalDependencyResolver
 from loom.core.cache.event import CacheEvent, CacheKey
@@ -140,7 +135,7 @@ def cache_module(config: CacheConfig) -> Callable[[LoomContainer], None]:
         container.register_instance(CacheGateway, data)
         container.register_instance(GenerationalDependencyResolver, resolver)
         container.register_instance(CacheGateways, CacheGateways(data=data, counters=counters))
-        flight = SingleFlight(_log_abandoned_call)
+        flight = SingleFlight(_ConfiguredCalls._log_abandoned_call)
         _CALLS_SLOT.claim(container, _ConfiguredCalls(config, data, flight, random.Random()))
         _DECORATOR_SLOT.claim(container, decorate)
 

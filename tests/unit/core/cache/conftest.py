@@ -17,7 +17,6 @@ from loom.core.cache import (
     CacheGateway,
     CacheStore,
     GenerationalDependencyResolver,
-    cached_calls,
 )
 from loom.core.cache._single_flight import SingleFlight
 from loom.core.cache.calls import _ConfiguredCalls
@@ -279,7 +278,7 @@ def booted_calls(single_alias: CacheConfig) -> CachedCalls:
     """The binder a booted container hands to a ``kind: python`` factory."""
     container = LoomContainer()
     cache_module(single_alias)(container)
-    return cached_calls(container)
+    return CachedCalls.of(container)
 
 
 @pytest.fixture
