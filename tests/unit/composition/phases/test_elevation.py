@@ -9,7 +9,7 @@ import pytest
 
 from loom.composition import Project
 from loom.core.authz.elevation import ElevationSink
-from loom.core.authz.product import AUTHZ_ENTRY_POINT_GROUP
+from loom.core.authz.policy import AUTHZ_ENTRY_POINT_GROUP
 from loom.core.bootstrap.kernel import Kernel
 from loom.core.config import ConfigError
 from loom.core.di.container import LoomContainer
@@ -19,7 +19,7 @@ from loom.core.stores.elevation import ScopedElevationSink
 from loom.testing import make
 from tests.helpers.call_counts import CallCounter
 from tests.helpers.composition import Serving
-from tests.helpers.elevation import Product
+from tests.helpers.elevation import EditorPolicy
 from tests.unit.composition.phases.components import AcmeRecord
 from tests.unit.composition.phases.conftest import RecordingStoreElevation
 from tests.unit.core.authz._elevation_doubles import ElevatesEditor
@@ -67,22 +67,22 @@ class TestElevationSink:
         assert kernel.container.resolve(AcmeSinkUser).sink is resolved
 
 
-class TestAuthzProductComposition:
+class TestAuthzPolicyComposition:
     def test_composition_refuses_a_product_naming_an_unknown_scope(
         self,
         elevation_project: Project,
-        elevation_product: Product,
+        elevation_policy: EditorPolicy,
         project_with_authz: Callable[[Project, object], Project],
     ) -> None:
         invalid = make(
-            Product,
-            catalog=elevation_product.catalog,
-            elevations={"unknown": elevation_product.delegate},
+            EditorPolicy,
+            catalog=elevation_policy.catalog,
+            elevations={"unknown": elevation_policy.delegate},
         )
         project = project_with_authz(elevation_project, invalid)
 
         with pytest.raises(
-            ConfigError, match="AuthzProduct.elevations names unknown scope 'unknown'"
+            ConfigError, match="AuthzPolicy.elevations names unknown scope 'unknown'"
         ):
             project.compose(Serving(AcmeRecord))
 
@@ -91,13 +91,11 @@ class TestAuthzProductComposition:
     ) -> None:
         project = project_with_authz(project, object())
 
-        with pytest.raises(
-            TypeError, match="an authz entry point does not provide an AuthzProduct"
-        ):
+        with pytest.raises(TypeError, match="an authz entry point does not provide an AuthzPolicy"):
             project.compose(Serving(AcmeRecord))
 
     def test_composing_reads_the_authz_entry_point_group_once(
-        self, elevation_project: Project, elevation_product: Product
+        self, elevation_project: Project, elevation_policy: EditorPolicy
     ) -> None:
         with (
             CallCounter(InstalledEntryPoints.in_group.__code__, argument="group") as groups,
@@ -106,7 +104,7 @@ class TestAuthzProductComposition:
             kernel = elevation_project.compose(Serving(AcmeRecord)).kernel
 
         assert (groups.receivers.count(AUTHZ_ENTRY_POINT_GROUP), metadata.receivers) == (1, [])
-        assert kernel.factory.build(ElevatesEditor).editor.product is elevation_product
+        assert kernel.factory.build(ElevatesEditor).editor.policy is elevation_policy
 
     async def test_two_elevations_read_no_entry_point(self, elevation_project: Project) -> None:
         kernel = elevation_project.compose(Serving(AcmeRecord)).kernel

@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Iterable, Mapping
 from enum import unique
 from typing import TYPE_CHECKING, Protocol
 
-from loom.core.authz.product import AuthzProduct
+from loom.core.authz.policy import AuthzPolicy
 from loom.core.config import ConfigError
 from loom.core.errors.codes import CompileIssue, IssueCode, Template
 from loom.core.model.scoped import ScopedTables
@@ -31,11 +31,11 @@ class ElevationErrorCode(IssueCode):
     ELEVABLE_SCOPE_IN_SEVERAL_STORES = (
         "ELEVABLE_SCOPE_IN_SEVERAL_STORES",
         Template(
-            "scope {scope} is elevable or named in AuthzProduct.elevations, and stores "
+            "scope {scope} is elevable or named in AuthzPolicy.elevations, and stores "
             "{stores} all declare it; an elevation must reach one store only. Rename the "
             "scope in all but one store.",
             field="{scope}",
-            component="AuthzProduct.elevations",
+            component="AuthzPolicy.elevations",
         ),
     )
 
@@ -85,33 +85,33 @@ class ScopedElevationSink:
     gets ``ScopeOwnershipError``. An invalidation first forbids each store's
     invocation to commit. Build it once every store's models are prepared:
     it reads each store's elevable scopes then, and checks them, and the
-    composition's product elevations if any, with :meth:`ScopedElevationSink.validate_elevations`.
+    composition's policy elevations if any, with :meth:`ScopedElevationSink.validate_elevations`.
 
     Args:
         stores: How each store's open transaction gets its flags.
-        product: The composition's authorization product, if any.
+        policy: The composition's authorization policy, if any.
 
     Raises:
         ConfigError: See :meth:`ScopedElevationSink.validate_elevations`.
     """
 
     def __init__(
-        self, stores: Mapping[StoreKey, StoreElevation], product: AuthzProduct | None
+        self, stores: Mapping[StoreKey, StoreElevation], policy: AuthzPolicy | None
     ) -> None:
         scoped = {key: store.scoped_tables() for key, store in stores.items()}
-        self.validate_elevations(product, scoped)
+        self.validate_elevations(policy, scoped)
         self._stores = stores
         self._elevable = {key: tables.elevable_scopes for key, tables in scoped.items()}
 
     @classmethod
     def from_wirings(
-        cls, wirings: Mapping[StoreKey, StoreWiring], product: AuthzProduct | None
+        cls, wirings: Mapping[StoreKey, StoreWiring], policy: AuthzPolicy | None
     ) -> ScopedElevationSink | None:
         """The sink of the stores among *wirings* whose sessions carry elevation flags, if any.
 
         Args:
             wirings: Every store's wiring, its models prepared.
-            product: The composition's authorization product, if any.
+            policy: The composition's authorization policy, if any.
 
         Returns:
             The sink, or ``None`` when no store carries elevation flags.
@@ -120,7 +120,7 @@ class ScopedElevationSink:
             ConfigError: See :meth:`ScopedElevationSink.validate_elevations`.
         """
         stores = {key: w.elevation for key, w in wirings.items() if w.elevation is not None}
-        return cls(stores, product) if stores else None
+        return cls(stores, policy) if stores else None
 
     def in_transaction(self, scopes: frozenset[str]) -> bool:
         return any(
@@ -189,35 +189,35 @@ class ScopedElevationSink:
 
     @staticmethod
     def validate_elevations(
-        product: AuthzProduct | None, scoped: Mapping[StoreKey, ScopedTables]
+        policy: AuthzPolicy | None, scoped: Mapping[StoreKey, ScopedTables]
     ) -> None:
         """Fail at startup when an elevation cannot reach exactly one store.
 
         Checks the union of every store's scoped tables. A scope named in
-        ``product.elevations`` must be declared and elevable. A scope that is
+        ``policy.elevations`` must be declared and elevable. A scope that is
         elevable, or named there, must be declared by one store only; a shared
-        scope that is never elevated stays allowed. Without a product, only
+        scope that is never elevated stays allowed. Without a policy, only
         that last rule applies.
 
         Args:
-            product: The composition's authorization product, if any.
+            policy: The composition's authorization policy, if any.
             scoped: Each store's compiled scoped tables.
 
         Raises:
-            ConfigError: When ``product.elevations`` names an unknown scope, or one
+            ConfigError: When ``policy.elevations`` names an unknown scope, or one
                 no store declares elevable.
             ElevableScopeInSeveralStores: When an elevated scope is declared by
                 two or more stores.
         """
         declared = {key: tables.declared_scopes.keys() for key, tables in scoped.items()}
         elevable = frozenset().union(*(tables.elevable_scopes for tables in scoped.values()))
-        elevations = {} if product is None else product.elevations
+        elevations = {} if policy is None else policy.elevations
         for scope in elevations:
             if not any(scope in scopes for scopes in declared.values()):
-                raise ConfigError(f"AuthzProduct.elevations names unknown scope {scope!r}")
+                raise ConfigError(f"AuthzPolicy.elevations names unknown scope {scope!r}")
             if scope not in elevable:
                 raise ConfigError(
-                    f"AuthzProduct.elevations names scope {scope!r}, which is not elevable"
+                    f"AuthzPolicy.elevations names scope {scope!r}, which is not elevable"
                 )
         for scope in sorted(elevable | elevations.keys()):
             stores = sorted(key for key, scopes in declared.items() if scope in scopes)

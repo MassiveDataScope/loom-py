@@ -43,7 +43,7 @@ from loom.stores.sqlalchemy.session_manager import SessionManager
 from loom.stores.sqlalchemy.transactional import transactional
 from loom.stores.sqlalchemy.uow import SQLAlchemyUnitOfWork, SQLAlchemyUnitOfWorkFactory
 from loom.testing import ManualTimer, make
-from tests.integration.rls.conftest import DECISION, NotesProduct
+from tests.integration.rls.conftest import DECISION, NotesPolicy
 from tests.integration.support.scope_doubles import BusinessError, Run
 from tests.unit.core.cache._doubles import CountingCacheStore
 
@@ -632,7 +632,7 @@ class RestrictedNotes(DecoratedRepository[RestrictedNote, tuple[str, int]]):
     @staticmethod
     async def grant() -> None:
         assert DECISION.grant is not None
-        await make(ElevableScope, scope="editor", product=make(NotesProduct)).elevate(
+        await make(ElevableScope, scope="editor", policy=make(NotesPolicy)).elevate(
             DECISION, at=DECISION.grant.scope
         )
 

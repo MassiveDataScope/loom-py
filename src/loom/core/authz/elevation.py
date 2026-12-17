@@ -23,7 +23,7 @@ from typing import NoReturn, Protocol
 from loom.core.authz._decide import Decision
 from loom.core.authz._roles import RoleCatalog
 from loom.core.authz._scope import Scope
-from loom.core.authz.product import AuthzProduct
+from loom.core.authz.policy import AuthzPolicy
 from loom.core.config.errors import ConfigError
 from loom.core.errors.base import InvalidUse
 from loom.core.log_names import LogEvent, LogKey, ValueKind
@@ -95,11 +95,11 @@ class ElevableScope:
 
     Args:
         scope: The name of the write scope as declared by the product.
-        product: The composition's authorization product, if configured.
+        policy: The composition's authorization policy, if configured.
     """
 
     scope: str
-    product: AuthzProduct | None
+    policy: AuthzPolicy | None
 
     def authorize(
         self, decision: Decision, *, at: Scope, catalog: RoleCatalog | None = None
@@ -107,17 +107,17 @@ class ElevableScope:
         """Require the mapped permission in the decision at the given boundary.
 
         Raises:
-            ConfigError: Without a product, or when it does not map this scope.
+            ConfigError: Without a policy, or when it does not map this scope.
             PermissionError: When the decision does not grant the mapped permission at *at*;
                 the message names the scope.
         """
-        if self.product is None:
-            raise ConfigError("this application was built without an authorization product")
-        permission = self.product.elevations.get(self.scope)
+        if self.policy is None:
+            raise ConfigError("this application was built without an authorization policy")
+        permission = self.policy.elevations.get(self.scope)
         if permission is None:
-            raise ConfigError(f"scope {self.scope!r} is not declared in AuthzProduct.elevations")
+            raise ConfigError(f"scope {self.scope!r} is not declared in AuthzPolicy.elevations")
         try:
-            decision.require(permission, at=at, catalog=catalog or self.product.catalog)
+            decision.require(permission, at=at, catalog=catalog or self.policy.catalog)
         except PermissionError as exc:
             raise PermissionError(f"scope {self.scope!r} cannot be elevated: {exc}") from None
 
@@ -201,12 +201,12 @@ class ElevationFrame:
     ) -> None:
         """Record a declared scope as elevated for the rest of the execution.
 
-        The composition's product maps the scope to the required permission.
+        The composition's policy maps the scope to the required permission.
 
         Raises:
             InvalidUse: When this frame is not the current open frame.
             ReadOnlyElevation: In a read-only execution.
-            ConfigError: Without a product, or when the product did not map the scope.
+            ConfigError: Without a policy, or when the policy did not map the scope.
             PermissionError: When the decision is denied, its grant's role lacks
                 the mapped permission, or its grant does not cover *at*.
         """

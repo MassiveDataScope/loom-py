@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from loom.core.authz.elevation import ElevationSink
-from loom.core.authz.product import AuthzProduct
+from loom.core.authz.policy import AuthzPolicy
 from loom.core.bootstrap.bootstrap import BootstrapError
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.engine.compilable import Compilable
@@ -100,7 +100,7 @@ def create_kernel(
     environment: Environment | str | None = None,
     agent_resolver: ExecutionResolver | None = None,
     mcp_resolver: ExecutionResolver | None = None,
-    authz_product: AuthzProduct | None = None,
+    authz_policy: AuthzPolicy | None = None,
 ) -> Kernel:
     """Create the kernel of an application: the one way to build its core.
 
@@ -110,7 +110,7 @@ def create_kernel(
     (:meth:`~loom.core.use_case.factory.UseCaseFactory.verify`). A module may
     not bind a key of :data:`KERNEL_KEYS`. The container stays unsealed: a
     key, the kernel's included, can still be registered once this returns.
-    The authorization product is supplied explicitly.
+    The authorization policy is supplied explicitly.
 
     Args:
         config: Application config object registered in DI at ``APPLICATION``
@@ -131,7 +131,7 @@ def create_kernel(
             bound as by :meth:`~loom.core.engine.executor.UseCaseExecutor.bind_agent_resolver`.
         mcp_resolver: An :class:`~loom.core.execution.ExecutionResolver`
             bound as by :meth:`~loom.core.engine.executor.UseCaseExecutor.bind_mcp_resolver`.
-        authz_product: Product for elevation dependencies, available before modules run.
+        authz_policy: Policy for elevation dependencies, available before modules run.
 
     Returns:
         Fully built :class:`Kernel`.
@@ -161,7 +161,7 @@ def create_kernel(
         mcp_resolver=mcp_resolver,
     )
     filling = ContainerRecipe(
-        seeds=seeds, modules=modules, reserved=KERNEL_KEYS, authz_product=authz_product
+        seeds=seeds, modules=modules, reserved=KERNEL_KEYS, authz_policy=authz_policy
     )
     with filling.fill() as container:
         kernel = recipe.install(container)
@@ -181,7 +181,7 @@ class ContainerRecipe:
         modules: DI modules run in order.
         reserved: Keys no module may bind or replace.
         error: Builds the error raised for a module and the reserved key it bound.
-        authz_product: Product for elevation dependencies, declared with the
+        authz_policy: Policy for elevation dependencies, declared with the
             kinds before anything is registered.
     """
 
@@ -191,13 +191,13 @@ class ContainerRecipe:
     error: Callable[[Callable[..., object], BindingKey], BootstrapError] = (
         BootstrapError.for_kernel_key
     )
-    authz_product: AuthzProduct | None = None
+    authz_policy: AuthzPolicy | None = None
 
     @contextmanager
     def fill(self) -> Generator[LoomContainer]:
         """Create the container, fill it and yield it for the caller to finish.
 
-        The container is :meth:`KernelRecipe.container` for ``authz_product``.
+        The container is :meth:`KernelRecipe.container` for ``authz_policy``.
         Seeds are bound at ``APPLICATION`` scope before any module runs. Each
         module is checked against the bindings it received before the next
         module runs.
@@ -208,7 +208,7 @@ class ContainerRecipe:
                 block are wrapped with their cause. A ``BootstrapError`` passes
                 through.
         """
-        container = KernelRecipe.container(self.authz_product)
+        container = KernelRecipe.container(self.authz_policy)
         try:
             _log.info(BootstrapEvent.CONTAINER_BUILD_STARTED)
             for key, seed in self.seeds.items():
@@ -267,7 +267,7 @@ class KernelRecipe:
     mcp_resolver: ExecutionResolver | None = None
 
     @staticmethod
-    def container(product: AuthzProduct | None = None) -> LoomContainer:
+    def container(policy: AuthzPolicy | None = None) -> LoomContainer:
         """Return a new container that reads constructors as loom builds a use case.
 
         Annotations are classified with
@@ -278,7 +278,7 @@ class KernelRecipe:
         anything is registered.
         """
         container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        declare_kinds(container.kinds, product)
+        declare_kinds(container.kinds, policy)
         return container
 
     def install(self, container: LoomContainer) -> Kernel:

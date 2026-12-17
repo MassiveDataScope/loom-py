@@ -22,7 +22,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.pool import QueuePool
 
-from loom.core.authz import AuthzProduct, ElevableScope, Scope
+from loom.core.authz import AuthzPolicy, ElevableScope, Scope
 from loom.core.authz.elevation import ElevationFrame, ElevationSink
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.di.container import LoomContainer
@@ -197,11 +197,11 @@ class Store:
             raise RuntimeError(f"store {self.key!r} serves no unit of work")
         return factory.create()
 
-    def sink(self, product: AuthzProduct | None) -> ElevationSink:
+    def sink(self, policy: AuthzPolicy | None) -> ElevationSink:
         """The composition's sink over this store alone, from the elevation its wiring exposes."""
         if self.elevation is None:
             raise RuntimeError(f"store {self.key!r} exposes no elevation")
-        return ScopedElevationSink({self.key: self.elevation}, product)
+        return ScopedElevationSink({self.key: self.elevation}, policy)
 
     def checked_out(self) -> int:
         pool = self.manager.engine.sync_engine.pool
@@ -535,7 +535,7 @@ class TestTwoStores:
             for store in stores.values():
                 await _active(store).execute(OWNER)
             async with ElevationFrame.open(
-                owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.product)
+                owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.policy)
             ):
                 await notes_editor_scope.elevate(DECISION, at=Scope.from_segments(U1))
                 return {
@@ -558,7 +558,7 @@ class TestTwoStores:
             InvocationScope.open(_both(stores)) as scope,
             scope.frame(Frame(elevated)),
             ElevationFrame.open(
-                owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.product)
+                owns_transaction=True, sink=stores[elevated].sink(notes_editor_scope.policy)
             ),
         ):
             await notes_editor_scope.elevate(DECISION, at=Scope.from_segments(U1))

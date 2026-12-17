@@ -429,8 +429,8 @@ DECISION = make(
 
 
 @dataclass
-class NotesProduct:
-    """The authorization product of the ``notes`` schema: ``editor`` elevates with ``MANAGE``."""
+class NotesPolicy:
+    """The authorization policy of the ``notes`` schema: ``editor`` elevates with ``MANAGE``."""
 
     catalog: RoleCatalog = CATALOG
     delegate: Permission = MANAGE
@@ -438,21 +438,21 @@ class NotesProduct:
 
 
 @pytest.fixture
-def notes_product() -> NotesProduct:
-    return make(NotesProduct)
+def notes_policy() -> NotesPolicy:
+    return make(NotesPolicy)
 
 
 @pytest.fixture
 def notes_installed(
-    installed: InstalledEntryPoints, notes_product: NotesProduct
+    installed: InstalledEntryPoints, notes_policy: NotesPolicy
 ) -> InstalledEntryPoints:
-    return LoadedEntryPoint.with_authz(installed, notes_product)
+    return LoadedEntryPoint.with_authz(installed, notes_policy)
 
 
 @pytest.fixture
-def notes_editor_scope(notes_product: NotesProduct) -> ElevableScope:
-    """The editor scope and product used to authorize the notes flows."""
-    return make(ElevableScope, scope="editor", product=notes_product)
+def notes_editor_scope(notes_policy: NotesPolicy) -> ElevableScope:
+    """The editor scope and policy used to authorize the notes flows."""
+    return make(ElevableScope, scope="editor", policy=notes_policy)
 
 
 @pytest.fixture
@@ -686,7 +686,7 @@ class NestedObservation:
 
 @pytest.fixture
 async def nested(
-    scoped_database: BootstrapFactory, tmp_path: Path, notes_product: NotesProduct
+    scoped_database: BootstrapFactory, tmp_path: Path, notes_policy: NotesPolicy
 ) -> NestedObservation:
     """Observe the outer transaction before and after a nested elevation."""
     pid = text("SELECT pg_backend_pid()")
@@ -702,7 +702,7 @@ async def nested(
     )
     identity = set_identity(make(Identity, subject=U1))
     try:
-        sink = sink_for(manager, "editor", product=notes_product)
+        sink = sink_for(manager, "editor", policy=notes_policy)
         insert = "INSERT INTO notes (owner_id, editor, body) VALUES ('" + U1 + "', 'ana', :body)"
         async with (
             ElevationFrame.open(owns_transaction=True, sink=sink),
@@ -713,7 +713,7 @@ async def nested(
             await session.execute(text(insert), {"body": "before nested"})
             pid_before = (await session.execute(pid)).scalar_one()
             async with ElevationFrame.open(owns_transaction=False, sink=sink):
-                await make(ElevableScope, scope="editor", product=notes_product).elevate(
+                await make(ElevableScope, scope="editor", policy=notes_policy).elevate(
                     DECISION, at=Scope.from_segments(U1)
                 )
                 flag_inside = (await session.execute(text(FLAG))).scalar_one()

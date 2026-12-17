@@ -4,6 +4,18 @@
 
 ## 💥 Breaking
 
+- **authz:** Rename `AuthzProduct` to `AuthzPolicy`, the module
+  `loom.core.authz.product` to `loom.core.authz.policy`,
+  `Project.authz_product` to `Project.authz_policy`,
+  `create_kernel(authz_product=)` to `create_kernel(authz_policy=)`,
+  `ElevableScope.product` to `ElevableScope.policy`,
+  `ScopedElevationSink(stores, product=)` to `ScopedElevationSink(stores, policy=)`, and
+  `DeferredScopedSettings.provider(..., product=)` to
+  `DeferredScopedSettings.provider(..., application_settings=)`. Error messages
+  say "authorization policy" and "application settings", and the
+  `component` of `ElevableScopeInSeveralStores.issue` is now
+  `"AuthzPolicy.elevations"`.
+
 - **Celery:** Replace `loom.celery.config.create_celery_app(cfg)` with
   `cfg.create_app()` on `CeleryConfig`.
 - **AI:** Read `AgentEndpointConfig.is_active` in place of
@@ -38,7 +50,7 @@
 
 - **core:** `loom.core.bootstrap.kernel.seeded_container` is removed. Replace
   `with seeded_container(container, seeds, modules=..., reserved=...) as filled:` with
-  `with ContainerRecipe(seeds=..., modules=..., reserved=..., authz_product=...).fill() as container:`;
+  `with ContainerRecipe(seeds=..., modules=..., reserved=..., authz_policy=...).fill() as container:`;
   the recipe creates the container itself.
 
 - **Dependency graph.** Replace these names from `loom.core.di.graph` with
@@ -102,14 +114,14 @@
   their schema: build it with AuditLog.on(connection, schema=...)”.
 
 - **authz:** Serial startup loads the first `loom.authz` entry once per project and
-  supplies the validated product to each `ElevableScope(scope, product)` and
-  `ScopedElevationSink(stores, product)`. An entry with the wrong type raises
+  supplies the validated policy to each `ElevableScope(scope, policy)` and
+  `ScopedElevationSink(stores, policy)`. An entry with the wrong type raises
   `TypeError` on every composition startup, including applications without
   elevation-capable stores. Tests can supply an entry through
   `Project.load(installed=...)`. Hand-built kernels no longer read the entry point
-  and accept the product through `create_kernel(authz_product=...)`. Elevation
-  without a supplied product raises `ConfigError` with the message
-  “this application was built without an authorization product”.
+  and accept the policy through `create_kernel(authz_policy=...)`. Elevation
+  without a supplied policy raises `ConfigError` with the message
+  “this application was built without an authorization policy”.
   The process-wide `register_authz_product`, `clear_authz_product`,
   `loom.core.authz.load_authz_product`, and `require_authz_product` functions
   are removed. `loom.stores.sqlalchemy.rls.validate_elevations` moves to
