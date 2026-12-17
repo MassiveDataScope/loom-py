@@ -7,7 +7,7 @@ from dataclasses import field as dataclass_field
 from datetime import date, datetime, time
 from enum import StrEnum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, cast, get_type_hints
+from typing import TYPE_CHECKING, Any, ClassVar, Final, cast, get_type_hints
 
 import msgspec
 
@@ -37,9 +37,17 @@ from loom.core.model.relation import Relation
 from loom.core.model.scoped import ScopeColumn
 from loom.core.model.types import ColumnKind, ColumnType
 from loom.core.schema_names import sql_identifier
+from loom.core.store_key import DEFAULT_STORE, StoreKey, store_key
 
 if TYPE_CHECKING:
     from loom.core.model.base import BaseModel
+
+
+_RETIRED_ATTRIBUTE: Final = "__database__"
+
+
+_CAMEL_BOUNDARY = re.compile(r"(?<!^)(?=[A-Z])")
+_ENTITY_KEY_CACHE: dict[type[Any], str] = {}
 
 
 class PartialKind(StrEnum):
@@ -313,6 +321,27 @@ class ModelDeclaration:
 
     model: type
 
+    @property
+    def store(self) -> StoreKey:
+        """Return the store this model belongs to: its ``__store__``, else :data:`DEFAULT_STORE`.
+
+        A use case or job without a main model declares its primary store the same way.
+
+        Raises:
+            ConfigError: When the model declares the retired ``__database__``, or
+                a ``__store__`` that is not a valid store key.
+        """
+        model = self.model
+        if hasattr(model, _RETIRED_ATTRIBUTE):
+            from loom.core.config.errors import ConfigError
+
+            raise ConfigError(
+                f"{model.__name__} declares {_RETIRED_ATTRIBUTE}, which was removed; "
+                f"declare {self.STORE_ATTRIBUTE} instead"
+            )
+        declared = getattr(model, self.STORE_ATTRIBUTE, DEFAULT_STORE)
+        return store_key(declared, owner=f"{model.__name__}.{self.STORE_ATTRIBUTE}")
+
     def _inherited_metadata(self, attr: str) -> dict[str, Any]:
         """Merge dict metadata from the full MRO (base -> subclass)."""
         merged: dict[str, Any] = {}
@@ -321,6 +350,24 @@ class ModelDeclaration:
             if isinstance(raw, dict):
                 merged.update(raw)
         return merged
+
+    @property
+    def entity_key(self) -> str:
+        """Return the model's canonical entity key.
+
+        Result is cached — the mapping from class to key is deterministic and
+        computed at most once per model type.
+
+        Example:
+            ``ProductReview -> "product_review"``
+        """
+        model = self.model
+        cached = _ENTITY_KEY_CACHE.get(model)
+        if cached is not None:
+            return cached
+        key = _CAMEL_BOUNDARY.sub("_", model.__name__).lower()
+        _ENTITY_KEY_CACHE[model] = key
+        return key
 
     def read_business_key(self) -> BusinessKey | None:
         """Validate the current business-key declaration without caching the result.

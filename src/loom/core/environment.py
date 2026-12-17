@@ -60,88 +60,107 @@ class Environment(StrEnum):
         """Whether this environment serves real traffic and runs the deploy checks."""
         return self in (Environment.PRODUCTION, Environment.STAGING)
 
+    @classmethod
+    def resolve(cls, explicit: Environment | str | None = None) -> Environment:
+        """Resolve the environment from *explicit*, else ``LOOM_ENV``, else production.
+
+        Call it once, at startup, and hand the result on.
+
+        Args:
+            explicit: Environment chosen by the caller; overrides ``LOOM_ENV``.
+
+        Returns:
+            The selected :class:`Environment`.
+
+        Raises:
+            ConfigError: When the selected value is not an :class:`Environment`,
+                including an empty ``LOOM_ENV``.
+        """
+        if isinstance(explicit, cls):
+            return explicit
+        if explicit is not None:
+            return cls.parse(explicit, source="the environment argument")
+        raw = os.environ.get(ENVIRONMENT_VARIABLE)
+        if raw is None:
+            return cls.PRODUCTION
+        return cls.parse(raw, source=ENVIRONMENT_VARIABLE)
+
+    @classmethod
+    def parse(cls, raw: str, *, source: str) -> Environment:
+        """Parse *raw*, read from *source*, into an :class:`Environment`.
+
+        For values that name an environment without selecting the running one,
+        such as the keys of a per-environment configuration block.
+
+        Args:
+            raw: Environment name; surrounding blanks and case are ignored.
+            source: Where *raw* comes from, named in the error.
+
+        Returns:
+            The matching :class:`Environment`.
+
+        Raises:
+            ConfigError: When *raw* names no environment.
+        """
+        try:
+            return cls(raw.strip().lower())
+        except ValueError:
+            raise ConfigError(
+                f"unknown environment {raw!r} from {source}. Valid values: {_VALID}."
+            ) from None
+
+    @classmethod
+    def confirm(cls, declared: str | None, *, source: str) -> Environment:
+        """Resolve the process environment and check that *declared* agrees with it.
+
+        For a value that states which environment something was meant for, such
+        as the ``env`` parameter of a Prefect run: it confirms the environment the
+        process resolved (``LOOM_ENV``, else production) and never selects it.
+
+        Args:
+            declared: Environment *source* states, or ``None`` to state none.
+            source: What declared it, named in the error.
+
+        Returns:
+            The process environment.
+
+        Raises:
+            ConfigError: When *declared* names no environment, or another one
+                than the process environment.
+        """
+        environment = cls.resolve()
+        if declared is None:
+            return environment
+        stated = cls.parse(declared, source=source)
+        if stated is not environment:
+            raise ConfigError(
+                f"{source} is for the {str(stated)!r} environment, but this process runs in "
+                f"{str(environment)!r} ({ENVIRONMENT_VARIABLE}, else production); run it "
+                f"where {ENVIRONMENT_VARIABLE}={stated.value}."
+            )
+        return environment
+
+    def config_source_paths(self, source: str | os.PathLike[str]) -> tuple[str, ...]:
+        """Return the files a configuration *source* stands for, in merge order.
+
+        A file or a cloud URI loads alone. A local directory loads its ``base.yaml``,
+        then the overlay ``<environment>.yaml`` when present, so the overlay wins.
+
+        Raises:
+            ConfigError: When a directory has no ``base.yaml``.
+        """
+        source_path = Path(source)
+        if not source_path.is_dir():
+            return (str(source),)
+        directory = source_path
+        base = directory / _BASE_CONFIG_FILE
+        if not base.is_file():
+            raise ConfigError(f"config directory {str(directory)!r} has no {_BASE_CONFIG_FILE}")
+        overlay = directory / f"{self.value}.yaml"
+        return (str(base), str(overlay)) if overlay.is_file() else (str(base),)
+
 
 _VALID = ", ".join(member.value for member in Environment)
-
-
-def resolve_environment(explicit: Environment | str | None = None) -> Environment:
-    """Resolve the environment from *explicit*, else ``LOOM_ENV``, else production.
-
-    Call it once, at startup, and hand the result on.
-
-    Args:
-        explicit: Environment chosen by the caller; overrides ``LOOM_ENV``.
-
-    Returns:
-        The selected :class:`Environment`.
-
-    Raises:
-        ConfigError: When the selected value is not an :class:`Environment`,
-            including an empty ``LOOM_ENV``.
-    """
-    if isinstance(explicit, Environment):
-        return explicit
-    if explicit is not None:
-        return parse_environment(explicit, source="the environment argument")
-    raw = os.environ.get(ENVIRONMENT_VARIABLE)
-    if raw is None:
-        return Environment.PRODUCTION
-    return parse_environment(raw, source=ENVIRONMENT_VARIABLE)
-
-
-def parse_environment(raw: str, *, source: str) -> Environment:
-    """Parse *raw*, read from *source*, into an :class:`Environment`.
-
-    For values that name an environment without selecting the running one,
-    such as the keys of a per-environment configuration block.
-
-    Args:
-        raw: Environment name; surrounding blanks and case are ignored.
-        source: Where *raw* comes from, named in the error.
-
-    Returns:
-        The matching :class:`Environment`.
-
-    Raises:
-        ConfigError: When *raw* names no environment.
-    """
-    try:
-        return Environment(raw.strip().lower())
-    except ValueError:
-        raise ConfigError(
-            f"unknown environment {raw!r} from {source}. Valid values: {_VALID}."
-        ) from None
-
-
-def confirm_environment(declared: str | None, *, source: str) -> Environment:
-    """Resolve the process environment and check that *declared* agrees with it.
-
-    For a value that states which environment something was meant for, such
-    as the ``env`` parameter of a Prefect run: it confirms the environment the
-    process resolved (``LOOM_ENV``, else production) and never selects it.
-
-    Args:
-        declared: Environment *source* states, or ``None`` to state none.
-        source: What declared it, named in the error.
-
-    Returns:
-        The process environment.
-
-    Raises:
-        ConfigError: When *declared* names no environment, or another one
-            than the process environment.
-    """
-    environment = resolve_environment()
-    if declared is None:
-        return environment
-    stated = parse_environment(declared, source=source)
-    if stated is not environment:
-        raise ConfigError(
-            f"{source} is for the {str(stated)!r} environment, but this process runs in "
-            f"{str(environment)!r} ({ENVIRONMENT_VARIABLE}, else production); run it "
-            f"where {ENVIRONMENT_VARIABLE}={stated.value}."
-        )
-    return environment
 
 
 def loom_variable(name: str) -> str | None:
@@ -214,28 +233,6 @@ def override_variables() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name.startswith(OVERRIDE_PREFIX)}
 
 
-def config_source_paths(
-    source: str | os.PathLike[str], environment: Environment
-) -> tuple[str, ...]:
-    """Return the files a configuration *source* stands for, in merge order.
-
-    A file or a cloud URI loads alone. A local directory loads its ``base.yaml``,
-    then the overlay ``<environment>.yaml`` when present, so the overlay wins.
-
-    Raises:
-        ConfigError: When a directory has no ``base.yaml``.
-    """
-    source_path = Path(source)
-    if not source_path.is_dir():
-        return (str(source),)
-    directory = source_path
-    base = directory / _BASE_CONFIG_FILE
-    if not base.is_file():
-        raise ConfigError(f"config directory {str(directory)!r} has no {_BASE_CONFIG_FILE}")
-    overlay = directory / f"{environment.value}.yaml"
-    return (str(base), str(overlay)) if overlay.is_file() else (str(base),)
-
-
 def resolve_config_dir() -> Path:
     """Return the directory an entry point loads when no path is given.
 
@@ -294,14 +291,10 @@ def select_config_sources(
 
 __all__ = [
     "Environment",
-    "config_source_paths",
     "configured_variable",
-    "confirm_environment",
     "loom_variable",
     "override_variables",
-    "parse_environment",
     "resolve_config_dir",
-    "resolve_environment",
     "scoped_loom_variable",
     "select_config_sources",
 ]

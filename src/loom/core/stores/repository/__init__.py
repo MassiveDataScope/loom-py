@@ -20,7 +20,6 @@ from loom.core.stores.repository.cursor import (
     CursorCodec,
     CursorConfig,
     CursorKeySource,
-    register_cursor_codec,
     require_cursor_sort,
 )
 from loom.core.stores.repository.mutation import MutationEvent
@@ -111,6 +110,5 @@ __all__ = [
     "SupportsCacheScope",
     "SupportsCallerScopedSession",
     "UpdateT",
-    "register_cursor_codec",
     "require_cursor_sort",
 ]

@@ -22,7 +22,7 @@ from loom.core.config import (
     ConfigSection,
 )
 from loom.core.config.application import LoadedConfig
-from loom.core.environment import Environment, resolve_environment
+from loom.core.environment import Environment
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.types import PositiveInt
@@ -224,7 +224,7 @@ class StreamingRunner:
         *,
         installed: InstalledEntryPoints,
     ) -> None:
-        resolved_environment = resolve_environment(environment)
+        resolved_environment = Environment.resolve(environment)
         observability_cfg = config.section_or_default(
             ConfigSection.OBSERVABILITY, ObservabilityConfig, ObservabilityConfig()
         )
@@ -267,7 +267,7 @@ class StreamingRunner:
                 An ``InstalledEntryPoints(...)`` built by hand is the whole set: loom's own
                 store plugins and check sets are entry points too and are not added.
         """
-        resolved_environment = resolve_environment(environment)
+        resolved_environment = Environment.resolve(environment)
         return cls.from_context(
             flow,
             config=_load_yaml(path, resolvers, resolved_environment),
@@ -421,7 +421,7 @@ class StreamingRunner:
                 "resolvers apply only with config_path, not config: "
                 "config is already resolved, so resolvers would never be applied"
             )
-        resolved_environment = resolve_environment(environment)
+        resolved_environment = Environment.resolve(environment)
         if config_path is not None:
             config = _load_yaml(str(config_path), resolvers, resolved_environment)
         if flow is not None and config is not None:

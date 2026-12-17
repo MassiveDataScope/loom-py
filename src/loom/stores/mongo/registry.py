@@ -22,7 +22,6 @@ from loom.core.stores.repository import (
     RepositoryBuildContext,
     RepositoryRegistrationModule,
 )
-from loom.core.stores.repository.cursor import register_cursor_codec
 from loom.stores.mongo.ids import IdPolicy
 from loom.stores.mongo.repository import MongoCollection
 from loom.stores.mongo.uow import MongoSessions
@@ -52,7 +51,7 @@ class MongoRepositoryBuilder:
         cursor_codec: Shared codec that issues and verifies cursor tokens: the
             one the registration module registered. A builder built by hand
             with another codec skips the deployed-environment refusal of an
-            opt-out that ``register_cursor_codec`` applies.
+            opt-out that ``CursorCodec.register_in`` applies.
     """
 
     database: MongoDatabase
@@ -75,7 +74,7 @@ class MongoRepositoryBuilder:
 
     def register_dependencies(self, container: LoomContainer) -> None:
         """Register the application's cursor codec, then the store's sessions."""
-        register_cursor_codec(container, self.cursor_codec)
+        self.cursor_codec.register_in(container)
         container.register_instance(
             store_binding(MongoSessions, self.sessions.store), self.sessions
         )

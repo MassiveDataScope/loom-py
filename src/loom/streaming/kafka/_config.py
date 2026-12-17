@@ -13,7 +13,7 @@ from loom.core.config.application import LoadedConfig
 from loom.core.errors import InvalidValue
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import RedactedMap, Secret, reveal_for_driver
-from loom.core.routing import DefaultingRouteResolver, LogicalRef, as_logical_ref
+from loom.core.routing import DefaultingRouteResolver, LogicalRef
 
 KafkaConfigValue: TypeAlias = str | int | float | bool
 
@@ -231,7 +231,7 @@ class KafkaSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_
             ``"consumers.<ref>"`` when a specific consumer is configured for
             *ref*, otherwise ``"consumer"``; both relative to this section.
         """
-        logical = as_logical_ref(ref).ref
+        logical = LogicalRef.of(ref).ref
         return f"consumers.{logical}" if logical in self.consumers else "consumer"
 
 

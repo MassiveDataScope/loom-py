@@ -6,7 +6,7 @@ import sys
 import types
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, NamedTuple, Protocol
+from typing import Any, NamedTuple, Protocol, Self
 
 import pytest
 import yaml
@@ -61,13 +61,14 @@ def worker_project(tmp_path: Path, scanned_package: ScanPackage) -> WorkerProjec
 def bridge_runtime() -> tuple[type[CeleryRuntime], list[CeleryRuntimeConfig]]:
     settings: list[CeleryRuntimeConfig] = []
 
+    class ObservedBridge(_CeleryProcessBridge):
+        @classmethod
+        def from_config(cls, config: CeleryRuntimeConfig, jobs: JobService) -> Self:
+            settings.append(config)
+            return super().from_config(config, jobs)
+
     class ObservedRuntime(CeleryRuntime):
-        @staticmethod
-        def _build_process_bridge(
-            runtime_cfg: CeleryRuntimeConfig, jobs: JobService
-        ) -> _CeleryProcessBridge:
-            settings.append(runtime_cfg)
-            return CeleryRuntime._build_process_bridge(runtime_cfg, jobs)
+        _process_bridge_type = ObservedBridge
 
     return ObservedRuntime, settings
 

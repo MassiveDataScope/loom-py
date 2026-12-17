@@ -13,7 +13,6 @@ from loom.core.stores.database import (
     IsolationLevel,
     PoolConfig,
     decode_database_config,
-    load_database_config,
 )
 from loom.core.stores.profile import (
     LAMBDA_PROFILE,
@@ -50,7 +49,7 @@ class TestDatabaseConfig:
             url=Dsn(_URL),
             echo=False,
             connect_args=RedactedMap({"command_timeout": 5}),
-            pool=PoolConfig(size=5, max_overflow=5, timeout=10, recycle=1800, pre_ping=True),
+            pool=make(PoolConfig, size=5, max_overflow=5, timeout=10, recycle=1800, pre_ping=True),
             schema=config.schema,
         )
         assert config.schema.mode == "external"
@@ -95,7 +94,7 @@ class TestDatabaseConfig:
     def test_an_absent_pool_declares_nothing(self) -> None:
         config = decode_database_config({"url": _URL}, path="database")
 
-        assert config.pool == PoolConfig()
+        assert config.pool == make(PoolConfig)
         assert config.connect_args == {}
 
     def test_an_unknown_pool_key_is_refused_naming_it(self) -> None:
@@ -150,22 +149,22 @@ class TestDatabaseConfig:
             decode_database_config({"url": _URL, "pool_size": 3}, path="database.orders")
 
     def test_declared_pool_keys_win_one_by_one_over_the_profile(self) -> None:
-        resolved = PoolConfig(size=1).resolve(SERVER_PROFILE)
+        resolved = make(PoolConfig, size=1).resolve(SERVER_PROFILE)
 
-        assert resolved == PoolDefaults(
-            size=1, max_overflow=5, timeout_s=10, recycle_s=1800, pre_ping=True
+        assert resolved == make(
+            PoolDefaults, size=1, max_overflow=5, timeout_s=10, recycle_s=1800, pre_ping=True
         )
 
     def test_an_empty_pool_takes_every_value_from_the_profile(self) -> None:
-        assert PoolConfig().resolve(WORKER_PROFILE) == WORKER_PROFILE.pool
+        assert make(PoolConfig).resolve(WORKER_PROFILE) == WORKER_PROFILE.pool
 
     def test_the_lambda_profile_holds_one_connection_and_no_overflow(self) -> None:
-        resolved = PoolConfig().resolve(LAMBDA_PROFILE)
+        resolved = make(PoolConfig).resolve(LAMBDA_PROFILE)
 
         assert (resolved.size, resolved.max_overflow) == (1, 0)
 
     def test_a_fully_declared_pool_ignores_the_profile(self) -> None:
-        pool = PoolConfig(size=3, max_overflow=1, timeout=2, recycle=60, pre_ping=False)
+        pool = make(PoolConfig, size=3, max_overflow=1, timeout=2, recycle=60, pre_ping=False)
 
         assert pool.resolve(SERVER_PROFILE) == pool.resolve(WORKER_PROFILE)
 
@@ -174,21 +173,30 @@ class TestDatabaseConfig:
             {"stores": {"default": {"backend": "sqlalchemy", "url": _URL, "pool": {"size": 4}}}}
         )
 
-        assert load_database_config(ctx, DEFAULT_STORE).pool.size == 4
+        assert DatabaseConfig.load(ctx, DEFAULT_STORE).pool.size == 4
 
     def test_load_resolves_the_store_plugins_from_the_given_entry_points(self) -> None:
         ctx = ConfigContext.from_dict({"stores": {"default": {"backend": "sqlalchemy"}}})
 
-        with pytest.raises(ConfigError, match="Unknown store plugin 'sqlalchemy'"):
-            load_database_config(ctx, DEFAULT_STORE, installed=NO_PLUGIN)
+        with pytest.raises(ConfigError) as error:
+            DatabaseConfig.load(ctx, DEFAULT_STORE, installed=NO_PLUGIN)
+
+        assert str(error.value) == (
+            "stores.default.backend: Unknown store plugin 'sqlalchemy'. "
+            "No store plugins are registered. Connection-only stores: clickhouse."
+        )
 
     def test_load_reports_retired_keys_from_the_context_too(self) -> None:
         ctx = ConfigContext.from_dict(
             {"stores": {"default": {"backend": "sqlalchemy", "url": _URL, "pool_size": 4}}}
         )
 
-        with pytest.raises(ConfigError, match=r"stores\.default\.pool\.size"):
-            load_database_config(ctx, DEFAULT_STORE)
+        with pytest.raises(ConfigError) as error:
+            DatabaseConfig.load(ctx, DEFAULT_STORE)
+
+        assert (
+            str(error.value) == "stores.default.pool_size was removed; use stores.default.pool.size"
+        )
 
 
 class TestIsolationLevel:

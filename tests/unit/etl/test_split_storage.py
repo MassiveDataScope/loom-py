@@ -12,7 +12,7 @@ import yaml
 from omegaconf import OmegaConf
 
 from loom.core.config import ConfigError
-from loom.etl.runner.config_loader import _load_yaml
+from loom.etl.runner.config_loader import ETLConfig
 from loom.etl.storage import StorageConfig
 
 _FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "config" / "split_storage"
@@ -29,7 +29,7 @@ _EXPECTED_TABLES = (
 
 
 def _load(path: str) -> StorageConfig:
-    storage, _ = _load_yaml(path)
+    storage, _ = ETLConfig.from_yaml(path).parse_sections()
     storage.validate()
     return storage
 
@@ -43,13 +43,6 @@ def _rewrite_tables(path: Path, edit: Any) -> None:
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     edit(document["storage"]["tables"])
     path.write_text(yaml.safe_dump(document, sort_keys=False), encoding="utf-8")
-
-
-@pytest.fixture
-def split_tree(tmp_path: Path) -> Path:
-    root = tmp_path / "split"
-    shutil.copytree(_FIXTURE, root)
-    return root
 
 
 class TestSplitStorageTree:

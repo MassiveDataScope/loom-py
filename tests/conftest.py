@@ -14,14 +14,14 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from hypothesis import settings
-from moto import mock_aws
 from omegaconf import OmegaConf
 
 from loom.connections.resolvers import built_in_resolvers
 from loom.core.config.errors import ConfigError
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.environment import Environment
-from loom.core.environment_variables import ENVIRONMENT_VARIABLE
+from loom.core.environment_variables import ENVIRONMENT_VARIABLE, LAMBDA_FUNCTION_VARIABLE
+from loom.core.logger.subject import SubjectHasher
 from loom.core.model.enums import StoreFill
 from loom.core.plugins.entrypoints import InstalledEntryPoints, list_entry_points
 from loom.core.resources import Resource
@@ -33,12 +33,10 @@ from tests.helpers.aws import ACCOUNT, FAKE_KEY, REGION, drop_sdk_overrides, is_
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.extras import BOTO3_ISLAND, without_extra
 from tests.helpers.installed import environment_entry_points
-from tests.helpers.jobs import JobActivity
 from tests.helpers.loggers import (  # noqa: F401
-    keyless_subject_hasher,
-    rendering,
+    CapturingHandler,
+    LambdaLoggerHandler,
     root_logger_kept,
-    runtime_handler,
 )
 
 if TYPE_CHECKING:
@@ -46,6 +44,7 @@ if TYPE_CHECKING:
     from loom.core.stores.repository import CursorCodec
     from loom.stores.sqlalchemy.plugin import _Store
     from loom.stores.sqlalchemy.session_manager import SessionManager
+    from tests.helpers.jobs import JobActivity
     from tests.helpers.package_writer import ScanPackage
     from tests.helpers.persistence import CheckStoreAt, SessionManagerAt
     from tests.unit.core.repository.contract._doubles import BackendCase
@@ -176,7 +175,7 @@ def stored_row() -> Callable[[Any, Any], Awaitable[Mapping[str, Any] | None]]:
             )
             item = response.get("Item")
             return None if item is None else repository._decode_item(item)
-        compiled = get_compiled(repository.model, metadata=repository.session_manager.metadata)
+        compiled: Any = get_compiled(repository.model, metadata=repository.session_manager.metadata)
         table = compiled.__table__
         keys = zip(table.primary_key.columns, repository._id_values(obj_id), strict=True)
         async with repository.session_manager.engine.connect() as connection:
@@ -255,6 +254,8 @@ def jobs() -> JobTestData:
 @pytest.fixture
 def activity() -> JobActivity:
     """Return the record the jobs of a test write to; register it in their kernel."""
+    from tests.helpers.jobs import JobActivity
+
     return JobActivity()
 
 
@@ -296,6 +297,8 @@ def mocked_aws(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     Raises:
         AssertionError: When moto still answers after the test, which means a mock leaked.
     """
+    from moto import mock_aws
+
     monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
     monkeypatch.setenv("MOTO_ACCOUNT_ID", ACCOUNT)
     with mock_aws():
@@ -528,3 +531,33 @@ def refusing_resource() -> Callable[[str, str], Resource]:
         return make(Resource, name=name, manager=nullcontext, check=refuse)
 
     return resource
+
+
+@pytest.fixture(autouse=True)
+def keyless_subject_hasher() -> Iterator[None]:
+    """Start every test keyless and already warned, and give the process its hasher back.
+
+    A process that never installed one cannot be restored through the public API: it comes
+    back keyless.
+    """
+    process_hasher = SubjectHasher.installed()
+    SubjectHasher().install()
+    yield
+    process_hasher.install()
+
+
+@pytest.fixture
+def rendering() -> CapturingHandler:
+    """A handler on the root logger that keeps what reaches it, its fields rendered."""
+    handler = CapturingHandler()
+    logging.getLogger().addHandler(handler)
+    return handler
+
+
+@pytest.fixture
+def runtime_handler(monkeypatch: pytest.MonkeyPatch) -> LambdaLoggerHandler:
+    """The Lambda runtime's handler on the root logger, in a process that runs as a function."""
+    monkeypatch.setenv(LAMBDA_FUNCTION_VARIABLE, "billing-handler")
+    runtime = LambdaLoggerHandler()
+    logging.getLogger().addHandler(runtime)
+    return runtime

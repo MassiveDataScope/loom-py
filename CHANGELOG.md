@@ -16,6 +16,83 @@
   `component` of `ElevableScopeInSeveralStores.issue` is now
   `"AuthzPolicy.elevations"`.
 
+- **Celery:** Replace `loom.celery.config.create_celery_app(cfg)` with
+  `cfg.create_app()` on `CeleryConfig`.
+- **AI:** Read `AgentEndpointConfig.is_active` in place of
+  `AgentEndpointConfig.active`.
+
+- **testing:** Replace `loom.testing.build_repository_harness(...)` with
+  `loom.testing.RepositoryIntegrationHarness.from_models(...)` using the same
+  keyword arguments.
+
+- **Job callbacks.** Replace `loom.core.job.callback.notify(factory, callback_type, outcome, **arguments)`
+  with `outcome.notify(factory, callback_type, **arguments)`. Forwarding `factory`,
+  `callback_type`, or `outcome` raises `TypeError` at the call. Await the
+  returned coroutine to run the hook.
+- **Job identity.** Replace `loom.core.job.envelope.resumed_delegation(delegation, trace_id)`
+  with `Acting.as_dispatcher(delegation, trace_id)` from `loom.core.identity`.
+- **Environment.** Replace `resolve_environment(explicit)` from `loom.core.environment`
+  with `Environment.resolve(explicit)`, and `parse_environment(raw, source=...)`,
+  `confirm_environment(declared, source=...)`, and `config_source_paths(source, environment)`
+  from `loom.core.environment` with `Environment.parse(raw, source=...)`,
+  `Environment.confirm(declared, source=...)`, and `environment.config_source_paths(source)`.
+- **Logging and observability.** Replace
+  `loom.core.logger.install.configure_logging(settings, identity, **options)`
+  with `settings.install(identity, **options)`. Read `settings.logger_levels`
+  as a property. Replace `loom.core.observability.otel_ids.build_sampler(config)`
+  with `OtelExport(config).sampler()` from `loom.core.observability.observer.otel`.
+- **Routing.** Replace `loom.core.routing.as_logical_ref(value)` with
+  `LogicalRef.of(value)`. Replace
+  `loom.core.use_case.registry.model_entity_key(model)` with
+  `ModelDeclaration(model).entity_key` from `loom.core.model.introspection`.
+- **Repository cursors.** Replace `register_cursor_codec(container, codec)` from
+  `loom.core.stores.repository` with `codec.register_in(container)`.
+
+- **core:** `loom.core.bootstrap.kernel.seeded_container` is removed. Replace
+  `with seeded_container(container, seeds, modules=..., reserved=...) as filled:` with
+  `with ContainerRecipe(seeds=..., modules=..., reserved=..., authz_policy=...).fill() as container:`;
+  the recipe creates the container itself.
+
+- **Dependency graph.** Replace these names from `loom.core.di.graph` with
+  attributes and methods on a `DependencyGraph` instance (`graph`).
+  - `REFUSALS` → `graph.refusals`
+  - `LENIENT_REFUSALS` → `graph.lenient_refusals`
+  - `UNREACHED_REFUSALS` → `graph.unreached_refusals`
+  - `BINDING_REFUSALS` → `graph.binding_refusals`
+  - `refuse_unbound(kinds, skip=...)` → `graph.refuse_unbound(kinds, skip=...)`
+  - `refuse_unmapped_repository(nodes)` → `graph.refuse_unmapped_repository(nodes)`
+
+  Custom `Refusal` callbacks change from `(node, path, graph)` to `(graph, path)`.
+  Read the node from `path.end`. `graph.analyse` passes the graph being traversed
+  to every refusal, including callbacks supplied by another graph's policy tuple.
+
+- **Connection configuration.** Replace
+  `loom.core.config.reject_retired_keys(data, path, connection)` with
+  `connection.reject_retired(data, path)`. Replace
+  `loom.core.config.reject_retired_sections(ctx)` with
+  `ctx.reject_retired_sections()` and
+  `loom.core.stores.sql.config.reject_retired_sql_keys(raw, path)` with
+  `SqlConfig.reject_retired(raw, path)`. `loom.core.config.retired` also no longer
+  exports `reject_retired_keys` or `reject_retired_sections`.
+
+- **Store configuration.** Replace `load_database_config(ctx, store, installed=...)`
+  from `loom.core.stores` or `loom.core.stores.database` with
+  `DatabaseConfig.load(ctx, store, installed=...)`. Replace
+  `loom.core.stores.catalog.store_of(model)` with `ModelDeclaration(model).store`.
+
+- **rls:** Replace `from loom.stores.sqlalchemy.rls import verify` and
+  `await verify(url, schema)` with `await schema.verify(url)` on
+  `StoreSchema` from `loom.stores.sqlalchemy.alembic`. Replace
+  `from loom.stores.sqlalchemy.rls import apply_bootstrap` and
+  `await apply_bootstrap(superuser, config, passwords, **options)` with
+  `from loom.stores.sqlalchemy.rls import GuardBootstrap` and
+  `await GuardBootstrap(config, **options).apply(superuser, passwords)`.
+  Pass `lock_timeout`, `path`, `revisions`, and `salt_factory` to
+  `GuardBootstrap`. The old functions are also removed from their defining
+  modules.
+  The returned `Report` gains `failed_checks`, the names of the checks that
+  found a difference.
+
 - **rls:** Replace `audit_state(conn, schema, guard)` and
   `audit_shape_findings(conn, schema)` with
   `AuditLog.on(conn, schema=schema).state(guard)` and
@@ -1714,6 +1791,11 @@
   `type=` converts as in `get_value`.
 
 ## Changed
+
+- **AI:** `AiConfig.endpoint_keys()` yields the configuration keys that would
+  expose agents over HTTP or A2A.
+- **Lambda:** The `loom.serverless.aws.lambda_.handler` logger now emits the
+  ignored agent endpoint warning.
 
 - **discovery:** Findings and start-up warnings from multiple `app.entry_points` check sets follow installed order, so `loom.discovery.W001` can precede another finding for that path.
 - **docs:** Document Lambda database connection pooling, session scope, and concurrency limits.

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from loom.core.routing import LogicalRef, as_logical_ref
+from loom.core.routing import LogicalRef
 from loom.etl.declarative.expr._predicate import _ColOps
 
 
@@ -16,7 +16,7 @@ class TableRef:
     __slots__ = ("_ref",)
 
     def __init__(self, ref: str | LogicalRef) -> None:
-        self._ref = as_logical_ref(ref)
+        self._ref = LogicalRef.of(ref)
 
     @property
     def ref(self) -> str:
