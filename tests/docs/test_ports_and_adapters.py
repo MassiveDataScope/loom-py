@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from loom.core.bootstrap import BootstrapError, create_kernel
+from loom.core.bootstrap import BootstrapError, Kernel
 from loom.core.di.graph import DependencyGraphError
 from loom.core.errors import MissingCaller
 from loom.core.execution import ExecutionRequired, ExecutionScope, execution_identity
@@ -88,7 +88,7 @@ class TestMarkers:
     async def test_the_adapter_markers_resolve_per_call_as_the_caller(self, ada: Identity) -> None:
         crm, summariser = _FakeCrm(), _FakeSummariser()
         mcp, agents = _Resolver(crm), _Resolver(summariser)
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=AcmeConfig(),
             use_cases=[TriageTicket],
             modules=[crm_module],
@@ -113,13 +113,13 @@ class TestRefusals:
         with pytest.raises(
             BootstrapError, match="ScheduleReminder -> clock: ReminderClock"
         ) as caught:
-            create_kernel(config=AcmeConfig(), use_cases=[ScheduleReminder])
+            Kernel.create(config=AcmeConfig(), use_cases=[ScheduleReminder])
 
         assert isinstance(caught.value.__cause__, DependencyGraphError)
 
     def test_a_module_binding_a_kernel_key_is_refused(self) -> None:
         with pytest.raises(BootstrapError, match="binds UseCaseFactory"):
-            create_kernel(config=AcmeConfig(), use_cases=[], modules=[factory_module])
+            Kernel.create(config=AcmeConfig(), use_cases=[], modules=[factory_module])
 
 
 class TestIdentity:
@@ -135,7 +135,7 @@ class TestIdentity:
             AuditStamp().stamp("approved")
 
     def test_a_nested_execution_gets_its_own_per_execution_instances(self, ada: Identity) -> None:
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=AcmeConfig(), use_cases=[], modules=[lambda c: c.register(Basket, Basket)]
         )
 

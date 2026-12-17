@@ -4,6 +4,8 @@
 
 ## 💥 Breaking
 
+- **core:** `create_kernel(...)` is now `Kernel.create(...)`, a classmethod of the kernel it builds; the arguments are unchanged.
+
 - **authz:** Rename `AuthzProduct` to `AuthzPolicy`, the module
   `loom.core.authz.product` to `loom.core.authz.policy`,
   `Project.authz_product` to `Project.authz_policy`,

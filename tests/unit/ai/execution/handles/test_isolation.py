@@ -10,7 +10,7 @@ import pytest
 from loom.ai.abc import AgentHandle, McpHandle
 from loom.ai.execution import AgentHost
 from loom.ai.execution._handle import AgentMarkerResolver, McpMarkerResolver
-from loom.core.bootstrap import Kernel, create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.di import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.compiler import UseCaseCompiler
@@ -94,7 +94,7 @@ def kernel(agent_resolver: AgentMarkerResolver, mcp_resolver: McpMarkerResolver)
         container.register(AcmeAdvisor, AcmeAdvisor, scope=Scope.APPLICATION)
         container.register_instance(AcmeGates, gates)
 
-    return create_kernel(
+    return Kernel.create(
         config=AcmeConfig(),
         use_cases=(AcmeAdviseUseCase,),
         modules=(module,),

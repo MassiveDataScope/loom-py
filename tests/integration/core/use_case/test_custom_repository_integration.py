@@ -6,7 +6,7 @@ from typing import Any, Protocol, cast
 
 import pytest
 
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.compilable import Compilable
@@ -94,7 +94,7 @@ class TestCustomRepositoryIntegration:
         self,
         sql_repository_module: SQLRepositoryModuleFactory,
     ) -> None:
-        result = create_kernel(
+        result = Kernel.create(
             config=_Cfg(),
             use_cases=_use_cases(CreateProductUseCase),
             modules=[sql_repository_module(models=(Product,))],
@@ -117,7 +117,7 @@ class TestCustomRepositoryIntegration:
         self,
         sql_repository_module: SQLRepositoryModuleFactory,
     ) -> None:
-        result = create_kernel(
+        result = Kernel.create(
             config=_Cfg(),
             use_cases=_use_cases(CreateProductUseCase, FindProductByNameUseCase),
             modules=[sql_repository_module(models=(Product,))],
@@ -141,7 +141,7 @@ class TestCustomRepositoryIntegration:
         self,
         sql_repository_module: SQLRepositoryModuleFactory,
     ) -> None:
-        result = create_kernel(
+        result = Kernel.create(
             config=_Cfg(),
             use_cases=_use_cases(CreateProductUseCase, GetProductIdByNameJob),
             modules=[sql_repository_module(models=(Product,))],
@@ -164,7 +164,7 @@ class TestCustomRepositoryIntegration:
         self,
         sql_repository_module: SQLRepositoryModuleFactory,
     ) -> None:
-        result = create_kernel(
+        result = Kernel.create(
             config=_Cfg(),
             use_cases=[GetTaskViewUseCase],
             modules=[sql_repository_module(logical_models=(TaskView,))],
@@ -193,7 +193,7 @@ class TestCustomRepositoryIntegration:
             )
             register_repositories(container)
 
-        result = create_kernel(
+        result = Kernel.create(
             config=_Cfg(),
             use_cases=[GetBuilderTaskViewUseCase],
             modules=[register],

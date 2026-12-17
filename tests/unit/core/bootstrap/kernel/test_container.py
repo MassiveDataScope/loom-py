@@ -1,6 +1,6 @@
-"""``KernelRecipe.install`` adds the kernel to a filled container; ``create_kernel`` validates it.
+"""``KernelRecipe.install`` adds the kernel to a filled container; ``Kernel.create`` validates it.
 
-``create_kernel`` has one mode: *config* is required.
+``Kernel.create`` has one mode: *config* is required.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from loom.core.authz import ElevableScope
-from loom.core.bootstrap import BootstrapError, create_kernel
+from loom.core.bootstrap import BootstrapError, Kernel
 from loom.core.bootstrap.kernel import KernelRecipe
 from loom.core.di.container import LoomContainer
 from loom.core.di.graph import KeyNode
@@ -63,17 +63,17 @@ def _binds_unbuildable(container: LoomContainer) -> None:
 class TestKernelContainer:
     def test_config_is_required(self) -> None:
         with pytest.raises(TypeError, match="'config'"):
-            create_kernel(use_cases=[AcmePing])  # type: ignore[call-arg]
+            Kernel.create(use_cases=[AcmePing])  # type: ignore[call-arg]
 
     def test_it_seeds_its_own_container(self) -> None:
-        kernel = create_kernel(config=AcmeConfig(), use_cases=[AcmePing])
+        kernel = Kernel.create(config=AcmeConfig(), use_cases=[AcmePing])
 
         assert kernel.container.is_registered(AcmeConfig)
         assert kernel.container.is_registered(Environment)
 
     def test_it_validates_the_container_it_built(self) -> None:
         with pytest.raises(BootstrapError, match="AcmeUnbuildable") as caught:
-            create_kernel(config=AcmeConfig(), use_cases=[AcmePing], modules=[_binds_unbuildable])
+            Kernel.create(config=AcmeConfig(), use_cases=[AcmePing], modules=[_binds_unbuildable])
 
         assert caught.value.__cause__ is not None
 
@@ -88,12 +88,12 @@ class TestKernelContainer:
 
         expected = f"binds_kernel_key binds {key.__qualname__}, a key the kernel binds itself$"
         with pytest.raises(BootstrapError, match=expected) as caught:
-            create_kernel(config=AcmeConfig(), use_cases=[AcmePing], modules=[binds_kernel_key])
+            Kernel.create(config=AcmeConfig(), use_cases=[AcmePing], modules=[binds_kernel_key])
 
         assert caught.value.__cause__ is None
 
     def test_a_kind_a_module_reads_before_the_kernel_is_installed_still_resolves(self) -> None:
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=AcmeConfig(), use_cases=[AcmePing], modules=[_reads_the_holder_early]
         )
         ada = Identity(subject="acme-ada", mechanism="test")
@@ -150,7 +150,7 @@ class TestKernelContainer:
             container.register(AcmeEditorHolder, AcmeEditorHolder)
             holders.append(container.resolve(AcmeEditorHolder))
 
-        create_kernel(
+        Kernel.create(
             config=AcmeConfig(), use_cases=[AcmePing], modules=[resolve_during_registration]
         )
 

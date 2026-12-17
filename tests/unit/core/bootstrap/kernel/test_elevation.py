@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from loom.core.authz.elevation import ElevationSink
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.bootstrap.kernel import KernelRecipe
 from loom.core.di.container import LoomContainer
 from loom.testing import make
@@ -21,7 +21,7 @@ class TestKernelElevationBinding:
         def binds_sink(container: LoomContainer) -> None:
             container.register_instance(ElevationSink, sink)
 
-        kernel = create_kernel(
+        kernel = Kernel.create(
             config=AcmeConfig(),
             use_cases=[AcmePing],
             modules=[binds_sink],
