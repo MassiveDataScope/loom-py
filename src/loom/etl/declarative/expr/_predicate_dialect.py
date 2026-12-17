@@ -26,6 +26,7 @@ from loom.etl.declarative.expr._refs import UnboundColumnRef
 
 T = TypeVar("T")
 ComparisonKind: TypeAlias = type[EqExpr | NeExpr | GtExpr | GeExpr | LtExpr | LeExpr]
+_COMPARISON_KINDS: tuple[ComparisonKind, ...] = (EqExpr, NeExpr, GtExpr, GeExpr, LtExpr, LeExpr)
 
 
 class PredicateDialect(ABC, Generic[T]):
@@ -46,7 +47,8 @@ class PredicateDialect(ABC, Generic[T]):
             case InExpr(ref=ref, values=values):
                 return self.in_(self._column(ref), self._values(values))
             case EqExpr() | NeExpr() | GtExpr() | GeExpr() | LtExpr() | LeExpr():
-                return self.comparison(type(node), self._column(node.left), self._value(node.right))
+                kind = next(kind for kind in _COMPARISON_KINDS if isinstance(node, kind))
+                return self.comparison(kind, self._column(node.left), self._value(node.right))
             case _:
                 raise InvalidType(f"predicate: unsupported node type {type(node)!r}")
 

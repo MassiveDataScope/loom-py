@@ -75,10 +75,20 @@ class TestPredicateDialect:
             and "NOT(EQ(C[is_deleted],L[True]))" in result
         )
 
+    def test_render_comparison_subclass_uses_its_base_kind(
+        self, predicate_run_params: RunDateCountriesFrozenParams
+    ) -> None:
+        class _DerivedLt(LtExpr):
+            pass
+
+        node = _DerivedLt(left=col("a"), right=1)
+
+        assert _TraceDialect(predicate_run_params).render(node) == "LT(C[a],L[1])"
+
     def test_render_unsupported_node_raises(
         self, predicate_run_params: RunDateCountriesFrozenParams
     ) -> None:
-        with pytest.raises(TypeError, match="unsupported node type"):
+        with pytest.raises(TypeError, match=r"^predicate: unsupported node type <class 'object'>$"):
             _TraceDialect(predicate_run_params).render(object())  # type: ignore[arg-type]
 
 
