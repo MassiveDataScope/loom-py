@@ -1,9 +1,8 @@
-"""MongoDB source builder — FromMongo and SourceRef."""
+"""MongoDB source builder."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 from typing import Any
 
 from loom.core.errors import InvalidValue
@@ -19,33 +18,8 @@ from loom.etl.schema._schema import ColumnSchema
 _COLLECTION_RE = re.compile(r"^[a-zA-Z0-9_\-]+$")
 
 
-@dataclass(frozen=True)
-class SourceRef:
-    """Reference to a column in another step's output, used inside ``isin()``.
-
-    When used as ``InExpr.values``, the executor resolves this to a concrete
-    tuple of values via ``materialize_filter()`` before ``MongoSourceReader.read()``
-    is called — the reader never sees a ``SourceRef`` in the filter.
-
-    Args:
-        source: A builder (e.g. ``FromTemp``) or compiled spec that produces
-                the DataFrame containing the values.
-        col:    Column name to extract from the resolved DataFrame.
-
-    Example::
-
-        FromMongo("orders").where(col("_id").isin(SourceRef(FromTemp("ids"), col="order_id")))
-    """
-
-    source: Any
-    col: str
-
-
 class FromMongo:
     """Declare a MongoDB collection as an ETL source.
-
-    Supports full-collection snapshots and id-based lookups — the lookup
-    pattern is simply a ``where(col("_id").isin(SourceRef(...)))`` filter.
 
     Args:
         collection: MongoDB collection name.  Must match ``^[a-zA-Z0-9_\\-]+$``.
@@ -54,9 +28,6 @@ class FromMongo:
 
         # Full snapshot with param-driven filter
         FromMongo("orders").where(col("status") == "active")
-
-        # Id-based lookup from another step's output
-        FromMongo("orders").where(col("_id").isin(SourceRef(FromTemp("order_ids"), col="id")))
 
         # Snapshot with schema — same contract as FromTable / FromFile
         FromMongo("orders").with_schema((
@@ -103,8 +74,7 @@ class FromMongo:
         """Filter documents using the col()/params DSL.
 
         Multiple ``.where()`` calls are AND-ed together.
-        Values may reference params (``params.run_date``) or another step's
-        output (``SourceRef(FromTemp("ids"), col="id")``).
+        Values may reference params such as ``params.run_date``.
         """
         combined = AndExpr(left=self._filter, right=filter) if self._filter is not None else filter
         return self._clone(_filter=combined)
@@ -188,4 +158,4 @@ class FromMongo:
         return f"FromMongo({self._collection!r})"
 
 
-__all__ = ["FromMongo", "SourceRef"]
+__all__ = ["FromMongo"]

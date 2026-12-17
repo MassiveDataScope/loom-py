@@ -96,7 +96,6 @@ from loom.etl.io import (
     FromDynamoDB,
     FromMongo,
     IntoClickHouse,
-    SourceRef,
 )
 from loom.etl.lineage._config import ETLObservabilityConfig, LineageConfig
 from loom.etl.maintenance import (
@@ -182,7 +181,6 @@ __all__ = [
     "FromClickHouse",
     "FromMongo",
     "FromDynamoDB",
-    "SourceRef",
     "IntoTable",
     "IntoFile",
     "IntoTemp",

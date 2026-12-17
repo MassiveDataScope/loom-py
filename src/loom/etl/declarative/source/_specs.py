@@ -258,9 +258,6 @@ class MongoSourceSpec:
         alias:             Name matching the ``execute()`` parameter.
         collection:        MongoDB collection name.
         filter:            Optional predicate built with the col()/params DSL.
-                           May contain :class:`~loom.etl.io.sources.SourceRef`
-                           nodes inside ``InPred.values`` — these are resolved
-                           by the executor before ``read()`` is called.
         projection:        Tuple of field names to include (server-side projection).
         schema:            Optional column schema — same contract as
                            :class:`~loom.etl.declarative.source.FromTable`.
@@ -308,10 +305,7 @@ class DynamoDBSourceSpec:
         alias:             Name matching the ``execute()`` parameter.
         table:             DynamoDB table name.
         filter:            Optional predicate built with the col()/params DSL,
-                           pushed down as a ``FilterExpression``.  May contain
-                           :class:`~loom.etl.io.sources.SourceRef` nodes inside
-                           ``InExpr.values`` — these are resolved by the
-                           executor before ``read()`` is called.
+                           pushed down as a ``FilterExpression``.
         projection:        Tuple of attribute names to include (server-side
                            ``ProjectionExpression``).
         schema:            Optional column schema — same contract as

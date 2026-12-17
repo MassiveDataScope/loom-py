@@ -5,9 +5,9 @@ from __future__ import annotations
 import pytest
 
 from loom.core.errors import InvalidValue
-from loom.core.expr.nodes import AndExpr, EqExpr, InExpr
+from loom.core.expr.nodes import AndExpr, EqExpr
 from loom.etl.declarative.expr import col
-from loom.etl.declarative.source import ExtraFieldsMode, FromMongo, SourceRef
+from loom.etl.declarative.source import ExtraFieldsMode, FromMongo
 from loom.etl.declarative.source._specs import MongoSourceSpec, SourceKind
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from tests.unit.etl.io.sources.doubles import OptionalStatusOrderDoc
@@ -61,14 +61,6 @@ class TestWhere:
             ._to_spec("orders")
         )
         assert isinstance(spec.filter, AndExpr)
-
-    def test_where_with_source_ref_isin(self) -> None:
-        from loom.etl.declarative.source._from import FromTemp
-
-        ref = SourceRef(FromTemp("order_ids"), col="order_id")
-        spec = FromMongo("orders").where(col("_id").isin(ref))._to_spec("orders")
-        assert isinstance(spec.filter, InExpr)
-        assert isinstance(spec.filter.values, SourceRef)
 
     def test_where_is_immutable(self) -> None:
         base = FromMongo("orders")

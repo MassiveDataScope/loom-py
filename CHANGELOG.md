@@ -7,6 +7,11 @@
 - **etl:** MongoDB and DynamoDB source limits must be integers when provided.
   `FromMongo.limit(None)` and `FromDynamoDB.limit(None)` raise `TypeError`.
 
+- **ETL:** Removed `SourceRef` and `materialize_filter`. Source readers never
+  applied them, and a predicate containing `SourceRef` raised `InvalidType`.
+  To filter a source by another step's values, read both and join or filter
+  in the step.
+
 - **identity:** Import `IdentityContext` in place of `Acting`. Replace
   `current_identity()` with `IdentityContext.current().effective`,
   `current_caller()` with `IdentityContext.current().caller`, and

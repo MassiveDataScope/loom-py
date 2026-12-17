@@ -8,16 +8,16 @@ from typing import Any
 
 import pytest
 
+from loom.core.errors import InvalidType
+from loom.core.expr.nodes import LtExpr
 from loom.core.plugins.optional import MissingExtraError
 from loom.etl.declarative.expr import col, params
-from loom.etl.declarative.source import SourceRef
-from loom.etl.declarative.source._from import FromTemp
 from loom.etl.io.sources._dynamodb_items import normalize_dynamo_item
 from loom.etl.io.sources._dynamodb_predicate import (
     DynamoFilterExpression,
-    _to_dynamo_value,
     predicate_to_dynamo,
 )
+from loom.testing import make
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -65,6 +65,12 @@ class TestNeExpr:
 
 
 class TestComparisonExprs:
+    def test_literal_left_operand_raises(self) -> None:
+        node = make(LtExpr, left=5, right=col("a"))
+
+        with pytest.raises(InvalidType, match="expected column reference"):
+            predicate_to_dynamo(node, NO_PARAMS)
+
     def test_gt(self) -> None:
         result = predicate_to_dynamo(col("amount") > 100, NO_PARAMS)
         assert result.expression == "#n0 > :v0"
@@ -129,7 +135,7 @@ class TestInExpr:
 
     def test_in_param_expr(self) -> None:
         node = col("status").isin(params.statuses)
-        result = predicate_to_dynamo(node, StatusYearStatusesParams())
+        result = predicate_to_dynamo(node, make(StatusYearStatusesParams))
         assert result.expression == "#n0 IN (:v0, :v1)"
         assert result.attribute_values == {":v0": {"S": "active"}, ":v1": {"S": "pending"}}
 
@@ -137,12 +143,6 @@ class TestInExpr:
         predicate = col("status").isin(())
         with pytest.raises(ValueError, match="at least one value"):
             predicate_to_dynamo(predicate, NO_PARAMS)
-
-    def test_in_source_ref_raises_before_materialize(self) -> None:
-        ref = SourceRef(FromTemp("order_ids"), col="order_id")
-        node = col("pk").isin(ref)
-        with pytest.raises(TypeError, match="materialize_filter"):
-            predicate_to_dynamo(node, NO_PARAMS)
 
 
 # ---------------------------------------------------------------------------
@@ -181,12 +181,12 @@ class TestBooleanComposition:
 class TestParamResolution:
     def test_param_expr_resolved(self) -> None:
         node = col("status") == params.status
-        result = predicate_to_dynamo(node, StatusYearStatusesParams())
+        result = predicate_to_dynamo(node, make(StatusYearStatusesParams))
         assert result.attribute_values == {":v0": {"S": "active"}}
 
     def test_param_expr_int(self) -> None:
         node = col("year") >= params.year
-        result = predicate_to_dynamo(node, StatusYearStatusesParams())
+        result = predicate_to_dynamo(node, make(StatusYearStatusesParams))
         assert result.attribute_values == {":v0": {"N": "2024"}}
 
 
@@ -217,21 +217,24 @@ class TestValueSerialization:
         result = predicate_to_dynamo(col("box") == [1, 2.5], NO_PARAMS)
         assert result.attribute_values == {":v0": {"L": [{"N": "1"}, {"N": "2.5"}]}}
 
-    def test_to_dynamo_value_set_becomes_list_with_decimal_floats(self) -> None:
-        from decimal import Decimal
+    @pytest.mark.parametrize(
+        ("value", "serialized"),
+        [
+            pytest.param({1.5}, {"L": [{"N": "1.5"}]}, id="set"),
+            pytest.param(frozenset({"a"}), {"L": [{"S": "a"}]}, id="frozenset"),
+            pytest.param(
+                {"price": 9.99, "qty": 2},
+                {"M": {"price": {"N": "9.99"}, "qty": {"N": "2"}}},
+                id="nested_map",
+            ),
+        ],
+    )
+    def test_container_values_are_serialized(self, value: object, serialized: object) -> None:
+        node = col("box") == value
 
-        assert _to_dynamo_value({1.5}) == [Decimal("1.5")]
+        result = predicate_to_dynamo(node, NO_PARAMS)
 
-    def test_to_dynamo_value_frozenset_becomes_list(self) -> None:
-        assert _to_dynamo_value(frozenset({"a"})) == ["a"]
-
-    def test_to_dynamo_value_nested_dict_recursed(self) -> None:
-        from decimal import Decimal
-
-        assert _to_dynamo_value({"price": 9.99, "qty": 2}) == {
-            "price": Decimal("9.99"),
-            "qty": 2,
-        }
+        assert result.attribute_values == {":v0": serialized}
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +244,7 @@ class TestValueSerialization:
 
 class TestUnsupportedNodeRaises:
     def test_raw_string_raises(self) -> None:
-        with pytest.raises(TypeError, match="unsupported predicate node type"):
+        with pytest.raises(InvalidType, match="unsupported node type"):
             predicate_to_dynamo("not_a_node", NO_PARAMS)
 
 
