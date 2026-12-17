@@ -21,7 +21,7 @@ Concurrency:
     provider may wait on another thread that resolves from the container.
     A cycle of providers split across two threads waits forever. Serving a built singleton takes no
     lock; a per-execution binding is built once per execution
-    (:func:`~loom.core.execution.per_execution`).
+    (:meth:`~loom.core.execution.ExecutionContext.per_execution`).
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ from loom.core.di.introspection import (
     RefusedDependency,
     RepoDependency,
 )
-from loom.core.execution import ExecutionBinding, ExecutionKinds, UnboundKind, per_execution
+from loom.core.execution import ExecutionBinding, ExecutionContext, ExecutionKinds, UnboundKind
 
 if TYPE_CHECKING:
     from loom.core.di.container import _Binding
@@ -153,7 +153,7 @@ class SupplierCompiler:
         and it reads the built instance.
         """
         if binding.scope.is_per_execution:
-            return per_execution(binding, make)
+            return ExecutionContext.per_execution(binding, make)
         instance = binding.instance
         if instance is not UNBUILT:
             return repeat(instance).__next__

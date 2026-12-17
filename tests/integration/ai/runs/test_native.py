@@ -10,12 +10,7 @@ import pytest
 from loom.ai.abc import AgentHandle
 from loom.ai.execution._handle import AgentMarkerResolver
 from loom.core.errors import DelegationExpired
-from loom.core.execution import (
-    ExecutionRequired,
-    ExecutionScope,
-    current_execution,
-    execution_identity,
-)
+from loom.core.execution import ExecutionContext, ExecutionRequired, ExecutionScope
 from loom.core.stores.sql.service import NullSqlQueryService
 from loom.core.use_case import Agent
 
@@ -41,8 +36,8 @@ class TestTheNativeGuard:
             assert isinstance(access, AcmeNativeAccess)
             with ExecutionScope(BOB):
                 async with access.guard():
-                    inside = execution_identity()
-            after = current_execution()
+                    inside = ExecutionContext.identity()
+            after = ExecutionContext.find_current()
 
         assert inside == BOB
         assert after is None

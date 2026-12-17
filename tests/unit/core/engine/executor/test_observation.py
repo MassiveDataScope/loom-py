@@ -22,7 +22,7 @@ from loom.core.errors import (
     RuleViolationsError,
     UndeclaredStoreWrite,
 )
-from loom.core.execution import current_execution
+from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS, IdentityContext
 from loom.core.job.context import flush_pending_dispatches
 from loom.core.log_names import LogField
@@ -195,7 +195,7 @@ class TestBuildFailure:
             await executor.run(AcmeBroken, factory=factory, identity=ALICE)
 
         assert JOURNAL.entries == []
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
         assert IdentityContext.current().effective is ANONYMOUS
 
     async def test_a_constructor_failure_is_logged_as_the_execution_failing(

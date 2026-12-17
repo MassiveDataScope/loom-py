@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from loom.core.execution import current_execution
+from loom.core.execution import ExecutionContext
 from loom.core.identity import IdentityContext
 from tests.helpers.agent_apps import AGENTS_PREFIX, AgentAppFactory
 
@@ -20,7 +20,7 @@ class TestARun:
 
         assert engine.acting == [ALICE, ALICE]
         assert engine.in_execution == [True, True]
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
         assert IdentityContext.current().caller is None
 
     async def test_a_streamed_run_acts_as_its_caller_until_the_stream_is_closed(
@@ -30,8 +30,8 @@ class TestARun:
 
         async with make_runtime(engine) as host:
             async with host.run_stream(AGENT, "p", identity=ALICE) as events:
-                inside = [current_execution() is not None async for _ in events]
-            after = current_execution()
+                inside = [ExecutionContext.find_current() is not None async for _ in events]
+            after = ExecutionContext.find_current()
 
         assert inside == [True, True]
         assert engine.acting == [ALICE, ALICE]

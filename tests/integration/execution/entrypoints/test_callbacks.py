@@ -14,7 +14,7 @@ import pytest
 
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import Unauthenticated
-from loom.core.execution import current_execution
+from loom.core.execution import ExecutionContext
 from loom.core.job.callback import CallbackOutcome
 from loom.core.job.job import Job
 from loom.core.use_case.factory import UseCaseFactory
@@ -128,7 +128,7 @@ class TestNotify:
                 exc_type="LookupError",
                 exc_code="acme",
             )
-            assert current_execution() is None
+            assert ExecutionContext.find_current() is None
 
         assert callback_log == [
             ("built", AS_ALICE),

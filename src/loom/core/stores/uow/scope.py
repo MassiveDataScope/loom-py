@@ -44,7 +44,7 @@ from loom.core.errors import (
     UndeclaredStoreWrite,
     UnitOfWorkInsideScope,
 )
-from loom.core.execution import execution_ended
+from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.abc import UnitOfWork
@@ -551,7 +551,7 @@ class InvocationScope:
         from loom.core.engine.post_commit import PostCommitChannel
 
         if store is None:
-            if execution_ended():
+            if ExecutionContext.has_ended():
                 own = _scope.get()
                 if own is not None and own.is_owned_here():
                     own.require_writable("a job dispatch")

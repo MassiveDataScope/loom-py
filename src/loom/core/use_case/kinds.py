@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import cast
 
 from loom.core.authz import AuthzPolicy, ElevableScope
-from loom.core.execution import ExecutionKinds, ExecutionResolver, Kind, execution_identity
+from loom.core.execution import ExecutionContext, ExecutionKinds, ExecutionResolver, Kind
 from loom.core.identity import Identity
 from loom.core.use_case.markers import (
     _AgentMarker,
@@ -41,8 +41,8 @@ class CallerResolver(ExecutionResolver):
     __slots__ = ()
 
     def resolve(self, declaration: object, annotation: object) -> Identity:
-        """Return :func:`~loom.core.execution.execution_identity`, failing closed."""
-        return execution_identity()
+        """Return :meth:`~loom.core.execution.ExecutionContext.identity`, failing closed."""
+        return ExecutionContext.identity()
 
 
 class ElevableResolver(ExecutionResolver):

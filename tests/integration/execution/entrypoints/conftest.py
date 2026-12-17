@@ -17,7 +17,7 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.execution import current_execution
+from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.job.config import JobSettings
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 def no_execution_left_open() -> Iterator[None]:
     """No test leaves an execution open or an ambient identity set."""
     yield
-    assert current_execution() is None, "an execution was left open"
+    assert ExecutionContext.find_current() is None, "an execution was left open"
     assert IdentityContext.current().effective is ANONYMOUS, "an ambient identity was left set"
 
 

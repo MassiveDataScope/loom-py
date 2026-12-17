@@ -33,7 +33,7 @@ from typing import Any
 
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.execution import current_execution
+from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.use_case.use_case import UseCase
 from tests.helpers.delegation import acting_as
@@ -95,7 +95,7 @@ async def _execute(run: _Run) -> None:
 
 
 def _check(expected: Identity | None) -> None:
-    assert current_execution() is not None
+    assert ExecutionContext.find_current() is not None
     assert IdentityContext.current().caller is expected
     assert IdentityContext.current().effective is (ANONYMOUS if expected is None else expected)
 
@@ -103,7 +103,7 @@ def _check(expected: Identity | None) -> None:
 async def _play(steps: tuple[_Step, ...], expected: Identity | None) -> None:
     for step in steps:
         _check(expected)
-        before = current_execution()
+        before = ExecutionContext.find_current()
         match step:
             case _Run():
                 with suppress(PlannedFailure):
@@ -117,7 +117,7 @@ async def _play(steps: tuple[_Step, ...], expected: Identity | None) -> None:
                 assert task is not None
                 task.cancel()
                 await asyncio.sleep(0)
-        assert current_execution() is before
+        assert ExecutionContext.find_current() is before
         _check(expected)
 
 
@@ -162,7 +162,7 @@ class TestExecutionAndAmbientIdentity:
                 with acting_as(_AMBIENT):
                     with suppress(PlannedFailure):
                         await _execute(root)
-                    assert current_execution() is None
+                    assert ExecutionContext.find_current() is None
                     assert IdentityContext.current().caller is _AMBIENT
             except AssertionError as exc:
                 exc.add_note(f"seed {seed}")

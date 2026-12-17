@@ -243,8 +243,8 @@ built:
 :pyobject: stamp_as
 ```
 
-- `execution_identity()` returns the identity the execution in progress acts
-  as. `live_execution_identity()` also refuses it past the delegation
+- `ExecutionContext.identity()` returns the identity the execution in progress acts
+  as. `ExecutionContext.live_identity()` also refuses it past the delegation
   deadline. When no caller acts, `IdentityContext.current().effective` returns
   `ANONYMOUS` and `IdentityContext.current().caller` returns `None`.
 - An execution given no identity acts as the identity acting: the enclosing
@@ -280,7 +280,7 @@ with `Kernel.create` outside the composition uses the default.
 
 Expiry is checked where work starts (an execution, a job, a callback,
 `ExecutionScope`), at the start of every SQLAlchemy transaction, and by
-`execution_identity()` read from a task whose execution ended. It raises
+`ExecutionContext.identity()` read from a task whose execution ended. It raises
 `DelegationExpired`, an `Unauthenticated`. Reading
 `IdentityContext.current().effective` never checks expiry, so work started
 before the deadline may finish. Run long background work
@@ -298,7 +298,7 @@ An anonymous caller is carried as no caller:
 
 ### Fail closed
 
-- `execution_identity()` outside any execution raises `ExecutionRequired`; in
+- `ExecutionContext.identity()` outside any execution raises `ExecutionRequired`; in
   an execution with no caller it raises `Unauthenticated`.
 - A use case declaring `Caller()`, `Agent()` or `Mcp()` run with no identity
   raises `MissingCaller`, an `Unauthenticated` naming the use case, the
@@ -397,7 +397,7 @@ Known debt:
 | Long background work | Ran as the request's caller indefinitely | Runs as the caller for at most `identity.max_delegation_seconds`; switch to a system identity with `executor.run(UseCase, identity=...)`. |
 | Job wire | `encode_identity(identity)` only | `Delegation(caller, until).encoded()` and `Delegation.decoded(payload)` replace `encode_identity` and `decode_identity` (`Delegation.decoded(payload).caller` is the identity alone) and carry the deadline; `encode_job_message(..., identity=)` also takes a `Delegation`. Messages without `until` get a fresh window at the worker. |
 | Agent and MCP resolvers | `(name, identity)` and `(server, include, identity)` callables | Bind an `ExecutionResolver` with `resolve(declaration, annotation)`; positional callables raise `TypeError`. |
-| AI dependency bundle | Tools acted as the `identity` of the dependency bundle | The bundle needs only `container`; an `identity` or `invoker` on a custom bundle is not read. Tools act as `execution_identity()`. |
+| AI dependency bundle | Tools acted as the `identity` of the dependency bundle | The bundle needs only `container`; an `identity` or `invoker` on a custom bundle is not read. Tools act as `ExecutionContext.identity()`. |
 | Execution plan | `ExecutionPlan(agent_bindings=..., mcp_bindings=...)` | `ExecutionPlan(execution_bindings=...)` with `ExecutionBinding` entries; the two properties still read. |
 | `Scope.REQUEST` | A new instance per `resolve` | One instance per execution, shared by its tasks; a nested execution gets its own. |
 | Re-registering a key | Built instances kept | The key's built instance is dropped and every binding is recompiled at its next resolve. |

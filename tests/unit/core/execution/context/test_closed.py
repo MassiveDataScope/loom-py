@@ -14,9 +14,6 @@ from loom.core.execution import (
     ExecutionScope,
     MarkerNotResolved,
     NoExecution,
-    current_execution,
-    execution_identity,
-    live_execution_identity,
 )
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext, IdentityFixed
 from tests.helpers.delegation import acting_as
@@ -31,12 +28,12 @@ class TestExecutionIdentity:
     def test_no_execution_raises_execution_required_even_with_an_ambient_identity(self) -> None:
         """D2: An execution identity requires an execution even with a transport caller."""
         with acting_as(_ALICE), pytest.raises(ExecutionRequired):
-            execution_identity()
+            ExecutionContext.identity()
 
     def test_the_anonymous_identity_is_carried_like_any_other(self) -> None:
         """Refusing ``ANONYMOUS`` is the consumer's rule, not the context's."""
         with ExecutionScope(ANONYMOUS):
-            assert execution_identity() is ANONYMOUS
+            assert ExecutionContext.identity() is ANONYMOUS
 
 
 class TestLiveExecutionIdentity:
@@ -44,24 +41,24 @@ class TestLiveExecutionIdentity:
 
     def test_returns_the_identity_within_the_delegation(self, window: float) -> None:
         with ExecutionScope(_ALICE):
-            assert live_execution_identity() is _ALICE
+            assert ExecutionContext.live_identity() is _ALICE
 
     def test_refuses_a_live_execution_past_the_caller_s_deadline(
         self, past_the_window: Callable[[], None]
     ) -> None:
         with ExecutionScope(_ALICE):
-            assert execution_identity() is _ALICE
+            assert ExecutionContext.identity() is _ALICE
             past_the_window()
 
-            assert execution_identity() is _ALICE
+            assert ExecutionContext.identity() is _ALICE
             with pytest.raises(DelegationExpired):
-                live_execution_identity()
+                ExecutionContext.live_identity()
 
     def test_refuses_outside_an_execution_and_an_execution_with_no_caller(self) -> None:
         with acting_as(_ALICE), pytest.raises(ExecutionRequired):
-            live_execution_identity()
+            ExecutionContext.live_identity()
         with ExecutionScope(None), pytest.raises(Unauthenticated):
-            live_execution_identity()
+            ExecutionContext.live_identity()
 
 
 class TestNoExecution:
@@ -70,12 +67,12 @@ class TestNoExecution:
     def test_no_execution_hides_the_enclosing_execution_and_restores_it(self) -> None:
         """Singletons are built here: an identity read in a constructor fails closed."""
         with ExecutionScope(_ALICE):
-            outer = current_execution()
+            outer = ExecutionContext.find_current()
             with NoExecution():
-                assert current_execution() is None
+                assert ExecutionContext.find_current() is None
                 with pytest.raises(ExecutionRequired):
-                    execution_identity()
-            assert current_execution() is outer
+                    ExecutionContext.identity()
+            assert ExecutionContext.find_current() is outer
 
     def test_no_execution_acts_as_no_one_and_restores_the_caller(self) -> None:
         """D2: a singleton built inside an execution reads ``ANONYMOUS``, never the caller."""
@@ -97,7 +94,7 @@ class TestExitPaths:
     def test_a_raising_body_closes_the_execution(self) -> None:
         with pytest.raises(PlannedFailure), ExecutionScope(_ALICE):
             raise PlannedFailure
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
 
         token = ExecutionContext.entered(_ALICE)
         with pytest.raises(PlannedFailure):
@@ -105,7 +102,7 @@ class TestExitPaths:
                 raise PlannedFailure
             finally:
                 token.close()
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
 
     async def test_a_cancelled_body_closes_the_execution(self) -> None:
         """Cancelled at an await inside the execution, from outside the task."""
@@ -121,7 +118,7 @@ class TestExitPaths:
                 finally:
                     token.close()
             finally:
-                seen_after.append(current_execution())
+                seen_after.append(ExecutionContext.find_current())
 
         task = asyncio.create_task(body())
         await inside.wait()
@@ -130,7 +127,7 @@ class TestExitPaths:
             await task
 
         assert seen_after == [None]
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
         assert IdentityContext.current().effective is ANONYMOUS
 
 

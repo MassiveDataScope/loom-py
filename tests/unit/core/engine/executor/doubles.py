@@ -14,12 +14,7 @@ from loom.core.di.scope import Scope as DiScope
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.execution import (
-    ExecutionContext,
-    current_execution,
-    execution_identity,
-    per_execution,
-)
+from loom.core.execution import ExecutionContext
 from loom.core.identity import Identity, IdentityContext
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
@@ -93,7 +88,7 @@ class AcmeSession:
 
     def __init__(self, caller: Identity = Caller()) -> None:
         self.caller = caller
-        self.execution = current_execution()
+        self.execution = ExecutionContext.find_current()
 
 
 class AcmeProbe(UseCase[Any, "AcmeProbe"]):
@@ -102,12 +97,12 @@ class AcmeProbe(UseCase[Any, "AcmeProbe"]):
     def __init__(self, session: AcmeSession) -> None:
         JOURNAL.entries.append("built")
         self.session = session
-        self.built_in: ExecutionContext | None = current_execution()
+        self.built_in: ExecutionContext | None = ExecutionContext.find_current()
         self.built_as = IdentityContext.current().effective
         self.ran_in: ExecutionContext | None = None
 
     async def execute(self) -> AcmeProbe:
-        self.ran_in = current_execution()
+        self.ran_in = ExecutionContext.find_current()
         return self
 
 
@@ -180,7 +175,7 @@ class AcmeAssistant(UseCase[Any, ExecutionContext | None]):
         docs: Any = Mcp("acme-docs", include=["search"]),
     ) -> ExecutionContext | None:
         assert agent == docs
-        return current_execution()
+        return ExecutionContext.find_current()
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +187,7 @@ Seen = tuple[Identity | None, Identity, Identity | None]
 
 def seen(caller: Identity | None) -> Seen:
     """The caller received, the acting identity and the caller, read inside an execution."""
-    assert current_execution() is not None
+    assert ExecutionContext.find_current() is not None
     return caller, IdentityContext.current().effective, IdentityContext.current().caller
 
 
@@ -228,7 +223,7 @@ class AcmeTicket:
     """A per-execution value."""
 
 
-TICKET = per_execution(AcmeTicket, AcmeTicket)
+TICKET = ExecutionContext.per_execution(AcmeTicket, AcmeTicket)
 
 
 class AcmeAsCaller(UseCase[Any, Any]):
@@ -238,7 +233,7 @@ class AcmeAsCaller(UseCase[Any, Any]):
         self._ticket = TICKET()
 
     async def execute(self) -> Any:
-        return execution_identity(), self._ticket, current_scope()
+        return ExecutionContext.identity(), self._ticket, current_scope()
 
 
 class AcmeBuilding:
@@ -252,7 +247,7 @@ BUILDING = cast(UseCaseFactory, AcmeBuilding())
 
 
 async def identity_now() -> Any:
-    return execution_identity()
+    return ExecutionContext.identity()
 
 
 async def ambient_now() -> Any:
@@ -582,7 +577,7 @@ def mcp_resolver(calls: McpCalls) -> Any:
             server, include, identity = (
                 declaration.server,
                 declaration.include,
-                execution_identity(),
+                ExecutionContext.identity(),
             )
             calls.append((server, include, identity))
             return AcmeMcpHandle(server, include, identity)

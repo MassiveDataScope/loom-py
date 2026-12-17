@@ -23,7 +23,7 @@ from loom.core.di.scope import Scope as DiScope
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import Unauthenticated
-from loom.core.execution import ExecutionScope, execution_identity
+from loom.core.execution import ExecutionContext, ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.identity.context import IdentityEvent, IdentityKey
 from loom.core.job.context import add_pending_dispatch, flush_pending_dispatches
@@ -59,7 +59,7 @@ Outliving = Callable[..., Awaitable["asyncio.Task[Any]"]]
 async def acting_now() -> tuple[Identity, Identity, Identity | None]:
     """The execution identity, the acting identity and the caller, read where it runs."""
     return (
-        execution_identity(),
+        ExecutionContext.identity(),
         IdentityContext.current().effective,
         IdentityContext.current().caller,
     )
@@ -241,7 +241,7 @@ class TestInsideAnExecution:
     async def in_a_thread() -> Any:
         return await asyncio.to_thread(
             lambda: (
-                execution_identity(),
+                ExecutionContext.identity(),
                 IdentityContext.current().effective,
                 IdentityContext.current().caller,
             )

@@ -13,6 +13,13 @@
   Replace `configure_delegation(seconds)` with
   `IdentityContext.limit_delegation_to(seconds)`.
 
+- **execution:** In `loom.core.execution`, replace `current_execution()` with
+  `ExecutionContext.find_current()`, `per_execution(key, make)` with
+  `ExecutionContext.per_execution(key, make)`, `execution_ended()` with
+  `ExecutionContext.has_ended()`, `execution_identity()` with
+  `ExecutionContext.identity()`, and `live_execution_identity()` with
+  `ExecutionContext.live_identity()`.
+
 - **config:** Replace `loom.core.config.overrides.load_application_config(...)` with
   `ConfigContext.for_application(...)`, which takes the same arguments.
 

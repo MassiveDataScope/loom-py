@@ -23,7 +23,7 @@ from typing import Any
 
 from loom.core.engine.post_commit import ActionT, PostCommitChannel
 from loom.core.errors import InvalidUse
-from loom.core.execution import execution_ended
+from loom.core.execution import ExecutionContext
 from loom.core.stores.uow.scope import InvocationScope, current_scope
 
 _fallback: ContextVar[PostCommitChannel | None] = ContextVar(
@@ -81,7 +81,7 @@ async def flush_pending_dispatches() -> None:
         loom.core.errors.PostCommitError: If any dispatch raised;
             the remaining dispatches still run.
     """
-    if PostCommitChannel.active_channel() is not None and not execution_ended():
+    if PostCommitChannel.active_channel() is not None and not ExecutionContext.has_ended():
         raise InvalidUse(
             "flush_pending_dispatches() cannot run inside an execution: "
             "UseCaseExecutor owns the post-commit channel and drains it "

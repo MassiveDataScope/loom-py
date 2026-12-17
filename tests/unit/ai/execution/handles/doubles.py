@@ -10,7 +10,7 @@ import msgspec
 
 from loom.ai.abc import AgentEvent, Conversation, FinalEvent, HealthStatus
 from loom.ai.compiler import CompiledSqlCapability
-from loom.core.execution import execution_identity
+from loom.core.execution import ExecutionContext
 from loom.core.identity import Identity
 from loom.core.stores.sql.abc import SqlColumn, SqlQueryResult
 from loom.core.stores.sql.config import SqlConfig, SqlConnectionConfig
@@ -45,7 +45,7 @@ class AcmeEngine:
     ) -> object:
         del prompt, conversation, state
         self.identities.append(identity)
-        self.acting.append(execution_identity())
+        self.acting.append(ExecutionContext.identity())
 
         @asynccontextmanager
         async def _stream() -> AsyncIterator[AsyncIterator[AgentEvent]]:
@@ -65,7 +65,7 @@ class AcmeEngine:
     ) -> object:
         del state, guard
         self.identities.append(identity)
-        self.acting.append(execution_identity())
+        self.acting.append(ExecutionContext.identity())
         return object()
 
     async def health(self) -> HealthStatus:
@@ -102,7 +102,7 @@ class AcmeSqlService(SqlQueryService):
         self.calls.append(tuple(roles or ()))
         return SqlQueryResult(
             columns=(SqlColumn(name="id", type="Int64"),),
-            rows=(self.rows_by_subject[execution_identity().subject],),
+            rows=(self.rows_by_subject[ExecutionContext.identity().subject],),
             row_count=1,
             limit=1000,
             offset=0,

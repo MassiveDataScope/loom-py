@@ -11,7 +11,7 @@ from collections.abc import Iterator
 
 import pytest
 
-from loom.core.execution import current_execution
+from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS, IdentityContext
 from loom.core.identity.context import _NO_ONE, _acting  # pyright: ignore[reportPrivateUsage]
 
@@ -21,7 +21,7 @@ def _no_execution_leaks() -> Iterator[None]:
     token = _acting.set(_NO_ONE)
     try:
         yield
-        assert current_execution() is None, "an execution was left open"
+        assert ExecutionContext.find_current() is None, "an execution was left open"
         assert IdentityContext.current().effective is ANONYMOUS, "an ambient identity was left set"
     finally:
         _acting.reset(token)

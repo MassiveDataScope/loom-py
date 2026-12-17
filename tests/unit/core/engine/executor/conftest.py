@@ -11,7 +11,7 @@ import pytest
 from loom.core.engine import observation
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.execution import current_execution
+from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS, IdentityContext
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
@@ -36,7 +36,7 @@ def no_execution_left_open() -> Iterator[None]:
     """Each test starts with an empty journal; none leaves an execution or an identity set."""
     JOURNAL.entries.clear()
     yield
-    assert current_execution() is None, "an execution was left open"
+    assert ExecutionContext.find_current() is None, "an execution was left open"
     assert IdentityContext.current().effective is ANONYMOUS, "an ambient identity was left set"
 
 
