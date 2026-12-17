@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 from collections.abc import Coroutine, Iterator
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -16,11 +17,13 @@ from loom.core.di.container import LoomContainer
 from loom.core.di.scope import Scope
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.execution import current_execution
-from loom.core.identity import ANONYMOUS, Identity, current_identity, reset_identity, set_identity
+from loom.core.execution import ExecutionContext
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.job.config import JobSettings
 from loom.core.plugins.entrypoints import InstalledEntryPoints
-from loom.core.use_case.factory import UseCaseFactory
+from loom.core.stores.repository.registration import classify_key
+from loom.core.use_case.factory import UseCaseFactory, main_repository
+from loom.core.use_case.kinds import UseCaseKinds
 from loom.serverless.aws.lambda_ import LambdaRuntime
 from loom.serverless.aws.lambda_.triggers.http import LambdaHTTPHandler
 from loom.testing import LambdaTestClient, make
@@ -30,10 +33,14 @@ from tests.helpers.composition import WithOverrides, write_project
 from .doubles import (
     ALICE,
     AcmeAuthenticator,
+    AcmeFailingJob,
+    AcmeGreeter,
+    AcmeGreeting,
+    AcmeProbe,
+    AcmeProbeJob,
     AcmeRouted,
     AcmeSession,
     CallbackLog,
-    probe_factory,
 )
 
 if TYPE_CHECKING:
@@ -44,29 +51,22 @@ if TYPE_CHECKING:
 def no_execution_left_open() -> Iterator[None]:
     """No test leaves an execution open or an ambient identity set."""
     yield
-    assert current_execution() is None, "an execution was left open"
-    assert current_identity() is ANONYMOUS, "an ambient identity was left set"
+    assert ExecutionContext.find_current() is None, "an execution was left open"
+    assert IdentityContext.current().effective is ANONYMOUS, "an ambient identity was left set"
 
 
 @pytest.fixture
 def as_alice() -> Iterator[None]:
     """The ambient identity is alice, as a transport that authenticated her sets it."""
-    token = set_identity(ALICE)
-    try:
+    with IdentityContext.as_transport_caller(ALICE):
         yield
-    finally:
-        reset_identity(token)
 
 
 @pytest.fixture
 def authenticated(caller: Identity | None) -> Iterator[None]:
     """The transport authenticated the request as ``caller`` (from ``CALLERS``), if any."""
-    token = None if caller is None else set_identity(caller)
-    try:
+    with IdentityContext.as_transport_caller(caller) if caller is not None else nullcontext():
         yield
-    finally:
-        if token is not None:
-            reset_identity(token)
 
 
 @pytest.fixture
@@ -76,7 +76,16 @@ def callback_log() -> CallbackLog:
 
 @pytest.fixture
 def factory(callback_log: CallbackLog) -> UseCaseFactory:
-    return probe_factory(callback_log)
+    """A factory serving :class:`AcmeSession` per execution and the log to callbacks."""
+    container = LoomContainer(classify_key=classify_key, implicit=main_repository)
+    UseCaseKinds(container.kinds).declare()
+    container.register(AcmeSession, AcmeSession, scope=Scope.REQUEST)
+    container.register(AcmeGreeter, AcmeGreeter, scope=Scope.APPLICATION)
+    container.register_instance(CallbackLog, callback_log)
+    factory = UseCaseFactory(container)
+    for built in (AcmeProbe, AcmeProbeJob, AcmeFailingJob, AcmeRouted, AcmeGreeting):
+        factory.register(built)
+    return factory
 
 
 @pytest.fixture

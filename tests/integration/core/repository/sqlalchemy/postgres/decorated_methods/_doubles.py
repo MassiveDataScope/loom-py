@@ -36,7 +36,7 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.elevation import ScopedElevationSink
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository, with_session_scope
 from loom.stores.sqlalchemy.schema import get_compiled
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -179,7 +179,7 @@ class Orders(DecoratedRepository[Order, int]):
     ) -> tuple[InvocationScope | None, AsyncSession | None, AsyncSession | None, int, bool]:
         await session.execute(SELECT_ONE)
         return (
-            current_scope(),
+            InvocationScope.find_current(),
             other.session_manager.active_session,
             self.session_manager.active_session,
             await self.count(),
@@ -370,14 +370,14 @@ class ParcelService:
 
     @transactional
     async def create_cached(self) -> None:
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         assert scope is not None and scope.mutations is None
         await self.cached.create(NEW_PARCEL)
 
     @transactional
     async def create_decorated(self) -> None:
         await self.repository.create_parcel()
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         assert scope is not None and scope.mutations is not None
         assert len(scope.mutations) == 1
 
@@ -444,7 +444,7 @@ class Writes:
     async def poison_participant(self) -> None:
         await self.main.during_write(self.create_and_queue)
         manager = self.main.session_manager
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         assert scope is not None
         participant = scope.participant_for(manager.store, manager, write=False)
         assert participant is not None
@@ -550,7 +550,7 @@ class Entries(DecoratedRepository[Entry, int]):
         no_autoflush: bool,
         operation: Callable[[int], Awaitable[Entry | None]],
     ) -> tuple[Any, ...]:
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         assert scope is not None
         scope.mutations = []
         async with session.begin_nested() as savepoint:

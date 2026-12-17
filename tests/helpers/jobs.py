@@ -26,7 +26,7 @@ from loom.core.observability.observability import Observability
 from loom.core.stores.profile import WORKER_PROFILE
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import UseCaseKinds
 from loom.jobs.aws.queue import QueueConfig
 from loom.jobs.aws.sqs import SQSConfig, SQSJobTransport
 from loom.jobs.inline import AsyncioJobTimer, InlineJobTransport
@@ -259,7 +259,7 @@ class JobKernel:
 
     def __init__(self) -> None:
         self.container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-        declare_kinds(self.container.kinds)
+        UseCaseKinds(self.container.kinds).declare()
         self.factory = UseCaseFactory(self.container)
         self.executor = UseCaseExecutor(UseCaseCompiler())
 

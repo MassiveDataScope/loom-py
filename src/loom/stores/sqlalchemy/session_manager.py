@@ -15,13 +15,13 @@ from sqlalchemy.pool import Pool, QueuePool
 from loom.core.concurrency import run_to_completion
 from loom.core.di.container import LoomContainer
 from loom.core.errors import InvalidValue
-from loom.core.identity import Acting
+from loom.core.identity import IdentityContext
 from loom.core.stores.catalog import StoreKey, store_binding
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
 from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S
-from loom.core.stores.uow.scope import current_handle
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.tracing import get_trace_id
 from loom.stores.sqlalchemy._pool_metrics import instrumented_pool_class
 from loom.stores.sqlalchemy.engine import StoreEngine
@@ -223,7 +223,9 @@ class SessionManager:
             UndeclaredStoreWrite: When a write targets a store the running
                 execution did not declare.
         """
-        return cast("AsyncSession | None", current_handle(self.store, self, write=write))
+        return cast(
+            "AsyncSession | None", InvocationScope.find_handle(self.store, self, write=write)
+        )
 
     @asynccontextmanager
     async def operation_session(self, *, write: bool) -> AsyncGenerator[AsyncSession]:
@@ -449,4 +451,4 @@ def _refuse_an_expired_caller(_session: Session, transaction: Any, _connection: 
     """
     if transaction.nested:
         return
-    Acting.current().refuse_expired()
+    IdentityContext.current().refuse_expired()

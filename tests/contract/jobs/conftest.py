@@ -26,7 +26,7 @@ from loom.celery.service import CeleryJobTransport
 from loom.connections.aws import AwsClients
 from loom.core.identity import Delegation
 from loom.core.job.config import JobSettings
-from loom.core.job.context import clear_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.delivery import JobDelivery
 from loom.core.job.envelope import TASK_JOB_PREFIX, JobEnvelope
 from loom.core.job.job import Job
@@ -433,4 +433,4 @@ def wire(request: pytest.FixtureRequest) -> Wire:
 @pytest.fixture(autouse=True)
 def _no_leftover_dispatches() -> Iterator[None]:
     yield
-    clear_pending_dispatches()
+    pending_dispatches.clear()

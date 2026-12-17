@@ -19,7 +19,7 @@ from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.execution_observer import NullExecutionObserver
 from loom.core.engine.post_commit import ActionSubject, PostCommitChannel
 from loom.core.job.config import JobSettings
-from loom.core.job.context import add_pending_publish, pending_publish_group
+from loom.core.job.context import pending_dispatches
 from loom.core.job.dispatch import JobDispatch
 from loom.core.job.event import JobKey
 from loom.core.job.handle import JobHandle
@@ -255,9 +255,9 @@ class SQSJobTransport:
         """Validate SQS placement now and publish after a successful commit."""
         send, handle = self._build_send(dispatch)
         if self._config.batch:
-            pending_publish_group(self, self._new_batch).sends.append(send)
+            pending_dispatches.publish_group(self, self._new_batch).sends.append(send)
         else:
-            add_pending_publish(send)
+            pending_dispatches.enqueue_publish(send)
         return handle
 
     async def send(self, dispatch: JobDispatch) -> JobHandle[Any]:

@@ -20,8 +20,8 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.execution import ExecutionScope
-from loom.core.identity import ANONYMOUS, Delegation, Identity, captured_delegation
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.identity import ANONYMOUS, Delegation, Identity, IdentityContext
+from loom.core.job.context import pending_dispatches
 from loom.core.job.envelope import JobEnvelope
 from loom.core.job.event import JobEvent
 from loom.core.job.handle import JobHandle
@@ -184,7 +184,7 @@ class TestJobContext:
     def test_a_caller_with_no_deadline_gets_a_delegation_of_the_window(self, window: float) -> None:
         before = time.time()
         with make(JobEnvelope, identity=Delegation(ALICE, None).encoded()).act_as_caller():
-            caller, deadline = captured_delegation()
+            caller, deadline = IdentityContext.current().delegation
 
         assert caller == ALICE
         assert_new_delegation(deadline, before, window)
@@ -192,7 +192,7 @@ class TestJobContext:
     def test_resumes_the_deadline_the_envelope_carries(self) -> None:
         later = time.time() + 30
         with make(JobEnvelope, identity=Delegation(ALICE, later).encoded()).act_as_caller():
-            assert captured_delegation() == Delegation(ALICE, later)
+            assert IdentityContext.current().delegation == Delegation(ALICE, later)
 
 
 def _refusals(caplog: pytest.LogCaptureFixture) -> list[BaseException]:
@@ -238,7 +238,7 @@ class TestAQueuedDispatch:
             queued = jobs.dispatch_after_commit(AcmeProbeJob)
 
         with active_trace_id("trace-flushed"):
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
             await jobs.wait_until_idle()
 
         assert queued.wait().session.trace_id == "trace-dispatched"
@@ -246,7 +246,7 @@ class TestAQueuedDispatch:
     async def test_runs_as_its_dispatcher_within_the_deadline(
         self, jobs: InlineServiceFixture, queued: JobHandle[Any], callback_log: CallbackLog
     ) -> None:
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await jobs.wait_until_idle()
 
         assert queued.wait().session.caller is ALICE
@@ -262,7 +262,7 @@ class TestAQueuedDispatch:
     ) -> None:
         """The job's execution is refused, and so is its failure callback: nothing runs."""
         past_the_window()
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         await jobs.wait_until_idle()
 
@@ -282,7 +282,7 @@ class TestAQueuedDispatch:
                 AcmeProbeJob, on_success=AcmeCallback, on_failure=AcmeCallback
             )
         with acting_as(ALICE):
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
 
         await jobs.wait_until_idle()
 
@@ -303,7 +303,7 @@ class TestAQueuedDispatch:
 
         async def flush_later() -> None:
             await released.wait()
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
 
         with ExecutionScope(BOB), ExecutionScope(ALICE):
             outlived = asyncio.create_task(flush_later())

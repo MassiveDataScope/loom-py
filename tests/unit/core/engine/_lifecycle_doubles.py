@@ -11,9 +11,9 @@ import pytest
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.job.context import add_pending_dispatch
+from loom.core.job.context import pending_dispatches
 from loom.core.stores.uow.abc import UnitOfWork
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.use_case import UseCase
 
 
@@ -61,14 +61,14 @@ class Broker:
 
     def dispatch_after_commit(self, job_name: str) -> None:
         def send() -> None:
-            scope = current_scope()
+            scope = InvocationScope.find_current()
             open_uow = scope is not None and bool(scope.participants)
             self._log(f"broker.send({job_name}) uow={open_uow}")
             if job_name in self.failing:
                 raise ConnectionError("broker down")
             self.sent.append(job_name)
 
-        add_pending_dispatch(send)
+        pending_dispatches.enqueue(send)
         self._log(f"dispatch.queued({job_name})")
 
 
@@ -203,7 +203,7 @@ class DispatchThenFail(UseCase[Any, str]):
 
 def context_is_clean() -> bool:
     """Whether no invocation scope or channel stays bound."""
-    return current_scope() is None and PostCommitChannel.active_channel() is None
+    return InvocationScope.find_current() is None and PostCommitChannel.active_channel() is None
 
 
 def start_hanging(executor: UseCaseExecutor) -> tuple[asyncio.Task[None], list[bool]]:

@@ -12,7 +12,7 @@ from collections.abc import Awaitable, Callable
 import pytest
 
 from loom.core.engine.events import EventKind
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.service import JobService
 from loom.jobs.inline import AsyncioJobTimer
 from loom.testing.jobs import ManualTimer, RecordingJobTransport
@@ -69,7 +69,7 @@ class TestEnqueue:
     ) -> None:
         inline_service.dispatch_after_commit(RecordedJob)
 
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert activity.entries == []
 
@@ -77,7 +77,7 @@ class TestEnqueue:
         self, inline_service: InlineServiceFixture, activity: JobActivity
     ) -> None:
         inline_service.dispatch_after_commit(RecordedJob)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         await inline_service.wait_until_idle()
 

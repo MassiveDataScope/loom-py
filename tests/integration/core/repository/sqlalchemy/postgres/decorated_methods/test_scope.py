@@ -13,7 +13,7 @@ from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import ForeignSessionError, ScopeOwnershipError, UndeclaredStoreWrite
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from tests.integration.support.scope_doubles import BusinessError, Run
 
 from ._doubles import HELD, RETURNED, UNUSED, UNUSED_CONNECTION, ObservedStore, SinglePhase
@@ -107,7 +107,7 @@ class TestDecoratedScope:
         row_id = 42
         async with primary.unit_of_work() as unit:
             await primary.repository.write_one(row_id)
-            scope = current_scope()
+            scope = InvocationScope.find_current()
 
             (
                 read_scope,
@@ -118,7 +118,7 @@ class TestDecoratedScope:
             ) = await secondary.repository.read_other(primary.repository, row_id)
 
             assert (
-                read_scope is scope is current_scope(),
+                read_scope is scope is InvocationScope.find_current(),
                 read_primary is unit.session is primary.session_manager.active_session,
                 read_secondary is secondary.probe.closed[0],
                 count_secondary,
@@ -245,7 +245,7 @@ class TestReadCleanup:
         assert owner is not None
 
         async with primary.unit_of_work():
-            scope = current_scope()
+            scope = InvocationScope.find_current()
 
             async def interrupt() -> None:
                 async with asyncio.timeout(4):
@@ -260,7 +260,7 @@ class TestReadCleanup:
 
             assert scope is not None
             assert (
-                current_scope() is scope,
+                InvocationScope.find_current() is scope,
                 secondary.session_manager.store in scope.participants,
                 secondary.usage(),
                 probe.sessions == probe.closed,
@@ -273,14 +273,14 @@ class TestReadCleanup:
     ) -> None:
         primary, secondary = stores
         async with primary.unit_of_work():
-            scope = current_scope()
+            scope = InvocationScope.find_current()
             with pytest.raises(BusinessError, match="read failed") as error:
                 await secondary.repository.fail()
 
             assert scope is not None
             assert (
                 error.value.__notes__,
-                current_scope() is scope,
+                InvocationScope.find_current() is scope,
                 secondary.session_manager.store in scope.participants,
                 secondary.usage(),
             ) == (

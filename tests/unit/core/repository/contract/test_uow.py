@@ -7,7 +7,7 @@ import pytest
 
 from loom.core.errors import Conflict
 from loom.core.stores.repository import Creatable, Readable
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 
 from ..mongo._fake import FakeMongoClient
 from ._doubles import SEED, BackendCase
@@ -84,7 +84,7 @@ class TestContractFailedCommit:
         with pytest.raises(Conflict):
             await _fail_the_commit(case, repository)
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
         assert await repository.get_by_id(SEED[0].id) is None
         assert await repository.get_by_id(SEED[1].id) == committed
 
@@ -98,7 +98,7 @@ class TestContractFailedCommit:
             await _fail_the_commit(case, repository)
 
         client: FakeMongoClient = request.getfixturevalue("mongo_clients")[repository]
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
         assert client.sessions
         assert all(session.ended for session in client.sessions)
         # characterisation: MongoUnitOfWork does not abort after a failed commit
@@ -124,7 +124,7 @@ class TestContractFailedCommit:
                     started.set()
                     await asyncio.Event().wait()
             except asyncio.CancelledError:
-                recorded.append(current_scope())
+                recorded.append(InvocationScope.find_current())
                 raise
 
         task = asyncio.create_task(_run())
@@ -145,7 +145,7 @@ class TestContractFailedCommit:
         self, case: BackendCase, repository: Any
     ) -> None:
         case.require(Creatable)
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
         recorded: list[object] = []
 
         try:
@@ -153,7 +153,7 @@ class TestContractFailedCommit:
                 await repository.create(SEED[0])
                 raise _Abort
         except _Abort:
-            recorded.append(current_scope())
+            recorded.append(InvocationScope.find_current())
         else:
             raise AssertionError("unit of work suppressed _Abort")
 

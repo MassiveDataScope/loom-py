@@ -175,7 +175,7 @@ PUBLIC_APP_SOURCE = '''\
 
 from __future__ import annotations
 
-from loom.core.identity import ANONYMOUS, current_identity
+from loom.core.identity import ANONYMOUS, IdentityContext
 from loom.core.model import BaseModel, ColumnField
 from loom.core.use_case.use_case import UseCase
 from loom.rest.model import RestInterface, RestRoute
@@ -193,7 +193,7 @@ class IsAnonymous(UseCase[Item, bool]):
         super().__init__()
 
     async def execute(self, item_id: int) -> bool:
-        return current_identity() == ANONYMOUS
+        return IdentityContext.current().effective == ANONYMOUS
 
 
 class ShelfName(UseCase[Item, str]):

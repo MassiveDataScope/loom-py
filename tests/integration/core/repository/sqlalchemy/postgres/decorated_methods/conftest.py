@@ -19,7 +19,7 @@ from sqlalchemy.schema import CreateSchema, DropSchema
 from loom.core.cache import CacheConfig, CachedRepository
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.model import BaseModel
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.database import PoolConfig
@@ -210,11 +210,8 @@ async def projected_entry(
 
 @pytest.fixture
 def notes_identity() -> Iterator[None]:
-    token = set_identity(make(Identity, subject=U1))
-    try:
+    with IdentityContext.as_transport_caller(make(Identity, subject=U1)):
         yield
-    finally:
-        reset_identity(token)
 
 
 @pytest.fixture

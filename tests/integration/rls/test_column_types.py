@@ -6,11 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.stores.repository import CursorCodec
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.rls import DeferredScopedSettings
 from loom.stores.sqlalchemy.schema import compile_all, reset_registry
+from loom.testing import make
 from tests.helpers.persistence import open_session_manager_at
 from tests.integration.agnosticism import devices
 from tests.integration.rls.conftest import BootstrapFactory, application_for
@@ -42,8 +43,7 @@ class TestColumnTypes:
             model=devices.Device,
             cursor_codec=ephemeral_cursor_codec,
         )
-        identity = set_identity(Identity(subject=OWNER))
-        try:
+        with IdentityContext.as_transport_caller(make(Identity, subject=OWNER)):
             host = await repository.create(
                 devices.RegisterDevice(owner_id=OWNER, fingerprint=FINGERPRINT, address="10.1.2.3")
             )
@@ -52,13 +52,11 @@ class TestColumnTypes:
             )
             read_host = await repository.get_by_id((host.id, OWNER))
             read_network = await repository.get_by_id((network.id, OWNER))
-        finally:
-            reset_identity(identity)
-        other = set_identity(Identity(subject=OTHER))
+
         try:
-            hidden = await repository.get_by_id((host.id, OWNER))
+            with IdentityContext.as_transport_caller(make(Identity, subject=OTHER)):
+                hidden = await repository.get_by_id((host.id, OWNER))
         finally:
-            reset_identity(other)
             await manager.close()
             reset_registry()
 

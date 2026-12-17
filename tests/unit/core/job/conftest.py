@@ -6,7 +6,7 @@ from collections.abc import Generator
 
 import pytest
 
-from loom.core.job.context import clear_pending_dispatches
+from loom.core.job.context import pending_dispatches
 
 
 @pytest.fixture(autouse=True)
@@ -18,6 +18,6 @@ def _reset_pending_dispatches() -> Generator[None, None, None]:
     are inherited by subsequent async tasks via context copy, causing
     cross-test contamination.
     """
-    clear_pending_dispatches()
+    pending_dispatches.clear()
     yield
-    clear_pending_dispatches()
+    pending_dispatches.clear()

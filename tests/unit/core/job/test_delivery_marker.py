@@ -17,7 +17,7 @@ from loom.core.job.outcome import JobAbandonment, JobPostponement
 from loom.core.stores.repository.registration import classify_key
 from loom.core.use_case import Delivery
 from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import UseCaseKinds
 from loom.testing import JobTestData
 from tests.helpers.jobs import InlineServiceFixture
 
@@ -69,7 +69,7 @@ def observer() -> RecordingExecutionObserver:
 @pytest.fixture
 def factory() -> UseCaseFactory:
     container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    declare_kinds(container.kinds)
+    UseCaseKinds(container.kinds).declare()
     factory = UseCaseFactory(container)
     for job_type in (InnerJob, OuterJob, RetryingJob, AbandoningJob):
         factory.register(job_type)

@@ -22,9 +22,9 @@ from loom.core.errors import (
     RuleViolationsError,
     UndeclaredStoreWrite,
 )
-from loom.core.execution import current_execution
-from loom.core.identity import ANONYMOUS, current_identity
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.execution import ExecutionContext
+from loom.core.identity import ANONYMOUS, IdentityContext
+from loom.core.job.context import pending_dispatches
 from loom.core.log_names import LogField
 from loom.core.tracing import reset_trace_id, set_trace_id
 from loom.core.use_case.factory import UseCaseFactory
@@ -195,8 +195,8 @@ class TestBuildFailure:
             await executor.run(AcmeBroken, factory=factory, identity=ALICE)
 
         assert JOURNAL.entries == []
-        assert current_execution() is None
-        assert current_identity() is ANONYMOUS
+        assert ExecutionContext.find_current() is None
+        assert IdentityContext.current().effective is ANONYMOUS
 
     async def test_a_constructor_failure_is_logged_as_the_execution_failing(
         self, make_executor: MakeExecutor, factory: UseCaseFactory, logger: CapturedLog
@@ -225,7 +225,7 @@ class TestBuildFailure:
         service = InlineServiceFixture(factory, make_executor())
 
         service.dispatch_after_commit(AcmeBrokenJob, on_failure=on_failure)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.wait_until_idle()
 
         assert [(event, fields[LogField.USE_CASE]) for event, fields in logger.errors] == [

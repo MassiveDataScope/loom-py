@@ -17,7 +17,7 @@ import yaml
 
 from loom.celery.service import CeleryJobTransport
 from loom.composition import JobTransportContext, JobTransportError, Project
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.service import JobService
 from loom.http.fastapi.runtime import FastAPIRuntime
 from loom.jobs.inline import InlineJobTransport
@@ -100,7 +100,7 @@ class TestJobTransports:
         assert isinstance(default, RecordingJobTransport)
 
         service.dispatch_after_commit(EmailJob, queue=queue)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert [record.queue for record in default.dispatched] == (
             [queue] if recorded_by_default else []

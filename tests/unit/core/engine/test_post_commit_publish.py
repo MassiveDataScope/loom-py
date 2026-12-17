@@ -21,7 +21,7 @@ from loom.core.engine.post_commit import (
     PostCommitKey,
 )
 from loom.core.errors import PostCommitError
-from loom.core.job.context import add_pending_dispatch, flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.job import Job
 from loom.core.log_names import LogField
 from loom.core.logger import log_context
@@ -142,8 +142,8 @@ class _InlineAfterCommit(UseCase[Any, None]):
         self.calls = calls
 
     async def execute(self) -> None:
-        add_pending_dispatch(self.hang)
-        add_pending_dispatch(lambda: self.calls.append("later"))
+        pending_dispatches.enqueue(self.hang)
+        pending_dispatches.enqueue(lambda: self.calls.append("later"))
 
 
 class _EmailJob(Job[None]):
@@ -216,14 +216,14 @@ class TestPostCommitPublish:
     async def test_the_fallback_channel_requeues_what_a_cancelled_flush_left(self) -> None:
         hang = _Hang()
         calls: list[str] = []
-        add_pending_dispatch(hang)
-        add_pending_dispatch(lambda: calls.append("later"))
-        task = asyncio.create_task(flush_pending_dispatches())
+        pending_dispatches.enqueue(hang)
+        pending_dispatches.enqueue(lambda: calls.append("later"))
+        task = asyncio.create_task(pending_dispatches.flush())
         await hang.started.wait()
 
         await _cancelled(task)
         await hang.cancelled.wait()
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert calls == ["later"]
 

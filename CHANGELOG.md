@@ -4,10 +4,37 @@
 
 ## 💥 Breaking
 
+- **identity:** Import `IdentityContext` in place of `Acting`. Replace
+  `current_identity()` with `IdentityContext.current().effective`,
+  `current_caller()` with `IdentityContext.current().caller`, and
+  `captured_delegation()` with `IdentityContext.current().delegation`.
+  Replace `set_identity(identity, until=...)` and `reset_identity(token)`
+  with `with IdentityContext.as_transport_caller(identity, until=...):`.
+  Replace `configure_delegation(seconds)` with
+  `IdentityContext.limit_delegation_to(seconds)`.
+  Transport caller switches propagate the original reporting exception after
+  restoring the previous caller, including when reporting raises `StopIteration`.
+
+- **execution:** In `loom.core.execution`, replace `current_execution()` with
+  `ExecutionContext.find_current()`, `per_execution(key, make)` with
+  `ExecutionContext.per_execution(key, make)`, `execution_ended()` with
+  `ExecutionContext.has_ended()`, `execution_identity()` with
+  `ExecutionContext.identity()`, and `live_execution_identity()` with
+  `ExecutionContext.live_identity()`.
+
+- **invocation scope:** In `loom.core.stores.uow.scope`, replace `current_scope()`
+  with `InvocationScope.find_current()`, `current_participant(...)` with
+  `InvocationScope.find_participant(...)`, `current_handle(...)` with
+  `InvocationScope.find_handle(...)`, `refuse_write_under_read_only(...)` with
+  `InvocationScope.refuse_write_under_read_only(...)`, `unscoped()` with
+  `InvocationScope.suspended()`, and `refuse_inside_open_scope(...)` with
+  `InvocationScope.refuse_inside_open_scope(...)`.
+
 - **stores:** Replace `create_store_engine(database, **engine_kwargs)` with
   `StoreEngine(database).create(**engine_kwargs)` and `connect_store(database)`
   with `StoreEngine(database).connect()`. Import `StoreEngine` from
   `loom.stores.sqlalchemy`.
+
 - **config:** Replace `loom.core.config.load_config(...)` with
   `ConfigContext.from_yaml(...)`. For YAML-backed typed sections, replace
   `section(cfg, key, target_type)` with `context.section(key, target_type)`.

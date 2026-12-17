@@ -6,11 +6,11 @@ through which a ``REQUEST`` binding is built once per execution. It is
 published as the ``work`` of the acting identity of :mod:`loom.core.identity`,
 beside who it acts as: :meth:`ExecutionContext.entered` fixes both, for the execution and every
 task it starts, in one value. Handles read the identity through
-:func:`execution_identity` when they are called, never when they are built.
+:meth:`ExecutionContext.identity` when they are called, never when they are built.
 
 This module writes the carrier of :mod:`loom.core.identity` (``_acting``)
 itself: to enter an execution with
-:meth:`~loom.core.identity.Acting.pinned_for`, to close it, to act as no one
+:meth:`~loom.core.identity.IdentityContext.pinned_for`, to close it, to act as no one
 in :class:`NoExecution`, and to close a context after a token misuse.
 
 Concurrency:
@@ -25,15 +25,15 @@ Lifetime:
     The identity governs everything the execution causes, for its whole life;
     the resources last as long as the execution. :meth:`ExecutionContext.close` ends them: a
     task or thread still holding a copy afterwards keeps acting as the same
-    caller (:func:`execution_identity`, ``Caller()``, row-level security) but
+    caller (:meth:`ExecutionContext.identity`, ``Caller()``, row-level security) but
     reads no per-execution value: that raises :class:`ExecutionClosed` and
     logs the supported paths, run a use case or dispatch a job, which act as
     the same caller in resources of their own (an ended execution is no
-    execution, so :func:`current_execution` returns ``None`` there). Work
+    execution, so :meth:`ExecutionContext.find_current` returns ``None`` there). Work
     awaited inside the execution has ended before it closes. Such a task acts
     as its caller only within its delegation: past the deadline,
     :meth:`ExecutionContext.entered` refuses an execution it opens, and
-    :func:`execution_identity` refuses to read its caller.
+    :meth:`ExecutionContext.identity` refuses to read its caller.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ from typing import Any, cast
 
 from loom.core.errors import InvalidUse, Unauthenticated
 from loom.core.execution.errors import ExecutionClosed, ExecutionRequired
-from loom.core.identity import Acting, Identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.identity.context import _acting  # pyright: ignore[reportPrivateUsage]
 from loom.core.log_names import LogEvent, LogKey
 
@@ -98,11 +98,11 @@ _ENDED_MESSAGE = (
 class ExecutionContext:
     """The resources of one execution: its per-execution cache.
 
-    Opened by :meth:`entered`; code reads it through :func:`current_execution`.
+    Opened by :meth:`entered`; code reads it through :meth:`find_current`.
     The cache is allocated on the first store, so an execution that builds
     no ``REQUEST`` binding allocates nothing beyond this object. It holds
-    what :meth:`store` and :func:`per_execution` keep, each value under its
-    key, and, for each key :func:`per_execution` has built, the reentrant
+    what :meth:`store` and :meth:`per_execution` keep, each value under its
+    key, and, for each key :meth:`per_execution` has built, the reentrant
     lock it builds under, keyed ``(_BUILD_LOCK_TAG, key)`` with a private tag no
     caller's key can equal. :meth:`close` ends it: the cache and every read
     of it are gone (:class:`ExecutionClosed`). It holds no identity: who the
@@ -113,7 +113,7 @@ class ExecutionContext:
 
     Example::
 
-        context = current_execution()
+        context = ExecutionContext.find_current()
         if context is not None:
             client = context.get(AcmeClient)
             if client is None:
@@ -125,18 +125,18 @@ class ExecutionContext:
 
     def __init__(self) -> None:
         self._cache: dict[Hashable, object] | None = None
-        self._token: Token[Acting] | None = None
+        self._token: Token[IdentityContext] | None = None
         self.ended = False
 
     @classmethod
     def entered(cls, identity: Identity | None, what: str = "execution") -> ExecutionContext:
         """Open a new execution acting as ``identity``, and fix it for the execution's work.
 
-        ``set_identity`` raises :class:`~loom.core.identity.IdentityFixed` in
+        ``IdentityContext.as_transport_caller`` raises :class:`~loom.core.identity.IdentityFixed` in
         the execution and in every task it starts. ``identity`` is the
         effective one, computed by the caller; ``None`` means no caller. Each
         execution has a cache of its own, shared with no execution around it.
-        The switch rule is :meth:`~loom.core.identity.Acting.pinned_for`'s: the
+        The switch rule is :meth:`~loom.core.identity.IdentityContext.pinned_for`'s: the
         same subject keeps the delegation and is refused past it; another
         subject is a logged switch with a delegation of its own.
 
@@ -148,7 +148,7 @@ class ExecutionContext:
             The execution, to :meth:`close` in a ``finally`` block.
 
         Raises:
-            DelegationExpired: Acting as the subject acting, past its deadline.
+            DelegationExpired: When acting as the subject acting, past its deadline.
 
         Example::
 
@@ -232,6 +232,146 @@ class ExecutionContext:
                     cache = self._cache = {}
         return cache
 
+    @classmethod
+    def find_current(cls) -> ExecutionContext | None:
+        """Return the execution in progress, or ``None`` outside any execution.
+
+        A context closed by a token misuse, and an execution that ended (seen
+        from a task that outlived it), also return ``None``: neither is an
+        execution in progress.
+
+        Returns:
+            The current :class:`ExecutionContext`, or ``None``.
+        """
+        context = _acting_now().work
+        if not isinstance(context, cls) or context is _NO_EXECUTION or context.ended:
+            return None
+        return context
+
+    @classmethod
+    def per_execution(cls, key: Hashable, make: Callable[[], object]) -> Callable[[], object]:
+        """Return a callable giving one value of *make* per execution, kept under *key*.
+
+        Inside an execution the value is built once, kept in its cache and
+        returned to everything that execution runs, its tasks and copied threads
+        included; outside any execution, or in a context closed by a token
+        misuse, each call builds a fresh one. A task or thread calling it after
+        its execution ended gets :class:`ExecutionClosed`.
+
+        A miss builds under a reentrant lock of this execution and *key*, kept
+        in the cache from the key's first build, so threads sharing one
+        execution (``asyncio.to_thread`` copies its context) wait for the one
+        build of a key while builds of other keys proceed: *make* may need
+        another per-execution value, on its thread or on another one it waits
+        for. Two threads each waiting for the other's build of the same key
+        wait forever, as a cycle of providers does.
+        ``loop.run_in_executor`` copies no context: its thread runs outside the
+        execution. A singleton is built under ``NoExecution``, so it
+        never waits for a per-execution build.
+
+        Args:
+            key: A binding-key object (a type or a private key instance), never
+                a bare string another library could also pick.
+            make: Builds the value.
+
+        Raises:
+            ExecutionClosed: From the callable, once its execution has ended.
+
+        Example::
+
+            acme_session = ExecutionContext.per_execution(AcmeSession, AcmeSession)
+            with ExecutionScope(acme_identity):
+                assert acme_session() is acme_session()
+        """
+        building = (_BUILD_LOCK_TAG, key)
+
+        def value() -> object:
+            context: Any = _acting_now().work
+            if context is None:
+                return make()
+            cache = context._cache
+            if cache is not None and key in cache:
+                return cache[key]
+            if context is _NO_EXECUTION:
+                return make()
+            cache = context._allocated()
+            lock: Any = cache.get(building)
+            if lock is None:
+                lock = cache.setdefault(building, threading.RLock())
+            with lock:
+                if key not in cache:
+                    cache[key] = make()
+                return cache[key]
+
+        return value
+
+    @classmethod
+    def has_ended(cls) -> bool:
+        """Whether this context was copied from an execution that has since ended.
+
+        Such a task or thread is in no execution: what it does runs as at top
+        level, acting as the same caller.
+
+        Returns:
+            ``True`` in a task or thread whose execution ended.
+        """
+        context: Any = _acting_now().work
+        return context is not None and context.ended
+
+    @classmethod
+    def identity(cls) -> Identity:
+        """Return the identity the execution in progress acts as, failing closed.
+
+        That is the acting identity :meth:`ExecutionContext.entered` fixed, which a task the
+        execution started keeps after the execution ended, within its
+        delegation.
+
+        Returns:
+            The identity, :data:`~loom.core.identity.ANONYMOUS` included.
+
+        Raises:
+            ExecutionRequired: Outside any execution, even while
+                :meth:`~loom.core.identity.IdentityContext.as_transport_caller` is active, and in a
+                context closed by a token misuse.
+            Unauthenticated: When the execution acts with no caller, or, read
+                from a task whose execution ended, past the caller's deadline.
+                Refusing ``ANONYMOUS`` is the consumer's rule.
+        """
+        acting = _acting_now()
+        identity, context = acting.caller, acting.work
+        if identity is None or not isinstance(context, cls):
+            raise cls._no_identity(context)
+        if context.ended:
+            acting.refuse_expired()
+        return identity
+
+    @classmethod
+    def live_identity(cls) -> Identity:
+        """Return the identity the execution in progress acts as, refused past its deadline.
+
+        Returns:
+            The identity, :data:`~loom.core.identity.ANONYMOUS` included.
+
+        Raises:
+            ExecutionRequired: Outside any execution, and in a context closed by
+                a token misuse.
+            Unauthenticated: When the execution acts with no caller.
+            DelegationExpired: Past the caller's deadline.
+        """
+        acting = _acting_now()
+        identity, context = acting.caller, acting.work
+        if identity is None or context is None:
+            raise cls._no_identity(context)
+        acting.refuse_expired()
+        return identity
+
+    @staticmethod
+    def _no_identity(context: object) -> ExecutionRequired | Unauthenticated:
+        """Return the error for an identity read without an execution or a caller."""
+        if context is None or context is _NO_EXECUTION:
+            return ExecutionRequired(_NO_EXECUTION_MESSAGE)
+        return Unauthenticated(_NO_CALLER_MESSAGE)
+
 
 _CACHE_ALLOCATION_LOCK = threading.Lock()
 """Taken only to allocate an execution's cache, once per execution that stores anything."""
@@ -251,22 +391,23 @@ class _EndedCache(dict[Hashable, object]):
     __slots__ = ()
 
     def __contains__(self, key: object) -> bool:
-        raise _closed(_PER_EXECUTION_VALUE)
+        raise self._refusal()
 
     def get(self, key: Hashable, default: object = None) -> object:
-        raise _closed(_PER_EXECUTION_VALUE)
+        raise self._refusal()
 
     def __setitem__(self, key: Hashable, value: object) -> None:
-        raise _closed(_PER_EXECUTION_VALUE)
+        raise self._refusal()
+
+    def _refusal(self) -> ExecutionClosed:
+        """Log the supported paths for background work and return the error to raise."""
+        _log.warning(
+            ExecutionContextEvent.CLOSED, extra={ExecutionContextKey.READ: _PER_EXECUTION_VALUE}
+        )
+        return ExecutionClosed(_ENDED_MESSAGE)
 
 
 _ENDED = _EndedCache()
-
-
-def _closed(read: str) -> ExecutionClosed:
-    """Log the supported paths for background work and return the error to raise."""
-    _log.warning(ExecutionContextEvent.CLOSED, extra={ExecutionContextKey.READ: read})
-    return ExecutionClosed(_ENDED_MESSAGE)
 
 
 _BUILD_LOCK_TAG = object()
@@ -274,8 +415,8 @@ _BUILD_LOCK_TAG = object()
 
 _NO_EXECUTION = ExecutionContext()
 """The work of :class:`NoExecution` and of a closed context: no execution, and no caller, fixed."""
-_NO_EXECUTION_ACTING = Acting.delegated(None, work=_NO_EXECUTION)
-_CLOSED_CONTEXT_ACTING = Acting.delegated(None, work=_NO_EXECUTION)
+_NO_EXECUTION_ACTING = IdentityContext.delegated(None, work=_NO_EXECUTION)
+_CLOSED_CONTEXT_ACTING = IdentityContext.delegated(None, work=_NO_EXECUTION)
 """Installed after a token misuse: no execution, no caller, and never restored.
 
 A value of its own, not :data:`_NO_EXECUTION_ACTING`: no later close or
@@ -284,152 +425,12 @@ may have ended.
 """
 
 
-def current_execution() -> ExecutionContext | None:
-    """Return the execution in progress, or ``None`` outside any execution.
-
-    A context closed by a token misuse, and an execution that ended (seen
-    from a task that outlived it), also return ``None``: neither is an
-    execution in progress.
-
-    Returns:
-        The current :class:`ExecutionContext`, or ``None``.
-    """
-    context = _acting_now().work
-    if not isinstance(context, ExecutionContext) or context is _NO_EXECUTION or context.ended:
-        return None
-    return context
-
-
-def per_execution(key: Hashable, make: Callable[[], object]) -> Callable[[], object]:
-    """Return a callable giving one value of *make* per execution, kept under *key*.
-
-    Inside an execution the value is built once, kept in its cache and
-    returned to everything that execution runs, its tasks and copied threads
-    included; outside any execution, or in a context closed by a token
-    misuse, each call builds a fresh one. A task or thread calling it after
-    its execution ended gets :class:`ExecutionClosed`.
-
-    A miss builds under a reentrant lock of this execution and *key*, kept
-    in the cache from the key's first build, so threads sharing one
-    execution (``asyncio.to_thread`` copies its context) wait for the one
-    build of a key while builds of other keys proceed: *make* may need
-    another per-execution value, on its thread or on another one it waits
-    for. Two threads each waiting for the other's build of the same key
-    wait forever, as a cycle of providers does.
-    ``loop.run_in_executor`` copies no context: its thread runs outside the
-    execution. A singleton is built under ``NoExecution``, so it
-    never waits for a per-execution build.
-
-    Args:
-        key: A binding-key object (a type or a private key instance), never
-            a bare string another library could also pick.
-        make: Builds the value.
-
-    Raises:
-        ExecutionClosed: From the callable, once its execution has ended.
-
-    Example::
-
-        acme_session = per_execution(AcmeSession, AcmeSession)
-        with ExecutionScope(acme_identity):
-            assert acme_session() is acme_session()
-    """
-    building = (_BUILD_LOCK_TAG, key)
-
-    def value() -> object:
-        context: Any = _acting_now().work
-        if context is None:
-            return make()
-        cache = context._cache
-        if cache is not None and key in cache:
-            return cache[key]
-        if context is _NO_EXECUTION:
-            return make()
-        cache = context._allocated()
-        lock: Any = cache.get(building)
-        if lock is None:
-            lock = cache.setdefault(building, threading.RLock())
-        with lock:
-            if key not in cache:
-                cache[key] = make()
-            return cache[key]
-
-    return value
-
-
-def execution_ended() -> bool:
-    """Whether this context was copied from an execution that has since ended.
-
-    Such a task or thread is in no execution: what it does runs as at top
-    level, acting as the same caller.
-
-    Returns:
-        ``True`` in a task or thread whose execution ended.
-    """
-    context: Any = _acting_now().work
-    return context is not None and context.ended
-
-
-def execution_identity() -> Identity:
-    """Return the identity the execution in progress acts as, failing closed.
-
-    That is the acting identity :meth:`ExecutionContext.entered` fixed, which a task the
-    execution started keeps after the execution ended, within its
-    delegation.
-
-    Returns:
-        The identity, :data:`~loom.core.identity.ANONYMOUS` included.
-
-    Raises:
-        ExecutionRequired: Outside any execution, even while
-            :func:`~loom.core.identity.set_identity` is active, and in a
-            context closed by a token misuse.
-        Unauthenticated: When the execution acts with no caller, or, read
-            from a task whose execution ended, past the caller's deadline.
-            Refusing ``ANONYMOUS`` is the consumer's rule.
-    """
-    acting = _acting_now()
-    identity, context = acting.caller, acting.work
-    if identity is None or not isinstance(context, ExecutionContext):
-        raise _no_identity(context)
-    if context.ended:
-        acting.refuse_expired()
-    return identity
-
-
-def live_execution_identity() -> Identity:
-    """Return the identity the execution in progress acts as, refused past its deadline.
-
-    Returns:
-        The identity, :data:`~loom.core.identity.ANONYMOUS` included.
-
-    Raises:
-        ExecutionRequired: Outside any execution, and in a context closed by
-            a token misuse.
-        Unauthenticated: When the execution acts with no caller.
-        DelegationExpired: Past the caller's deadline.
-    """
-    acting = _acting_now()
-    identity, context = acting.caller, acting.work
-    if identity is None or context is None:
-        raise _no_identity(context)
-    acting.refuse_expired()
-    return identity
-
-
-def _no_identity(context: object) -> ExecutionRequired | Unauthenticated:
-    """The error of an identity read outside an execution or in one acting with no caller."""
-    if context is None or context is _NO_EXECUTION:
-        return ExecutionRequired(_NO_EXECUTION_MESSAGE)
-    return Unauthenticated(_NO_CALLER_MESSAGE)
-
-
 class ExecutionScope:
     """Run a ``with`` body as an execution acting as the given identity.
 
     The class form of :meth:`ExecutionContext.entered` and
     :meth:`ExecutionContext.close` for code off the per-call hot path: an
-    agent run, or building a ``REQUEST`` binding outside any execution. Acting
+    agent run, or building a ``REQUEST`` binding outside any execution. Running
     as another identity than the one acting is an explicit switch, by
     :meth:`ExecutionContext.entered`'s rule, as ``executor.run(identity=...)``:
     logged.
@@ -489,7 +490,7 @@ class NoExecution:
     __slots__ = ("_token",)
 
     def __init__(self) -> None:
-        self._token: Token[Acting] | None = None
+        self._token: Token[IdentityContext] | None = None
 
     def __enter__(self) -> None:
         if self._token is not None:
@@ -502,7 +503,7 @@ class NoExecution:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        token = cast("Token[Acting]", self._token)
+        token = cast("Token[IdentityContext]", self._token)
         self._token = None
         if _acting_now() is not _NO_EXECUTION_ACTING:
             _acting.set(_CLOSED_CONTEXT_ACTING)

@@ -13,7 +13,7 @@ from collections.abc import Callable
 
 import pytest
 
-from loom.core.identity import Identity, current_caller
+from loom.core.identity import Identity, IdentityContext
 from loom.core.job.event import JobEvent
 from loom.serverless.aws.lambda_ import LambdaHandler
 from loom.testing import LambdaEvent, LambdaTestClient
@@ -90,7 +90,7 @@ class TestWarmInvocations:
             SHIPMENT.report_for(BO),
         )
         assert seen.calls == SHIPMENT.acted_as(ANA, BO)
-        assert current_caller() is None
+        assert IdentityContext.current().caller is None
 
     def test_the_jobs_function_keeps_no_caller_between_invocations(
         self,
@@ -103,4 +103,4 @@ class TestWarmInvocations:
         assert replies == [CONSUMED] * 3
         assert lambda_failures() == [(FAILED_FINALLY, "Unauthenticated")]
         assert seen.calls == SHIPMENT.acted_as(ANA, BO)
-        assert current_caller() is None
+        assert IdentityContext.current().caller is None

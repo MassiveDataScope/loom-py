@@ -8,7 +8,7 @@ import pytest
 
 from loom.core.errors import JobFailedError, JobTimeoutError, SystemError
 from loom.core.job.callback import JobCallback
-from loom.core.job.context import flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.delivery import JobDelivery
 from loom.core.job.handle import JobGroup, JobHandle
 from loom.core.job.job import Job
@@ -116,7 +116,7 @@ class TestPostCommit:
         self, service: InlineServiceFixture
     ) -> None:
         handle = service.dispatch_after_commit(DoubleJob, params={"value": 21})
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.wait_until_idle()
 
         assert handle.wait() == 42
@@ -125,7 +125,7 @@ class TestPostCommit:
         self, service: InlineServiceFixture
     ) -> None:
         handle = service.dispatch_after_commit(DeliveryJob)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.wait_until_idle()
 
         (delivery,) = DeliveryJob.seen
@@ -136,7 +136,7 @@ class TestPostCommit:
         self, service: InlineServiceFixture
     ) -> None:
         handle = service.dispatch_after_commit(FinalFailureJob)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.wait_until_idle()
 
         with pytest.raises(JobFailedError) as caught:
@@ -149,7 +149,7 @@ class TestPostCommit:
         self, service: InlineServiceFixture
     ) -> None:
         handle = service.dispatch_after_commit(AbandoningJob)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.wait_until_idle()
 
         with pytest.raises(JobFailedError) as caught:
@@ -164,7 +164,7 @@ class TestCallbacks:
         handle = service.dispatch_after_commit(
             DoubleJob, params={"value": 1}, on_success=RecordingCallback
         )
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.wait_until_idle()
 
         assert (handle.wait(), Hooks.calls) == (2, [("success", handle.job_id)])
@@ -173,7 +173,7 @@ class TestCallbacks:
         self, service: InlineServiceFixture
     ) -> None:
         service.dispatch_after_commit(FinalFailureJob, on_failure=RecordingCallback)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.wait_until_idle()
 
         assert Hooks.calls == [("failure", f"{__name__}.FinalError")]
@@ -184,7 +184,7 @@ class TestCallbacks:
         handle = service.dispatch_after_commit(
             DoubleJob, params={"value": 3}, on_success=BrokenCallback
         )
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.wait_until_idle()
 
         assert handle.wait() == 6
@@ -200,7 +200,7 @@ class TestParallel:
         self, service: InlineServiceFixture
     ) -> None:
         group = service.dispatch_parallel([(SevenJob, {}), (UpperJob, {})])
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.wait_until_idle()
 
         assert group.wait_all() == [7, "UP"]

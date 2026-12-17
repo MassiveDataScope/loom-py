@@ -15,7 +15,7 @@ import pytest
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import Unauthenticated
-from loom.core.execution import execution_identity
+from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.use_case.markers import Agent, Caller
 from loom.core.use_case.use_case import UseCase
@@ -64,7 +64,7 @@ def _resolver(calls: list[tuple[str, Identity]]) -> Any:
     class Resolver:
         def resolve(self, declaration: object, annotation: object) -> _FakeHandle:
             name = declaration.name
-            identity = execution_identity()
+            identity = ExecutionContext.identity()
             calls.append((name, identity))
             return _FakeHandle(name, identity)
 

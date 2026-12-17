@@ -14,13 +14,8 @@ from loom.core.di.scope import Scope as DiScope
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
-from loom.core.execution import (
-    ExecutionContext,
-    current_execution,
-    execution_identity,
-    per_execution,
-)
-from loom.core.identity import Identity, current_caller, current_identity
+from loom.core.execution import ExecutionContext
+from loom.core.identity import Identity, IdentityContext
 from loom.core.job.job import Job
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
@@ -28,10 +23,10 @@ from loom.core.stores.repository import RepoFor
 from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import Participant
-from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.core.use_case import Joined
 from loom.core.use_case.factory import UseCaseFactory, main_repository
-from loom.core.use_case.kinds import declare_kinds
+from loom.core.use_case.kinds import UseCaseKinds
 from loom.core.use_case.markers import Agent, Caller, Exists, Input, Load, LoadById, Mcp, OnMissing
 from loom.core.use_case.use_case import UseCase
 from loom.testing import make
@@ -43,10 +38,10 @@ from .._lifecycle_doubles import Body, Run
 # Callers
 # ---------------------------------------------------------------------------
 
-ALICE = Identity(subject="acme-alice", mechanism="test")
-ANA = Identity(subject="acme-ana", mechanism="test")
-BOB = Identity(subject="acme-bob", mechanism="test")
-PROMOTED_ALICE = Identity(subject="acme-alice", mechanism="test", roles=("admin",))
+ALICE = make(Identity, subject="acme-alice", mechanism="test")
+ANA = make(Identity, subject="acme-ana", mechanism="test")
+BOB = make(Identity, subject="acme-bob", mechanism="test")
+PROMOTED_ALICE = make(Identity, subject="acme-alice", mechanism="test", roles=("admin",))
 """Alice with other roles: the same subject."""
 
 
@@ -93,7 +88,7 @@ class AcmeSession:
 
     def __init__(self, caller: Identity = Caller()) -> None:
         self.caller = caller
-        self.execution = current_execution()
+        self.execution = ExecutionContext.find_current()
 
 
 class AcmeProbe(UseCase[Any, "AcmeProbe"]):
@@ -102,12 +97,12 @@ class AcmeProbe(UseCase[Any, "AcmeProbe"]):
     def __init__(self, session: AcmeSession) -> None:
         JOURNAL.entries.append("built")
         self.session = session
-        self.built_in: ExecutionContext | None = current_execution()
-        self.built_as = current_identity()
+        self.built_in: ExecutionContext | None = ExecutionContext.find_current()
+        self.built_as = IdentityContext.current().effective
         self.ran_in: ExecutionContext | None = None
 
     async def execute(self) -> AcmeProbe:
-        self.ran_in = current_execution()
+        self.ran_in = ExecutionContext.find_current()
         return self
 
 
@@ -152,7 +147,7 @@ def serves_session(container: LoomContainer) -> None:
 def session_factory() -> UseCaseFactory:
     """A factory whose container serves :class:`AcmeSession` per execution."""
     container = LoomContainer(classify_key=classify_key, implicit=main_repository)
-    declare_kinds(container.kinds)
+    UseCaseKinds(container.kinds).declare()
     serves_session(container)
     built = UseCaseFactory(container)
     for use_case in (AcmeProbe, AcmeBroken, AcmeBrokenJob):
@@ -180,7 +175,7 @@ class AcmeAssistant(UseCase[Any, ExecutionContext | None]):
         docs: Any = Mcp("acme-docs", include=["search"]),
     ) -> ExecutionContext | None:
         assert agent == docs
-        return current_execution()
+        return ExecutionContext.find_current()
 
 
 # ---------------------------------------------------------------------------
@@ -192,8 +187,8 @@ Seen = tuple[Identity | None, Identity, Identity | None]
 
 def seen(caller: Identity | None) -> Seen:
     """The caller received, the acting identity and the caller, read inside an execution."""
-    assert current_execution() is not None
-    return caller, current_identity(), current_caller()
+    assert ExecutionContext.find_current() is not None
+    return caller, IdentityContext.current().effective, IdentityContext.current().caller
 
 
 class AcmeWho(UseCase[Any, Seen]):
@@ -228,7 +223,7 @@ class AcmeTicket:
     """A per-execution value."""
 
 
-TICKET = per_execution(AcmeTicket, AcmeTicket)
+TICKET = ExecutionContext.per_execution(AcmeTicket, AcmeTicket)
 
 
 class AcmeAsCaller(UseCase[Any, Any]):
@@ -238,7 +233,7 @@ class AcmeAsCaller(UseCase[Any, Any]):
         self._ticket = TICKET()
 
     async def execute(self) -> Any:
-        return execution_identity(), self._ticket, current_scope()
+        return ExecutionContext.identity(), self._ticket, InvocationScope.find_current()
 
 
 class AcmeBuilding:
@@ -252,11 +247,11 @@ BUILDING = cast(UseCaseFactory, AcmeBuilding())
 
 
 async def identity_now() -> Any:
-    return execution_identity()
+    return ExecutionContext.identity()
 
 
 async def ambient_now() -> Any:
-    return current_identity()
+    return IdentityContext.current().effective
 
 
 async def channel_now() -> Any:
@@ -301,7 +296,7 @@ class AcmeNonTransactionalStores:
 
 
 def scope_now() -> InvocationScope:
-    scope = current_scope()
+    scope = InvocationScope.find_current()
     assert scope is not None
     return scope
 
@@ -555,7 +550,7 @@ class AcmeEveryInputUseCase(UseCase[Any, tuple[Any, ...]]):
         order_exists: bool = Exists(AcmeOrder, from_param="order_id", against="id"),
         caller: Identity = Caller(),
     ) -> tuple[Any, ...]:
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         assert scope is not None
         return user_id, cmd.email, user, order_exists, caller, scope.read_only
 
@@ -582,7 +577,7 @@ def mcp_resolver(calls: McpCalls) -> Any:
             server, include, identity = (
                 declaration.server,
                 declaration.include,
-                execution_identity(),
+                ExecutionContext.identity(),
             )
             calls.append((server, include, identity))
             return AcmeMcpHandle(server, include, identity)

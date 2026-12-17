@@ -11,19 +11,19 @@ import pytest
 from loom.core.engine.compiler import UseCaseCompiler
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.identity import ANONYMOUS, Identity
-from loom.core.job.context import clear_pending_dispatches, flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.job.job import Job
 from loom.core.job.service import JobService
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
 from loom.core.use_case.use_case import UseCase
-from loom.testing import RecordingJobTransport
+from loom.testing import RecordingJobTransport, make
 from tests.helpers.jobs import JobsAdapter, job_project
 from tests.unit.core.engine._lifecycle_doubles import Log, StubUnitOfWorkFactory
 
 pytestmark = pytest.mark.timeout(10)
 
-_ALICE = Identity(subject="alice", mechanism="jwt")
+_ALICE = make(Identity, subject="alice", mechanism="jwt")
 
 
 class ShipJob(Job[str]):
@@ -47,7 +47,7 @@ class _Ship(UseCase[Any, None]):
 @pytest.fixture(autouse=True)
 def _no_leftover_dispatches() -> Iterator[None]:
     yield
-    clear_pending_dispatches()
+    pending_dispatches.clear()
 
 
 @pytest.fixture
@@ -119,7 +119,7 @@ class TestRecordingJobTransport:
         service = _composed_service(tmp_path, {"jobs": {"MovedJob": {"queue": "bulk"}}}, MovedJob)
 
         service.dispatch_after_commit(MovedJob, queue=queue)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         recorded = service.default_transport.dispatched  # type: ignore[attr-defined]
         assert [(record.job_type, record.queue) for record in recorded] == [(MovedJob, expected)]
@@ -140,7 +140,7 @@ class TestRecordingJobTransport:
         service.dispatch_after_commit(ShipJob, payload=payload, params=params)
         payload["note"], params["order"] = "sturdy", 8
 
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
 
         assert (transport.dispatched[0].payload, transport.dispatched[0].params) == (
             {"note": "fragile"},
@@ -158,7 +158,7 @@ class TestRecordedCountdown:
 
         service = _composed_service(tmp_path, {"jobs": {"TimedJob": {"countdown": 7}}}, TimedJob)
         service.dispatch_after_commit(TimedJob)
-        await flush_pending_dispatches()
+        await pending_dispatches.flush()
         await service.dispatch_now(TimedJob, countdown=2)
 
         recorded = service.default_transport.dispatched  # type: ignore[attr-defined]

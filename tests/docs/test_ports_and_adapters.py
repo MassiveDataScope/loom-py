@@ -10,7 +10,7 @@ import pytest
 from loom.core.bootstrap import BootstrapError, Kernel
 from loom.core.di.graph import DependencyGraphError
 from loom.core.errors import MissingCaller
-from loom.core.execution import ExecutionRequired, ExecutionScope, execution_identity
+from loom.core.execution import ExecutionContext, ExecutionRequired, ExecutionScope
 from loom.core.identity import ANONYMOUS, NO_DELEGATION, Identity
 from loom.testing import make
 from tests.docs.examples.crm import CrmDirectory, CustomerDirectory, TriageTicket, crm_module
@@ -32,7 +32,7 @@ class _FakeCrm:
     callers: list[str] = field(default_factory=list)
 
     async def call(self, tool: str, arguments: dict[str, Any], *, expect: type[Any]) -> Any:
-        self.callers.append(execution_identity().subject)
+        self.callers.append(ExecutionContext.identity().subject)
         return expect(email=arguments["email"], tier="gold")
 
 
@@ -46,7 +46,7 @@ class _FakeSummariser:
     callers: list[str] = field(default_factory=list)
 
     async def run(self, prompt: str) -> _Answer:
-        self.callers.append(execution_identity().subject)
+        self.callers.append(ExecutionContext.identity().subject)
         return _Answer(prompt.upper())
 
 

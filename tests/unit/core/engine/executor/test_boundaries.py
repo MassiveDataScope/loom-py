@@ -30,7 +30,7 @@ from loom.core.errors import (
     StoresNotCommittedError,
     UndeclaredStoreWrite,
 )
-from loom.core.job.context import add_pending_dispatch
+from loom.core.job.context import pending_dispatches
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import RepoFor
 from loom.core.stores.uow.coordinator import (
@@ -40,7 +40,7 @@ from loom.core.stores.uow.coordinator import (
     RolledBack,
     Uncertain,
 )
-from loom.core.stores.uow.scope import InvocationScope, current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case import Joined, UseCase
 from loom.core.use_case.errors import JoinedAutocommitStore
 from loom.testing import make
@@ -274,7 +274,7 @@ class TestOwnership:
         seen: list[bool] = []
 
         async def read() -> None:
-            seen.append(current_scope() is not None)
+            seen.append(InvocationScope.find_current() is not None)
 
         async def outer() -> None:
             await executor.execute(Run(read), read_only=True)
@@ -528,7 +528,7 @@ class TestChannel:
         async def body() -> None:
             channel = PostCommitChannel.active_channel()
             assert channel is not None
-            channel.enqueue(lambda: seen.append(current_scope()))
+            channel.enqueue(lambda: seen.append(InvocationScope.find_current()))
 
         await executor.execute(Run(body))
 
@@ -768,7 +768,7 @@ class TestWithoutAUnitOfWork:
         seen: list[InvocationScope | None] = []
 
         async def body() -> None:
-            seen.append(current_scope())
+            seen.append(InvocationScope.find_current())
 
         await UseCaseExecutor(UseCaseCompiler()).execute(Run(body))
 
@@ -781,7 +781,7 @@ class TestWithoutAUnitOfWork:
 
         class _DispatchNoUoW(UseCase[Any, str]):
             async def execute(self) -> str:
-                add_pending_dispatch(lambda: ran.append("ran"))
+                pending_dispatches.enqueue(lambda: ran.append("ran"))
                 ran.append("executed")
                 return "ok"
 
@@ -818,7 +818,7 @@ class TestWithoutAUnitOfWork:
             raise ConnectionError("acme broker down")
 
         async def body() -> None:
-            add_pending_dispatch(fail)
+            pending_dispatches.enqueue(fail)
 
         with pytest.raises(PostCommitError) as raised:
             await executor.execute(Run(body))

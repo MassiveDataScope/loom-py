@@ -1507,7 +1507,8 @@ error naming the cause; the audit is never skipped silently.
 ### The actor in the session
 
 Next to the scope keys, the provider sets these in every transaction of every
-external Postgres store, scoped or not, from the caller's identity:
+external Postgres store, scoped or not. It reads the caller's identity from
+`IdentityContext.current().effective`.
 
 | Key | Value |
 |---|---|

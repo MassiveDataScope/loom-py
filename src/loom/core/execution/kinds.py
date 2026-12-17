@@ -83,7 +83,7 @@ class ExecutionResolver(Protocol):
     """Returns the value of a parameter declaring ``declaration: annotation`` of its kind.
 
     It reads the execution identity, when it needs one, through
-    :func:`~loom.core.execution.execution_identity`.
+    :meth:`~loom.core.execution.ExecutionContext.identity`.
     """
 
     def resolve(self, declaration: object, annotation: object) -> object: ...

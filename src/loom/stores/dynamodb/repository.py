@@ -52,7 +52,7 @@ from loom.core.stores.repository.record import (
     WriteCapabilities,
 )
 from loom.core.stores.uow.coordinator import Participant
-from loom.core.stores.uow.scope import InvocationScope, current_scope
+from loom.core.stores.uow.scope import InvocationScope
 
 _CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailedException"
 _CONDITION_FAILED_REASON = "ConditionalCheckFailed"
@@ -308,7 +308,7 @@ class DynamoDBRepository(
 
     def _check_write(self) -> tuple[InvocationScope | None, Participant | None]:
         """Pass a write through the invocation scope's checkpoint, on the event loop."""
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         if scope is None:
             return None, None
         return scope, scope.participant_for(self._store, self._client, write=True, record=False)

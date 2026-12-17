@@ -35,7 +35,7 @@ from loom.core.errors import InvalidUse
 from loom.core.stores.catalog import StoreKey
 from loom.core.stores.uow.abc import UnitOfWork, UowEvent
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S, CommitUncertain, PhysicalStore
-from loom.core.stores.uow.scope import TransactionalUnitOfWork, current_handle
+from loom.core.stores.uow.scope import InvocationScope, TransactionalUnitOfWork
 
 _log = logging.getLogger(__name__)
 
@@ -85,7 +85,8 @@ class MongoSessions:
                 execution did not declare.
         """
         return cast(
-            "AsyncClientSession | None", current_handle(self.store, self._client, write=write)
+            "AsyncClientSession | None",
+            InvocationScope.find_handle(self.store, self._client, write=write),
         )
 
 

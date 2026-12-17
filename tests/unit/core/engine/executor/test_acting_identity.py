@@ -1,9 +1,9 @@
 """One acting identity: everything a request causes acts as its caller (spec 011, T09a).
 
 An execution runs as the identity it is given, else as the one acting
-(``current_caller()``), else with no caller. Each case reads the three places
-the identity reaches: ``Caller()`` (the arguments), ``current_identity()`` and
-``current_caller()``. Only an explicit switch changes it, and it is logged.
+(``IdentityContext.current().caller``), else with no caller. Each case reads the three places
+the identity reaches: ``Caller()`` (the arguments), ``IdentityContext.current().effective`` and
+``IdentityContext.current().caller``. Only an explicit switch changes it, and it is logged.
 The rule itself is tested in ``tests/unit/core/identity``, a task outliving
 its execution in ``tests/unit/core/execution/context/test_lifetime.py``; this
 file keeps what the executor adds.
@@ -23,20 +23,20 @@ from loom.core.di.scope import Scope as DiScope
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import Unauthenticated
-from loom.core.execution import ExecutionScope, execution_identity
-from loom.core.identity import ANONYMOUS, Identity, current_caller, current_identity
+from loom.core.execution import ExecutionContext, ExecutionScope
+from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.identity.context import IdentityEvent, IdentityKey
-from loom.core.job.context import add_pending_dispatch, flush_pending_dispatches
+from loom.core.job.context import pending_dispatches
 from loom.core.log_names import LogField
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.invoker import AppInvoker
 from loom.core.use_case.registry import UseCaseRegistry
 from tests.helpers.delegation import acting_as
 from tests.helpers.jobs import InlineServiceFixture
 from tests.helpers.loggers import CapturedLog, user_hash
-from tests.helpers.outliving import outlive
 
 from .._lifecycle_doubles import Run
+from .conftest import Outliving
 from .doubles import (
     ALICE,
     ANA,
@@ -52,13 +52,6 @@ from .doubles import (
     AcmeWhoJob,
     channel_now,
 )
-
-Outliving = Callable[..., Awaitable["asyncio.Task[Any]"]]
-
-
-async def acting_now() -> tuple[Identity, Identity, Identity | None]:
-    """The execution identity, the acting identity and the caller, read where it runs."""
-    return execution_identity(), current_identity(), current_caller()
 
 
 class TestEffectiveIdentity:
@@ -189,7 +182,7 @@ class TestExplicitSwitch:
         self, switches: CapturedLog
     ) -> None:
         with acting_as(ALICE), ExecutionScope(BOB):
-            assert current_caller() is BOB
+            assert IdentityContext.current().caller is BOB
 
         [line] = switches.named(IdentityEvent.CALLER_SWITCHED)
         assert (
@@ -223,21 +216,32 @@ class TestInsideAnExecution:
     """Work awaited inside the execution acts as its caller."""
 
     @staticmethod
+    def acting_now() -> tuple[Identity, Identity, Identity | None]:
+        """The execution identity, the acting identity and the caller, read where it runs."""
+        return (
+            ExecutionContext.identity(),
+            IdentityContext.current().effective,
+            IdentityContext.current().caller,
+        )
+
+    @staticmethod
+    async def in_current_task() -> tuple[Identity, Identity, Identity | None]:
+        return TestInsideAnExecution.acting_now()
+
+    @staticmethod
     async def gathered() -> Any:
-        [seen] = await asyncio.gather(acting_now())
+        [seen] = await asyncio.gather(TestInsideAnExecution.in_current_task())
         return seen
 
     @staticmethod
     async def in_a_task_group() -> Any:
         async with asyncio.TaskGroup() as group:
-            task = group.create_task(acting_now())
+            task = group.create_task(TestInsideAnExecution.in_current_task())
         return task.result()
 
     @staticmethod
     async def in_a_thread() -> Any:
-        return await asyncio.to_thread(
-            lambda: (execution_identity(), current_identity(), current_caller())
-        )
+        return await asyncio.to_thread(TestInsideAnExecution.acting_now)
 
     @pytest.mark.parametrize(
         "spawn",
@@ -253,35 +257,14 @@ class TestInsideAnExecution:
 class TestATaskOutlivingItsExecution:
     """What the executor adds for it: a unit of work, a channel and jobs of its own."""
 
-    @pytest.fixture
-    def executor(self, transactional_executor: UseCaseExecutor) -> UseCaseExecutor:
-        """These executions open an invocation scope over the phased stores."""
-        return transactional_executor
-
-    @pytest.fixture
-    def outliving(self, executor: UseCaseExecutor) -> Outliving:
-        """Run ``late`` in a task created by an execution as bob, once that execution ended."""
-
-        async def start(
-            late: Callable[[], object],
-            inside: Callable[[], object] = lambda: None,
-            seen: list[object] | None = None,
-        ) -> asyncio.Task[object]:
-            def opens(body: Callable[[], Awaitable[None]]) -> Awaitable[object]:
-                return executor.execute(Run(body), identity=BOB)
-
-            return await outlive(opens, late, inside=inside, seen=seen)
-
-        return start
-
     async def test_a_use_case_it_runs_acts_as_the_caller_in_its_own_execution(
-        self, outliving: Outliving, stores: AcmeStores, executor: UseCaseExecutor
+        self, outliving: Outliving, stores: AcmeStores, transactional_executor: UseCaseExecutor
     ) -> None:
         seen: list[object] = []
 
         task = await outliving(
-            lambda: executor.run(AcmeAsCaller, factory=BUILDING),
-            inside=lambda: (TICKET(), current_scope()),
+            lambda: transactional_executor.run(AcmeAsCaller, factory=BUILDING),
+            inside=lambda: (TICKET(), InvocationScope.find_current()),
             seen=seen,
         )
         identity, ticket, scope = await task
@@ -295,21 +278,23 @@ class TestATaskOutlivingItsExecution:
         assert len(stores.created) == 2
 
     async def test_a_use_case_it_runs_as_another_identity_is_a_switch(
-        self, outliving: Outliving, executor: UseCaseExecutor
+        self, outliving: Outliving, transactional_executor: UseCaseExecutor
     ) -> None:
-        task = await outliving(lambda: executor.run(AcmeAsCaller, factory=BUILDING, identity=ANA))
+        task = await outliving(
+            lambda: transactional_executor.run(AcmeAsCaller, factory=BUILDING, identity=ANA)
+        )
 
         identity, _, _ = await task
 
         assert identity is ANA
 
     async def test_does_not_reuse_the_departed_post_commit_channel(
-        self, outliving: Outliving, executor: UseCaseExecutor
+        self, outliving: Outliving, transactional_executor: UseCaseExecutor
     ) -> None:
         seen: list[object] = []
 
         task = await outliving(
-            lambda: executor.execute(Run(channel_now), read_only=True),
+            lambda: transactional_executor.execute(Run(channel_now), read_only=True),
             inside=PostCommitChannel.active_channel,
             seen=seen,
         )
@@ -319,26 +304,26 @@ class TestATaskOutlivingItsExecution:
         assert channel is not seen[0]
 
     async def test_a_job_dispatched_inside_a_use_case_it_runs_runs(
-        self, outliving: Outliving, executor: UseCaseExecutor
+        self, outliving: Outliving, transactional_executor: UseCaseExecutor
     ) -> None:
         sent: list[str] = []
 
         async def dispatch() -> None:
-            add_pending_dispatch(lambda: sent.append("acme-job"))
+            pending_dispatches.enqueue(lambda: sent.append("acme-job"))
 
-        task = await outliving(lambda: executor.execute(Run(dispatch)))
+        task = await outliving(lambda: transactional_executor.execute(Run(dispatch)))
         await task
 
         assert sent == ["acme-job"]
 
     async def test_a_job_it_dispatches_goes_out_detached_as_the_caller(
-        self, outliving: Outliving, executor: UseCaseExecutor
+        self, outliving: Outliving, transactional_executor: UseCaseExecutor
     ) -> None:
-        jobs = InlineServiceFixture(BUILDING, executor)
+        jobs = InlineServiceFixture(BUILDING, transactional_executor)
 
         async def dispatch() -> Identity:
             handle = jobs.dispatch_after_commit(AcmeWhoJob)
-            await flush_pending_dispatches()
+            await pending_dispatches.flush()
             await jobs.wait_until_idle()
             return cast(Identity, handle.wait())
 
@@ -375,14 +360,14 @@ class TestSingletons:
     async def test_a_lazily_built_singleton_sees_anonymous(self, executor: UseCaseExecutor) -> None:
         class AcmeLazy:
             def __init__(self) -> None:
-                self.saw = (current_identity(), current_caller())
+                self.saw = (IdentityContext.current().effective, IdentityContext.current().caller)
 
         container = LoomContainer()
         container.register(AcmeLazy, AcmeLazy, scope=DiScope.APPLICATION)
 
         async def build() -> Any:
             lazy = container.resolve(AcmeLazy)
-            return lazy.saw, current_caller()
+            return lazy.saw, IdentityContext.current().caller
 
         saw, after = await executor.execute(Run(build), identity=ALICE)
 

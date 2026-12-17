@@ -41,11 +41,7 @@ from loom.core.engine.post_commit import (
 )
 from loom.core.errors import NestedElevation
 from loom.core.stores.uow.coordinator import Coordinator, OrderedCommits
-from loom.core.stores.uow.scope import (
-    Frame,
-    InvocationScope,
-    unscoped,
-)
+from loom.core.stores.uow.scope import Frame, InvocationScope
 
 _READ_ONLY = Frame(None)
 
@@ -224,7 +220,7 @@ def outside_departed_execution() -> Generator[None]:
     """
     channel_token = PostCommitChannel.bind_channel(None)
     try:
-        with unscoped():
+        with InvocationScope.suspended():
             yield
     finally:
         PostCommitChannel.reset_channel(channel_token)

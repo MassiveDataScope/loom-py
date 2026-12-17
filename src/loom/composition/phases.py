@@ -33,7 +33,7 @@ from loom.core.di.installer import Installer
 from loom.core.engine.declared_observers import build_execution_observers
 from loom.core.engine.execution_observer import FanOutExecutionObserver
 from loom.core.environment import Environment
-from loom.core.identity import DEFAULT_MAX_DELEGATION_SECONDS, configure_delegation
+from loom.core.identity import DEFAULT_MAX_DELEGATION_SECONDS, IdentityContext
 from loom.core.job.config import JobSettings
 from loom.core.model import BaseModel
 from loom.core.observability.observability import Observability
@@ -345,7 +345,7 @@ class Composition:
         project, recipe = self.project, self.recipe
         ctx, catalog, observability = project.config, project.catalog, project.observability
         cache = CacheRegistration.from_context(ctx)
-        configure_delegation(
+        IdentityContext.limit_delegation_to(
             ctx.positive_seconds("identity.max_delegation_seconds", DEFAULT_MAX_DELEGATION_SECONDS)
         )
         policy = project.authz_policy

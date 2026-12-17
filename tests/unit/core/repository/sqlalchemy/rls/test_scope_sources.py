@@ -11,7 +11,7 @@ from loom.core.authz import Decision, ElevableScope, Grant, Scope
 from loom.core.authz.elevation import ElevationFrame
 from loom.core.config import ConfigError
 from loom.core.errors import InvalidValue
-from loom.core.identity import Identity, reset_identity, set_identity
+from loom.core.identity import Identity, IdentityContext
 from loom.core.model import BaseModel, ColumnField, RowScoped, ScopedField
 from loom.core.model.redaction import Dsn
 from loom.core.model.types import Integer, String, Text
@@ -109,15 +109,14 @@ class TestScopeSources:
             {"holder": "identity.subject", "region": "identity.region", "lost": "identity.missing"},
             path="p",
         )
-        token = set_identity(Identity(subject="sub-1", attributes={"region": "7"}))
-        try:
+        with IdentityContext.as_transport_caller(
+            make(Identity, subject="sub-1", attributes={"region": "7"})
+        ):
             assert {scope: source() for scope, source in sources.items()} == {
                 "holder": "sub-1",
                 "region": "7",
                 "lost": None,
             }
-        finally:
-            reset_identity(token)
 
     def test_a_provider_keeps_the_sources_registered_when_it_was_built(
         self, scope_provider: ScopeProvider
@@ -176,8 +175,9 @@ class TestScopeSources:
         provider = scope_provider()
         scope = Scope.from_segments("sub-1")
         decision = make(Decision, is_allowed=True, grant=make(Grant, role="editor", scope=scope))
-        token = set_identity(Identity(subject="sub-1", attributes={"region": "7"}))
-        try:
+        with IdentityContext.as_transport_caller(
+            make(Identity, subject="sub-1", attributes={"region": "7"})
+        ):
             async with ElevationFrame.open(owns_transaction=True):
                 await editor_scope.elevate(decision, at=scope)
                 assert provider() == {
@@ -190,8 +190,6 @@ class TestScopeSources:
                     "loom.actor.on_behalf_of": "",
                     "loom.trace_id": "",
                 }
-        finally:
-            reset_identity(token)
 
     def test_non_string_source_values_are_rendered_as_text(
         self, scope_provider: ScopeProvider

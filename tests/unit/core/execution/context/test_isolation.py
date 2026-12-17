@@ -11,13 +11,8 @@ import asyncio
 import pytest
 
 from loom.core.errors import Unauthenticated
-from loom.core.execution import (
-    ExecutionContext,
-    ExecutionScope,
-    current_execution,
-    execution_identity,
-)
-from loom.core.identity import Identity, current_caller
+from loom.core.execution import ExecutionContext, ExecutionScope
+from loom.core.identity import Identity, IdentityContext
 from tests.unit.core.execution.context.doubles import ACME_ALICE, ACME_BOB
 
 
@@ -31,7 +26,7 @@ class TestInterleavedExecutions:
         ) -> list[object]:
             token = ExecutionContext.entered(identity)
             try:
-                context = current_execution()
+                context = ExecutionContext.find_current()
                 assert context is not None
                 context.store("acme-report", identity.subject)
                 mine.set()
@@ -39,7 +34,7 @@ class TestInterleavedExecutions:
                 seen: list[object] = []
                 for _ in range(3):
                     await asyncio.sleep(0)
-                    seen += [execution_identity(), context.get("acme-report")]
+                    seen += [ExecutionContext.identity(), context.get("acme-report")]
                 return seen
             finally:
                 token.close()
@@ -50,7 +45,7 @@ class TestInterleavedExecutions:
 
         assert alice == [ACME_ALICE, "acme-alice"] * 3
         assert bob == [ACME_BOB, "acme-bob"] * 3
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
 
 
 class TestEnter:
@@ -59,52 +54,49 @@ class TestEnter:
         with ExecutionScope(ACME_ALICE):
             token = ExecutionContext.entered(None)
             try:
-                assert current_execution() is not None
-                assert current_caller() is None
+                assert ExecutionContext.find_current() is not None
+                assert IdentityContext.current().caller is None
             finally:
                 token.close()
-            assert execution_identity() is ACME_ALICE
+            assert ExecutionContext.identity() is ACME_ALICE
 
     def test_enter_none_outside_any_execution_is_still_an_execution(self) -> None:
         """An execution with no caller is still an execution: reading its caller fails closed."""
         token = ExecutionContext.entered(None)
         try:
             with pytest.raises(Unauthenticated):
-                execution_identity()
+                ExecutionContext.identity()
         finally:
             token.close()
-        assert current_execution() is None
+        assert ExecutionContext.find_current() is None
 
 
 class TestExecutionContext:
-    def test_it_holds_resources_and_no_identity(self) -> None:
-        """The acting identity says who acts; the context keeps only resources."""
+    def test_identity_cannot_be_assigned_to_an_execution(self) -> None:
         with ExecutionScope(ACME_ALICE):
-            context = current_execution()
+            context = ExecutionContext.find_current()
             assert context is not None
-            assert not hasattr(context, "identity")
-            with pytest.raises(AttributeError):
-                context.identity = ACME_BOB  # type: ignore[attr-defined]
-            assert execution_identity() is ACME_ALICE
+            with pytest.raises(AttributeError, match="identity"):
+                context.identity = ACME_BOB  # type: ignore[method-assign, assignment]
 
     def test_a_nested_execution_starts_with_a_fresh_cache(self) -> None:
         """L12: the outer execution and a nested one share no ``REQUEST`` instance."""
         with ExecutionScope(ACME_ALICE):
-            outer = current_execution()
+            outer = ExecutionContext.find_current()
             assert outer is not None
             outer.store("acme-client", "outer")
             with ExecutionScope(ACME_ALICE):
-                inner = current_execution()
+                inner = ExecutionContext.find_current()
                 assert inner is not None
                 assert inner is not outer
                 assert inner.get("acme-client") is None
-            assert current_execution() is outer
+            assert ExecutionContext.find_current() is outer
             assert outer.get("acme-client") == "outer"
 
     def test_the_cache_is_allocated_on_the_first_store(self) -> None:
         """An execution that stores nothing allocates no dict; a stored value is returned."""
         with ExecutionScope(ACME_ALICE):
-            context = current_execution()
+            context = ExecutionContext.find_current()
             assert context is not None
             assert context._cache is None  # pyright: ignore[reportPrivateUsage]
             missing = object()

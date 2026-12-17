@@ -4,7 +4,7 @@
 :class:`~loom.core.execution.ExecutionResolver`: each returns one handle per
 declaration, built on its first resolve and holding no identity. Every call on
 a handle acts as the execution identity of the moment
-(:func:`~loom.core.execution.execution_identity`), so a handle held by a
+(:meth:`~loom.core.execution.ExecutionContext.identity`), so a handle held by a
 singleton, or by a task that outlived its execution, serves each caller as
 itself and is refused past the caller's delegation. The ``Mcp()`` handle looks
 its server's grant up on every call.
@@ -38,7 +38,7 @@ from loom.ai.execution._grants import (
 )
 from loom.ai.execution._lifecycle import AgentHost
 from loom.core.errors import IdentityFixed
-from loom.core.execution import ExecutionResolver, current_execution, execution_identity
+from loom.core.execution import ExecutionContext, ExecutionResolver
 from loom.core.identity import Identity
 from loom.core.observability.event import Scope
 from loom.core.observability.observability import Observability
@@ -331,8 +331,8 @@ class _MarkerResolver(ABC, Generic[_K, _H]):
         """
         if (
             identity is not None
-            and current_execution() is not None
-            and identity != execution_identity()
+            and ExecutionContext.find_current() is not None
+            and identity != ExecutionContext.identity()
         ):
             raise IdentityFixed(
                 f"{what} acts as the execution identity of each call, not as the "
