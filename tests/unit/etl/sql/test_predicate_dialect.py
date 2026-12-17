@@ -81,7 +81,7 @@ class TestPredicateDialect:
         class _DerivedLt(LtExpr):
             pass
 
-        node = _DerivedLt(left=col("a"), right=1)
+        node = make(_DerivedLt, left=col("a"), right=1)
 
         assert _TraceDialect(predicate_run_params).render(node) == "LT(C[a],L[1])"
 
