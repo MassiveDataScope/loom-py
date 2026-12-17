@@ -4,6 +4,29 @@
 
 ## 💥 Breaking
 
+- **Job callbacks.** Replace `loom.core.job.callback.notify(factory, callback_type, outcome, **arguments)`
+  with `outcome.notify(factory, callback_type, **arguments)`. Forwarding `factory`,
+  `callback_type`, or `outcome` raises `TypeError` at the call. Await the
+  returned coroutine to run the hook.
+- **Job identity.** Replace `loom.core.job.envelope.resumed_delegation(delegation, trace_id)`
+  with `Acting.as_dispatcher(delegation, trace_id)` from `loom.core.identity`.
+- **Environment.** Replace `resolve_environment(explicit)` from `loom.core.environment`
+  with `Environment.resolve(explicit)`, and `parse_environment(raw, source=...)`,
+  `confirm_environment(declared, source=...)`, and `config_source_paths(source, environment)`
+  from `loom.core.environment` with `Environment.parse(raw, source=...)`,
+  `Environment.confirm(declared, source=...)`, and `environment.config_source_paths(source)`.
+- **Logging and observability.** Replace
+  `loom.core.logger.install.configure_logging(settings, identity, **options)`
+  with `settings.install(identity, **options)`. Read `settings.logger_levels`
+  as a property. Replace `loom.core.observability.otel_ids.build_sampler(config)`
+  with `OtelExport(config).sampler()` from `loom.core.observability.observer.otel`.
+- **Routing.** Replace `loom.core.routing.as_logical_ref(value)` with
+  `LogicalRef.of(value)`. Replace
+  `loom.core.use_case.registry.model_entity_key(model)` with
+  `ModelDeclaration(model).entity_key` from `loom.core.model.introspection`.
+- **Repository cursors.** Replace `register_cursor_codec(container, codec)` from
+  `loom.core.stores.repository` with `codec.register_in(container)`.
+
 - **core:** `loom.core.bootstrap.kernel.seeded_container` is removed. Replace
   `with seeded_container(container, seeds, modules=..., reserved=...) as filled:` with
   `with ContainerRecipe(seeds=..., modules=..., reserved=..., authz_product=...).fill() as container:`;

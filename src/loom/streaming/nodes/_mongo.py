@@ -9,7 +9,7 @@ import msgspec
 from typing_extensions import TypeVar
 
 from loom.core.model import LoomFrozenStruct, LoomStruct
-from loom.core.routing import LogicalRef, as_logical_ref
+from loom.core.routing import LogicalRef
 from loom.streaming.mongo._event import MongoCDCEvent
 
 MongoCDCPayloadT = TypeVar(
@@ -41,7 +41,7 @@ class FromMongoCDC(LoomFrozenStruct, Generic[MongoCDCPayloadT], frozen=True):
     @property
     def logical_ref(self) -> LogicalRef:
         """Return the logical input reference."""
-        return as_logical_ref(self.name)
+        return LogicalRef.of(self.name)
 
 
 __all__ = ["FromMongoCDC"]

@@ -189,7 +189,7 @@ class MongoRepository(
             Mongo has no row-level-security scope, so cursors are bound to
             no scope (``""``) beyond the model, filters and sort.
             A codec passed here by hand skips the deployed-environment
-            refusal of an opt-out that ``register_cursor_codec`` applies; a
+            refusal of an opt-out that ``CursorCodec.register_in`` applies; a
             custom builder passes ``context.container.resolve(CursorCodec)``.
 
     Raises:

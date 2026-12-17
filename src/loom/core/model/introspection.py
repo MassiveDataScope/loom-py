@@ -46,6 +46,10 @@ if TYPE_CHECKING:
 _RETIRED_ATTRIBUTE: Final = "__database__"
 
 
+_CAMEL_BOUNDARY = re.compile(r"(?<!^)(?=[A-Z])")
+_ENTITY_KEY_CACHE: dict[type[Any], str] = {}
+
+
 class PartialKind(StrEnum):
     """The kind of a partial index, valued by the model attribute that declares it."""
 
@@ -346,6 +350,24 @@ class ModelDeclaration:
             if isinstance(raw, dict):
                 merged.update(raw)
         return merged
+
+    @property
+    def entity_key(self) -> str:
+        """Return the model's canonical entity key.
+
+        Result is cached — the mapping from class to key is deterministic and
+        computed at most once per model type.
+
+        Example:
+            ``ProductReview -> "product_review"``
+        """
+        model = self.model
+        cached = _ENTITY_KEY_CACHE.get(model)
+        if cached is not None:
+            return cached
+        key = _CAMEL_BOUNDARY.sub("_", model.__name__).lower()
+        _ENTITY_KEY_CACHE[model] = key
+        return key
 
     def read_business_key(self) -> BusinessKey | None:
         """Validate the current business-key declaration without caching the result.
