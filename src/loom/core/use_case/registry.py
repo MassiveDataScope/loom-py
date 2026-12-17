@@ -51,7 +51,7 @@ class UseCaseRegistry:
                 "Use-case key is not registered. A key '<model>:<operation>' "
                 "exists when a RestInterface over the model declares that operation "
                 "(auto = True, with include naming it or empty); any other key "
-                "belongs to a use case app.packages scans or create_kernel(use_cases=) "
+                "belongs to a use case app.packages scans or Kernel.create(use_cases=) "
                 "passes."
             )
         return use_case_type

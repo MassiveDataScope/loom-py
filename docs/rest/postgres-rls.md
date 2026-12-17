@@ -449,7 +449,7 @@ compiled scopes using
 one {class}`~loom.core.stores.elevation.ScopedElevationSink` over them as the
 `ElevationSink`, which the kernel hands to the executor.
 
-For a kernel built by hand, pass `create_kernel(..., authz_policy=authz_policy)` and
+For a kernel built by hand, pass `Kernel.create(..., authz_policy=authz_policy)` and
 register the sink under `ElevationSink` in a module. Supply the same authorization policy to
 `ScopedElevationSink({DEFAULT_STORE: SQLAlchemyStoreElevation(manager)}, authz_policy)`.
 In `create_all` mode, or on another dialect, the backend supplies no sink.

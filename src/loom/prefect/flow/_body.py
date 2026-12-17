@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import msgspec
 
-from loom.core.environment import Environment, loom_variable
+from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl.compiler import flatten_step_names
@@ -63,7 +63,9 @@ class EtlFlowBody:
             processes=processes,
         )
 
-        actual_config_path = loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
+        actual_config_path = (
+            process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
+        )
 
         manifest = load_or_init_manifest(self.manifest_store, ctx.correlation_id)
         pending = self._resolve_pending(ctx.processes, manifest)

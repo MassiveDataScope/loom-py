@@ -63,6 +63,18 @@ def yaml_tree(tmp_path: Path) -> YamlTree:
 
 
 @pytest.fixture
+def secrets_yaml(yaml_tree: YamlTree) -> str:
+    yaml_tree({"app.yaml": "token: ${secrets:k}\n"})
+    return yaml_tree.path("app.yaml")
+
+
+@pytest.fixture
+def plain_yaml(yaml_tree: YamlTree) -> str:
+    yaml_tree({"plain.yaml": "app:\n  name: demo\n"})
+    return yaml_tree.path("plain.yaml")
+
+
+@pytest.fixture
 def diamond_files() -> dict[str, str]:
     include_common = "includes: [../common.yaml]\n"
     return {

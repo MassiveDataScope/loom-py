@@ -5,7 +5,8 @@ import asyncio
 import pytest
 
 from loom.core.log_names import LogField
-from loom.core.logger import current_log_fields, log_context
+from loom.core.logger import log_context
+from loom.core.logger.context import current_log_fields
 
 
 class TestLogContext:

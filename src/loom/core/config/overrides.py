@@ -65,7 +65,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.config.event import ConfigEvent, ConfigKey
 from loom.core.config.keys import INTERPOLATION, ConfigSection
 from loom.core.config.loader import config_strings, load_config
-from loom.core.environment import Environment, override_variables
+from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import OVERRIDE_PREFIX
 
 if TYPE_CHECKING:
@@ -170,7 +170,9 @@ def load_application_config(
     """
     config = load_config(*paths, resolvers=resolvers, keyed_collections=keyed_collections)
     resolved = Environment.resolve(environment)
-    context = ConfigContext(_apply_overrides(config, override_variables(), resolved))
+    context = ConfigContext(
+        _apply_overrides(config, process_variables.override_variables(), resolved)
+    )
     context.reject_retired_sections()
     return context
 

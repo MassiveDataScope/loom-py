@@ -9,7 +9,7 @@ from pydantic_ai.settings import ModelSettings
 
 from loom.ai.inference import InferenceTarget
 from loom.ai.registry import require_provider_setting
-from loom.core.environment import configured_variable
+from loom.core.environment import process_variables
 
 
 @runtime_checkable
@@ -63,6 +63,6 @@ def api_key(target: InferenceTarget) -> str | None:
     reference = target.credentials_ref
     if reference is None:
         return None
-    value = configured_variable(reference)
+    value = process_variables.configured_variable(reference)
     require_provider_setting(target.provider, f"credentials_ref ({reference})", value)
     return value
