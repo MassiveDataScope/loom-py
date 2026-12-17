@@ -20,7 +20,7 @@ from loom.core.expr.nodes import (
     NotExpr,
     OrExpr,
 )
-from loom.etl.declarative.expr._params import ParamExpr, resolve_param_expr
+from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.expr._refs import UnboundColumnRef
 
 T = TypeVar("T")
@@ -101,13 +101,13 @@ def _term(value: Any, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     if isinstance(value, UnboundColumnRef):
         return dialect.column(value.name)
     if isinstance(value, ParamExpr):
-        return dialect.literal(resolve_param_expr(value, params_instance))
+        return dialect.literal(value.resolve(params_instance))
     return dialect.literal(value)
 
 
 def _in_values(values: Any, params_instance: Any) -> tuple[Any, ...]:
     if isinstance(values, ParamExpr):
-        return tuple(resolve_param_expr(values, params_instance))
+        return tuple(values.resolve(params_instance))
     return tuple(values)
 
 

@@ -2,8 +2,7 @@
 
 One predicate AST (`loom.core.expr.nodes`) renders to a SQL string
 (`predicate_to_sql`). Distinct partition rows render to a SQL predicate
-(`partition_predicate`), and so do the partition values a run's params name
-(`partition_values_predicate`).
+(`partition_predicate`).
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import (
     ExprNode,
 )
-from loom.etl.declarative.expr._params import ParamExpr, resolve_param_expr
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 
 
@@ -119,19 +117,3 @@ def partition_predicate(
         for row in rows
     ]
     return " OR ".join(f"({clause})" for clause in clauses)
-
-
-def partition_values_predicate(
-    values: Iterable[tuple[str, ParamExpr]], params_instance: Any
-) -> str:
-    """The SQL predicate matching the one partition *values* name, resolved against the params.
-
-    Args:
-        values:          Each partition column paired with the param expression of its value.
-        params_instance: The run params the expressions resolve against.
-
-    Returns:
-        The predicate of the resolved partition row, a null value matching with ``IS NULL``.
-    """
-    row = {column: resolve_param_expr(value, params_instance) for column, value in values}
-    return partition_predicate([row], tuple(row))

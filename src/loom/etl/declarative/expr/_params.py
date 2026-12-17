@@ -20,6 +20,23 @@ class ParamExpr(_ColOps):
         """Captured attribute path from params root."""
         return self._path
 
+    def resolve(self, params: object) -> Any:
+        """The value this path names on the run's params.
+
+        Args:
+            params: The concrete params instance of the run.
+
+        Returns:
+            The attribute reached by following the captured path from ``params``.
+
+        Raises:
+            AttributeError: When a segment of the path is not an attribute.
+        """
+        value: Any = params
+        for segment in self.path:
+            value = getattr(value, segment)
+        return value
+
     def __getattr__(self, name: str) -> ParamExpr:
         if name.startswith("_"):
             raise AttributeError(name)
@@ -50,12 +67,4 @@ params: _ParamProxy = _ParamProxy()
 """Declarative params proxy used in source/target DSL definitions."""
 
 
-def resolve_param_expr(expr: ParamExpr, params_instance: Any) -> Any:
-    """Resolve a :class:`ParamExpr` against concrete params instance."""
-    value: Any = params_instance
-    for segment in expr.path:
-        value = getattr(value, segment)
-    return value
-
-
-__all__ = ["ParamExpr", "params", "resolve_param_expr"]
+__all__ = ["ParamExpr", "params"]
