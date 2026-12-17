@@ -9,7 +9,6 @@ from typing import Any
 import pytest
 
 from loom.core.errors import InvalidType
-from loom.core.expr.nodes import LtExpr
 from loom.core.plugins.optional import MissingExtraError
 from loom.etl.declarative.expr import col, params
 from loom.etl.io.sources._dynamodb_items import normalize_dynamo_item
@@ -65,12 +64,6 @@ class TestNeExpr:
 
 
 class TestComparisonExprs:
-    def test_literal_left_operand_raises(self) -> None:
-        node = make(LtExpr, left=5, right=col("a"))
-
-        with pytest.raises(InvalidType, match="expected column reference"):
-            predicate_to_dynamo(node, NO_PARAMS)
-
     def test_gt(self) -> None:
         result = predicate_to_dynamo(col("amount") > 100, NO_PARAMS)
         assert result.expression == "#n0 > :v0"

@@ -4,6 +4,17 @@
 
 ## 💥 Breaking
 
+- **ETL:** Every comparison and `isin` in a `where()` or `replace_where`
+  predicate has `col(...)` on the left and a value or `params.x` on the right,
+  in every source. A predicate node with a literal or param on the left
+  (`params.x == 5`, or a hand-built `LtExpr(left=5, right=col("a"))`), or with
+  a column or expression on the right (`col("a") == col("b")`,
+  `col("a").isin([col("b")])`), raises `InvalidType` before reaching the
+  store. Before, SQL, Polars and ClickHouse rendered these forms, and MongoDB
+  and DynamoDB either rejected them or failed in the driver. Python already
+  turns `5 < col("a")` into the valid `col("a") > 5`. Compare columns in the
+  step. A `params.x` inside an `isin` list now resolves in every source.
+
 - **etl:** MongoDB and DynamoDB source limits must be integers when provided.
   `FromMongo.limit(None)` and `FromDynamoDB.limit(None)` raise `TypeError`.
 

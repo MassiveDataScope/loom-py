@@ -8,12 +8,17 @@ from typing import Any
 
 import pytest
 
-from loom.core.expr.nodes import (
-    ExprNode,
-)
+from loom.core.errors import InvalidType
+from loom.core.expr.nodes import ExprNode, LtExpr
 from loom.etl.declarative.expr._params import params
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 from loom.etl.declarative.expr._refs import col
+from loom.etl.engines._predicate import predicate_to_sql
+from loom.etl.engines.polars._predicate import predicate_to_polars
+from loom.etl.io.sources._clickhouse import _CLICKHOUSE_PREDICATE_DIALECT
+from loom.etl.io.sources._dynamodb_predicate import predicate_to_dynamo
+from loom.etl.io.sources._mongo_predicate import predicate_to_mongo
+from loom.testing import make
 
 
 @dataclass(frozen=True)
@@ -78,6 +83,7 @@ class TestFoldPredicate:
             (col("a") < 1, "LT(C[a],L[1])"),
             (col("a") <= 1, "LE(C[a],L[1])"),
             (col("a").isin((1, 2)), "IN(C[a],(1, 2))"),
+            (col("a").isin([params.run_date.year, 1]), "IN(C[a],(2024, 1))"),
         ],
     )
     def test_fold_predicate_binary_and_in(self, node: ExprNode, expected: str) -> None:
@@ -100,3 +106,41 @@ class TestFoldPredicate:
         params = _params()
         with pytest.raises(TypeError, match="unsupported node type"):
             fold_predicate(object(), params, _DIALECT)  # type: ignore[arg-type]
+
+
+class TestColumnOpValue:
+    @pytest.mark.parametrize(
+        "render",
+        [
+            predicate_to_sql,
+            predicate_to_polars,
+            predicate_to_mongo,
+            predicate_to_dynamo,
+            lambda node, run: fold_predicate(node, run, _CLICKHOUSE_PREDICATE_DIALECT),
+        ],
+        ids=["sql", "polars", "mongo", "dynamodb", "clickhouse"],
+    )
+    @pytest.mark.parametrize(
+        ("node", "side"),
+        [
+            (make(LtExpr, left=5, right=col("a")), "left"),
+            (params.run_date == 5, "left"),
+            (col("a") == col("b"), "right"),
+            (col("a") == (col("b") == 1), "right"),
+            (col("a").isin([col("b")]), "right"),
+            (params.countries.isin(("ES",)), "left"),
+        ],
+        ids=[
+            "literal-left",
+            "param-left",
+            "column-right",
+            "expression-right",
+            "column-in-isin",
+            "param-receiver-isin",
+        ],
+    )
+    def test_every_dialect_rejects_anything_but_column_op_value(
+        self, render: Any, node: ExprNode, side: str
+    ) -> None:
+        with pytest.raises(InvalidType, match=f"^predicate: the {side} side of a comparison must"):
+            render(node, _params())
