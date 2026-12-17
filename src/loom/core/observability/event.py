@@ -243,6 +243,7 @@ class LifecycleEvent(LoomFrozenStruct, frozen=True, kw_only=True):
             return
         span.set_status(StatusCode.OK)
 
+    @property
     def log_level(self) -> int:
         """Return the logging level for this phase and scope."""
         if self.kind is EventKind.ERROR:

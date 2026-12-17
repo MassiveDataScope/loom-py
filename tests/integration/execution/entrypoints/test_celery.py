@@ -9,21 +9,15 @@ link envelope's identity governs, never the worker's (D7 revised, T09a).
 
 from __future__ import annotations
 
-import asyncio
-import contextvars
 import time
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, cast
 
 import pytest
 from celery import Celery  # type: ignore[import-untyped]
 
-from loom.celery.runner import (
-    _CeleryProcessBridge,  # pyright: ignore[reportPrivateUsage]
-    _make_callback_task,  # pyright: ignore[reportPrivateUsage]
-    _make_job_task,  # pyright: ignore[reportPrivateUsage]
-)
+from loom.celery.runner import _CeleryProcessBridge, _WorkerTasks
 from loom.core.engine.executor import UseCaseExecutor
 from loom.core.errors import DelegationExpired, Unauthenticated
 from loom.core.identity import Delegation, Identity
@@ -32,6 +26,7 @@ from loom.core.job.config import JobSettings
 from loom.core.job.envelope import JobEnvelope
 from loom.core.use_case.factory import UseCaseFactory
 from loom.core.use_case.markers import Caller
+from loom.testing import make
 from tests.helpers.celery import CeleryBroker
 from tests.helpers.delegation import acting_as, assert_new_delegation
 from tests.helpers.jobs import CeleryServiceFixture
@@ -58,29 +53,8 @@ def link_from(identity: Identity, *, until: float) -> dict[str, Any]:
     return {"identity": Delegation(identity, until).encoded()}
 
 
-@pytest.fixture
-def celery_app() -> Celery:
-    app = Celery("acme", set_as_current=False)
-    app.conf.task_always_eager = True
-    return app
-
-
 FAILURE = {"exc_type": "LookupError", "exc_code": "acme"}
 """What a worker sends the failure callback task when a job task ends with an error."""
-
-
-@pytest.fixture
-def succeed(celery_app: Celery, factory: UseCaseFactory) -> Callable[[type[Any]], Any]:
-    """Register the success callback task of a callback class and apply it eagerly."""
-
-    def apply(callback: type[Any], **link: Any) -> Any:
-        task = _make_callback_task(
-            celery_app, callback, CallbackOutcome.SUCCESS, factory, _CeleryProcessBridge()
-        )
-        kwargs = {"job_id": "acme-job", "context": {}, **link}
-        return task.apply(args=("acme-result",), kwargs=kwargs)
-
-    return apply
 
 
 class TestCeleryJobTransport:
@@ -115,13 +89,18 @@ class TestCeleryJobTask:
         executor: UseCaseExecutor,
         bridged: bool,
     ) -> None:
-        runtime = _CeleryProcessBridge()
+        runtime = make(_CeleryProcessBridge)
         if bridged:
             runtime.initialize()
         try:
-            _make_job_task(
-                celery_app, AcmeProbeJob, factory, executor, runtime, settings=JobSettings()
-            )
+            make(
+                _WorkerTasks,
+                celery_app=celery_app,
+                factory=factory,
+                executor=executor,
+                bridge=runtime,
+                settings=make(JobSettings),
+            ).register_job(AcmeProbeJob)
             task = celery_app.tasks[JobEnvelope.wire_name_for(AcmeProbeJob)]
             result = task.apply(kwargs=link_from(BOB, until=time.time() + AN_HOUR))
             job = result.get()
@@ -175,14 +154,11 @@ class TestCeleryCallbackTasks:
     @CALLBACKS
     def test_a_failure_callback_acts_as_the_identity_its_link_carries(
         self,
-        celery_app: Celery,
-        factory: UseCaseFactory,
+        worker_tasks: _WorkerTasks,
         callback_log: CallbackLog,
         callback: type[AcmeCallback],
     ) -> None:
-        task = _make_callback_task(
-            celery_app, callback, CallbackOutcome.FAILURE, factory, _CeleryProcessBridge()
-        )
+        task = worker_tasks.register_callback(callback, CallbackOutcome.FAILURE)
         link = link_from(BOB, until=time.time() + AN_HOUR)
 
         task.apply(kwargs={"job_id": "acme-job", "context": {}, **FAILURE, **link}).get()
@@ -212,15 +188,12 @@ class TestCeleryCallbackTasks:
     )
     def test_a_callback_overriding_one_hook_serves_both_outcomes(
         self,
-        celery_app: Celery,
-        factory: UseCaseFactory,
+        worker_tasks: _WorkerTasks,
         callback_log: CallbackLog,
         outcome: CallbackOutcome,
         moments: list[str],
     ) -> None:
-        task = _make_callback_task(
-            celery_app, AcmeSuccessOnlyCallback, outcome, factory, _CeleryProcessBridge()
-        )
+        task = worker_tasks.register_callback(AcmeSuccessOnlyCallback, outcome)
         link = {
             "job_id": "acme-job",
             "context": {},
@@ -267,14 +240,11 @@ class TestFailureCallbackDeadline:
     @CALLBACKS
     def test_a_link_past_its_deadline_runs_no_hook(
         self,
-        celery_app: Celery,
-        factory: UseCaseFactory,
+        worker_tasks: _WorkerTasks,
         callback_log: CallbackLog,
         callback: type[AcmeCallback],
     ) -> None:
-        task = _make_callback_task(
-            celery_app, callback, CallbackOutcome.FAILURE, factory, _CeleryProcessBridge()
-        )
+        task = worker_tasks.register_callback(callback, CallbackOutcome.FAILURE)
         link = link_from(BOB, until=time.time() - 1)
         result = task.apply(kwargs={"job_id": "acme-job", "context": {}, **FAILURE, **link})
 
@@ -282,21 +252,6 @@ class TestFailureCallbackDeadline:
             result.get()
 
         assert callback_log == []
-
-
-class _ContextFreeBridge:
-    """An async bridge whose coroutines start in an empty context: no context variable crosses."""
-
-    is_alive = True
-
-    def __init__(self, **options: Any) -> None:
-        del options
-
-    def run(self, coro: Coroutine[Any, Any, Any], *, timeout: float | None = None) -> Any:
-        return contextvars.Context().run(asyncio.run, coro)
-
-    def shutdown(self) -> None:
-        """Nothing to release."""
 
 
 class AcmeAsyncCallerCallback:
@@ -315,19 +270,6 @@ class AcmeAsyncCallerCallback:
         self.log.append(("on_failure", Seen.now()))
 
 
-@pytest.fixture(params=["portal", "context-free"])
-def bridged(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    """A worker runtime whose bridge is anyio's portal, or one that carries no context variable."""
-    if request.param == "context-free":
-        monkeypatch.setattr("loom.celery.runner.AsyncBridge", _ContextFreeBridge)
-    runtime = _CeleryProcessBridge()
-    runtime.initialize()
-    try:
-        yield runtime
-    finally:
-        runtime.shutdown()
-
-
 @pytest.mark.usefixtures("as_alice")
 class TestAsyncCallbackThroughTheBridge:
     """An async callback runs on the bridge's loop, still as the identity its link carries."""
@@ -339,14 +281,12 @@ class TestAsyncCallbackThroughTheBridge:
     )
     def test_its_constructor_caller_and_handle_see_the_link_caller(
         self,
-        celery_app: Celery,
-        factory: UseCaseFactory,
         callback_log: CallbackLog,
-        bridged: Any,
+        bridged_tasks: _WorkerTasks,
         outcome: CallbackOutcome,
         job_result: tuple[Any, ...],
     ) -> None:
-        task = _make_callback_task(celery_app, AcmeAsyncCallerCallback, outcome, factory, bridged)
+        task = bridged_tasks.register_callback(AcmeAsyncCallerCallback, outcome)
         link = {
             "job_id": "acme-job",
             "context": {},
@@ -362,10 +302,9 @@ class TestAsyncCallbackThroughTheBridge:
         assert (called.caller, called.handle) == (BOB, BOB.subject)
 
     def test_a_link_without_an_identity_fails_closed_on_the_bridge(
-        self, celery_app: Celery, factory: UseCaseFactory, callback_log: CallbackLog, bridged: Any
+        self, callback_log: CallbackLog, bridged_tasks: _WorkerTasks
     ) -> None:
-        success = CallbackOutcome.SUCCESS
-        task = _make_callback_task(celery_app, AcmeAsyncCallback, success, factory, bridged)
+        task = bridged_tasks.register_callback(AcmeAsyncCallback, CallbackOutcome.SUCCESS)
 
         task.apply(args=("acme-result",), kwargs={"job_id": "acme-job", "context": {}}).get()
 

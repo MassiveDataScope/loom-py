@@ -8,12 +8,10 @@ from collections.abc import Callable, Coroutine, Iterator
 from typing import Any, ClassVar
 
 import pytest
-from celery import Celery
 from celery.exceptions import Retry
 
 from loom.celery.constants import callback_task_name
 from loom.celery.errors import WorkerNotOpenError
-from loom.celery.runner import _CeleryProcessBridge, _make_callback_task
 from loom.core.engine.events import EventKind
 from loom.core.errors import (
     PostCommitError,
@@ -629,26 +627,15 @@ class AsyncSeen(SyncSeen):
         self.seen.append((job_id, result))
 
 
-class Builds:
-    def build(self, callback_type: type[Any]) -> Any:
-        return callback_type()
-
-
 class TestLinkContextOnTheWorker:
     @pytest.mark.parametrize("callback", [SyncSeen, AsyncSeen], ids=["sync", "async"])
     def test_a_link_context_cannot_replace_the_reserved_arguments(
         self, callback: type[SyncSeen]
     ) -> None:
-        app = Celery("acme")
-        app.conf.task_always_eager = True
+        worker = CeleryWorker(initialized=False)
+        worker.broker.app.conf.task_always_eager = True
         callback.seen = []
-        task = _make_callback_task(
-            app,
-            callback,
-            CallbackOutcome.SUCCESS,
-            Builds(),
-            _CeleryProcessBridge(),  # type: ignore[arg-type]
-        )
+        task = worker.callback_task(callback, CallbackOutcome.SUCCESS)
 
         task.apply(
             args=("acme-result",),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Sequence
 from enum import StrEnum
 from typing import Final, TextIO, assert_never
@@ -12,7 +13,7 @@ import msgspec
 from loom.core.environment import Environment, is_inside_lambda, lambda_writes_json_logs
 from loom.core.logger.formats import JsonFormatter, LambdaFormatter, TextFormatter
 from loom.core.logger.identity import LogIdentity
-from loom.core.logger.install import EXPORT_HANDLER_NAME, HANDLER_NAME, _stream_handler
+from loom.core.logger.install import EXPORT_HANDLER_NAME, HANDLER_NAME
 from loom.core.logger.levels import QUIET_LIBRARIES, LogLevel
 from loom.core.model import LoomFrozenStruct
 from loom.core.model.redaction import Secret
@@ -60,6 +61,7 @@ class LogSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
             return LogFormatName.LAMBDA
         return LogFormatName.JSON if environment.is_deployed else LogFormatName.TEXT
 
+    @property
     def logger_levels(self) -> dict[str, LogLevel]:
         """The minimum level of each named logger: the quiet libraries', then the written ones."""
         return {**QUIET_LIBRARIES, **self.named_levels}
@@ -78,7 +80,7 @@ class LogSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
         close, the ones a previous call installed. ``lambda`` gives the runtime's
         handlers loom's JSON line, or writes JSON to *stream* when there is none. The
         root level is always the settings'. Each named logger of
-        :meth:`~loom.core.logger.settings.LogSettings.logger_levels`, the quiet libraries
+        :attr:`~loom.core.logger.settings.LogSettings.logger_levels`, the quiet libraries
         included, gets its level set, whatever it was before. Each format derives the
         context of a record itself, when it writes it, and holds *identity*, so a
         handler you add without loom's formatter does not see it.
@@ -123,5 +125,15 @@ class LogSettings(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_fi
                     _stream_handler(root, JsonFormatter(identity=identity), stream)
             case _ as unreachable:
                 assert_never(unreachable)
-        for name, level in self.logger_levels().items():
+        for name, level in self.logger_levels.items():
             logging.getLogger(name).setLevel(level)
+
+
+def _stream_handler(
+    root: logging.Logger, formatter: logging.Formatter, stream: TextIO | None
+) -> None:
+    """Put loom's handler with *formatter* on *root*, writing to *stream* or stdout."""
+    handler = logging.StreamHandler(sys.stdout if stream is None else stream)
+    handler.setFormatter(formatter)
+    handler.set_name(HANDLER_NAME)
+    root.addHandler(handler)

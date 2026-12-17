@@ -46,7 +46,7 @@ class LogLifecycleObserver:
         Args:
             event: Lifecycle event to log.
         """
-        level = event.log_level()
+        level = event.log_level
         if not _log.isEnabledFor(level):
             return
         fields: dict[str, object] = {

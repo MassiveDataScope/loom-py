@@ -31,7 +31,7 @@ class TestLogSettings:
     def test_a_written_logger_level_wins_over_a_quiet_library(self) -> None:
         settings = make(LogSettings, named_levels={"botocore": LogLevel.DEBUG})
 
-        assert settings.logger_levels() == {**QUIET_LIBRARIES, "botocore": LogLevel.DEBUG}
+        assert settings.logger_levels == {**QUIET_LIBRARIES, "botocore": LogLevel.DEBUG}
 
     def test_an_unknown_key_is_refused_when_decoded(self) -> None:
         with pytest.raises(msgspec.ValidationError, match="renderer"):

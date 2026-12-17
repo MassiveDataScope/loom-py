@@ -18,10 +18,8 @@ import pytest
 from loom.core.config.errors import ConfigError
 from loom.core.environment import (
     Environment,
-    confirm_environment,
     loom_variable,
     override_variables,
-    parse_environment,
     scoped_loom_variable,
 )
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
@@ -76,11 +74,11 @@ class TestResolveEnvironment:
 
 class TestParseEnvironment:
     def test_a_value_from_another_source_parses_to_its_member(self) -> None:
-        assert parse_environment(" Staging ", source="environments key") is Environment.STAGING
+        assert Environment.parse(" Staging ", source="environments key") is Environment.STAGING
 
     def test_an_unknown_value_names_its_source(self) -> None:
         with pytest.raises(ConfigError, match="'dev' from environments key"):
-            parse_environment("dev", source="environments key")
+            Environment.parse("dev", source="environments key")
 
 
 class TestDeployedEnvironments:
@@ -135,12 +133,12 @@ class TestConfirmEnvironment:
     ) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "staging")
 
-        assert confirm_environment(None, source="the run") is Environment.STAGING
+        assert Environment.confirm(None, source="the run") is Environment.STAGING
 
     def test_a_matching_declaration_is_confirmed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "staging")
 
-        assert confirm_environment("Staging", source="the run") is Environment.STAGING
+        assert Environment.confirm("Staging", source="the run") is Environment.STAGING
 
     def test_a_declaration_cannot_move_production_to_development(
         self, monkeypatch: pytest.MonkeyPatch
@@ -148,12 +146,12 @@ class TestConfirmEnvironment:
         monkeypatch.setenv(ENVIRONMENT_VARIABLE, "production")
 
         with pytest.raises(ConfigError, match="'development'.*'production'"):
-            confirm_environment("development", source="the run")
+            Environment.confirm("development", source="the run")
 
     @pytest.mark.usefixtures("no_selector")
     def test_the_default_is_confirmed_like_the_variable(self) -> None:
         with pytest.raises(ConfigError, match="'staging'.*'production'"):
-            confirm_environment("staging", source="the run")
+            Environment.confirm("staging", source="the run")
 
 
 class TestConfigSourcePaths:

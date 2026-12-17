@@ -79,11 +79,66 @@ class Environment(StrEnum):
         if isinstance(explicit, cls):
             return explicit
         if explicit is not None:
-            return parse_environment(explicit, source="the environment argument")
+            return cls.parse(explicit, source="the environment argument")
         raw = os.environ.get(ENVIRONMENT_VARIABLE)
         if raw is None:
             return cls.PRODUCTION
-        return parse_environment(raw, source=ENVIRONMENT_VARIABLE)
+        return cls.parse(raw, source=ENVIRONMENT_VARIABLE)
+
+    @classmethod
+    def parse(cls, raw: str, *, source: str) -> Environment:
+        """Parse *raw*, read from *source*, into an :class:`Environment`.
+
+        For values that name an environment without selecting the running one,
+        such as the keys of a per-environment configuration block.
+
+        Args:
+            raw: Environment name; surrounding blanks and case are ignored.
+            source: Where *raw* comes from, named in the error.
+
+        Returns:
+            The matching :class:`Environment`.
+
+        Raises:
+            ConfigError: When *raw* names no environment.
+        """
+        try:
+            return cls(raw.strip().lower())
+        except ValueError:
+            raise ConfigError(
+                f"unknown environment {raw!r} from {source}. Valid values: {_VALID}."
+            ) from None
+
+    @classmethod
+    def confirm(cls, declared: str | None, *, source: str) -> Environment:
+        """Resolve the process environment and check that *declared* agrees with it.
+
+        For a value that states which environment something was meant for, such
+        as the ``env`` parameter of a Prefect run: it confirms the environment the
+        process resolved (``LOOM_ENV``, else production) and never selects it.
+
+        Args:
+            declared: Environment *source* states, or ``None`` to state none.
+            source: What declared it, named in the error.
+
+        Returns:
+            The process environment.
+
+        Raises:
+            ConfigError: When *declared* names no environment, or another one
+                than the process environment.
+        """
+        environment = cls.resolve()
+        if declared is None:
+            return environment
+        stated = cls.parse(declared, source=source)
+        if stated is not environment:
+            raise ConfigError(
+                f"{source} is for the {str(stated)!r} environment, but this process runs in "
+                f"{str(environment)!r} ({ENVIRONMENT_VARIABLE}, else production); run it "
+                f"where {ENVIRONMENT_VARIABLE}={stated.value}."
+            )
+        return environment
 
     def config_source_paths(self, source: str | os.PathLike[str]) -> tuple[str, ...]:
         """Return the files a configuration *source* stands for, in merge order.
@@ -106,61 +161,6 @@ class Environment(StrEnum):
 
 
 _VALID = ", ".join(member.value for member in Environment)
-
-
-def parse_environment(raw: str, *, source: str) -> Environment:
-    """Parse *raw*, read from *source*, into an :class:`Environment`.
-
-    For values that name an environment without selecting the running one,
-    such as the keys of a per-environment configuration block.
-
-    Args:
-        raw: Environment name; surrounding blanks and case are ignored.
-        source: Where *raw* comes from, named in the error.
-
-    Returns:
-        The matching :class:`Environment`.
-
-    Raises:
-        ConfigError: When *raw* names no environment.
-    """
-    try:
-        return Environment(raw.strip().lower())
-    except ValueError:
-        raise ConfigError(
-            f"unknown environment {raw!r} from {source}. Valid values: {_VALID}."
-        ) from None
-
-
-def confirm_environment(declared: str | None, *, source: str) -> Environment:
-    """Resolve the process environment and check that *declared* agrees with it.
-
-    For a value that states which environment something was meant for, such
-    as the ``env`` parameter of a Prefect run: it confirms the environment the
-    process resolved (``LOOM_ENV``, else production) and never selects it.
-
-    Args:
-        declared: Environment *source* states, or ``None`` to state none.
-        source: What declared it, named in the error.
-
-    Returns:
-        The process environment.
-
-    Raises:
-        ConfigError: When *declared* names no environment, or another one
-            than the process environment.
-    """
-    environment = Environment.resolve()
-    if declared is None:
-        return environment
-    stated = parse_environment(declared, source=source)
-    if stated is not environment:
-        raise ConfigError(
-            f"{source} is for the {str(stated)!r} environment, but this process runs in "
-            f"{str(environment)!r} ({ENVIRONMENT_VARIABLE}, else production); run it "
-            f"where {ENVIRONMENT_VARIABLE}={stated.value}."
-        )
-    return environment
 
 
 def loom_variable(name: str) -> str | None:
@@ -292,10 +292,8 @@ def select_config_sources(
 __all__ = [
     "Environment",
     "configured_variable",
-    "confirm_environment",
     "loom_variable",
     "override_variables",
-    "parse_environment",
     "resolve_config_dir",
     "scoped_loom_variable",
     "select_config_sources",

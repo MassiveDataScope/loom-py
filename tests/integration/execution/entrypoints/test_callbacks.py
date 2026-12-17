@@ -171,12 +171,12 @@ class TestNotify:
     @pytest.mark.parametrize(
         "name", ["factory", "callback_type", "outcome"], ids=["factory", "callback-type", "outcome"]
     )
-    async def test_duplicate_payload_arguments_keep_the_original_error(
+    def test_duplicate_payload_arguments_raise_at_the_call(
         self, factory: UseCaseFactory, name: str
     ) -> None:
         payload = {name: None}
 
         with pytest.raises(TypeError) as error:
-            await CallbackOutcome.SUCCESS.notify(factory, AcmeCallback, **payload)
+            CallbackOutcome.SUCCESS.notify(factory, AcmeCallback, **payload)
 
         assert str(error.value) == f"notify() got multiple values for argument {name!r}"

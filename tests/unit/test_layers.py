@@ -364,8 +364,6 @@ _WRITERS: dict[str, tuple[str, ...]] = {
         _IDENTITY,
         _IDENTITY_CONTEXT,
         "loom.http.auth.middleware",
-        "loom.core.identity.wire",
-        "loom.jobs.inline.transport",
     ),
     "pinned_for": (_IDENTITY_CONTEXT, _EXECUTION),
     "enter": (

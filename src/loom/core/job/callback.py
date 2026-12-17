@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -83,12 +83,13 @@ class CallbackOutcome(StrEnum):
         hook: Callable[..., Any] = getattr(callback, f"on_{self}")
         return hook
 
-    async def notify(
+    def notify(
         self, factory: UseCaseFactory, callback_type: type[Any], /, **arguments: Any
-    ) -> None:
+    ) -> Coroutine[Any, Any, None]:
         """Run this outcome's callback in an execution as the acting caller.
 
-        With no caller, a constructor ``Caller()`` and a handle fail closed.
+        Await the returned coroutine to run the hook. A constructor ``Caller()``
+        and a handle fail closed when no caller acts.
 
         Args:
             factory: Builds the callback with its dependencies.
@@ -99,11 +100,17 @@ class CallbackOutcome(StrEnum):
 
         Raises:
             DelegationExpired: Past the caller's deadline.
-            TypeError: A forwarded keyword duplicates an invocation argument.
+            TypeError: At the call, if a forwarded keyword is named ``factory``,
+                ``callback_type`` or ``outcome``.
         """
         for name in arguments:
             if name in _NOTIFY_PARAMETERS:
                 raise TypeError(f"notify() got multiple values for argument {name!r}")
+        return self._call_hook(factory, callback_type, arguments)
+
+    async def _call_hook(
+        self, factory: UseCaseFactory, callback_type: type[Any], arguments: Mapping[str, Any]
+    ) -> None:
         with ExecutionScope(current_caller(), what=callback_type.__qualname__):
             reply = self.hook(factory.build(callback_type))(**arguments)
             if reply is not None and inspect.isawaitable(reply):

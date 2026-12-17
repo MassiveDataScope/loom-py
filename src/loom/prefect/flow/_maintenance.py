@@ -7,7 +7,7 @@ from typing import Any
 import msgspec
 
 from loom.core.checks import CheckRun, CheckScope
-from loom.core.environment import confirm_environment, loom_variable
+from loom.core.environment import Environment, loom_variable
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.observability import Observability, Scope
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -61,7 +61,7 @@ def maintenance_flow(
     settings = load_flow_settings(config_path)
 
     def _flow_body(**kwargs: Any) -> None:
-        environment = confirm_environment(kwargs.pop("env", None), source=ENV_SOURCE)
+        environment = Environment.confirm(kwargs.pop("env", None), source=ENV_SOURCE)
         params = resolve_run_params(kwargs, params_type, anchor=prefect_run_anchor())
         decoded = msgspec.structs.asdict(params)
         record_run_params(decoded)
