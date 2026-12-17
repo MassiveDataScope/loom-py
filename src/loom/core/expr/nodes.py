@@ -28,10 +28,10 @@ class CompareOps(BoolOps):
     A subclass defines ``__hash__``, because ``__eq__`` builds a node instead of comparing.
     """
 
-    def __eq__(self, other: object) -> EqExpr:  # type: ignore[override]
+    def __eq__(self, other: object) -> EqExpr:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         return EqExpr(left=self, right=other)
 
-    def __ne__(self, other: object) -> NeExpr:  # type: ignore[override]
+    def __ne__(self, other: object) -> NeExpr:  # type: ignore[override]  # ty: ignore[incompatible-method-override]
         return NeExpr(left=self, right=other)
 
     def __gt__(self, other: object) -> GtExpr:
