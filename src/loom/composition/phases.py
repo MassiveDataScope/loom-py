@@ -372,14 +372,14 @@ class Composition:
             StoreCatalog: catalog,
             AwsClients: recipe.aws,
         }
-        container = KernelRecipe.container(product)
         filling = ContainerRecipe(
             seeds=seeds,
             modules=(*(installer.install for installer in installers), *recipe.overrides),
             reserved=reserved_keys(catalog.specs),
             error=ReservedBindingError.for_key,
+            authz_product=product,
         )
-        with filling.fill(container):
+        with filling.fill() as container:
             stores.register_repositories(container)
             cache(container)
             if sink is not None:

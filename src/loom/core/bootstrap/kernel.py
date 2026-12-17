@@ -160,8 +160,10 @@ def create_kernel(
         agent_resolver=agent_resolver,
         mcp_resolver=mcp_resolver,
     )
-    filling = ContainerRecipe(seeds=seeds, modules=modules, reserved=KERNEL_KEYS)
-    with filling.fill(KernelRecipe.container(authz_product)) as container:
+    filling = ContainerRecipe(
+        seeds=seeds, modules=modules, reserved=KERNEL_KEYS, authz_product=authz_product
+    )
+    with filling.fill() as container:
         kernel = recipe.install(container)
         container.validate()
         kernel.factory.verify()
@@ -172,13 +174,15 @@ def create_kernel(
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ContainerRecipe:
-    """The seeds and modules used to fill a container before kernel installation.
+    """How the kernel's container is created and filled before kernel installation.
 
     Attributes:
         seeds: Instances bound under their key before any module runs.
         modules: DI modules run in order.
         reserved: Keys no module may bind or replace.
         error: Builds the error raised for a module and the reserved key it bound.
+        authz_product: Product for elevation dependencies, declared with the
+            kinds before anything is registered.
     """
 
     seeds: Mapping[BindingKey, object]
@@ -187,14 +191,16 @@ class ContainerRecipe:
     error: Callable[[Callable[..., object], BindingKey], BootstrapError] = (
         BootstrapError.for_kernel_key
     )
+    authz_product: AuthzProduct | None = None
 
     @contextmanager
-    def fill(self, container: LoomContainer) -> Generator[LoomContainer]:
-        """Fill and yield the container for the caller to finish inside the block.
+    def fill(self) -> Generator[LoomContainer]:
+        """Create the container, fill it and yield it for the caller to finish.
 
+        The container is :meth:`KernelRecipe.container` for ``authz_product``.
         Seeds are bound at ``APPLICATION`` scope before any module runs. Each
         module is checked against the bindings it received before the next
-        module runs. The caller receives the same container.
+        module runs.
 
         Raises:
             BootstrapError: Built by ``error`` when a module binds or replaces a
@@ -202,6 +208,7 @@ class ContainerRecipe:
                 block are wrapped with their cause. A ``BootstrapError`` passes
                 through.
         """
+        container = KernelRecipe.container(self.authz_product)
         try:
             _log.info(BootstrapEvent.CONTAINER_BUILD_STARTED)
             for key, seed in self.seeds.items():

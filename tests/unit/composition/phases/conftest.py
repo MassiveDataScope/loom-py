@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, replace
 from functools import partial
 from importlib.metadata import EntryPoint
@@ -17,7 +17,6 @@ from loom.core.bootstrap.kernel import ContainerRecipe
 from loom.core.config import ConfigContext
 from loom.core.di.container import BindingKey, LoomContainer
 from loom.core.di.graph import DependencyGraph, GraphAnalysis
-from loom.core.di.scope import Scope
 from loom.core.discovery.base import AppComponents
 from loom.core.engine.execution_observer import ExecutionObserver, FanOutExecutionObserver
 from loom.core.logger.identity import LogRuntime
@@ -275,35 +274,31 @@ def overridden(project: Project) -> Overridden:
 
 
 @pytest.fixture
-def empty_container() -> LoomContainer:
-    return LoomContainer()
+def sql_seed() -> object:
+    return object()
+
+
+@pytest.fixture(params=[False, True], ids=["added", "replaced"])
+def seeds_before_sql_binding(
+    request: pytest.FixtureRequest, sql_seed: object
+) -> dict[object, object]:
+    return {SqlQueryService: sql_seed} if request.param else {}
 
 
 @pytest.fixture
-def sql_bound(empty_container: LoomContainer) -> LoomContainer:
-    empty_container.register(SqlQueryService, object, scope=Scope.APPLICATION)
-    return empty_container
-
-
-@pytest.fixture(params=["empty_container", "sql_bound"], ids=["added", "replaced"])
-def container_before_sql_binding(request: pytest.FixtureRequest) -> LoomContainer:
-    return request.getfixturevalue(request.param)
-
-
-@pytest.fixture
-def fill_with() -> Callable[[Module, LoomContainer], None]:
+def fill_with() -> Callable[..., LoomContainer]:
     reserved = reserved_keys((DEFAULT_STORE,))
 
-    def fill(module: Module, container: LoomContainer) -> None:
+    def fill(module: Module, seeds: Mapping[object, object] | None = None) -> LoomContainer:
         recipe = make(
             ContainerRecipe,
-            seeds={},
+            seeds=dict(seeds or {}),
             modules=(module,),
             reserved=reserved,
             error=ReservedBindingError.for_key,
         )
-        with recipe.fill(container):
-            pass
+        with recipe.fill() as container:
+            return container
 
     return fill
 

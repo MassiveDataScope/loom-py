@@ -58,19 +58,19 @@ class TestReservedBindings:
 
     def test_a_module_binding_a_reserved_key_is_refused_with_its_message(
         self,
-        fill_with: Callable[[Module, LoomContainer], None],
-        container_before_sql_binding: LoomContainer,
+        fill_with: Callable[..., LoomContainer],
+        seeds_before_sql_binding: dict[object, object],
     ) -> None:
         with pytest.raises(ReservedBindingError) as caught:
-            fill_with(binds_sql_service, container_before_sql_binding)
+            fill_with(binds_sql_service, seeds_before_sql_binding)
 
         assert str(caught.value) == _SQL_MESSAGE
 
     def test_a_module_binding_the_repository_catalog_is_refused(
-        self, fill_with: Callable[[Module, LoomContainer], None], empty_container: LoomContainer
+        self, fill_with: Callable[..., LoomContainer]
     ) -> None:
         with pytest.raises(ReservedBindingError, match="RepositoryCatalog"):
-            fill_with(self._binds_repository_catalog, empty_container)
+            fill_with(self._binds_repository_catalog)
 
     @pytest.mark.parametrize(
         "module", [_leaves_everything, _defaults_sql_service], ids=["no-op", "default"]
@@ -78,14 +78,12 @@ class TestReservedBindings:
     def test_a_module_leaving_a_bound_reserved_key_alone_passes(
         self,
         module: Module,
-        fill_with: Callable[[Module, LoomContainer], None],
-        sql_bound: LoomContainer,
+        fill_with: Callable[..., LoomContainer],
+        sql_seed: object,
     ) -> None:
-        before = sql_bound.bindings()[SqlQueryService]
+        container = fill_with(module, {SqlQueryService: sql_seed})
 
-        fill_with(module, sql_bound)
-
-        assert sql_bound.bindings()[SqlQueryService] is before
+        assert container.resolve(SqlQueryService) is sql_seed
 
     def test_an_override_of_the_sql_service_is_refused_unwrapped(
         self,

@@ -4,6 +4,11 @@
 
 ## 💥 Breaking
 
+- **core:** `loom.core.bootstrap.kernel.seeded_container` is removed. Replace
+  `with seeded_container(container, seeds, modules=..., reserved=...) as filled:` with
+  `with ContainerRecipe(seeds=..., modules=..., reserved=..., authz_product=...).fill() as container:`;
+  the recipe creates the container itself.
+
 - **authz:** Serial startup loads the first `loom.authz` entry once per project and
   supplies the validated product to each `ElevableScope(scope, product)` and
   `ScopedElevationSink(stores, product)`. An entry with the wrong type raises
