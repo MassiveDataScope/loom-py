@@ -17,11 +17,10 @@ from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceS
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._table import ReplacePartitionValuesSpec, ReplaceWhereSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
-from loom.etl.engines._predicate import partition_predicate, predicate_to_sql
+from loom.etl.engines._predicate import SqlPredicateDialect, partition_predicate
 from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.engines.polars._reader import (
-    _apply_source_schema,
-    _finalize_source_frame,
+    PolarsSourceReader,
     execute_sql,
 )
 from loom.etl.engines.polars._writer import _check_null_dtype_columns
@@ -92,7 +91,7 @@ class _PolarsStubReader:
         key = table_ref.ref if table_ref is not None else spec.alias
         frame = self._frames[key]
         if isinstance(spec, (TableSourceSpec, FileSourceSpec)):
-            return _finalize_source_frame(frame, spec, params_instance)
+            return PolarsSourceReader._finalize_source_frame(frame, spec, params_instance)
         return frame
 
     def read_streaming(
@@ -149,7 +148,7 @@ def _cast(frame: pl.LazyFrame, schema: SeedSchema | None) -> pl.LazyFrame:
         return frame
     _require_known_columns(frame.collect_schema().names(), schema)
     columns = tuple(ColumnSchema(name, dtype) for name, dtype in schema.items())
-    return _apply_source_schema(frame, columns)
+    return PolarsSourceReader._apply_source_schema(frame, columns)
 
 
 def _require_typed_columns(ref: str, frame: pl.LazyFrame) -> None:
@@ -411,7 +410,7 @@ class PolarsStepRunner:
         params_instance = self._writer._last_params
         match self._writer.spec:
             case ReplaceWhereSpec() as spec:
-                return predicate_to_sql(spec.replace_predicate, params_instance)
+                return SqlPredicateDialect(params_instance).render(spec.replace_predicate)
             case ReplacePartitionValuesSpec() as spec:
                 row = spec.partition_row(params_instance)
                 return partition_predicate([row], tuple(row))

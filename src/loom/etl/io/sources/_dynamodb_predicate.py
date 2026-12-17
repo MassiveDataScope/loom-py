@@ -5,13 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any
 
-from loom.core.errors import InvalidType, InvalidValue
+from loom.core.errors import InvalidValue
+from loom.core.expr.nodes import EqExpr, ExprNode, GeExpr, GtExpr, LeExpr, LtExpr, NeExpr
 from loom.core.plugins.optional import MissingExtraError
-from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
-from loom.etl.declarative.expr._refs import UnboundColumnRef
+from loom.etl.declarative.expr._predicate_dialect import ComparisonKind, PredicateDialect
 
 try:
     from boto3.dynamodb import types as _ddb_types  # type: ignore[import-untyped]
@@ -38,82 +37,58 @@ class DynamoFilterExpression:
     attribute_names: dict[str, str]
     attribute_values: dict[str, dict[str, Any]]
 
+    @classmethod
+    def from_predicate(cls, node: ExprNode, params: object) -> DynamoFilterExpression:
+        """Compile a predicate and its aliases for a DynamoDB filter."""
+        dialect = _DynamoPredicateDialect(params)
+        expression = dialect.render(node)
+        return cls(expression, dialect.names, dialect.values)
 
-@dataclass(frozen=True, slots=True)
-class _Literal:
-    value: object
 
-
-class _DynamoPredicateDialect(PredicateDialect[UnboundColumnRef | _Literal | str]):
+class _DynamoPredicateDialect(PredicateDialect[str]):
     """Render one filter and allocate its name and value aliases in fold order."""
 
-    __slots__ = ("names", "values", "_params", "_serializer")
+    __slots__ = ("names", "values", "_serializer")
 
-    def __init__(self, params: Any) -> None:
+    _OPERATORS: dict[ComparisonKind, str] = {
+        EqExpr: "=",
+        NeExpr: "<>",
+        GtExpr: ">",
+        GeExpr: ">=",
+        LtExpr: "<",
+        LeExpr: "<=",
+    }
+
+    def __init__(self, params: object) -> None:
+        super().__init__(params)
         if _ddb_types is None:
             raise MissingExtraError(__name__, "aws", "boto3")
         self.names: dict[str, str] = {}
         self.values: dict[str, dict[str, Any]] = {}
-        self._params = params
         self._serializer = _ddb_types.TypeSerializer()
 
-    def column(self, name: str) -> UnboundColumnRef:
-        return UnboundColumnRef(name)
+    def comparison(self, kind: ComparisonKind, column: str, value: object) -> str:
+        name = self._name_alias(column)
+        return f"{name} {self._OPERATORS[kind]} {self._value_alias(value)}"
 
-    def literal(self, value: object) -> _Literal:
-        return _Literal(value)
-
-    def eq(self, left: object, right: object) -> str:
-        return self._comparison(left, right, "=")
-
-    def ne(self, left: object, right: object) -> str:
-        return self._comparison(left, right, "<>")
-
-    def gt(self, left: object, right: object) -> str:
-        return self._comparison(left, right, ">")
-
-    def ge(self, left: object, right: object) -> str:
-        return self._comparison(left, right, ">=")
-
-    def lt(self, left: object, right: object) -> str:
-        return self._comparison(left, right, "<")
-
-    def le(self, left: object, right: object) -> str:
-        return self._comparison(left, right, "<=")
-
-    def in_(self, ref: object, values: tuple[object, ...]) -> str:
+    def in_(self, column: str, values: tuple[object, ...]) -> str:
         if not values:
             raise InvalidValue("predicate_to_dynamo: IN requires at least one value.")
-        placeholders = ", ".join(
-            self._value_alias(
-                value.resolve(self._params) if isinstance(value, ParamExpr) else value
-            )
-            for value in values
-        )
-        return f"{self._name_alias(ref)} IN ({placeholders})"
+        placeholders = ", ".join(self._value_alias(value) for value in values)
+        return f"{self._name_alias(column)} IN ({placeholders})"
 
-    def and_(self, left: object, right: object) -> str:
+    def and_(self, left: str, right: str) -> str:
         return f"({left}) AND ({right})"
 
-    def or_(self, left: object, right: object) -> str:
+    def or_(self, left: str, right: str) -> str:
         return f"({left}) OR ({right})"
 
-    def not_(self, operand: object) -> str:
+    def not_(self, operand: str) -> str:
         return f"NOT ({operand})"
 
-    def _comparison(self, left: object, right: object, operator: str) -> str:
-        name = self._name_alias(left)
-        value = right.value if isinstance(right, _Literal) else right
-        return f"{name} {operator} {self._value_alias(value)}"
-
-    def _name_alias(self, ref: object) -> str:
-        if not isinstance(ref, UnboundColumnRef):
-            value = ref.value if isinstance(ref, _Literal) else ref
-            raise InvalidType(
-                f"predicate_to_dynamo: expected column reference, got {type(value)!r}"
-            )
+    def _name_alias(self, column: str) -> str:
         alias = f"#n{len(self.names)}"
-        self.names[alias] = ref.name
+        self.names[alias] = column
         return alias
 
     def _value_alias(self, value: object) -> str:
@@ -134,11 +109,4 @@ class _DynamoPredicateDialect(PredicateDialect[UnboundColumnRef | _Literal | str
         return value
 
 
-def predicate_to_dynamo(node: Any, params_instance: Any) -> DynamoFilterExpression:
-    """Convert a predicate node to a filter expression and aliases for DynamoDB."""
-    dialect = _DynamoPredicateDialect(params_instance)
-    expression = cast("str", fold_predicate(node, params_instance, dialect))
-    return DynamoFilterExpression(expression, dialect.names, dialect.values)
-
-
-__all__ = ["DynamoFilterExpression", "predicate_to_dynamo"]
+__all__ = ["DynamoFilterExpression"]

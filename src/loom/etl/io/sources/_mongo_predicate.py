@@ -2,76 +2,37 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, cast
-
-from loom.core.errors import InvalidType
-from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
-from loom.etl.declarative.expr._refs import UnboundColumnRef
+from loom.core.expr.nodes import EqExpr, GeExpr, GtExpr, LeExpr, LtExpr, NeExpr
+from loom.etl.declarative.expr._predicate_dialect import ComparisonKind, PredicateDialect
 
 
-@dataclass(frozen=True, slots=True)
-class _Literal:
-    value: object
+class MongoPredicateDialect(PredicateDialect[dict[str, object]]):
+    """Render predicates as filter documents for PyMongo's collection.find."""
 
+    _OPERATORS: dict[ComparisonKind, str | None] = {
+        EqExpr: None,
+        NeExpr: "$ne",
+        GtExpr: "$gt",
+        GeExpr: "$gte",
+        LtExpr: "$lt",
+        LeExpr: "$lte",
+    }
 
-class _MongoPredicateDialect(PredicateDialect[UnboundColumnRef | _Literal | dict[str, object]]):
-    """Render a folded predicate as a PyMongo filter document."""
+    def comparison(self, kind: ComparisonKind, column: str, value: object) -> dict[str, object]:
+        operator = self._OPERATORS[kind]
+        return {column: value if operator is None else {operator: value}}
 
-    def column(self, name: str) -> UnboundColumnRef:
-        return UnboundColumnRef(name)
+    def in_(self, column: str, values: tuple[object, ...]) -> dict[str, object]:
+        return {column: {"$in": list(values)}}
 
-    def literal(self, value: object) -> _Literal:
-        return _Literal(value)
-
-    def eq(self, left: object, right: object) -> dict[str, object]:
-        return self._comparison(left, right, None)
-
-    def ne(self, left: object, right: object) -> dict[str, object]:
-        return self._comparison(left, right, "$ne")
-
-    def gt(self, left: object, right: object) -> dict[str, object]:
-        return self._comparison(left, right, "$gt")
-
-    def ge(self, left: object, right: object) -> dict[str, object]:
-        return self._comparison(left, right, "$gte")
-
-    def lt(self, left: object, right: object) -> dict[str, object]:
-        return self._comparison(left, right, "$lt")
-
-    def le(self, left: object, right: object) -> dict[str, object]:
-        return self._comparison(left, right, "$lte")
-
-    def in_(self, ref: object, values: tuple[object, ...]) -> dict[str, object]:
-        return {self._field_name(ref): {"$in": list(values)}}
-
-    def and_(self, left: object, right: object) -> dict[str, object]:
+    def and_(self, left: dict[str, object], right: dict[str, object]) -> dict[str, object]:
         return {"$and": [left, right]}
 
-    def or_(self, left: object, right: object) -> dict[str, object]:
+    def or_(self, left: dict[str, object], right: dict[str, object]) -> dict[str, object]:
         return {"$or": [left, right]}
 
-    def not_(self, operand: object) -> dict[str, object]:
+    def not_(self, operand: dict[str, object]) -> dict[str, object]:
         return {"$nor": [operand]}
 
-    def _comparison(self, left: object, right: object, operator: str | None) -> dict[str, object]:
-        field = self._field_name(left)
-        value = right.value if isinstance(right, _Literal) else right
-        return {field: value if operator is None else {operator: value}}
 
-    @staticmethod
-    def _field_name(ref: object) -> str:
-        if isinstance(ref, UnboundColumnRef):
-            return ref.name
-        value = ref.value if isinstance(ref, _Literal) else ref
-        raise InvalidType(f"predicate_to_mongo: expected column reference, got {type(value)!r}")
-
-
-def predicate_to_mongo(node: Any, params_instance: Any) -> dict[str, Any]:
-    """Convert a predicate node to a filter for PyMongo's ``collection.find()``."""
-    return cast(
-        "dict[str, object]", fold_predicate(node, params_instance, _MongoPredicateDialect())
-    )
-
-
-__all__ = ["predicate_to_mongo"]
+__all__ = ["MongoPredicateDialect"]

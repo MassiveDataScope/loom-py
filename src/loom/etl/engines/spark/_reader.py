@@ -19,7 +19,7 @@ from loom.etl.declarative.source import (
 )
 from loom.etl.engines._format_registry import resolve_format_handler
 from loom.etl.engines._path_template import resolve_file_uri
-from loom.etl.engines._predicate import predicate_to_sql
+from loom.etl.engines._predicate import SqlPredicateDialect
 from loom.etl.engines.spark._dtype import frame_type_to_spark
 from loom.etl.engines.spark._from_json import is_json_decode_failure, json_decoded
 from loom.etl.engines.spark._schema import SparkPhysicalTable
@@ -70,8 +70,9 @@ class SparkSourceReader(SourceReader):
         """Read Delta table."""
         ref = spec.table_ref
         df = SparkPhysicalTable(self._spark, ref, self._locator.locate_table(ref)).scan()
+        dialect = SqlPredicateDialect(params)
         for pred in spec.predicates:
-            df = df.filter(predicate_to_sql(pred, params))
+            df = df.filter(dialect.render(pred))
 
         return self._finalize_source_frame(df, spec)
 

@@ -1,9 +1,4 @@
-"""SQL rendering of a predicate AST, and the partition predicate both engines share.
-
-One predicate AST (`loom.core.expr.nodes`) renders to a SQL string
-(`predicate_to_sql`). Distinct partition rows render to a SQL predicate
-(`partition_predicate`).
-"""
+"""SQL rendering for source and partition predicates."""
 
 from __future__ import annotations
 
@@ -12,57 +7,43 @@ from datetime import date, datetime
 from typing import Any
 
 from loom.core.errors import InvalidValue
-from loom.core.expr.nodes import (
-    ExprNode,
-)
-from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
+from loom.core.expr.nodes import EqExpr, GeExpr, GtExpr, LeExpr, LtExpr, NeExpr
+from loom.etl.declarative.expr._predicate_dialect import ComparisonKind, PredicateDialect
 
 
-def sql_literal(value: Any) -> str:
-    """Render a Python scalar as a SQL literal."""
-    if value is None:
-        return "NULL"
-    if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-    if isinstance(value, datetime):
-        return f"'{value.isoformat()}'"
-    if isinstance(value, date):
-        return f"'{value.isoformat()}'"
-    if isinstance(value, str):
-        return f"'{value.replace(chr(39), chr(39) * 2)}'"
-    return str(value)
-
-
-class _SqlPredicateDialect(PredicateDialect[str]):
+class SqlPredicateDialect(PredicateDialect[str]):
     """Render predicate nodes as ANSI SQL fragments."""
 
-    def column(self, name: str) -> str:
-        return name
+    _OPERATORS: dict[ComparisonKind, str] = {
+        EqExpr: "=",
+        NeExpr: "!=",
+        GtExpr: ">",
+        GeExpr: ">=",
+        LtExpr: "<",
+        LeExpr: "<=",
+    }
 
-    def literal(self, value: Any) -> str:
-        return sql_literal(value)
+    def comparison(self, kind: ComparisonKind, column: str, value: object) -> str:
+        return f"{column} {self._OPERATORS[kind]} {self.literal(value)}"
 
-    def eq(self, left: str, right: str) -> str:
-        return f"{left} = {right}"
+    @classmethod
+    def literal(cls, value: object) -> str:
+        """Render a Python scalar as a SQL literal."""
+        if value is None:
+            return "NULL"
+        if isinstance(value, bool):
+            return "TRUE" if value else "FALSE"
+        if isinstance(value, datetime):
+            return f"'{value.isoformat()}'"
+        if isinstance(value, date):
+            return f"'{value.isoformat()}'"
+        if isinstance(value, str):
+            return f"'{value.replace(chr(39), chr(39) * 2)}'"
+        return str(value)
 
-    def ne(self, left: str, right: str) -> str:
-        return f"{left} != {right}"
-
-    def gt(self, left: str, right: str) -> str:
-        return f"{left} > {right}"
-
-    def ge(self, left: str, right: str) -> str:
-        return f"{left} >= {right}"
-
-    def lt(self, left: str, right: str) -> str:
-        return f"{left} < {right}"
-
-    def le(self, left: str, right: str) -> str:
-        return f"{left} <= {right}"
-
-    def in_(self, ref: str, values: tuple[Any, ...]) -> str:
+    def in_(self, column: str, values: tuple[object, ...]) -> str:
         formatted = ", ".join(self.literal(v) for v in values)
-        return f"{ref} IN ({formatted})"
+        return f"{column} IN ({formatted})"
 
     def and_(self, left: str, right: str) -> str:
         return f"({left}) AND ({right})"
@@ -72,14 +53,6 @@ class _SqlPredicateDialect(PredicateDialect[str]):
 
     def not_(self, operand: str) -> str:
         return f"NOT ({operand})"
-
-
-_SQL_PREDICATE_DIALECT = _SqlPredicateDialect()
-
-
-def predicate_to_sql(node: ExprNode, params_instance: Any) -> str:
-    """Serialise *node* to ANSI SQL predicate string."""
-    return fold_predicate(node, params_instance, _SQL_PREDICATE_DIALECT)
 
 
 def partition_predicate(
@@ -111,7 +84,7 @@ def partition_predicate(
         " AND ".join(
             f"{prefix}{column} IS NULL"
             if row[column] is None
-            else f"{prefix}{column} = {sql_literal(row[column])}"
+            else f"{prefix}{column} = {SqlPredicateDialect.literal(row[column])}"
             for column in partitions
         )
         for row in rows
