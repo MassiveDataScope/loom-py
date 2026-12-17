@@ -28,7 +28,7 @@ from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.identity.context import IdentityEvent, IdentityKey
 from loom.core.job.context import add_pending_dispatch, flush_pending_dispatches
 from loom.core.log_names import LogField
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.invoker import AppInvoker
 from loom.core.use_case.registry import UseCaseRegistry
 from tests.helpers.delegation import acting_as
@@ -289,7 +289,7 @@ class TestATaskOutlivingItsExecution:
 
         task = await outliving(
             lambda: executor.run(AcmeAsCaller, factory=BUILDING),
-            inside=lambda: (TICKET(), current_scope()),
+            inside=lambda: (TICKET(), InvocationScope.find_current()),
             seen=seen,
         )
         identity, ticket, scope = await task

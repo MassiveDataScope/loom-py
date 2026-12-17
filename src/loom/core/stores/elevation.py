@@ -18,7 +18,7 @@ from loom.core.config import ConfigError
 from loom.core.errors.codes import CompileIssue, IssueCode, Template
 from loom.core.model.scoped import ScopedTables
 from loom.core.stores.catalog import StoreKey
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 
 if TYPE_CHECKING:
     from loom.core.stores.plugin import StoreWiring
@@ -137,7 +137,7 @@ class ScopedElevationSink:
 
     def invalidate(self, scopes: frozenset[str], cause: BaseException) -> Awaitable[object]:
         open_stores = self._open(scopes)
-        invocation = current_scope()
+        invocation = InvocationScope.find_current()
         if invocation is not None:
             invocation.poison(open_stores, cause)
         return self._together(self._stores[key].invalidate() for key in open_stores)

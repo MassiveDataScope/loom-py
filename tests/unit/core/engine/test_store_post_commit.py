@@ -38,7 +38,7 @@ from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.repository import CursorCodec, RepoFor
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import CommitUncertain, OrderedCommits
-from loom.core.stores.uow.scope import InvocationScope, current_scope, unscoped
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case import Joined, UseCase
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.schema import compile_all, get_compiled
@@ -241,7 +241,7 @@ class _FailsWhenDone:
 
 
 async def _poison() -> None:
-    scope = current_scope()
+    scope = InvocationScope.find_current()
     assert scope is not None
     scope.participants[DEFAULT_STORE].poison(_Failed())
 
@@ -380,7 +380,7 @@ class TestStorePostCommit:
         cached = stores.cached_entries(backend)
 
         async def durable() -> None:
-            with unscoped():
+            with InvocationScope.suspended():
                 await cached.create(_New(ref="durable"))
 
         async def fail() -> None:

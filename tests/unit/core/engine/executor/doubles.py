@@ -23,7 +23,7 @@ from loom.core.stores.repository import RepoFor
 from loom.core.stores.repository.registration import classify_key
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import Participant
-from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.core.use_case import Joined
 from loom.core.use_case.factory import UseCaseFactory, main_repository
 from loom.core.use_case.kinds import declare_kinds
@@ -233,7 +233,7 @@ class AcmeAsCaller(UseCase[Any, Any]):
         self._ticket = TICKET()
 
     async def execute(self) -> Any:
-        return ExecutionContext.identity(), self._ticket, current_scope()
+        return ExecutionContext.identity(), self._ticket, InvocationScope.find_current()
 
 
 class AcmeBuilding:
@@ -296,7 +296,7 @@ class AcmeNonTransactionalStores:
 
 
 def scope_now() -> InvocationScope:
-    scope = current_scope()
+    scope = InvocationScope.find_current()
     assert scope is not None
     return scope
 
@@ -550,7 +550,7 @@ class AcmeEveryInputUseCase(UseCase[Any, tuple[Any, ...]]):
         order_exists: bool = Exists(AcmeOrder, from_param="order_id", against="id"),
         caller: Identity = Caller(),
     ) -> tuple[Any, ...]:
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         assert scope is not None
         return user_id, cmd.email, user, order_exists, caller, scope.read_only
 

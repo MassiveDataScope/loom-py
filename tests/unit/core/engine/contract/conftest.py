@@ -24,7 +24,7 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.stores.catalog import DEFAULT_STORE, StoreKey
 from loom.core.stores.uow.abc import UnitOfWork, UnitOfWorkFactory
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import current_handle
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.dynamodb.uow import DynamoDBUnitOfWorkFactory
 from loom.stores.mongo.uow import MongoUnitOfWorkFactory
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -89,7 +89,7 @@ class CountingSessionManager:
     @property
     def active_session(self) -> Any:
         """What :attr:`SessionManager.active_session` returns for this wrapper."""
-        return current_handle(self.store, self.as_session_manager(), write=False)
+        return InvocationScope.find_handle(self.store, self.as_session_manager(), write=False)
 
     @asynccontextmanager
     async def session(

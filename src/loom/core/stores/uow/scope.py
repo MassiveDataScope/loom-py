@@ -131,6 +131,78 @@ class InvocationScope:
     opened_over: InvocationScope | None = None
     _writes: itertools.count[int] = field(default_factory=itertools.count, init=False, repr=False)
 
+    @classmethod
+    def find_current(cls) -> InvocationScope | None:
+        """Return the invocation scope published in this context, closed or not, or ``None``."""
+        return _scope.get()
+
+    @classmethod
+    def find_participant(cls, key: StoreKey, owner: object, *, write: bool) -> Participant | None:
+        """Return the participant of ``key`` in the scope published here, through its checkpoint.
+
+        Args:
+            key: Store the repository belongs to.
+            owner: The repository's session manager or client.
+            write: Whether the repository is about to write.
+
+        Returns:
+            The participant, or ``None`` without a scope or when ``key`` is not
+            enlisted: the repository then uses a session per call.
+
+        Raises:
+            ScopeOwnershipError: See :meth:`InvocationScope.participant_for`.
+            ForeignSessionError: See :meth:`InvocationScope.participant_for`.
+            UndeclaredStoreWrite: See :meth:`InvocationScope.participant_for`.
+        """
+        scope = _scope.get()
+        return None if scope is None else scope.participant_for(key, owner, write=write)
+
+    @classmethod
+    def find_handle(cls, key: StoreKey, owner: object, *, write: bool) -> object | None:
+        """Return the session the participant of ``key`` holds, through the checkpoint.
+
+        What a backend's repositories join; each backend narrows it to its own
+        session type once.
+
+        Args:
+            key: Store the repository belongs to.
+            owner: The repository's session manager or client.
+            write: Whether the repository is about to write.
+
+        Returns:
+            The session, or ``None`` when :meth:`find_participant` returns
+            none or the participant holds no session.
+
+        Raises:
+            ScopeOwnershipError: See :meth:`InvocationScope.participant_for`.
+            ForeignSessionError: See :meth:`InvocationScope.participant_for`.
+            UndeclaredStoreWrite: See :meth:`InvocationScope.participant_for`.
+        """
+        participant = cls.find_participant(key, owner, write=write)
+        return None if participant is None else participant.handle
+
+    @classmethod
+    def refuse_write_under_read_only(cls, what: str) -> None:
+        """Refuse ``what``, which writes, while a read-only execution runs in this context.
+
+        Raises:
+            UndeclaredStoreWrite: When the published scope was opened by a
+                read-only execution, or one runs in it now, in any task.
+        """
+        scope = _scope.get()
+        if scope is not None:
+            scope.require_writable(what)
+
+    @classmethod
+    @contextmanager
+    def suspended(cls) -> Generator[None]:
+        """Publish no scope for the block: what runs in it uses a session per call."""
+        token = _scope.set(None)
+        try:
+            yield
+        finally:
+            _scope.reset(token)
+
     def require_owner(self) -> None:
         """Check that the caller may touch this scope's participants.
 
@@ -194,7 +266,7 @@ class InvocationScope:
         Raises:
             asyncio.CancelledError: If ending the participants was interrupted.
         """
-        ambient = current_scope()
+        ambient = cls.find_current()
         scope = cls(
             owner_task=asyncio.current_task(),
             coordinator=coordinator,
@@ -250,7 +322,7 @@ class InvocationScope:
         The new invocation remembers the ambient scope so its owner keeps
         ownership of the stores it holds.
         """
-        scope = current_scope()
+        scope = cls.find_current()
         if scope is not None and scope.is_owned_here():
             yield scope
             return
@@ -265,7 +337,7 @@ class InvocationScope:
         private to it. This includes a writer's transaction and a session held
         by a decorated read.
         """
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         return (
             scope is not None
             and scope.is_owned_here()
@@ -397,7 +469,7 @@ class InvocationScope:
     @staticmethod
     def require_local_write() -> None:
         """Check the ownership and write intent of an in-process repository operation."""
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         if scope is not None and not scope.closed:
             scope.require_owner()
             scope.require_writable("an in-process write")
@@ -556,8 +628,8 @@ class InvocationScope:
                 if own is not None and own.is_owned_here():
                     own.require_writable("a job dispatch")
                 return None
-            refuse_write_under_read_only("a job dispatch")
-        scope = current_scope()
+            InvocationScope.refuse_write_under_read_only("a job dispatch")
+        scope = InvocationScope.find_current()
         owners = None if scope is None else scope.owners_of(store)
         if scope is None or owners is None:
             return PostCommitChannel.active_channel() if store is None else None
@@ -611,78 +683,6 @@ def _described(owner: object) -> str:
 
 
 _scope: ContextVar[InvocationScope | None] = ContextVar("loom_invocation_scope", default=None)
-
-
-def current_scope() -> InvocationScope | None:
-    """Return the invocation scope published in this context, closed or not, or ``None``."""
-    return _scope.get()
-
-
-def current_participant(key: StoreKey, owner: object, *, write: bool) -> Participant | None:
-    """Return the participant of ``key`` in the scope published here, through its checkpoint.
-
-    Args:
-        key: Store the repository belongs to.
-        owner: The repository's session manager or client.
-        write: Whether the repository is about to write.
-
-    Returns:
-        The participant, or ``None`` without a scope or when ``key`` is not
-        enlisted: the repository then uses a session per call.
-
-    Raises:
-        ScopeOwnershipError: See :meth:`InvocationScope.participant_for`.
-        ForeignSessionError: See :meth:`InvocationScope.participant_for`.
-        UndeclaredStoreWrite: See :meth:`InvocationScope.participant_for`.
-    """
-    scope = _scope.get()
-    return None if scope is None else scope.participant_for(key, owner, write=write)
-
-
-def current_handle(key: StoreKey, owner: object, *, write: bool) -> object | None:
-    """Return the session the participant of ``key`` holds, through the checkpoint.
-
-    What a backend's repositories join; each backend narrows it to its own
-    session type once.
-
-    Args:
-        key: Store the repository belongs to.
-        owner: The repository's session manager or client.
-        write: Whether the repository is about to write.
-
-    Returns:
-        The session, or ``None`` when :func:`current_participant` returns
-        none or the participant holds no session.
-
-    Raises:
-        ScopeOwnershipError: See :meth:`InvocationScope.participant_for`.
-        ForeignSessionError: See :meth:`InvocationScope.participant_for`.
-        UndeclaredStoreWrite: See :meth:`InvocationScope.participant_for`.
-    """
-    participant = current_participant(key, owner, write=write)
-    return None if participant is None else participant.handle
-
-
-def refuse_write_under_read_only(what: str) -> None:
-    """Refuse ``what``, which writes, while a read-only execution runs in this context.
-
-    Raises:
-        UndeclaredStoreWrite: When the published scope was opened by a
-            read-only execution, or one runs in it now, in any task.
-    """
-    scope = _scope.get()
-    if scope is not None:
-        scope.require_writable(what)
-
-
-@contextmanager
-def unscoped() -> Generator[None]:
-    """Publish no scope for the block: what runs in it uses a session per call."""
-    token = _scope.set(None)
-    try:
-        yield
-    finally:
-        _scope.reset(token)
 
 
 class _Transaction:

@@ -35,7 +35,7 @@ from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import ForeignSessionError
 from loom.core.model import BaseModel, ColumnField
 from loom.core.stores.repository import CursorCodec, PageParams, RepoFor
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case import Input, UseCase
 from loom.core.use_case.invoker import ApplicationInvoker
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -318,7 +318,7 @@ class TestSingleStoreCharacterisation:
             created_id = await application.kernel.invoker.invoke(
                 _CreateReturningId, payload={"name": "kept"}
             )
-            assert current_scope() is None
+            assert InvocationScope.find_current() is None
             repository = application.kernel.container.resolve_repo(_Record)
             found = await repository.get_by_id(created_id)
             page = await repository.list_paginated(make(PageParams, page=1, limit=10))

@@ -38,7 +38,7 @@ from loom.core.stores.repository.record import (
     RecordWrites,
     WriteCapabilities,
 )
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.sqlalchemy.query_compiler.compiler import QuerySpecCompiler
 from loom.stores.sqlalchemy.rls.provider import SCOPE_PREFIX
 from loom.stores.sqlalchemy.schema import SQL_FILL_EXPRESSIONS
@@ -644,7 +644,7 @@ class SQLAlchemyDeleteMixin(SQLAlchemyContextMixin[OutputT, IdT], Generic[Output
                 return False
             await scoped_session.delete(obj)
 
-            if (scope := current_scope()) is not None:
+            if (scope := InvocationScope.find_current()) is not None:
                 scope.collect_mutation(
                     lambda: MutationEvent.deleted(self._writes.schema, obj, obj_id)
                 )

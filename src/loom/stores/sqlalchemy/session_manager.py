@@ -21,7 +21,7 @@ from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
 from loom.core.stores.profile import PoolMetricsSink, RuntimeProfile
 from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S
-from loom.core.stores.uow.scope import current_handle
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.tracing import get_trace_id
 from loom.stores.sqlalchemy._pool_metrics import instrumented_pool_class
 from loom.stores.sqlalchemy.engine import create_store_engine
@@ -223,7 +223,9 @@ class SessionManager:
             UndeclaredStoreWrite: When a write targets a store the running
                 execution did not declare.
         """
-        return cast("AsyncSession | None", current_handle(self.store, self, write=write))
+        return cast(
+            "AsyncSession | None", InvocationScope.find_handle(self.store, self, write=write)
+        )
 
     @asynccontextmanager
     async def operation_session(self, *, write: bool) -> AsyncGenerator[AsyncSession]:

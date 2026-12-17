@@ -24,7 +24,7 @@ from loom.core.stores.uow.coordinator import (
     RolledBack,
     Uncertain,
 )
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.mongo.repository import MongoRepository
 from loom.stores.mongo.uow import MongoSessions, MongoUnitOfWorkFactory
 
@@ -110,7 +110,7 @@ class TestTransactional:
         assert client.committed == 1
         assert client.aborted == 0
         assert session.ended is True
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_aborts_on_exception_and_ends_the_session(self) -> None:
         client = FakeMongoClient()
@@ -123,7 +123,7 @@ class TestTransactional:
         assert client.aborted == 1
         assert client.committed == 0
         assert client.sessions[0].ended is True
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_repository_call_inside_the_unit_of_work_uses_its_session(
         self, repository_for_client: Callable[[FakeMongoClient], MongoRepository[Article, str]]
@@ -168,7 +168,7 @@ class TestTransactional:
             async with uow:
                 raise _WriteFailed()
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
         assert client.sessions[0].ended is True
         assert UowEvent.ROLLBACK_FAILED in caplog.text
 
@@ -211,7 +211,7 @@ class TestTransactional:
             await task
 
         assert (len(mongo_client.sessions), mongo_client.sessions[0].ended) == (1, True)
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_end_session_failure_keeps_the_use_case_exception(
         self, caplog: pytest.LogCaptureFixture
@@ -227,7 +227,7 @@ class TestTransactional:
             async with uow:
                 raise _WriteFailed()
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
         assert UowEvent.CLOSE_FAILED in caplog.text
 
     async def test_commit_failure_ends_the_session_without_a_second_abort(
@@ -247,7 +247,7 @@ class TestTransactional:
 
         assert client.aborted == 0
         assert client.sessions[0].ended is True
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
         assert UowEvent.ROLLBACK_FAILED not in caplog.text
         assert "InvalidOperation" not in caplog.text
 
@@ -267,7 +267,7 @@ class TestTransactional:
                     entered.set()
                     await asyncio.Event().wait()
             finally:
-                observed.append(current_scope() is None)  # the task's own context
+                observed.append(InvocationScope.find_current() is None)  # the task's own context
 
         task = asyncio.create_task(run())
         await entered.wait()

@@ -42,14 +42,7 @@ from loom.core.stores.uow.coordinator import (
     StoreOutcome,
     Uncertain,
 )
-from loom.core.stores.uow.scope import (
-    Frame,
-    InvocationScope,
-    current_handle,
-    current_participant,
-    current_scope,
-    unscoped,
-)
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.testing import make
 
 from ._coordinator_fakes import (
@@ -476,16 +469,16 @@ class TestIsOwnedHere:
         assert scope.is_owned_here() is False
 
 
-class TestCurrentHandle:
+class TestFindHandle:
     def test_without_a_scope_there_is_none(self) -> None:
-        assert current_handle(S0, object(), write=False) is None
+        assert InvocationScope.find_handle(S0, object(), write=False) is None
 
     async def test_it_is_the_session_of_the_published_scope_s_participant(self) -> None:
         stores = make(Ledger).phased_stores(S0)
 
         async with InvocationScope.open(ordered_commits(*stores.values())) as scope:
             enlisted = await scope.coordinator.enlist(scope, S0)
-            found = current_handle(S0, stores[S0].owner, write=False)
+            found = InvocationScope.find_handle(S0, stores[S0].owner, write=False)
             held = enlisted.handle
 
         assert found is held
@@ -495,14 +488,14 @@ class TestCurrentHandle:
 
         async with InvocationScope.open(ordered_commits(*stores.values())) as scope:
             await scope.coordinator.enlist(scope, S0)
-            found = current_handle(S0, stores[S0].owner, write=False)
+            found = InvocationScope.find_handle(S0, stores[S0].owner, write=False)
 
         assert found is not None
 
 
-class TestCurrentParticipant:
+class TestFindParticipant:
     def test_without_a_scope_there_is_none(self) -> None:
-        assert current_participant(S0, object(), write=True) is None
+        assert InvocationScope.find_participant(S0, object(), write=True) is None
 
     async def test_it_is_the_participant_of_the_published_scope(self) -> None:
         stores = make(Ledger).phased_stores(S0)
@@ -512,7 +505,7 @@ class TestCurrentParticipant:
             scope.frame(make(Frame, primary=S0)),
         ):
             enlisted = scope.participants[S0]
-            found = current_participant(S0, stores[S0].owner, write=True)
+            found = InvocationScope.find_participant(S0, stores[S0].owner, write=True)
 
         assert found is enlisted
         assert enlisted.wrote is True
@@ -521,7 +514,7 @@ class TestCurrentParticipant:
         stores = make(Ledger).phased_stores(S0)
 
         async def lookup() -> object:
-            return current_participant(S0, stores[S0].owner, write=False)
+            return InvocationScope.find_participant(S0, stores[S0].owner, write=False)
 
         async with InvocationScope.open(ordered_commits(*stores.values())) as scope:
             await scope.coordinator.enlist(scope, S0)
@@ -530,19 +523,19 @@ class TestCurrentParticipant:
                 await child
 
 
-class TestUnscoped:
+class TestSuspended:
     async def test_no_scope_is_published_inside(self) -> None:
         async with InvocationScope.open(ordered_commits()):
-            with unscoped():
-                inside = current_scope()
+            with InvocationScope.suspended():
+                inside = InvocationScope.find_current()
 
         assert inside is None
 
     async def test_the_scope_is_published_again_afterwards(self) -> None:
         async with InvocationScope.open(ordered_commits()) as scope:
-            with unscoped():
+            with InvocationScope.suspended():
                 pass
-            after = current_scope()
+            after = InvocationScope.find_current()
 
         assert after is scope
 
@@ -648,7 +641,7 @@ class TestTransaction:
         async with self._transaction(PhasedStore(S0, Ledger())):
             pass
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
 
 class TestFramePush:
@@ -743,11 +736,11 @@ class TestFramePush:
 
 class TestInvocation:
     async def test_no_scope_is_published_outside_an_invocation(self) -> None:
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_the_scope_is_published_inside(self) -> None:
         async with InvocationScope.open(ordered_commits()) as scope:
-            assert current_scope() is scope
+            assert InvocationScope.find_current() is scope
 
     async def test_the_current_task_owns_it(self) -> None:
         async with InvocationScope.open(ordered_commits()) as scope:
@@ -757,7 +750,7 @@ class TestInvocation:
         async with InvocationScope.open(ordered_commits()):
             pass
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_the_scope_is_unpublished_after_a_failure(self) -> None:
         coordinator = ordered_commits()
@@ -766,7 +759,7 @@ class TestInvocation:
             async with InvocationScope.open(coordinator):
                 raise Boom
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_a_clean_exit_commits_what_the_caller_did_not_finish(self) -> None:
         async with InvocationScope.open(ordered_commits(PhasedStore(S0, Ledger()))) as scope:
@@ -843,7 +836,7 @@ class TestInvocation:
 
         await asyncio.create_task(open_one())
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
 
 class TestRefuseInsideOpenScope:

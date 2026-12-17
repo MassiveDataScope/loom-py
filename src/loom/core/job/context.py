@@ -24,7 +24,7 @@ from typing import Any
 from loom.core.engine.post_commit import ActionT, PostCommitChannel
 from loom.core.errors import InvalidUse
 from loom.core.execution import ExecutionContext
-from loom.core.stores.uow.scope import InvocationScope, current_scope
+from loom.core.stores.uow.scope import InvocationScope
 
 _fallback: ContextVar[PostCommitChannel | None] = ContextVar(
     "_loom_pending_dispatches", default=None
@@ -104,7 +104,7 @@ def clear_pending_dispatches() -> None:
     """
     bound = PostCommitChannel.active_channel()
     channels = [_fallback.get() if bound is None else bound]
-    scope = current_scope()
+    scope = InvocationScope.find_current()
     if scope is not None:
         channels.extend(scope.channels())
     for channel in channels:

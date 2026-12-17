@@ -39,7 +39,7 @@ from loom.core.stores.elevation import (
 from loom.core.stores.repository import CursorCodec
 from loom.core.stores.uow.abc import UnitOfWork
 from loom.core.stores.uow.coordinator import OrderedCommits
-from loom.core.stores.uow.scope import Frame, InvocationScope, current_scope
+from loom.core.stores.uow.scope import Frame, InvocationScope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager
@@ -448,7 +448,7 @@ class TestTwoStores:
             }
             checked_out = {key: store.checked_out() for key, store in stores.items()}
             residue = {key: await _residue(store) for key, store in stores.items()}
-            context = (current_scope(), IdentityContext.current().effective)
+            context = (InvocationScope.find_current(), IdentityContext.current().effective)
 
         assert names[DEFAULT_STORE] != names[AUDIT]
         assert foreign == {DEFAULT_STORE: 0, AUDIT: 0}

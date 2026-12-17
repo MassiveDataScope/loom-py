@@ -9,7 +9,7 @@ import pytest
 from loom.core.engine.post_commit import PostCommitChannel
 from loom.core.errors import PostCommitError
 from loom.core.stores.repository.mutation import MutationEvent
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 
 from ...conftest import RecordingSession
 from .conftest import OuterService, PostCommitService, ServiceWithMixedDependencies
@@ -28,7 +28,7 @@ class TestOwnedChannel:
         seen: list[Any] = []
 
         async def _hook(events: tuple[MutationEvent, ...]) -> None:
-            seen.append(current_scope())
+            seen.append(InvocationScope.find_current())
 
         service.dependency_a.on_transaction_committed = _hook  # type: ignore[method-assign]
 

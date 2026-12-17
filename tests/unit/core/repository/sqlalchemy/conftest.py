@@ -25,7 +25,7 @@ from loom.core.stores.repository import (
 )
 from loom.core.stores.repository.mutation import MutationEvent
 from loom.core.stores.repository.query import FilterParams, PageParams
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.stores.sqlalchemy.plugin import SQLAlchemyStorePlugin
 from loom.stores.sqlalchemy.query_compiler.filters import FilterCompiler
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
@@ -244,7 +244,7 @@ class ServiceWithMixedDependencies:
 
     @transactional
     async def execute(self) -> None:
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         assert scope is not None
         scope.collect_mutation(
             lambda: make(MutationEvent, entity="incident", op="update", ids=(7,))

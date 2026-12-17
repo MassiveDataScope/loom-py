@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from loom.core.engine.executor import UseCaseExecutor
-from loom.core.stores.uow.scope import current_scope
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.markers import LoadById
 from loom.core.use_case.use_case import UseCase
 
@@ -130,7 +130,7 @@ class TestNestedExecutionUnitOfWork:
     async def test_no_scope_is_published_after_execution(self, executor: UseCaseExecutor) -> None:
         await executor.execute(_SimpleUC())
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
     async def test_no_scope_is_published_after_failed_execution(
         self, executor: UseCaseExecutor
@@ -138,7 +138,7 @@ class TestNestedExecutionUnitOfWork:
         with pytest.raises(RuntimeError):
             await executor.execute(_FailingUC())
 
-        assert current_scope() is None
+        assert InvocationScope.find_current() is None
 
 
 class TestLoadProfilePassedToRepo:

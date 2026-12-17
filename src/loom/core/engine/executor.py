@@ -23,7 +23,7 @@ from loom.core.identity import Identity, IdentityContext
 from loom.core.log_names import LogField
 from loom.core.logger import log_context
 from loom.core.stores.uow.coordinator import Coordinator
-from loom.core.stores.uow.scope import current_scope, refuse_write_under_read_only
+from loom.core.stores.uow.scope import InvocationScope
 from loom.core.use_case.kinds import AGENT, MCP
 
 if TYPE_CHECKING:
@@ -389,7 +389,7 @@ class UseCaseExecutor:
         (:func:`~loom.core.engine.boundaries.outside_departed_execution`), still acting as the
         same caller within its delegation window.
         """
-        scope = current_scope()
+        scope = InvocationScope.find_current()
         if scope is not None and scope.closed:
             with outside_departed_execution():
                 return await self._execute(
@@ -406,7 +406,7 @@ class UseCaseExecutor:
                     identity = IdentityContext.current().caller
                 execution = ExecutionContext.entered(identity, use_case)
                 if not read_only:
-                    refuse_write_under_read_only(f"{use_case}, which writes,")
+                    InvocationScope.refuse_write_under_read_only(f"{use_case}, which writes,")
                 phase = Phase.BUILD
                 compilable = build(target)
             except Exception as exc:
