@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 
 import msgspec
 
-from loom.core.config import reject_retired_keys
 from loom.core.config.convert import convert_config
 from loom.core.connections import (
     AwsClientConfig,
@@ -523,7 +522,8 @@ def normalise_storage_section(raw: Mapping[str, Any]) -> dict[str, Any]:
     for collection in _ROUTE_PROFILE_FIELDS:
         if collection in normalised:
             normalised[collection] = _normalise_routes(normalised[collection], collection)
-    return _apply_profiles(normalised)
+    profiles = normalised.get("profiles")
+    return _StorageProfiles(profiles if isinstance(profiles, Mapping) else {}).apply(normalised)
 
 
 _ENGINE_SECTIONS: Final[Mapping[str, type[ConnectionSettings]]] = {
@@ -536,7 +536,7 @@ _ENGINE_SECTIONS: Final[Mapping[str, type[ConnectionSettings]]] = {
 def _refuse_retired_keys(raw: Mapping[str, Any]) -> None:
     """Name the replacement of a key the engine sections no longer take."""
     for section, connection in _ENGINE_SECTIONS.items():
-        reject_retired_keys(raw.get(section), f"storage.{section}", connection)
+        connection.reject_retired(raw.get(section), f"storage.{section}")
     dynamodb = raw.get("dynamodb")
     if isinstance(dynamodb, Mapping) and "enabled" in dynamodb:
         raise ConfigError(
@@ -545,70 +545,70 @@ def _refuse_retired_keys(raw: Mapping[str, Any]) -> None:
         )
 
 
-def _apply_profiles(normalised: dict[str, Any]) -> dict[str, Any]:
-    profiles = normalised.get("profiles")
-    profiles = profiles if isinstance(profiles, Mapping) else {}
-    result = dict(normalised)
-    for collection, fields in _ROUTE_PROFILE_FIELDS.items():
-        if isinstance(result.get(collection), list):
-            result[collection] = [
-                _route_with_profile(
-                    route, f"storage.{collection}[{_route_key(route, idx)}]", profiles, fields
-                )
-                for idx, route in enumerate(result[collection])
-            ]
-    defaults = result.get("defaults")
-    if isinstance(defaults, Mapping) and isinstance(defaults.get("table_path"), Mapping):
-        table_path = _path_with_profile(
-            defaults["table_path"],
-            "storage.defaults.table_path",
-            profiles,
-            _ROUTE_PROFILE_FIELDS["tables"],
-        )
-        result["defaults"] = {**defaults, "table_path": table_path}
-    return result
+class _StorageProfiles:
+    """Apply named storage profiles to routes and default table paths."""
+
+    def __init__(self, profiles: Mapping[str, Any]) -> None:
+        self._profiles = profiles
+
+    def apply(self, normalised: dict[str, Any]) -> dict[str, Any]:
+        result = dict(normalised)
+        for collection, fields in _ROUTE_PROFILE_FIELDS.items():
+            if isinstance(result.get(collection), list):
+                result[collection] = [
+                    self._route_with_profile(
+                        route, f"storage.{collection}[{_route_key(route, idx)}]", fields
+                    )
+                    for idx, route in enumerate(result[collection])
+                ]
+        defaults = result.get("defaults")
+        if isinstance(defaults, Mapping) and isinstance(defaults.get("table_path"), Mapping):
+            table_path = self._path_with_profile(
+                defaults["table_path"],
+                "storage.defaults.table_path",
+                _ROUTE_PROFILE_FIELDS["tables"],
+            )
+            result["defaults"] = {**defaults, "table_path": table_path}
+        return result
+
+    def _route_with_profile(
+        self,
+        route: Any,
+        context: str,
+        fields: frozenset[str],
+    ) -> Any:
+        if not isinstance(route, Mapping) or not isinstance(route.get("path"), Mapping):
+            return route
+        return {**route, "path": self._path_with_profile(route["path"], f"{context}.path", fields)}
+
+    def _path_with_profile(
+        self,
+        path: Mapping[str, Any],
+        context: str,
+        fields: frozenset[str],
+    ) -> dict[str, Any]:
+        if "profile" not in path:
+            return dict(path)
+        own = {key: value for key, value in path.items() if key != "profile"}
+        profile = self._resolve_profile(path["profile"], context)
+        inherited = {key: value for key, value in profile.items() if key in fields}
+        return {**inherited, **own}
+
+    def _resolve_profile(self, name: Any, context: str) -> dict[str, Any]:
+        if name not in self._profiles:
+            raise ConfigError(f"{context}.profile is not defined in storage.profiles")
+        declared = self._profiles[name]
+        if not isinstance(declared, Mapping):
+            return {}
+        if "uri" in declared:
+            raise ConfigError("storage.profiles entries must not define uri")
+        return dict(declared)
 
 
 def _route_key(route: Any, idx: int) -> str:
     if isinstance(route, Mapping) and "name" in route:
         return repr(route["name"])
     return str(idx)
-
-
-def _route_with_profile(
-    route: Any,
-    context: str,
-    profiles: Mapping[str, Any],
-    fields: frozenset[str],
-) -> Any:
-    if not isinstance(route, Mapping) or not isinstance(route.get("path"), Mapping):
-        return route
-    return {**route, "path": _path_with_profile(route["path"], f"{context}.path", profiles, fields)}
-
-
-def _path_with_profile(
-    path: Mapping[str, Any],
-    context: str,
-    profiles: Mapping[str, Any],
-    fields: frozenset[str],
-) -> dict[str, Any]:
-    if "profile" not in path:
-        return dict(path)
-    own = {key: value for key, value in path.items() if key != "profile"}
-    profile = _resolve_profile(path["profile"], context, profiles)
-    inherited = {key: value for key, value in profile.items() if key in fields}
-    return {**inherited, **own}
-
-
-def _resolve_profile(name: Any, context: str, profiles: Mapping[str, Any]) -> dict[str, Any]:
-    if name not in profiles:
-        raise ConfigError(f"{context}.profile is not defined in storage.profiles")
-    declared = profiles[name]
-    if not isinstance(declared, Mapping):
-        return {}
-    if "uri" in declared:
-        raise ConfigError("storage.profiles entries must not define uri")
-    return dict(declared)
 
 
 def _normalise_routes(routes: Any, collection: str) -> Any:

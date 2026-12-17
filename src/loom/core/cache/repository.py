@@ -40,7 +40,6 @@ from loom.core.model.introspection import ModelDeclaration
 from loom.core.model.projection import Projection
 from loom.core.model.relation import Relation
 from loom.core.projection.loaders import resolve_model_reference
-from loom.core.stores.catalog import store_of
 from loom.core.stores.repository import (
     FilterParams,
     MutationEvent,
@@ -374,7 +373,7 @@ class CachedRepository(
                 f"{type(repository).__qualname__} cannot be wrapped in CachedRepository: "
                 "it has no model, so the store its invalidations depend on is unknown"
             )
-        self._store = store_of(model)
+        self._store = ModelDeclaration(model).store
         self._repository = repository
         self._config = config
         self._cache = cache

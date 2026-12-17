@@ -4,6 +4,33 @@
 
 ## 💥 Breaking
 
+- **Dependency graph.** Replace these names from `loom.core.di.graph` with
+  attributes and methods on a `DependencyGraph` instance (`graph`).
+  - `REFUSALS` → `graph.refusals`
+  - `LENIENT_REFUSALS` → `graph.lenient_refusals`
+  - `UNREACHED_REFUSALS` → `graph.unreached_refusals`
+  - `BINDING_REFUSALS` → `graph.binding_refusals`
+  - `refuse_unbound(kinds, skip=...)` → `graph.refuse_unbound(kinds, skip=...)`
+  - `refuse_unmapped_repository(nodes)` → `graph.refuse_unmapped_repository(nodes)`
+
+  Custom `Refusal` callbacks change from `(node, path, graph)` to `(graph, path)`.
+  Read the node from `path.end`. `graph.analyse` passes the graph being traversed
+  to every refusal, including callbacks supplied by another graph's policy tuple.
+
+- **Connection configuration.** Replace
+  `loom.core.config.reject_retired_keys(data, path, connection)` with
+  `connection.reject_retired(data, path)`. Replace
+  `loom.core.config.reject_retired_sections(ctx)` with
+  `ctx.reject_retired_sections()` and
+  `loom.core.stores.sql.config.reject_retired_sql_keys(raw, path)` with
+  `SqlConfig.reject_retired(raw, path)`. `loom.core.config.retired` also no longer
+  exports `reject_retired_keys` or `reject_retired_sections`.
+
+- **Store configuration.** Replace `load_database_config(ctx, store, installed=...)`
+  from `loom.core.stores` or `loom.core.stores.database` with
+  `DatabaseConfig.load(ctx, store, installed=...)`. Replace
+  `loom.core.stores.catalog.store_of(model)` with `ModelDeclaration(model).store`.
+
 - **rls:** Replace `from loom.stores.sqlalchemy.rls import verify` and
   `await verify(url, schema)` with `await schema.verify(url)` on
   `StoreSchema` from `loom.stores.sqlalchemy.alembic`. Replace
