@@ -990,10 +990,17 @@ toolset, `PYTHON_REMOTE_NOT_GRANTED` when it asks for a server the agent was not
 granted, and `PYTHON_FACTORY_FAILED` when the factory itself raises — the
 exception class is reported, its message is not.
 
-A toolset caches through `cached_calls`, never by writing its own keys: a
-factory typed `(ctx: ToolsetContext) -> AbstractToolset[Any]` returns
-`FunctionToolset(cached_calls(ctx.container).wrap_methods(MyTools()))`, and every method
-marked `@cache_call` is served from the application's `cache:` section. What is
+A toolset factory uses `CachedCalls.of(ctx.container)` to bind its methods.
+
+```python
+from loom.core.cache import CachedCalls
+
+
+def build_toolset(ctx: ToolsetContext) -> AbstractToolset[Any]:
+    return FunctionToolset(CachedCalls.of(ctx.container).wrap_methods(MyTools()))
+```
+
+Every method marked `@cache_call` is served from the application's `cache:` section. What is
 cached, what is refused and why a cached call is never invalidated are in
 [Caching any coroutine](../rest/cache.md#caching-any-coroutine).
 

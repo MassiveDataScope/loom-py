@@ -7,11 +7,12 @@ import pytest
 from loom.core.config import ConfigContext, ConfigError
 from loom.core.errors import InvalidType
 from loom.core.model import BaseModel, ColumnField, Integer
+from loom.core.model.introspection import ModelDeclaration
 from loom.core.stores.catalog import (
     DEFAULT_STORE,
     StoreKey,
-    store_of,
 )
+from loom.testing import make
 from tests.helpers.persistence import catalog_of
 from tests.helpers.store_test_data import StoreTestData
 from tests.unit.core._doubles import RECORD_EVENT_TABLE_ERROR, RecordEvent
@@ -190,10 +191,10 @@ class TestStoreCatalog:
         assert "LegacyRecord" in str(error.value)
 
     def test_store_of_defaults_a_model_without_store_to_default(self) -> None:
-        assert store_of(DefaultRecord) == DEFAULT_STORE
+        assert make(ModelDeclaration, model=DefaultRecord).store == DEFAULT_STORE
 
     def test_store_of_reads_a_models_declared_store(self) -> None:
-        assert store_of(AuditRecord) == StoreKey("audit")
+        assert make(ModelDeclaration, model=AuditRecord).store == StoreKey("audit")
 
     def test_models_by_store_groups_default_first_and_preserves_model_order(self) -> None:
         catalog = (

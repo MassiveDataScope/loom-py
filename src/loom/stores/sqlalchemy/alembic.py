@@ -50,12 +50,8 @@ from loom.stores.sqlalchemy.integrity import sqlstate_of
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 from loom.stores.sqlalchemy.rls.provider import DeferredScopedSettings
 from loom.stores.sqlalchemy.rls.schema_guard import GUARD_SQLSTATE, GuardPurpose, SchemaGuard
-from loom.stores.sqlalchemy.schema import (
-    audited_tables,
-    compile_all,
-    configured_naming_convention,
-    scoped_tables,
-)
+from loom.stores.sqlalchemy.rls.verify import Report, _StoreVerifier
+from loom.stores.sqlalchemy.schema import SqlCompilation, configured_naming_convention
 from loom.stores.sqlalchemy.scoped_ddl import (
     DEFAULT_LOCK_TIMEOUT,
     SCHEMA_KEY,
@@ -160,9 +156,10 @@ class StoreSchema:
         )
         if (name := schema.validated_name(spec.path)) is not None:
             metadata.info[SCHEMA_KEY] = name
-        compile_all(*models, metadata=metadata, store=store)
-        scoped = scoped_tables(metadata)
-        audited = audited_tables(metadata)
+        compilation = SqlCompilation.for_metadata(metadata)
+        compilation.compile_all(*models, store=store)
+        scoped = compilation.scoped
+        audited = dict(compilation.audited)
         return cls(
             models=tuple(models),
             metadata=metadata,
@@ -279,7 +276,7 @@ class StoreSchema:
         :meth:`RevisionLine.include_object` keeps autogenerate away from tables the
         models do not declare, and a registered partition of a partitioned scoped
         table is not registry drift. Policy and privilege drift belong to
-        ``verify``. Call it from a thread without a running loop.
+        :meth:`verify`. Call it from a thread without a running loop.
 
         The guard is built before anything is written on *config*.
 
@@ -298,6 +295,17 @@ class StoreSchema:
                 raise
             raise ConfigError(f"guard assertion failed: {exc.orig}") from exc
         asyncio.run(guard.require_matching_registry_at(self.migration_database(config)))
+
+    async def verify(self, url: str) -> Report:
+        """Compare the database with this schema's declaration.
+
+        The privileged reader's URL uses the store's driver arguments. A schema
+        without a guard declaration returns a clean report without connecting.
+
+        Raises:
+            ConfigError: When the URL does not fit the store section.
+        """
+        return await _StoreVerifier.verify(url, self)
 
     async def create_tables(
         self, migrator_url: str, *, lock_timeout: str = DEFAULT_LOCK_TIMEOUT

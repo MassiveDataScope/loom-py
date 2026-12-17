@@ -15,10 +15,11 @@ from celery.contrib.testing.worker import start_worker  # type: ignore[import-un
 from celery.exceptions import Ignore, Reject  # type: ignore[import-untyped]
 from celery.result import AsyncResult  # type: ignore[import-untyped]
 
-from loom.celery.runner import _CeleryProcessBridge, _make_callback_task, _make_job_task
+from loom.celery.runner import _CeleryProcessBridge
 from loom.core.job.callback import CallbackOutcome
 from loom.core.job.config import JobConfig, JobOptions, JobSettings, RetryConfig
 from loom.core.job.job import Job
+from loom.testing import make
 from tests.helpers.jobs import JobKernel
 from tests.integration.celery_jobs.doubles import (
     QUEUE,
@@ -80,17 +81,12 @@ class Workbench:
     ) -> Any:
         """Register *job_type*'s task; *max_attempts* makes its first failure final when 1."""
         self.kernel.factory.register(job_type)
-        settings = JobSettings()
+        settings = make(JobSettings)
         if max_attempts is not None:
-            config = JobConfig(retry=RetryConfig(max_attempts=max_attempts))
-            settings = JobSettings({job_type: JobOptions.resolve(job_type, config)})
-        task = _make_job_task(
-            self.app,
-            job_type,
-            self.kernel.factory,
-            self.kernel.executor,
-            runtime or self._runtime,
-            settings=settings,
+            config = make(JobConfig, retry=make(RetryConfig, max_attempts=max_attempts))
+            settings = make(JobSettings, jobs={job_type: JobOptions.resolve(job_type, config)})
+        task = self.kernel.worker_tasks(self.app, runtime or self._runtime, settings).register_job(
+            job_type
         )
         self.tasks[job_type] = task
         return task
@@ -98,10 +94,9 @@ class Workbench:
     def callback_tasks(self, callback_type: type[Any]) -> None:
         """Register the tasks running *callback_type*'s ``on_success`` and ``on_failure``."""
         self.kernel.factory.register(callback_type)
+        tasks = self.kernel.worker_tasks(self.app, self._runtime)
         for outcome in CallbackOutcome:
-            _make_callback_task(
-                self.app, callback_type, outcome, self.kernel.factory, self._runtime
-            )
+            tasks.register_callback(callback_type, outcome)
 
     @contextmanager
     def worker(self) -> Generator[None]:
@@ -176,7 +171,7 @@ def workbench() -> Generator[Callable[[str], Workbench]]:
     with ExitStack() as cleanup:
 
         def build(serializer: str = "json") -> Workbench:
-            runtime = _CeleryProcessBridge()
+            runtime = make(_CeleryProcessBridge)
             runtime.initialize()
             cleanup.callback(runtime.shutdown)
             return Workbench(serializer, runtime)
@@ -205,14 +200,14 @@ def served(
     workers are never up together, as they would share one in-memory broker.
     """
     bench = workbench(request.param)
-    unopened = _CeleryProcessBridge()
+    unopened = make(_CeleryProcessBridge)
     unopened.refuse(ConnectionError("database down"))
     bench.job_task(RaisingJob, max_attempts=1)
     bench.job_task(AbandonedJob)
     bench.job_task(SucceedingJob)
     bench.job_task(FlakyJob)
     bench.job_task(NotOpenJob, runtime=unopened)
-    bench.job_task(BridgeDownJob, runtime=_CeleryProcessBridge())
+    bench.job_task(BridgeDownJob, runtime=make(_CeleryProcessBridge))
     bench.job_task(SoftLimitJob, runtime=FailingRuntime(SOFT_LIMIT))
     bench.job_task(RejectingTaskJob, runtime=FailingRuntime(Reject("refused", requeue=False)))
     bench.job_task(IgnoringTaskJob, runtime=FailingRuntime(Ignore()))
@@ -221,5 +216,5 @@ def served(
         yield bench
 
 
-JSON = pytest.mark.parametrize("served", ["json"], indirect=True)
+JSON = pytest.mark.parametrize("served", ["json"], indirect=True, ids=["json"])
 """For a test that does not depend on the result serializer."""

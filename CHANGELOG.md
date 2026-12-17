@@ -4,6 +4,171 @@
 
 ## 💥 Breaking
 
+- **core:** internal helpers leave the package exports: `loom.core.config` (`merge_resolvers`, `with_default_resolvers`, `default_resolvers`, `expand_config_glob`, `is_cloud_uri`, `parse_failure_detail`), `loom.core.logger` (`current_log_fields`), `loom.core.stores.repository` (`get_repository_registration`, `require_cursor_sort`), and `loom.core.environment` exports only `Environment`. The reference now states which names are public, and marks `loom.streaming` provisional.
+- **AI HTTP:** `loom.http.fastapi.agents.response` and
+  `loom.http.fastapi.agents.streaming` are internal adapter modules and have been
+  removed from the public reference.
+
+- **core:** `create_kernel(...)` is now `Kernel.create(...)` with the same keyword
+  arguments. Calling it on a subclass builds an instance of that subclass. The
+  sealed DI execution-kind error, the incompatible `UseCaseFactory` container
+  error, and the missing `UseCaseRegistry` key error now name `Kernel.create`.
+
+- **cache:** Replace `loom.core.cache.cached_calls(container)` with
+  `loom.core.cache.CachedCalls.of(container)`. Custom binders must subclass
+  `CachedCalls` and implement `wrap`.
+
+- **testing:** `loom.testing.serialize_plan(plan)` is now `ExecutionPlan.snapshot()`, a method of the compiled plan (`plan.snapshot()`); the output is unchanged.
+
+- **job:** `flush_pending_dispatches()` and `clear_pending_dispatches()` are internal: the guides no longer show them and they are not part of the public API. A test records dispatches with `RecordingJobTransport` on a composed application, or tests a job's effects inline with `TestApp`.
+- **authz:** Rename `AuthzProduct` to `AuthzPolicy`, the module
+  `loom.core.authz.product` to `loom.core.authz.policy`,
+  `Project.authz_product` to `Project.authz_policy`,
+  `create_kernel(authz_product=)` to `Kernel.create(authz_policy=)`,
+  `ElevableScope.product` to `ElevableScope.policy`,
+  `ScopedElevationSink(stores, product=)` to `ScopedElevationSink(stores, policy=)`, and
+  `DeferredScopedSettings.provider(..., product=)` to
+  `DeferredScopedSettings.provider(..., application_settings=)`. Error messages
+  say "authorization policy" and "application settings", and the
+  `component` of `ElevableScopeInSeveralStores.issue` is now
+  `"AuthzPolicy.elevations"`.
+
+- **Celery:** Replace `loom.celery.config.create_celery_app(cfg)` with
+  `cfg.create_app()` on `CeleryConfig`.
+- **AI:** Read `AgentEndpointConfig.is_active` in place of
+  `AgentEndpointConfig.active`.
+
+- **testing:** Replace `loom.testing.build_repository_harness(...)` with
+  `loom.testing.RepositoryIntegrationHarness.from_models(...)` using the same
+  keyword arguments.
+
+- **Job callbacks.** Replace `loom.core.job.callback.notify(factory, callback_type, outcome, **arguments)`
+  with `outcome.notify(factory, callback_type, **arguments)`. Forwarding `factory`,
+  `callback_type`, or `outcome` raises `TypeError` at the call. Await the
+  returned coroutine to run the hook.
+- **Job identity.** Replace `loom.core.job.envelope.resumed_delegation(delegation, trace_id)`
+  with `Acting.as_dispatcher(delegation, trace_id)` from `loom.core.identity`.
+- **Environment.** Replace `resolve_environment(explicit)` from `loom.core.environment`
+  with `Environment.resolve(explicit)`, and `parse_environment(raw, source=...)`,
+  `confirm_environment(declared, source=...)`, and `config_source_paths(source, environment)`
+  from `loom.core.environment` with `Environment.parse(raw, source=...)`,
+  `Environment.confirm(declared, source=...)`, and `environment.config_source_paths(source)`.
+- **Logging and observability.** Replace
+  `loom.core.logger.install.configure_logging(settings, identity, **options)`
+  with `settings.install(identity, **options)`. Read `settings.logger_levels`
+  as a property. Replace `loom.core.observability.otel_ids.build_sampler(config)`
+  with `OtelExport(config).sampler()` from `loom.core.observability.observer.otel`.
+- **Routing.** Replace `loom.core.routing.as_logical_ref(value)` with
+  `LogicalRef.of(value)`. Replace
+  `loom.core.use_case.registry.model_entity_key(model)` with
+  `ModelDeclaration(model).entity_key` from `loom.core.model.introspection`.
+- **Repository cursors.** Replace `register_cursor_codec(container, codec)` from
+  `loom.core.stores.repository` with `codec.register_in(container)`.
+
+- **core:** `loom.core.bootstrap.kernel.seeded_container` is removed. Replace
+  `with seeded_container(container, seeds, modules=..., reserved=...) as filled:` with
+  `with ContainerRecipe(seeds=..., modules=..., reserved=..., authz_policy=...).fill() as container:`;
+  the recipe creates the container itself.
+
+- **Dependency graph.** Replace these names from `loom.core.di.graph` with
+  attributes and methods on a `DependencyGraph` instance (`graph`).
+  - `REFUSALS` → `graph.refusals`
+  - `LENIENT_REFUSALS` → `graph.lenient_refusals`
+  - `UNREACHED_REFUSALS` → `graph.unreached_refusals`
+  - `BINDING_REFUSALS` → `graph.binding_refusals`
+  - `refuse_unbound(kinds, skip=...)` → `graph.refuse_unbound(kinds, skip=...)`
+  - `refuse_unmapped_repository(nodes)` → `graph.refuse_unmapped_repository(nodes)`
+
+  Custom `Refusal` callbacks change from `(node, path, graph)` to `(graph, path)`.
+  Read the node from `path.end`. `graph.analyse` passes the graph being traversed
+  to every refusal, including callbacks supplied by another graph's policy tuple.
+
+- **Connection configuration.** Replace
+  `loom.core.config.reject_retired_keys(data, path, connection)` with
+  `connection.reject_retired(data, path)`. Replace
+  `loom.core.config.reject_retired_sections(ctx)` with
+  `ctx.reject_retired_sections()` and
+  `loom.core.stores.sql.config.reject_retired_sql_keys(raw, path)` with
+  `SqlConfig.reject_retired(raw, path)`. `loom.core.config.retired` also no longer
+  exports `reject_retired_keys` or `reject_retired_sections`.
+
+- **Store configuration.** Replace `load_database_config(ctx, store, installed=...)`
+  from `loom.core.stores` or `loom.core.stores.database` with
+  `DatabaseConfig.load(ctx, store, installed=...)`. Replace
+  `loom.core.stores.catalog.store_of(model)` with `ModelDeclaration(model).store`.
+
+- **rls:** Replace `from loom.stores.sqlalchemy.rls import verify` and
+  `await verify(url, schema)` with `await schema.verify(url)` on
+  `StoreSchema` from `loom.stores.sqlalchemy.alembic`. Replace
+  `from loom.stores.sqlalchemy.rls import apply_bootstrap` and
+  `await apply_bootstrap(superuser, config, passwords, **options)` with
+  `from loom.stores.sqlalchemy.rls import GuardBootstrap` and
+  `await GuardBootstrap(config, **options).apply(superuser, passwords)`.
+  Pass `lock_timeout`, `path`, `revisions`, and `salt_factory` to
+  `GuardBootstrap`. The old functions are also removed from their defining
+  modules.
+  The returned `Report` gains `failed_checks`, the names of the checks that
+  found a difference.
+
+- **rls:** Replace `audit_state(conn, schema, guard)` and
+  `audit_shape_findings(conn, schema)` with
+  `AuditLog.on(conn, schema=schema).state(guard)` and
+  `AuditLog.on(conn, schema=schema).shape_findings()`. Replace
+  `audit_findings(state, active)` with `state.findings(active)` and
+  `audit_privilege_findings(acl, state, bootstrap)` with
+  `SchemaPrivileges(acl, bootstrap).audit_findings(state)`. These four
+  functions are removed from `loom.stores.sqlalchemy.rls.audit_verify` and
+  from any incidental imports through `loom.stores.sqlalchemy.rls.verify`.
+  Import `SchemaPrivileges` from `audit_verify` and import `AuditLog`,
+  `AUDIT_RELATIONS`, `AUDIT_REGISTRY`, `AUDIT_SHAPE`, `AUDIT_SUPPORTED`,
+  `EXPIRED_AUDIT_PARTITIONS`, and `audit_shape_problems` from the sibling
+  module `integrity`. `WRITES`, `USAGE`, `RELATION_ACL`, `SERIALS`, and
+  `FOREIGN_KEYS` move from `verify` to `audit_verify`.
+  Rename the `AuditState.supported` attribute and constructor keyword to
+  `is_supported`. `AuditLog.state()` on a guard with audit support and
+  `AuditLog.shape_findings()` require an explicit schema. Omitting it
+  raises `InvalidUse` with the message “the audit log's startup checks name
+  their schema: build it with AuditLog.on(connection, schema=...)”.
+
+- **authz:** Serial startup loads the first `loom.authz` entry once per project and
+  supplies the validated policy to each `ElevableScope(scope, policy)` and
+  `ScopedElevationSink(stores, policy)`. An entry with the wrong type raises
+  `TypeError` on every composition startup, including applications without
+  elevation-capable stores. Tests can supply an entry through
+  `Project.load(installed=...)`. Hand-built kernels no longer read the entry point
+  and accept the policy through `Kernel.create(authz_policy=...)`. Elevation
+  without a supplied policy raises `ConfigError` with the message
+  “this application was built without an authorization policy”.
+  The process-wide `register_authz_product`, `clear_authz_product`,
+  `loom.core.authz.load_authz_product`, and `require_authz_product` functions
+  are removed. `loom.stores.sqlalchemy.rls.validate_elevations` moves to
+  `ScopedElevationSink.validate_elevations`. `loom.core.authz.product.ENTRY_POINT_GROUP`
+  is renamed `AUTHZ_ENTRY_POINT_GROUP`.
+
+- **authz:** Declare each write scope a use case may elevate with
+  `clerk: ElevableScope = Elevable("clerk")` in the constructor, then call
+  `clerk.elevate(decision, at=at)`. An `Elevable` declaration in `execute()`
+  raises `CompilationError`. This replaces the
+  removed `loom.stores.sqlalchemy.rls.elevate` and `elevate_scope` functions.
+  `ElevationFrame` is internal to loom. The legacy frame helpers
+  `elevation_scope`, `elevated_scopes`, and `in_execution_frame` are removed.
+  Elevation takes the permission from the configured product's `elevations`
+  mapping and no longer accepts `permission=`. A read-only use case declaring
+  `Elevable` directly in its constructor raises `DependencyGraphError` at
+  startup. A read-only execution and
+  its nested frames raise `ReadOnlyElevation` before product or scope lookup.
+  Missing-frame and read-only errors now name `ElevableScope.elevate`.
+  A decision refusal raises `PermissionError` with the shape
+  `scope 'x' cannot be elevated: <reason>`. The reasons are
+  `the decision is denied`, `role '<role>' lacks Permission(name='<permission>')`,
+  and `grant on <scope> does not cover <at>`.
+  Replace `evaluate`, `scopes_with`, `can_grant`, and `can_revoke` with
+  `SubjectGrants.decide`, `SubjectGrants.scopes_with`, `SubjectGrants.can_grant`,
+  and `SubjectGrants.can_revoke`. Construct `SubjectGrants(catalog, grants, now=...)`
+  before calling those methods. Time validation now raises at construction.
+  `Decision.allowed` and `GrantCheck.allowed` are now `is_allowed`, and
+  `GrantCheck.missing` is now `missing_permissions`.
+
 - **testing:** The `loom_sqlite` pytest plugin starts transactions at
   the first statement on every SQLite SQLAlchemy engine so released
   savepoints roll back with their outer transaction. Concurrent sessions
@@ -43,7 +208,7 @@
   A container on any other reading, which already raised `InvalidUse`, now
   gets a message naming the replacements below instead of "the container
   already reads constructors another way".
-  **Migration:** take the factory from `create_kernel(...).factory` or from the
+  **Migration:** take the factory from `Kernel.create(...).factory` or from the
   application built by `loom.composition.create_app`; for a hand-built
   container, start from `KernelRecipe.container()`.
 
@@ -1292,6 +1457,22 @@
   - `scalar_column_annotations(model)` → `ModelDeclaration(model).scalar_column_annotations()`
   - Import `Annotation` from `loom.core.model.inference` and `ModelDeclaration` from `loom.core.model`.
 
+- **model:** Loom validates `__business_key__` at class creation when the
+  declaration resolves. The first lookup sees a key set or replaced by a class
+  decorator. `loom check --deploy` retries deferred declarations on discovered
+  models. A key field the store fills (`server_default`, `server_onupdate` or
+  `autoincrement`) raises `ConfigError` for both supplied and derived IDs. The
+  diagnostic identifies the field and explains that the key is unknown until
+  storage. Set the value in the application with `ColumnField(default=<function>)`
+  or pass it in the command. Use `__unique__` for a uniqueness constraint that
+  includes a store-filled field.
+  Derived composite keys now report the first invalid field in key order. The
+  former store-fill pre-pass could report a later field first. If an unknown,
+  nullable or noncanonical field comes before a store-filled field, Loom raises
+  `InvalidValue` and names the earlier field. The diagnostic says the column
+  is unknown, the field is nullable, or the field's type has no canonical form,
+  respectively.
+
 - **model (keys):** A derived companion field cannot declare `server_onupdate`. Derived-key validation raises `InvalidValue` with "`<Model>.<field>: a derived field cannot declare server_onupdate`".
 
 - **model (keys):** an empty business-key part counts as no value on a model with a derived key, as `None` does: `""`, or an `Enum` whose value is `""` (one wrapping such an `Enum` included). `Model.key_for`, `ModelKeys.verify` and every repository `create` and `create_many` given a struct (the model or a command) refuse it with `BoundaryValidationError` "`<Model>: the business key field '<name>' has no value`", and a model built with it leaves its derived id unset. Two rows that left a key part empty derived the same id and merged under `ON CONFLICT`. The refusal names the first business-key field, in key order, without a value or a canonical form, so a row with an empty part before a naive `datetime` now names the empty part. A plain `dict` given to the SQLAlchemy repository's `create` or `create_many` is not checked yet. Whitespace is text and still hashed as given; `canonical_form("")` is unchanged. A model whose primary key does not derive is unchanged.
@@ -1628,6 +1809,11 @@
 
 ## Changed
 
+- **AI:** `AiConfig.endpoint_keys()` yields the configuration keys that would
+  expose agents over HTTP or A2A.
+- **Lambda:** The `loom.serverless.aws.lambda_.handler` logger now emits the
+  ignored agent endpoint warning.
+
 - **discovery:** Findings and start-up warnings from multiple `app.entry_points` check sets follow installed order, so `loom.discovery.W001` can precede another finding for that path.
 - **docs:** Document Lambda database connection pooling, session scope, and concurrency limits.
 - **lambda:** Lambda HTTP uses the shared FastAPI REST mount and request stack through Mangum. OpenAPI and documentation endpoints remain unserved.
@@ -1847,11 +2033,11 @@
   - `InlineJobTransport(factory, executor)` → `InlineJobTransport(factory, executor, timer=AsyncioJobTimer())`; pass `can_wait_in_process=False` for the former timer-less behaviour. A custom `JobTransport` or `JobTimer` adds `async def wait_until_idle(self) -> None`.
   - An identity refusal at an inline job's start (an expired delegation, a fixed identity) no longer raises `PostCommitError` from the flush: the step is abandoned, reported as `JOB_ABANDONED` with reason `step_crashed` and logged as `Job abandoned`.
 
-- **engine:** the port that receives execution events is named for what it does. `MetricsRecorder` is `ExecutionObserver` (`loom.core.engine.execution_observer`, was `loom.core.engine.metrics`), `NoMetrics` is `NullExecutionObserver`, and `PrometheusMetricsRecorder` is `PrometheusExecutionObserver` (`loom.prometheus.execution_observer`). Every `metrics=` parameter that carried it is `execution_observer=` (`create_kernel`, `Kernel`, `UseCaseExecutor`, `UseCaseCompiler`, `JobRunner`, `InlineJobTransport`, `CeleryJobTransport`, `SQSJobTransport`, `CeleryRuntime`, the Lambda handler and `Recipe`), and `Kernel.metrics` and `Recipe.metrics` are `execution_observer`.
+- **engine:** the port that receives execution events is named for what it does. `MetricsRecorder` is `ExecutionObserver` (`loom.core.engine.execution_observer`, was `loom.core.engine.metrics`), `NoMetrics` is `NullExecutionObserver`, and `PrometheusMetricsRecorder` is `PrometheusExecutionObserver` (`loom.prometheus.execution_observer`). Every `metrics=` parameter that carried it is `execution_observer=` (`Kernel.create`, `Kernel`, `UseCaseExecutor`, `UseCaseCompiler`, `JobRunner`, `InlineJobTransport`, `CeleryJobTransport`, `SQSJobTransport`, `CeleryRuntime`, the Lambda handler and `Recipe`), and `Kernel.metrics` and `Recipe.metrics` are `execution_observer`.
   **Migration:** rename the import and the keyword; the protocol itself is unchanged. Loom's log observer, `LifecycleObserver`, is a different port and keeps its name.
 - **logging:** loom logs with the standard library and structlog leaves the core. `loom.core.log_names` holds `LogEvent` (a closed vocabulary of `<area>.<subject>_<fact>` events) and `LogField` (the field keys: OpenTelemetry semantic conventions where one exists, `loom.*` otherwise); `loom.core.logger` holds `log_context`. Each of loom's outputs writes on every record, loom's, the application's and a library's, with `service.name`, `service.version`, `deployment.environment.name`, `loom.runtime`, `trace_id`, `span_id` inside a recording OpenTelemetry span, `loom.use_case`, `loom.job`, `loom.task_id`, `loom.attempt` and `code.function.name`, `code.line.number`, `code.file.path`. `observability.log` is `{enabled, format, level, named_levels}`: `format` is `lambda` (loom's JSON line on the Lambda runtime's handlers only, or JSON on stdout when the runtime has none), `json` (one JSON object per line on stdout) or `text`, chosen from the environment when omitted; any other value is refused when the configuration is read. The formatters write a field as a scalar or a short list of them (any other object as its type name), mask a `Secret`, cut a value at 2048 characters, escape line breaks in the text format and prefix every row of its traceback, write `exception.type` alone below ERROR (the message and stack trace from ERROR up, or the message below it when the call sets `LogField.EXCEPTION_MESSAGE_SAFE`), and write an `extra` key named like a field of the record (`level`, `timestamp`, `logger`, `exception.*`) as `loom.extra.<key>`. Every output loom owns, the OTEL log export included, holds one `LogIdentity`. The OTEL log export hands the Logs API no exception, so it carries loom's `exception.type`, `loom.error.code` and stack, and never the SDK's `exception.message`. A failing scope no longer carries its exception's message anywhere: `LifecycleEvent.error` becomes `failure: ErrorSummary` (`loom.core.errors.summary.ErrorSummary`: the type and, for a `CodedError`, the code; `ErrorSummary.of(exc)` is the one place that reads them, and `LifecycleEvent.exception` now takes the exception itself), the lifecycle record writes `exception.type` and `loom.error.code` instead of `error.message`, a span's status describes the failure as `loom.core.errors.base.DomainError (not_found)` and its `exception` event carries the type and code only, the Kafka transport events and the Prefect observer follow, and the ETL lineage tables replace `error` and `error_message` with `error_code` and drop the never-filled `failed_step_run_id` and `failed_step`. `app.version` is a new optional key. The `loom.logger.W001` check is replaced by `loom.logger.E001` (unknown format) and `loom.logger.E002` (unknown level). Importing the logging module no longer loads structlog, rich or the configuration; the Lambda handler drops structlog and rich too.
   **Migration:**
-  - `get_logger(name)` → `logging.getLogger(name)`; `log.info("event", key=value)` → `log.info("event", extra={"key": value})`. `LoggerPort`, `StructLogger`, `configure_logger_factory`, `reset_logger_factory`, `configure_logging` and `configure_logging_from_values` are removed; the `logger=` argument of `create_kernel`, `KernelRecipe`, `UseCaseCompiler`, `UseCaseExecutor` and of the streaming table partitions is removed, and `Step.log`, `ContextSupplier.log` and the repository `log` attribute with it: log with `logging.getLogger(__name__)` in your module.
+  - `get_logger(name)` → `logging.getLogger(name)`; `log.info("event", key=value)` → `log.info("event", extra={"key": value})`. `LoggerPort`, `StructLogger`, `configure_logger_factory`, `reset_logger_factory`, `configure_logging` and `configure_logging_from_values` are removed; the `logger=` argument of `Kernel.create`, `KernelRecipe`, `UseCaseCompiler`, `UseCaseExecutor` and of the streaming table partitions is removed, and `Step.log`, `ContextSupplier.log` and the repository `log` attribute with it: log with `logging.getLogger(__name__)` in your module.
   - `observability.log.config.{renderer, colors, name, handlers, fields}` are removed. `observability.log.config.level` is `observability.log.level`, `named_levels` moves up the same way, and `renderer: console | json` becomes `format: text | json`. The variable `LOOM__OBSERVABILITY__LOG__CONFIG__LEVEL` is `LOOM__OBSERVABILITY__LOG__LEVEL`.
   - `StructlogLifecycleObserver` is `LogLifecycleObserver`; its records are `observability.lifecycle_started`, `observability.lifecycle_ended` and `observability.lifecycle_failed`, and the `meta` of an event is written under `loom.lifecycle.meta.<key>`. `build_log_correlation_processor` is gone: loom's formats write `span_id`, and the OTEL log export takes the span from the context.
   - `TraceIdMiddleware` no longer calls `log_context(trace_id=...)`: loom's formats write the active trace id.
@@ -1895,14 +2081,14 @@
   - **Error codes:** `ADAPTER_ALREADY_COMPOSED` → `RUNTIME_ALREADY_COMPOSED`; `ADAPTER_RECIPE_MISSING` → `RUNTIME_RECIPE_MISSING`; `HOST_STOPPED_WHILE_OPENING` → `HOST_SHUT_DOWN_WHILE_OPENING`.
   - **Parameters:** `create_app` / `compose` `adapter=` → `runtime=`; `IntoTable(backend=)` → `IntoTable(engine=)`; `observability_runtime=` → `observability=`; `engine_provider=` → `engine_plugin=`; `context_factories` → `context_suppliers`; Celery `async_runtime` → `process_bridge`; `mount_agent_endpoints` and `mount_a2a_endpoints` `runtime=` → `host=`; `StorePlugin.build` `runtime` → `context`.
 
-- **core:** `create_kernel(...)` is the only way to build the application core.
+- **core:** `Kernel.create(...)` is the only way to build the application core.
   `bootstrap_app` and `BootstrapResult` are removed, and `KernelRuntime` is
   `Kernel`: its own frozen dataclass (no longer a subclass of the bootstrap
   result) holding `container`, `compiler`, `factory`, `executor`, `registry`,
   `invoker` and an optional `metrics`. `create_fastapi_app` takes a `Kernel`
   and no longer checks at run time for a registered executor.
   **Migration:** `bootstrap_app(config, use_cases=...)` becomes
-  `create_kernel(config=config, use_cases=...)` (it also verifies the use cases'
+  `Kernel.create(config=config, use_cases=...)` (it also verifies the use cases'
   dependencies), `KernelRuntime` becomes `Kernel`, and `kernel.app` becomes
   `kernel.invoker`.
 - **jobs:** group callbacks are removed: `dispatch_parallel(jobs)` takes no
@@ -1941,15 +2127,16 @@
   with `__use_defaults__ = True`.
 - **config:** the `ssm` and `secrets` resolvers leave the core. `SsmResolver`
   and `SecretsManagerResolver` are in `loom.connections.aws` (no longer
-  exported by `loom.core.config`), and `loom.core.config.default_resolvers()`
-  and `with_default_resolvers()` hold only the technology-free `file` resolver.
+  exported by `loom.core.config`). The core's internal defaults contain only
+  the technology-free `file` resolver.
   The composition, the ETL runner and the Bytewax runner register all three
   through `loom.connections.resolvers.built_in_resolvers()` and
   `with_built_in_resolvers()`; `loom check` still calls no resolver. Nothing
   under `loom.core` imports `loom.connections` now.
   **Migration:** `from loom.core.config import SsmResolver` becomes
   `from loom.connections.aws import SsmResolver`; a loader that relied on
-  `default_resolvers()` for `ssm` and `secrets` uses `built_in_resolvers()`.
+  `loom.core.config.default_resolvers()` for `ssm` and `secrets` uses
+  `loom.connections.resolvers.built_in_resolvers()`.
 - **testing:** `InMemoryRepository` declares the key capabilities (`Readable`,
   `Creatable`, `Updatable`, `Deletable`), so a harness that injects it binds
   those DI keys, and it behaves like a real repository on the contract the
@@ -2294,15 +2481,15 @@
   requires it as start-up does; a `--skip` path that matches no check set and
   no declared key is a usage error (exit 2). **Migration:** replace
   `--skip loom.rest` with `--skip app.rest`.
-- **core:** `create_kernel` now runs `kernel.factory.verify()` before returning.
+- **core:** `Kernel.create` now runs `kernel.factory.verify()` before returning.
   Before: a use case with a missing binding, a dependency cycle or a main
   model with no repository failed at its first invocation. Now: it fails at
   start-up with `BootstrapError`, caused by `DependencyGraphError` (naming the
   path) or `UnservedModelError`. **Migration:** register
-  required ports in a module passed to `create_kernel`; handle start-up failure
+  required ports in a module passed to `Kernel.create`; handle start-up failure
   where the kernel is created rather than waiting for the first invocation.
 - **core:** `UseCaseExecutor.bind_agent_resolver`, `bind_mcp_resolver`, their
-  constructor arguments, and `create_kernel(agent_resolver=, mcp_resolver=)`
+  constructor arguments, and `Kernel.create(agent_resolver=, mcp_resolver=)`
   require an `ExecutionResolver` with `resolve(declaration, annotation)`.
   Before: positional `(name, identity)` or `(server, include, identity)`
   callables emitted `DeprecationWarning`. Now: they raise `TypeError`.
@@ -2637,15 +2824,15 @@
   every resolve; no resolver can be bound for it later.
   **Migration:** bind a resolver made after start-up
   (`application.kernel.executor.bind_agent_resolver(resolver)`) before the
-  container is sealed: pass it to `create_kernel(agent_resolver=...,
+  container is sealed: pass it to `Kernel.create(agent_resolver=...,
   mcp_resolver=...)`, or let the composed application's AI phase bind it.
-- **core:** `create_kernel` refuses a module that binds a key the kernel binds
+- **core:** `Kernel.create` refuses a module that binds a key the kernel binds
   itself (`loom.core.bootstrap.kernel.KERNEL_KEYS`: `UseCaseFactory`,
   `UseCaseExecutor`, `UseCaseRegistry`, `ApplicationInvoker`): it raises
   `BootstrapError` naming the module and the key, where the kernel used to
   replace that binding without a word. A composed application also refuses a
   module binding `UseCaseFactory`, with `ReservedBindingError`, as it already
-  did for the other three. The container `create_kernel` returns stays
+  did for the other three. The container `Kernel.create` returns stays
   unsealed, so a key can still be registered after it returns.
   **Migration:** drop the binding from the module; the kernel's own instance
   is the one served.
@@ -2724,7 +2911,7 @@
     the same values (`inf`, `nan`, zero, negative) with a `ConfigError`
     naming `identity.max_delegation_seconds`.
     No constructor takes it, two kernels in one process share it, and a kernel
-    built with `create_kernel` outside the composition uses the default. A caller always has a
+    built with `Kernel.create` outside the composition uses the default. A caller always has a
     deadline: `set_identity(identity)` starts one (`now + window`, the HTTP
     request), `set_identity(identity, until=...)` resumes one (a job
     envelope, a queued dispatch), clamped to `now + window`, so a tampered or
@@ -2812,7 +2999,7 @@
     that drove one outside wraps the calls in `with ExecutionScope(identity):`.
   - An adapter or factory may declare `Agent()` or `Mcp()` as a constructor
     default; a singleton one is built at start-up, and by a standalone
-    `create_kernel(agent_resolver=..., mcp_resolver=...)` given
+    `Kernel.create(agent_resolver=..., mcp_resolver=...)` given
     `ExecutionResolver`s.
   - Each declaration resolves to one handle, built on its first resolve; the
     `Mcp()` handle looks its server's grant up on every call. A server that
@@ -2868,7 +3055,7 @@
     or tool reads the caller with `execution_identity()`.
   - **Migration (signatures):** `UseCaseExecutor.bind_agent_resolver`,
     `bind_mcp_resolver` and the `agent_resolver=` and `mcp_resolver=`
-    arguments of `UseCaseExecutor` and `create_kernel` now require a
+    arguments of `UseCaseExecutor` and `Kernel.create` now require a
     `loom.core.execution.ExecutionResolver`, as described in the breaking
     change above. In the private `loom.ai.execution._handle` module, the
     `agent_marker_resolver(runtime, ...)` and `mcp_marker_resolver(runtime,
@@ -3670,7 +3857,7 @@
   constructors; `LoomContainer.seal(analysis=None, *, deferred=(), strict=True)`
   takes the start-up analysis, the execution kinds to defer, and whether a
   reached binding that does not compile fails the seal or its first resolve.
-  `UseCaseFactory.graph` is that same graph. `create_kernel` and the
+  `UseCaseFactory.graph` is that same graph. `Kernel.create` and the
   composition build their container reading through
   `loom.core.stores.repository.registration.classify_key` and
   `loom.core.use_case.factory.main_repository`, which gives a use case built
@@ -3756,7 +3943,7 @@
 - **testing:** `UseCaseTest` binds its `Agent()` and `Mcp()` doubles through
   execution resolvers and serves doubles to adapters declaring the markers too.
 - **engine (new API):** `UseCaseExecutor(builder=...)` builds the class
-  `run(type)` executes; `create_kernel` passes its factory's `build`.
+  `run(type)` executes; `Kernel.create` passes its factory's `build`.
   `run(type, factory=...)` still works and overrides it; `factory` is now
   optional, and `run` raises `TypeError` when neither is given.
 - **engine (internal):** `UseCaseExecutor` is split by its reasons to change.
@@ -3817,7 +4004,7 @@
 - **engine:** a writing use case or job run under a read-only execution is
   refused with `UndeclaredStoreWrite` before it is built, so its constructor
   no longer runs first.
-- **core:** `create_kernel` takes `agent_resolver=` and `mcp_resolver=`, bound
+- **core:** `Kernel.create` takes `agent_resolver=` and `mcp_resolver=`, bound
   on its `UseCaseExecutor` as `bind_agent_resolver` / `bind_mcp_resolver`
   bind them, so a standalone kernel serves an adapter declaring `Agent()` or
   `Mcp()` (a singleton one only with `ExecutionResolver`s).
@@ -3849,10 +4036,10 @@
   An input marker (`Input()`, `Query()`, `LoadById()`, `Load()`, `Exists()`)
   as a constructor default now fails `verify()` with the start-up refusal
   message (the composed pipeline already refused it at start-up), and every
-  build on a standalone `create_kernel`. `register(type)` raises `DependencyGraphError` for a required
+  build on a standalone `Kernel.create`. `register(type)` raises `DependencyGraphError` for a required
   parameter that names nothing the container serves (`X: p: tuple[str, ...]
   names nothing the container can serve`), which failed the first build with
-  a `TypeError`; `create_kernel` and `bootstrap_app` thus fail at start-up
+  a `TypeError`; `Kernel.create` and `bootstrap_app` thus fail at start-up
   with a `BootstrapError` wrapping it. `verify()` checks the registered
   classes only (a class merely built before it is no longer verified): the
   graph refuses a missing binding, a main repository's capability included,
@@ -3870,30 +4057,30 @@
   and `loom.core.di.graph.BINDING_REFUSALS` (the missing-binding and cycle
   refusals). **Migration:** match the new error text, and replace
   `DepToken` with the key itself.
-- **core:** `create_kernel` builds one `UseCaseExecutor`, not a throwaway one
+- **core:** `Kernel.create` builds one `UseCaseExecutor`, not a throwaway one
   first, and validates its container once, with the kernel's keys bound: an
   `APPLICATION` provider resolving `UseCaseExecutor` while it validates gets
   the one the kernel serves, and resolving `ApplicationInvoker` or
   `UseCaseRegistry` gets the kernel's own instead of failing as unbound.
 - **deprecation:** `loom.core.bootstrap.bootstrap_app` warns with a
   `DeprecationWarning`; compose the application with
-  `loom.composition.create_app`, or build a kernel with `create_kernel`, which
+  `loom.composition.create_app`, or build a kernel with `Kernel.create`, which
   is not deprecated. Its result is unchanged. Like any `DeprecationWarning`
   it is hidden under Python's default filters outside `__main__` and shown by
   test runners. **Migration:** `bootstrap_app(config, use_cases=...,
-  modules=...)` → `create_kernel(config=config, use_cases=...,
+  modules=...)` → `Kernel.create(config=config, use_cases=...,
   modules=...)` for a bare kernel, or `create_app(...)` for an application.
 - **deprecation:** `UseCaseFactory(container)` over a container still on the
   default reading (`LoomContainer()`) warns with a `DeprecationWarning` and
   adopts the use-case reading and the execution kinds once
   (`loom.core.use_case.kinds.declare_kinds`), so `RepoFor[Model]`, a use
   case's main repository and a constructor `Caller()` are injected as on
-  `create_kernel`'s container; before, a constructor `Caller()` received the
+  `Kernel.create`'s container; before, a constructor `Caller()` received the
   marker object itself. The deprecated `bootstrap_app` builds the same
   container. Over a container that reads another way it
   raises `ValueError`; over a sealed bare container, `ContainerSealed`.
   **Migration:** `UseCaseFactory(LoomContainer())` →
-  `create_kernel(config=..., use_cases=[...], modules=[...]).factory`, or
+  `Kernel.create(config=..., use_cases=[...], modules=[...]).factory`, or
   the application's factory from `loom.composition.create_app`.
 - **cache:** a deployment that binds its own `RepositoryDecorator` without a
   `cache:` section now logs `CacheDecoratorAlreadyRegistered` naming it, as

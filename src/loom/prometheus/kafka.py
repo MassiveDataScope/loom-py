@@ -21,7 +21,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope
-from loom.prometheus._instruments import cached_instruments, counter_spec, histogram_spec
+from loom.prometheus._instruments import counter_spec, histogram_spec, instrument_cache
 
 if TYPE_CHECKING:
     from prometheus_client import CollectorRegistry
@@ -87,7 +87,7 @@ class KafkaPrometheusMetrics:
     """
 
     def __init__(self, registry: CollectorRegistry | None = None) -> None:
-        instruments = cached_instruments(registry, _INSTRUMENTS)
+        instruments = instrument_cache.for_registry(registry, _INSTRUMENTS)
         self._produced_total = instruments[_PRODUCED_TOTAL]
         self._consumed_total = instruments[_CONSUMED_TOTAL]
         self._encode_duration = instruments[_ENCODE_DURATION]

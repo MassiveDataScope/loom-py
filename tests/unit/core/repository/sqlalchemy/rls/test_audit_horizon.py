@@ -8,59 +8,54 @@ import pytest
 
 from loom.core.stores.event import StoresKey
 from loom.stores.sqlalchemy.event import SqlalchemyEvent
-from loom.stores.sqlalchemy.rls.audit_verify import AuditState, audit_findings
+from loom.stores.sqlalchemy.rls.audit_verify import AuditState
+from loom.testing import make
 from tests.helpers.persistence import CheckStoreAt
 
 
 class TestAuditHorizon:
     @pytest.mark.parametrize(
-        ("covered", "check", "expected"),
+        ("covered", "findings"),
         [
-            (0, "audit.partition", "a partition for this month"),
-            (1, "audit.partition", "a partition for next month"),
-            (2, "audit.horizon", "at least 3 months of partitions"),
+            (0, [("audit.partition", "a partition for this month", "none")]),
+            (1, [("audit.partition", "a partition for next month", "none")]),
+            (2, [("audit.horizon", "at least 3 months of partitions", "2 months")]),
+            (3, []),
         ],
+        ids=["current-month-missing", "next-month-missing", "short-horizon", "enough-months"],
     )
-    def test_verify_reports_a_short_horizon(self, covered: int, check: str, expected: str) -> None:
-        state = AuditState(
-            supported=True, relations=frozenset({"audit_log"}), months_covered=covered
+    def test_verifies_the_horizon(self, covered: int, findings: list[tuple[str, str, str]]) -> None:
+        state = make(
+            AuditState,
+            is_supported=True,
+            relations=frozenset({"audit_log"}),
+            months_covered=covered,
         )
 
-        findings = audit_findings(state, {})
-
-        assert [(f.check, f.expected) for f in findings] == [(check, expected)]
-
-    def test_verify_accepts_three_months_or_more(self) -> None:
-        state = AuditState(supported=True, relations=frozenset({"audit_log"}), months_covered=3)
-
-        assert audit_findings(state, {}) == []
+        assert [(f.check, f.expected, f.actual) for f in state.findings({})] == findings
 
     @pytest.mark.parametrize(
-        ("covered", "level", "event"),
+        ("covered", "records"),
         [
-            (0, logging.ERROR, SqlalchemyEvent.AUDIT_PARTITION_MISSING),
-            (2, logging.WARNING, SqlalchemyEvent.AUDIT_PARTITIONS_NEARLY_EXHAUSTED),
+            (0, [(logging.ERROR, SqlalchemyEvent.AUDIT_PARTITION_MISSING, "default")]),
+            (2, [(logging.WARNING, SqlalchemyEvent.AUDIT_PARTITIONS_NEARLY_EXHAUSTED, "default")]),
+            (None, []),
+            (3, []),
+            (13, []),
         ],
+        ids=["current-month-missing", "short-horizon", "absent", "minimum", "margin"],
     )
-    def test_startup_logs_a_short_horizon(
+    def test_startup_logs_the_horizon(
         self,
         caplog: pytest.LogCaptureFixture,
-        covered: int,
-        level: int,
-        event: SqlalchemyEvent,
+        covered: int | None,
+        records: list[tuple[int, SqlalchemyEvent, str]],
         check_store: CheckStoreAt,
     ) -> None:
         with caplog.at_level(logging.WARNING):
             check_store().warn_audit_horizon(covered)
 
-        assert [(record.levelno, record.msg) for record in caplog.records] == [(level, event)]
-        assert caplog.records[0].__dict__[StoresKey.STORE] == "default"
-
-    @pytest.mark.parametrize("covered", [None, 3, 13])
-    def test_startup_is_silent_without_a_log_or_with_margin(
-        self, caplog: pytest.LogCaptureFixture, covered: int | None, check_store: CheckStoreAt
-    ) -> None:
-        with caplog.at_level(logging.WARNING):
-            check_store().warn_audit_horizon(covered)
-
-        assert caplog.records == []
+        assert [
+            (record.levelno, record.msg, record.__dict__[StoresKey.STORE])
+            for record in caplog.records
+        ] == records

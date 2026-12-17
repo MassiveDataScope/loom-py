@@ -5,7 +5,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from loom.connections.aws import SecretsManagerResolver, SsmResolver
-from loom.core.config import ConfigResolver, default_resolvers, merge_resolvers
+from loom.core.config import ConfigResolver
+from loom.core.config.resolver import default_resolvers, merge_resolvers
 
 
 def built_in_resolvers() -> tuple[ConfigResolver, ...]:

@@ -36,8 +36,6 @@ from tests.integration.rls.conftest import (
     StreamedResults,
     Trees,
     application_for,
-    execute,
-    scalar,
     upgraded_trees,
 )
 
@@ -185,14 +183,14 @@ class TestMigrations:
         assert "loom_guard" not in source
 
         registered = "SELECT count(*) FROM loom_guard_notes_auto.scoped_table"
-        assert await scalar(database.superuser, registered) == 3
+        assert await database.superuser_user.scalar(registered) == 3
         version_tables = (
             "SELECT count(*) FROM pg_tables WHERE schemaname = 'notes_auto' "
             "AND tablename IN ('alembic_version', 'alembic_version_data')"
         )
         tables = "SELECT string_agg(tablename, ',') FROM pg_tables WHERE schemaname = 'notes_auto'"
-        assert await scalar(database.superuser, version_tables) == 2, await scalar(
-            database.superuser, tables
+        assert await database.superuser_user.scalar(version_tables) == 2, (
+            await database.superuser_user.scalar(tables)
         )
         bypass_privileges = (
             "SELECT string_agg(a.privilege_type, ',' ORDER BY a.privilege_type) "
@@ -201,8 +199,8 @@ class TestMigrations:
             "WHERE n.nspname = 'notes_auto' AND c.relname = 'alembic_version' "
             "AND r.rolname = 'notes_auto_ops'"
         )
-        assert await scalar(database.superuser, bypass_privileges) == "SELECT"
-        assert await scalar(database.read, "SELECT count(*) FROM notes_auto.notes") == 0
+        assert await database.superuser_user.scalar(bypass_privileges) == "SELECT"
+        assert await database.read_user.scalar("SELECT count(*) FROM notes_auto.notes") == 0
 
     async def test_two_concurrent_upgrades_serialize_and_the_second_does_nothing(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -222,9 +220,9 @@ class TestMigrations:
         )
 
         registered = "SELECT count(*) FROM loom_guard_notes_twice.scoped_table"
-        assert await scalar(database.superuser, registered) == 3
+        assert await database.superuser_user.scalar(registered) == 3
         versions = "SELECT count(*) FROM notes_twice.alembic_version"
-        assert await scalar(database.superuser, versions) == 1
+        assert await database.superuser_user.scalar(versions) == 1
 
     async def test_upgrading_one_schema_does_not_block_another(
         self, scoped_database: BootstrapFactory, tmp_path: Path, admin_connection: Any
@@ -238,7 +236,9 @@ class TestMigrations:
         trees = await asyncio.wait_for(upgraded_trees(sites_database, sites, tmp_path), timeout=60)
 
         registered = "SELECT count(*) FROM loom_guard_sites.scoped_table"
-        assert await scalar(sites_database.superuser, registered) == len(trees.application.scoped)
+        assert await sites_database.superuser_user.scalar(registered) == len(
+            trees.application.scoped
+        )
 
     async def test_a_data_revision_in_the_structural_tree_is_rejected(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -288,8 +288,7 @@ class TestMigrations:
     ) -> None:
         database = await scoped_database("notes_data")
         trees = await upgraded_trees(database, notes, tmp_path, schema="notes_data")
-        await execute(
-            database.bypass,
+        await database.bypass_user.execute(
             "INSERT INTO notes_data.notes (owner_id, editor, body) "
             "VALUES ('u1', 'e', 'a'), ('u2', 'e', 'b')",
         )
@@ -299,9 +298,9 @@ class TestMigrations:
         await asyncio.to_thread(command.upgrade, config, "head")
 
         reviewed = "SELECT count(*) FROM notes_data.notes WHERE body = 'notes_data_ops'"
-        assert await scalar(database.bypass, reviewed) == 2
+        assert await database.bypass_user.scalar(reviewed) == 2
         versions = "SELECT version_num FROM notes_data.alembic_version_data"
-        assert await scalar(database.superuser, versions) == "d0001"
+        assert await database.superuser_user.scalar(versions) == "d0001"
 
     async def test_the_stores_connect_args_reach_the_migration_engine(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -315,8 +314,7 @@ class TestMigrations:
                 trees.application.database, connect_args=RedactedMap(server_settings)
             ),
         )
-        await execute(
-            database.bypass,
+        await database.bypass_user.execute(
             "INSERT INTO notes_options.notes (owner_id, editor, body) VALUES ('u1', 'e', 'a')",
         )
         trees.write_revision(
@@ -328,7 +326,7 @@ class TestMigrations:
         await asyncio.to_thread(command.upgrade, trees.config(trees.data, database.bypass), "head")
 
         recorded = "SELECT string_agg(body, ',') FROM notes_options.notes"
-        assert await scalar(database.bypass, recorded) == _MIGRATION_APPLICATION_NAME
+        assert await database.bypass_user.scalar(recorded) == _MIGRATION_APPLICATION_NAME
 
     async def test_a_structural_revision_in_the_data_tree_is_rejected(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -353,18 +351,19 @@ class TestMigrations:
 
         await asyncio.to_thread(trees.application.check, config)
 
-        await execute(database.superuser, "ALTER TABLE notes_check.notes DROP COLUMN body")
+        await database.superuser_user.execute("ALTER TABLE notes_check.notes DROP COLUMN body")
         with pytest.raises(ConfigError, match="body"):
             await asyncio.to_thread(trees.application.check, config)
 
-        await execute(
-            database.superuser,
+        await database.superuser_user.execute(
             "ALTER TABLE notes_check.notes ADD COLUMN body text NOT NULL DEFAULT ''",
             "ALTER TABLE notes_check.notes ALTER COLUMN body DROP DEFAULT",
         )
         registry = "loom_guard_notes_check.scoped_table"
         extra = "'notes_check.alembic_version'::regclass"
-        await execute(database.superuser, f"INSERT INTO {registry} VALUES ({extra}, '[]', '{{}}')")
+        await database.superuser_user.execute(
+            f"INSERT INTO {registry} VALUES ({extra}, '[]', '{{}}')"
+        )
         extra_only = r"missing \[\], unexpected \['alembic_version'\]"
         with pytest.raises(ConfigError, match=extra_only):
             await asyncio.to_thread(trees.application.check, config)
@@ -372,15 +371,13 @@ class TestMigrations:
         with streamed_results(), pytest.raises(ConfigError, match=extra_only):
             await asyncio.to_thread(trees.application.check, config)
 
-        await execute(
-            database.superuser,
+        await database.superuser_user.execute(
             f"DELETE FROM {registry} WHERE rel IN ({extra}, 'notes_check.note_events'::regclass)",
         )
         with pytest.raises(ConfigError, match="registry.*note_events"):
             await asyncio.to_thread(trees.application.check, config)
 
-        await execute(
-            database.superuser,
+        await database.superuser_user.execute(
             "DROP EVENT TRIGGER loom_guard_notes_check_ddl",
             "DROP EVENT TRIGGER loom_guard_notes_check_drop",
         )
@@ -388,12 +385,11 @@ class TestMigrations:
     async def test_verify_is_clean_after_an_upgrade(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        from loom.stores.sqlalchemy.rls import verify
 
         database = await scoped_database("notes_verified")
         trees = await upgraded_trees(database, notes, tmp_path, schema="notes_verified")
 
-        report = await verify(database.superuser, trees.application)
+        report = await trees.application.verify(database.superuser)
 
         assert report.ok, report.findings
 
@@ -416,7 +412,7 @@ class TestMigrations:
             "WHERE n.nspname = 'notes_failed' AND c.relname = 'alembic_version' "
             "AND r.rolname = 'notes_failed_ops'"
         )
-        assert await scalar(database.superuser, privileges) == "SELECT"
+        assert await database.superuser_user.scalar(privileges) == "SELECT"
 
     async def test_check_does_not_write_to_the_database(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -430,7 +426,7 @@ class TestMigrations:
             await asyncio.to_thread(application.check, config)
 
         tables = "SELECT count(*) FROM pg_tables WHERE schemaname = 'notes_readonly'"
-        assert await scalar(database.superuser, tables) == 0
+        assert await database.superuser_user.scalar(tables) == 0
 
     async def test_a_structural_run_keeps_its_statement_order(
         self,
@@ -524,8 +520,7 @@ class TestMigrations:
     ) -> None:
         database = await scoped_database("notes_x_config")
         trees = await upgraded_trees(database, notes, tmp_path, schema="notes_x_config")
-        await execute(
-            database.bypass,
+        await database.bypass_user.execute(
             "INSERT INTO notes_x_config.notes (owner_id, editor, body) VALUES ('u1', 'e', 'a')",
         )
         trees.write_revision(
@@ -544,15 +539,14 @@ class TestMigrations:
         await asyncio.to_thread(command.upgrade, config, "head")
 
         recorded = "SELECT string_agg(body, ',') FROM notes_x_config.notes"
-        assert await scalar(database.bypass, recorded) == "first"
+        assert await database.bypass_user.scalar(recorded) == "first"
 
     async def test_a_shadowing_assertion_in_the_application_schema_never_closes_a_revision(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
         database = await scoped_database("notes_shadow")
         trees = await upgraded_trees(database, notes, tmp_path, schema="notes_shadow")
-        await execute(
-            database.superuser,
+        await database.superuser_user.execute(
             "ALTER EVENT TRIGGER loom_guard_notes_shadow_ddl DISABLE",
             "SET ROLE notes_shadow_owner",
             "CREATE FUNCTION notes_shadow.assert_scoped_schema() RETURNS void "
@@ -567,8 +561,7 @@ class TestMigrations:
             with pytest.raises(DBAPIError, match="collide"):
                 await asyncio.to_thread(command.upgrade, config, "head")
         finally:
-            await execute(
-                database.superuser,
+            await database.superuser_user.execute(
                 "DROP EVENT TRIGGER loom_guard_notes_shadow_ddl",
                 "DROP EVENT TRIGGER loom_guard_notes_shadow_drop",
             )
@@ -601,7 +594,6 @@ class TestMigrations:
     async def test_a_partitioned_table_takes_partitions_from_a_revision_and_checks_clean(
         self, scoped_database: BootstrapFactory, tmp_path: Path
     ) -> None:
-        from loom.stores.sqlalchemy.rls import verify
 
         database = await scoped_database("notes_parts")
         trees = await upgraded_trees(database, notes, tmp_path, schema="notes_parts")
@@ -623,15 +615,15 @@ class TestMigrations:
             "JOIN loom_guard_notes_parts.scoped_table t ON t.rel = c.oid "
             "WHERE i.inhparent = 'notes_parts.note_events'::regclass"
         )
-        assert await scalar(database.superuser, partitions) == (
+        assert await database.superuser_user.scalar(partitions) == (
             "note_events_p202601,note_events_p202602,note_events_p202603"
         )
         await asyncio.to_thread(trees.application.check, config)
-        report = await verify(database.superuser, trees.application)
+        report = await trees.application.verify(database.superuser)
         assert report.ok, report.findings
 
         await asyncio.to_thread(command.downgrade, config, down)
-        assert await scalar(database.superuser, partitions) is None
+        assert await database.superuser_user.scalar(partitions) is None
         await asyncio.to_thread(command.upgrade, config, "head")
         await asyncio.to_thread(command.downgrade, config, "base")
 
@@ -639,9 +631,11 @@ class TestMigrations:
             "SELECT string_agg(tablename, ',' ORDER BY tablename) FROM pg_tables "
             "WHERE schemaname = 'notes_parts'"
         )
-        assert await scalar(database.superuser, tables) == "alembic_version,alembic_version_data"
+        assert (
+            await database.superuser_user.scalar(tables) == "alembic_version,alembic_version_data"
+        )
         registered = "SELECT count(*) FROM loom_guard_notes_parts.scoped_table"
-        assert await scalar(database.superuser, registered) == 0
+        assert await database.superuser_user.scalar(registered) == 0
 
     async def test_a_revision_audits_the_tables_it_creates_before_it_commits(
         self, scoped_database: BootstrapFactory, tmp_path: Path
@@ -664,13 +658,13 @@ class TestMigrations:
             "SELECT string_agg(c.relname, ',' ORDER BY c.relname) "
             "FROM loom_guard_books_revision.audited_table a JOIN pg_class c ON c.oid = a.rel"
         )
-        assert await scalar(database.superuser, audited) == "accounts,memos"
+        assert await database.superuser_user.scalar(audited) == "accounts,memos"
         triggers = (
             "SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
             "JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname = 'books_revision' AND t.tgname = 'loom_audit_record'"
         )
-        assert await scalar(database.superuser, triggers) == 2
+        assert await database.superuser_user.scalar(triggers) == 2
 
 
 class TestRostersUpgrade:
@@ -680,7 +674,7 @@ class TestRostersUpgrade:
         database, _ = rosters_upgraded
         registered = "SELECT count(*) FROM loom_guard_rosters_auto.scoped_table"
 
-        assert await scalar(database.superuser, registered) == 2
+        assert await database.superuser_user.scalar(registered) == 2
 
     async def test_the_upgrade_creates_the_constraints_under_their_convention_names(
         self, rosters_upgraded: tuple[ScopedDatabase, Trees]
@@ -691,7 +685,7 @@ class TestRostersUpgrade:
             "WHERE conrelid IN ('rosters_auto.rosters'::regclass, 'rosters_auto.seats'::regclass)"
         )
 
-        assert await scalar(database.superuser, constraints) == (
+        assert await database.superuser_user.scalar(constraints) == (
             "ck_seats_status_code,fk_seats_tenant_id_roster_id,pk_rosters,pk_seats,uq_rosters_tenant_id_code"
         )
 
@@ -705,7 +699,7 @@ class TestRostersUpgrade:
             "FROM pg_index WHERE indrelid = 'rosters_auto.seats'::regclass AND indpred IS NOT NULL"
         )
 
-        assert await scalar(database.superuser, partials) == (
+        assert await database.superuser_user.scalar(partials) == (
             "rosters_auto.ix_seats_active f (status_code = 'active'::text),"
             "rosters_auto.uq_seats_owner t is_owner"
         )

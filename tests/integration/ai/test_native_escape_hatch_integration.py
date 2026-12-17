@@ -25,7 +25,7 @@ from loom.ai.errors import AgentRunError, AgentRunErrorCode
 from loom.ai.execution import AgentHost
 from loom.ai.execution._handle import AgentMarkerResolver
 from loom.composition._ai import AgentDepsFactory
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.execution import ExecutionScope
 from loom.core.identity import ANONYMOUS, Identity
 from loom.core.stores.sql.service import NullSqlQueryService
@@ -53,7 +53,7 @@ def _as_handle(handle: object) -> AgentHandle[Any]:
 
 
 async def _runtime_and_model() -> tuple[AgentHost, ScriptedToolModel]:
-    kernel = create_kernel(config=object(), use_cases=[WhoAmIUseCase])
+    kernel = Kernel.create(config=object(), use_cases=[WhoAmIUseCase])
     model = ScriptedToolModel(calls=(("usecase_whoami", {}),))
     provider = PydanticAIEnginePlugin(model_resolver=lambda target: model.as_model())
     plan = scripted_plan(_AGENT_NAME, capabilities=(whoami_capability(),))

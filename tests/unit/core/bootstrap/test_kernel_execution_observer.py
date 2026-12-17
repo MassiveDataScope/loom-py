@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.engine.events import EventKind, ExecutionEvent
 from loom.core.engine.execution_observer import ExecutionObserver
 from loom.core.engine.executor import UseCaseExecutor
@@ -22,12 +22,12 @@ class _SimpleUseCase(UseCase[Any, None]):
 
 class TestKernelCarriesExecutionObserver:
     def test_metrics_none_by_default(self) -> None:
-        result = create_kernel(config=object(), use_cases=[_SimpleUseCase])
+        result = Kernel.create(config=object(), use_cases=[_SimpleUseCase])
         assert result.execution_observer is None
 
     def test_metrics_stored_when_provided(self) -> None:
         adapter = MagicMock(spec=ExecutionObserver)
-        result = create_kernel(
+        result = Kernel.create(
             config=object(),
             use_cases=[_SimpleUseCase],
             execution_observer=adapter,
@@ -64,7 +64,7 @@ class TestHttpRuntimeWiresExecutionObserver:
         from loom.http.fastapi.runtime import CompiledApi
         from loom.rest.selection import RouteSources
 
-        kernel = create_kernel(config=object(), use_cases=[_SimpleUseCase])
+        kernel = Kernel.create(config=object(), use_cases=[_SimpleUseCase])
         shared_executor = kernel.container.resolve(UseCaseExecutor)
 
         routes = RouteSources.from_interfaces(python=[observer_interface]).select_routes()

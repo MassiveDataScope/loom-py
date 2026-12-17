@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from loom.core.bootstrap import create_kernel
+from loom.core.bootstrap import Kernel
 from loom.core.execution import ExecutionRequired, ExecutionScope
 from loom.core.identity import Identity
 from loom.core.use_case.kinds import AGENT, CALLER
@@ -18,7 +18,7 @@ _ACME = Identity(subject="acme-alice", mechanism="test")
 
 class TestSharedKernelKinds:
     def test_the_kernel_executor_uses_the_container_kinds_with_the_caller_bound(self) -> None:
-        kernel = create_kernel(config=AcmeConfig(), use_cases=[AcmePing])
+        kernel = Kernel.create(config=AcmeConfig(), use_cases=[AcmePing])
         kinds = kernel.container.kinds
 
         assert kernel.executor._kinds is kinds  # noqa: SLF001 - the shared registry is the contract

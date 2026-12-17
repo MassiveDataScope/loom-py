@@ -85,11 +85,8 @@ class TestSealedKinds:
     def test_each_change_raises_saying_how_to_fix_it(
         self, sealed: LoomContainer, name: str
     ) -> None:
-        with pytest.raises(ContainerSealed) as caught:
+        with pytest.raises(ContainerSealed, match=r"the container is sealed.*to Kernel\.create,"):
             _KIND_CHANGES[name](sealed.kinds)
-
-        assert "the container is sealed" in str(caught.value)
-        assert "before the container is sealed" in str(caught.value)
 
     @pytest.mark.parametrize("name", list(_KIND_CHANGES), ids=list(_KIND_CHANGES))
     def test_a_refused_change_changes_nothing(self, sealed: LoomContainer, name: str) -> None:

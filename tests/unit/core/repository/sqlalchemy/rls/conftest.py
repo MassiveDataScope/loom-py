@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import cast
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from loom.stores.sqlalchemy.rls.guard_manifest import (
     CATALOG_CHECKS,
@@ -13,7 +15,12 @@ from loom.stores.sqlalchemy.rls.guard_manifest import (
     GuardRevisions,
     catalog_digest,
 )
-from loom.stores.sqlalchemy.rls.integrity import GuardCatalog, GuardObject
+from loom.stores.sqlalchemy.rls.integrity import (
+    AUDIT_SUPPORTED,
+    AuditLog,
+    GuardCatalog,
+    GuardObject,
+)
 from loom.testing import make
 
 
@@ -58,3 +65,19 @@ def function_problems() -> Callable[..., set[str]]:
         return {problem.check for problem in catalog.problems(owner="o", revisions=revisions)}
 
     return review
+
+
+class SupportedGuardConnection:
+    async def execute(
+        self, statement: object, parameters: dict[str, str]
+    ) -> SupportedGuardConnection:
+        assert (str(statement), parameters) == (AUDIT_SUPPORTED, {"guard": "g"})
+        return self
+
+    def scalar(self) -> bool:
+        return True
+
+
+@pytest.fixture
+def unnamed_audit_log() -> AuditLog:
+    return AuditLog.on(cast(AsyncConnection, SupportedGuardConnection()))

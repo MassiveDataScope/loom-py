@@ -116,10 +116,9 @@ class AwsClientConfig(ConnectionSettings, frozen=True, kw_only=True, forbid_unkn
         """
         from loom.core.config.errors import ConfigError
         from loom.core.config.keys import ConfigSection
-        from loom.core.config.retired import reject_retired_keys
 
-        reject_retired_keys(aws, ConfigSection.AWS, AwsClientConfig)
-        reject_retired_keys(own, path, cls)
+        AwsClientConfig.reject_retired(aws, ConfigSection.AWS)
+        cls.reject_retired(own, path)
         unknown = sorted(set(aws) - set(AwsClientConfig.__struct_encode_fields__))
         if unknown:
             raise ConfigError(

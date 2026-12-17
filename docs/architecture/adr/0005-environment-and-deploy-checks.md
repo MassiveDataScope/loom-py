@@ -44,23 +44,23 @@ variable (`LOOM_CONFIG_DIR`, `LOOM_STORAGE_CONFIG_PATH`, `LOOM_ETL_CONFIG`,
 
 - `Environment(StrEnum)`: `production`, `staging`, `development`, `test`.
   `is_deployed` is true for production and staging.
-- `resolve_environment(explicit=None)`: the explicit argument, else `LOOM_ENV`,
+- `Environment.resolve(explicit=None)`: the explicit argument, else `LOOM_ENV`,
   else `production`. An unknown value, an empty `LOOM_ENV` included, raises
   `ConfigError` naming the valid values. It never falls back.
-  `parse_environment(raw, source=...)` applies the same rules to a value that
+  `Environment.parse(raw, source=...)` applies the same rules to a value that
   names an environment without selecting the running one.
 - Every entry point resolves it once and passes it on: to the logger, to the
-  deploy checks, and into the container (`create_kernel` registers it at
+  deploy checks, and into the container (`Kernel.create` registers it at
   `APPLICATION` scope with the configuration, before the modules run). The
   entry points are REST and Celery `create_app`, `bootstrap_worker`,
   `ETLRunner`, `StreamingRunner` and the Prefect flows. The public factories
-  (`create_kernel`, `ObservabilityRuntime.from_config`,
+  (`Kernel.create`, `ObservabilityRuntime.from_config`,
   `configure_logging*`) take `environment=None` and resolve it the same way.
   No module holds it in a global.
 - Prefect: the flow parameter `env` and the keys of `environments` are
   `Environment` values; an unknown key or value fails. A run resolves the
   process environment (`LOOM_ENV`, else production) and `env` only confirms
-  it (`confirm_environment`): a run whose `env` differs fails before anything
+  it (`Environment.confirm`): a run whose `env` differs fails before anything
   runs, so a run parameter cannot turn a production worker into a
   development one. `deploy_flow` and `discover_and_deploy_etls` resolve `env`
   like the factories, pick `environments.<env>`, and record the environment
@@ -126,7 +126,7 @@ Within any file, its own values win over its `includes`.
   `load_kafka_settings`. A per-flow Prefect YAML defines a flow, not the
   process's application configuration, and is read without overrides.
   `ConfigContext.from_yaml` is the raw loader and applies none.
-  `create_kernel` loads no configuration, so it takes only `environment=`.
+  `Kernel.create` loads no configuration, so it takes only `environment=`.
 - `LOOM__*` variables are built on OmegaConf: they become a dotlist
   (`OmegaConf.from_dotlist`) merged as the last layer. A double underscore
   separates levels, as in ASP.NET Core and pydantic-settings. Each level

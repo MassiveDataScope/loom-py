@@ -1,10 +1,10 @@
-"""The elevation sink the composition builds, over one SQLAlchemy store, and a product."""
+"""The elevation sink the composition builds, over one SQLAlchemy store, and a policy."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from loom.core.authz import Permission, RoleCatalog
+from loom.core.authz import AuthzPolicy, Permission, RoleCatalog
 from loom.core.model.privilege import READ_WRITE
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
 from loom.core.stores.elevation import ScopedElevationSink
@@ -15,8 +15,8 @@ MANAGE = Permission("members.manage")
 
 
 @dataclass
-class Product:
-    """An authorization product whose ``members.manage`` elevates ``editor``."""
+class EditorPolicy:
+    """An authorization policy whose ``members.manage`` elevates ``editor``."""
 
     catalog: RoleCatalog
     elevations: dict[str, Permission] = field(default_factory=lambda: {"editor": MANAGE})
@@ -40,6 +40,8 @@ def declaring(manager: SessionManager, *elevable: str) -> SQLAlchemyStoreElevati
     return _Declaring(manager, elevable)
 
 
-def sink_for(manager: SessionManager, *elevable: str) -> ScopedElevationSink:
+def sink_for(
+    manager: SessionManager, *elevable: str, policy: AuthzPolicy | None = None
+) -> ScopedElevationSink:
     """The sink of an application whose one store is ``manager``'s, declaring ``elevable``."""
-    return ScopedElevationSink({manager.store: declaring(manager, *elevable)})
+    return ScopedElevationSink({manager.store: declaring(manager, *elevable)}, policy)

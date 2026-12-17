@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import msgspec
 
-from loom.core.environment import Environment, confirm_environment, loom_variable
+from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.errors import InvalidValue
 from loom.core.log_names import LogField
@@ -109,7 +109,7 @@ class BackfillBody:
         """Execute the chunk windows followed by the finalize pass."""
         flow_run_id = prefect_flow_run_id()
         anchor = prefect_run_anchor()
-        environment = confirm_environment(kwargs.pop("env", None), source=ENV_SOURCE)
+        environment = Environment.confirm(kwargs.pop("env", None), source=ENV_SOURCE)
         start_from = _resolve_start_from(kwargs.pop("start_from", None), anchor)
         params = resolve_run_params(kwargs, self.params_type, anchor=anchor)
         record_run_params({**msgspec.structs.asdict(params), "start_from": start_from})
@@ -119,7 +119,9 @@ class BackfillBody:
         windows = _chunk_windows(window_start, window_end, self.chunk, start_from)
         installed = InstalledEntryPoints.read()
 
-        actual_path = loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
+        actual_path = (
+            process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or self.storage_config_path
+        )
         run_id_base = f"{self.identity.key}-{uuid4().hex[:8]}"
         for index, (chunk_start, chunk_end) in enumerate(windows, start=1):
             chunk_params = msgspec.structs.replace(

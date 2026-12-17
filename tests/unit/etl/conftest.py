@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Generator
 from datetime import date
 from pathlib import Path
@@ -23,6 +24,8 @@ from tests.unit.etl.engine_doubles import (
 
 if TYPE_CHECKING:
     from pyspark.sql import SparkSession
+
+    from tests.unit.etl.test_config_loader import ConfigFiles
 
 
 @pytest.fixture
@@ -127,3 +130,17 @@ def runner_yaml(tmp_path: Path, lake_storage: dict[str, object], check: FailingC
     path = tmp_path / "etl.yaml"
     path.write_text(yaml.safe_dump(document), encoding="utf-8")
     return str(path)
+
+
+@pytest.fixture
+def split_tree(tmp_path: Path) -> Path:
+    root = tmp_path / "split"
+    shutil.copytree(Path(__file__).resolve().parents[2] / "fixtures/config/split_storage", root)
+    return root
+
+
+@pytest.fixture
+def files(tmp_path: Path) -> ConfigFiles:
+    from tests.unit.etl.test_config_loader import ConfigFiles
+
+    return ConfigFiles(tmp_path)

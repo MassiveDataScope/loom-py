@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 
 import pytest
 
 from loom.core.authz import Permission, Role, RoleCatalog
-from loom.core.authz.product import clear_authz_product, register_authz_product
 from loom.core.config import ConfigError
 from loom.core.model.privilege import READ_WRITE
 from loom.core.model.scoped import ScopeColumn, ScopedTable, ScopedTables
@@ -19,9 +18,9 @@ from loom.core.stores.elevation import (
     ElevableScopeInSeveralStores,
     ElevationErrorCode,
     ScopedElevationSink,
-    validate_elevations,
 )
-from tests.helpers.elevation import MANAGE, Product
+from loom.testing import make
+from tests.helpers.elevation import MANAGE, EditorPolicy
 from tests.helpers.issue_catalogue import IssueCall, check_renders, issue_calls
 
 pytestmark = pytest.mark.timeout(10)
@@ -38,16 +37,11 @@ def _store(*columns: ScopeColumn, table: str = "rows") -> ScopedTables:
     return ScopedTables((ScopedTable(None, table, (HOLDER, *columns), READ_WRITE),))
 
 
-@pytest.fixture(autouse=True)
-def _no_product() -> Iterator[None]:
-    clear_authz_product()
-    yield
-    clear_authz_product()
-
-
 class TestValidateElevations:
-    def test_an_elevable_scope_named_by_the_product_is_accepted(self) -> None:
-        validate_elevations(Product(CATALOG), {DEFAULT_STORE: _store(), AUDIT: _store(EDITOR)})
+    def test_an_elevable_scope_named_by_the_policy_is_accepted(self) -> None:
+        ScopedElevationSink.validate_elevations(
+            make(EditorPolicy, catalog=CATALOG), {DEFAULT_STORE: _store(), AUDIT: _store(EDITOR)}
+        )
 
     @pytest.mark.parametrize(
         ("elevations", "message"),
@@ -57,28 +51,30 @@ class TestValidateElevations:
         ],
         ids=["unknown", "not-elevable"],
     )
-    def test_a_scope_the_product_cannot_elevate_is_refused(
+    def test_a_scope_the_policy_cannot_elevate_is_refused(
         self, elevations: dict[str, Permission], message: str
     ) -> None:
-        product = Product(CATALOG, elevations)
+        policy = make(EditorPolicy, catalog=CATALOG, elevations=elevations)
         stores = {DEFAULT_STORE: _store(EDITOR)}
 
         with pytest.raises(ConfigError, match=message):
-            validate_elevations(product, stores)
+            ScopedElevationSink.validate_elevations(policy, stores)
 
     def test_an_elevated_scope_declared_by_two_stores_is_refused(self) -> None:
-        product = Product(CATALOG)
+        policy = make(EditorPolicy, catalog=CATALOG)
         stores = {DEFAULT_STORE: _store(EDITOR), AUDIT: _store(EDITOR_NOT_ELEVABLE, table="e")}
 
         with pytest.raises(ElevableScopeInSeveralStores) as refused:
-            validate_elevations(product, stores)
+            ScopedElevationSink.validate_elevations(policy, stores)
 
         assert refused.value.issue.code is ElevationErrorCode.ELEVABLE_SCOPE_IN_SEVERAL_STORES
+        assert refused.value.issue.component == "AuthzPolicy.elevations"
         assert "stores audit, default all declare it" in str(refused.value)
 
     def test_a_shared_scope_that_is_never_elevated_is_allowed(self) -> None:
-        validate_elevations(
-            Product(CATALOG), {DEFAULT_STORE: _store(EDITOR), AUDIT: _store(table="e")}
+        ScopedElevationSink.validate_elevations(
+            make(EditorPolicy, catalog=CATALOG),
+            {DEFAULT_STORE: _store(EDITOR), AUDIT: _store(table="e")},
         )
 
 
@@ -139,7 +135,7 @@ async def _done() -> None:
 
 
 def _sink(default: _Store, audit: _Store) -> ScopedElevationSink:
-    return ScopedElevationSink({DEFAULT_STORE: default, AUDIT: audit})
+    return ScopedElevationSink({DEFAULT_STORE: default, AUDIT: audit}, None)
 
 
 class TestScopedElevationSink:
@@ -205,15 +201,15 @@ class TestScopedElevationSink:
 
         assert [inspect.getcoroutinestate(step) for step in default.made] == [inspect.CORO_CLOSED]
 
-    def test_an_elevable_scope_of_two_stores_is_refused_without_a_product(self) -> None:
+    def test_an_elevable_scope_of_two_stores_is_refused_without_a_policy(self) -> None:
         default, audit = _Store(_store(EDITOR)), _Store(_store(EDITOR, table="e"))
 
         with pytest.raises(ElevableScopeInSeveralStores):
             _sink(default, audit)
 
-    def test_it_checks_the_registered_product_against_every_store(self) -> None:
-        register_authz_product(Product(CATALOG))
+    def test_it_checks_the_configured_policy_against_every_store(self) -> None:
+        policy = make(EditorPolicy, catalog=CATALOG)
         default, audit = _Store(_store(EDITOR)), _Store(_store(EDITOR, table="e"))
 
         with pytest.raises(ElevableScopeInSeveralStores):
-            _sink(default, audit)
+            ScopedElevationSink({DEFAULT_STORE: default, AUDIT: audit}, policy)

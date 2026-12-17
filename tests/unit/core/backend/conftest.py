@@ -341,7 +341,11 @@ def sql_repository_for(
     def build(model: type[BaseModel]) -> SQLAlchemyRepository[Any, int]:
         return SQLAlchemyRepository(
             session_manager=cast(
-                Any, SimpleNamespace(metadata=get_metadata(), operation_session=operation_session)
+                Any,
+                SimpleNamespace(
+                    compilation=SqlCompilation.for_metadata(get_metadata()),
+                    operation_session=operation_session,
+                ),
             ),
             model=model,
             cursor_codec=CursorCodec(signing="ephemeral"),

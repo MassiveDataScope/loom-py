@@ -13,7 +13,7 @@ Infrastructure:
     - SQLite ``:memory:`` via ``aiosqlite``
     - ``SQLAlchemyRepositoryBuilder.registration_module``
     - ``SQLAlchemyUnitOfWorkFactory`` for transaction lifecycle
-    - ``create_kernel`` to wire everything as a production-equivalent runtime
+    - ``Kernel.create`` to wire everything as a production-equivalent runtime
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from typing import cast
 
 import pytest
 
-from loom.core.bootstrap.kernel import create_kernel
+from loom.core.bootstrap.kernel import Kernel
 from loom.core.errors import NotFound
 from loom.core.stores.catalog import DEFAULT_STORE
 from loom.core.stores.uow.coordinator import OrderedCommits
@@ -75,7 +75,7 @@ class TestTransactionCommit:
     async def test_successful_use_case_persists_entity(self, sa_env) -> None:  # type: ignore[no-untyped-def]
         manager, repo_module = sa_env
         uow_factory = SQLAlchemyUnitOfWorkFactory(manager)
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=_Cfg(),
             use_cases=[_CreateProductUC, _GetProductUC],
             modules=[repo_module],
@@ -92,7 +92,7 @@ class TestTransactionCommit:
     async def test_data_survives_across_separate_executor_calls(self, sa_env) -> None:  # type: ignore[no-untyped-def]
         manager, repo_module = sa_env
         uow_factory = SQLAlchemyUnitOfWorkFactory(manager)
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=_Cfg(),
             use_cases=[_CreateProductUC, _GetProductUC],
             modules=[repo_module],
@@ -117,7 +117,7 @@ class TestTransactionRollback:
     async def test_exception_in_use_case_rolls_back_write(self, sa_env) -> None:  # type: ignore[no-untyped-def]
         manager, repo_module = sa_env
         uow_factory = SQLAlchemyUnitOfWorkFactory(manager)
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=_Cfg(),
             use_cases=[_FailAfterCreateUC, _GetProductUC],
             modules=[repo_module],
@@ -138,7 +138,7 @@ class TestTransactionRollback:
     async def test_rollback_does_not_affect_prior_committed_rows(self, sa_env) -> None:  # type: ignore[no-untyped-def]
         manager, repo_module = sa_env
         uow_factory = SQLAlchemyUnitOfWorkFactory(manager)
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=_Cfg(),
             use_cases=[_CreateProductUC, _FailAfterCreateUC, _GetProductUC],
             modules=[repo_module],
@@ -175,7 +175,7 @@ class TestLoadByIdMarker:
     async def test_load_by_id_raises_not_found_for_missing_entity(self, sa_env) -> None:  # type: ignore[no-untyped-def]
         manager, repo_module = sa_env
         uow_factory = SQLAlchemyUnitOfWorkFactory(manager)
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=_Cfg(),
             use_cases=[_LoadByIdUC],
             modules=[repo_module],
@@ -192,7 +192,7 @@ class TestLoadByIdMarker:
     async def test_load_by_id_returns_entity_when_present(self, sa_env) -> None:  # type: ignore[no-untyped-def]
         manager, repo_module = sa_env
         uow_factory = SQLAlchemyUnitOfWorkFactory(manager)
-        runtime = create_kernel(
+        runtime = Kernel.create(
             config=_Cfg(),
             use_cases=[_CreateProductUC, _LoadByIdUC],
             modules=[repo_module],

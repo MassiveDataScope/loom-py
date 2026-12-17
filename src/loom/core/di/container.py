@@ -30,14 +30,12 @@ from loom.core.di.errors import (
     describe_key,
 )
 from loom.core.di.graph import (
-    UNREACHED_REFUSALS,
     DependencyGraph,
     DependencyGraphError,
     GraphAnalysis,
     KeyNode,
     Node,
     Refusal,
-    refuse_unbound,
 )
 from loom.core.di.introspection import (
     Constructor,
@@ -431,7 +429,7 @@ class LoomContainer:
             self.kinds.freeze(
                 "the container is sealed. Declare execution kinds and bind their resolvers "
                 "before the container is sealed: pass agent_resolver= and mcp_resolver= to "
-                "create_kernel, or bind them before the application seals it"
+                "Kernel.create, or bind them before the application seals it"
             )
             self._compile_reached(reached, strict=strict)
             buildable, unbuilt = self._buildable(reached)
@@ -444,7 +442,8 @@ class LoomContainer:
         """What *analysis* reaches from its roots once every kind is bound, *deferred* skipped."""
         if analysis.graph is not self._graph:
             raise InvalidValue("seal() was given the analysis of another dependency graph")
-        self._graph.analyse(analysis.roots, (refuse_unbound(self.kinds, skip=deferred),))
+        refusal = self._graph.refuse_unbound(self.kinds, skip=deferred)
+        self._graph.analyse(analysis.roots, (refusal,))
         return analysis.reachable
 
     def _compile_reached(self, reached: frozenset[Node], *, strict: bool) -> None:
@@ -471,12 +470,13 @@ class LoomContainer:
         singletons = [
             k for k in self._bindings if self._graph.scope(KeyNode(k)) is Scope.APPLICATION
         ]
-        reached_refusals = (refuse_unbound(self.kinds),)
+        reached_refusals = (self._graph.refuse_unbound(self.kinds),)
+        unreached_refusals = self._graph.unreached_refusals
         buildable: list[BindingKey] = []
         unbuilt: list[str] = []
         for key in sorted(singletons, key=lambda k: KeyNode(k) not in reached):
             is_reached = KeyNode(key) in reached
-            refused = self._refusal(key, reached_refusals if is_reached else UNREACHED_REFUSALS)
+            refused = self._refusal(key, reached_refusals if is_reached else unreached_refusals)
             if refused is None:
                 buildable.append(key)
                 continue

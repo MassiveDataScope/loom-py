@@ -13,6 +13,7 @@ from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
 from loom.core.config.loader import load_config
 from loom.core.config.loader import section as _section
+from loom.core.config.retired import retired_database_keys, retired_persistence_keys
 from loom.core.errors import InvalidType
 from loom.core.model.types import PositiveSeconds
 
@@ -158,6 +159,25 @@ class ConfigContext:
         from omegaconf import OmegaConf
 
         return cast("dict[str, Any]", OmegaConf.to_container(self._config, resolve=False))
+
+    def reject_retired_sections(self) -> None:
+        """Fail when the configuration declares persistence outside ``stores``.
+
+        ``database``, ``database.<name>`` and ``persistence`` were replaced by the
+        ``stores.<name>`` sections and ``stores.settings``. Reading them next to
+        ``stores`` would mix two contracts, so every load refuses them and names
+        the replacement. The sections are read as written: no placeholder resolves.
+
+        Raises:
+            ConfigError: Naming every retired key found and its ``stores.``
+                replacement.
+        """
+        problems = [
+            *retired_database_keys(self.raw("database")),
+            *retired_persistence_keys(self.raw("persistence")),
+        ]
+        if problems:
+            raise ConfigError("; ".join(problems) + " (ADR 0008)")
 
     def section_optional(self, key: str | ConfigSection, target: type[T]) -> T | None:
         """Extract *key* as *target* when present, otherwise return ``None``.

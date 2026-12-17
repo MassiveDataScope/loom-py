@@ -6,7 +6,7 @@ import os
 from typing import Any
 
 from loom.core.config.errors import ConfigError
-from loom.core.environment import resolve_environment
+from loom.core.environment import Environment
 from loom.core.log_names import LogField
 from loom.core.model import LoomFrozenStruct
 from loom.prefect._meta import FlowIdentity
@@ -122,7 +122,7 @@ def _env_from_params(flow_run: Any) -> str:
     parameter as given instead of failing a second time.
     """
     try:
-        return str(resolve_environment())
+        return str(Environment.resolve())
     except ConfigError:
         params = getattr(flow_run, "parameters", None) or {}
         return str(params.get("env"))

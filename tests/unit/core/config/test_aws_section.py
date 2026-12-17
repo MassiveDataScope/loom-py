@@ -16,9 +16,10 @@ from loom.core.config import ConfigContext, ConfigError, load_config
 from loom.core.connections.aws import AwsClientConfig, AwsInheritance
 from loom.core.model.redaction import reveal_for_driver
 from loom.core.stores.profile import SERVER_PROFILE
-from loom.etl.runner.config_loader import _parse_sections
+from loom.etl.runner.config_loader import ETLConfig
 from loom.prefect.notify._sns import SnsNotifier
 from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
+from loom.testing import make
 from tests.helpers.aws import ACCOUNT, OTHER_REGION, REGION
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.persistence import build_backend
@@ -44,17 +45,6 @@ class _Built:
 Store = Callable[[dict[str, Any]], _Built]
 
 
-@pytest.fixture
-def store(island: FakeAwsIsland) -> Store:
-    """Build the dynamodb store of a configuration and report what it asked the island for."""
-
-    def build(config: dict[str, Any]) -> _Built:
-        build_backend(DynamoDBStorePlugin(), ConfigContext.from_dict(config), (), SERVER_PROFILE)
-        return _Built(island)
-
-    return build
-
-
 def _ssm(
     tmp_path: Path, yaml: str, resolver: SsmResolver, monkeypatch: pytest.MonkeyPatch
 ) -> _Built:
@@ -75,7 +65,9 @@ class TestAwsSection:
         assert _inherit(None) == {"read_timeout": 3}
 
     @pytest.mark.parametrize(
-        "key", ["aws_access_key_id", "aws_secret_access_key", "credentials", "table", "queues"]
+        "key",
+        ["aws_access_key_id", "aws_secret_access_key", "credentials", "table", "queues"],
+        ids=str,
     )
     def test_aws_refuses_credentials_and_product_keys(self, key: str) -> None:
         with pytest.raises(ConfigError, match=f"'aws' takes no key '{key}'"):
@@ -131,7 +123,7 @@ class TestDynamoDbAwsInheritance:
     def test_storage_dynamodb_inherits_aws_key_by_key(self) -> None:
         ctx = ConfigContext.from_dict({"aws": _AWS, "storage": {"dynamodb": {"read_timeout": 3}}})
 
-        dynamodb = _parse_sections(ctx)[0].dynamodb
+        dynamodb = make(ETLConfig, context=ctx).parse_sections()[0].dynamodb
 
         assert dynamodb is not None
         assert (dynamodb.region, dynamodb.url, dynamodb.read_timeout) == (
@@ -143,7 +135,7 @@ class TestDynamoDbAwsInheritance:
     def test_aws_alone_enables_no_dynamodb_source(self) -> None:
         ctx = ConfigContext.from_dict({"aws": _AWS, "storage": {}})
 
-        assert _parse_sections(ctx)[0].dynamodb is None
+        assert make(ETLConfig, context=ctx).parse_sections()[0].dynamodb is None
 
 
 class TestResolversReadAws:
@@ -174,7 +166,7 @@ class TestResolversReadAws:
         assert clients.calls == [("ssm", None)]
         assert "endpoint_url" not in clients.options[0]
 
-    @pytest.mark.parametrize("key", ["region", "read_timeout"])
+    @pytest.mark.parametrize("key", ["region", "read_timeout"], ids=str)
     def test_the_resolver_refuses_a_placeholder_in_aws(
         self, tmp_path: Path, key: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
