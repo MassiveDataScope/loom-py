@@ -26,7 +26,7 @@ from loom.core.model.enums import StoreFill
 from loom.core.plugins.entrypoints import InstalledEntryPoints, list_entry_points
 from loom.core.resources import Resource
 from loom.testing import make
-from loom.testing.golden import GoldenHarness, _serialize_result, serialize_plan
+from loom.testing.golden import GoldenHarness, _serialize_result
 from loom.testing.jobs import JobTestData
 from tests.helpers.auth_installer import AuthInstaller
 from tests.helpers.aws import ACCOUNT, FAKE_KEY, REGION, drop_sdk_overrides, is_moto_answering
@@ -410,7 +410,7 @@ def assert_plan_snapshot(update_golden: bool) -> Any:
 
     def _assert(plan: ExecutionPlan, name: str) -> None:
         snapshot_path = _PLANS_DIR / f"{name}.json"
-        current = json.dumps(serialize_plan(plan), indent=2, sort_keys=True)
+        current = json.dumps(plan.snapshot(), indent=2, sort_keys=True)
 
         if update_golden or not snapshot_path.exists():
             _PLANS_DIR.mkdir(parents=True, exist_ok=True)

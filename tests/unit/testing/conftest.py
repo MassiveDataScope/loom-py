@@ -7,6 +7,7 @@ from enum import Enum
 import pytest
 from fastapi.testclient import TestClient
 
+from loom.core.identity import Identity
 from loom.core.model import BaseModel, ColumnField
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.core.stores.catalog import DEFAULT_STORE
@@ -80,3 +81,8 @@ def restock_client(activity: JobActivity, installed: InstalledEntryPoints) -> It
     )
     with harness.build_app(interfaces=[RestockInterface], installed=installed) as client:
         yield client
+
+
+@pytest.fixture
+def reader_identity() -> Identity:
+    return make(Identity, subject="user-1", roles=("reader",), mechanism="test")

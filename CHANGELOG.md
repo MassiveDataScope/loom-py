@@ -4,6 +4,8 @@
 
 ## 💥 Breaking
 
+- **testing:** `loom.testing.serialize_plan(plan)` is now `ExecutionPlan.snapshot()`, a method of the compiled plan (`plan.snapshot()`); the output is unchanged.
+
 - **authz:** Rename `AuthzProduct` to `AuthzPolicy`, the module
   `loom.core.authz.product` to `loom.core.authz.policy`,
   `Project.authz_product` to `Project.authz_policy`,
