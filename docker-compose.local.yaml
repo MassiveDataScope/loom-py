@@ -131,7 +131,7 @@ services:
   #
   #   docker compose -f docker-compose.local.yaml up -d mongo
   mongo:
-    image: mongo:7
+    image: public.ecr.aws/docker/library/mongo:7
     command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     ports:
       - "127.0.0.1:27017:27017"
@@ -158,7 +158,7 @@ services:
   #
   #   docker compose -f docker-compose.local.yaml up -d postgres
   postgres:
-    image: postgres:17-alpine
+    image: public.ecr.aws/docker/library/postgres:17-alpine
     ports:
       - "127.0.0.1:55432:5432"
     networks: [loom_net]
@@ -172,7 +172,7 @@ services:
       start_period: 3s
 
   postgres-b:
-    image: postgres:17-alpine
+    image: public.ecr.aws/docker/library/postgres:17-alpine
     ports:
       - "127.0.0.1:55433:5432"
     networks: [loom_net]
@@ -188,7 +188,7 @@ services:
   # Oldest supported Postgres: CI runs the Postgres suites against it too, because
   # the guard and verify read catalogue columns that changed in 15 and 16.
   postgres-14:
-    image: postgres:14-alpine
+    image: public.ecr.aws/docker/library/postgres:14-alpine
     ports:
       - "127.0.0.1:55434:5432"
     networks: [loom_net]
@@ -203,7 +203,7 @@ services:
 
   # AWS emulator for tests/integration/aws; 4.14.0 is the last tag that runs without an auth token.
   localstack:
-    image: localstack/localstack:4.14.0
+    image: public.ecr.aws/localstack/localstack:4.14.0
     ports:
       - "127.0.0.1:4566:4566"
     networks: [loom_net]

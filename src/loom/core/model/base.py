@@ -66,7 +66,7 @@ class LoomStructMeta(msgspec.StructMeta):
     Each intercepted attribute is replaced with ``UNSET`` as its default,
     and the type annotation is widened to ``T | UnsetType`` so that
     ``omit_defaults=True`` strips unloaded fields from serialisation output.
-    Column declarations with forward references are validated when read.
+    Column and key declarations are validated once their references resolve.
     """
 
     def __new__(
@@ -93,20 +93,20 @@ class LoomStructMeta(msgspec.StructMeta):
 
         defaults: dict[str, Any] = {}
         for attr_name, value in namespace.items():
-            match value:
-                case ColumnFieldSpec():
-                    columns[attr_name] = value
-                    default = value.field.default
-                    defaults[attr_name] = (
-                        msgspec.field(default_factory=default) if callable(default) else default
-                    )
-                    continue
-                case Relation():
-                    relations[attr_name] = value
-                case Projection():
-                    projections[attr_name] = value
-                case _:
-                    continue
+            if isinstance(value, ColumnFieldSpec):
+                columns[attr_name] = value
+                default = value.field.default
+                defaults[attr_name] = (
+                    msgspec.field(default_factory=default) if callable(default) else default
+                )
+                continue
+
+            if isinstance(value, Relation):
+                relations[attr_name] = value
+            elif isinstance(value, Projection):
+                projections[attr_name] = value
+            else:
+                continue
 
             defaults[attr_name] = UNSET
             if attr_name in hints:
@@ -115,7 +115,13 @@ class LoomStructMeta(msgspec.StructMeta):
                     annotations.resolve(hint) if isinstance(hint, str) else hint
                 ) | UnsetType
 
-        derives_key = LoomStructMeta._install_derived_key_hook(namespace, bases, columns)
+        has_local_key_derivation = any(spec.field.derived is not None for spec in columns.values())
+        has_inherited_key_derivation = any(getattr(base, _DERIVES_KEY, False) for base in bases)
+        own_post_init = namespace.get("__post_init__")
+        if has_local_key_derivation or (has_inherited_key_derivation and own_post_init is not None):
+            namespace["__post_init__"] = LoomStructMeta._deriving_post_init(
+                own_post_init or LoomStructMeta._inherited_post_init(bases)
+            )
 
         namespace.update(defaults)
         namespace["__annotations__"] = hints
@@ -123,10 +129,12 @@ class LoomStructMeta(msgspec.StructMeta):
         struct_cls.__loom_columns__ = columns
         struct_cls.__loom_relations__ = relations
         struct_cls.__loom_projections__ = projections
-        setattr(struct_cls, _DERIVES_KEY, derives_key)
+        setattr(struct_cls, _DERIVES_KEY, has_local_key_derivation or has_inherited_key_derivation)
         struct_cls.__loom_column_names__ = ColumnNames(struct_cls)
         with suppress(NameError):
             ModelDeclaration.column_sources(struct_cls)
+            with suppress(LookupError):
+                ModelDeclaration(struct_cls).read_business_key()
         return struct_cls
 
     @property
@@ -134,20 +142,6 @@ class LoomStructMeta(msgspec.StructMeta):
         """The column names of this model, one attribute per column field."""
         names: ColumnNames = getattr(cls, _COLUMN_NAMES)
         return names
-
-    @staticmethod
-    def _install_derived_key_hook(
-        namespace: dict[str, Any], bases: tuple[type, ...], columns: dict[str, ColumnFieldSpec]
-    ) -> bool:
-        """Install the post-init hook if needed and report whether this model derives keys."""
-        derives_here = any(spec.field.derived is not None for spec in columns.values())
-        derives_inherited = any(getattr(base, _DERIVES_KEY, False) for base in bases)
-        own_post_init = namespace.get("__post_init__")
-        if derives_here or (derives_inherited and own_post_init is not None):
-            namespace["__post_init__"] = LoomStructMeta._deriving_post_init(
-                own_post_init or LoomStructMeta._inherited_post_init(bases)
-            )
-        return derives_here or derives_inherited
 
     @staticmethod
     def _deriving_post_init(application_post_init: Any) -> Any:

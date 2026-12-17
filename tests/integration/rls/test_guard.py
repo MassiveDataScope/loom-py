@@ -1,7 +1,7 @@
 """The per-schema guard against a real Postgres (T013).
 
 Every scenario here is one line of the gate evidence reproduced through
-loom's API: the bootstrap is applied with ``apply_bootstrap`` and the guard
+loom's API: the bootstrap is applied with ``GuardBootstrap.apply`` and the guard
 functions are exercised exactly as a product would exercise them.
 """
 
@@ -19,8 +19,8 @@ from loom.stores.sqlalchemy.rls import (
     BootstrapConfig,
     DatabaseRoles,
     DatabaseUser,
+    GuardBootstrap,
     SchemaNames,
-    apply_bootstrap,
 )
 from loom.testing import make
 from tests.integration.rls.conftest import BootstrapFactory, ScopedDatabase, UserConnection
@@ -57,9 +57,9 @@ class TestGuard:
         roles = "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'guard_b%'"
         before = await database.superuser_user.scalar(roles)
 
-        await apply_bootstrap(
-            DatabaseConfig(url=Dsn(database_uri)),
-            BootstrapConfig(
+        await make(
+            GuardBootstrap,
+            config=BootstrapConfig(
                 schema="guard_b",
                 roles=DatabaseRoles(owner="guard_b_owner", migrator="guard_b_migrator"),
                 database_users={
@@ -69,8 +69,7 @@ class TestGuard:
                 },
                 names=SchemaNames.derived("guard_b"),
             ),
-            passwords={},
-        )
+        ).apply(DatabaseConfig(url=Dsn(database_uri)), passwords={})
 
         assert await database.superuser_user.scalar(roles) == before
         assert await database.read_user.scalar("SELECT 1") == 1
@@ -95,8 +94,8 @@ class TestGuard:
         )
 
         with pytest.raises(asyncpg.PostgresError) as failure:
-            await apply_bootstrap(
-                DatabaseConfig(url=Dsn(database_uri)), bootstrap_config, passwords={}
+            await make(GuardBootstrap, config=bootstrap_config).apply(
+                DatabaseConfig(url=Dsn(database_uri)), passwords={}
             )
 
         assert failure.value.sqlstate == "42501"

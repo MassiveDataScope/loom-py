@@ -25,13 +25,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Generic, TypeVar, cast
 
-from loom.core.config import (
-    ConfigContext,
-    ConfigError,
-    ConfigSection,
-    reject_retired_keys,
-    reject_retired_sections,
-)
+from loom.core.config import ConfigContext, ConfigError, ConfigSection
 from loom.core.config.loader import convert_section
 from loom.core.connections import ConnectionSettings
 from loom.core.errors import InvalidType, InvalidValue
@@ -48,6 +42,7 @@ from loom.core.plugins.entrypoints import (
     InstalledEntryPoints,
     MissingDependency,
 )
+from loom.core.store_key import DEFAULT_STORE, SETTINGS_KEY, StoreKey, store_key
 from loom.core.symbols import qualified_name
 
 if TYPE_CHECKING:
@@ -297,7 +292,7 @@ class StoreSpec:
                 resolve or fails validation, naming the store's path.
         """
         if isinstance(target, type) and issubclass(target, ConnectionSettings):
-            reject_retired_keys(self._resolved, self.path, target)
+            target.reject_retired(self._resolved, self.path)
         return convert_section(self._resolved, self.path, target)
 
 
@@ -347,7 +342,7 @@ class StoreCatalog:
                 connection-only, ``stores.settings`` holds a key that is no store
                 setting, or a store declares its own ``settings``.
         """
-        reject_retired_sections(ctx)
+        ctx.reject_retired_sections()
         written = ctx.raw(ConfigSection.STORES)
         if written is None:
             return cls(specs={}, installed=installed)

@@ -3,13 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Final
-
-from loom.core.config.errors import ConfigError
-from loom.core.connections import ConnectionSettings
-
-if TYPE_CHECKING:
-    from loom.core.config.context import ConfigContext
+from typing import Final
 
 _RETIRED_PERSISTENCE: Final = {
     "backend": "set stores.default.backend",
@@ -28,54 +22,7 @@ _OWN_DATABASE_MAPPINGS: Final = frozenset({"pool", "schema", "connect_args"})
 _DATABASE_REMEDY: Final = "database was removed; move it to stores.default with backend: sqlalchemy"
 
 
-def reject_retired_keys(data: object, path: str, connection: type[ConnectionSettings]) -> None:
-    """Fail when *data*, read from *path*, holds a key *connection* no longer takes.
-
-    msgspec would refuse the key as unknown; this names the replacement
-    instead, at startup.
-
-    Args:
-        data: The section as written; anything but a mapping is left to the decoder.
-        path: Dotted path the section was read from.
-        connection: The connection type the section decodes into.
-
-    Raises:
-        ConfigError: Naming the retired key and its ``<path>.<key>`` replacement,
-            with the connection's hint for that key when it has one.
-    """
-    if not isinstance(data, Mapping):
-        return
-    hints = connection.retired_hints()
-    for retired, replacement in connection.retired_keys().items():
-        if retired in data:
-            hint = f" ({hints[retired]})" if retired in hints else ""
-            raise ConfigError(f"{path}.{retired} was removed; use {path}.{replacement}{hint}")
-
-
-def reject_retired_sections(ctx: ConfigContext) -> None:
-    """Fail when the configuration *ctx* declares persistence outside ``stores``.
-
-    ``database``, ``database.<name>`` and ``persistence`` were replaced by the
-    ``stores.<name>`` sections and ``stores.settings``. Reading them next to
-    ``stores`` would mix two contracts, so every load refuses them and names
-    the replacement. The sections are read as written: no placeholder resolves.
-
-    Args:
-        ctx: The whole configuration.
-
-    Raises:
-        ConfigError: Naming every retired key found and its ``stores.``
-            replacement.
-    """
-    problems = [
-        *_retired_database(ctx.raw("database")),
-        *_retired_persistence(ctx.raw("persistence")),
-    ]
-    if problems:
-        raise ConfigError("; ".join(problems) + " (ADR 0008)")
-
-
-def _retired_database(section: object) -> list[str]:
+def retired_database_keys(section: object) -> list[str]:
     """The retired ``database`` and ``database.<name>`` keys of *section*."""
     if section is None:
         return []
@@ -95,7 +42,7 @@ def _is_own_database_key(key: object, value: object) -> bool:
     return not isinstance(value, Mapping) or key in _OWN_DATABASE_MAPPINGS
 
 
-def _retired_persistence(persistence: object) -> list[str]:
+def retired_persistence_keys(persistence: object) -> list[str]:
     """The retired ``persistence`` keys of *persistence*, each with its replacement."""
     if persistence is None:
         return []
@@ -107,4 +54,4 @@ def _retired_persistence(persistence: object) -> list[str]:
     ]
 
 
-__all__ = ["reject_retired_keys", "reject_retired_sections"]
+__all__ = ["retired_database_keys", "retired_persistence_keys"]

@@ -51,7 +51,7 @@ Config example (streaming.sinks.<name>)::
 SQLAlchemy example::
 
     from loom.core.config import ConfigContext
-    from loom.core.stores import DatabaseConfig, STREAMING_PROFILE
+    from loom.core.stores import STREAMING_PROFILE, DatabaseConfig
     from loom.stores.sqlalchemy import SessionManager
     from loom.streaming.nodes._table import SqlAlchemySinkConfig
 

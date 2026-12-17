@@ -22,7 +22,7 @@ from typing import Any, ClassVar, Final, Literal, Self, TypeVar
 
 import msgspec
 
-from loom.core.config import ConfigContext, ConfigError, reject_retired_keys
+from loom.core.config import ConfigContext, ConfigError
 from loom.core.config.loader import convert_section
 from loom.core.connections import ConnectionPool, ConnectionSettings
 from loom.core.errors import InvalidValue
@@ -357,7 +357,7 @@ def decode_database_config(data: Mapping[str, Any], *, path: str) -> DatabaseCon
             or not one of the key's choices, the URL is empty or a timeout
             does not apply to the URL's driver.
     """
-    reject_retired_keys(data, path, DatabaseConfig)
+    DatabaseConfig.reject_retired(data, path)
     return convert_section(dict(data), path, DatabaseConfig)
 
 

@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 from loom.core.model.redaction import Dsn
 from loom.core.observability.event import EventKind, LifecycleEvent
-from loom.prometheus._instruments import cached_instruments, counter_spec, histogram_spec
+from loom.prometheus._instruments import counter_spec, histogram_spec, instrument_cache
 
 if TYPE_CHECKING:
     from prometheus_client import CollectorRegistry
@@ -64,7 +64,7 @@ class PrometheusLifecycleObserver:
         *,
         pushgateway_url: Dsn | str | None = None,
     ) -> None:
-        instruments = cached_instruments(registry, _INSTRUMENTS)
+        instruments = instrument_cache.for_registry(registry, _INSTRUMENTS)
         self._duration = instruments[_DURATION_SECONDS]
         self._errors = instruments[_ERRORS_TOTAL]
         self._pushgateway_url = pushgateway_url

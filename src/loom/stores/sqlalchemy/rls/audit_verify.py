@@ -1,4 +1,4 @@
-"""``verify``'s checks of the audit log, read as the database holds it.
+"""Audit log and schema privilege checks for ``verify``.
 
 The guard audits exactly the model's tables with the model's exclusions;
 this month's and the next month's partitions exist on the database's clock;
@@ -9,88 +9,103 @@ are the same ones ``loom schema audit drop-expired`` would drop.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import operator
+from collections import defaultdict
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Final
 
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncConnection
 
+from loom.core.model.introspection import ModelDeclaration
+from loom.core.model.privilege import READ_WRITE, Privilege
+from loom.stores.sqlalchemy.rls.config import BYPASS_VERSION_PRIVILEGES
 from loom.stores.sqlalchemy.rls.findings import Acl, Finding, diff
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS
-from loom.stores.sqlalchemy.rls.integrity import (
-    AUDIT_HORIZON_WARNING_MONTHS,
-    AUDIT_SHAPE,
-    AUDIT_SUPPORTED,
-    EXPIRED_AUDIT_PARTITIONS,
-    AuditLog,
-    audit_shape_problems,
-)
+from loom.stores.sqlalchemy.rls.integrity import AUDIT_HORIZON_WARNING_MONTHS, AUDIT_LOG
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
     from loom.core.model.audited import AuditedTables
+    from loom.core.model.scoped import ScopedTables
     from loom.stores.sqlalchemy.rls.config import BootstrapConfig
 
-AUDIT_LOG: Final = "audit_log"
-AUDIT_RELATIONS: Final = (
-    "SELECT c.relname, c.relkind::text AS relkind FROM pg_class c "
-    "WHERE c.relkind IN ('r', 'p', 'S') "
-    "AND (c.oid = to_regclass(quote_ident(:schema) || '.audit_log') "
-    "OR c.oid IN (SELECT inhrelid FROM pg_inherits "
-    "WHERE inhparent = to_regclass(quote_ident(:schema) || '.audit_log')) "
-    "OR c.oid IN (SELECT d.objid FROM pg_depend d WHERE d.deptype IN ('a', 'i') "
-    "AND d.refobjid = to_regclass(quote_ident(:schema) || '.audit_log')))"
+
+WRITES: Final = frozenset({Privilege.INSERT, Privilege.UPDATE, Privilege.DELETE})
+USAGE: Final = frozenset({"USAGE"})
+
+RELATION_ACL: Final = (
+    "SELECT c.relname, c.relkind::text AS relkind, coalesce(r.rolname, 'PUBLIC') AS grantee, "
+    "a.privilege_type "
+    "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, "
+    "LATERAL aclexplode(coalesce(c.relacl, "
+    "acldefault((CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END)::\"char\", c.relowner))) a "
+    "LEFT JOIN pg_roles r ON r.oid = a.grantee "
+    "WHERE n.nspname = :schema AND c.relkind IN ('r', 'p', 'S') AND a.grantee <> c.relowner"
 )
-AUDIT_REGISTRY: Final = (
-    "SELECT c.relname, a.excluded FROM audited_table a JOIN pg_class c ON c.oid = a.rel "
-    "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = :schema"
+SERIALS: Final = (
+    "SELECT t.relname AS table_name, s.relname AS sequence_name "
+    "FROM pg_depend d JOIN pg_class s ON s.oid = d.objid AND s.relkind = 'S' "
+    "JOIN pg_class t ON t.oid = d.refobjid JOIN pg_namespace n ON n.oid = t.relnamespace "
+    "WHERE n.nspname = :schema AND d.deptype = 'a'"
 )
-_AUDIT_RELATIONS: Final = text(AUDIT_RELATIONS)
-_AUDIT_REGISTRY: Final = text(AUDIT_REGISTRY)
-_EXPIRED: Final = text(EXPIRED_AUDIT_PARTITIONS)
-_AUDIT_SUPPORTED: Final = text(AUDIT_SUPPORTED)
-_AUDIT_SHAPE: Final = text(AUDIT_SHAPE)
+FOREIGN_KEYS: Final = (
+    "SELECT c.relname AS child, p.relname AS parent, "
+    "con.confdeltype::text AS on_delete, con.confupdtype::text AS on_update "
+    "FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid "
+    "JOIN pg_class p ON p.oid = con.confrelid JOIN pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE con.contype = 'f' AND n.nspname = :schema"
+)
+_RELATION_ACL: Final = text(RELATION_ACL)
+_SERIALS: Final = text(SERIALS)
+_FOREIGN_KEYS: Final = text(FOREIGN_KEYS)
 
 
 @dataclass(frozen=True, slots=True)
 class AuditState:
     """The audit log as the database holds it; empty on a guard without one."""
 
-    supported: bool = False
+    is_supported: bool = False
     relations: frozenset[str] = frozenset()
     sequences: frozenset[str] = frozenset()
     registry: Mapping[str, frozenset[str]] = field(default_factory=dict)
     months_covered: int = 0
     expired: tuple[str, ...] = ()
 
+    def findings(self, active: AuditedTables) -> list[Finding]:
+        """The audited tables and exclusions are the model's, and the log can take its rows."""
+        declared = {table.name: table.excluded for table in active.values()}
+        if not self.is_supported:
+            return _older_guard(declared)
+        findings = _registry_findings(self.registry, declared)
+        if self.relations or declared:
+            findings += self.missing_partitions()
+        return findings
 
-async def audit_state(connection: AsyncConnection, schema: str, guard: str) -> AuditState:
-    """Read the audit log's relations, registry, partition coverage and expired partitions."""
-    if not (await connection.execute(_AUDIT_SUPPORTED, {"guard": guard})).scalar():
-        return AuditState()
-    in_schema = {"schema": schema}
-    relations = list(await connection.execute(_AUDIT_RELATIONS, in_schema))
-    registry = await connection.execute(_AUDIT_REGISTRY, in_schema)
-    expired = await connection.execute(_EXPIRED)
-    return AuditState(
-        supported=True,
-        relations=frozenset(str(row.relname) for row in relations),
-        sequences=frozenset(str(row.relname) for row in relations if row.relkind == "S"),
-        registry={str(row.relname): frozenset(row.excluded or ()) for row in registry},
-        months_covered=(await AuditLog.on(connection, schema=schema).months_covered() or 0),
-        expired=tuple(str(row.relname) for row in expired),
-    )
+    def missing_partitions(self) -> list[Finding]:
+        """A finding when this month or the next has no partition, or the horizon is short.
 
-
-def audit_findings(state: AuditState, active: AuditedTables) -> list[Finding]:
-    """The audited tables and exclusions are the model's, and the log can take its rows."""
-    declared = {table.name: table.excluded for table in active.values()}
-    if not state.supported:
-        return _older_guard(declared)
-    findings = _registry_findings(state.registry, declared)
-    if state.relations or declared:
-        findings += _missing_partitions(state)
-    return findings
+        Partitions are created :data:`AUDIT_HORIZON_MONTHS` months ahead on every
+        deploy and every ``loom schema audit ensure-partitions``; fewer than
+        :data:`AUDIT_HORIZON_WARNING_MONTHS` covered months means neither has run
+        for most of a year, and the pipeline should fail before writes do.
+        """
+        covered = self.months_covered
+        if covered == 0:
+            return [Finding(AUDIT_LOG, "audit.partition", "a partition for this month", "none")]
+        if covered == 1:
+            return [Finding(AUDIT_LOG, "audit.partition", "a partition for next month", "none")]
+        if covered < AUDIT_HORIZON_WARNING_MONTHS:
+            return [
+                Finding(
+                    AUDIT_LOG,
+                    "audit.horizon",
+                    f"at least {AUDIT_HORIZON_WARNING_MONTHS} months of partitions",
+                    f"{covered} months",
+                )
+            ]
+        return []
 
 
 def _older_guard(declared: Mapping[str, frozenset[str]]) -> list[Finding]:
@@ -124,59 +139,143 @@ def _registry_findings(
     return findings
 
 
-def _missing_partitions(state: AuditState) -> list[Finding]:
-    """A finding when this month or the next has no partition, or the horizon is short.
+@dataclass(frozen=True, slots=True)
+class SchemaPrivileges:
+    """Compare the schema's granted privileges with its bootstrap configuration."""
 
-    Partitions are created :data:`AUDIT_HORIZON_MONTHS` months ahead on every
-    deploy and every ``loom schema audit ensure-partitions``; fewer than
-    :data:`AUDIT_HORIZON_WARNING_MONTHS` covered months means neither has run
-    for most of a year, and the pipeline should fail before writes do.
-    """
-    covered = state.months_covered
-    if covered == 0:
-        return [Finding(AUDIT_LOG, "audit.partition", "a partition for this month", "none")]
-    if covered == 1:
-        return [Finding(AUDIT_LOG, "audit.partition", "a partition for next month", "none")]
-    if covered < AUDIT_HORIZON_WARNING_MONTHS:
+    acl: Acl
+    bootstrap: BootstrapConfig
+    sequences: frozenset[str] = frozenset()
+
+    def audit_findings(self, state: AuditState) -> list[Finding]:
+        """Only the auditor reads the log and its partitions; its sequence grants nothing."""
+        reader = {f"{self.bootstrap.auditor_role}:SELECT"}
+        findings: list[Finding] = []
+        for relname in sorted(state.relations):
+            wanted = set() if relname in state.sequences else reader
+            held = {
+                f"{grantee}:{privilege}"
+                for grantee, privileges in self.acl.get(relname, {}).items()
+                for privilege in privileges
+            }
+            if held != wanted:
+                findings.append(diff(relname, "audit.privileges", relname, wanted, held))
+        return findings
+
+    @classmethod
+    async def read(
+        cls, connection: AsyncConnection, bootstrap: BootstrapConfig
+    ) -> SchemaPrivileges:
+        """Read the relation grants and identify sequences in the application schema."""
+        acl: Acl = defaultdict(lambda: defaultdict(set))
+        sequences: set[str] = set()
+        rows = await connection.execute(_RELATION_ACL, {"schema": bootstrap.schema})
+        for row in rows:
+            acl[str(row.relname)][str(row.grantee)].add(str(row.privilege_type))
+            if row.relkind == "S":
+                sequences.add(str(row.relname))
+        return cls(acl, bootstrap, frozenset(sequences))
+
+    def group_findings(self, scoped: ScopedTables) -> list[Finding]:
+        """Compare reader and writer grants on scoped tables with the declaration."""
+        names = self.bootstrap.names
+        findings: list[Finding] = []
+        for table in scoped.values():
+            expected = {
+                names.readers: {p.value for p in table.privileges if p is Privilege.SELECT},
+                names.writers: {p.value for p in table.privileges if p in WRITES},
+            }
+            for group, wanted in expected.items():
+                actual = self.acl.get(table.name, {}).get(group, set())
+                if actual != wanted:
+                    findings.append(diff(table.name, "group.privileges", group, wanted, actual))
+        return findings
+
+    async def sequence_findings(
+        self, connection: AsyncConnection, scoped: ScopedTables
+    ) -> list[Finding]:
+        """Check that scoped writers can use sequences owned by tables they insert into."""
+        inserting = scoped.names_granting(Privilege.INSERT)
+        writers = self.bootstrap.names.writers
+        findings: list[Finding] = []
+        for row in await connection.execute(_SERIALS, {"schema": self.bootstrap.schema}):
+            table_name, sequence = str(row.table_name), str(row.sequence_name)
+            if table_name not in inserting:
+                continue
+            actual = self.acl.get(sequence, {}).get(writers, set())
+            if actual != USAGE:
+                findings.append(diff(table_name, "sequence.usage", writers, USAGE, actual))
+        return findings
+
+    def bypass_findings(self, audit_relations: frozenset[str]) -> list[Finding]:
+        """Compare bypass grants on non-audit relations with their required grants."""
+        findings: list[Finding] = []
+        for relname, grants in self.acl.items():
+            if relname in audit_relations:
+                continue
+            check, wanted, accepts = self._bypass_expectation(relname)
+            for user in self.bootstrap.bypass_users:
+                actual = grants.get(user, set())
+                if not accepts(wanted, actual):
+                    findings.append(diff(relname, check, user, wanted, actual))
+        return findings
+
+    def _bypass_expectation(
+        self, relname: str
+    ) -> tuple[str, set[str], Callable[[set[str], set[str]], bool]]:
+        """The check a bypass user's grants on *relname* answer, what it wants, and how to compare.
+
+        The version table wants exactly its privileges; a sequence and any other
+        relation want at least theirs.
+        """
+        if relname == self.bootstrap.names.version_table:
+            return "bypass.version_table", set(BYPASS_VERSION_PRIVILEGES), operator.eq
+        if relname in self.sequences:
+            return "bypass.sequence_usage", set(USAGE), operator.le
+        return "bypass.privileges", {p.value for p in READ_WRITE}, operator.le
+
+    def global_findings(self, models: tuple[type, ...]) -> list[Finding]:
+        """Compare reader and writer grants on global tables with the model."""
+        groups = {"readers": self.bootstrap.names.readers, "writers": self.bootstrap.names.writers}
+        findings: list[Finding] = []
+        for model in models:
+            declaration = ModelDeclaration(model)
+            if declaration.is_row_scoped:
+                continue
+            table = declaration.table_name
+            declared = declaration.privileges
+            for group, role in groups.items():
+                wanted = {p.value for p in declared.get(group, frozenset())}
+                actual = self.acl.get(table, {}).get(role, set())
+                if actual != wanted:
+                    findings.append(diff(table, "global.privileges", role, wanted, actual))
+        return findings
+
+    async def global_parent_findings(
+        self, connection: AsyncConnection, scoped: ScopedTables
+    ) -> list[Finding]:
+        """Check foreign-key actions and grants on global parents of scoped tables."""
+        scoped_names = scoped.names
+        groups = (self.bootstrap.names.readers, self.bootstrap.names.writers)
+        findings: list[Finding] = []
+        for row in await connection.execute(_FOREIGN_KEYS, {"schema": self.bootstrap.schema}):
+            child, parent = str(row.child), str(row.parent)
+            if child in scoped_names and parent not in scoped_names:
+                findings.extend(_action_findings(child, (str(row.on_delete), str(row.on_update))))
+                findings.extend(self._parent_write_findings(parent, groups))
+        return findings
+
+    def _parent_write_findings(self, parent: str, groups: tuple[str, str]) -> list[Finding]:
         return [
-            Finding(
-                AUDIT_LOG,
-                "audit.horizon",
-                f"at least {AUDIT_HORIZON_WARNING_MONTHS} months of partitions",
-                f"{covered} months",
-            )
+            diff(parent, "c9.group_write", group, set(), held)
+            for group in groups
+            if (held := self.acl.get(parent, {}).get(group, set()) & {"UPDATE", "DELETE"})
         ]
-    return []
 
 
-async def audit_shape_findings(connection: AsyncConnection, schema: str) -> list[Finding]:
-    """The audit log's columns, constraints and indexes are the pinned ones."""
-    shape = await connection.execute(_AUDIT_SHAPE, {"schema": schema})
-    lines = [str(row.line) for row in shape]
+def _action_findings(child: str, actions: tuple[str, str]) -> list[Finding]:
     return [
-        Finding(
-            AUDIT_LOG,
-            problem.check,
-            f"{problem.subject}: {problem.expected}",
-            f"{problem.subject}: {problem.actual}",
-        )
-        for problem in audit_shape_problems(lines)
+        Finding(child, "c9.action", "RESTRICT or NO ACTION", action)
+        for action in actions
+        if action not in ("r", "a")
     ]
-
-
-def audit_privilege_findings(
-    acl: Acl, state: AuditState, bootstrap: BootstrapConfig
-) -> list[Finding]:
-    """The log and its partitions grant SELECT to the auditor alone; its sequence grants nothing."""
-    reader = {f"{bootstrap.auditor_role}:SELECT"}
-    findings: list[Finding] = []
-    for relname in sorted(state.relations):
-        wanted = set() if relname in state.sequences else reader
-        held = {
-            f"{grantee}:{privilege}"
-            for grantee, privileges in acl.get(relname, {}).items()
-            for privilege in privileges
-        }
-        if held != wanted:
-            findings.append(diff(relname, "audit.privileges", relname, wanted, held))
-    return findings
