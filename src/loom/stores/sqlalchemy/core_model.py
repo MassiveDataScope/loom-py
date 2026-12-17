@@ -30,7 +30,7 @@ from sqlalchemy.engine import MappingResult
 from loom.core.errors import UnknownKey
 from loom.core.model.convert import to_struct
 from loom.core.model.enums import Cardinality
-from loom.core.projection.plan import ProjectionPlan, execute_projection_plan
+from loom.core.projection.plan import ProjectionPlan
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -287,9 +287,8 @@ class CoreModel:
             _CoreEntityAdapter(row, relations)
             for row, relations in zip(rows, row_relations, strict=True)
         ]
-        projection_values = await execute_projection_plan(
-            plan.projection_plan,
-            objs=adapters,
+        projection_values = await plan.projection_plan.execute(
+            adapters,
             id_attr=plan.id_attr,
             backend_context=session,
         )
