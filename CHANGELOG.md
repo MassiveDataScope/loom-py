@@ -4,6 +4,19 @@
 
 ## 💥 Breaking
 
+- **rls:** Replace `from loom.stores.sqlalchemy.rls import verify` and
+  `await verify(url, schema)` with `await schema.verify(url)` on
+  `StoreSchema` from `loom.stores.sqlalchemy.alembic`. Replace
+  `from loom.stores.sqlalchemy.rls import apply_bootstrap` and
+  `await apply_bootstrap(superuser, config, passwords, **options)` with
+  `from loom.stores.sqlalchemy.rls import GuardBootstrap` and
+  `await GuardBootstrap(config, **options).apply(superuser, passwords)`.
+  Pass `lock_timeout`, `path`, `revisions`, and `salt_factory` to
+  `GuardBootstrap`. The old functions are also removed from their defining
+  modules.
+  The returned `Report` gains `failed_checks`, the names of the checks that
+  found a difference.
+
 - **rls:** Replace `audit_state(conn, schema, guard)` and
   `audit_shape_findings(conn, schema)` with
   `AuditLog.on(conn, schema=schema).state(guard)` and
