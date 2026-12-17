@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 
 from loom.core.errors import InvalidType
-from loom.core.expr.nodes import LtExpr
 from loom.etl.declarative.expr import col
 from loom.etl.io.sources._mongo_predicate import predicate_to_mongo
 from loom.testing import make
@@ -52,12 +51,6 @@ class TestNeExpr:
 
 
 class TestComparisonExprs:
-    def test_literal_left_operand_raises(self) -> None:
-        node = make(LtExpr, left=5, right=col("a"))
-
-        with pytest.raises(InvalidType, match="expected column reference"):
-            predicate_to_mongo(node, NO_PARAMS)
-
     def test_gt(self) -> None:
         assert predicate_to_mongo(col("amount") > 100, NO_PARAMS) == {"amount": {"$gt": 100}}
 

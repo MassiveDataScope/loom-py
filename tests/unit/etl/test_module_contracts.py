@@ -11,6 +11,7 @@ from types import ModuleType
 import pytest
 
 from loom.core.expr.nodes import EqExpr
+from loom.etl.declarative.expr import col
 
 
 def _reload_module(name: str) -> ModuleType:
@@ -154,9 +155,9 @@ class TestReloadedModuleUsage:
             def not_(self, operand: str) -> str:
                 return f"(not {operand})"
 
-        node = EqExpr(left=1, right=1)
+        node = EqExpr(left=col("a"), right=1)
         rendered = predicate_dialect.fold_predicate(node, object(), _Dialect())
-        assert rendered == "lit:1=lit:1"
+        assert rendered == "col:a=lit:1"
         assert callable(predicate_utils.predicate_to_sql)
 
     def test_invalid_stage_error_is_exported_only_by_loom_etl_and_the_compiler(self) -> None:

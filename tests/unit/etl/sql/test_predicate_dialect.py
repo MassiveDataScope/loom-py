@@ -8,12 +8,17 @@ from typing import Any
 
 import pytest
 
-from loom.core.expr.nodes import (
-    ExprNode,
-)
+from loom.core.errors import InvalidType
+from loom.core.expr.nodes import EqExpr, ExprNode
 from loom.etl.declarative.expr._params import params
 from loom.etl.declarative.expr._predicate_dialect import PredicateDialect, fold_predicate
 from loom.etl.declarative.expr._refs import col
+from loom.etl.engines._predicate import predicate_to_sql
+from loom.etl.engines.polars._predicate import predicate_to_polars
+from loom.etl.io.sources._clickhouse import _CLICKHOUSE_PREDICATE_DIALECT
+from loom.etl.io.sources._dynamodb_predicate import predicate_to_dynamo
+from loom.etl.io.sources._mongo_predicate import predicate_to_mongo
+from loom.testing import make
 
 
 @dataclass(frozen=True)
@@ -100,3 +105,31 @@ class TestFoldPredicate:
         params = _params()
         with pytest.raises(TypeError, match="unsupported node type"):
             fold_predicate(object(), params, _DIALECT)  # type: ignore[arg-type]
+
+
+class TestColumnOpValue:
+    @pytest.mark.parametrize(
+        "render",
+        [
+            predicate_to_sql,
+            predicate_to_polars,
+            predicate_to_mongo,
+            predicate_to_dynamo,
+            lambda node, run: fold_predicate(node, run, _CLICKHOUSE_PREDICATE_DIALECT),
+        ],
+        ids=["sql", "polars", "mongo", "dynamodb", "clickhouse"],
+    )
+    @pytest.mark.parametrize(
+        ("node", "message"),
+        [
+            (make(EqExpr, left=5, right=col("a")), "left side of a comparison must be col"),
+            (params.run_date == 5, "left side of a comparison must be col"),
+            (col("a") == col("b"), "not with another column"),
+        ],
+        ids=["literal-left", "param-left", "column-right"],
+    )
+    def test_every_dialect_rejects_anything_but_column_op_value(
+        self, render: Any, node: ExprNode, message: str
+    ) -> None:
+        with pytest.raises(InvalidType, match=message):
+            render(node, _params())

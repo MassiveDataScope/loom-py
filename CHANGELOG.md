@@ -4,6 +4,12 @@
 
 ## 💥 Breaking
 
+- **ETL:** A `where()` comparison is always `col(...) <op> value`, in every
+  source and in `replace_where`. Comparing two columns (`col("a") == col("b")`)
+  or putting a param or literal on the left (`params.x == 5`) now raises
+  `InvalidType`; before, SQL and Polars rendered it and MongoDB and DynamoDB
+  failed in the driver. Compare columns in the step.
+
 - **etl:** MongoDB and DynamoDB source limits must be integers when provided.
   `FromMongo.limit(None)` and `FromDynamoDB.limit(None)` raise `TypeError`.
 

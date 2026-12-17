@@ -97,12 +97,23 @@ def _fold(node: object, params_instance: Any, dialect: PredicateDialect[T]) -> T
     raise InvalidType(f"fold_predicate: unsupported node type {type(node)!r}")
 
 
-def _term(value: Any, params_instance: Any, dialect: PredicateDialect[T]) -> T:
-    if isinstance(value, UnboundColumnRef):
-        return dialect.column(value.name)
-    if isinstance(value, ParamExpr):
-        return dialect.literal(value.resolve(params_instance))
-    return dialect.literal(value)
+def _column(term: Any, dialect: PredicateDialect[T]) -> T:
+    if not isinstance(term, UnboundColumnRef):
+        raise InvalidType(
+            f"where(): the left side of a comparison must be col(...), got {type(term).__name__}"
+        )
+    return dialect.column(term.name)
+
+
+def _value(term: Any, params_instance: Any, dialect: PredicateDialect[T]) -> T:
+    if isinstance(term, UnboundColumnRef):
+        raise InvalidType(
+            f"where(): col({term.name!r}) compares with a value, not with another column; "
+            "compare columns in the step"
+        )
+    if isinstance(term, ParamExpr):
+        return dialect.literal(term.resolve(params_instance))
+    return dialect.literal(term)
 
 
 def _in_values(values: Any, params_instance: Any) -> tuple[Any, ...]:
@@ -118,8 +129,8 @@ def _binary(
     params_instance: Any,
     dialect: PredicateDialect[T],
 ) -> T:
-    lhs = _term(left, params_instance, dialect)
-    rhs = _term(right, params_instance, dialect)
+    lhs = _column(left, dialect)
+    rhs = _value(right, params_instance, dialect)
     if op == "eq":
         return dialect.eq(lhs, rhs)
     if op == "ne":
@@ -168,7 +179,7 @@ def _(node: LeExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
 @_fold.register(InExpr)
 def _(node: InExpr, params_instance: Any, dialect: PredicateDialect[T]) -> T:
     values = _in_values(node.values, params_instance)
-    ref = _term(node.ref, params_instance, dialect)
+    ref = _column(node.ref, dialect)
     return dialect.in_(ref, values)
 
 
