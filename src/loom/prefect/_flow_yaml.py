@@ -13,9 +13,9 @@ from typing import Any
 
 import msgspec
 
-from loom.core.config import load_config
 from loom.core.config._includes import is_cloud_uri
 from loom.core.config.errors import ConfigError
+from loom.core.config.loader import load_config
 from loom.core.environment import Environment
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import RedactedMap
@@ -25,7 +25,7 @@ _ENV_INTERPOLATION = re.compile(r"\$\{oc\.[^}]*\}")
 
 
 def read_yaml(config_path: str) -> dict[str, Any]:
-    """Load a per-flow YAML via ``loom.core.config.load_config``.
+    """Load a per-flow YAML via ``loom.core.config.loader.load_config``.
 
     A per-flow YAML defines a flow, not the process's application
     configuration, so the ``LOOM__*`` overrides do not apply to it.

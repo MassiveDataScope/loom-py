@@ -4,9 +4,9 @@ Resolvers extend the YAML loader with custom ``${prefix:key}`` interpolation,
 enabling secret values to be fetched from external stores (e.g. AWS SSM,
 Azure Key Vault) at parse time without ever writing them to disk.
 
-Register resolvers via :func:`~loom.core.config.loader.load_config`::
+Register resolvers via :meth:`~loom.core.config.ConfigContext.from_yaml`::
 
-    cfg = load_config("s3://bucket/prod.yaml", resolvers=[MyResolver()])
+    config = ConfigContext.from_yaml("s3://bucket/prod.yaml", resolvers=[MyResolver()])
 
 YAML placeholders::
 
@@ -25,9 +25,9 @@ Built-in resolvers
 for AWS SSM Parameter Store.  Install ``loom-kernel[config-ssm]`` to use it::
 
     from loom.connections.aws import SsmResolver
-    from loom.core.config import load_config
+    from loom.core.config import ConfigContext
 
-    cfg = load_config("config/prod.yaml", resolvers=[SsmResolver()])
+    config = ConfigContext.from_yaml("config/prod.yaml", resolvers=[SsmResolver()])
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ class ConfigResolver(Protocol):
             def resolve(self, key: str) -> object:
                 return vault_client.read_secret(key)
 
-        cfg = load_config("config/prod.yaml", resolvers=[VaultResolver()])
+        config = ConfigContext.from_yaml("config/prod.yaml", resolvers=[VaultResolver()])
     """
 
     @property

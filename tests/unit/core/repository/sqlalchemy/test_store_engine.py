@@ -1,4 +1,4 @@
-"""``create_store_engine``: the async engine of a relational store section."""
+"""Async engine creation and connections for a relational store."""
 
 from __future__ import annotations
 
@@ -11,8 +11,7 @@ from sqlalchemy.pool import NullPool
 
 from loom.core.model.redaction import Dsn, RedactedMap, Secret
 from loom.core.stores.database import DatabaseConfig, IsolationLevel
-from loom.stores.sqlalchemy import create_store_engine
-from loom.stores.sqlalchemy.engine import connect_store
+from loom.stores.sqlalchemy import StoreEngine
 from loom.testing import make
 
 _POSTGRES = "postgresql+asyncpg://app:secret@db.invalid/app"
@@ -36,7 +35,7 @@ async def _driver_arguments(engine: AsyncEngine) -> dict[str, Any]:
     return received
 
 
-class TestCreateStoreEngine:
+class TestStoreEngineCreate:
     @pytest.mark.parametrize(
         ("credentials", "expected"),
         [
@@ -53,7 +52,8 @@ class TestCreateStoreEngine:
     async def test_explicit_credentials_win_over_the_url(
         self, credentials: dict[str, Any], expected: str
     ) -> None:
-        engine = create_store_engine(DatabaseConfig(url=Dsn(_POSTGRES), **credentials))
+        database = make(DatabaseConfig, url=Dsn(_POSTGRES), **credentials)
+        engine = make(StoreEngine, database=database).create()
 
         url = engine.url.render_as_string(hide_password=False)
         await engine.dispose()
@@ -70,7 +70,8 @@ class TestCreateStoreEngine:
     async def test_the_client_options_reach_the_driver(
         self, section: dict[str, Any], expected: dict[str, Any]
     ) -> None:
-        engine = create_store_engine(DatabaseConfig(url=Dsn(_POSTGRES), **section))
+        database = make(DatabaseConfig, url=Dsn(_POSTGRES), **section)
+        engine = make(StoreEngine, database=database).create()
 
         received = await _driver_arguments(engine)
 
@@ -78,16 +79,16 @@ class TestCreateStoreEngine:
 
     @pytest.mark.parametrize("flag", ["echo", "hide_parameters"], ids=["echo", "hide-parameters"])
     async def test_a_section_flag_reaches_the_engine(self, flag: str) -> None:
-        engine = create_store_engine(DatabaseConfig(url=Dsn(_POSTGRES), **{flag: True}))
+        database = make(DatabaseConfig, url=Dsn(_POSTGRES), **{flag: True})
+        engine = make(StoreEngine, database=database).create()
 
         value = getattr(engine.sync_engine, flag)
         await engine.dispose()
         assert value is True
 
     async def test_a_connection_runs_at_the_section_s_level(self) -> None:
-        engine = create_store_engine(
-            make(DatabaseConfig, isolation_level=IsolationLevel.READ_UNCOMMITTED)
-        )
+        database = make(DatabaseConfig, isolation_level=IsolationLevel.READ_UNCOMMITTED)
+        engine = make(StoreEngine, database=database).create()
 
         async with engine.connect() as connection:
             level = await connection.get_isolation_level()
@@ -101,8 +102,8 @@ class TestCreateStoreEngine:
     )
     def test_a_keyword_the_section_decides_is_refused(self, keyword: str, value: object) -> None:
         with pytest.raises(TypeError, match=keyword):
-            create_store_engine(
-                DatabaseConfig(url=Dsn(_POSTGRES)), poolclass=NullPool, **{keyword: value}
+            make(StoreEngine, database=make(DatabaseConfig, url=Dsn(_POSTGRES))).create(
+                poolclass=NullPool, **{keyword: value}
             )
 
     @pytest.mark.parametrize(
@@ -115,24 +116,24 @@ class TestCreateStoreEngine:
     )
     def test_an_isolation_keyword_is_refused(self, keywords: dict[str, Any]) -> None:
         with pytest.raises(TypeError, match="isolation_level is the store section's"):
-            create_store_engine(make(DatabaseConfig), **keywords)
+            make(StoreEngine, database=make(DatabaseConfig)).create(**keywords)
 
     async def test_execution_options_of_none_are_accepted(self) -> None:
-        engine = create_store_engine(make(DatabaseConfig), execution_options=None)
+        engine = make(StoreEngine, database=make(DatabaseConfig)).create(execution_options=None)
 
         await engine.dispose()
         assert engine.sync_engine.get_execution_options() == {}
 
 
-class TestConnectStore:
+class TestStoreEngineConnect:
     async def test_it_connects_through_a_null_pool(self) -> None:
-        async with connect_store(DatabaseConfig(url=Dsn("sqlite+aiosqlite://"))) as connection:
+        async with make(StoreEngine, database=make(DatabaseConfig)).connect() as connection:
             assert isinstance(connection.engine.pool, NullPool)
 
     async def test_it_disposes_its_engine_once_on_exit(self) -> None:
         disposed: list[bool] = []
 
-        async with connect_store(DatabaseConfig(url=Dsn("sqlite+aiosqlite://"))) as connection:
+        async with make(StoreEngine, database=make(DatabaseConfig)).connect() as connection:
             event.listen(
                 connection.engine.sync_engine,
                 "engine_disposed",

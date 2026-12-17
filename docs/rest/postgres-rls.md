@@ -180,7 +180,7 @@ platform_sessions = SessionManager(DatabaseConfig(url=Dsn(PLATFORM_URL)), store=
 - Autocommit would discard the settings right after they are set, so loom refuses it
   where it checks: `stores.<name>.isolation_level` takes the four transactional levels
   only, `connect_args` may not set `isolation_level` or `autocommit`, and
-  `create_store_engine` refuses an `isolation_level` keyword, also inside
+  `StoreEngine.create` refuses an `isolation_level` keyword, also inside
   `execution_options`, because the section decides it. A per-statement
   `execution_options(isolation_level="AUTOCOMMIT")` and a driver option in the URL
   query (psycopg's `?autocommit=true`) are outside what it checks; do not use either
@@ -908,9 +908,8 @@ merged left to right, a later file winning, with `${secrets:...}`, `${ssm:...}` 
 resolved. It holds the models of the store named: those `app.packages` scans and the store serves. A store that is not declared
 with the SQLAlchemy backend is a `ConfigError` naming its section.
 
-The environment connects through
-{func}`~loom.stores.sqlalchemy.create_store_engine`, the function every engine of
-the store comes from, with the store section at the Alembic configuration's
+The environment uses {meth}`~loom.stores.sqlalchemy.engine.StoreEngine.connect` with
+the store section at the Alembic configuration's
 `sqlalchemy.url`
 ({meth}`~loom.stores.sqlalchemy.alembic.StoreSchema.migration_database`, a `ConfigError`
 when `sqlalchemy.url` is not set). A revision therefore runs
@@ -922,11 +921,11 @@ line's `statement_timeout`. An `env.py` of your own connects the same way:
 from alembic import context
 from sqlalchemy.pool import NullPool
 
-from loom.stores.sqlalchemy import create_store_engine
+from loom.stores.sqlalchemy import StoreEngine
 from loom.stores.sqlalchemy.alembic import StoreSchema
 
 schema = StoreSchema.from_config(store="default")
-engine = create_store_engine(schema.migration_database(context.config), poolclass=NullPool)
+engine = StoreEngine(schema.migration_database(context.config)).create(poolclass=NullPool)
 ```
 
 Generate and apply structural revisions with the migrator URL:

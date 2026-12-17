@@ -260,10 +260,10 @@ class _SchemaCommand:
         The migrator connects with the store's driver arguments.
         """
 
-        from loom.stores.sqlalchemy.engine import connect_store
+        from loom.stores.sqlalchemy.engine import StoreEngine
 
         migrator = cls.from_config(config).login(MIGRATOR_URL_VARIABLE)
-        async with connect_store(migrator) as connection, connection.begin():
+        async with StoreEngine(migrator).connect() as connection, connection.begin():
             return await action(connection)
 
     @classmethod

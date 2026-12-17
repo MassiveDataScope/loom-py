@@ -11,7 +11,8 @@ import pytest
 from typer.testing import CliRunner
 
 from loom.cli.app import app
-from loom.core.config import ConfigError, load_config
+from loom.core.config import ConfigError
+from loom.core.config.loader import load_config
 from loom.core.logger.formats import JsonFormatter
 from tests.helpers.config_parse_cases import TAGGED_SCALARS
 

@@ -166,12 +166,18 @@ class LoomContainer:
 
         Example::
 
+            from loom.core.config import ConfigContext
+
             def gateway(client: HttpClient) -> Gateway:
                 return Gateway(client, retries=3)
 
+            def app_config() -> AppConfig:
+                config = ConfigContext.from_yaml("config.yaml")
+                return config.section("app", AppConfig)
+
             container.register(UserRepository, SQLAlchemyUserRepository)
             container.register(Gateway, gateway)
-            container.register(AppConfig, lambda: load_config(MyCfg), scope=Scope.APPLICATION)
+            container.register(AppConfig, app_config, scope=Scope.APPLICATION)
         """
         with STRUCTURE_LOCK:
             self._bind(interface, provider, scope)

@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 from omegaconf import OmegaConf
 
-from loom.core.config import load_config
+from loom.core.config.loader import load_config
 from loom.prefect.notify import NotifyEvent, build_notifiers
 from tests.integration.aws.conftest import REGION, AwsClientFactory, ConfigWriter, unique
 

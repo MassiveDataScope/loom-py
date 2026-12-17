@@ -44,7 +44,7 @@ from loom.core.stores.catalog import (
 )
 from loom.core.stores.database import DatabaseConfig
 from loom.core.stores.event import StoresKey
-from loom.stores.sqlalchemy.engine import connect_store
+from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.integrity import sqlstate_of
 from loom.stores.sqlalchemy.rls.config import BootstrapConfig
@@ -336,7 +336,7 @@ class StoreSchema:
             allow_unprotected=self.database.schema.allow_unprotected_dialect,
             path=self.path,
         )
-        async with connect_store(database) as connection, connection.begin():
+        async with StoreEngine(database).connect() as connection, connection.begin():
             if self.bootstrap is None:
                 await connection.run_sync(self.metadata.create_all)
             else:

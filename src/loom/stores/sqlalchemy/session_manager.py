@@ -24,7 +24,7 @@ from loom.core.stores.uow.coordinator import ROLLBACK_TIMEOUT_S
 from loom.core.stores.uow.scope import current_handle
 from loom.core.tracing import get_trace_id
 from loom.stores.sqlalchemy._pool_metrics import instrumented_pool_class
-from loom.stores.sqlalchemy.engine import create_store_engine
+from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.event import SqlalchemyEvent, SqlalchemyKey
 from loom.stores.sqlalchemy.integrity import translate_integrity_errors
 from loom.stores.sqlalchemy.schema import SqlCompilation, get_metadata
@@ -58,7 +58,7 @@ class SessionManager:
 
         Args:
             config: The store section the engine is created from
-                (:func:`~loom.stores.sqlalchemy.create_store_engine`).
+                (:meth:`~loom.stores.sqlalchemy.engine.StoreEngine.create`).
             pool_pre_ping: Test connections before checkout to detect stale ones.
             pool_size: Number of permanent connections in the pool.
             max_overflow: Maximum additional connections beyond ``pool_size``.
@@ -87,7 +87,7 @@ class SessionManager:
         Raises:
             InvalidValue: If ``session_settings`` is given and *config* does not
                 name a Postgres URL.
-            TypeError: As :func:`~loom.stores.sqlalchemy.create_store_engine`,
+            TypeError: As :meth:`~loom.stores.sqlalchemy.engine.StoreEngine.create`,
                 when *engine_kwargs* names a keyword *config* decides.
         """
         if session_settings is not None:
@@ -106,7 +106,7 @@ class SessionManager:
             engine_config["pool_timeout"] = pool_timeout
         if pool_recycle is not None:
             engine_config["pool_recycle"] = pool_recycle
-        self._engine = create_store_engine(config, **engine_config)
+        self._engine = StoreEngine(config).create(**engine_config)
         self._session_settings = session_settings
         self._metadata = metadata if metadata is not None else get_metadata()
         self.store = store

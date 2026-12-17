@@ -815,8 +815,8 @@ includes:
   entry and the declaring file. Circular includes raise `ConfigError` too.
 
 `ETLRunner.from_yaml()` takes one file; explicit layering of several files
-(`load_config("base.yaml", "prod.yaml")`, later overriding earlier) is available on
-`load_config` and `ConfigContext.from_yaml`.
+(`ConfigContext.from_yaml("base.yaml", "prod.yaml")`, later overriding earlier)
+is also available.
 
 ---
 
@@ -859,7 +859,7 @@ and `tables/billing.yaml` contribute to one collection. The loader guards the me
   in '.../orders.yaml'`); a duplicate is never resolved by "last wins";
 - list form in one file and mapping form in another is a `ConfigError`; use one form
   within a composition;
-- files passed explicitly as layers (`load_config("base.yaml", "prod.yaml")`) still
+- files passed explicitly as layers (`ConfigContext.from_yaml("base.yaml", "prod.yaml")`) still
   override by key, as explicit layering always has;
 - the list form is unchanged, including its duplicate-name validation.
 
@@ -1018,7 +1018,7 @@ again in `billing.yaml` fails at load with both file names in the message.
 ### Which entry points check duplicates
 
 The by-key merge and its duplicate check are driven by the `keyed_collections=` parameter of
-`load_config` and `ConfigContext.from_yaml`. `ETLRunner.from_yaml()` passes
+`ConfigContext.from_yaml`. `ETLRunner.from_yaml()` passes
 `loom.etl.storage.STORAGE_KEYED_COLLECTIONS`
 (`"storage.tables"`, `"storage.files"`, `"storage.profiles"`). Other consumers that
 want the same guarantees must pass it themselves:
@@ -1117,20 +1117,20 @@ Precedence is by name:
   ```
 
 - A built-in default never replaces a resolver already registered in the
-  process, whether by an earlier factory call or by `load_config`. Calling the
+  process, whether by an earlier factory call or by `ConfigContext.from_yaml`. Calling the
   factory repeatedly in one process is safe.
-- Resolvers passed explicitly, to a factory or to `load_config`, replace an
+- Resolvers passed explicitly, to a factory or to `ConfigContext.from_yaml`, replace an
   earlier registration of the same name.
 
-`load_config` itself registers no defaults. When you load YAML by hand, pass
+`ConfigContext.from_yaml` itself registers no defaults. When you load YAML by hand, pass
 the resolvers you need; `built_in_resolvers()` returns loom's built-ins (`secrets`, `ssm`
 and `file`):
 
 ```python
 from loom.connections.resolvers import built_in_resolvers
-from loom.core.config import load_config
+from loom.core.config import ConfigContext
 
-cfg = load_config("config/etl.yaml", resolvers=built_in_resolvers())
+config = ConfigContext.from_yaml("config/etl.yaml", resolvers=built_in_resolvers())
 ```
 
 The same `resolvers=` parameter, with the same defaults and precedence, is on

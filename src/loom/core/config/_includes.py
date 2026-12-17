@@ -35,8 +35,8 @@ def is_cloud_uri(uri: str) -> bool:
 def read_text(uri: str) -> str:
     """Return the UTF-8 text of a local file or a cloud object.
 
-    The one reader behind :func:`~loom.core.config.load_config` and the
-    ``file`` resolver, so both accept the same paths and schemes. Errors
+    The YAML loader and the ``file`` resolver share this reader, so both
+    accept the same paths and schemes. Errors
     propagate unchanged: each caller decides what its message may carry.
 
     Args:

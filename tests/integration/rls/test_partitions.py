@@ -25,11 +25,12 @@ from loom.core.schema_names import sql_identifier
 from loom.core.stores.database import DatabaseConfig
 from loom.stores.sqlalchemy import scoped_ddl
 from loom.stores.sqlalchemy.alembic import StoreSchema
-from loom.stores.sqlalchemy.engine import connect_store
+from loom.stores.sqlalchemy.engine import StoreEngine
 from loom.stores.sqlalchemy.rls import PartitionRun
 from loom.stores.sqlalchemy.rls.guard_manifest import GUARD_REVISIONS, GuardRevisions
 from loom.stores.sqlalchemy.rls.registry import REGISTERED, GuardRegistry
 from loom.stores.sqlalchemy.rls.schema_guard import GuardPurpose, SchemaGuard
+from loom.testing import make
 from tests.integration.agnosticism import notes
 from tests.integration.rls.conftest import (
     SHARED_ROLES,
@@ -440,7 +441,8 @@ class TestForeignParent:
         database, application = foreign_parent
         guard = SchemaGuard.from_store(application, purpose=GuardPurpose.MIGRATIONS)
 
-        async with connect_store(application.database.with_url(database.migrator)) as connection:
+        engine = make(StoreEngine, database=application.database.with_url(database.migrator))
+        async with engine.connect() as connection:
             with pytest.raises(ConfigError, match=r"missing \[\], unexpected \['stray'\]"):
                 await connection.run_sync(guard.require_matching_registry)
 
@@ -456,7 +458,8 @@ class TestGuardRegistryRead:
         def record(_conn: object, _cursor: object, statement: str, *_: object) -> None:
             statements.append(statement)
 
-        async with connect_store(DatabaseConfig(url=Dsn(database.superuser))) as connection:
+        engine = make(StoreEngine, database=make(DatabaseConfig, url=Dsn(database.superuser)))
+        async with engine.connect() as connection:
             await connection.execute(text(scoped_ddl.GUARD_FIRST), guard)
             event.listen(connection.sync_engine, "before_cursor_execute", record)
             await connection.run_sync(GuardRegistry.read, schema=schema)
