@@ -13,7 +13,8 @@ from typing import Any
 
 import msgspec
 
-from loom.core.config import is_cloud_uri, load_config
+from loom.core.config import load_config
+from loom.core.config._includes import is_cloud_uri
 from loom.core.config.errors import ConfigError
 from loom.core.environment import Environment
 from loom.core.errors import InvalidValue

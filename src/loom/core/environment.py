@@ -11,8 +11,8 @@ This is the only loom module that reads loom's process variables, whose
 names live in :mod:`loom.core.environment_variables`: the selector, the
 ``LOOM__SECTION__KEY`` configuration overrides (see
 :mod:`loom.core.config.overrides`) and every other ``LOOM_*`` variable, which
-the rest of loom reads through :func:`loom_variable`. It also reads, through
-:func:`configured_variable`, a variable a configuration names to hold a
+the rest of loom reads through :meth:`_ProcessVariables.loom_variable`. It also reads, through
+:meth:`_ProcessVariables.configured_variable`, a variable a configuration names to hold a
 value, and the two variables the AWS Lambda runtime sets about the function.
 A containment test enforces it. Every other module receives the
 resolved :class:`Environment` through configuration or the container; the
@@ -25,7 +25,7 @@ The environment also picks the configuration overlay of a config directory:
 from __future__ import annotations
 
 import os
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, MutableMapping, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
@@ -80,7 +80,7 @@ class Environment(StrEnum):
             return explicit
         if explicit is not None:
             return cls.parse(explicit, source="the environment argument")
-        raw = os.environ.get(ENVIRONMENT_VARIABLE)
+        raw = process_variables.loom_variable(ENVIRONMENT_VARIABLE)
         if raw is None:
             return cls.PRODUCTION
         return cls.parse(raw, source=ENVIRONMENT_VARIABLE)
@@ -163,100 +163,112 @@ class Environment(StrEnum):
 _VALID = ", ".join(member.value for member in Environment)
 
 
-def loom_variable(name: str) -> str | None:
-    """Return the value of the ``LOOM_*`` variable *name*, or ``None`` when unset.
+class _ProcessVariables:
+    """Read and scope variables in the live process environment."""
 
-    Raises:
-        InvalidValue: When *name* is not a ``LOOM_*`` variable.
-    """
-    _require_loom_variable(name)
-    return os.environ.get(name)
+    def __init__(self, variables: MutableMapping[str, str] | None = None) -> None:
+        self._own = variables
 
+    @property
+    def _variables(self) -> MutableMapping[str, str]:
+        """The mapping given, or ``os.environ`` as it is at the moment of the read."""
+        return os.environ if self._own is None else self._own
 
-def is_inside_lambda() -> bool:
-    """Whether the process runs as an AWS Lambda function."""
-    return os.environ.get(LAMBDA_FUNCTION_VARIABLE) is not None
+    def loom_variable(self, name: str) -> str | None:
+        """Return the value of the ``LOOM_*`` variable *name*, or ``None`` when unset.
 
+        Raises:
+            InvalidValue: When *name* is not a ``LOOM_*`` variable.
+        """
+        self._require_loom_variable(name)
+        return self._variables.get(name)
 
-def lambda_writes_json_logs() -> bool:
-    """Whether the Lambda function's log format is JSON; it is ``Text`` when unset."""
-    return os.environ.get(LAMBDA_LOG_FORMAT_VARIABLE, "").upper() == "JSON"
+    def is_inside_lambda(self) -> bool:
+        """Whether the process runs as an AWS Lambda function."""
+        return self._variables.get(LAMBDA_FUNCTION_VARIABLE) is not None
 
+    def lambda_writes_json_logs(self) -> bool:
+        """Whether the Lambda function's log format is JSON; it is ``Text`` when unset."""
+        return self._variables.get(LAMBDA_LOG_FORMAT_VARIABLE, "").upper() == "JSON"
 
-def configured_variable(name: str) -> str | None:
-    """Return the value of the variable a configuration names, or ``None`` when unset.
+    def configured_variable(self, name: str) -> str | None:
+        """Return the value of the variable a configuration names, or ``None`` when unset.
 
-    For a value the configuration points at instead of holding, such as a
-    secret a container platform injects as a variable.
+        For a value the configuration points at instead of holding, such as a
+        secret a container platform injects as a variable.
 
-    Raises:
-        ConfigError: When *name* is a ``LOOM_*`` variable: those are loom's
-            own and are read through :func:`loom_variable`.
-    """
-    if name.startswith(OWNED_VARIABLE_PREFIX):
-        raise ConfigError(f"{name} is a loom variable and cannot hold a configured value")
-    return os.environ.get(name)
+        Raises:
+            ConfigError: When *name* is a ``LOOM_*`` variable: those are loom's
+                own and are read through :meth:`loom_variable`.
+        """
+        if name.startswith(OWNED_VARIABLE_PREFIX):
+            raise ConfigError(f"{name} is a loom variable and cannot hold a configured value")
+        return self._variables.get(name)
 
+    @contextmanager
+    def scoped_loom_variable(self, name: str, value: str) -> Generator[None]:
+        """Set the ``LOOM_*`` variable *name* to *value* inside the block, then restore it.
 
-@contextmanager
-def scoped_loom_variable(name: str, value: str) -> Generator[None]:
-    """Set the ``LOOM_*`` variable *name* to *value* inside the block, then restore it.
+        Not thread-safe: the process environment is shared.
 
-    Not thread-safe: the process environment is shared.
+        Raises:
+            InvalidValue: When *name* is not a ``LOOM_*`` variable.
+        """
+        self._require_loom_variable(name)
+        previous = self._variables.get(name)
+        self._variables[name] = value
+        try:
+            yield
+        finally:
+            if previous is None:
+                self._variables.pop(name, None)
+            else:
+                self._variables[name] = previous
 
-    Raises:
-        InvalidValue: When *name* is not a ``LOOM_*`` variable.
-    """
-    _require_loom_variable(name)
-    previous = os.environ.get(name)
-    os.environ[name] = value
-    try:
-        yield
-    finally:
-        if previous is None:
-            os.environ.pop(name, None)
-        else:
-            os.environ[name] = previous
+    @staticmethod
+    def _require_loom_variable(name: str) -> None:
+        if not name.startswith(OWNED_VARIABLE_PREFIX):
+            raise InvalidValue("the name is not a loom variable")
 
+    def override_variables(self) -> dict[str, str]:
+        """Return the ``LOOM__*`` variables of the process, by name.
 
-def _require_loom_variable(name: str) -> None:
-    if not name.startswith(OWNED_VARIABLE_PREFIX):
-        raise InvalidValue("the name is not a loom variable")
+        Returns:
+            Each variable whose name starts with ``LOOM__``, with its value.
+        """
+        return {
+            name: value
+            for name, value in self._variables.items()
+            if name.startswith(OVERRIDE_PREFIX)
+        }
 
+    def resolve_config_dir(self) -> Path:
+        """Return the directory an entry point loads when no path is given.
 
-def override_variables() -> dict[str, str]:
-    """Return the ``LOOM__*`` variables of the process, by name.
+        ``LOOM_CONFIG_DIR`` when set, else ``./config``.
 
-    Returns:
-        Each variable whose name starts with ``LOOM__``, with its value.
-    """
-    return {name: value for name, value in os.environ.items() if name.startswith(OVERRIDE_PREFIX)}
+        Returns:
+            The existing configuration directory.
 
-
-def resolve_config_dir() -> Path:
-    """Return the directory an entry point loads when no path is given.
-
-    ``LOOM_CONFIG_DIR`` when set, else ``./config``.
-
-    Returns:
-        The existing configuration directory.
-
-    Raises:
-        ConfigError: When that directory does not exist; the message names the
-            path tried, and both sources when the variable is unset.
-    """
-    configured = loom_variable(CONFIG_DIR_VARIABLE)
-    directory = Path(configured or _DEFAULT_CONFIG_DIR)
-    if directory.is_dir():
-        return directory
-    if configured:
+        Raises:
+            ConfigError: When that directory does not exist; the message names the
+                path tried, and both sources when the variable is unset.
+        """
+        configured = self.loom_variable(CONFIG_DIR_VARIABLE)
+        directory = Path(configured or _DEFAULT_CONFIG_DIR)
+        if directory.is_dir():
+            return directory
+        if configured:
+            raise ConfigError(
+                f"{CONFIG_DIR_VARIABLE} names {str(directory)!r}, which is not a directory"
+            )
         raise ConfigError(
-            f"{CONFIG_DIR_VARIABLE} names {str(directory)!r}, which is not a directory"
+            f"config directory {str(directory)!r} not found: "
+            f"{CONFIG_DIR_VARIABLE} is not set and ./config does not exist"
         )
-    raise ConfigError(
-        f"config directory {str(directory)!r} not found: "
-        f"{CONFIG_DIR_VARIABLE} is not set and ./config does not exist"
-    )
+
+
+process_variables = _ProcessVariables()
 
 
 def select_config_sources(
@@ -289,12 +301,4 @@ def select_config_sources(
     return (config_dir,)
 
 
-__all__ = [
-    "Environment",
-    "configured_variable",
-    "loom_variable",
-    "override_variables",
-    "resolve_config_dir",
-    "scoped_loom_variable",
-    "select_config_sources",
-]
+__all__ = ["Environment"]

@@ -7,8 +7,12 @@ from typing import Any, Self
 import msgspec
 
 from loom.core.errors import UnknownKey
-from loom.core.stores.repository import CursorCodec, get_repository_registration
-from loom.core.stores.repository.registry import RepositoryBuildContext, RepositoryRegistration
+from loom.core.stores.repository import CursorCodec
+from loom.core.stores.repository.registry import (
+    RepositoryBuildContext,
+    RepositoryRegistration,
+    get_repository_registration,
+)
 from loom.stores.sqlalchemy.registry import SQLAlchemyRepositoryBuilder
 from loom.stores.sqlalchemy.repository import SQLAlchemyRepository
 from loom.stores.sqlalchemy.session_manager import SessionManager

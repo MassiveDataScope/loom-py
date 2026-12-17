@@ -12,7 +12,6 @@ Example::
     cache = section(cfg, "cache", CacheConfig)
 """
 
-from loom.core.config._includes import expand_config_glob, is_cloud_uri, parse_failure_detail
 from loom.core.config.binder import StructBinder
 from loom.core.config.configurable import ConfigBinding, Configurable
 from loom.core.config.context import ConfigContext
@@ -21,12 +20,7 @@ from loom.core.config.file import FileResolver
 from loom.core.config.keys import ConfigSection
 from loom.core.config.loader import load_config, section
 from loom.core.config.observability import OtelConfig
-from loom.core.config.resolver import (
-    ConfigResolver,
-    default_resolvers,
-    merge_resolvers,
-    with_default_resolvers,
-)
+from loom.core.config.resolver import ConfigResolver
 
 __all__ = [
     "ConfigBinding",
@@ -38,12 +32,6 @@ __all__ = [
     "FileResolver",
     "OtelConfig",
     "StructBinder",
-    "default_resolvers",
-    "expand_config_glob",
-    "is_cloud_uri",
     "load_config",
-    "merge_resolvers",
-    "parse_failure_detail",
     "section",
-    "with_default_resolvers",
 ]

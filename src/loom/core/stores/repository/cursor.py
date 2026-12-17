@@ -46,7 +46,7 @@ import msgspec
 from loom.core.checks import ChecksConfig
 from loom.core.config.errors import ConfigError
 from loom.core.config.keys import ConfigSection
-from loom.core.environment import Environment, configured_variable
+from loom.core.environment import Environment, process_variables
 from loom.core.errors import InvalidType, InvalidValue, UnsupportedQuery
 from loom.core.model.struct import LoomFrozenStruct
 from loom.core.stores.event import StoresEvent, StoresKey
@@ -144,7 +144,7 @@ class CursorKeySource(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknow
             ConfigError: The source is missing, unreadable, or fails base64 validation.
         """
         if self.env is not None:
-            text = configured_variable(self.env)
+            text = process_variables.configured_variable(self.env)
             if text is None:
                 raise ConfigError(
                     f"cursor key {key_id!r}: environment variable {self.env} is not set"

@@ -17,7 +17,7 @@ from prefect.events import DeploymentEventTrigger
 from prefect.exceptions import ScriptError
 from prefect.utilities.importtools import load_script_as_module
 
-from loom.core.environment import Environment, scoped_loom_variable
+from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import ETL_CONFIG_VARIABLE
 from loom.core.errors import InvalidType, InvalidValue
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowTrigger
@@ -276,7 +276,7 @@ class _DeploymentPlan:
         flow_obj = entrypoint.build_flow(declaration)
         meta = getattr(flow_obj, LOOM_ETL_META_ATTR)
         plan = cls.resolve(meta, work_pool, env)._with_recorded_env(declaration.config_uri)
-        with scoped_loom_variable(ETL_CONFIG_VARIABLE, declaration.config_uri):
+        with process_variables.scoped_loom_variable(ETL_CONFIG_VARIABLE, declaration.config_uri):
             sourced = flow_obj.from_source(
                 source=plan.working_dir,
                 entrypoint=f"{entrypoint.__name__}.{declaration.attribute}",

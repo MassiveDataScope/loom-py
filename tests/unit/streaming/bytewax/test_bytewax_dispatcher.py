@@ -16,7 +16,7 @@ from tests.helpers.version_limited_extras import require_bytewax
 require_bytewax()
 
 from loom.core.errors import InvalidType, InvalidValue, RuleViolationError  # noqa: E402
-from loom.core.logger import current_log_fields  # noqa: E402
+from loom.core.logger.context import current_log_fields  # noqa: E402
 from loom.core.observability.event import EventKind, LifecycleEvent, Scope  # noqa: E402
 from loom.core.observability.observability import Observability  # noqa: E402
 from loom.streaming.bytewax._error_boundary import ErrorBoundary  # noqa: E402
@@ -41,6 +41,7 @@ from loom.streaming.nodes._step import (  # noqa: E402
     RecordStep,
 )
 from loom.streaming.nodes._with import WithAsync  # noqa: E402
+from loom.testing import make  # noqa: E402
 from tests.unit.streaming.doubles import AcmePayload  # noqa: E402
 
 pytestmark = pytest.mark.bytewax
@@ -56,22 +57,10 @@ class _FakeNode:
 
 
 def _message(
-    value: str = "v",
-    *,
-    message_id: str = "m-1",
-    topic: str = "t",
-    partition: int = 0,
-    offset: int = 0,
+    value: str, *, message_id: str = "m-1", offset: int | None = 0
 ) -> Message[AcmePayload]:
-    return Message(
-        payload=AcmePayload(value=value),
-        meta=MessageMeta(
-            message_id=message_id,
-            topic=topic,
-            partition=partition,
-            offset=offset,
-        ),
-    )
+    meta = make(MessageMeta, message_id=message_id, topic="t", partition=0, offset=offset)
+    return make(Message, payload=make(AcmePayload, value=value), meta=meta)
 
 
 class RecordingNodeEventObserver:
@@ -119,23 +108,15 @@ class RecordingNodeEventObserver:
 class _UpperRecordStep(RecordStep[AcmePayload, AcmePayload]):
     def execute(self, message: Message[StreamPayload], **kwargs: object) -> AcmePayload:
         del kwargs
-        payload = _message_payload(message)
-        return AcmePayload(value=payload.value.upper())
+        payload = cast(AcmePayload, message.payload)
+        return make(AcmePayload, value=payload.value.upper())
 
 
 class _MessageReturningRecordStep(RecordStep[AcmePayload, AcmePayload]):
     def execute(self, message: Message[StreamPayload], **kwargs: object) -> Message[AcmePayload]:
         del kwargs
-        payload = _message_payload(message)
-        return Message(
-            payload=AcmePayload(value=payload.value.upper()),
-            meta=MessageMeta(
-                message_id="override",
-                topic=message.meta.topic,
-                partition=message.meta.partition,
-                offset=message.meta.offset,
-            ),
-        )
+        payload = cast(AcmePayload, message.payload)
+        return _message(payload.value.upper(), message_id="override", offset=message.meta.offset)
 
 
 class _BoomRecordStep(RecordStep[AcmePayload, AcmePayload]):
@@ -150,12 +131,12 @@ class _AsyncUpperRecordStep(RecordStep[AcmePayload, AcmePayload]):
 
     async def execute(self, message: Message[StreamPayload], **kwargs: object) -> AcmePayload:
         del kwargs
-        payload = _message_payload(message)
+        payload = cast(AcmePayload, message.payload)
         if self._probe is not None:
             self._probe.enter()
         try:
             await anyio.sleep(0.01)
-            return AcmePayload(value=payload.value.upper())
+            return make(AcmePayload, value=payload.value.upper())
         finally:
             if self._probe is not None:
                 self._probe.exit()
@@ -164,11 +145,11 @@ class _AsyncUpperRecordStep(RecordStep[AcmePayload, AcmePayload]):
 class _ConditionalAsyncRecordStep(RecordStep[AcmePayload, AcmePayload]):
     async def execute(self, message: Message[StreamPayload], **kwargs: object) -> AcmePayload:
         del kwargs
-        payload = _message_payload(message)
+        payload = cast(AcmePayload, message.payload)
         await anyio.sleep(0.001)
         if payload.value == "bad":
             raise RuleViolationError("value", "boom")
-        return AcmePayload(value=payload.value.upper())
+        return make(AcmePayload, value=payload.value.upper())
 
 
 class UppercasingBatchStep(BatchStep[AcmePayload, AcmePayload]):
@@ -179,7 +160,7 @@ class UppercasingBatchStep(BatchStep[AcmePayload, AcmePayload]):
     ) -> list[StreamPayload]:
         del kwargs
         return [
-            cast(StreamPayload, AcmePayload(value=_message_payload(message).value.upper()))
+            make(AcmePayload, value=cast(AcmePayload, message.payload).value.upper())
             for message in messages
         ]
 
@@ -191,10 +172,10 @@ class _UpperExpandStep(ExpandStep[AcmePayload, AcmePayload]):
         **kwargs: object,
     ) -> list[StreamPayload]:
         del kwargs
-        payload = _message_payload(message)
+        payload = cast(AcmePayload, message.payload)
         return [
-            cast(StreamPayload, AcmePayload(value=payload.value.upper())),
-            cast(StreamPayload, AcmePayload(value=payload.value.lower())),
+            make(AcmePayload, value=payload.value.upper()),
+            make(AcmePayload, value=payload.value.lower()),
         ]
 
 
@@ -205,18 +186,8 @@ class _MessageReturningExpandStep(ExpandStep[AcmePayload, AcmePayload]):
         **kwargs: object,
     ) -> list[Message[AcmePayload]]:
         del kwargs
-        payload = _message_payload(message)
-        return [
-            Message(
-                payload=AcmePayload(value=payload.value.upper()),
-                meta=MessageMeta(
-                    message_id="override",
-                    topic=message.meta.topic,
-                    partition=message.meta.partition,
-                    offset=message.meta.offset,
-                ),
-            )
-        ]
+        payload = cast(AcmePayload, message.payload)
+        return [_message(payload.value.upper(), message_id="override", offset=message.meta.offset)]
 
 
 class _UpperBatchExpandStep(BatchExpandStep[AcmePayload, AcmePayload]):
@@ -227,7 +198,7 @@ class _UpperBatchExpandStep(BatchExpandStep[AcmePayload, AcmePayload]):
     ) -> list[list[StreamPayload]]:
         del kwargs
         return [
-            [cast(StreamPayload, AcmePayload(value=_message_payload(message).value.upper()))]
+            [make(AcmePayload, value=cast(AcmePayload, message.payload).value.upper())]
             for message in messages
         ]
 
@@ -240,7 +211,7 @@ class _InvalidBatchStep(BatchStep[AcmePayload, AcmePayload]):
     ) -> Any:
         del kwargs
         del messages
-        return AcmePayload(value="bad")
+        return make(AcmePayload, value="bad")
 
 
 class _InvalidExpandStep(ExpandStep[AcmePayload, AcmePayload]):
@@ -251,7 +222,7 @@ class _InvalidExpandStep(ExpandStep[AcmePayload, AcmePayload]):
     ) -> Any:
         del kwargs
         del message
-        return AcmePayload(value="bad")
+        return make(AcmePayload, value="bad")
 
 
 class _ResultBatchExpandStep(BatchExpandStep[AcmePayload, AcmePayload]):
@@ -275,7 +246,7 @@ class _InvalidBatchExpandStep(BatchExpandStep[AcmePayload, AcmePayload]):
     ) -> Any:
         del kwargs
         del messages
-        return AcmePayload(value="bad")
+        return make(AcmePayload, value="bad")
 
 
 class _ContextAwareRecordStep(RecordStep[AcmePayload, AcmePayload]):
@@ -285,7 +256,7 @@ class _ContextAwareRecordStep(RecordStep[AcmePayload, AcmePayload]):
     def execute(self, message: Message[StreamPayload], **kwargs: object) -> AcmePayload:
         del kwargs
         self.context = dict(current_log_fields())
-        return _message_payload(message)
+        return cast(AcmePayload, message.payload)
 
 
 class _CommitTracker:
@@ -352,7 +323,7 @@ class _ConditionalFailingSinkPartition:
         self.writes: list[list[Message[StreamPayload]]] = []
 
     def write_batch(self, items: list[Message[StreamPayload]]) -> None:
-        values = [_message_payload(item).value for item in items]
+        values = [cast(AcmePayload, item.payload).value for item in items]
         if "BAD" in values:
             raise RuntimeError("sink-boom")
         self.writes.append(items)
@@ -449,7 +420,7 @@ class TestExecuteRecordStep:
             _message("abc"),
         )
 
-        payload = _message_payload(result)
+        payload = cast(AcmePayload, result.payload)
         assert payload.value == "ABC"
         assert observer.events == [
             ("start", "orders", 0, "Upper"),
@@ -457,10 +428,8 @@ class TestExecuteRecordStep:
         ]
 
     def test_execute_record_step_accepts_replacement_message(self) -> None:
-        observer = RecordingNodeEventObserver()
-        runtime = Observability([observer])
         result = _steps._execute_record_step(
-            runtime,
+            Observability.noop(),
             "orders",
             0,
             "Upper",
@@ -468,8 +437,7 @@ class TestExecuteRecordStep:
             _message("abc"),
         )
 
-        assert isinstance(result, Message)
-        assert _message_payload(result).value == "ABC"
+        assert cast(AcmePayload, result.payload).value == "ABC"
         assert result.meta.message_id == "override"
 
     def test_execute_record_step_binds_flow_context(self) -> None:
@@ -524,7 +492,7 @@ class TestExecuteBatchStep:
             [_message("a"), _message("b")],
         )
 
-        assert [_message_payload(item).value for item in result] == ["A", "B"]
+        assert [cast(AcmePayload, item.payload).value for item in result] == ["A", "B"]
         assert observer.events == [
             ("start", "orders", 2, "UpperBatch"),
             ("end", "orders", 2, "UpperBatch:success"),
@@ -558,7 +526,7 @@ class TestExecuteExpandStep:
             _message("ab"),
         )
 
-        assert [_message_payload(item).value for item in result] == ["AB", "ab"]
+        assert [cast(AcmePayload, item.payload).value for item in result] == ["AB", "ab"]
         assert observer.events == [
             ("start", "orders", 3, "UpperExpand"),
             ("end", "orders", 3, "UpperExpand:success"),
@@ -579,10 +547,8 @@ class TestExecuteExpandStep:
             )
 
     def test_execute_expand_step_accepts_replacement_messages(self) -> None:
-        observer = RecordingNodeEventObserver()
-        runtime = Observability([observer])
         result = _steps._execute_expand_step(
-            runtime,
+            Observability.noop(),
             "orders",
             3,
             "UpperExpand",
@@ -591,8 +557,7 @@ class TestExecuteExpandStep:
         )
 
         assert len(result) == 1
-        assert isinstance(result[0], Message)
-        assert _message_payload(result[0]).value == "AB"
+        assert cast(AcmePayload, result[0].payload).value == "AB"
         assert result[0].meta.message_id == "override"
 
 
@@ -609,7 +574,7 @@ class TestExecuteBatchExpandStep:
             [_message("a"), _message("b")],
         )
 
-        assert [_message_payload(item).value for item in result] == ["A", "B"]
+        assert [cast(AcmePayload, item.payload).value for item in result] == ["A", "B"]
         assert observer.events == [
             ("start", "orders", 4, "UpperBatchExpand"),
             ("end", "orders", 4, "UpperBatchExpand:success"),
@@ -639,14 +604,18 @@ class TestExecuteBatchExpandStep:
             _message("c", offset=2),
         ]
         step = _ResultBatchExpandStep(
-            [[AcmePayload(value="a1"), AcmePayload(value="a2")], [], [AcmePayload(value="c1")]]
+            [
+                [make(AcmePayload, value="a1"), make(AcmePayload, value="a2")],
+                [],
+                [make(AcmePayload, value="c1")],
+            ]
         )
 
         result = _steps._execute_batch_expand_step(
             Observability.noop(), "orders", 4, "UpperBatchExpand", step, messages
         )
 
-        assert [(_message_payload(item).value, item.meta.offset) for item in result] == [
+        assert [(cast(AcmePayload, item.payload).value, item.meta.offset) for item in result] == [
             ("a1", 0),
             ("a2", 0),
             ("c1", 2),
@@ -666,7 +635,9 @@ class TestExecuteBatchExpandStep:
 
     def test_execute_batch_expand_step_rejects_a_result_shorter_than_the_batch(self) -> None:
         messages: list[Message[StreamPayload]] = [_message("a"), _message("b"), _message("c")]
-        step = _ResultBatchExpandStep([[AcmePayload(value="a1")], [AcmePayload(value="b1")]])
+        step = _ResultBatchExpandStep(
+            [[make(AcmePayload, value="a1")], [make(AcmePayload, value="b1")]]
+        )
         with pytest.raises(InvalidValue, match="one list of payloads per message"):
             _steps._execute_batch_expand_step(
                 Observability.noop(), "orders", 4, "UpperBatchExpand", step, messages
@@ -676,7 +647,11 @@ class TestExecuteBatchExpandStep:
         ("result", "error"),
         [
             (
-                [AcmePayload(value="a1"), AcmePayload(value="b1"), AcmePayload(value="c1")],
+                [
+                    make(AcmePayload, value="a1"),
+                    make(AcmePayload, value="b1"),
+                    make(AcmePayload, value="c1"),
+                ],
                 "UpperBatchExpand must return one list of payloads per message",
             ),
             (
@@ -758,7 +733,7 @@ class TestExecuteWithStep:
             [_message("abc", message_id="m-1"), _message("def", message_id="m-2")],
         )
 
-        assert [_message_payload(item).value for item in result] == ["ABC", "DEF"]
+        assert [cast(AcmePayload, item.payload).value for item in result] == ["ABC", "DEF"]
         assert tracker.forks == []
         assert len(sink_partition.writes) == 1
 
@@ -784,7 +759,9 @@ class TestExecuteInnerProcess:
             )
         )
 
-        assert [_message_payload(item).value for item in sink_partition.writes[0]] == ["ABC"]
+        assert [cast(AcmePayload, item.payload).value for item in sink_partition.writes[0]] == [
+            "ABC"
+        ]
 
     def test_execute_inner_process_runs_without_a_sink_partition(self) -> None:
         """An inner process with no inline sink still applies its steps."""
@@ -798,7 +775,7 @@ class TestExecuteInnerProcess:
             )
         )
 
-        assert _message_payload(result).value == "ABC"
+        assert cast(AcmePayload, result.payload).value == "ABC"
 
     def test_execute_inner_process_propagates_a_sink_failure(self) -> None:
         """An inline sink failure must surface, never be swallowed."""
@@ -960,12 +937,16 @@ class TestWithAsyncBatch:
 
         successes = [item for item in results if isinstance(item, Message)]
         assert len(successes) == 2
-        assert [(_message_payload(item).value, item.meta.offset) for item in successes] == [
+        assert [
+            (cast(AcmePayload, item.payload).value, item.meta.offset) for item in successes
+        ] == [
             ("ABC", 0),
             ("DEF", 1),
         ]
         assert sorted(
-            _message_payload(item).value for batch in sink_partition.writes for item in batch
+            cast(AcmePayload, item.payload).value
+            for batch in sink_partition.writes
+            for item in batch
         ) == ["ABC", "DEF"]
         # completion belongs to the terminal; WithAsync cannot reach a tracker
         assert probe.max_active == 2
@@ -999,7 +980,9 @@ class TestWithAsyncBatch:
         assert error.original_message.meta.message_id == "m-2"
         assert error.original_message.meta.key is None
         assert sorted(
-            _message_payload(item).value for batch in sink_partition.writes for item in batch
+            cast(AcmePayload, item.payload).value
+            for batch in sink_partition.writes
+            for item in batch
         ) == ["OK"]
         # completion belongs to the terminal; WithAsync cannot reach a tracker
 
@@ -1033,7 +1016,9 @@ class TestWithAsyncBatch:
         assert errors[0].original_message.meta.message_id == "m-2"
         assert errors[0].original_message.meta.key is None
         assert sorted(
-            _message_payload(item).value for batch in sink_partition.writes for item in batch
+            cast(AcmePayload, item.payload).value
+            for batch in sink_partition.writes
+            for item in batch
         ) == ["OK"]
         # completion belongs to the terminal; WithAsync cannot reach a tracker
 
@@ -1077,7 +1062,7 @@ class TestExecuteRouterNode:
     ) -> None:
         result = _routing._execute_router_node(node, _message("abc"))
 
-        assert _message_payload(result).value == expected_value
+        assert cast(AcmePayload, result.payload).value == expected_value
 
 
 class TestApplyBroadcast:
@@ -1092,7 +1077,7 @@ class TestApplyBroadcast:
             assert step_id == "1_broadcast_5_fanout"
             assert callable(fn)
             result = fn(_message("abc"))
-            assert _message_payload(cast(Message[AcmePayload], result)).value == "abc"
+            assert cast(Message[AcmePayload], result).payload.value == "abc"
             return "tracked-stream"
 
         def _wire_branch(
@@ -1153,7 +1138,3 @@ class TestApplyDrain:
 
         assert result is None, "a Drain ends the path; nothing continues after it"
         assert tracker.completes == [("t", 0, 0)]
-
-
-def _message_payload(message: Message[StreamPayload]) -> AcmePayload:
-    return cast(AcmePayload, message.payload)

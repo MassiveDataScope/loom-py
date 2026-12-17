@@ -17,7 +17,7 @@ from loom.cli.check import EnvOption
 from loom.connections.resolvers import with_built_in_resolvers
 from loom.core.config.application import LoadedConfig
 from loom.core.config.errors import ConfigError
-from loom.core.environment import scoped_loom_variable
+from loom.core.environment import process_variables
 from loom.core.environment_variables import CONFIG_DIR_VARIABLE, ENVIRONMENT_VARIABLE
 from loom.core.observability.config import ObservabilityConfig
 
@@ -80,7 +80,7 @@ def serve(
         with ExitStack() as scope:
             for name, value in exported.items():
                 if value is not None:
-                    scope.enter_context(scoped_loom_variable(name, str(value)))
+                    scope.enter_context(process_variables.scoped_loom_variable(name, str(value)))
             if not reload:
                 warn_when_workers_split_metrics(workers)
             uvicorn.run(

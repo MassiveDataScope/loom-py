@@ -47,7 +47,7 @@ except ModuleNotFoundError as exc:  # pragma: no cover
     ) from exc
 
 from loom.core.config import ConfigContext
-from loom.core.environment import loom_variable
+from loom.core.environment import process_variables
 from loom.core.environment_variables import SPARK_IVY_DIR_VARIABLE, SPARK_OFFLINE_VARIABLE
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.source import SourceSpec
@@ -372,14 +372,14 @@ def loom_spark_runner(loom_spark_session: SparkSession) -> SparkStepRunner:
 def _resolve_ivy_dir(ivy_dir: str | Path | None) -> Path | None:
     if ivy_dir is not None:
         return Path(ivy_dir)
-    from_env = loom_variable(SPARK_IVY_DIR_VARIABLE)
+    from_env = process_variables.loom_variable(SPARK_IVY_DIR_VARIABLE)
     if from_env:
         return Path(from_env)
     return None
 
 
 def _offline_jars_requested() -> bool:
-    return loom_variable(SPARK_OFFLINE_VARIABLE) == "1"
+    return process_variables.loom_variable(SPARK_OFFLINE_VARIABLE) == "1"
 
 
 def _resolve_local_delta_jars() -> tuple[Path, ...] | None:

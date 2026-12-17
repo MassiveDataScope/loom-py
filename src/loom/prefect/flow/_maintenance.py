@@ -7,7 +7,7 @@ from typing import Any
 import msgspec
 
 from loom.core.checks import CheckRun, CheckScope
-from loom.core.environment import Environment, loom_variable
+from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.observability import Observability, Scope
 from loom.core.plugins.entrypoints import InstalledEntryPoints
@@ -65,7 +65,9 @@ def maintenance_flow(
         params = resolve_run_params(kwargs, params_type, anchor=prefect_run_anchor())
         decoded = msgspec.structs.asdict(params)
         record_run_params(decoded)
-        actual_path = loom_variable(STORAGE_CONFIG_VARIABLE) or storage_config_path
+        actual_path = (
+            process_variables.loom_variable(STORAGE_CONFIG_VARIABLE) or storage_config_path
+        )
         config = ETLConfig.from_yaml(actual_path, environment=environment)
         storage_config, observability_config = config.parse_sections()
         observability = Observability.from_config(observability_config, environment=environment)

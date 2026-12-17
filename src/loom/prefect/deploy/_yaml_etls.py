@@ -22,7 +22,8 @@ from typing import Any
 
 import msgspec
 
-from loom.core.config import ConfigError, expand_config_glob
+from loom.core.config import ConfigError
+from loom.core.config._includes import expand_config_glob
 from loom.core.environment_variables import ETL_CONFIG_VARIABLE
 from loom.core.errors import UnknownKey
 from loom.etl import ETLPipeline
