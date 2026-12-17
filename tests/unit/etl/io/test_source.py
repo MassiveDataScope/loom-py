@@ -69,6 +69,13 @@ class TestFromTable:
                 lambda spec: len(spec.predicates) == 2,
             ),
             (
+                lambda s: s.where(col("year") == 2024).where(col("month") == 1),
+                lambda spec: (
+                    [(p.left.name, p.right) for p in spec.predicates]
+                    == [("year", 2024), ("month", 1)]
+                ),
+            ),
+            (
                 lambda s: s.columns("id", "amount"),
                 lambda spec: spec.columns == ("id", "amount") and spec.predicates == (),
             ),

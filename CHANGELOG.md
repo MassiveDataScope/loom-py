@@ -15,6 +15,10 @@
   turns `5 < col("a")` into the valid `col("a") > 5`. Compare columns in the
   step. A `params.x` inside an `isin` list now resolves in every source.
 
+- **ETL:** A second `FromTable(...).where(...)` adds its predicates to the
+  earlier ones, like `FromMongo`, `FromDynamoDB` and `FromClickHouse`. Before,
+  it silently replaced them and the source read more rows than declared.
+
 - **etl:** MongoDB and DynamoDB source limits must be integers when provided.
   `FromMongo.limit(None)` and `FromDynamoDB.limit(None)` raise `TypeError`.
 
