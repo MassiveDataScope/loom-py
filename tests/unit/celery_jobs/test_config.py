@@ -61,7 +61,7 @@ class TestCeleryConfig:
             CeleryConfig, broker_url=Dsn("redis://b:6379/0"), result_backend=Dsn("redis://r:6379/1")
         )
 
-        app = cfg._create_app()
+        app = cfg.create_app()
 
         assert (app.conf.broker_url, app.conf.result_backend) == (
             "redis://b:6379/0",
@@ -83,21 +83,21 @@ class TestCeleryConfig:
         }
         cfg = make(CeleryConfig, **settings)
 
-        app = cfg._create_app()
+        app = cfg.create_app()
 
         assert {key: app.conf[key] for key in settings} == settings
 
     def test_without_queues_celery_creates_them_on_demand(self) -> None:
         cfg = make(CeleryConfig)
 
-        app = cfg._create_app()
+        app = cfg.create_app()
 
         assert app.conf.task_queues is None
 
     def test_the_queues_of_the_config_are_declared(self) -> None:
         cfg = make(CeleryConfig, queues=["default", "heavy"])
 
-        app = cfg._create_app()
+        app = cfg.create_app()
 
         assert [queue.name for queue in app.conf.task_queues] == ["default", "heavy"]
 
@@ -105,7 +105,7 @@ class TestCeleryConfig:
         cfg = make(CeleryConfig, queues=["heavy"])
 
         with pytest.raises(ValueError, match="task_default_queue is not declared"):
-            cfg._create_app()
+            cfg.create_app()
 
 
 class TestCeleryRuntimeConfig:

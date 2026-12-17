@@ -97,7 +97,7 @@ class CeleryConfig(LoomFrozenStruct, frozen=True, kw_only=True, forbid_unknown_f
     task_default_queue: str = "default"
     runtime: CeleryRuntimeConfig = msgspec.field(default_factory=CeleryRuntimeConfig)
 
-    def _create_app(self) -> Celery:
+    def create_app(self) -> Celery:
         """Build the Celery application configured by these settings.
 
         When ``queues`` is non-empty, the queues are pre-declared on the

@@ -4,6 +4,11 @@
 
 ## 💥 Breaking
 
+- **Celery:** Replace `loom.celery.config.create_celery_app(cfg)` with
+  `cfg.create_app()` on `CeleryConfig`.
+- **AI:** Read `AgentEndpointConfig.is_active` in place of
+  `AgentEndpointConfig.active`.
+
 - **testing:** Replace `loom.testing.build_repository_harness(...)` with
   `loom.testing.RepositoryIntegrationHarness.from_models(...)` using the same
   keyword arguments.
@@ -1774,6 +1779,11 @@
   `type=` converts as in `get_value`.
 
 ## Changed
+
+- **AI:** `AiConfig.endpoint_keys()` yields the configuration keys that would
+  expose agents over HTTP or A2A.
+- **Lambda:** The `loom.serverless.aws.lambda_.handler` logger now emits the
+  ignored agent endpoint warning.
 
 - **discovery:** Findings and start-up warnings from multiple `app.entry_points` check sets follow installed order, so `loom.discovery.W001` can precede another finding for that path.
 - **docs:** Document Lambda database connection pooling, session scope, and concurrency limits.

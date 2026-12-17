@@ -85,4 +85,4 @@ def create_app(
         caller="create_app",
         installed=installed,
     )
-    return project.serve(runtime if runtime is not None else project._runtime_from_entry())
+    return project.serve(runtime if runtime is not None else project.entry_runtime())

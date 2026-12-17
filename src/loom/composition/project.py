@@ -426,8 +426,8 @@ class Project:
         )
         return application
 
-    def _runtime_from_entry(self) -> Runtime[object]:
-        """Select the runtime declared by the application entry."""
+    def entry_runtime(self) -> Runtime[object]:
+        """Build the runtime named by the application entry."""
         entry = self.app.entry
         if entry is None:
             raise ConfigError("create_app needs runtime= or app.entry")

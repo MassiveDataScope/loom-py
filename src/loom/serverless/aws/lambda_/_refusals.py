@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Self
 
 from loom.core.config import ConfigSection
 from loom.core.config.errors import ConfigError
+
+if TYPE_CHECKING:
+    from loom.ai.config import AiConfig
+    from loom.core.config import ConfigContext
 
 COMPONENT = "LambdaRuntime"
 """The runtime refusals and composition errors name."""
@@ -27,23 +33,37 @@ class LambdaUnservedConfigError(ConfigError):
         self.key = key
 
 
-def _written_transports(servers: object) -> dict[str, object]:
-    """The transport of each server of ``ai.mcp_servers`` as written, by name."""
-    if not isinstance(servers, dict):
-        return {}
-    return {
-        name: server.get("transport")
-        for name, server in servers.items()
-        if isinstance(server, dict)
-    }
+@dataclass(frozen=True, slots=True)
+class McpTransports:
+    """The transport of each server of ``ai.mcp_servers``, by server name."""
 
+    by_server: Mapping[str, object]
 
-def _refuse_stdio(transports: Mapping[str, object]) -> None:
-    """Refuse the first server of *transports*, by name, spoken to over stdio."""
-    for name, transport in transports.items():
-        if transport == _STDIO:
-            raise LambdaUnservedConfigError(
-                f"{ConfigSection.AI}.mcp_servers.{name}.transport",
-                f"{COMPONENT} cannot run an MCP server over stdio: a frozen function keeps "
-                "no subprocess. Reach the server over http, or serve it with FastAPIRuntime.",
-            )
+    @classmethod
+    def written_in(cls, config: ConfigContext) -> Self:
+        """Read the transports as written, before discovery or interpolation."""
+        servers = config.raw(f"{ConfigSection.AI}.mcp_servers")
+        if not isinstance(servers, dict):
+            return cls({})
+        return cls(
+            {
+                name: server.get("transport")
+                for name, server in servers.items()
+                if isinstance(server, dict)
+            }
+        )
+
+    @classmethod
+    def resolved_in(cls, ai: AiConfig) -> Self:
+        """Read the transports from the decoded AI configuration."""
+        return cls({name: server.transport for name, server in ai.mcp_servers.items()})
+
+    def refuse_stdio(self) -> None:
+        """Raise for the first server that uses a stdio transport."""
+        for name, transport in self.by_server.items():
+            if transport == _STDIO:
+                raise LambdaUnservedConfigError(
+                    f"{ConfigSection.AI}.mcp_servers.{name}.transport",
+                    f"{COMPONENT} cannot run an MCP server over stdio: a frozen function keeps "
+                    "no subprocess. Reach the server over http, or serve it with FastAPIRuntime.",
+                )

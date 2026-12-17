@@ -454,7 +454,7 @@ class AgentEndpointConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     allow_anonymous: bool = False
 
     @property
-    def active(self) -> bool:
+    def is_active(self) -> bool:
         """Whether the opt-in is in force: ``enabled`` and a named ``auth``."""
         return self.enabled and bool(self.auth.strip())
 
@@ -572,8 +572,8 @@ class AiConfig(LoomFrozenStruct, frozen=True, kw_only=True):
     health_cache_ttl_ms: int = 5000
     max_agent_depth: int = 1
 
-    def _endpoint_keys(self) -> Iterator[str]:
-        """The keys of this configuration that would serve an agent over HTTP or A2A."""
+    def endpoint_keys(self) -> Iterator[str]:
+        """Yield the configuration keys that would serve an agent over HTTP or A2A."""
         for name, endpoint in self.endpoints.items():
             if endpoint.enabled:
                 yield f"{ConfigSection.AI}.endpoints.{name}.enabled"
@@ -697,10 +697,10 @@ class AiConfig(LoomFrozenStruct, frozen=True, kw_only=True):
             name: Agent name.
 
         Returns:
-            The agent's :attr:`AgentEndpointConfig.active` stanza, or ``None``.
+            The agent's stanza if :attr:`AgentEndpointConfig.is_active`, or ``None``.
         """
         endpoint = self.endpoints.get(name)
-        return endpoint if endpoint is not None and endpoint.active else None
+        return endpoint if endpoint is not None and endpoint.is_active else None
 
     def is_anonymous_allowed(self, name: str) -> bool:
         """Whether agent *name* serves callers without credentials, over HTTP and A2A.

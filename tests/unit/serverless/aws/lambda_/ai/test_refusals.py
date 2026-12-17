@@ -298,8 +298,10 @@ class TestLambdaAiRefusals:
         adapter.close()
 
         ignored = [
-            getattr(record, ServerlessKey.CONFIG_KEY)
+            (record.name, getattr(record, ServerlessKey.CONFIG_KEY))
             for record in caplog.records
             if record.msg == ServerlessEvent.AGENT_ENDPOINT_IGNORED
         ]
-        assert sorted(ignored) == sorted(keys)
+        assert sorted(ignored) == [
+            ("loom.serverless.aws.lambda_.handler", key) for key in sorted(keys)
+        ]

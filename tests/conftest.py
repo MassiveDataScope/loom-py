@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from hypothesis import settings
-from moto import mock_aws
 from omegaconf import OmegaConf
 
 from loom.connections.resolvers import built_in_resolvers
@@ -176,7 +175,7 @@ def stored_row() -> Callable[[Any, Any], Awaitable[Mapping[str, Any] | None]]:
             )
             item = response.get("Item")
             return None if item is None else repository._decode_item(item)
-        compiled = get_compiled(repository.model, metadata=repository.session_manager.metadata)
+        compiled: Any = get_compiled(repository.model, metadata=repository.session_manager.metadata)
         table = compiled.__table__
         keys = zip(table.primary_key.columns, repository._id_values(obj_id), strict=True)
         async with repository.session_manager.engine.connect() as connection:
@@ -298,6 +297,8 @@ def mocked_aws(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     Raises:
         AssertionError: When moto still answers after the test, which means a mock leaked.
     """
+    from moto import mock_aws
+
     monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
     monkeypatch.setenv("MOTO_ACCOUNT_ID", ACCOUNT)
     with mock_aws():
