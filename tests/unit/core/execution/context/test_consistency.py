@@ -36,12 +36,13 @@ from loom.core.engine.executor import UseCaseExecutor
 from loom.core.execution import ExecutionContext
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext
 from loom.core.use_case.use_case import UseCase
+from loom.testing import make
 from tests.helpers.delegation import acting_as
 from tests.unit.core.execution.context.doubles import PlannedFailure
 
-_ALICE = Identity(subject="acme-alice", mechanism="test")
-_BOB = Identity(subject="acme-bob", mechanism="test")
-_AMBIENT = Identity(subject="acme-transport", mechanism="test")
+_ALICE = make(Identity, subject="acme-alice", mechanism="test")
+_BOB = make(Identity, subject="acme-bob", mechanism="test")
+_AMBIENT = make(Identity, subject="acme-transport", mechanism="test")
 _IDENTITIES = (None, None, _ALICE, _BOB, ANONYMOUS)
 _TREES = 300
 

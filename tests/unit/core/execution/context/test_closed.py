@@ -16,10 +16,11 @@ from loom.core.execution import (
     NoExecution,
 )
 from loom.core.identity import ANONYMOUS, Identity, IdentityContext, IdentityFixed
+from loom.testing import make
 from tests.helpers.delegation import acting_as
 from tests.unit.core.execution.context.doubles import PlannedFailure
 
-_ALICE = Identity(subject="acme-alice", mechanism="test")
+_ALICE = make(Identity, subject="acme-alice", mechanism="test")
 
 
 class TestExecutionIdentity:

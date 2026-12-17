@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime, tzinfo
@@ -20,6 +21,8 @@ from loom.core.config.errors import ConfigError
 from loom.core.engine.plan import ExecutionPlan
 from loom.core.environment import Environment
 from loom.core.environment_variables import ENVIRONMENT_VARIABLE, LAMBDA_FUNCTION_VARIABLE
+from loom.core.identity import IdentityContext
+from loom.core.identity import context as identity_context
 from loom.core.logger.subject import SubjectHasher
 from loom.core.model.enums import StoreFill
 from loom.core.plugins.entrypoints import InstalledEntryPoints, list_entry_points
@@ -33,8 +36,10 @@ from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.extras import BOTO3_ISLAND, without_extra
 from tests.helpers.installed import environment_entry_points
 from tests.helpers.loggers import (  # noqa: F401
+    CapturedLog,
     CapturingHandler,
     LambdaLoggerHandler,
+    install_subject_key,
     root_logger_kept,
 )
 
@@ -52,7 +57,6 @@ pytest_plugins = [
     "pytester",
     "tests.helpers.compiled_routes",
     "tests.helpers.composition",
-    "tests.helpers.delegation",
     "tests.helpers.log_standard",
     "tests.helpers.package_writer",
     "tests.helpers.served_error",
@@ -66,6 +70,36 @@ _GOLDEN_DIR = Path(__file__).parent / "golden"
 _PLANS_DIR = _GOLDEN_DIR / "plans"
 _OUTPUTS_DIR = _GOLDEN_DIR / "outputs"
 _BUILTIN_RESOLVER_NAMES = tuple(resolver.name for resolver in built_in_resolvers())
+
+
+@pytest.fixture
+def window() -> Iterator[float]:
+    """Set a one-minute delegation window and restore the process setting after the test."""
+    previous = identity_context._max_delegation_seconds  # pyright: ignore[reportPrivateUsage]
+    IdentityContext.limit_delegation_to(60.0)
+    try:
+        yield 60.0
+    finally:
+        IdentityContext.limit_delegation_to(previous)
+
+
+@pytest.fixture
+def past_the_window(window: float, monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
+    """Move the clock past the window of a delegation starting now, when called."""
+    late = time.time() + window + 1
+
+    def move() -> None:
+        monkeypatch.setattr(time, "time", lambda: late)
+
+    return move
+
+
+@pytest.fixture
+def switches(caplog: pytest.LogCaptureFixture) -> CapturedLog:
+    """Every identity switch reported during the test, its callers keyed."""
+    install_subject_key()
+    caplog.set_level(logging.DEBUG, logger=identity_context.__name__)
+    return CapturedLog(caplog, identity_context.__name__)
 
 
 @pytest.fixture
