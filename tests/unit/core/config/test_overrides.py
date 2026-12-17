@@ -19,42 +19,25 @@ import pytest
 import yaml
 from omegaconf import OmegaConf
 
-from loom.core.config import ConfigContext
 from loom.core.config.errors import ConfigError
 from loom.core.config.overrides import load_application_config
 from loom.core.environment import Environment
 from tests.helpers.loggers import CapturedLog
-from tests.unit.core.config.doubles import YamlTree
+from tests.unit.core.config.doubles import DEPLOYED_DOCUMENT, YamlTree
 
 _LOGGER = "loom.core.config.overrides"
 
 
-@pytest.fixture
-def config_file(tmp_path: Path) -> str:
-    document = {"app": {"name": "base", "restTitle": "Base", "workers": 2}}
-    path = tmp_path / "base.yaml"
-    path.write_text(yaml.safe_dump(document), encoding="utf-8")
-    return str(path)
-
-
-def _load(config_file: str) -> ConfigContext:
-    return load_application_config(config_file)
-
-
-def _value(context: ConfigContext, key: str) -> Any:
-    return context.section(key, object)
-
-
 class TestConfigVariableOverrides:
     def test_without_variables_the_files_load_unchanged(self, config_file: str) -> None:
-        assert _value(_load(config_file), "app.name") == "base"
+        assert load_application_config(config_file).section("app.name", object) == "base"
 
     def test_a_variable_overrides_the_files(
         self, config_file: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("LOOM__APP__NAME", "from-variable")
 
-        assert _value(_load(config_file), "app.name") == "from-variable"
+        assert load_application_config(config_file).section("app.name", object) == "from-variable"
 
     def test_the_variable_wins_over_the_environment_overlay(
         self, tmp_path: Path, config_file: str, monkeypatch: pytest.MonkeyPatch
@@ -65,16 +48,16 @@ class TestConfigVariableOverrides:
 
         context = load_application_config(config_file, str(overlay))
 
-        assert _value(context, "app.name") == "from-variable"
+        assert context.section("app.name", object) == "from-variable"
 
     def test_a_level_matches_the_declared_key_whatever_its_case(
         self, config_file: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("LOOM__APP__RESTTITLE", "Live")
 
-        context = _load(config_file)
+        context = load_application_config(config_file)
 
-        assert _value(context, "app.restTitle") == "Live"
+        assert context.section("app.restTitle", object) == "Live"
         assert context.raw("app.resttitle") is None
 
     def test_an_undeclared_key_of_a_known_section_is_added_in_lower_case(
@@ -82,7 +65,10 @@ class TestConfigVariableOverrides:
     ) -> None:
         monkeypatch.setenv("LOOM__OBSERVABILITY__LOG__LEVEL", "DEBUG")
 
-        assert _value(_load(config_file), "observability.log.level") == "DEBUG"
+        assert (
+            load_application_config(config_file).section("observability.log.level", object)
+            == "DEBUG"
+        )
 
     @pytest.mark.parametrize(
         ("raw", "parsed"),
@@ -98,7 +84,7 @@ class TestConfigVariableOverrides:
     ) -> None:
         monkeypatch.setenv("LOOM__APP__WORKERS", raw)
 
-        assert _value(_load(config_file), "app.workers") == parsed
+        assert load_application_config(config_file).section("app.workers", object) == parsed
 
 
 class TestConfigVariableRefusals:
@@ -108,7 +94,7 @@ class TestConfigVariableRefusals:
         monkeypatch.setenv("LOOM__APPP__NAME", "typo")
 
         with pytest.raises(ConfigError, match="LOOM__APPP__NAME"):
-            _load(config_file)
+            load_application_config(config_file)
 
     def test_an_empty_level_is_an_error_naming_the_variable(
         self, config_file: str, monkeypatch: pytest.MonkeyPatch
@@ -116,7 +102,7 @@ class TestConfigVariableRefusals:
         monkeypatch.setenv("LOOM__APP____NAME", "x")
 
         with pytest.raises(ConfigError, match="LOOM__APP____NAME"):
-            _load(config_file)
+            load_application_config(config_file)
 
 
 class TestConfigOverrideLogging:
@@ -127,7 +113,7 @@ class TestConfigOverrideLogging:
         monkeypatch.setenv("LOOM__APP__WORKERS", "77")
 
         with caplog.at_level(logging.INFO, logger=_LOGGER):
-            _load(config_file)
+            load_application_config(config_file)
 
         (message,) = CapturedLog(caplog, _LOGGER).rendered()
         assert "app.name" in message
@@ -139,7 +125,7 @@ class TestConfigOverrideLogging:
         self, config_file: str, caplog: pytest.LogCaptureFixture
     ) -> None:
         with caplog.at_level(logging.INFO, logger=_LOGGER):
-            _load(config_file)
+            load_application_config(config_file)
 
         assert [r for r in caplog.records if r.name == _LOGGER] == []
 
@@ -151,56 +137,10 @@ class TestUnparseableOverrideValue:
         monkeypatch.setenv("LOOM__APP__WORKERS", "[unclosed-secret")
 
         with pytest.raises(ConfigError) as caught:
-            _load(config_file)
+            load_application_config(config_file)
 
         assert "LOOM__APP__WORKERS" in str(caught.value)
         assert "unclosed-secret" not in "".join(traceback.format_exception(caught.value))
-
-
-_DEPLOYED_DOCUMENT: dict[str, Any] = {
-    "shared": {"audience": "api"},
-    "app": {
-        "name": "x",
-        "code_path": "src",
-        "rest": {
-            "title": "Base",
-            "auth": {"jwt": {"audience": "${shared.audience}"}},
-            "interfaces": {"orders": {"prefix": "/orders"}},
-            "disable_routes": [{"method": "GET", "path": "/orders/"}],
-        },
-        "matrix": [[{"cell": 1}]],
-    },
-    "observability": {"log": {"config": {"level": "INFO"}}, "prometheus": {"enabled": True}},
-    "checks": {"silenced": ["loom.rest.W001"]},
-    "stores": {
-        "default": {
-            "backend": "sqlalchemy",
-            "url": "postgresql+asyncpg://app@db/app",
-            "pool": {"size": 5},
-        },
-        "warehouse": {
-            "backend": "sqlalchemy",
-            "url": "postgresql+asyncpg://app@wh/wh",
-            "pool": {"size": 2},
-        },
-        "sessions": {"backend": "dynamodb", "region": "eu-west-1", "table": "t", "read_timeout": 5},
-    },
-}
-
-
-def _write_document(tmp_path: Path, document: dict[str, Any]) -> str:
-    path = tmp_path / "base.yaml"
-    path.write_text(yaml.safe_dump(document), encoding="utf-8")
-    return str(path)
-
-
-def _load_deployed(path: str) -> ConfigContext:
-    return load_application_config(path, environment=Environment.PRODUCTION)
-
-
-@pytest.fixture
-def deployed_file(tmp_path: Path) -> str:
-    return _write_document(tmp_path, _DEPLOYED_DOCUMENT)
 
 
 class TestDeployedOperationalOverrides:
@@ -250,7 +190,14 @@ class TestDeployedOperationalOverrides:
     ) -> None:
         monkeypatch.setenv(variable, value)
 
-        assert str(_value(_load_deployed(deployed_file), key)) == value
+        assert (
+            str(
+                load_application_config(deployed_file, environment=Environment.PRODUCTION).section(
+                    key, object
+                )
+            )
+            == value
+        )
 
     @pytest.mark.parametrize(
         ("variable", "value"),
@@ -295,7 +242,7 @@ class TestDeployedOperationalOverrides:
         monkeypatch.setenv(variable, value)
 
         with pytest.raises(ConfigError, match=f"{variable}.*not overridable in 'production'"):
-            _load_deployed(deployed_file)
+            load_application_config(deployed_file, environment=Environment.PRODUCTION)
 
     def test_a_store_key_under_the_shared_settings_is_refused_naming_them(
         self, deployed_file: str, monkeypatch: pytest.MonkeyPatch
@@ -305,30 +252,34 @@ class TestDeployedOperationalOverrides:
         with pytest.raises(
             ConfigError, match=r"LOOM__STORES__SETTINGS__POOL__SIZE.*stores\.settings"
         ):
-            _load_deployed(deployed_file)
+            load_application_config(deployed_file, environment=Environment.PRODUCTION)
 
     def test_an_entry_spelling_the_shared_settings_opens_one_of_their_keys(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, yaml_tree: YamlTree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         document = {
-            **_DEPLOYED_DOCUMENT,
+            **DEPLOYED_DOCUMENT,
             "config": {"overridable": ["stores.settings.rollback_timeout"]},
         }
         monkeypatch.setenv("LOOM__STORES__SETTINGS__ROLLBACK_TIMEOUT", "7")
 
-        context = _load_deployed(_write_document(tmp_path, document))
+        context = load_application_config(
+            yaml_tree.document(document), environment=Environment.PRODUCTION
+        )
 
-        assert _value(context, "stores.settings.rollback_timeout") == 7
+        assert context.section("stores.settings.rollback_timeout", object) == 7
 
     def test_the_files_extend_the_allowlist_under_config_overridable(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, yaml_tree: YamlTree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        document = {**_DEPLOYED_DOCUMENT, "config": {"overridable": ["app.rest.title"]}}
+        document = {**DEPLOYED_DOCUMENT, "config": {"overridable": ["app.rest.title"]}}
         monkeypatch.setenv("LOOM__APP__REST__TITLE", "Live")
 
-        context = _load_deployed(_write_document(tmp_path, document))
+        context = load_application_config(
+            yaml_tree.document(document), environment=Environment.PRODUCTION
+        )
 
-        assert _value(context, "app.rest.title") == "Live"
+        assert context.section("app.rest.title", object) == "Live"
 
 
 class TestDeployedJobService:
@@ -338,7 +289,12 @@ class TestDeployedJobService:
     ) -> None:
         monkeypatch.setenv("LOOM__APP__JOB_SERVICE", value)
 
-        assert _value(_load_deployed(deployed_file), "app.job_service") == value
+        assert (
+            load_application_config(deployed_file, environment=Environment.PRODUCTION).section(
+                "app.job_service", object
+            )
+            == value
+        )
 
     @pytest.mark.parametrize("overridable", [[], ["app.job_service"]], ids=["loom", "the files"])
     @pytest.mark.parametrize(
@@ -347,17 +303,19 @@ class TestDeployedJobService:
         ids=["plain", "hex escape", "unicode escape"],
     )
     def test_a_deployed_environment_refuses_a_job_service_class_reference(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, overridable: list[str], value: str
+        self,
+        yaml_tree: YamlTree,
+        monkeypatch: pytest.MonkeyPatch,
+        overridable: list[str],
+        value: str,
     ) -> None:
-        path = _write_document(
-            tmp_path, {**_DEPLOYED_DOCUMENT, "config": {"overridable": overridable}}
-        )
+        path = yaml_tree.document({**DEPLOYED_DOCUMENT, "config": {"overridable": overridable}})
         monkeypatch.setenv("LOOM__APP__JOB_SERVICE", value)
 
         with pytest.raises(
             ConfigError, match="LOOM__APP__JOB_SERVICE sets 'app.job_service'"
         ) as info:
-            _load_deployed(path)
+            load_application_config(path, environment=Environment.PRODUCTION)
 
         assert "evil" not in str(info.value)
 
@@ -368,28 +326,30 @@ class TestDeployedJobService:
 
         context = load_application_config(config_file, environment=Environment.DEVELOPMENT)
 
-        assert _value(context, "app.job_service") == "app.jobs:Backend"
+        assert context.section("app.job_service", object) == "app.jobs:Backend"
 
 
 class TestConfigOverridableAllowlist:
     def test_an_allowlist_entry_covers_one_key_and_not_its_siblings(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, yaml_tree: YamlTree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        document = {**_DEPLOYED_DOCUMENT, "config": {"overridable": ["app.rest.title"]}}
+        document = {**DEPLOYED_DOCUMENT, "config": {"overridable": ["app.rest.title"]}}
         monkeypatch.setenv("LOOM__APP__REST__TITLES", "Live")
 
         with pytest.raises(ConfigError, match="LOOM__APP__REST__TITLES"):
-            _load_deployed(_write_document(tmp_path, document))
+            load_application_config(
+                yaml_tree.document(document), environment=Environment.PRODUCTION
+            )
 
     @pytest.mark.parametrize(
         "overridable",
         [["${oc.env:KEYS}"], "app.rest.title", ["app.rest.ti-tle"], ["app..title"]],
     )
     def test_config_overridable_must_be_a_literal_list_of_dotted_keys_in_any_environment(
-        self, tmp_path: Path, overridable: object
+        self, yaml_tree: YamlTree, overridable: object
     ) -> None:
-        document = {**_DEPLOYED_DOCUMENT, "config": {"overridable": overridable}}
-        path = _write_document(tmp_path, document)
+        document = {**DEPLOYED_DOCUMENT, "config": {"overridable": overridable}}
+        path = yaml_tree.document(document)
 
         with pytest.raises(ConfigError, match="config.overridable must be a literal list"):
             load_application_config(path, environment=Environment.DEVELOPMENT)
@@ -426,10 +386,10 @@ class TestConfigOverridableAllowlist:
         ],
     )
     def test_config_overridable_refuses_an_entry_that_opens_a_protected_key(
-        self, tmp_path: Path, entry: str
+        self, yaml_tree: YamlTree, entry: str
     ) -> None:
-        document = {**_DEPLOYED_DOCUMENT, "config": {"overridable": ["app.rest.title", entry]}}
-        path = _write_document(tmp_path, document)
+        document = {**DEPLOYED_DOCUMENT, "config": {"overridable": ["app.rest.title", entry]}}
+        path = yaml_tree.document(document)
 
         with pytest.raises(ConfigError, match=f"config.overridable entry {re.escape(repr(entry))}"):
             load_application_config(path, environment=Environment.DEVELOPMENT)
@@ -438,22 +398,22 @@ class TestConfigOverridableAllowlist:
         "entry", ["app.code_path", "app.rest.auth.custom", "stores.default.backend"]
     )
     def test_config_overridable_accepts_other_keys_since_a_deploy_check_judges_the_merged_value(
-        self, tmp_path: Path, entry: str
+        self, yaml_tree: YamlTree, entry: str
     ) -> None:
-        document = {**_DEPLOYED_DOCUMENT, "config": {"overridable": [entry]}}
+        document = {**DEPLOYED_DOCUMENT, "config": {"overridable": [entry]}}
 
         context = load_application_config(
-            _write_document(tmp_path, document), environment=Environment.PRODUCTION
+            yaml_tree.document(document), environment=Environment.PRODUCTION
         )
 
         assert context.raw("config.overridable") == [entry]
 
     @pytest.mark.parametrize("environment", list(Environment))
     def test_config_overridable_itself_can_never_be_overridden(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, environment: Environment
+        self, yaml_tree: YamlTree, monkeypatch: pytest.MonkeyPatch, environment: Environment
     ) -> None:
-        document = {**_DEPLOYED_DOCUMENT, "config": {"overridable": ["app.rest.title"]}}
-        path = _write_document(tmp_path, document)
+        document = {**DEPLOYED_DOCUMENT, "config": {"overridable": ["app.rest.title"]}}
+        path = yaml_tree.document(document)
         monkeypatch.setenv("LOOM__CONFIG__OVERRIDABLE", "[app.code_path]")
 
         with pytest.raises(
@@ -472,7 +432,7 @@ class TestDeployedOverrideShapes:
 
         context = load_application_config(deployed_file, environment=Environment.DEVELOPMENT)
 
-        assert _value(context, "app.code_path") == "elsewhere"
+        assert context.section("app.code_path", object) == "elsewhere"
 
     @pytest.mark.parametrize(
         ("variable", "value"),
@@ -512,7 +472,7 @@ class TestDeployedOverrideShapes:
         monkeypatch.setenv("LOOM__APP__NAME", value)
 
         with pytest.raises(ConfigError) as caught:
-            _load(config_file)
+            load_application_config(config_file)
 
         secret = value.split(" ", 1)[1]
         assert secret not in "".join(traceback.format_exception(caught.value))
@@ -533,7 +493,7 @@ class TestDeployedOverrideShapes:
         monkeypatch.setenv("LOOM__APP__NAME", value)
 
         with pytest.raises(ConfigError, match="LOOM__APP__NAME"):
-            _load(config_file)
+            load_application_config(config_file)
 
 
 class TestOverrideVariableGrammar:
@@ -544,7 +504,7 @@ class TestOverrideVariableGrammar:
         monkeypatch.setenv(f"LOOM__{section}__LEVEL", "DEBUG")
 
         with pytest.raises(ConfigError, match=f"LOOM__{section}__LEVEL"):
-            _load(config_file)
+            load_application_config(config_file)
 
     @pytest.mark.parametrize(
         "variable",
@@ -556,7 +516,7 @@ class TestOverrideVariableGrammar:
         monkeypatch.setenv(variable, "x")
 
         with pytest.raises(ConfigError, match=re.escape(variable)):
-            _load(config_file)
+            load_application_config(config_file)
 
     @pytest.mark.parametrize(
         "variables",
@@ -572,7 +532,7 @@ class TestOverrideVariableGrammar:
             monkeypatch.setenv(name, value)
 
         with pytest.raises(ConfigError) as caught:
-            _load(config_file)
+            load_application_config(config_file)
 
         assert all(name in str(caught.value) for name in variables)
 
@@ -595,17 +555,17 @@ class TestOverrideVariableGrammar:
 
 class TestRetiredKeysCannotReturn:
     def test_loading_an_application_file_refuses_a_retired_database_section(
-        self, tmp_path: Path
+        self, yaml_tree: YamlTree
     ) -> None:
-        path = _write_document(tmp_path, {"app": {"name": "x"}, "database": {"url": "sqlite://"}})
+        path = yaml_tree.document({"app": {"name": "x"}, "database": {"url": "sqlite://"}})
 
         with pytest.raises(ConfigError, match=r"database was removed.*stores\.default"):
             load_application_config(path, environment=Environment.DEVELOPMENT)
 
     def test_an_override_cannot_bring_a_retired_key_back(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, yaml_tree: YamlTree, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        path = _write_document(tmp_path, {"app": {"name": "x"}, "persistence": {"cursors": {}}})
+        path = yaml_tree.document({"app": {"name": "x"}, "persistence": {"cursors": {}}})
         monkeypatch.setenv("LOOM__PERSISTENCE__BACKEND", "mongo")
 
         with pytest.raises(ConfigError, match=r"persistence\.backend was removed"):

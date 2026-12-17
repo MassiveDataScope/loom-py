@@ -15,7 +15,7 @@ from loom.stores.dynamodb.plugin import DynamoDBStorePlugin
 from tests.helpers.aws_island import FakeAwsIsland
 from tests.helpers.call_counts import CallCounter
 from tests.helpers.persistence import build_backend
-from tests.unit.core.config.doubles import YamlTree
+from tests.unit.core.config.doubles import DEPLOYED_DOCUMENT, YamlTree
 
 if TYPE_CHECKING:
     from tests.unit.core.config.test_aws_section import _Built
@@ -118,3 +118,13 @@ def store(island: FakeAwsIsland) -> Callable[[dict[str, Any]], _Built]:
         return _Built(island)
 
     return build
+
+
+@pytest.fixture
+def config_file(yaml_tree: YamlTree) -> str:
+    return yaml_tree.document({"app": {"name": "base", "restTitle": "Base", "workers": 2}})
+
+
+@pytest.fixture
+def deployed_file(yaml_tree: YamlTree) -> str:
+    return yaml_tree.document(DEPLOYED_DOCUMENT)
