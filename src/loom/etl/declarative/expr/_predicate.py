@@ -1,9 +1,7 @@
-"""Predicate node aliases for the ETL declarative DSL.
+"""Operators that build predicate nodes from ETL column and param references.
 
-The boolean AST is owned by :mod:`loom.core.expr.nodes` and re-exported here
-so ETL can share the same immutable expression language as streaming.
-Operator overloading on column and param references still lives in ETL, but
-the node types themselves are framework-common value objects.
+The node types are owned by :mod:`loom.core.expr.nodes`; this module only adds
+the operator overloading used by ``col(...)`` and ``params``.
 """
 
 from __future__ import annotations
@@ -11,37 +9,17 @@ from __future__ import annotations
 from typing import Any
 
 from loom.core.expr.nodes import (
-    AndExpr as AndPred,
-)
-from loom.core.expr.nodes import (
-    EqExpr as EqPred,
-)
-from loom.core.expr.nodes import (
-    ExprNode as PredicateNode,
-)
-from loom.core.expr.nodes import (
-    GeExpr as GePred,
-)
-from loom.core.expr.nodes import (
-    GtExpr as GtPred,
-)
-from loom.core.expr.nodes import (
-    InExpr as InPred,
-)
-from loom.core.expr.nodes import (
-    LeExpr as LePred,
-)
-from loom.core.expr.nodes import (
-    LtExpr as LtPred,
-)
-from loom.core.expr.nodes import (
-    NeExpr as NePred,
-)
-from loom.core.expr.nodes import (
-    NotExpr as NotPred,
-)
-from loom.core.expr.nodes import (
-    OrExpr as OrPred,
+    AndExpr,
+    EqExpr,
+    ExprNode,
+    GeExpr,
+    GtExpr,
+    InExpr,
+    LeExpr,
+    LtExpr,
+    NeExpr,
+    NotExpr,
+    OrExpr,
 )
 
 
@@ -51,53 +29,53 @@ class _ColOps:
     Subclasses define ``__hash__`` because ``__eq__`` is overridden.
     """
 
-    def __eq__(self, other: object) -> EqPred:  # type: ignore[override]
-        return EqPred(left=self, right=other)
+    def __eq__(self, other: object) -> EqExpr:  # type: ignore[override]
+        return EqExpr(left=self, right=other)
 
-    def __ne__(self, other: object) -> NePred:  # type: ignore[override]
-        return NePred(left=self, right=other)
+    def __ne__(self, other: object) -> NeExpr:  # type: ignore[override]
+        return NeExpr(left=self, right=other)
 
-    def __gt__(self, other: object) -> GtPred:
-        return GtPred(left=self, right=other)
+    def __gt__(self, other: object) -> GtExpr:
+        return GtExpr(left=self, right=other)
 
-    def __ge__(self, other: object) -> GePred:
-        return GePred(left=self, right=other)
+    def __ge__(self, other: object) -> GeExpr:
+        return GeExpr(left=self, right=other)
 
-    def __lt__(self, other: object) -> LtPred:
-        return LtPred(left=self, right=other)
+    def __lt__(self, other: object) -> LtExpr:
+        return LtExpr(left=self, right=other)
 
-    def __le__(self, other: object) -> LePred:
-        return LePred(left=self, right=other)
+    def __le__(self, other: object) -> LeExpr:
+        return LeExpr(left=self, right=other)
 
-    def isin(self, values: Any) -> InPred:
+    def isin(self, values: Any) -> InExpr:
         """Return membership predicate for ``ref.isin(values)``."""
-        return InPred(ref=self, values=values)
+        return InExpr(ref=self, values=values)
 
-    def between(self, low: Any, high: Any) -> AndPred:
+    def between(self, low: Any, high: Any) -> AndExpr:
         """Return inclusive range predicate ``(ref >= low) & (ref <= high)``."""
-        return AndPred(left=GePred(left=self, right=low), right=LePred(left=self, right=high))
+        return AndExpr(left=GeExpr(left=self, right=low), right=LeExpr(left=self, right=high))
 
-    def __and__(self, other: PredicateNode) -> AndPred:
-        return AndPred(left=self, right=other)
+    def __and__(self, other: ExprNode) -> AndExpr:
+        return AndExpr(left=self, right=other)
 
-    def __or__(self, other: PredicateNode) -> OrPred:
-        return OrPred(left=self, right=other)
+    def __or__(self, other: ExprNode) -> OrExpr:
+        return OrExpr(left=self, right=other)
 
-    def __invert__(self) -> NotPred:
-        return NotPred(operand=self)
+    def __invert__(self) -> NotExpr:
+        return NotExpr(operand=self)
 
 
 __all__ = [
-    "PredicateNode",
+    "ExprNode",
     "_ColOps",
-    "EqPred",
-    "NePred",
-    "GtPred",
-    "GePred",
-    "LtPred",
-    "LePred",
-    "InPred",
-    "AndPred",
-    "OrPred",
-    "NotPred",
+    "EqExpr",
+    "NeExpr",
+    "GtExpr",
+    "GeExpr",
+    "LtExpr",
+    "LeExpr",
+    "InExpr",
+    "AndExpr",
+    "OrExpr",
+    "NotExpr",
 ]

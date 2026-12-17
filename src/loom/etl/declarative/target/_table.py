@@ -12,11 +12,13 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import ClassVar
 
+from loom.core.expr.nodes import (
+    ExprNode,
+)
 from loom.core.model.introspection import ModelKeys
 from loom.core.schema import SchemaMode
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._predicate_dialect import columns_in
 
 
@@ -154,7 +156,7 @@ class ReplaceWhereSpec(ModelBoundSpec):
     """
 
     method: ClassVar[str] = "replace_where"
-    replace_predicate: PredicateNode
+    replace_predicate: ExprNode
     schema_mode: SchemaMode = SchemaMode.STRICT
     streaming: bool = False
 

@@ -154,7 +154,7 @@ class TestReloadedModuleUsage:
             def not_(self, operand: str) -> str:
                 return f"(not {operand})"
 
-        node = predicate_nodes.EqPred(left=1, right=1)
+        node = predicate_nodes.EqExpr(left=1, right=1)
         rendered = predicate_dialect.fold_predicate(node, object(), _Dialect())
         assert rendered == "lit:1=lit:1"
         assert callable(predicate_utils.predicate_to_sql)

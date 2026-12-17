@@ -10,6 +10,9 @@ from typing import Any, Protocol, cast
 
 import msgspec
 
+from loom.core.expr.nodes import (
+    ExprNode,
+)
 from loom.core.model import LoomFrozenStruct
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
 from loom.etl.compiler._plan import (
@@ -21,7 +24,6 @@ from loom.etl.compiler._plan import (
 from loom.etl.compiler._validators_json import validate_json_shapes
 from loom.etl.compiler._validators_model import validate_model_sources, validate_model_target
 from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.source import FileSourceSpec
 from loom.etl.declarative.target import MergeSpec, ReplacePartitionValuesSpec, TargetSpec
 from loom.etl.declarative.target._file import FileSpec
@@ -48,7 +50,7 @@ class _UnaryPredicateLike(Protocol):
 
 
 class _ReplaceWhereSpecLike(Protocol):
-    replace_predicate: PredicateNode
+    replace_predicate: ExprNode
 
 
 class _HistorifySpecLike(Protocol):
@@ -378,7 +380,7 @@ def _class_properties(params_type: type[Any]) -> frozenset[str]:
     )
 
 
-def _collect_exprs(node: PredicateNode, out: list[ParamExpr]) -> None:
+def _collect_exprs(node: ExprNode, out: list[ParamExpr]) -> None:
     shape = _predicate_shape(node)
     if shape is _PredicateShape.BINARY:
         binary = cast(_BinaryPredicateLike, node)

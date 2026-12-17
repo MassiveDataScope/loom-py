@@ -12,6 +12,13 @@
   To filter a source by another step's values, read both and join or filter
   in the step.
 
+- **ETL:** `loom.etl.declarative.expr` no longer exports the predicate node
+  aliases `PredicateNode`, `EqPred`, `NePred`, `GtPred`, `GePred`, `LtPred`,
+  `LePred`, `InPred`, `AndPred`, `OrPred` and `NotPred`. Import the node types
+  from `loom.core.expr.nodes` under their own names: `ExprNode`, `EqExpr`,
+  `NeExpr`, `GtExpr`, `GeExpr`, `LtExpr`, `LeExpr`, `InExpr`, `AndExpr`,
+  `OrExpr` and `NotExpr`.
+
 - **identity:** Import `IdentityContext` in place of `Acting`. Replace
   `current_identity()` with `IdentityContext.current().effective`,
   `current_caller()` with `IdentityContext.current().caller`, and

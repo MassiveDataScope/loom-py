@@ -36,13 +36,15 @@ from __future__ import annotations
 from typing import Any, Generic, TypeVar
 
 from loom.core.errors import InvalidType, InvalidUse, InvalidValue
+from loom.core.expr.nodes import (
+    ExprNode,
+)
 from loom.core.model import BaseModel
 from loom.core.model.introspection import ModelDeclaration
 from loom.etl.declarative._declared_table import DeclaredTable, TableDeclaration
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._read_options import ReadOptions
 from loom.etl.declarative._utils import _clone_slots
-from loom.etl.declarative.expr._predicate import PredicateNode
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source._from_clickhouse import FromClickHouse
 from loom.etl.declarative.source._from_mongo import FromMongo
@@ -87,7 +89,7 @@ class FromTable:
         declared = DeclaredTable.from_declaration(ref)
         self._ref: TableRef = declared.ref
         self._model: type[BaseModel] | None = declared.model
-        self._predicates: tuple[PredicateNode, ...] = ()
+        self._predicates: tuple[ExprNode, ...] = ()
         self._schema: tuple[ColumnSchema, ...] = ()
         self._columns: tuple[str, ...] = ()
         self._json_columns: tuple[JsonColumnSpec, ...] = ()
@@ -98,7 +100,7 @@ class FromTable:
         return self._ref
 
     @property
-    def predicates(self) -> tuple[PredicateNode, ...]:
+    def predicates(self) -> tuple[ExprNode, ...]:
         """Declared filter predicates."""
         return self._predicates
 
@@ -205,7 +207,7 @@ class FromTable:
         """Return a new ``FromTable`` with the given predicates added.
 
         Args:
-            *predicates: One or more :data:`~loom.etl.declarative.expr.PredicateNode`
+            *predicates: One or more :data:`~loom.etl.declarative.expr.ExprNode`
                 expressions built with the column / param operator DSL.
 
         Returns:
