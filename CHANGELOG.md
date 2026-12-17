@@ -4,6 +4,10 @@
 
 ## 💥 Breaking
 
+- **stores:** Replace `scope_protection_hook(schema)` with
+  `ScopeProtectionRewriter(schema)` from `loom.stores.sqlalchemy.migrations`.
+  Pass the instance as Alembic's `process_revision_directives` callback.
+
 - **cache:** Replace `loom.core.cache.cached_calls(container)` with
   `loom.core.cache.CachedCalls.of(container)`. Custom binders must subclass
   `CachedCalls` and implement `wrap`.

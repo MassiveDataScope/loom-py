@@ -76,18 +76,18 @@ class ScopeProtectionRewriter:
             return self._create(op, seal)
         if isinstance(op, ops.DropTableOp) and op.table_name in self._scoped:
             return [
-                self._hatch(),
+                OpenHatchOp(),
                 *self._partitions(op.table_name),
                 self._unprotect(op.table_name),
                 op,
             ]
         if isinstance(op, ops.ModifyTableOps) and self._touches_scope(op):
-            return [self._hatch(), self._unprotect(op.table_name), op, seal(op.table_name)]
+            return [OpenHatchOp(), self._unprotect(op.table_name), op, seal(op.table_name)]
         return [op]
 
     def _create(self, op: ops.CreateTableOp, seal: _Seal) -> list[ops.MigrateOperation]:
         if op.table_name in self._scoped:
-            return [self._hatch(), op, seal(op.table_name)]
+            return [OpenHatchOp(), op, seal(op.table_name)]
         privileges = self._privileges.get(op.table_name)
         if privileges is None:
             return [op]
@@ -104,9 +104,6 @@ class ScopeProtectionRewriter:
         if self._scoped[table_name].partition_by is None:
             return []
         return [DropPartitionsOp(table_name)]
-
-    def _hatch(self) -> OpenHatchOp:
-        return OpenHatchOp()
 
     def _protect(self, table_name: str) -> ProtectScopedTableOp:
         scoped = self._scoped.get(table_name)

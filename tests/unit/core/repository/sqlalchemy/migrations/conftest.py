@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import datetime as dt
 import sqlite3
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 
 import pytest
-from sqlalchemy import Connection, Engine, MetaData, event
+from alembic.operations import ops
+from sqlalchemy import Column, Connection, Engine, MetaData, event
+from sqlalchemy import Text as SqlText
 
+from loom.core.model import BaseModel, ColumnField, Privilege, RowScoped, ScopedField
 from loom.core.model.redaction import Dsn
+from loom.core.model.types import DateTime, Integer, String, Text
 from loom.core.stores.database import DatabaseConfig, SchemaConfig
 from loom.core.stores.migrations import RevisionKind
 from loom.stores.sqlalchemy.alembic import StoreSchema
+from loom.stores.sqlalchemy.migrations import ScopeProtectionRewriter
 from loom.stores.sqlalchemy.migrations.revision_line import RevisionLine, StructureLine
 from loom.stores.sqlalchemy.migrations.session import MigrationSession
 from loom.stores.sqlalchemy.rls import BootstrapConfig, DatabaseRoles, DatabaseUser, SchemaNames
@@ -20,6 +26,7 @@ from loom.stores.sqlalchemy.scoped_ddl import (
     DEFAULT_STATEMENT_TIMEOUT,
     SCHEMA_KEY,
 )
+from loom.testing import make
 
 SCHEMA = "s1"
 
@@ -91,17 +98,20 @@ def build_store() -> StoreBuilder:
         metadata = MetaData()
         metadata.info[SCHEMA_KEY] = SCHEMA
         compile_all(*models, metadata=metadata)
-        return StoreSchema(
+        return make(
+            StoreSchema,
             models=models,
             metadata=metadata,
-            database=DatabaseConfig(
+            database=make(
+                DatabaseConfig,
                 url=Dsn("postgresql+asyncpg://u:p@localhost/db"),
-                schema=SchemaConfig(mode="external", name=SCHEMA),
+                schema=make(SchemaConfig, mode="external", name=SCHEMA),
             ),
-            bootstrap=BootstrapConfig(
+            bootstrap=make(
+                BootstrapConfig,
                 schema=SCHEMA,
-                roles=DatabaseRoles(owner="s1_owner", migrator="s1_migrator"),
-                database_users={"s1_rw": DatabaseUser(login=True, access="write")},
+                roles=make(DatabaseRoles, owner="s1_owner", migrator="s1_migrator"),
+                database_users={"s1_rw": make(DatabaseUser, login=True, access="write")},
                 names=SchemaNames.derived(SCHEMA),
             ),
             scoped=scoped_tables(metadata),
@@ -124,3 +134,68 @@ def structure_line(build_store: StoreBuilder) -> StructureLine:
 @pytest.fixture
 def line(build_store: StoreBuilder) -> RevisionLine:
     return RevisionLine.from_store(build_store(), RevisionKind.STRUCTURE, read_only=False)
+
+
+class Note(BaseModel, RowScoped):
+    __tablename__ = "notes"
+    key: str = ScopedField(String(36), primary_key=True, scope="holder")
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    editor: str = ScopedField(Text, scope="editor", on="write", elevable=True)
+    body: str = ColumnField(Text)
+
+
+class Kind(BaseModel):
+    __tablename__ = "kinds"
+    __privileges__ = {"readers": frozenset({Privilege.SELECT})}
+    id: int = ColumnField(Integer, primary_key=True, autoincrement=True)
+    name: str = ColumnField(Text)
+
+
+@pytest.fixture
+def hook_store(build_store: StoreBuilder) -> StoreSchema:
+    return build_store(
+        Note, Kind, scope_sources={"holder": "identity.subject", "editor": "request.editor"}
+    )
+
+
+class Event(BaseModel, RowScoped):
+    __tablename__ = "events"
+    __scope_privileges__ = frozenset({Privilege.SELECT})
+    __partition_by__ = ("RANGE", "at")
+    owner_id: str = ScopedField(String(36), primary_key=True, scope="owner")
+    at: dt.datetime = ColumnField(DateTime(), primary_key=True)
+    kind: str = ColumnField(Text)
+
+
+@pytest.fixture
+def partition_store(build_store: StoreBuilder) -> StoreSchema:
+    return build_store(Event, scope_sources={"owner": "identity.subject"})
+
+
+@pytest.fixture
+def rewrite(
+    request: pytest.FixtureRequest,
+) -> Callable[
+    [Sequence[ops.MigrateOperation], Sequence[ops.MigrateOperation]], ops.MigrationScript
+]:
+    rewriter = ScopeProtectionRewriter(
+        request.getfixturevalue(getattr(request, "param", "hook_store"))
+    )
+
+    def apply(
+        upgrade: Sequence[ops.MigrateOperation], downgrade: Sequence[ops.MigrateOperation]
+    ) -> ops.MigrationScript:
+        script = ops.MigrationScript(
+            "abc123", ops.UpgradeOps(list(upgrade)), ops.DowngradeOps(list(downgrade))
+        )
+        rewriter(None, ("head",), [script])
+        return script
+
+    return apply
+
+
+@pytest.fixture
+def scope_change(rewrite: Callable[..., ops.MigrationScript]) -> ops.MigrationScript:
+    add = ops.AddColumnOp("notes", Column("editor", SqlText(), nullable=False))
+    drop = ops.DropColumnOp("notes", "editor")
+    return rewrite([ops.ModifyTableOps("notes", [add])], [ops.ModifyTableOps("notes", [drop])])
