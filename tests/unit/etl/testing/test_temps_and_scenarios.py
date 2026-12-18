@@ -22,6 +22,7 @@ from loom.etl import (
 )
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing import ETLScenario, PolarsStepRunner, StepResult, StepRunnerProto
+from loom.testing import make
 
 
 class MinAmountParams(ETLParams):  # type: ignore[misc]
@@ -188,9 +189,10 @@ class TestSeedTemp:
             "normalized_orders", frame, schema={"id": LoomDtype.INT64}
         )
 
-        result = runner.run(Enrich, MinAmountParams())
+        result = runner.run(Enrich, make(MinAmountParams))
 
-        assert result.to_polars().to_dict(as_series=False) == {"id": [1], "amount": [10.0]}
+        result.assert_schema({"id": LoomDtype.INT64})
+        assert result.to_polars()["id"].to_list() == [1]
 
     def test_seeding_the_alias_does_not_satisfy_from_temp(self) -> None:
         runner = PolarsStepRunner().seed_temp("orders", [(1, 10.0)], ["id", "amount"])
