@@ -20,7 +20,7 @@ class TestMongoBatchMemory:
     def test_build_frame_does_not_retain_classified_values(self) -> None:
         batch = self._heavy_complex_batch(rows=1000, items_per_doc=50)
 
-        processor = MongoBatchProcessor(schema_str_fields=frozenset())
+        processor = MongoBatchProcessor()
 
         def _run() -> None:
             processor.build_frame(batch)
@@ -37,7 +37,7 @@ class TestMongoBatchMemory:
     def test_build_frame_constant_memory_in_value_count(self) -> None:
         def _run(rows: int) -> int:
             batch = self._heavy_complex_batch(rows=rows, items_per_doc=20)
-            processor = MongoBatchProcessor(schema_str_fields=frozenset())
+            processor = MongoBatchProcessor()
 
             def _go() -> None:
                 processor.build_frame(batch)

@@ -67,12 +67,11 @@ class DynamoDBSourceReader:
             )
 
         scan_kwargs = self._build_scan_kwargs(spec, params_instance)
-        declared_schema = DocumentReadSchema.from_spec(spec)
+        declared_schema = DocumentReadSchema.from_spec(spec, table=spec.table)
 
         batch_processor = partial(
             MongoBatchProcessor,
-            schema_str_fields=declared_schema.string_fields if declared_schema else frozenset(),
-            declared_schema=declared_schema.dtypes if declared_schema else None,
+            declared_schema=declared_schema,
             table=spec.table,
             field_drift=_FieldDrift(),
         )
@@ -216,10 +215,8 @@ class DynamoDBSourceReader:
         request: ScanRequest,
         tracker: _ScanTracker,
     ) -> Iterator[pl.DataFrame]:
-        schema_overrides = declared_schema.dtypes if declared_schema else registered_schema or None
-
         def _emit(batch: list[dict[str, Any]]) -> pl.DataFrame:
-            frame = batch_processor.build_frame(batch, schema_overrides=schema_overrides)
+            frame = batch_processor.build_frame(batch, fallback_schema=registered_schema)
             if declared_schema is not None:
                 frame = declared_schema.apply(frame)
             else:

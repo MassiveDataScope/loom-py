@@ -69,12 +69,11 @@ class MongoSourceReader:
         )
         projection = dict.fromkeys(spec.columns, 1) if spec.columns else None
 
-        declared_schema = DocumentReadSchema.from_spec(spec)
+        declared_schema = DocumentReadSchema.from_spec(spec, table=spec.collection)
 
         batch_processor = partial(
             MongoBatchProcessor,
-            schema_str_fields=declared_schema.string_fields if declared_schema else frozenset(),
-            declared_schema=declared_schema.dtypes if declared_schema else None,
+            declared_schema=declared_schema,
             table=spec.collection,
             field_drift=_FieldDrift(),
         )
@@ -191,7 +190,6 @@ class MongoSourceReader:
         request: ScanRequest,
     ) -> Iterator[pl.DataFrame]:
         budget = request.row_budget(spec.limit)
-        schema_overrides = declared_schema.dtypes if declared_schema else registered_schema or None
         cursor = (
             None
             if budget == 0
@@ -211,7 +209,7 @@ class MongoSourceReader:
                 if not batch:
                     return
                 rows = len(batch)
-                frame = batch_processor.build_frame(batch, schema_overrides=schema_overrides)
+                frame = batch_processor.build_frame(batch, fallback_schema=registered_schema)
                 if declared_schema is not None:
                     frame = declared_schema.apply(frame)
                 else:

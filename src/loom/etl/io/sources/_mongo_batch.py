@@ -582,7 +582,9 @@ class DocumentReadSchema:
     table: str
 
     @classmethod
-    def from_spec(cls, spec: MongoSourceSpec | DynamoDBSourceSpec) -> DocumentReadSchema | None:
+    def from_spec(
+        cls, spec: MongoSourceSpec | DynamoDBSourceSpec, *, table: str
+    ) -> DocumentReadSchema | None:
         """Resolve the source declaration, returning None for a schemaless read."""
         if not spec.schema:
             return None
@@ -590,7 +592,7 @@ class DocumentReadSchema:
             dtypes={col.name: frame_type_to_polars(col.dtype) for col in spec.schema},
             string_fields=frozenset(col.name for col in spec.schema if col.dtype == LoomDtype.UTF8),
             mode=spec.extra_fields_mode,
-            table=spec.collection if isinstance(spec, MongoSourceSpec) else spec.table,
+            table=table,
         )
 
     @property
@@ -693,25 +695,21 @@ class MongoBatchProcessor:
     Not thread-safe: designed for single-threaded use inside a Polars scan plugin.
 
     Args:
-        schema_str_fields: Field names explicitly declared as String in the user schema.
-            These are pre-serialised to JSON before conflict detection.
-        declared_schema: The schema explicitly declared by the user (not inferred).
-            Used only for risky-row logging to avoid false positives on inferred types.
-        table: Table or collection named in the records the processor logs.
+        declared_schema: Schema that supplies dtype overrides and String fields to serialize.
+        table: Table or collection named in schemaless read logs.
         field_drift: Baseline shared across processors for the same lazy read.
     """
 
     def __init__(
         self,
         *,
-        schema_str_fields: frozenset[str],
-        declared_schema: dict[str, pl.DataType] | None = None,
+        declared_schema: DocumentReadSchema | None = None,
         table: str | None = None,
         field_drift: _FieldDrift | None = None,
     ) -> None:
-        self._schema_str_fields = schema_str_fields
+        self._schema_str_fields = declared_schema.string_fields if declared_schema else frozenset()
         self._declared_schema = declared_schema
-        self._table = table
+        self._table = declared_schema.table if declared_schema else table
         self._str_coercion_warned = False
         self._plan = _SchemaPlan.from_dtypes({})
         self._planned_dtypes: dict[str, pl.DataType] = {}
@@ -721,11 +719,12 @@ class MongoBatchProcessor:
     def build_frame(
         self,
         batch: list[dict[str, Any]],
-        schema_overrides: dict[str, pl.DataType] | None = None,
+        fallback_schema: dict[str, pl.DataType] | None = None,
     ) -> pl.DataFrame:
         if not batch:
             return pl.DataFrame()
-        dtypes = schema_overrides or {}
+        declared_dtypes = self._declared_schema.dtypes if self._declared_schema else None
+        dtypes = declared_dtypes if declared_dtypes is not None else fallback_schema or {}
         if dtypes != self._planned_dtypes:
             self._plan = _SchemaPlan.from_dtypes(dtypes)
             self._planned_dtypes = dict(dtypes)
@@ -743,7 +742,7 @@ class MongoBatchProcessor:
         self._refused_values += self._plan.canonicalize(
             batch,
             self._table,
-            declared_schema=self._declared_schema,
+            declared_schema=declared_dtypes,
             serialized_fields=to_serialize,
         )
         return self._to_dataframe(batch, self._planned_dtypes)
