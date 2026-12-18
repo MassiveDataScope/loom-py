@@ -71,11 +71,13 @@ class MongoSourceReader:
         projection = dict.fromkeys(spec.projection, 1) if spec.projection else None
 
         declared_schema, schema_str_fields = self._resolve_declared_schema(spec)
-        batch_processor: BatchProcessorProtocol = MongoBatchProcessor(
-            schema_str_fields=schema_str_fields,
-            declared_schema=declared_schema or None,
-            table=spec.collection,
-        )
+
+        def batch_processor() -> MongoBatchProcessor:
+            return MongoBatchProcessor(
+                schema_str_fields=schema_str_fields,
+                declared_schema=declared_schema or None,
+                table=spec.collection,
+            )
 
         registered_schema = self._prepare_scan(
             spec,
@@ -83,7 +85,7 @@ class MongoSourceReader:
             filter_dict,
             projection,
             declared_schema,
-            batch_processor,
+            batch_processor(),
         )
 
         def _io_source(
@@ -97,7 +99,7 @@ class MongoSourceReader:
                 filter_dict,
                 projection,
                 spec,
-                batch_processor,
+                batch_processor(),
                 declared_schema,
                 registered_schema,
                 ScanRequest(with_columns, predicate, n_rows),
@@ -193,7 +195,7 @@ class MongoSourceReader:
         filter_dict: dict[str, Any],
         projection: dict[str, Any] | None,
         spec: MongoSourceSpec,
-        batch_processor: BatchProcessorProtocol,
+        batch_processor: MongoBatchProcessor,
         declared_schema: dict[str, pl.DataType],
         registered_schema: dict[str, pl.DataType],
         request: ScanRequest,
@@ -209,6 +211,7 @@ class MongoSourceReader:
         total_rows = 0
         started = time.perf_counter()
         serialization_failures_mark = _serialization_stats.failures
+        refused_mark = batch_processor.refused_values
         try:
             documents = iter(() if cursor is None else cursor)
             while True:
@@ -243,12 +246,14 @@ class MongoSourceReader:
             if cursor is not None:
                 cursor.close()
             serialization_failures = _serialization_stats.failures - serialization_failures_mark
-            if serialization_failures:
+            refused_values = batch_processor.refused_values - refused_mark
+            if serialization_failures or refused_values:
                 _log.warning(
                     EtlEvent.SOURCE_READ_DEGRADED,
                     extra={
                         EtlKey.TABLE: collection.name,
                         EtlKey.SERIALIZATION_FAILURES: serialization_failures,
+                        EtlKey.REFUSED_VALUES: refused_values,
                     },
                 )
             _log.info(
@@ -258,6 +263,7 @@ class MongoSourceReader:
                     EtlKey.ROWS: total_rows,
                     EtlKey.BATCHES: batches_yielded,
                     EtlKey.SERIALIZATION_FAILURES: serialization_failures,
+                    EtlKey.REFUSED_VALUES: refused_values,
                     LogField.DURATION_MS: elapsed_ms(started),
                 },
             )

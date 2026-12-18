@@ -24,8 +24,7 @@ from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.io.sources._mongo_batch import (
     MongoBatchProcessor,
-    _CanonicalBatchPlan,
-    _CanonicalValuePlan,
+    _SchemaPlan,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
 from loom.etl.schema import resolve_schema
@@ -587,7 +586,7 @@ class TestSchemaGuidedCoercion:
             }
         ]
 
-        _CanonicalBatchPlan.from_schema(declared).canonicalize(batch)
+        _SchemaPlan.from_dtypes(declared).canonicalize(batch, "archives")
 
         assets = batch[0]["bundle"]["assets"]
         assert isinstance(assets, list)
@@ -785,7 +784,9 @@ class TestNestedHeterogeneousTypes:
         # The int value ends up serialised as a JSON number string
         assert json.loads(df["status"][0]) == 0
 
-    def test_declared_struct_with_nested_scalar_conflict_stays_struct(self) -> None:
+    def test_declared_struct_with_nested_scalar_conflict_stays_struct(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """A schema-declared Struct field is not serialised even when a sub-field
         has mixed types across documents.  The conflicted sub-value is coerced or
         nulled by the canonicalization step instead of flattening the whole field."""
@@ -813,6 +814,7 @@ class TestNestedHeterogeneousTypes:
         assert df["pricing"][0]["amount"] == pytest.approx(1500.0)
         assert df["pricing"][1]["amount"] == pytest.approx(1499.99)
         assert df["pricing"][2]["amount"] is None  # "consult" cannot parse as Float64
+        assert EtlEvent.SOURCE_CONFLICT_DEFERRED in CapturedLog(caplog).messages
 
     def test_undeclared_struct_with_nested_conflict_still_serialises(self) -> None:
         """Without a declared schema the existing behaviour is preserved:
@@ -909,13 +911,14 @@ class TestSchemaStrFields:
         parsed = json.loads(df["meta"][0])
         assert parsed == {"key": "val", "count": 3}
 
-    def test_utf8_field_preserves_plain_string(self) -> None:
-        docs = [{"id": 1, "meta": "already a string"}]
+    def test_utf8_field_preserves_per_value_serialisation(self) -> None:
+        docs = [{"meta": value} for value in ("a", 5, datetime(2026, 1, 2, 12, tzinfo=UTC))]
         reader, _ = _reader(docs)
-        schema = (ColumnSchema("id", LoomDtype.INT64), ColumnSchema("meta", LoomDtype.UTF8))
-        df = reader.read(_spec(schema=schema), None).collect()
-        assert df["meta"].dtype == pl.String
-        assert df["meta"][0] == "already a string"
+        schema = (make(ColumnSchema, name="meta", dtype=LoomDtype.UTF8),)
+
+        frame = reader.read(_spec(schema=schema), None).collect()
+
+        assert frame["meta"].to_list() == ["a", "5", '"2026-01-02T12:00:00+00:00"']
 
     def test_utf8_field_null_stays_null(self) -> None:
         docs = [
@@ -1275,13 +1278,26 @@ class TestNullTypeSafeguard:
         assert df["task"].dtype == task_dtype
         assert "Null" not in str(df["task"].dtype)
 
-    def test_a_batch_polars_refuses_logs_the_shape_it_falls_back_on(
+    def test_invalid_integer_logs_a_refusal_without_entering_the_fallback(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         processor = MongoBatchProcessor(schema_str_fields=frozenset())
 
         with caplog.at_level(logging.WARNING):
-            processor.build_frame([{"id": "x"}], {"id": pl.Int64})
+            frame = processor.build_frame([{"id": "x"}], {"id": pl.Int64()})
+
+        events = CapturedLog(caplog)
+        assert frame["id"].to_list() == [None]
+        assert events.named(EtlEvent.SOURCE_FRAME_BUILD_FELL_BACK) == []
+        assert events.named(EtlEvent.SOURCE_ROW_FLAGGED)[0][EtlKey.ISSUES] == ["$.id: refused str"]
+
+    def test_a_duration_batch_polars_refuses_logs_the_shape_it_falls_back_on(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        processor = MongoBatchProcessor(schema_str_fields=frozenset())
+
+        with caplog.at_level(logging.WARNING):
+            processor.build_frame([{"id": "x"}], {"id": pl.Duration()})
 
         [fell_back] = CapturedLog(caplog).named(EtlEvent.SOURCE_FRAME_BUILD_FELL_BACK)
         assert fell_back[EtlKey.SHAPE] == ["$: dict keys=['id']", "$.id: str"]
@@ -1362,76 +1378,22 @@ class TestSchemaDrift:
 
 
 # ---------------------------------------------------------------------------
-# Value-plan risk notes
+# Batch plan and fallback
 # ---------------------------------------------------------------------------
-
-
-class TestValueRiskNotes:
-    """Check scalar diagnostics for native and convertible values."""
-
-    @pytest.mark.parametrize(
-        "value",
-        [
-            pytest.param(42, id="int_for_int64_no_false_positive"),
-            pytest.param("123", id="convertible_str_for_int64_no_note"),
-        ],
-    )
-    def test_convertible_value_for_int64_has_no_note(self, value: object) -> None:
-        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Int64)
-        assert plan.risk_notes(value, "$.id") == []
-
-    def test_float_for_float64_no_false_positive(self) -> None:
-        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Float64)
-        assert plan.risk_notes(3.14, "$.price") == []
-
-    def test_unconvertible_str_for_int64_emits_note(self) -> None:
-        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Int64)
-        notes = plan.risk_notes("not-a-number", "$.id")
-        assert len(notes) == 1
-        assert "unconvertible str" in notes[0]
 
 
 class TestPhase2Improvements:
     """Regression and unit tests for Phase 2 refactoring (T10–T14)."""
 
     # ------------------------------------------------------------------
-    # T10 — _log_risky_rows builds schema plan once per batch
-    # ------------------------------------------------------------------
-
-    def test_log_risky_rows_plan_built_once(self) -> None:
-        schema = ObservedSchema({"x": pl.Int64})
+    def test_schema_plan_is_reused_across_batches(self) -> None:
+        schema = ObservedSchema({"x": pl.Int64()})
         processor = MongoBatchProcessor(schema_str_fields=frozenset(), declared_schema=schema)
-        batch = [{"x": "not-a-number"}] * 50
 
-        processor.build_frame(batch)
+        processor.build_frame([{"x": "not-a-number"}], schema)
+        processor.build_frame([{"x": 1}], schema)
 
         assert schema.plan_reads == 1
-
-    # ------------------------------------------------------------------
-    # T11 — _classify_batch_keys detects both conflict types in one pass
-    # ------------------------------------------------------------------
-
-    def test_classify_batch_keys_returns_conflicted_and_complex_root(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _classify_batch_keys
-
-        batch = [
-            {"a": 1, "b": {"x": 1}},
-            {"a": "string", "b": {"x": "string"}},
-        ]
-        conflicted, complex_root = _classify_batch_keys(batch)
-
-        assert "a" in conflicted, "int/str mix must be conflicted"
-        assert "b" in complex_root, "nested type conflict must be in complex_root"
-        assert "b" not in conflicted, "root type (dict) is uniform — not conflicted at root"
-
-    def test_classify_batch_keys_stable_schema_returns_empty_sets(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _classify_batch_keys
-
-        batch = [{"x": 1, "y": "hello"}, {"x": 2, "y": "world"}]
-        conflicted, complex_root = _classify_batch_keys(batch)
-
-        assert not conflicted
-        assert not complex_root
 
     # ------------------------------------------------------------------
     # T12 — _build_frame_fallback logs cast failures at DEBUG
@@ -1495,18 +1457,18 @@ class TestPhase2Improvements:
     # ------------------------------------------------------------------
 
     def test_canonicalize_batch_uses_plan_directly(self) -> None:
-        plan = _CanonicalBatchPlan.from_schema({"x": pl.Int64})
+        plan = _SchemaPlan.from_dtypes({"x": pl.Int64})
         batch = [{"x": "42", "y": "untouched"}]
-        plan.canonicalize(batch)
+        plan.canonicalize(batch, "orders")
 
         assert batch[0]["x"] == 42
         assert batch[0]["y"] == "untouched"
 
     def test_canonicalize_batch_empty_plan_returns_batch_unchanged(self) -> None:
-        plan = make(_CanonicalBatchPlan, fields={})
+        plan = make(_SchemaPlan, columns={})
         batch = [{"x": "hello"}]
 
-        plan.canonicalize(batch)
+        plan.canonicalize(batch, "orders")
 
         assert batch == [{"x": "hello"}]
 

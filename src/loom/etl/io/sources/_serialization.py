@@ -16,12 +16,17 @@ _FAILURE_WARNINGS_LIMIT = 10
 @dataclass(slots=True)
 class SerializationStats:
     failures: int = 0
+    refused_values: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def record(self) -> int:
         with self._lock:
             self.failures += 1
             return self.failures
+
+    def record_refused(self, count: int) -> None:
+        with self._lock:
+            self.refused_values += count
 
 
 _serialization_stats = SerializationStats()

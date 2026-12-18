@@ -10,7 +10,7 @@ from __future__ import annotations
 import tracemalloc
 from typing import Any
 
-from loom.etl.io.sources._mongo_batch import MongoBatchProcessor, _classify_batch_keys
+from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
 
 
 def _heavy_complex_batch(rows: int, items_per_doc: int) -> list[dict[str, Any]]:
@@ -35,18 +35,20 @@ def _peak_kb(fn: Any) -> int:
 
 
 class TestMongoBatchMemory:
-    def test_classify_does_not_retain_values(self) -> None:
+    def test_build_frame_does_not_retain_classified_values(self) -> None:
         batch = _heavy_complex_batch(rows=1000, items_per_doc=50)
 
+        processor = MongoBatchProcessor(schema_str_fields=frozenset())
+
         def _run() -> None:
-            _classify_batch_keys(batch)
+            processor.build_frame(batch)
 
         peak_kb = _peak_kb(_run)
         # Each doc holds ~50 * 2 strings * 1000 bytes = ~100 KB raw payload; 1000 docs = ~100 MB
         # of payload already retained outside tracemalloc. The classification scratch should be
         # bounded by the number of distinct sub-paths × type-tag sets — kilobytes, not megabytes.
         assert peak_kb < 5_000, (
-            f"_classify_batch_keys retained too much memory: {peak_kb} kB"
+            f"build_frame retained too much memory: {peak_kb} kB"
             " — should be bounded by distinct sub-paths, not by value count"
         )
 

@@ -1978,6 +1978,25 @@
 
 ## 🐛 Fixes
 
+- **ETL:** A typed Mongo or DynamoDB column converts each value on its own,
+  losslessly. Declared and sample-inferred integer, float, boolean, date,
+  datetime and time columns use msgspec's lax conversion at every batch
+  size. Invalid values become null, flag their rows, and increment
+  `loom.etl.refused_values` on degraded and completed read records.
+  Refusal diagnostics include the column path and Python type.
+  The following single-value readings change:
+
+  | Stored value | Target column | New reading |
+  | --- | --- | --- |
+  | Fractional number | Integer | Null instead of truncation |
+  | Padded number string | Integer or float | Null instead of stripping whitespace |
+  | Boolean aliases such as `"yes"`, `"no"` and `"t"`, or unsupported numeric values | Boolean | Null |
+  | Boolean or datetime | Integer or float | Null instead of a numeric representation |
+  | Number or numeric string | Datetime | Epoch seconds, with out-of-range values such as epoch milliseconds refused |
+  | Number or datetime away from midnight UTC | Date | Null instead of epoch days or a truncated date |
+  | Empty string | Covered scalar | Null, flagged and counted |
+  | Object, list or bytes | Covered scalar | Null in the declared or inferred dtype |
+
 - **ETL:** A typo in a `params.x` reference in a MongoDB or DynamoDB
   `where()` filter or inside an `isin([...])` list now fails during compilation.
 
