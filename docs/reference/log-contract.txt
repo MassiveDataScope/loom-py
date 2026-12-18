@@ -311,6 +311,7 @@ key loom.etl.pipeline string
 key loom.etl.predicates number
 key loom.etl.process string
 key loom.etl.reason string
+key loom.etl.refused_values number
 key loom.etl.rerun_dates array
 key loom.etl.rows number
 key loom.etl.run_id string

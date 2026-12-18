@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+import math
+import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
-from typing import NamedTuple
+from datetime import date, datetime
+from datetime import time as wall_time
+from decimal import Decimal
+from typing import Any, NamedTuple
 
 import polars as pl
 import pytest
@@ -14,13 +20,17 @@ from polars.io import plugins
 
 from loom.etl.declarative.source._from_dynamodb import FromDynamoDB
 from loom.etl.declarative.source._from_mongo import FromMongo
+from loom.etl.declarative.source._specs import MongoSourceSpec
+from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.io.sources._dynamodb import DynamoDBSourceReader, _ParallelSegmentScanner
 from loom.etl.io.sources._mongo import MongoSourceReader
-from loom.etl.schema._schema import ColumnSchema, LoomDtype
+from loom.etl.schema._schema import ColumnSchema, FrameType, LoomDtype
 from loom.testing import make
+from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.io.sources._doubles import (
     CONTENTION_TIMEOUT,
     BlockingDynamoDBClient,
+    DocumentRead,
     FailedSegmentStart,
     FakeDynamoDBClient,
     FakeMongoClient,
@@ -188,3 +198,102 @@ def failed_segment_start(monkeypatch: pytest.MonkeyPatch) -> Iterator[FailedSegm
             client.condition.notify_all()
         if executor is not None:
             executor.shutdown(wait=True, cancel_futures=True)
+
+
+@pytest.fixture(params=["mongo", "dynamo"])
+def document_read(request: pytest.FixtureRequest, caplog: pytest.LogCaptureFixture) -> DocumentRead:
+    caplog.set_level(logging.INFO)
+
+    def read_documents(
+        rows: list[dict[str, Any]], batch_size: int, schema: dict[str, FrameType] | None = None
+    ) -> pl.LazyFrame:
+        columns = tuple(
+            make(ColumnSchema, name=name, dtype=dtype) for name, dtype in (schema or {}).items()
+        )
+        if request.param == "mongo":
+            client = FakeMongoClient({"app": {_TABLE: rows}})
+            spec = FromMongo(_TABLE).with_schema(columns).batch_size(batch_size)._to_spec(_TABLE)
+            return MongoSourceReader(client, "app").read(spec, None)
+        serializer = TypeSerializer()
+
+        def serialize(value: Any) -> Any:
+            if isinstance(value, float):
+                if math.isnan(value):
+                    return {"S": "NaN"}
+                value = Decimal(str(value))
+            elif isinstance(value, (datetime, date, wall_time)):
+                value = value.isoformat()
+            return serializer.serialize(value)
+
+        items = [{name: serialize(value) for name, value in row.items()} for row in rows]
+        source = FromDynamoDB(_TABLE).with_schema(columns).batch_size(batch_size)
+        return DynamoDBSourceReader(FakeDynamoDBClient(items)).read(source._to_spec(_TABLE), None)
+
+    return read_documents
+
+
+@pytest.fixture
+def non_utc_process_timezone(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    try:
+        with monkeypatch.context() as environment:
+            environment.setenv("TZ", "Etc/GMT+7")
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
+
+
+@pytest.fixture
+def mongo_reader() -> Callable[..., tuple[MongoSourceReader, FakeMongoClient]]:
+    def build(
+        docs: list[dict[str, Any]], *, db: str = "app", collection: str = "orders"
+    ) -> tuple[MongoSourceReader, FakeMongoClient]:
+        client = FakeMongoClient({db: {collection: docs}})
+        return MongoSourceReader(client, db), client
+
+    return build
+
+
+@pytest.fixture
+def mongo_spec() -> Callable[..., MongoSourceSpec]:
+    def build(*, collection: str = "orders", **kwargs: Any) -> MongoSourceSpec:
+        return make(MongoSourceSpec, alias=collection, collection=collection, **kwargs)
+
+    return build
+
+
+@pytest.fixture
+def logged_columns(caplog: pytest.LogCaptureFixture) -> Callable[[EtlEvent], list[str]]:
+    def columns(event: EtlEvent) -> list[str]:
+        return [
+            name for fields in CapturedLog(caplog).named(event) for name in fields[EtlKey.COLUMNS]
+        ]
+
+    return columns
+
+
+@pytest.fixture
+def drifted_columns(caplog: pytest.LogCaptureFixture) -> Callable[[SchemaDrift], list[str]]:
+    def columns(drift: SchemaDrift) -> list[str]:
+        return [
+            name
+            for fields in CapturedLog(caplog).named(EtlEvent.SOURCE_SCHEMA_DRIFTED)
+            if fields[EtlKey.DRIFT] == drift
+            for name in fields[EtlKey.COLUMNS]
+        ]
+
+    return columns
+
+
+@pytest.fixture
+def read_mongo(
+    mongo_reader: Callable[..., tuple[MongoSourceReader, FakeMongoClient]],
+    mongo_spec: Callable[..., MongoSourceSpec],
+) -> Callable[..., pl.LazyFrame]:
+    def read(
+        docs: list[dict[str, Any]], *, collection: str = "orders", **options: Any
+    ) -> pl.LazyFrame:
+        reader, _ = mongo_reader(docs, collection=collection)
+        return reader.read(mongo_spec(collection=collection, **options), None)
+
+    return read

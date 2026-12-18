@@ -6,10 +6,12 @@ import time
 from collections.abc import ItemsView
 from concurrent.futures import Future
 from threading import Condition, Event, Lock
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Protocol
 
 import polars as pl
 from typing_extensions import override
+
+from loom.etl.schema._schema import FrameType
 
 
 class FakeDynamoDBClient:
@@ -188,3 +190,14 @@ class FakeMongoClient:
 
     def close(self) -> None:
         self.closed = True
+
+
+class DocumentRead(Protocol):
+    """Read documents through either source with an optional scalar or nested dtype."""
+
+    def __call__(
+        self,
+        rows: list[dict[str, Any]],
+        batch_size: int,
+        schema: dict[str, FrameType] | None = None,
+    ) -> pl.LazyFrame: ...

@@ -117,6 +117,7 @@ class EtlKey(LogKey):
     BATCHES = "loom.etl.batches", ValueKind.NUMBER
     FILES = "loom.etl.files", ValueKind.NUMBER
     PARTITIONS = "loom.etl.partitions", ValueKind.NUMBER
+    REFUSED_VALUES = "loom.etl.refused_values", ValueKind.NUMBER
     SERIALIZATION_FAILURES = "loom.etl.serialization_failures", ValueKind.NUMBER
     SEGMENT = "loom.etl.segment", ValueKind.NUMBER
 

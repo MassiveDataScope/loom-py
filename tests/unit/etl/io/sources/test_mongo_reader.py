@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -24,8 +25,7 @@ from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.io.sources._mongo_batch import (
     MongoBatchProcessor,
-    _CanonicalBatchPlan,
-    _CanonicalValuePlan,
+    _SchemaPlan,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
 from loom.etl.schema import resolve_schema
@@ -33,20 +33,6 @@ from loom.etl.schema._schema import ColumnSchema, ListType, LoomDtype, StructFie
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.io.sources._doubles import FakeMongoClient, ObservedSchema
-
-
-def _logged_columns(caplog: pytest.LogCaptureFixture, event: EtlEvent) -> list[str]:
-    return [name for fields in CapturedLog(caplog).named(event) for name in fields[EtlKey.COLUMNS]]
-
-
-def _drifted_columns(caplog: pytest.LogCaptureFixture, drift: SchemaDrift) -> list[str]:
-    return [
-        name
-        for fields in CapturedLog(caplog).named(EtlEvent.SOURCE_SCHEMA_DRIFTED)
-        if fields[EtlKey.DRIFT] == drift
-        for name in fields[EtlKey.COLUMNS]
-    ]
-
 
 # ---------------------------------------------------------------------------
 # Schema classes — plain Python, no msgspec
@@ -107,20 +93,9 @@ _ORDERS = [
 ]
 
 _ORDER_SCHEMA = (
-    ColumnSchema("order_id", LoomDtype.UTF8),
-    ColumnSchema("status", LoomDtype.UTF8),
+    make(ColumnSchema, name="order_id", dtype=LoomDtype.UTF8),
+    make(ColumnSchema, name="status", dtype=LoomDtype.UTF8),
 )
-
-
-def _reader(
-    docs: list[dict], *, db: str = "app", collection: str = "orders"
-) -> tuple[MongoSourceReader, FakeMongoClient]:
-    client = FakeMongoClient({db: {collection: docs}})
-    return MongoSourceReader(client, db), client
-
-
-def _spec(*, collection: str = "orders", **kwargs: Any) -> MongoSourceSpec:
-    return MongoSourceSpec(alias=collection, collection=collection, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -129,27 +104,26 @@ def _spec(*, collection: str = "orders", **kwargs: Any) -> MongoSourceSpec:
 
 
 class TestHappyPath:
-    def test_returns_lazy_frame(self) -> None:
-        reader, _ = _reader(_ORDERS)
-        result = reader.read(_spec(), None)
+    def test_returns_lazy_frame(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
+        result = read_mongo(_ORDERS)
         assert isinstance(result, pl.LazyFrame)
         df = result.collect()
         assert df.shape == (2, 2)
         assert set(df.columns) == {"order_id", "status"}
 
-    def test_values_preserved(self) -> None:
-        reader, _ = _reader(_ORDERS)
-        df = reader.read(_spec(), None).collect()
+    def test_values_preserved(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
+        df = read_mongo(_ORDERS).collect()
         assert df["order_id"].to_list() == ["o1", "o2"]
         assert df["status"].to_list() == ["active", "pending"]
 
-    def test_lazyframe_can_be_collected_twice(self) -> None:
+    def test_lazyframe_can_be_collected_twice(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         # Regression: cursor_iter captured in closure was exhausted on 2nd collect,
         # returning only the first inference batch instead of all documents.
         # batch_size=2 forces inference_size=2, leaving 3 docs unconsumed in cursor.
         docs = [{"id": i, "val": f"v{i}"} for i in range(5)]
-        reader, _ = _reader(docs)
-        lf = reader.read(_spec(batch_size=2), None)
+        lf = read_mongo(docs, batch_size=2)
 
         df1 = lf.collect()
         df2 = lf.collect()
@@ -166,40 +140,39 @@ class TestHappyPath:
 
 
 class TestCallArgs:
-    def test_no_filter_passes_empty_dict(self) -> None:
-        reader, client = _reader(_ORDERS)
-        reader.read(_spec(filter=None), None)
+    @pytest.mark.parametrize(
+        ("options", "attribute", "expected"),
+        [
+            pytest.param({"filter": None}, "filter_used", {}, id="no-filter"),
+            pytest.param(
+                {"filter": col("status") == "active"},
+                "filter_used",
+                {"status": "active"},
+                id="filter",
+            ),
+            pytest.param(
+                {"projection": ("order_id", "status")},
+                "projection_used",
+                {"order_id": 1, "status": 1},
+                id="projection",
+            ),
+            pytest.param({"projection": None}, "projection_used", None, id="no-projection"),
+            pytest.param({"batch_size": 50}, "batch_size_used", 50, id="batch-size"),
+        ],
+    )
+    def test_find_arguments(
+        self,
+        mongo_reader: Callable[..., tuple[MongoSourceReader, FakeMongoClient]],
+        mongo_spec: Callable[..., MongoSourceSpec],
+        options: dict[str, Any],
+        attribute: str,
+        expected: object,
+    ) -> None:
+        reader, client = mongo_reader(_ORDERS)
+        reader.read(mongo_spec(**options), None)
         cursor = client["app"]["orders"].cursor
         assert cursor is not None
-        assert cursor.filter_used == {}
-
-    def test_filter_forwarded(self) -> None:
-        reader, client = _reader(_ORDERS)
-        reader.read(_spec(filter=col("status") == "active"), None)
-        cursor = client["app"]["orders"].cursor
-        assert cursor is not None
-        assert cursor.filter_used == {"status": "active"}
-
-    def test_projection_forwarded(self) -> None:
-        reader, client = _reader(_ORDERS)
-        reader.read(_spec(projection=("order_id", "status")), None)
-        cursor = client["app"]["orders"].cursor
-        assert cursor is not None
-        assert cursor.projection_used == {"order_id": 1, "status": 1}
-
-    def test_no_projection_passes_none(self) -> None:
-        reader, client = _reader(_ORDERS)
-        reader.read(_spec(projection=None), None)
-        cursor = client["app"]["orders"].cursor
-        assert cursor is not None
-        assert cursor.projection_used is None
-
-    def test_batch_size_forwarded(self) -> None:
-        reader, client = _reader(_ORDERS)
-        reader.read(_spec(batch_size=50), None)
-        cursor = client["app"]["orders"].cursor
-        assert cursor is not None
-        assert cursor.batch_size_used == 50
+        assert getattr(cursor, attribute) == expected
 
 
 # ---------------------------------------------------------------------------
@@ -215,10 +188,15 @@ class TestLimit:
             pytest.param(5, None, 5, id="no_limit_returns_all"),
         ],
     )
-    def test_limit(self, available: int, limit: int | None, expected: int) -> None:
+    def test_limit(
+        self,
+        available: int,
+        limit: int | None,
+        expected: int,
+        read_mongo: Callable[..., pl.LazyFrame],
+    ) -> None:
         docs = [{"n": i} for i in range(available)]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(limit=limit), None).collect()
+        df = read_mongo(docs, limit=limit).collect()
         assert df.shape[0] == expected
 
 
@@ -228,22 +206,23 @@ class TestLimit:
 
 
 class TestEmptyCollection:
-    def test_empty_returns_empty_dataframe(self) -> None:
-        reader, _ = _reader([])
-        result = reader.read(_spec(), None)
+    def test_empty_returns_empty_dataframe(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
+        result = read_mongo([])
         assert isinstance(result, pl.LazyFrame)
         df = result.collect()
         assert df.shape[0] == 0
 
-    def test_empty_with_schema_returns_correct_columns(self) -> None:
-        reader, _ = _reader([])
-        df = reader.read(_spec(schema=_ORDER_SCHEMA), None).collect()
+    def test_empty_with_schema_returns_correct_columns(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
+        df = read_mongo([], schema=_ORDER_SCHEMA).collect()
         assert set(df.columns) == {"order_id", "status"}
         assert df.shape[0] == 0
 
-    def test_empty_with_recursive_schema_keeps_nested_types(self) -> None:
-        reader, _ = _reader([])
-        df = reader.read(_spec(schema=resolve_schema(DeepEnvelope)), None).collect()
+    def test_empty_with_recursive_schema_keeps_nested_types(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
+        df = read_mongo([], schema=resolve_schema(DeepEnvelope)).collect()
         assert df.shape == (0, 1)
         assert df["payload"].dtype == pl.Struct(
             {
@@ -259,30 +238,27 @@ class TestEmptyCollection:
 
 
 class TestBsonTypes:
-    def test_objectid_normalized_to_str(self) -> None:
+    def test_objectid_normalized_to_str(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
         oid = ObjectId("507f1f77bcf86cd799439011")
-        reader, _ = _reader([{"_id": oid, "name": "foo"}])
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo([{"_id": oid, "name": "foo"}]).collect()
         assert df["_id"].dtype == pl.String
         assert df["_id"][0] == "507f1f77bcf86cd799439011"
 
-    def test_decimal128_normalized_to_float(self) -> None:
-        reader, _ = _reader([{"amount": Decimal128("3.14"), "n": 1}])
-        df = reader.read(_spec(), None).collect()
+    def test_decimal128_normalized_to_float(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
+        df = read_mongo([{"amount": Decimal128("3.14"), "n": 1}]).collect()
         assert df["amount"].dtype == pl.Float64
         assert abs(df["amount"][0] - 3.14) < 1e-10
 
-    def test_nested_objectid_in_subdoc(self) -> None:
+    def test_nested_objectid_in_subdoc(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
         oid = ObjectId("507f1f77bcf86cd799439011")
-        reader, _ = _reader([{"meta": {"ref_id": oid}, "n": 1}])
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo([{"meta": {"ref_id": oid}, "n": 1}]).collect()
         assert isinstance(df["meta"][0], dict)
         assert df["meta"][0]["ref_id"] == "507f1f77bcf86cd799439011"
 
-    def test_mixed_types_no_crash(self) -> None:
+    def test_mixed_types_no_crash(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
         from datetime import datetime
 
-        reader, _ = _reader(
+        df = read_mongo(
             [
                 {
                     "_id": ObjectId("507f1f77bcf86cd799439011"),
@@ -291,8 +267,7 @@ class TestBsonTypes:
                     "tags": ["a", "b"],
                 }
             ]
-        )
-        df = reader.read(_spec(), None).collect()
+        ).collect()
         assert df.shape[0] == 1
         assert df["_id"].dtype == pl.String
         assert df["amount"].dtype == pl.Float64
@@ -316,40 +291,44 @@ class TestBsonTypes:
 
 
 class TestExtraFieldsMode:
-    def test_error_mode_raises_on_extra_field(self) -> None:
+    def test_error_mode_raises_on_extra_field(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = [{"order_id": "o1", "status": "active", "extra_col": "surprise"}]
-        reader, _ = _reader(docs)
-        frame = reader.read(_spec(schema=_ORDER_SCHEMA, extra_fields_mode="error"), None)
+        frame = read_mongo(docs, schema=_ORDER_SCHEMA, extra_fields_mode="error")
         with pytest.raises((ValueError, pl.exceptions.ComputeError), match="not declared in"):
             frame.collect()
 
-    def test_ignore_mode_drops_extra_field(self) -> None:
+    def test_ignore_mode_drops_extra_field(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
         docs = [{"order_id": "o1", "status": "active", "extra_col": "surprise"}]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(schema=_ORDER_SCHEMA, extra_fields_mode="ignore"), None).collect()
+        df = read_mongo(docs, schema=_ORDER_SCHEMA, extra_fields_mode="ignore").collect()
         assert "extra_col" not in df.columns
         assert set(df.columns) == {"order_id", "status"}
 
-    def test_warn_mode_drops_extra_field_and_logs(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_warn_mode_drops_extra_field_and_logs(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        read_mongo: Callable[..., pl.LazyFrame],
+        drifted_columns: Callable[[SchemaDrift], list[str]],
+    ) -> None:
         docs = [{"order_id": "o1", "status": "active", "extra_col": "surprise"}]
-        reader, _ = _reader(docs)
         with caplog.at_level(logging.WARNING):
-            df = reader.read(_spec(schema=_ORDER_SCHEMA, extra_fields_mode="warn"), None).collect()
+            df = read_mongo(docs, schema=_ORDER_SCHEMA, extra_fields_mode="warn").collect()
         assert "extra_col" not in df.columns
-        assert "extra_col" in _drifted_columns(caplog, SchemaDrift.UNDECLARED_FIELDS_DROPPED)
+        assert "extra_col" in drifted_columns(SchemaDrift.UNDECLARED_FIELDS_DROPPED)
 
-    def test_no_extra_fields_no_error(self) -> None:
+    def test_no_extra_fields_no_error(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
         docs = [{"order_id": "o1", "status": "active"}]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(schema=_ORDER_SCHEMA, extra_fields_mode="error"), None).collect()
+        df = read_mongo(docs, schema=_ORDER_SCHEMA, extra_fields_mode="error").collect()
         assert df.shape == (1, 2)
 
-    def test_capture_mode_stores_extra_in_column(self) -> None:
+    def test_capture_mode_stores_extra_in_column(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         import json
 
         docs = [{"order_id": "o1", "status": "active", "extra_col": "val"}]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(schema=_ORDER_SCHEMA, extra_fields_mode="capture"), None).collect()
+        df = read_mongo(docs, schema=_ORDER_SCHEMA, extra_fields_mode="capture").collect()
         assert "_extra" in df.columns
         assert "extra_col" not in df.columns
         extra = json.loads(df["_extra"][0])
@@ -362,78 +341,89 @@ class TestExtraFieldsMode:
 
 
 class TestHeterogeneousTypesWithinBatch:
-    def test_dict_vs_string_same_field(self) -> None:
+    def test_dict_vs_string_same_field(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
         import json
 
         docs = [
             {"id": 1, "attributes": {"weight": 12, "color": "red"}},
             {"id": 2, "attributes": "see label"},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df["attributes"].dtype == pl.String
         first = df.filter(pl.col("id") == 1)["attributes"][0]
         parsed = json.loads(first)
         assert parsed == {"weight": 12, "color": "red"}
 
-    def test_int_vs_string_same_field(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_int_vs_string_same_field(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        read_mongo: Callable[..., pl.LazyFrame],
+        drifted_columns: Callable[[SchemaDrift], list[str]],
+    ) -> None:
         import json
 
         docs = [
             {"id": 1, "year": 2020},
             {"id": 2, "year": "unknown"},
         ]
-        reader, _ = _reader(docs)
         with caplog.at_level(logging.WARNING):
-            df = reader.read(_spec(), None).collect()
+            df = read_mongo(docs).collect()
         assert df["year"].dtype == pl.String
         int_row = df.filter(pl.col("id") == 1)["year"][0]
         assert json.loads(int_row) == 2020
-        assert "year" in _drifted_columns(caplog, SchemaDrift.TYPES_CONFLICTED)
+        assert "year" in drifted_columns(SchemaDrift.TYPES_CONFLICTED)
 
-    def test_list_of_strings_vs_list_of_dicts(self) -> None:
+    def test_list_of_strings_vs_list_of_dicts(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         import json
 
         docs = [
             {"id": 1, "tags": ["sport"]},
             {"id": 2, "tags": [{"name": "sport"}]},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df["tags"].dtype == pl.String
         first = df.filter(pl.col("id") == 1)["tags"][0]
         parsed = json.loads(first)
         assert parsed == ["sport"]
 
-    def test_null_does_not_create_conflict(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_null_does_not_create_conflict(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        read_mongo: Callable[..., pl.LazyFrame],
+        drifted_columns: Callable[[SchemaDrift], list[str]],
+    ) -> None:
         docs = [
             {"id": 1, "attributes": {"weight": 12}},
             {"id": 2, "attributes": None},
             {"id": 3, "attributes": {"weight": 30}},
         ]
-        reader, _ = _reader(docs)
         with caplog.at_level(logging.WARNING):
-            df = reader.read(_spec(), None).collect()
+            df = read_mongo(docs).collect()
         assert df["attributes"].dtype == pl.Struct
         assert df["attributes"][1] is None
-        assert _drifted_columns(caplog, SchemaDrift.TYPES_CONFLICTED) == []
+        assert drifted_columns(SchemaDrift.TYPES_CONFLICTED) == []
 
-    def test_uniform_field_not_serialized(self) -> None:
+    def test_uniform_field_not_serialized(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
         docs = [{"id": i, "price": 5000} for i in range(4)]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df["price"].dtype == pl.Int64
         assert df["price"][0] == 5000
 
-    def test_warning_emitted_on_conflict(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_warning_emitted_on_conflict(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        read_mongo: Callable[..., pl.LazyFrame],
+        drifted_columns: Callable[[SchemaDrift], list[str]],
+    ) -> None:
         docs = [
             {"id": 1, "attributes": {"weight": 12}},
             {"id": 2, "attributes": "see label"},
         ]
-        reader, _ = _reader(docs)
         with caplog.at_level(logging.WARNING):
-            reader.read(_spec(), None)
-        assert "attributes" in _drifted_columns(caplog, SchemaDrift.TYPES_CONFLICTED)
+            read_mongo(docs)
+        assert "attributes" in drifted_columns(SchemaDrift.TYPES_CONFLICTED)
 
 
 # ---------------------------------------------------------------------------
@@ -442,7 +432,11 @@ class TestHeterogeneousTypesWithinBatch:
 
 
 class TestHeterogeneousTypesAcrossBatches:
-    def test_struct_in_batch1_string_in_batch2(self) -> None:
+    def test_struct_in_batch1_string_in_batch2(
+        self,
+        read_mongo: Callable[..., pl.LazyFrame],
+        drifted_columns: Callable[[SchemaDrift], list[str]],
+    ) -> None:
         # Cross-batch type conflicts in a single batch are detected and JSON-serialised.
         # With schemaless inference reading only the first batch, callers that need
         # cross-batch resolution must declare the field as UTF8.
@@ -452,25 +446,13 @@ class TestHeterogeneousTypesAcrossBatches:
             {"id": 1, "attributes": {"weight": 10}},
             {"id": 2, "attributes": "n/a"},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(batch_size=2), None).collect()
+        df = read_mongo(docs, batch_size=2).collect()
         assert df.shape[0] == 2
         assert df["attributes"].dtype == pl.String
         first = df.filter(pl.col("id") == 1)["attributes"][0]
         parsed = json.loads(first)
         assert parsed == {"weight": 10}
-
-    def test_warning_emitted_on_cross_batch_conflict(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        docs = [
-            {"id": 1, "attributes": {"weight": 10}},
-            {"id": 2, "attributes": "n/a"},
-        ]
-        reader, _ = _reader(docs)
-        with caplog.at_level(logging.WARNING):
-            reader.read(_spec(batch_size=2), None).collect()
-        assert "attributes" in _drifted_columns(caplog, SchemaDrift.TYPES_CONFLICTED)
+        assert "attributes" in drifted_columns(SchemaDrift.TYPES_CONFLICTED)
 
 
 # ---------------------------------------------------------------------------
@@ -479,38 +461,44 @@ class TestHeterogeneousTypesAcrossBatches:
 
 
 class TestSchemaGuidedCoercion:
-    def test_struct_coerced_to_str_when_schema_declares_utf8(self) -> None:
+    def test_struct_coerced_to_str_when_schema_declares_utf8(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         import json
 
         docs = [
             {"label": {"short": "A1", "long": "Alpha One"}},
             {"label": {"short": "B2", "long": "Beta Two"}},
         ]
-        reader, _ = _reader(docs)
-        schema = (ColumnSchema("label", LoomDtype.UTF8),)
-        df = reader.read(_spec(schema=schema), None).collect()
+        schema = (make(ColumnSchema, name="label", dtype=LoomDtype.UTF8),)
+        df = read_mongo(docs, schema=schema).collect()
         assert df["label"].dtype == pl.String
         parsed = json.loads(df["label"][0])
         assert parsed == {"short": "A1", "long": "Alpha One"}
 
-    def test_debug_emitted_on_schema_coercion(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_debug_emitted_on_schema_coercion(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        read_mongo: Callable[..., pl.LazyFrame],
+        logged_columns: Callable[[EtlEvent], list[str]],
+    ) -> None:
         docs = [
             {"label": {"short": "A1", "long": "Alpha One"}},
             {"label": {"short": "B2", "long": "Beta Two"}},
         ]
-        reader, _ = _reader(docs)
-        schema = (ColumnSchema("label", LoomDtype.UTF8),)
+        schema = (make(ColumnSchema, name="label", dtype=LoomDtype.UTF8),)
         with caplog.at_level(logging.DEBUG):
-            reader.read(_spec(schema=schema), None).collect()
-        assert "label" in _logged_columns(caplog, EtlEvent.SOURCE_STRING_FIELDS_SERIALISED)
+            read_mongo(docs, schema=schema).collect()
+        assert "label" in logged_columns(EtlEvent.SOURCE_STRING_FIELDS_SERIALISED)
 
-    def test_recursive_schema_materialises_nested_empty_lists(self) -> None:
+    def test_recursive_schema_materialises_nested_empty_lists(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = [
             {"payload": {"leaves": [{"refs": []}], "tags": []}},
             {"payload": {"leaves": [{"refs": []}], "tags": []}},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(schema=resolve_schema(DeepEnvelope)), None).collect()
+        df = read_mongo(docs, schema=resolve_schema(DeepEnvelope)).collect()
         assert df["payload"].dtype == pl.Struct(
             {
                 "leaves": pl.List(pl.Struct({"refs": pl.List(pl.String)})),
@@ -519,7 +507,9 @@ class TestSchemaGuidedCoercion:
         )
         assert "Null" not in str(df["payload"].dtype)
 
-    def test_recursive_schema_canonicalizes_nested_struct_key_order(self) -> None:
+    def test_recursive_schema_canonicalizes_nested_struct_key_order(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = [
             {
                 "bundle": {
@@ -550,9 +540,8 @@ class TestSchemaGuidedCoercion:
                 }
             },
         ]
-        reader, _ = _reader(docs, collection="archives")
-        df = reader.read(
-            _spec(collection="archives", schema=resolve_schema(ArchiveEnvelope)), None
+        df = read_mongo(
+            docs, collection="archives", schema=resolve_schema(ArchiveEnvelope)
         ).collect()
         assets = df["bundle"][0]["assets"]
         assert isinstance(assets, list)
@@ -587,7 +576,7 @@ class TestSchemaGuidedCoercion:
             }
         ]
 
-        _CanonicalBatchPlan.from_schema(declared).canonicalize(batch)
+        _SchemaPlan.from_dtypes(declared).canonicalize(batch, "archives")
 
         assets = batch[0]["bundle"]["assets"]
         assert isinstance(assets, list)
@@ -600,7 +589,9 @@ class TestSchemaGuidedCoercion:
             "updatedAt",
         ]
 
-    def test_canonicalize_batch_sorts_extra_nested_dict_fields(self) -> None:
+    def test_canonicalize_batch_sorts_extra_nested_dict_fields(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = [
             {
                 "bundle": {
@@ -633,13 +624,14 @@ class TestSchemaGuidedCoercion:
                 }
             },
         ]
-        reader, _ = _reader(docs, collection="archives")
-        df = reader.read(
-            _spec(collection="archives", schema=resolve_schema(ArchiveEnvelope)), None
+        df = read_mongo(
+            docs, collection="archives", schema=resolve_schema(ArchiveEnvelope)
         ).collect()
         assert "metadata" not in df["bundle"][0]
 
-    def test_extra_complex_fields_are_serialized_before_inference(self) -> None:
+    def test_extra_complex_fields_are_serialized_before_inference(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = [
             {
                 "bundle": {"assets": []},
@@ -668,9 +660,8 @@ class TestSchemaGuidedCoercion:
                 ],
             },
         ]
-        reader, _ = _reader(docs, collection="archives")
-        df = reader.read(
-            _spec(collection="archives", schema=resolve_schema(ArchiveEnvelope)), None
+        df = read_mongo(
+            docs, collection="archives", schema=resolve_schema(ArchiveEnvelope)
         ).collect()
         assert "attachments" not in df.columns
 
@@ -683,7 +674,9 @@ class TestSchemaGuidedCoercion:
 class TestNestedHeterogeneousTypes:
     """Conflicts inside nested dicts/lists that are invisible at root level."""
 
-    def test_list_of_dicts_with_mixed_nested_field(self) -> None:
+    def test_list_of_dicts_with_mixed_nested_field(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         import json
 
         docs = [
@@ -691,14 +684,15 @@ class TestNestedHeterogeneousTypes:
             {"id": 2, "ad": {"leads": [{"origin": "direct"}]}},
             {"id": 3, "ad": {"leads": [{"origin": {"channel": "email", "paid": False}}]}},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df.shape[0] == 3
         assert df["ad"].dtype == pl.String
         parsed = json.loads(df["ad"][0])
         assert parsed["leads"][0]["origin"]["channel"] == "search"
 
-    def test_nested_dict_field_with_scalar_type_conflict(self) -> None:
+    def test_nested_dict_field_with_scalar_type_conflict(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         import json
 
         docs = [
@@ -706,182 +700,146 @@ class TestNestedHeterogeneousTypes:
             {"id": 2, "pricing": {"amount": 1499.99, "currency": "EUR"}},
             {"id": 3, "pricing": {"amount": "consult", "currency": "EUR"}},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df.shape[0] == 3
         assert df["pricing"].dtype == pl.String
         row = json.loads(df["pricing"][2])
         assert row["amount"] == "consult"
 
-    def test_list_of_scalars_not_serialised_when_uniform(self) -> None:
+    def test_list_of_scalars_not_serialised_when_uniform(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = [
             {"id": 1, "tags": ["news", "featured"], "ad": {"leads": [{"origin": {"ch": "a"}}]}},
             {"id": 2, "tags": ["sale"], "ad": {"leads": [{"origin": "direct"}]}},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df.shape[0] == 2
         assert df["tags"].dtype == pl.List(pl.String)
         assert df["ad"].dtype == pl.String
 
-    def test_warning_emitted_for_nested_conflict(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_warning_emitted_for_nested_conflict(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        read_mongo: Callable[..., pl.LazyFrame],
+        drifted_columns: Callable[[SchemaDrift], list[str]],
+    ) -> None:
         docs = [
             {"id": 1, "ad": {"leads": [{"origin": {"channel": "search"}}]}},
             {"id": 2, "ad": {"leads": [{"origin": "direct"}]}},
         ]
-        reader, _ = _reader(docs)
         with caplog.at_level(logging.WARNING):
-            reader.read(_spec(), None)
-        assert "ad" in _drifted_columns(caplog, SchemaDrift.NESTED_TYPES_CONFLICTED)
+            read_mongo(docs)
+        assert "ad" in drifted_columns(SchemaDrift.NESTED_TYPES_CONFLICTED)
 
-    def test_non_conflicting_nested_dict_stays_as_struct(self) -> None:
+    def test_non_conflicting_nested_dict_stays_as_struct(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = [
             {"id": 1, "location": {"city": "Madrid", "zip": "28001"}},
             {"id": 2, "location": {"city": "BCN", "zip": "08001"}},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df["location"].dtype == pl.Struct({"city": pl.String, "zip": pl.String})
 
-    def test_int_and_float_mix_not_treated_as_conflict(self) -> None:
+    def test_int_and_float_mix_not_treated_as_conflict(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         """int+float in the same field is NOT a conflict — both are numeric and
         Polars resolves them as Float64 without serialisation to JSON string."""
         docs = [
             {"id": 1, "km": 50000, "price": 14999.99},
             {"id": 2, "km": 49500.5, "price": 16000},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df["km"].dtype == pl.Float64
         assert df["price"].dtype == pl.Float64
         assert df["km"].to_list() == [50000.0, 49500.5]
 
-    def test_int_float_with_declared_float64_schema_not_serialised(self) -> None:
+    def test_int_float_with_declared_float64_schema_not_serialised(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         """int+float field declared as Float64 — no conflict serialisation, stays numeric."""
         docs = [
             {"id": 1, "km": 50000},
             {"id": 2, "km": 49500.5},
         ]
-        reader, _ = _reader(docs)
         schema = (
-            ColumnSchema("id", LoomDtype.INT64),
-            ColumnSchema("km", LoomDtype.FLOAT64),
+            make(ColumnSchema, name="id", dtype=LoomDtype.INT64),
+            make(ColumnSchema, name="km", dtype=LoomDtype.FLOAT64),
         )
-        df = reader.read(_spec(schema=schema), None).collect()
+        df = read_mongo(docs, schema=schema).collect()
         assert df["km"].dtype == pl.Float64
         assert df["km"][0] == pytest.approx(50000.0)
 
-    def test_int_string_mix_still_serialised(self) -> None:
-        """int+string IS a real conflict and must still be serialised."""
-        import json
-
+    def test_declared_struct_canonicalizes_conflicts_and_drops_extra_keys(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        read_mongo: Callable[..., pl.LazyFrame],
+        logged_columns: Callable[[EtlEvent], list[str]],
+    ) -> None:
         docs = [
-            {"id": 1, "status": 0},
-            {"id": 2, "status": "active"},
+            {"pricing": {"amount": 1500, "currency": "EUR", "extra_fee": 5.0}},
+            {"pricing": {"amount": 1499.99, "currency": "EUR"}},
+            {"pricing": {"amount": "consult", "currency": "EUR"}},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
-        assert df["status"].dtype == pl.String
-        # The int value ends up serialised as a JSON number string
-        assert json.loads(df["status"][0]) == 0
-
-    def test_declared_struct_with_nested_scalar_conflict_stays_struct(self) -> None:
-        """A schema-declared Struct field is not serialised even when a sub-field
-        has mixed types across documents.  The conflicted sub-value is coerced or
-        nulled by the canonicalization step instead of flattening the whole field."""
-        docs = [
-            {"id": 1, "pricing": {"amount": 1500, "currency": "EUR"}},
-            {"id": 2, "pricing": {"amount": 1499.99, "currency": "EUR"}},
-            {"id": 3, "pricing": {"amount": "consult", "currency": "EUR"}},
-        ]
-        reader, _ = _reader(docs)
-        schema = (
-            ColumnSchema("id", LoomDtype.INT64),
-            ColumnSchema(
-                "pricing",
-                StructType(
-                    fields=(
-                        StructField("amount", LoomDtype.FLOAT64),
-                        StructField("currency", LoomDtype.UTF8),
-                    )
-                ),
+        pricing = make(
+            StructType,
+            fields=(
+                make(StructField, name="amount", dtype=LoomDtype.FLOAT64),
+                make(StructField, name="currency", dtype=LoomDtype.UTF8),
             ),
         )
-        df = reader.read(_spec(schema=schema), None).collect()
+        df = read_mongo(docs, schema=(make(ColumnSchema, name="pricing", dtype=pricing),)).collect()
 
         assert df["pricing"].dtype == pl.Struct({"amount": pl.Float64, "currency": pl.String})
-        assert df["pricing"][0]["amount"] == pytest.approx(1500.0)
-        assert df["pricing"][1]["amount"] == pytest.approx(1499.99)
-        assert df["pricing"][2]["amount"] is None  # "consult" cannot parse as Float64
+        assert df["pricing"].to_list() == [
+            {"amount": 1500.0, "currency": "EUR"},
+            {"amount": 1499.99, "currency": "EUR"},
+            {"amount": None, "currency": "EUR"},
+        ]
+        assert EtlEvent.SOURCE_CONFLICT_DEFERRED in CapturedLog(caplog).messages
+        assert logged_columns(EtlEvent.SOURCE_SUBFIELDS_DROPPED) == ["extra_fee"]
 
-    def test_undeclared_struct_with_nested_conflict_still_serialises(self) -> None:
+    def test_undeclared_struct_with_nested_conflict_still_serialises(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         """Without a declared schema the existing behaviour is preserved:
         a nested type conflict → JSON string."""
         docs = [
             {"id": 1, "pricing": {"amount": 1500, "currency": "EUR"}},
             {"id": 2, "pricing": {"amount": "consult", "currency": "EUR"}},
         ]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df["pricing"].dtype == pl.String
 
-    def test_declared_struct_drops_extra_sub_fields_with_warning(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        """Extra sub-fields not in the declared Struct schema are dropped and a warning
-        is emitted — strict projection: only declared fields survive."""
-        docs = [
-            {"id": 1, "pricing": {"amount": 100.0, "currency": "EUR", "extra_fee": 5.0}},
-            {"id": 2, "pricing": {"amount": 200.0, "currency": "USD"}},
-        ]
-        reader, _ = _reader(docs)
-        schema = (
-            ColumnSchema("id", LoomDtype.INT64),
-            ColumnSchema(
-                "pricing",
-                StructType(
-                    fields=(
-                        StructField("amount", LoomDtype.FLOAT64),
-                        StructField("currency", LoomDtype.UTF8),
-                    )
-                ),
-            ),
-        )
-        with caplog.at_level(logging.WARNING):
-            df = reader.read(_spec(schema=schema), None).collect()
-
-        assert df["pricing"].dtype == pl.Struct({"amount": pl.Float64, "currency": pl.String})
-        row0 = df["pricing"][0]
-        assert row0["amount"] == pytest.approx(100.0)
-        assert row0["currency"] == "EUR"
-        assert "extra_fee" not in row0
-        assert "extra_fee" in _logged_columns(caplog, EtlEvent.SOURCE_SUBFIELDS_DROPPED)
-
     def test_declared_list_of_struct_with_nested_conflict_stays_list(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, read_mongo: Callable[..., pl.LazyFrame]
     ) -> None:
         """Same protection extends to List[Struct] fields."""
         docs = [
             {"id": 1, "tags": [{"name": "sale", "weight": 1}]},
             {"id": 2, "tags": [{"name": "new", "weight": "high"}]},
         ]
-        reader, _ = _reader(docs)
         schema = (
-            ColumnSchema("id", LoomDtype.INT64),
-            ColumnSchema(
-                "tags",
-                ListType(
-                    inner=StructType(
+            make(ColumnSchema, name="id", dtype=LoomDtype.INT64),
+            make(
+                ColumnSchema,
+                name="tags",
+                dtype=make(
+                    ListType,
+                    inner=make(
+                        StructType,
                         fields=(
-                            StructField("name", LoomDtype.UTF8),
-                            StructField("weight", LoomDtype.INT64),
-                        )
-                    )
+                            make(StructField, name="name", dtype=LoomDtype.UTF8),
+                            make(StructField, name="weight", dtype=LoomDtype.INT64),
+                        ),
+                    ),
                 ),
             ),
         )
         with caplog.at_level(logging.WARNING):
-            df = reader.read(_spec(schema=schema), None).collect()
+            df = read_mongo(docs, schema=schema).collect()
 
         assert df["tags"].dtype == pl.List(pl.Struct({"name": pl.String, "weight": pl.Int64}))
         assert EtlEvent.SOURCE_CONFLICT_DEFERRED in CapturedLog(caplog).messages
@@ -895,57 +853,65 @@ class TestNestedHeterogeneousTypes:
 class TestSchemaStrFields:
     """Fields declared LoomDtype.UTF8 are pre-serialized when the value is complex."""
 
-    def test_utf8_field_dict_becomes_json_string(self) -> None:
+    def test_utf8_field_dict_becomes_json_string(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         import json
 
         docs = [
             {"id": 1, "meta": {"key": "val", "count": 3}},
             {"id": 2, "meta": {"key": "other", "count": 7}},
         ]
-        reader, _ = _reader(docs)
-        schema = (ColumnSchema("id", LoomDtype.INT64), ColumnSchema("meta", LoomDtype.UTF8))
-        df = reader.read(_spec(schema=schema), None).collect()
+        schema = (
+            make(ColumnSchema, name="id", dtype=LoomDtype.INT64),
+            make(ColumnSchema, name="meta", dtype=LoomDtype.UTF8),
+        )
+        df = read_mongo(docs, schema=schema).collect()
         assert df["meta"].dtype == pl.String
         parsed = json.loads(df["meta"][0])
         assert parsed == {"key": "val", "count": 3}
 
-    def test_utf8_field_preserves_plain_string(self) -> None:
-        docs = [{"id": 1, "meta": "already a string"}]
-        reader, _ = _reader(docs)
-        schema = (ColumnSchema("id", LoomDtype.INT64), ColumnSchema("meta", LoomDtype.UTF8))
-        df = reader.read(_spec(schema=schema), None).collect()
-        assert df["meta"].dtype == pl.String
-        assert df["meta"][0] == "already a string"
+    def test_utf8_field_preserves_per_value_serialisation(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
+        docs = [{"meta": value} for value in ("a", 5, datetime(2026, 1, 2, 12, tzinfo=UTC))]
+        schema = (make(ColumnSchema, name="meta", dtype=LoomDtype.UTF8),)
 
-    def test_utf8_field_null_stays_null(self) -> None:
+        frame = read_mongo(docs, schema=schema).collect()
+
+        assert frame["meta"].to_list() == ["a", "5", '"2026-01-02T12:00:00+00:00"']
+
+    def test_utf8_field_null_stays_null(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
         docs = [
             {"id": 1, "meta": None},
             {"id": 2, "meta": {"k": "v"}},
         ]
-        reader, _ = _reader(docs)
-        schema = (ColumnSchema("id", LoomDtype.INT64), ColumnSchema("meta", LoomDtype.UTF8))
-        df = reader.read(_spec(schema=schema), None).collect()
+        schema = (
+            make(ColumnSchema, name="id", dtype=LoomDtype.INT64),
+            make(ColumnSchema, name="meta", dtype=LoomDtype.UTF8),
+        )
+        df = read_mongo(docs, schema=schema).collect()
         assert df["meta"].dtype == pl.String
         assert df["meta"][0] is None
 
-    def test_non_utf8_field_unaffected(self) -> None:
+    def test_non_utf8_field_unaffected(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
         docs = [{"id": 1, "price": 42, "meta": {"k": "v"}}]
-        reader, _ = _reader(docs)
         schema = (
-            ColumnSchema("id", LoomDtype.INT64),
-            ColumnSchema("price", LoomDtype.INT64),
-            ColumnSchema("meta", LoomDtype.UTF8),
+            make(ColumnSchema, name="id", dtype=LoomDtype.INT64),
+            make(ColumnSchema, name="price", dtype=LoomDtype.INT64),
+            make(ColumnSchema, name="meta", dtype=LoomDtype.UTF8),
         )
-        df = reader.read(_spec(schema=schema), None).collect()
+        df = read_mongo(docs, schema=schema).collect()
         assert df["price"].dtype == pl.Int64
         assert df["price"][0] == 42
 
-    def test_class_annotation_str_auto_pre_serialized(self) -> None:
+    def test_class_annotation_str_auto_pre_serialized(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         import json
 
         docs = [{"name": {"first": "Alpha", "last": "One"}, "score": 9.5}]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(schema=resolve_schema(MetaDoc)), None).collect()
+        df = read_mongo(docs, schema=resolve_schema(MetaDoc)).collect()
         assert df["name"].dtype == pl.String
         parsed = json.loads(df["name"][0])
         assert parsed == {"first": "Alpha", "last": "One"}
@@ -1116,13 +1082,17 @@ class TestExtendedJsonLiterals:
         assert doc["ok"] == "507f1f77bcf86cd799439011"
         assert doc["bad"] == {"$oid": "'; DROP TABLE--"}
 
-    def test_reader_flag_flattens_through_scan(self) -> None:
+    def test_reader_flag_flattens_through_scan(
+        self,
+        mongo_reader: Callable[..., tuple[MongoSourceReader, FakeMongoClient]],
+        mongo_spec: Callable[..., MongoSourceSpec],
+    ) -> None:
         docs = [
             {"order_id": "o1", "deleted": {"$date": "2026-04-10T10:07:47.010Z"}},
             {"order_id": "o2", "deleted": None},
         ]
-        reader, _ = _reader(docs)
-        spec = _spec()
+        reader, _ = mongo_reader(docs)
+        spec = mongo_spec()
         object.__setattr__(spec, "normalize_extended_json", True)
         df = reader.read(spec, None).collect()
         assert df["deleted"][0] == datetime(2026, 4, 10, 10, 7, 47, 10000, tzinfo=UTC)
@@ -1209,7 +1179,9 @@ class TestSafeDumpsDegradation:
         assert _pre_serialize_value([circular]) is None
         assert _serialization_stats.failures == mark + 1
 
-    def test_scan_counts_and_warns_on_serialization_failures(self, caplog) -> None:
+    def test_scan_counts_and_warns_on_serialization_failures(
+        self, caplog, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         import logging
 
         from loom.etl.io.sources._serialization import _serialization_stats
@@ -1219,10 +1191,9 @@ class TestSafeDumpsDegradation:
                 raise ZeroDivisionError
 
         docs = [{"order_id": "o1", "ref": {"at": Evil()}}, {"order_id": "o2", "ref": "plain"}]
-        reader, _ = _reader(docs)
         mark = _serialization_stats.failures
         with caplog.at_level(logging.WARNING, logger="loom.etl.io.sources._serialization"):
-            df = reader.read(_spec(), None).collect()
+            df = read_mongo(docs).collect()
         assert df.height == 2
         assert df["ref"][0] == '{"at": null}'
         assert _serialization_stats.failures > mark
@@ -1239,16 +1210,18 @@ class TestSafeDumpsDegradation:
 class TestNullTypeSafeguard:
     """Without schema, Null and List(Null) dtypes are promoted to String / List(String)."""
 
-    def test_all_null_field_promoted_to_string(self) -> None:
+    def test_all_null_field_promoted_to_string(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = [{"id": i, "notes": None} for i in range(5)]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df["notes"].dtype == pl.String
 
-    def test_all_empty_list_promoted_to_list_string(self) -> None:
+    def test_all_empty_list_promoted_to_list_string(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = [{"id": i, "tags": []} for i in range(5)]
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(), None).collect()
+        df = read_mongo(docs).collect()
         assert df["tags"].dtype == pl.List(pl.String)
 
     def test_fallback_preserves_declared_struct_field_types(self) -> None:
@@ -1275,16 +1248,34 @@ class TestNullTypeSafeguard:
         assert df["task"].dtype == task_dtype
         assert "Null" not in str(df["task"].dtype)
 
-    def test_a_batch_polars_refuses_logs_the_shape_it_falls_back_on(
+    def test_invalid_integer_logs_a_refusal_without_entering_the_fallback(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
         processor = MongoBatchProcessor(schema_str_fields=frozenset())
 
         with caplog.at_level(logging.WARNING):
-            processor.build_frame([{"id": "x"}], {"id": pl.Int64})
+            frame = processor.build_frame([{"id": "x"}], {"id": pl.Int64()})
 
+        events = CapturedLog(caplog)
+        assert frame["id"].to_list() == [None]
+        assert events.named(EtlEvent.SOURCE_FRAME_BUILD_FELL_BACK) == []
+        assert events.named(EtlEvent.SOURCE_ROW_FLAGGED)[0][EtlKey.ISSUES] == ["$.id: refused str"]
+
+    def test_duration_fallback_preserves_typed_uint64_and_logs_shape(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        processor = MongoBatchProcessor(schema_str_fields=frozenset())
+
+        with caplog.at_level(logging.WARNING):
+            frame = processor.build_frame(
+                [{"id": "18446744073709551615", "bad": "x"}],
+                {"id": pl.UInt64(), "bad": pl.Duration()},
+            )
+
+        assert frame["id"].dtype == pl.UInt64
+        assert frame["id"].to_list() == [18446744073709551615]
         [fell_back] = CapturedLog(caplog).named(EtlEvent.SOURCE_FRAME_BUILD_FELL_BACK)
-        assert fell_back[EtlKey.SHAPE] == ["$: dict keys=['id']", "$.id: str"]
+        assert fell_back[EtlKey.SHAPE] == ["$: dict keys=['id', 'bad']", "$.id: int", "$.bad: str"]
 
 
 # ---------------------------------------------------------------------------
@@ -1293,10 +1284,10 @@ class TestNullTypeSafeguard:
 
 
 class TestSchemaDrift:
-    """MongoBatchProcessor._check_schema_drift warns when fields appear or disappear."""
+    """The batch processor warns when fields appear or disappear."""
 
     def test_new_field_in_second_batch_emits_warning(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
         from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
 
@@ -1308,10 +1299,10 @@ class TestSchemaDrift:
         with caplog.at_level(logging.WARNING):
             processor.build_frame(batch2)
 
-        assert "extra" in _drifted_columns(caplog, SchemaDrift.FIELDS_APPEARED)
+        assert "extra" in drifted_columns(SchemaDrift.FIELDS_APPEARED)
 
     def test_dropped_field_in_second_batch_emits_warning(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
         from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
 
@@ -1323,10 +1314,10 @@ class TestSchemaDrift:
         with caplog.at_level(logging.WARNING):
             processor.build_frame(batch2)
 
-        assert "score" in _drifted_columns(caplog, SchemaDrift.FIELDS_ABSENT)
+        assert "score" in drifted_columns(SchemaDrift.FIELDS_ABSENT)
 
     def test_dropped_field_warning_persists_in_subsequent_batches(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
         from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
 
@@ -1337,17 +1328,17 @@ class TestSchemaDrift:
         with caplog.at_level(logging.WARNING):
             processor.build_frame([{"id": 3}])  # still no score
 
-        assert "score" in _drifted_columns(caplog, SchemaDrift.FIELDS_ABSENT)
+        assert "score" in drifted_columns(SchemaDrift.FIELDS_ABSENT)
 
     def test_a_column_outside_the_inferred_schema_is_dropped_and_logged(
-        self, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
         from loom.etl.io.sources._mongo_batch import align_to_schema
 
         with caplog.at_level(logging.WARNING):
             align_to_schema(pl.DataFrame([{"id": 1, "late": "x"}]), {"id": pl.Int64()}, "orders")
 
-        assert _drifted_columns(caplog, SchemaDrift.FIELDS_DROPPED) == ["late"]
+        assert drifted_columns(SchemaDrift.FIELDS_DROPPED) == ["late"]
 
     def test_stable_schema_emits_no_drift_warning(self, caplog: pytest.LogCaptureFixture) -> None:
         from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
@@ -1362,76 +1353,22 @@ class TestSchemaDrift:
 
 
 # ---------------------------------------------------------------------------
-# Value-plan risk notes
+# Batch plan and fallback
 # ---------------------------------------------------------------------------
-
-
-class TestValueRiskNotes:
-    """Check scalar diagnostics for native and convertible values."""
-
-    @pytest.mark.parametrize(
-        "value",
-        [
-            pytest.param(42, id="int_for_int64_no_false_positive"),
-            pytest.param("123", id="convertible_str_for_int64_no_note"),
-        ],
-    )
-    def test_convertible_value_for_int64_has_no_note(self, value: object) -> None:
-        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Int64)
-        assert plan.risk_notes(value, "$.id") == []
-
-    def test_float_for_float64_no_false_positive(self) -> None:
-        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Float64)
-        assert plan.risk_notes(3.14, "$.price") == []
-
-    def test_unconvertible_str_for_int64_emits_note(self) -> None:
-        plan = make(_CanonicalValuePlan, kind="scalar", dtype=pl.Int64)
-        notes = plan.risk_notes("not-a-number", "$.id")
-        assert len(notes) == 1
-        assert "unconvertible str" in notes[0]
 
 
 class TestPhase2Improvements:
     """Regression and unit tests for Phase 2 refactoring (T10–T14)."""
 
     # ------------------------------------------------------------------
-    # T10 — _log_risky_rows builds schema plan once per batch
-    # ------------------------------------------------------------------
-
-    def test_log_risky_rows_plan_built_once(self) -> None:
-        schema = ObservedSchema({"x": pl.Int64})
+    def test_schema_plan_is_reused_across_batches(self) -> None:
+        schema = ObservedSchema({"x": pl.Int64()})
         processor = MongoBatchProcessor(schema_str_fields=frozenset(), declared_schema=schema)
-        batch = [{"x": "not-a-number"}] * 50
 
-        processor.build_frame(batch)
+        processor.build_frame([{"x": "not-a-number"}], schema)
+        processor.build_frame([{"x": 1}], schema)
 
         assert schema.plan_reads == 1
-
-    # ------------------------------------------------------------------
-    # T11 — _classify_batch_keys detects both conflict types in one pass
-    # ------------------------------------------------------------------
-
-    def test_classify_batch_keys_returns_conflicted_and_complex_root(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _classify_batch_keys
-
-        batch = [
-            {"a": 1, "b": {"x": 1}},
-            {"a": "string", "b": {"x": "string"}},
-        ]
-        conflicted, complex_root = _classify_batch_keys(batch)
-
-        assert "a" in conflicted, "int/str mix must be conflicted"
-        assert "b" in complex_root, "nested type conflict must be in complex_root"
-        assert "b" not in conflicted, "root type (dict) is uniform — not conflicted at root"
-
-    def test_classify_batch_keys_stable_schema_returns_empty_sets(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _classify_batch_keys
-
-        batch = [{"x": 1, "y": "hello"}, {"x": 2, "y": "world"}]
-        conflicted, complex_root = _classify_batch_keys(batch)
-
-        assert not conflicted
-        assert not complex_root
 
     # ------------------------------------------------------------------
     # T12 — _build_frame_fallback logs cast failures at DEBUG
@@ -1468,45 +1405,22 @@ class TestPhase2Improvements:
         ]
 
     # ------------------------------------------------------------------
-    # T14 — BatchProcessorProtocol structural compatibility
-    # ------------------------------------------------------------------
-
-    def test_batch_processor_satisfies_protocol(self) -> None:
-        from loom.etl.io.sources._mongo_batch import BatchProcessorProtocol, MongoBatchProcessor
-
-        processor = MongoBatchProcessor(schema_str_fields=frozenset())
-        assert isinstance(processor, BatchProcessorProtocol)
-
-    def test_custom_object_satisfies_protocol_structurally(self) -> None:
-        from loom.etl.io.sources._mongo_batch import BatchProcessorProtocol
-
-        class _FakeProcessor:
-            def build_frame(
-                self,
-                batch: list[dict[str, Any]],
-                schema_overrides: dict[str, pl.DataType] | None = None,
-            ) -> pl.DataFrame:
-                return pl.DataFrame()
-
-        assert isinstance(_FakeProcessor(), BatchProcessorProtocol)
-
-    # ------------------------------------------------------------------
     # T15 — Canonicalization uses the compiled plan
     # ------------------------------------------------------------------
 
     def test_canonicalize_batch_uses_plan_directly(self) -> None:
-        plan = _CanonicalBatchPlan.from_schema({"x": pl.Int64})
+        plan = _SchemaPlan.from_dtypes({"x": pl.Int64})
         batch = [{"x": "42", "y": "untouched"}]
-        plan.canonicalize(batch)
+        plan.canonicalize(batch, "orders")
 
         assert batch[0]["x"] == 42
         assert batch[0]["y"] == "untouched"
 
     def test_canonicalize_batch_empty_plan_returns_batch_unchanged(self) -> None:
-        plan = make(_CanonicalBatchPlan, fields={})
+        plan = make(_SchemaPlan, columns={})
         batch = [{"x": "hello"}]
 
-        plan.canonicalize(batch)
+        plan.canonicalize(batch, "orders")
 
         assert batch == [{"x": "hello"}]
 
@@ -1916,24 +1830,26 @@ class TestSparseFieldBeyondDefaultSampleWindow:
         }
         return docs
 
-    def test_declared_utf8_field_past_row_100_is_preserved(self) -> None:
+    def test_declared_utf8_field_past_row_100_is_preserved(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = self._docs(total=200, sparse_field_at=150)
-        reader, _ = _reader(docs)
         schema = (
-            ColumnSchema("id", LoomDtype.INT64),
-            ColumnSchema("status", LoomDtype.UTF8),
-            ColumnSchema("delete_data", LoomDtype.UTF8),
+            make(ColumnSchema, name="id", dtype=LoomDtype.INT64),
+            make(ColumnSchema, name="status", dtype=LoomDtype.UTF8),
+            make(ColumnSchema, name="delete_data", dtype=LoomDtype.UTF8),
         )
-        df = reader.read(_spec(schema=schema, batch_size=200), None).collect()
+        df = read_mongo(docs, schema=schema, batch_size=200).collect()
         assert "delete_data" in df.columns
         row = df.filter(pl.col("id") == 150)
         assert row["delete_data"][0] is not None
         assert "CONFIRMED" in row["delete_data"][0]
 
-    def test_undeclared_field_past_row_100_is_preserved(self) -> None:
+    def test_undeclared_field_past_row_100_is_preserved(
+        self, read_mongo: Callable[..., pl.LazyFrame]
+    ) -> None:
         docs = self._docs(total=200, sparse_field_at=150)
-        reader, _ = _reader(docs)
-        df = reader.read(_spec(batch_size=200), None).collect()
+        df = read_mongo(docs, batch_size=200).collect()
         assert "delete_data" in df.columns
         row = df.filter(pl.col("id") == 150)
         assert row["delete_data"][0] is not None
