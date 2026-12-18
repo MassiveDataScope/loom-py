@@ -129,7 +129,7 @@ class TestMsgspecScalarConversion:
             "datetime": pl.Datetime("us", "UTC"),
             "time": pl.Time(),
         }
-        processor = MongoBatchProcessor(schema_str_fields=frozenset())
+        processor = MongoBatchProcessor()
 
         library_results = tuple(
             self._converted(value, target) for target in (_INT64, float, bool, date, datetime, time)

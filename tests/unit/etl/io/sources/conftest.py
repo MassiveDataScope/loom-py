@@ -257,7 +257,7 @@ def dynamodb_reader() -> Callable[..., tuple[DynamoDBSourceReader, FakeDynamoDBC
 @pytest.fixture
 def dynamodb_spec() -> Callable[..., DynamoDBSourceSpec]:
     def build(**kwargs: Any) -> DynamoDBSourceSpec:
-        return make(DynamoDBSourceSpec, alias="orders", table="orders", **kwargs)
+        return make(DynamoDBSourceSpec, alias="order_source", table="orders", **kwargs)
 
     return build
 
@@ -284,7 +284,7 @@ def mongo_reader() -> Callable[..., tuple[MongoSourceReader, FakeMongoClient]]:
 @pytest.fixture
 def mongo_spec() -> Callable[..., MongoSourceSpec]:
     def build(*, collection: str = "orders", **kwargs: Any) -> MongoSourceSpec:
-        return make(MongoSourceSpec, alias=collection, collection=collection, **kwargs)
+        return make(MongoSourceSpec, alias="document_source", collection=collection, **kwargs)
 
     return build
 

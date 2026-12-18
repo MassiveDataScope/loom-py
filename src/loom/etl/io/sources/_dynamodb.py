@@ -18,21 +18,19 @@ from loom.core.errors import InvalidUse
 from loom.core.log_names import LogField
 from loom.core.observability.span import elapsed_ms
 from loom.etl.declarative.source._from_dynamodb import FromDynamoDB
-from loom.etl.declarative.source._specs import DynamoDBSourceSpec, ExtraFieldsMode
-from loom.etl.engines.polars._dtype import frame_type_to_polars
+from loom.etl.declarative.source._specs import DynamoDBSourceSpec
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.io.sources._dynamodb_items import normalize_dynamo_item
 from loom.etl.io.sources._dynamodb_predicate import DynamoFilterExpression
 from loom.etl.io.sources._mongo_batch import (
+    DocumentReadSchema,
     MongoBatchProcessor,
     _FieldDrift,
     align_to_schema,
-    apply_declared_schema,
     normalize_null_dtypes,
 )
 from loom.etl.io.sources._scan_request import ScanRequest
 from loom.etl.io.sources._serialization import _serialization_stats
-from loom.etl.schema._schema import LoomDtype
 
 _log = logging.getLogger(__name__)
 
@@ -69,12 +67,11 @@ class DynamoDBSourceReader:
             )
 
         scan_kwargs = self._build_scan_kwargs(spec, params_instance)
-        declared_schema, schema_str_fields = self._resolve_declared_schema(spec)
+        declared_schema = DocumentReadSchema.from_spec(spec, table=spec.table)
 
         batch_processor = partial(
             MongoBatchProcessor,
-            schema_str_fields=schema_str_fields,
-            declared_schema=declared_schema or None,
+            declared_schema=declared_schema,
             table=spec.table,
             field_drift=_FieldDrift(),
         )
@@ -105,27 +102,15 @@ class DynamoDBSourceReader:
             is_pure=False,
         )
 
-    def _resolve_declared_schema(
-        self, spec: DynamoDBSourceSpec
-    ) -> tuple[dict[str, pl.DataType], frozenset[str]]:
-        if not spec.schema:
-            return {}, frozenset()
-        field_dtypes = {col.name: frame_type_to_polars(col.dtype) for col in spec.schema}
-        str_field_names = frozenset(col.name for col in spec.schema if col.dtype == LoomDtype.UTF8)
-        return (field_dtypes, str_field_names)
-
     def _prepare_scan(
         self,
         spec: DynamoDBSourceSpec,
         scan_kwargs: dict[str, Any],
-        declared_schema: dict[str, pl.DataType],
+        declared_schema: DocumentReadSchema | None,
         batch_processor: MongoBatchProcessor,
     ) -> dict[str, pl.DataType]:
-        if declared_schema:
-            schema = dict(declared_schema)
-            if spec.extra_fields_mode == ExtraFieldsMode.CAPTURE:
-                schema["_extra"] = pl.String()
-            return schema
+        if declared_schema is not None:
+            return declared_schema.registered
         return self._infer_schema_from_sample(scan_kwargs, spec, batch_processor)
 
     def _build_scan_kwargs(self, spec: DynamoDBSourceSpec, params_instance: Any) -> dict[str, Any]:
@@ -225,19 +210,15 @@ class DynamoDBSourceReader:
         items: Generator[dict[str, Any], None, None] | _ParallelSegmentScanner,
         spec: DynamoDBSourceSpec,
         batch_processor: MongoBatchProcessor,
-        declared_schema: dict[str, pl.DataType],
+        declared_schema: DocumentReadSchema | None,
         registered_schema: dict[str, pl.DataType],
         request: ScanRequest,
         tracker: _ScanTracker,
     ) -> Iterator[pl.DataFrame]:
-        schema_overrides = declared_schema or registered_schema or None
-
         def _emit(batch: list[dict[str, Any]]) -> pl.DataFrame:
-            frame = batch_processor.build_frame(batch, schema_overrides=schema_overrides)
-            if declared_schema:
-                frame = apply_declared_schema(
-                    frame, declared_schema, spec.extra_fields_mode, spec.table
-                )
+            frame = batch_processor.build_frame(batch, fallback_schema=registered_schema)
+            if declared_schema is not None:
+                frame = declared_schema.apply(frame)
             else:
                 frame = align_to_schema(frame, registered_schema, table=spec.table)
             tracker.record(len(batch))
@@ -258,7 +239,7 @@ class DynamoDBSourceReader:
         scan_kwargs: dict[str, Any],
         spec: DynamoDBSourceSpec,
         batch_processor: MongoBatchProcessor,
-        declared_schema: dict[str, pl.DataType],
+        declared_schema: DocumentReadSchema | None,
         registered_schema: dict[str, pl.DataType],
         request: ScanRequest,
     ) -> Iterator[pl.DataFrame]:

@@ -162,7 +162,7 @@ class TestTypedDocumentColumns:
         )
 
     def test_datetime_ticks_are_normalized_before_frame_construction(self) -> None:
-        processor = MongoBatchProcessor(schema_str_fields=frozenset())
+        processor = MongoBatchProcessor()
         rows: list[dict[str, Any]] = [{_VALUE: _NOON_NAIVE}, {_VALUE: "2026-01-02T14:00:00+02:00"}]
 
         processor.build_frame(rows, {_VALUE: pl.Datetime("ns", "UTC")})

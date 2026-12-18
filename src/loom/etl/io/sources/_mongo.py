@@ -15,21 +15,19 @@ from loom.core.errors import InvalidUse
 from loom.core.log_names import LogField
 from loom.core.observability.span import elapsed_ms
 from loom.etl.declarative.source._from_mongo import FromMongo
-from loom.etl.declarative.source._specs import ExtraFieldsMode, MongoSourceSpec
-from loom.etl.engines.polars._dtype import frame_type_to_polars
+from loom.etl.declarative.source._specs import MongoSourceSpec
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.io.sources._mongo_batch import (
+    DocumentReadSchema,
     MongoBatchProcessor,
     _FieldDrift,
     align_to_schema,
-    apply_declared_schema,
     normalize_null_dtypes,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
 from loom.etl.io.sources._mongo_predicate import MongoPredicateDialect
 from loom.etl.io.sources._scan_request import ScanRequest
 from loom.etl.io.sources._serialization import _serialization_stats
-from loom.etl.schema._schema import LoomDtype
 
 _log = logging.getLogger(__name__)
 
@@ -71,12 +69,11 @@ class MongoSourceReader:
         )
         projection = dict.fromkeys(spec.columns, 1) if spec.columns else None
 
-        declared_schema, schema_str_fields = self._resolve_declared_schema(spec)
+        declared_schema = DocumentReadSchema.from_spec(spec, table=spec.collection)
 
         batch_processor = partial(
             MongoBatchProcessor,
-            schema_str_fields=schema_str_fields,
-            declared_schema=declared_schema or None,
+            declared_schema=declared_schema,
             table=spec.collection,
             field_drift=_FieldDrift(),
         )
@@ -114,27 +111,17 @@ class MongoSourceReader:
             is_pure=False,
         )
 
-    def _resolve_declared_schema(self, spec: Any) -> tuple[dict[str, pl.DataType], frozenset[str]]:
-        if not spec.schema:
-            return {}, frozenset()
-        field_dtypes = {col.name: frame_type_to_polars(col.dtype) for col in spec.schema}
-        str_field_names = frozenset(col.name for col in spec.schema if col.dtype == LoomDtype.UTF8)
-        return (field_dtypes, str_field_names)
-
     def _prepare_scan(
         self,
         spec: Any,
         collection: Any,
         filter_dict: dict[str, Any],
         projection: dict[str, Any] | None,
-        declared_schema: dict[str, pl.DataType],
+        declared_schema: DocumentReadSchema | None,
         batch_processor: MongoBatchProcessor,
     ) -> dict[str, pl.DataType]:
-        if declared_schema:
-            schema = dict(declared_schema)
-            if spec.extra_fields_mode == ExtraFieldsMode.CAPTURE:
-                schema["_extra"] = pl.String()
-            return schema
+        if declared_schema is not None:
+            return declared_schema.registered
         return self._infer_schema_from_first_batch(
             collection, filter_dict, projection, spec, batch_processor
         )
@@ -198,12 +185,11 @@ class MongoSourceReader:
         projection: dict[str, Any] | None,
         spec: MongoSourceSpec,
         batch_processor: MongoBatchProcessor,
-        declared_schema: dict[str, pl.DataType],
+        declared_schema: DocumentReadSchema | None,
         registered_schema: dict[str, pl.DataType],
         request: ScanRequest,
     ) -> Iterator[pl.DataFrame]:
         budget = request.row_budget(spec.limit)
-        schema_overrides = declared_schema or registered_schema or None
         cursor = (
             None
             if budget == 0
@@ -223,11 +209,9 @@ class MongoSourceReader:
                 if not batch:
                     return
                 rows = len(batch)
-                frame = batch_processor.build_frame(batch, schema_overrides=schema_overrides)
-                if declared_schema:
-                    frame = apply_declared_schema(
-                        frame, declared_schema, spec.extra_fields_mode, spec.collection
-                    )
+                frame = batch_processor.build_frame(batch, fallback_schema=registered_schema)
+                if declared_schema is not None:
+                    frame = declared_schema.apply(frame)
                 else:
                     frame = align_to_schema(frame, registered_schema, table=spec.collection)
                 total_rows += rows
