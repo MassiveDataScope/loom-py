@@ -1,4 +1,4 @@
-"""Public contract of loom.etl.engines.polars.decode_json_columns."""
+"""How a declared read decodes the JSON columns a source declares."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ from deltalake import write_deltalake
 from polars.testing import assert_frame_equal
 
 from loom.etl import Format, FromFile, FromTable
-from loom.etl.engines.polars import PolarsSourceReader, decode_json_columns
+from loom.etl.engines.polars import PolarsSourceReader
+from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.doubles import table_path
 
@@ -43,9 +44,9 @@ def _raw() -> pl.DataFrame:
 _EVENTS = FromTable("raw.events").parse_json("payload", AcmePayload).parse_json("tags", list[str])
 
 
-class TestDecodeJsonColumns:
+class TestDeclaredJsonDecode:
     def test_decodes_the_columns_a_from_table_declares(self) -> None:
-        decoded = decode_json_columns(_raw(), _EVENTS.json_columns)
+        decoded = PolarsDeclaredRead(json_columns=_EVENTS.json_columns).apply(_raw())
 
         assert decoded.schema["payload"] == pl.Struct(
             {"event_type": pl.String, "user_id": pl.Int64}
@@ -56,23 +57,20 @@ class TestDecodeJsonColumns:
         assert decoded["id"].to_list() == [1, 2, 3]
 
     def test_keeps_the_frame_kind(self) -> None:
-        eager = decode_json_columns(_raw(), _EVENTS.json_columns)
-        lazy = decode_json_columns(_raw().lazy(), _EVENTS.json_columns)
+        eager = PolarsDeclaredRead(json_columns=_EVENTS.json_columns).apply(_raw())
+        lazy = PolarsDeclaredRead(json_columns=_EVENTS.json_columns).apply(_raw().lazy())
 
         assert isinstance(eager, pl.DataFrame)
         assert isinstance(lazy, pl.LazyFrame)
         assert_frame_equal(lazy.collect(), eager)
 
-    def test_returns_the_frame_itself_without_json_columns(self) -> None:
-        frame = _raw()
-        assert decode_json_columns(frame, FromTable("raw.events").json_columns) is frame
-        assert decode_json_columns(frame, iter(())) is frame
-
     def test_decodes_the_columns_a_from_file_declares(self) -> None:
         source = FromFile("s3://bucket/events.json", format=Format.JSON).parse_json(
             "payload", AcmePayload
         )
-        decoded = decode_json_columns(_raw().select("payload"), source.json_columns)
+        decoded = PolarsDeclaredRead(json_columns=source.json_columns).apply(
+            _raw().select("payload")
+        )
 
         assert decoded["payload"].to_list()[0] == {"event_type": "click", "user_id": 7}
 
@@ -80,7 +78,7 @@ class TestDecodeJsonColumns:
         frame = pl.DataFrame({"customer": [json.dumps({"givenName": "Ada", "orderCount": 3})]})
         source = FromTable("raw.orders").parse_json("customer", Customer)
 
-        decoded = decode_json_columns(frame, source.json_columns)
+        decoded = PolarsDeclaredRead(json_columns=source.json_columns).apply(frame)
 
         assert decoded["customer"].to_list() == [{"givenName": "Ada", "orderCount": 3}]
 
@@ -89,4 +87,6 @@ class TestDecodeJsonColumns:
 
         read = PolarsSourceReader(lake(tmp_path)).read(_EVENTS._to_spec("events"), None).collect()
 
-        assert_frame_equal(read, decode_json_columns(_raw(), _EVENTS.json_columns))
+        assert_frame_equal(
+            read, PolarsDeclaredRead(json_columns=_EVENTS.json_columns).apply(_raw())
+        )

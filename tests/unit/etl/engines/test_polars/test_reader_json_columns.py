@@ -1,4 +1,4 @@
-"""JSON column decoding with decode_json_columns: whole documents, batches and empty columns."""
+"""JSON column decoding of a declared read: whole documents, batches and empty columns."""
 
 from __future__ import annotations
 
@@ -6,7 +6,8 @@ import polars as pl
 import pytest
 
 from loom.etl.declarative.source import JsonColumnSpec
-from loom.etl.engines.polars import decode_json_columns, frame_type_to_polars
+from loom.etl.engines.polars import frame_type_to_polars
+from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.schema import (
     FrameType,
     JsonLeafUnsupported,
@@ -26,7 +27,9 @@ def _decoded(
     frame_type: FrameType, texts: pl.Series, on_mismatch: JsonMismatch = JsonMismatch.FAIL
 ) -> pl.Series:
     column = JsonColumnSpec("payload", frame_type, on_mismatch)
-    return decode_json_columns(texts.alias("payload").to_frame(), (column,))["payload"]
+    return PolarsDeclaredRead(json_columns=(column,)).apply(texts.alias("payload").to_frame())[
+        "payload"
+    ]
 
 
 def _documents(*documents: str | None) -> pl.Series:

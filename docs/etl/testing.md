@@ -47,19 +47,16 @@ A step can also be called directly:
 ### Sources that declare `parse_json`
 
 `PolarsStepRunner` reads seeds as the Polars reader does, so a `parse_json`
-column is seeded as JSON text and reaches the step decoded. When calling
-`execute()` directly, decode the frame with `decode_json_columns`, which runs
-the reader's own decoding (including the normalisation of fields whose JSON
-type changes between rows) on an eager or lazy frame:
+column is seeded as JSON text and reaches the step decoded, with the reader's
+own decoding (including the normalisation of fields whose JSON type changes
+between rows). Test a step that reads such a source through the runner:
 
 ```python
-from loom.etl.engines.polars import decode_json_columns
-
-events = decode_json_columns(raw_events, EnrichEvents.events.json_columns)
-result = EnrichEvents().execute(params, events=events.lazy())
+runner = PolarsStepRunner().seed(
+    "raw.events", [(1, '{"event_type": "click"}')], columns=("id", "payload")
+)
+result = runner.run(EnrichEvents, params)
 ```
-
-`json_columns` is the tuple of declarations on a `FromTable` or `FromFile`.
 
 ### Targets that declare `replace(allow_empty=False)`
 
