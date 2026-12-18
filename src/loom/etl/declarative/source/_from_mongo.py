@@ -98,8 +98,15 @@ class FromMongo:
 
         Fields declared as :attr:`~loom.etl.schema.LoomDtype.UTF8` are
         pre-serialized to a JSON string when the MongoDB value is a complex
-        type (dict / list).  All other declared types are enforced via
-        ``schema_overrides`` before Polars builds the DataFrame.
+        type (dict / list). Declared integer, float, boolean, date, datetime and time
+        columns convert value by value: a value that does not convert reads as
+        null and counts in ``refused_values``, whatever the batch size, and its
+        row is flagged up to the per-batch flag cap. Other declared types
+        (decimal, duration, binary, categorical, enum) are cast by Polars. A datetime without an
+        offset is UTC and is cut to the column's time unit; one outside the
+        unit's range is refused. A ``Time`` column keeps the clock time as
+        written and drops any UTC offset, like PostgreSQL ``timetz::time``;
+        declare a ``Datetime`` to keep the instant.
 
         Args:
             schema: Either a ``tuple[ColumnSchema, ...]`` or an annotated class
