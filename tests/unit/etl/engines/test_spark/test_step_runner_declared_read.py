@@ -119,7 +119,11 @@ class TestSparkDeclaredRead:
     def test_empty_declaration_returns_the_original_frame(self, spark: SparkSession) -> None:
         frame = spark.range(1)
 
-        assert SparkDeclaredRead().apply(frame) is frame
+        declared = SparkDeclaredRead.of(
+            FromTable("raw.orders")._to_spec("orders"), make(_ReadParams, minimum=0)
+        )
+
+        assert declared.apply(frame) is frame
 
     def test_shaping_submits_no_spark_jobs(self, spark: SparkSession) -> None:
         frame = spark.createDataFrame(_ROWS, ["gate", "buyer"])
