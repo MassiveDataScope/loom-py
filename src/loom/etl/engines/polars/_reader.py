@@ -27,14 +27,11 @@ from loom.etl.declarative.source._specs import (
 from loom.etl.engines._format_registry import resolve_format_handler
 from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.ports.contracts import SourceReader
-from loom.etl.schema._schema import ColumnSchema
 from loom.etl.storage._file_locator import FileLocator
 from loom.etl.storage._locator import StorageLocator
 
-from ._dtype import frame_type_to_polars
+from ._declared_read import PolarsDeclaredRead
 from ._frame import FrameT
-from ._json_decoder import JsonDecoder
-from ._predicate import PolarsPredicateDialect
 
 _log = logging.getLogger(__name__)
 
@@ -70,13 +67,7 @@ def decode_json_columns(frame: FrameT, json_columns: Iterable[JsonColumnSpec]) -
         events = FromTable("raw.events").parse_json("payload", Payload)
         decoded = decode_json_columns(raw_frame, events.json_columns)
     """
-    exprs = [
-        JsonDecoder.of(jc.frame_type, jc.on_mismatch).decode(pl.col(jc.column).cast(pl.String))
-        for jc in json_columns
-    ]
-    if not exprs:
-        return frame
-    return frame.with_columns(exprs)
+    return PolarsDeclaredRead(json_columns=tuple(json_columns)).apply(frame)
 
 
 class PolarsSourceReader(SourceReader):
@@ -196,13 +187,13 @@ class PolarsSourceReader(SourceReader):
         ref = spec.table_ref
         location = self._locator.locate_path(ref)
         frame = pl.scan_delta(location.uri, storage_options=location.driver_storage_options())
-        return self._finalize_source_frame(frame, spec, params)
+        return PolarsDeclaredRead.of(spec, params).apply(frame)
 
     def _read_file(self, spec: FileSourceSpec, params_instance: Any) -> pl.LazyFrame:
         """Read file (CSV, JSON, XLSX, Parquet), resolving alias if needed."""
         path = self._resolve_file_path(spec, params_instance)
         frame = self._read_file_by_format(path, spec.format, spec.read_options)
-        return self._finalize_source_frame(frame, spec, params_instance)
+        return PolarsDeclaredRead.of(spec, params_instance).apply(frame)
 
     def _resolve_file_path(self, spec: FileSourceSpec, params_instance: Any) -> str:
         """Return the physical URI for *spec*, resolving alias and template."""
@@ -261,44 +252,6 @@ class PolarsSourceReader(SourceReader):
     @staticmethod
     def _read_parquet(path: str, _options: Any) -> pl.LazyFrame:
         return pl.scan_parquet(path)
-
-    @staticmethod
-    def _finalize_source_frame(
-        frame: pl.LazyFrame,
-        spec: TableSourceSpec | FileSourceSpec,
-        params_instance: Any,
-    ) -> pl.LazyFrame:
-        """Apply what *spec* declares on top of a raw scan, as :class:`PolarsSourceReader` does.
-
-        Filters by the table predicates first, then projects ``columns``, casts the
-        declared ``schema`` and decodes ``json_columns``.  Returns *frame* itself
-        when the spec declares none of them.
-
-        Args:
-            frame: Raw frame scanned or seeded for the source.
-            spec: Compiled table or file source spec.
-            params_instance: Concrete params the predicates resolve against.
-
-        Returns:
-            The lazy frame the step receives.
-        """
-        if isinstance(spec, TableSourceSpec):
-            dialect = PolarsPredicateDialect(params_instance)
-            for predicate in spec.predicates:
-                frame = frame.filter(dialect.render(predicate))
-        if spec.columns:
-            frame = frame.select(list(spec.columns))
-        if spec.read_schema:
-            frame = PolarsSourceReader._apply_source_schema(frame, spec.read_schema)
-        if spec.json_columns:
-            frame = decode_json_columns(frame, spec.json_columns)
-        return frame
-
-    @staticmethod
-    def _apply_source_schema(frame: pl.LazyFrame, schema: tuple[ColumnSchema, ...]) -> pl.LazyFrame:
-        """Cast declared columns to their Loom type."""
-        cast_exprs = [pl.col(col.name).cast(frame_type_to_polars(col.dtype)) for col in schema]
-        return frame.with_columns(cast_exprs)
 
 
 def execute_sql(frames: dict[str, pl.LazyFrame], query: str) -> pl.LazyFrame:

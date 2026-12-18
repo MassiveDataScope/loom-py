@@ -24,11 +24,10 @@ except ImportError:
 from loom.core.connections import ClickHouseConnection
 from loom.etl.declarative.source._specs import ClickHouseSourceSpec
 from loom.etl.engines._predicate import SqlPredicateDialect
-from loom.etl.engines.polars._dtype import frame_type_to_polars
+from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.io._clickhouse_connection import open_client, resolve_connection
 from loom.etl.ports.contracts import ClientCommandExecutor, SourceReader
-from loom.etl.schema._schema import ColumnSchema
 
 _log = logging.getLogger(__name__)
 
@@ -107,7 +106,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
                 LogField.DURATION_MS: elapsed_ms(started),
             },
         )
-        return self._apply_source_schema(frame, spec.read_schema)
+        return PolarsDeclaredRead(schema=spec.read_schema).apply(frame)
 
     def read_streaming(self, spec: Any, params_instance: Any, /) -> pl.LazyFrame:
         """Stream the ClickHouse query result through a temporary IPC file.
@@ -145,7 +144,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
                 LogField.DURATION_MS: elapsed_ms(started),
             },
         )
-        return self._apply_source_schema(frame, spec.read_schema)
+        return PolarsDeclaredRead(schema=spec.read_schema).apply(frame)
 
     def command(self, fn: Callable[[Any], None]) -> None:
         """Obtain the ClickHouse client and invoke *fn* with it.
@@ -257,13 +256,6 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
             return rows
         writer.write_batch(chunk)
         return int(getattr(chunk, "num_rows", 0))
-
-    @staticmethod
-    def _apply_source_schema(frame: pl.LazyFrame, schema: tuple[ColumnSchema, ...]) -> pl.LazyFrame:
-        if not schema:
-            return frame
-        exprs = [pl.col(col.name).cast(frame_type_to_polars(col.dtype)) for col in schema]
-        return frame.with_columns(exprs)
 
     @staticmethod
     def _log_query_start(spec: ClickHouseSourceSpec) -> None:

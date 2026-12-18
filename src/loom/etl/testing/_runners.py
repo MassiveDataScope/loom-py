@@ -18,11 +18,9 @@ from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._table import ReplacePartitionValuesSpec, ReplaceWhereSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from loom.etl.engines._predicate import SqlPredicateDialect, partition_predicate
+from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.engines.polars._dtype import frame_type_to_polars
-from loom.etl.engines.polars._reader import (
-    PolarsSourceReader,
-    execute_sql,
-)
+from loom.etl.engines.polars._reader import execute_sql
 from loom.etl.engines.polars._writer import _check_null_dtype_columns
 from loom.etl.executor import ETLExecutor
 from loom.etl.lineage._records import RunContext
@@ -91,7 +89,7 @@ class _PolarsStubReader:
         key = table_ref.ref if table_ref is not None else spec.alias
         frame = self._frames[key]
         if isinstance(spec, (TableSourceSpec, FileSourceSpec)):
-            return PolarsSourceReader._finalize_source_frame(frame, spec, params_instance)
+            return PolarsDeclaredRead.of(spec, params_instance).apply(frame)
         return frame
 
     def read_streaming(
@@ -148,7 +146,7 @@ def _cast(frame: pl.LazyFrame, schema: SeedSchema | None) -> pl.LazyFrame:
         return frame
     _require_known_columns(frame.collect_schema().names(), schema)
     columns = tuple(ColumnSchema(name, dtype) for name, dtype in schema.items())
-    return PolarsSourceReader._apply_source_schema(frame, columns)
+    return PolarsDeclaredRead(schema=columns).apply(frame)
 
 
 def _require_typed_columns(ref: str, frame: pl.LazyFrame) -> None:
