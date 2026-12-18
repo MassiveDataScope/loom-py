@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, date, datetime, time, timedelta, timezone
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -448,10 +449,13 @@ class TestTypedDocumentColumns:
             {"id": {"N": "2"}, "a": {"N": "7"}, "b": {"N": "8"}},
             {"id": {"N": "3"}, "a": {"N": "2.5"}, "b": {"N": "9"}},
             {"id": {"N": "4"}, "a": {"N": "1" + "0" * 37}, "b": {"N": "-1E+125"}},
+            {"id": {"N": "5"}, "exact": {"N": "12345678901234567890123456789012345678"}},
+            {"id": {"N": "6"}, "exact": {"N": "9" * 38}},
         ]
         client = FakeDynamoDBClient(items)
-        schema = tuple(
-            make(ColumnSchema, name=name, dtype=LoomDtype.INT64) for name in ("id", "a", "b")
+        schema = (
+            *(make(ColumnSchema, name=name, dtype=LoomDtype.INT64) for name in ("id", "a", "b")),
+            make(ColumnSchema, name="exact", dtype=make(DecimalType, precision=38, scale=0)),
         )
         spec = scan(FromDynamoDB("orders").with_schema(schema).batch_size(1))._to_spec("orders")
 
@@ -460,11 +464,13 @@ class TestTypedDocumentColumns:
 
         assert {call.get("Segment") for call in client.scan_calls} == segments
         assert frame.sort("id").rows() == [
-            (0, None, None),
-            (1, 5, None),
-            (2, 7, 8),
-            (3, None, 9),
-            (4, None, None),
+            (0, None, None, None),
+            (1, 5, None, None),
+            (2, 7, 8, None),
+            (3, None, 9, None),
+            (4, None, None, None),
+            (5, None, None, Decimal("12345678901234567890123456789012345678")),
+            (6, None, None, Decimal("9" * 38)),
         ]
         self._assert_refusals(CapturedLog(caplog), 6, 4)
 

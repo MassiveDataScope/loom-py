@@ -24,8 +24,6 @@ try:
 except ImportError:  # pragma: no cover
     _ddb_types = None
 
-_INT64_MIN = -(2**63)
-_INT64_MAX = 2**63 - 1
 
 _DESERIALIZER = _ddb_types.TypeDeserializer() if _ddb_types is not None else None
 
@@ -50,9 +48,7 @@ def normalize_dynamo_item(item: dict[str, Any]) -> dict[str, Any]:
 
 def _decimal_to_number(value: Decimal) -> int | float:
     if value == value.to_integral_value():
-        integral = int(value)
-        if _INT64_MIN <= integral <= _INT64_MAX:
-            return integral
+        return int(value)
     return float(value)
 
 

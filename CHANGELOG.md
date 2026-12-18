@@ -4,6 +4,15 @@
 
 ## 💥 Breaking
 
+- **ETL:** a DynamoDB number with more than 28 significant digits, up to
+  DynamoDB's 38, no longer aborts the read with `decimal.InvalidOperation`.
+  An integral number keeps every digit: a `Decimal(38, 0)` column reads it
+  exactly, a `Float64` column rounds it as any float does, an integer column
+  whose range it exceeds refuses that cell (as PostgreSQL refuses `bigint out
+  of range`), and an undeclared column whose batch holds it infers `Int128` instead of an
+  approximate `Float64`. A non-integral number still becomes a float first,
+  so the range check sees the rounded value.
+
 - **ETL:** `TableSourceSpec`, `FileSourceSpec` and `ClickHouseSourceSpec` take
   keyword arguments only; a positional call raises `TypeError`. Name every
   argument (`TableSourceSpec(alias="orders", table_ref=ref, columns=("id",))`).
@@ -2002,11 +2011,6 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
-
-- A DynamoDB number with more than 28 significant digits, up to DynamoDB's
-  38, no longer aborts the read with `decimal.InvalidOperation`. It is read
-  like any other number: a value outside an integer column's range is
-  refused for that cell, as PostgreSQL refuses it with `bigint out of range`.
 
 - Declared and sample-inferred integer, float, boolean, date,
   datetime and time columns from MongoDB and DynamoDB convert each normalized
