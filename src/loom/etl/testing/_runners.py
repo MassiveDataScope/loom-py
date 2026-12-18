@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeAlias
 
@@ -104,49 +105,46 @@ class _PolarsStubReader:
         return execute_sql(frames, query)
 
 
-def _build_lazy_frame(
-    data: Sequence[tuple[Any, ...]],
-    columns: Sequence[str],
-    *,
-    schema: SeedSchema | None = None,
-) -> pl.LazyFrame:
-    _require_known_columns(columns, schema)
-    declared = schema or {}
-    frame_schema = [
-        (name, frame_type_to_polars(declared[name]) if name in declared else None)
-        for name in columns
-    ]
-    return pl.DataFrame(
-        list(data), schema=frame_schema, orient="row", infer_schema_length=None
-    ).lazy()
+@dataclass(frozen=True, slots=True)
+class SeedTypes:
+    """The column types a test declares for seeded data, applied to its frame."""
 
+    schema: SeedSchema | None = None
 
-def _require_known_columns(columns: Sequence[str], schema: SeedSchema | None) -> None:
-    unknown = sorted(set(schema or ()) - set(columns))
-    if unknown:
-        raise InvalidValue(f"schema names columns that are not seeded: {unknown}")
+    def frame_of(self, data: Sequence[tuple[Any, ...]], columns: Sequence[str]) -> pl.LazyFrame:
+        """Build the lazy frame for row tuples, typing the declared columns."""
+        self._require_known(columns)
+        declared = self.schema or {}
+        frame_schema = [
+            (name, frame_type_to_polars(declared[name]) if name in declared else None)
+            for name in columns
+        ]
+        return pl.DataFrame(
+            list(data), schema=frame_schema, orient="row", infer_schema_length=None
+        ).lazy()
 
+    def temp_frame(self, data: TempData, columns: Sequence[str] | None) -> pl.LazyFrame:
+        """Return the lazy frame for a temp seed given as a frame or as row tuples."""
+        if isinstance(data, pl.DataFrame):
+            data = data.lazy()
+        if isinstance(data, pl.LazyFrame):
+            return self.cast(data)
+        if columns is None:
+            raise InvalidValue("seed_temp with row tuples needs columns=.")
+        return self.frame_of(data, columns)
 
-def _temp_frame(
-    data: TempData,
-    columns: Sequence[str] | None,
-    schema: SeedSchema | None,
-) -> pl.LazyFrame:
-    if isinstance(data, pl.DataFrame):
-        data = data.lazy()
-    if isinstance(data, pl.LazyFrame):
-        return _cast(data, schema)
-    if columns is None:
-        raise InvalidValue("seed_temp with row tuples needs columns=.")
-    return _build_lazy_frame(data, columns, schema=schema)
+    def cast(self, frame: pl.LazyFrame) -> pl.LazyFrame:
+        """Cast the declared columns of *frame*, or return it untouched without a schema."""
+        if not self.schema:
+            return frame
+        self._require_known(frame.collect_schema().names())
+        columns = tuple(ColumnSchema(name, dtype) for name, dtype in self.schema.items())
+        return PolarsDeclaredRead(schema=columns).apply(frame)
 
-
-def _cast(frame: pl.LazyFrame, schema: SeedSchema | None) -> pl.LazyFrame:
-    if not schema:
-        return frame
-    _require_known_columns(frame.collect_schema().names(), schema)
-    columns = tuple(ColumnSchema(name, dtype) for name, dtype in schema.items())
-    return PolarsDeclaredRead(schema=columns).apply(frame)
+    def _require_known(self, columns: Sequence[str]) -> None:
+        unknown = sorted(set(self.schema or ()) - set(columns))
+        if unknown:
+            raise InvalidValue(f"schema names columns that are not seeded: {unknown}")
 
 
 def _require_typed_columns(ref: str, frame: pl.LazyFrame) -> None:
@@ -236,7 +234,7 @@ class PolarsStepRunner:
             SchemaError: With ``delta_root``, when a column has no dtype because
                 it is empty or all null and *schema* does not declare it.
         """
-        frame = _build_lazy_frame(data, columns, schema=schema)
+        frame = SeedTypes(schema).frame_of(data, columns)
         if self._delta is not None:
             _require_typed_columns(ref, frame)
             self._delta.seed(ref, frame)
@@ -320,7 +318,7 @@ class PolarsStepRunner:
             run_id=self._context.run_id,
             correlation_id=self._context.correlation_id,
             scope=CheckpointScope.RUN,
-            data=_temp_frame(data, columns, schema),
+            data=SeedTypes(schema).temp_frame(data, columns),
         )
         return self
 

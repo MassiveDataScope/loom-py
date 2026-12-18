@@ -25,10 +25,11 @@ from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing._result import StepResult
 from loom.etl.testing._runners import (
     PolarsStepRunner,
-    _build_lazy_frame,
+    SeedTypes,
     _CapturingWriter,
     _PolarsStubReader,
 )
+from loom.testing import make
 
 
 @dataclass
@@ -40,12 +41,12 @@ _DAY_IS_RUN_DAY = col("day") == params.run_day
 
 
 class TestPolarsRunnerInternals:
-    def test_build_lazy_frame_handles_empty_and_rows(self) -> None:
-        empty = _build_lazy_frame([], ["id", "amount"]).collect()
+    def test_seed_frame_handles_empty_and_rows(self) -> None:
+        empty = make(SeedTypes).frame_of([], ["id", "amount"]).collect()
         assert empty.is_empty()
         assert empty.columns == ["id", "amount"]
 
-        frame = _build_lazy_frame([(1, 10.0), (2, 20.0)], ["id", "amount"]).collect()
+        frame = make(SeedTypes).frame_of([(1, 10.0), (2, 20.0)], ["id", "amount"]).collect()
         assert frame.to_dict(as_series=False) == {"id": [1, 2], "amount": [10.0, 20.0]}
 
     def test_polars_capturing_writer_stores_last_call(self) -> None:
