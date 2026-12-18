@@ -86,11 +86,19 @@ jobs:
 
       # The accepted wrong-direction imports may shrink, never grow: a change that
       # adds an import against the layers must fix it, not list it.
+      # In a merge queue the first parent may already hold earlier queued changes,
+      # so a queued group is compared with the base it lands on.
       - name: The import debt does not grow
         if: ${{ github.event_name != 'push' }}
+        env:
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
-          git show HEAD^1:pyproject.toml > "$RUNNER_TEMP/base-pyproject.toml"
+          base="${QUEUE_BASE:-HEAD^1}"
+          if [ -n "$QUEUE_BASE" ]; then
+            git fetch --quiet --depth=1 origin "$QUEUE_BASE"
+          fi
+          git show "$base:pyproject.toml" > "$RUNNER_TEMP/base-pyproject.toml"
           uv run --no-project python - "$RUNNER_TEMP/base-pyproject.toml" pyproject.toml <<'EOF'
           import sys
           import tomllib
@@ -100,14 +108,18 @@ jobs:
                   linter = tomllib.load(file).get("tool", {}).get("importlinter")
               if linter is None:
                   return None
-              return {line for contract in linter["contracts"] for line in contract.get("ignored_imports", [])}
+              return {
+                  (contract["name"], line)
+                  for contract in linter["contracts"]
+                  for line in contract.get("ignored_imports", [])
+              }
 
           before, after = debt(sys.argv[1]), debt(sys.argv[2])
           if before is None:
               print("the base branch has no import contracts yet: this change records the first debt")
               sys.exit(0)
-          for line in sorted(after - before):
-              print(f"::error file=pyproject.toml::new ignored import: {line}")
+          for name, line in sorted(after - before):
+              print(f"::error file=pyproject.toml::new ignored import in '{name}': {line}")
           sys.exit(1 if after - before else 0)
           EOF
 
