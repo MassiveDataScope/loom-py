@@ -89,7 +89,7 @@ class FromDynamoDB:
         if not names:
             raise InvalidValue("FromDynamoDB.columns() requires at least one column name.")
         if any(not name.strip() for name in names):
-            raise InvalidValue("Projection field names must be non-empty.")
+            raise InvalidValue("FromDynamoDB.columns() names must be non-empty.")
         return self._clone(_columns=names)
 
     def with_schema(self, schema: SchemaContract) -> FromDynamoDB:
