@@ -84,6 +84,36 @@ jobs:
       - name: No new ty diagnostics
         run: uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src
 
+      # The accepted wrong-direction imports may shrink, never grow: a change that
+      # adds an import against the layers must fix it, not list it.
+      - name: The import debt does not grow
+        if: ${{ github.event_name != 'push' }}
+        run: |
+          set -euo pipefail
+          git show HEAD^1:pyproject.toml > "$RUNNER_TEMP/base-pyproject.toml"
+          uv run --no-project python - "$RUNNER_TEMP/base-pyproject.toml" pyproject.toml <<'EOF'
+          import sys
+          import tomllib
+
+          def debt(path):
+              with open(path, "rb") as file:
+                  linter = tomllib.load(file).get("tool", {}).get("importlinter")
+              if linter is None:
+                  return None
+              return {line for contract in linter["contracts"] for line in contract.get("ignored_imports", [])}
+
+          before, after = debt(sys.argv[1]), debt(sys.argv[2])
+          if before is None:
+              print("the base branch has no import contracts yet: this change records the first debt")
+              sys.exit(0)
+          for line in sorted(after - before):
+              print(f"::error file=pyproject.toml::new ignored import: {line}")
+          sys.exit(1 if after - before else 0)
+          EOF
+
+      - name: ETL import direction
+        run: uv run --frozen poe arch
+
   # Static security analysis of the workflows themselves: template injection,
   # token scope, credential persistence, unpinned actions, risky triggers.
   zizmor:
@@ -140,10 +170,6 @@ jobs:
         run: |
           set -euo pipefail
           echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/uv-ci-fast" >> "$GITHUB_ENV"
-
-      - name: ETL import direction
-        if: ${{ matrix.python == '3.14' }}
-        run: uv run --frozen poe arch
 
       # The glob is '*/agent.yaml' because each corpus entry is a directory;
       # '*.yaml' matches nothing and the validator still exits 0.
