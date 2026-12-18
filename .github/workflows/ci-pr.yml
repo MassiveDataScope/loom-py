@@ -141,6 +141,10 @@ jobs:
           set -euo pipefail
           echo "UV_PROJECT_ENVIRONMENT=$RUNNER_TEMP/uv-ci-fast" >> "$GITHUB_ENV"
 
+      - name: ETL import direction
+        if: ${{ matrix.python == '3.14' }}
+        run: uv run --frozen poe arch
+
       # The glob is '*/agent.yaml' because each corpus entry is a directory;
       # '*.yaml' matches nothing and the validator still exits 0.
       - name: Validate agent artifact corpus
