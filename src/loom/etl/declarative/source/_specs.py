@@ -84,7 +84,7 @@ class ProjectedSourceSpec:
     """What every source that selects columns and casts a schema shares.
 
     Args:
-        columns: Column names to project at scan time; empty reads every column.
+        columns: Column names the step receives; empty means every column.
         schema: User-declared schema cast at read time; extra source columns pass through.
     """
 
@@ -104,7 +104,7 @@ class ProjectedSourceSpec:
         return tuple(column for column in self.full_schema if column.name in self.columns)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class TableSourceSpec(ModelBoundSpec, ProjectedSourceSpec):
     """Normalized internal representation of a Delta table ETL source.
 
@@ -165,7 +165,7 @@ class TableSourceSpec(ModelBoundSpec, ProjectedSourceSpec):
         return Format.DELTA
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class FileSourceSpec(ProjectedSourceSpec):
     """Normalized internal representation of a file-based ETL source.
 
@@ -181,8 +181,9 @@ class FileSourceSpec(ProjectedSourceSpec):
                       :class:`~loom.etl.storage.FileLocator` at runtime.
                       Set automatically by :meth:`~loom.etl.FromFile.from_alias`.
         read_options: Format-specific read options set via ``.with_options()``.
-        columns:      Column names to project at scan time.  When non-empty,
-                      only these columns are loaded from the file.
+        columns:      Column names the step receives.  Lazy formats (CSV,
+                      JSON, Parquet) push the selection to the scan; XLSX
+                      is read whole and then selected.
         schema:       Optional user-declared schema applied at read time via
                       column-level casts.
         json_columns: JSON decode specs applied at read time.
@@ -233,7 +234,7 @@ class TempSourceSpec:
         return ()
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class ClickHouseSourceSpec(ProjectedSourceSpec):
     """Normalized internal representation of a ClickHouse ETL source.
 
