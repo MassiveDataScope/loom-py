@@ -11,6 +11,10 @@
   Only rows matching `where()` reach the step. ClickHouse and Mongo seeds bypass
   these transformations.
 
+- **ETL:** `loom.etl.engines.spark` no longer re-exports `SparkSourceReader`,
+  `SparkTargetWriter` or `apply_schema_spark`. The Spark engine is loaded through
+  its entry point; import a class from its own module if you need it directly.
+
 - **ETL:** MongoDB and DynamoDB sources with `.columns()` now deliver exactly
   the named columns in selection order. A declared schema supplies their types.
   Previously, unselected declared fields appeared as null columns, and

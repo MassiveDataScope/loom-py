@@ -331,7 +331,7 @@ class TestRunnerFromConfig:
 
         from unittest.mock import MagicMock
 
-        from loom.etl.engines.spark import SparkSourceReader
+        from loom.etl.engines.spark._reader import SparkSourceReader
 
         spark = MagicMock()
         runner = ETLRunner.from_config(StorageConfig(engine="spark"), spark=spark)
