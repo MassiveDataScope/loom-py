@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import polars as pl
+import pytest
 from polars.testing import assert_frame_equal
 
 from loom.etl import Format
@@ -15,8 +16,14 @@ from tests.unit.etl.doubles import lake
 
 
 class TestDeclaredRead:
-    def test_empty_declaration_returns_the_same_lazy_frame(self) -> None:
-        frame = pl.DataFrame({"id": [1]}).lazy()
+    @pytest.mark.parametrize(
+        "frame",
+        [pl.DataFrame({"id": [1]}), pl.DataFrame({"id": [1]}).lazy()],
+        ids=["eager", "lazy"],
+    )
+    def test_empty_declaration_returns_the_same_frame(
+        self, frame: pl.DataFrame | pl.LazyFrame
+    ) -> None:
 
         assert make(PolarsDeclaredRead).apply(frame) is frame
 

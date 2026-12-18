@@ -13,6 +13,7 @@ from polars.testing import assert_frame_equal
 from loom.etl import Format, FromFile, FromTable
 from loom.etl.engines.polars import PolarsSourceReader
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
+from loom.testing import make
 from tests.unit.etl.doubles import lake
 from tests.unit.etl.engines.doubles import table_path
 
@@ -46,7 +47,7 @@ _EVENTS = FromTable("raw.events").parse_json("payload", AcmePayload).parse_json(
 
 class TestDeclaredJsonDecode:
     def test_decodes_the_columns_a_from_table_declares(self) -> None:
-        decoded = PolarsDeclaredRead(json_columns=_EVENTS.json_columns).apply(_raw())
+        decoded = make(PolarsDeclaredRead, json_columns=_EVENTS.json_columns).apply(_raw())
 
         assert decoded.schema["payload"] == pl.Struct(
             {"event_type": pl.String, "user_id": pl.Int64}
@@ -57,8 +58,8 @@ class TestDeclaredJsonDecode:
         assert decoded["id"].to_list() == [1, 2, 3]
 
     def test_keeps_the_frame_kind(self) -> None:
-        eager = PolarsDeclaredRead(json_columns=_EVENTS.json_columns).apply(_raw())
-        lazy = PolarsDeclaredRead(json_columns=_EVENTS.json_columns).apply(_raw().lazy())
+        eager = make(PolarsDeclaredRead, json_columns=_EVENTS.json_columns).apply(_raw())
+        lazy = make(PolarsDeclaredRead, json_columns=_EVENTS.json_columns).apply(_raw().lazy())
 
         assert isinstance(eager, pl.DataFrame)
         assert isinstance(lazy, pl.LazyFrame)
@@ -88,5 +89,5 @@ class TestDeclaredJsonDecode:
         read = PolarsSourceReader(lake(tmp_path)).read(_EVENTS._to_spec("events"), None).collect()
 
         assert_frame_equal(
-            read, PolarsDeclaredRead(json_columns=_EVENTS.json_columns).apply(_raw())
+            read, make(PolarsDeclaredRead, json_columns=_EVENTS.json_columns).apply(_raw())
         )
