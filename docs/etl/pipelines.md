@@ -696,9 +696,7 @@ left-to-right so a later file overrides an earlier one:
 ```python
 from loom.core.config import ConfigContext
 
-config = ConfigContext.from_yaml(
-    "s3://my-bucket/config/base.yaml", "s3://my-bucket/config/prod.yaml"
-)
+config = ConfigContext.from_yaml("s3://my-bucket/config/base.yaml", "s3://my-bucket/config/prod.yaml")
 ```
 
 `ETLRunner.from_yaml()` takes a single file; use `includes` inside that file when

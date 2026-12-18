@@ -245,7 +245,9 @@ from loom.core.authz import CompositionRules, RoleSpec, Scope, SubjectGrants
 at = Scope.from_segments("acme")
 creator = SubjectGrants(CATALOG, creator_grants)
 ceiling = frozenset(
-    permission for permission in CATALOG.permissions if creator.decide(permission, at)
+    permission
+    for permission in CATALOG.permissions
+    if creator.decide(permission, at)
 )
 rules = CompositionRules(
     custom_prefix="custom:",
@@ -290,9 +292,7 @@ editor = SubjectGrants(new_catalog, editor_grants)
 for grant in holders_of_role:
     check = editor.can_grant(grant.role, grant.scope, delegate=MANAGE)
     if not check:
-        raise PermissionError(
-            f"edit refused on {grant.scope}: missing {sorted(check.missing_permissions)}"
-        )
+        raise PermissionError(f"edit refused on {grant.scope}: missing {sorted(check.missing_permissions)}")
 ```
 
 ## The authorization policy
