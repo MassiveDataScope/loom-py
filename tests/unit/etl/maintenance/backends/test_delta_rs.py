@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from pathlib import Path
 
 import polars as pl
 import pytest
-from deltalake import write_deltalake
+from deltalake import PostCommitHookProperties, write_deltalake
 from deltalake.exceptions import DeltaError
 
+from loom.etl.event import EtlEvent
 from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
 from loom.etl.maintenance.backends._delta_rs import DeltaRsMaintainer
 from loom.etl.storage import PathLocation
@@ -105,6 +107,120 @@ class TestDeltaRsMaintainerCompact:
         result = maintainer.compact(delta_location, spec)
         assert result.num_files_added >= 0
         assert result.num_files_removed >= 0
+
+
+class ExpiringLogTable:
+    """A local Delta table whose log entries expire as soon as they are written.
+
+    Writes skip delta-rs's own cleanup after each commit, so only the
+    maintainer under test deletes log entries.
+    """
+
+    def __init__(self, uri: str, **configuration: str) -> None:
+        self.location = PathLocation(uri=uri)
+        self._configuration = {"delta.logRetentionDuration": "interval 0 seconds", **configuration}
+        self._commits = 0
+
+    def commit(self, times: int = 1) -> None:
+        for _ in range(times):
+            write_deltalake(
+                self.location.uri,
+                pl.DataFrame({"id": [self._commits]}).to_arrow(),
+                mode="append",
+                configuration=self._configuration if self._commits == 0 else None,
+                post_commithook_properties=PostCommitHookProperties(cleanup_expired_logs=False),
+            )
+            self._commits += 1
+
+    def log_entries(self) -> list[str]:
+        return sorted(os.listdir(Path(self.location.uri) / "_delta_log"))
+
+    def rows(self) -> int:
+        return pl.read_delta(self.location.uri).height
+
+
+@pytest.fixture
+def expiring_table(tmp_path: Path) -> ExpiringLogTable:
+    return ExpiringLogTable(str(tmp_path / "t"))
+
+
+class TestDeltaRsMaintainerLog:
+    def test_checkpoint_writes_one_at_the_current_version(
+        self, expiring_table: ExpiringLogTable, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        expiring_table.commit(3)
+
+        with caplog.at_level(logging.INFO):
+            result = DeltaRsMaintainer().checkpoint(expiring_table.location)
+
+        assert result.version == 2
+        assert "00000000000000000002.checkpoint.parquet" in expiring_table.log_entries()
+        assert EtlEvent.TABLE_CHECKPOINTED in caplog.messages
+
+    def test_clean_log_deletes_the_expired_entries_a_checkpoint_covers(
+        self, expiring_table: ExpiringLogTable, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        expiring_table.commit(4)
+        maintainer = DeltaRsMaintainer()
+        maintainer.checkpoint(expiring_table.location)
+
+        with caplog.at_level(logging.INFO):
+            result = maintainer.clean_log(expiring_table.location)
+
+        assert result.version == 3
+        assert expiring_table.log_entries() == [
+            "00000000000000000003.checkpoint.parquet",
+            "00000000000000000003.json",
+            "_last_checkpoint",
+        ]
+        assert expiring_table.rows() == 4
+        assert EtlEvent.TABLE_LOG_CLEANED in caplog.messages
+
+    def test_clean_log_keeps_the_entries_no_checkpoint_covers(
+        self, expiring_table: ExpiringLogTable
+    ) -> None:
+        expiring_table.commit(3)
+        before = expiring_table.log_entries()
+
+        DeltaRsMaintainer().clean_log(expiring_table.location)
+
+        assert expiring_table.log_entries() == before
+
+    def test_clean_log_keeps_the_commits_after_an_old_checkpoint(
+        self, expiring_table: ExpiringLogTable
+    ) -> None:
+        expiring_table.commit(3)
+        maintainer = DeltaRsMaintainer()
+        maintainer.checkpoint(expiring_table.location)
+        expiring_table.commit(2)
+
+        maintainer.clean_log(expiring_table.location)
+
+        assert expiring_table.log_entries() == [
+            "00000000000000000002.checkpoint.parquet",
+            "00000000000000000002.json",
+            "00000000000000000003.json",
+            "00000000000000000004.json",
+            "_last_checkpoint",
+        ]
+        assert expiring_table.rows() == 5
+
+    def test_clean_log_leaves_a_table_that_disables_expired_log_cleanup(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        table = ExpiringLogTable(str(tmp_path / "t"), **{"delta.enableExpiredLogCleanup": "false"})
+        table.commit(3)
+        maintainer = DeltaRsMaintainer()
+        maintainer.checkpoint(table.location)
+        before = table.log_entries()
+
+        with caplog.at_level(logging.INFO):
+            result = maintainer.clean_log(table.location)
+
+        assert table.log_entries() == before
+        assert result.version == 2
+        assert EtlEvent.TABLE_LOG_CLEANUP_DISABLED in caplog.messages
+        assert EtlEvent.TABLE_LOG_CLEANED not in caplog.messages
 
 
 class TestDeltaRsMaintainerZOrder:

@@ -8,18 +8,26 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.core.config import ConfigError
-from loom.core.errors import InvalidUse
+from loom.core.errors import InvalidUse, InvalidValue
 
 if TYPE_CHECKING:
-    from loom.etl.maintenance._protocol import DeltaTableMaintainer, OptimizeResult, VacuumResult
+    from loom.etl.maintenance._protocol import DeltaTableMaintainer, OpResult
     from loom.etl.maintenance._step import MaintenanceStep
     from loom.etl.storage._config import StorageConfig
 
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.maintenance._builder import _expand_for_schemas
 from loom.etl.maintenance._errors import MaintenanceError
-from loom.etl.maintenance._ops import CompactSpec, MaintenanceSpec, VacuumSpec, ZOrderSpec
+from loom.etl.maintenance._ops import (
+    BuiltInOp,
+    CheckpointSpec,
+    CleanLogSpec,
+    CompactSpec,
+    DeclaredOps,
+    MaintenanceSpec,
+    VacuumSpec,
+    ZOrderSpec,
+)
 from loom.etl.maintenance._protocol import TableMaintenanceResult
 from loom.etl.storage import PathLocation, StorageEngine, StorageLocator, UnplacedTableError
 
@@ -130,14 +138,16 @@ class MaintenanceRunner:
         """Execute maintenance using the ``maintenance`` block in StorageConfig.
 
         Discovers all tables listed under the configured schema prefixes and
-        applies the vacuum / compact / z-order settings from
-        ``StorageConfig.maintenance``.
+        applies the vacuum / compact / z-order / checkpoint / clean-log
+        settings from ``StorageConfig.maintenance``, in that order.
 
         Returns an empty :class:`MaintenanceReport` when no ``maintenance``
         config is defined or no matching tables are found.
         """
         mc = self._config.maintenance
-        if not mc.schemas and not mc.vacuum and not mc.compact and not mc.z_order_by:
+        if not (
+            mc.schemas or mc.vacuum or mc.compact or mc.z_order_by or mc.checkpoint or mc.clean_log
+        ):
             _log.debug(EtlEvent.MAINTENANCE_NOT_CONFIGURED)
             return MaintenanceReport()
 
@@ -155,15 +165,21 @@ class MaintenanceRunner:
             ZOrderSpec(columns=list(mc.z_order_by)) if mc.z_order_by else None
         )
 
-        if compact_spec is not None and z_order_spec is not None:
-            raise ConfigError(
-                "StorageConfig.maintenance: compact and z_order_by are mutually exclusive"
-            )
-
-        ops: tuple[VacuumSpec | CompactSpec | ZOrderSpec, ...] = tuple(
-            s for s in [vacuum_spec, compact_spec, z_order_spec] if s is not None
-        )
-        specs = _expand_for_schemas(self._config.tables, mc.schemas, ops)
+        checkpoint_spec = CheckpointSpec() if mc.checkpoint else None
+        clean_log_spec = CleanLogSpec() if mc.clean_log else None
+        declared: list[BuiltInOp | None] = [
+            vacuum_spec,
+            compact_spec,
+            z_order_spec,
+            checkpoint_spec,
+            clean_log_spec,
+        ]
+        ops = DeclaredOps(tuple(op for op in declared if op is not None))
+        try:
+            ops.check("StorageConfig.maintenance")
+        except InvalidValue as exc:
+            raise ConfigError(str(exc)) from exc
+        specs = ops.specs_for(self._config.tables, mc.schemas)
         return MaintenanceReport(results=[self._run_one(spec) for spec in specs])
 
     def _resolve_specs(
@@ -204,7 +220,7 @@ class MaintenanceRunner:
             return TableMaintenanceResult(table_ref=spec.table_ref)
 
         t0 = time.monotonic()
-        op_results: dict[str, VacuumResult | OptimizeResult] = {}
+        op_results: dict[str, OpResult] = {}
         error: Exception | None = None
 
         try:

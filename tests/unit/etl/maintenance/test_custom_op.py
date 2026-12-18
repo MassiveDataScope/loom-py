@@ -22,30 +22,25 @@ from tests.unit.etl.maintenance.conftest import StubMaintainer
 
 
 @dataclass
-class _CheckpointResult(OptimizeResult):
+class _TaggedResult(OptimizeResult):
     uri: str = ""
 
 
 @dataclass(frozen=True)
-class _CheckpointSpec:
-    name: ClassVar[str] = "checkpoint"
+class _TagSpec:
+    name: ClassVar[str] = "tag"
 
-    def execute(
-        self, maintainer: DeltaTableMaintainer, location: PathLocation
-    ) -> _CheckpointResult:
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> _TaggedResult:
         _ = maintainer
-        return _CheckpointResult(uri=location.uri)
+        return _TaggedResult(uri=location.uri)
 
 
-class _Checkpointed:
+class _Tagged:
     def __init__(self, inner: OperationDeclaration) -> None:
         self._inner = inner
 
     def resolve(self, config: StorageConfig) -> list[MaintenanceSpec]:
-        return [
-            replace(spec, ops=(*spec.ops, _CheckpointSpec()))
-            for spec in self._inner.resolve(config)
-        ]
+        return [replace(spec, ops=(*spec.ops, _TagSpec())) for spec in self._inner.resolve(config)]
 
 
 class TestCustomMaintenanceOp:
@@ -53,27 +48,27 @@ class TestCustomMaintenanceOp:
         self, stub_maintainer: StubMaintainer, routed_config: StorageConfig
     ) -> None:
         class Nightly(MaintenanceStep[None]):
-            operations = [_Checkpointed(MaintainTable("raw.events").vacuum(dry_run=False))]
+            operations = [_Tagged(MaintainTable("raw.events").vacuum(dry_run=False))]
 
         report = MaintenanceRunner(stub_maintainer, routed_config).run(Nightly)
 
         (result,) = report.results
-        assert list(result.op_results) == ["vacuum", "checkpoint"]
-        checkpoint = result.op_results["checkpoint"]
-        assert isinstance(checkpoint, _CheckpointResult)
-        assert checkpoint.uri.endswith("raw/events")
+        assert list(result.op_results) == ["vacuum", "tag"]
+        tagged = result.op_results["tag"]
+        assert isinstance(tagged, _TaggedResult)
+        assert tagged.uri.endswith("raw/events")
         assert stub_maintainer.vacuum_calls[0]["spec"] == VacuumSpec(dry_run=False)
 
     def test_the_custom_op_reaches_every_table_of_a_schema(
         self, stub_maintainer: StubMaintainer, routed_config: StorageConfig
     ) -> None:
         class Nightly(MaintenanceStep[None]):
-            operations = [_Checkpointed(MaintainSchema("raw").compact())]
+            operations = [_Tagged(MaintainSchema("raw").compact())]
 
         report = MaintenanceRunner(stub_maintainer, routed_config).run(Nightly)
 
         assert sorted(r.table_ref for r in report.results) == ["raw.events", "raw.snapshots"]
-        assert all("checkpoint" in r.op_results for r in report.results)
+        assert all("tag" in r.op_results for r in report.results)
 
     def test_the_compiled_specs_satisfy_the_public_protocols(
         self, routed_config: StorageConfig
@@ -81,5 +76,5 @@ class TestCustomMaintenanceOp:
         (spec,) = MaintainTable("raw.events").vacuum().resolve(routed_config)
 
         assert spec == MaintenanceSpec(table_ref="raw.events", ops=(VacuumSpec(),))
-        assert isinstance(_Checkpointed(MaintainTable("raw.events")), OperationDeclaration)
-        assert all(isinstance(op, OpSpec) for op in (*spec.ops, _CheckpointSpec()))
+        assert isinstance(_Tagged(MaintainTable("raw.events")), OperationDeclaration)
+        assert all(isinstance(op, OpSpec) for op in (*spec.ops, _TagSpec()))

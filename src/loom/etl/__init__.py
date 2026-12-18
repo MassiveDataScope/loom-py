@@ -100,6 +100,7 @@ from loom.etl.io import (
 from loom.etl.lineage._config import ETLObservabilityConfig, LineageConfig
 from loom.etl.maintenance import (
     DeltaTableMaintainer,
+    LogResult,
     MaintainSchema,
     MaintainTable,
     MaintenanceError,
@@ -242,6 +243,7 @@ __all__ = [
     "MaintenanceError",
     "VacuumResult",
     "OptimizeResult",
+    "LogResult",
     "TableMaintenanceResult",
     "DeltaTableMaintainer",
     "ETLObservabilityConfig",

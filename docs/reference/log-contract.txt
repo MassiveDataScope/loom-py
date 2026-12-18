@@ -137,7 +137,10 @@ event loom.etl.source_undeclared_fields_serialised
 event loom.etl.source_value_unserialisable
 event loom.etl.step_compiled
 event loom.etl.step_started
+event loom.etl.table_checkpointed
 event loom.etl.table_compacted
+event loom.etl.table_log_cleaned
+event loom.etl.table_log_cleanup_disabled
 event loom.etl.table_vacuumed
 event loom.etl.table_z_ordered
 event loom.etl.target_write_started

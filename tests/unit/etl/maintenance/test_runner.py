@@ -12,6 +12,7 @@ from loom.core.errors import InvalidUse
 from loom.core.model.redaction import Dsn, Secret
 from loom.etl.maintenance._builder import MaintainSchema, MaintainTable
 from loom.etl.maintenance._ops import VacuumSpec
+from loom.etl.maintenance._protocol import LogResult
 from loom.etl.maintenance._runner import MaintenanceError, MaintenanceReport, MaintenanceRunner
 from loom.etl.maintenance._step import MaintenanceStep
 from loom.etl.storage._config import (
@@ -86,6 +87,21 @@ class TestRunnerBasicRun:
         assert len(stub_maintainer.compact_calls) == 1
         assert len(stub_maintainer.z_order_calls) == 0
 
+    def test_checkpoint_and_clean_log_results_are_keyed_after_the_commits(
+        self, stub_maintainer: StubMaintainer, routed_config: StorageConfig
+    ) -> None:
+        class Step(MaintenanceStep[None]):
+            operations = [MaintainTable("raw.events").vacuum().checkpoint().clean_log()]
+
+        (result,) = MaintenanceRunner(stub_maintainer, routed_config).run(Step).results
+
+        assert list(result.op_results) == ["vacuum", "checkpoint", "clean_log"]
+        assert result.checkpoint == LogResult(version=7)
+        assert result.clean_log == LogResult(version=7)
+        (location,) = stub_maintainer.checkpoint_calls
+        assert location.uri.endswith("/raw/events")
+        assert stub_maintainer.clean_log_calls == [location]
+
     def test_schema_expand(
         self, stub_maintainer: StubMaintainer, routed_config: StorageConfig
     ) -> None:
@@ -126,6 +142,21 @@ class TestRunnerErrorIsolation:
             ("raw.events", False),
             ("raw.snapshots", True),
         ]
+
+    def test_a_failed_checkpoint_is_the_table_error_and_skips_clean_log(
+        self, stub_maintainer: StubMaintainer, routed_config: StorageConfig, tmp_path: object
+    ) -> None:
+        stub_maintainer.raise_on = {str(tmp_path) + "/raw/events"}
+
+        class Step(MaintenanceStep[None]):
+            operations = [MaintainTable("raw.events").checkpoint().clean_log()]
+
+        (result,) = MaintenanceRunner(stub_maintainer, routed_config).run(Step).results
+
+        assert isinstance(result.error, RuntimeError)
+        assert "stub error on checkpoint" in str(result.error)
+        assert len(stub_maintainer.checkpoint_calls) == 1
+        assert stub_maintainer.clean_log_calls == []
 
     def test_raise_if_errors_raises_maintenance_error(
         self, stub_maintainer: StubMaintainer, routed_config: StorageConfig, tmp_path: object
@@ -228,6 +259,38 @@ class TestRunFromConfig:
 
         specs = {call["spec"] for call in stub_maintainer.vacuum_calls}
         assert specs == {VacuumSpec(retention_hours=168, dry_run=False, full=True)}
+
+    def test_checkpoint_and_clean_log_config_run_last_in_that_order(
+        self, stub_maintainer: StubMaintainer, maintenance_config: StorageConfig
+    ) -> None:
+        config = msgspec.structs.replace(
+            maintenance_config,
+            maintenance=MaintenanceConfig(
+                schemas=("raw",),
+                vacuum=MaintenanceVacuumConfig(dry_run=False),
+                compact=True,
+                checkpoint=True,
+                clean_log=True,
+            ),
+        )
+
+        report = MaintenanceRunner(stub_maintainer, config).run_from_config()
+
+        assert [list(r.op_results) for r in report.results] == [
+            ["vacuum", "compact", "checkpoint", "clean_log"]
+        ] * 2
+
+    def test_checkpoint_alone_is_a_configured_maintenance(
+        self, stub_maintainer: StubMaintainer, maintenance_config: StorageConfig
+    ) -> None:
+        config = msgspec.structs.replace(
+            maintenance_config, maintenance=MaintenanceConfig(checkpoint=True)
+        )
+
+        report = MaintenanceRunner(stub_maintainer, config).run_from_config()
+
+        assert len(report.results) == 3
+        assert len(stub_maintainer.checkpoint_calls) == 3
 
     def test_empty_maintenance_config_returns_empty_report(
         self, stub_maintainer: StubMaintainer, simple_config: StorageConfig

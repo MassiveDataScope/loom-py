@@ -7,7 +7,14 @@ import pytest
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn
 from loom.etl.maintenance._builder import MaintainSchema, MaintainTable
-from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
+from loom.etl.maintenance._ops import (
+    CheckpointSpec,
+    CleanLogSpec,
+    CompactSpec,
+    MaintenanceSpec,
+    VacuumSpec,
+    ZOrderSpec,
+)
 from loom.etl.storage._config import StorageConfig, StorageDefaults, TablePathConfig, TableRoute
 
 # ---------------------------------------------------------------------------
@@ -65,6 +72,22 @@ class TestMaintainTable:
             VacuumSpec(retention_hours=168, dry_run=False),
             CompactSpec(),
         )
+
+    def test_checkpoint_and_clean_log_run_in_declared_order_after_the_commits(self) -> None:
+        spec = MaintainTable("raw.events").vacuum().compact().checkpoint().clean_log()._to_spec()
+
+        assert spec.ops == (VacuumSpec(), CompactSpec(), CheckpointSpec(), CleanLogSpec())
+
+    def test_clean_log_before_checkpoint_raises(self) -> None:
+        builder = MaintainTable("raw.events").clean_log().checkpoint()
+
+        with pytest.raises(InvalidValue, match=r"MaintainTable\('raw.events'\): clean_log\(\)"):
+            builder._to_spec()
+
+    def test_clean_log_without_checkpoint_relies_on_an_earlier_one(self) -> None:
+        spec = MaintainTable("raw.events").vacuum().clean_log()._to_spec()
+
+        assert spec.ops == (VacuumSpec(), CleanLogSpec())
 
     def test_table_ref_preserved(self) -> None:
         spec = MaintainTable("staging.events").vacuum()._to_spec()
@@ -132,6 +155,18 @@ class TestMaintainSchema:
             CompactSpec(),
         )
 
+    def test_expand_propagates_checkpoint_and_clean_log(self) -> None:
+        config = StorageConfig(
+            defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn("/lake/"))),
+            tables=(
+                TableRoute(name="raw.events", path=TablePathConfig(uri=Dsn("/lake/raw/events"))),
+            ),
+        )
+
+        (spec,) = MaintainSchema("raw").vacuum().checkpoint().clean_log()._expand(config)
+
+        assert spec.ops == (VacuumSpec(), CheckpointSpec(), CleanLogSpec())
+
     def test_expand_propagates_full_vacuum(self) -> None:
         config = StorageConfig(
             defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn("/lake/"))),
@@ -153,5 +188,24 @@ class TestMaintainSchema:
         with pytest.raises(InvalidValue, match="mutually exclusive"):
             builder._expand(config)
 
+    def test_clean_log_before_checkpoint_raises_even_with_no_matching_table(self) -> None:
+        config = StorageConfig(
+            defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn("/lake/"))),
+        )
+        builder = MaintainSchema("raw").clean_log().checkpoint()
+
+        with pytest.raises(InvalidValue, match=r"MaintainSchema\('raw'\): clean_log\(\)"):
+            builder._expand(config)
+
     def test_repr(self) -> None:
         assert repr(MaintainSchema("raw")) == "MaintainSchema('raw')"
+
+
+class TestMaintenanceSpec:
+    def test_clean_log_before_checkpoint_raises_on_a_spec_built_directly(self) -> None:
+        with pytest.raises(InvalidValue, match=r"MaintenanceSpec\('raw.events'\): clean_log\(\)"):
+            MaintenanceSpec("raw.events", (CleanLogSpec(), CheckpointSpec()))
+
+    def test_compact_and_z_order_raise_on_a_spec_built_directly(self) -> None:
+        with pytest.raises(InvalidValue, match="mutually exclusive"):
+            MaintenanceSpec("raw.events", (CompactSpec(), ZOrderSpec(columns=["day"])))
