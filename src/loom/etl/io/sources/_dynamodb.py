@@ -140,8 +140,8 @@ class DynamoDBSourceReader:
             kwargs["FilterExpression"] = compiled.expression
             names.update(compiled.attribute_names)
             values.update(compiled.attribute_values)
-        if spec.projection:
-            aliases = {f"#p{i}": name for i, name in enumerate(spec.projection)}
+        if spec.columns:
+            aliases = {f"#p{i}": name for i, name in enumerate(spec.columns)}
             kwargs["ProjectionExpression"] = ", ".join(aliases)
             names.update(aliases)
         if names:

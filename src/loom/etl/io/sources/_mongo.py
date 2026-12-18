@@ -69,7 +69,7 @@ class MongoSourceReader:
         filter_dict = (
             MongoPredicateDialect(params_instance).render(spec.filter) if spec.filter else {}
         )
-        projection = dict.fromkeys(spec.projection, 1) if spec.projection else None
+        projection = dict.fromkeys(spec.columns, 1) if spec.columns else None
 
         declared_schema, schema_str_fields = self._resolve_declared_schema(spec)
 

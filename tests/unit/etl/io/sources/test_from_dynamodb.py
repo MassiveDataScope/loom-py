@@ -10,11 +10,8 @@ from loom.etl.declarative.expr import col
 from loom.etl.declarative.source import ExtraFieldsMode, FromDynamoDB
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, SourceKind
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
+from loom.testing import make
 from tests.unit.etl.io.sources.doubles import OptionalStatusOrderDoc
-
-# ---------------------------------------------------------------------------
-# Construction
-# ---------------------------------------------------------------------------
 
 
 class TestConstruction:
@@ -24,7 +21,7 @@ class TestConstruction:
         assert spec.alias == "orders"
         assert spec.table == "orders"
         assert spec.filter is None
-        assert spec.projection is None
+        assert spec.columns == ()
         assert spec.schema == ()
         assert spec.extra_fields_mode == "ignore"
         assert spec.batch_size == 1_000
@@ -56,11 +53,6 @@ class TestConstruction:
         assert spec.table == "prod.order-items_v2"
 
 
-# ---------------------------------------------------------------------------
-# .where()
-# ---------------------------------------------------------------------------
-
-
 class TestWhere:
     def test_where_sets_filter(self) -> None:
         spec = FromDynamoDB("orders").where(col("status") == "active")._to_spec("orders")
@@ -82,44 +74,38 @@ class TestWhere:
         assert filtered._filter is not None
 
 
-# ---------------------------------------------------------------------------
-# .project()
-# ---------------------------------------------------------------------------
+class TestColumns:
+    def test_columns_sets_selection(self) -> None:
+        spec = FromDynamoDB("orders").columns("pk", "status", "total")._to_spec("orders")
+        assert spec.columns == ("pk", "status", "total")
 
-
-class TestProject:
-    def test_project_sets_projection(self) -> None:
-        spec = FromDynamoDB("orders").project("pk", "status", "total")._to_spec("orders")
-        assert spec.projection == ("pk", "status", "total")
-
-    def test_project_rejects_empty_field(self) -> None:
+    def test_columns_rejects_empty_field(self) -> None:
         source = FromDynamoDB("orders")
         with pytest.raises(ValueError, match="non-empty"):
-            source.project("pk", "")
+            source.columns("pk", "")
 
-    def test_project_rejects_blank_field(self) -> None:
+    def test_columns_rejects_blank_field(self) -> None:
         source = FromDynamoDB("orders")
         with pytest.raises(ValueError, match="non-empty"):
-            source.project("   ")
+            source.columns("   ")
 
-    def test_project_is_immutable(self) -> None:
+    def test_columns_requires_at_least_one_name(self) -> None:
+        with pytest.raises(InvalidValue, match="requires at least one column name"):
+            FromDynamoDB("orders").columns()
+
+    def test_columns_is_immutable(self) -> None:
         base = FromDynamoDB("orders")
-        projected = base.project("pk")
-        assert base._projection is None
-        assert projected._projection == ("pk",)
-
-
-# ---------------------------------------------------------------------------
-# .with_schema()
-# ---------------------------------------------------------------------------
+        selected = base.columns("pk")
+        assert base._columns == ()
+        assert selected._columns == ("pk",)
 
 
 class TestWithSchema:
     def test_schema_stored_in_spec(self) -> None:
         spec = FromDynamoDB("orders").with_schema(OptionalStatusOrderDoc)._to_spec("orders")
         assert spec.schema == (
-            ColumnSchema("id", LoomDtype.UTF8, nullable=True),
-            ColumnSchema("status", LoomDtype.UTF8, nullable=True),
+            make(ColumnSchema, name="id", dtype=LoomDtype.UTF8, nullable=True),
+            make(ColumnSchema, name="status", dtype=LoomDtype.UTF8, nullable=True),
         )
 
     def test_with_schema_is_immutable(self) -> None:
@@ -129,13 +115,21 @@ class TestWithSchema:
         assert with_schema._schema != ()
 
 
-# ---------------------------------------------------------------------------
-# .on_extra_fields()
-# ---------------------------------------------------------------------------
-
-
 class TestOnExtraFields:
-    @pytest.mark.parametrize("mode", [*ExtraFieldsMode, "ignore", "warn", "capture", "error"])
+    @pytest.mark.parametrize(
+        "mode",
+        [*ExtraFieldsMode, "ignore", "warn", "capture", "error"],
+        ids=[
+            "ignore-enum",
+            "warn-enum",
+            "capture-enum",
+            "error-enum",
+            "ignore-text",
+            "warn-text",
+            "capture-text",
+            "error-text",
+        ],
+    )
     def test_a_mode_is_carried_as_its_member(self, mode: str) -> None:
         spec = FromDynamoDB("orders").on_extra_fields(mode)._to_spec("orders")
         assert spec.extra_fields_mode is ExtraFieldsMode(mode)
@@ -147,11 +141,6 @@ class TestOnExtraFields:
         source = FromDynamoDB("orders")
         with pytest.raises(ValueError, match=r"not valid\. Choose one of: \['capture', 'error'"):
             source.on_extra_fields("bad")
-
-
-# ---------------------------------------------------------------------------
-# .batch_size()
-# ---------------------------------------------------------------------------
 
 
 class TestBatchSize:
@@ -180,11 +169,6 @@ class TestBatchSize:
         assert FromDynamoDB("orders").batch_size(10_000)._batch_size == 10_000
 
 
-# ---------------------------------------------------------------------------
-# .limit()
-# ---------------------------------------------------------------------------
-
-
 class TestLimit:
     def test_limit_stored_in_spec(self) -> None:
         spec = FromDynamoDB("orders").limit(100)._to_spec("orders")
@@ -194,11 +178,6 @@ class TestLimit:
         source = FromDynamoDB("orders")
         with pytest.raises(ValueError, match=">= 1"):
             source.limit(0)
-
-
-# ---------------------------------------------------------------------------
-# .consistent_read()
-# ---------------------------------------------------------------------------
 
 
 class TestConsistentRead:
@@ -214,11 +193,6 @@ class TestConsistentRead:
         consistent = base.consistent_read()
         assert base._consistent_read is False
         assert consistent._consistent_read is True
-
-
-# ---------------------------------------------------------------------------
-# .parallel_scan()
-# ---------------------------------------------------------------------------
 
 
 class TestParallelScan:
@@ -243,39 +217,24 @@ class TestParallelScan:
         assert FromDynamoDB("orders").parallel_scan(64)._total_segments == 64
 
 
-# ---------------------------------------------------------------------------
-# Repr
-# ---------------------------------------------------------------------------
-
-
 class TestRepr:
     def test_repr_includes_table(self) -> None:
         assert "orders" in repr(FromDynamoDB("orders"))
 
 
-# ---------------------------------------------------------------------------
-# DynamoDBSourceSpec direct validation
-# ---------------------------------------------------------------------------
-
-
 class TestDynamoDbSourceSpecValidation:
     def test_batch_size_out_of_range_raises(self) -> None:
         with pytest.raises(ValueError, match="batch_size"):
-            DynamoDBSourceSpec(alias="orders", table="orders", batch_size=0)
+            make(DynamoDBSourceSpec, alias="orders", table="orders", batch_size=0)
 
     def test_total_segments_out_of_range_raises(self) -> None:
         with pytest.raises(ValueError, match="total_segments"):
-            DynamoDBSourceSpec(alias="orders", table="orders", total_segments=1)
+            make(DynamoDBSourceSpec, alias="orders", table="orders", total_segments=1)
 
     @pytest.mark.parametrize("limit", [0, -1], ids=["zero", "negative"])
     def test_limit_below_one_raises(self, limit: int) -> None:
         with pytest.raises(InvalidValue, match=r"^limit must be >= 1$"):
-            DynamoDBSourceSpec(alias="orders", table="orders", limit=limit)
-
-
-# ---------------------------------------------------------------------------
-# ETLStep integration — inline FromDynamoDB recognised via duck typing
-# ---------------------------------------------------------------------------
+            make(DynamoDBSourceSpec, alias="orders", table="orders", limit=limit)
 
 
 class TestETLStepIntegration:

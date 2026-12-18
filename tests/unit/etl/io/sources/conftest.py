@@ -20,7 +20,7 @@ from polars.io import plugins
 
 from loom.etl.declarative.source._from_dynamodb import FromDynamoDB
 from loom.etl.declarative.source._from_mongo import FromMongo
-from loom.etl.declarative.source._specs import MongoSourceSpec
+from loom.etl.declarative.source._specs import DynamoDBSourceSpec, MongoSourceSpec
 from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.io.sources._dynamodb import DynamoDBSourceReader, _ParallelSegmentScanner
 from loom.etl.io.sources._mongo import MongoSourceReader
@@ -241,6 +241,33 @@ def non_utc_process_timezone(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
             yield
     finally:
         time.tzset()
+
+
+@pytest.fixture
+def dynamodb_reader() -> Callable[..., tuple[DynamoDBSourceReader, FakeDynamoDBClient]]:
+    def build(
+        items: list[dict[str, Any]], *, page_delay_s: float = 0.0
+    ) -> tuple[DynamoDBSourceReader, FakeDynamoDBClient]:
+        client = FakeDynamoDBClient(items, page_delay_s=page_delay_s)
+        return DynamoDBSourceReader(client), client
+
+    return build
+
+
+@pytest.fixture
+def dynamodb_spec() -> Callable[..., DynamoDBSourceSpec]:
+    def build(**kwargs: Any) -> DynamoDBSourceSpec:
+        return make(DynamoDBSourceSpec, alias="orders", table="orders", **kwargs)
+
+    return build
+
+
+@pytest.fixture
+def numbered_dynamo_items() -> Callable[[int], list[dict[str, Any]]]:
+    def build(n: int) -> list[dict[str, Any]]:
+        return [{"pk": {"S": f"id{i}"}, "n": {"N": str(i)}} for i in range(n)]
+
+    return build
 
 
 @pytest.fixture

@@ -43,7 +43,7 @@ class FromDynamoDB:
     __slots__ = (
         "_table",
         "_filter",
-        "_projection",
+        "_columns",
         "_schema",
         "_extra_fields_mode",
         "_batch_size",
@@ -61,7 +61,7 @@ class FromDynamoDB:
             )
         self._table: str = table
         self._filter: ExprNode | None = None
-        self._projection: tuple[str, ...] | None = None
+        self._columns: tuple[str, ...] = ()
         self._schema: tuple[ColumnSchema, ...] = ()
         self._extra_fields_mode = ExtraFieldsMode.IGNORE
         self._batch_size: int = 1_000
@@ -78,19 +78,19 @@ class FromDynamoDB:
         combined = AndExpr(left=self._filter, right=filter) if self._filter is not None else filter
         return self._clone(_filter=combined)
 
-    def project(self, *fields: str) -> FromDynamoDB:
-        """Server-side projection — include only these attributes.
+    def columns(self, *names: str) -> FromDynamoDB:
+        """Select DynamoDB attributes to read on the server.
 
-        Pushed down as a ``ProjectionExpression`` with aliased attribute
-        names, so reserved words are safe.
+        Each name is aliased as a single attribute, including names with dots.
 
-        Args:
-            fields: Attribute names to include.  Empty names are rejected.
+        Raises:
+            InvalidValue: If no names are given or any name is blank.
         """
-        for f in fields:
-            if not f.strip():
-                raise InvalidValue("Projection field names must be non-empty.")
-        return self._clone(_projection=fields)
+        if not names:
+            raise InvalidValue("FromDynamoDB.columns() requires at least one column name.")
+        if any(not name.strip() for name in names):
+            raise InvalidValue("Projection field names must be non-empty.")
+        return self._clone(_columns=names)
 
     def with_schema(self, schema: SchemaContract) -> FromDynamoDB:
         """Attach a Loom schema contract — same form as ``FromTable.with_schema()``.
@@ -156,7 +156,7 @@ class FromDynamoDB:
             alias=alias,
             table=self._table,
             filter=self._filter,
-            projection=self._projection,
+            columns=self._columns,
             schema=self._schema,
             extra_fields_mode=self._extra_fields_mode,
             batch_size=self._batch_size,

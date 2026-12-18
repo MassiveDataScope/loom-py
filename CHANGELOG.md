@@ -4,6 +4,12 @@
 
 ## 💥 Breaking
 
+- **ETL:** `FromMongo.project()` and `FromDynamoDB.project()` are removed. Use
+  `.columns()` with at least one name. `FromMongo.columns()` refuses names
+  containing `.` or `$`. For either source, `.columns()` with no names or a
+  column that the declared schema lacks raises `InvalidValue` at declaration.
+  `MongoSourceSpec` and `DynamoDBSourceSpec` take keyword arguments only.
+
 - **ETL:** `loom.etl.engines.polars.decode_json_columns` is removed. Test a
   step whose source declares `parse_json` through `PolarsStepRunner`: seed
   the column as JSON text and the step receives it decoded, as the reader

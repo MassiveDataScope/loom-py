@@ -7,14 +7,11 @@ import pytest
 from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import AndExpr, EqExpr
 from loom.etl.declarative.expr import col
-from loom.etl.declarative.source import ExtraFieldsMode, FromMongo
-from loom.etl.declarative.source._specs import MongoSourceSpec, SourceKind
+from loom.etl.declarative.source import ExtraFieldsMode, FromMongo, FromTable
+from loom.etl.declarative.source._specs import DynamoDBSourceSpec, MongoSourceSpec, SourceKind
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
+from loom.testing import make
 from tests.unit.etl.io.sources.doubles import OptionalStatusOrderDoc
-
-# ---------------------------------------------------------------------------
-# Construction
-# ---------------------------------------------------------------------------
 
 
 class TestConstruction:
@@ -24,7 +21,7 @@ class TestConstruction:
         assert spec.alias == "orders"
         assert spec.collection == "orders"
         assert spec.filter is None
-        assert spec.projection is None
+        assert spec.columns == ()
         assert spec.schema == ()
         assert spec.extra_fields_mode == "ignore"
         assert spec.batch_size == 2_000
@@ -41,11 +38,6 @@ class TestConstruction:
     def test_collection_with_hyphen_and_underscore_is_valid(self) -> None:
         spec = FromMongo("order-items_v2")._to_spec("src")
         assert spec.collection == "order-items_v2"
-
-
-# ---------------------------------------------------------------------------
-# .where()
-# ---------------------------------------------------------------------------
 
 
 class TestWhere:
@@ -69,49 +61,51 @@ class TestWhere:
         assert filtered._filter is not None
 
 
-# ---------------------------------------------------------------------------
-# .project()
-# ---------------------------------------------------------------------------
+class TestColumns:
+    def test_columns_sets_selection(self) -> None:
+        spec = FromMongo("orders").columns("_id", "status", "total")._to_spec("orders")
+        assert spec.columns == ("_id", "status", "total")
 
+    @pytest.mark.parametrize("name", ["address.city", "$elemMatch"], ids=["dot", "dollar"])
+    def test_columns_rejects_paths_and_operators(self, name: str) -> None:
+        with pytest.raises(InvalidValue, match=r"\$.*top-level field.*sub-fields in the step"):
+            FromMongo("orders").columns(name)
 
-class TestProject:
-    def test_project_sets_projection(self) -> None:
-        spec = FromMongo("orders").project("_id", "status", "total")._to_spec("orders")
-        assert spec.projection == ("_id", "status", "total")
+    def test_columns_requires_at_least_one_name(self) -> None:
+        with pytest.raises(InvalidValue, match="requires at least one column name"):
+            FromMongo("orders").columns()
 
-    def test_project_rejects_dollar_operators(self) -> None:
-        source = FromMongo("orders")
-        with pytest.raises(ValueError, match=r"\$"):
-            source.project("$elemMatch")
-
-    def test_project_is_immutable(self) -> None:
+    def test_columns_is_immutable(self) -> None:
         base = FromMongo("orders")
-        projected = base.project("_id")
-        assert base._projection is None
-        assert projected._projection == ("_id",)
-
-
-# ---------------------------------------------------------------------------
-# .with_schema()
-# ---------------------------------------------------------------------------
+        selected = base.columns("_id")
+        assert base._columns == ()
+        assert selected._columns == ("_id",)
 
 
 class TestWithSchema:
     def test_schema_stored_in_spec(self) -> None:
         spec = FromMongo("orders").with_schema(OptionalStatusOrderDoc)._to_spec("orders")
         assert spec.schema == (
-            ColumnSchema("id", LoomDtype.UTF8, nullable=True),
-            ColumnSchema("status", LoomDtype.UTF8, nullable=True),
+            make(ColumnSchema, name="id", dtype=LoomDtype.UTF8, nullable=True),
+            make(ColumnSchema, name="status", dtype=LoomDtype.UTF8, nullable=True),
         )
 
 
-# ---------------------------------------------------------------------------
-# .on_extra_fields()
-# ---------------------------------------------------------------------------
-
-
 class TestOnExtraFields:
-    @pytest.mark.parametrize("mode", [*ExtraFieldsMode, "ignore", "warn", "capture", "error"])
+    @pytest.mark.parametrize(
+        "mode",
+        [*ExtraFieldsMode, "ignore", "warn", "capture", "error"],
+        ids=[
+            "ignore-enum",
+            "warn-enum",
+            "capture-enum",
+            "error-enum",
+            "ignore-text",
+            "warn-text",
+            "capture-text",
+            "error-text",
+        ],
+    )
     def test_a_mode_is_carried_as_its_member(self, mode: str) -> None:
         spec = FromMongo("orders").on_extra_fields(mode)._to_spec("orders")
         assert spec.extra_fields_mode is ExtraFieldsMode(mode)
@@ -123,11 +117,6 @@ class TestOnExtraFields:
         source = FromMongo("orders")
         with pytest.raises(ValueError, match=r"not valid\. Choose one of: \['capture', 'error'"):
             source.on_extra_fields("bad")
-
-
-# ---------------------------------------------------------------------------
-# .batch_size()
-# ---------------------------------------------------------------------------
 
 
 class TestBatchSize:
@@ -156,11 +145,6 @@ class TestBatchSize:
         assert FromMongo("orders").batch_size(50_000)._batch_size == 50_000
 
 
-# ---------------------------------------------------------------------------
-# .limit()
-# ---------------------------------------------------------------------------
-
-
 class TestLimit:
     def test_limit_stored_in_spec(self) -> None:
         spec = FromMongo("orders").limit(100)._to_spec("orders")
@@ -172,35 +156,53 @@ class TestLimit:
             source.limit(0)
 
 
-# ---------------------------------------------------------------------------
-# Repr
-# ---------------------------------------------------------------------------
-
-
 class TestRepr:
     def test_repr_includes_collection(self) -> None:
         assert "orders" in repr(FromMongo("orders"))
 
 
-# ---------------------------------------------------------------------------
-# MongoSourceSpec direct validation
-# ---------------------------------------------------------------------------
-
-
 class TestMongoSourceSpecValidation:
     def test_batch_size_out_of_range_raises(self) -> None:
         with pytest.raises(ValueError, match="batch_size"):
-            MongoSourceSpec(alias="orders", collection="orders", batch_size=0)
+            make(MongoSourceSpec, alias="orders", collection="orders", batch_size=0)
 
     @pytest.mark.parametrize("limit", [0, -1], ids=["zero", "negative"])
     def test_limit_below_one_raises(self, limit: int) -> None:
         with pytest.raises(InvalidValue, match=r"^limit must be >= 1$"):
-            MongoSourceSpec(alias="orders", collection="orders", limit=limit)
+            make(MongoSourceSpec, alias="orders", collection="orders", limit=limit)
 
 
-# ---------------------------------------------------------------------------
-# ETLStep integration — inline FromMongo recognised via duck typing
-# ---------------------------------------------------------------------------
+@pytest.mark.parametrize(
+    ("spec_type", "location"),
+    [
+        pytest.param(MongoSourceSpec, {"collection": "orders"}, id="mongo"),
+        pytest.param(DynamoDBSourceSpec, {"table": "orders"}, id="dynamodb"),
+    ],
+)
+class TestDocumentSpecColumns:
+    def test_document_specs_refuse_undeclared_columns(
+        self, spec_type: type[MongoSourceSpec | DynamoDBSourceSpec], location: dict[str, str]
+    ) -> None:
+        schema = (make(ColumnSchema, name="id", dtype=LoomDtype.UTF8),)
+        with pytest.raises(InvalidValue, match=r"status.*declared schema"):
+            make(spec_type, alias="orders", columns=("id", "status"), schema=schema, **location)
+
+    def test_spec_requires_keyword_arguments(
+        self, spec_type: type[MongoSourceSpec | DynamoDBSourceSpec], location: dict[str, str]
+    ) -> None:
+        with pytest.raises(TypeError, match="positional"):
+            spec_type("orders", **location)
+
+
+class TestTableSpecColumns:
+    def test_table_allows_undeclared_columns(self) -> None:
+        spec = (
+            FromTable("raw.orders")
+            .with_schema(OptionalStatusOrderDoc)
+            .columns("id", "total")
+            ._to_spec("orders")
+        )
+        assert spec.undeclared_columns == ("total",)
 
 
 class TestETLStepIntegration:
