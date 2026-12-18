@@ -68,6 +68,8 @@ class MongoSourceReader:
             MongoPredicateDialect(params_instance).render(spec.filter) if spec.filter else {}
         )
         projection = dict.fromkeys(spec.columns, 1) if spec.columns else None
+        if projection is not None:
+            projection.setdefault("_id", 0)
 
         declared_schema = DocumentReadSchema.from_spec(spec, table=spec.collection)
 
@@ -144,14 +146,7 @@ class MongoSourceReader:
                     break
         finally:
             cursor.close()
-        if not docs:
-            _log.info(
-                EtlEvent.SOURCE_SCHEMA_INFERRED,
-                extra={EtlKey.TABLE: collection.name, EtlKey.ROWS: 0},
-            )
-            return {}
-        frame = batch_processor.build_frame(docs)
-        schema = normalize_null_dtypes(dict(zip(frame.columns, frame.dtypes, strict=True)))
+        schema = normalize_null_dtypes(batch_processor.build_frame(docs).schema, spec.columns)
         _log.info(
             EtlEvent.SOURCE_SCHEMA_INFERRED,
             extra={EtlKey.TABLE: collection.name, EtlKey.ROWS: len(docs)},
@@ -173,7 +168,9 @@ class MongoSourceReader:
             EtlEvent.SOURCE_QUERY_STARTED,
             extra={
                 EtlKey.TABLE: collection.name,
-                EtlKey.COLUMNS: list(projection) if projection else None,
+                EtlKey.COLUMNS: [name for name, include in projection.items() if include]
+                if projection
+                else None,
             },
         )
         return cursor

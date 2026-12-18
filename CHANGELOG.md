@@ -4,6 +4,15 @@
 
 ## 💥 Breaking
 
+- **ETL:** MongoDB and DynamoDB sources with `.columns()` now deliver exactly
+  the named columns in selection order. A declared schema supplies their types.
+  Previously, unselected declared fields appeared as null columns, and
+  schemaless reads followed sample order and omitted names absent from the
+  sample. Those names now register as String and read as null when absent.
+  MongoDB previously included `_id` by default in projections. It now includes
+  `_id` only when named. `on_extra_fields()` previously applied to projected
+  reads with a schema. It now applies only to reads without `.columns()`.
+
 - **ETL:** `FromMongo.project()` and `FromDynamoDB.project()` are removed. Use
   `.columns()` with at least one name. `.columns()` with no names, a blank
   DynamoDB name, or a MongoDB name containing `.` or `$` raises `InvalidValue`

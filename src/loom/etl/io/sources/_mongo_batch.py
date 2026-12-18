@@ -517,10 +517,13 @@ def _build_frame_fallback(
     return pl.DataFrame(series_list)
 
 
-def normalize_null_dtypes(schema: dict[str, pl.DataType]) -> dict[str, pl.DataType]:
-    """Promote Null → String and List(Null) → List(String) in schemaless inference."""
+def normalize_null_dtypes(
+    schema: pl.Schema, columns: tuple[str, ...] = ()
+) -> dict[str, pl.DataType]:
+    """Normalize inferred types in selection order, treating absent fields as Null."""
     result: dict[str, pl.DataType] = {}
-    for name, dtype in schema.items():
+    for name in columns or schema:
+        dtype = schema.get(name, pl.Null())
         if dtype == pl.Null:
             result[name] = pl.String()
         elif dtype == pl.List(pl.Null):
@@ -586,12 +589,14 @@ class DocumentReadSchema:
         cls, spec: MongoSourceSpec | DynamoDBSourceSpec, *, table: str
     ) -> DocumentReadSchema | None:
         """Resolve the source declaration, returning None for a schemaless read."""
-        if not spec.schema:
+        schema = spec.read_schema
+        if not schema:
             return None
+        dtypes = {col.name: frame_type_to_polars(col.dtype) for col in schema}
         return cls(
-            dtypes={col.name: frame_type_to_polars(col.dtype) for col in spec.schema},
-            string_fields=frozenset(col.name for col in spec.schema if col.dtype == LoomDtype.UTF8),
-            mode=spec.extra_fields_mode,
+            dtypes={name: dtypes[name] for name in spec.columns} if spec.columns else dtypes,
+            string_fields=frozenset(col.name for col in schema if col.dtype == LoomDtype.UTF8),
+            mode=ExtraFieldsMode.IGNORE if spec.columns else spec.extra_fields_mode,
             table=table,
         )
 

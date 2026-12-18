@@ -159,9 +159,10 @@ class TestCallArgs:
             pytest.param(
                 {"columns": ("order_id", "status")},
                 "projection_used",
-                {"order_id": 1, "status": 1},
+                {"order_id": 1, "status": 1, "_id": 0},
                 id="selected-columns",
             ),
+            pytest.param({"columns": ("_id",)}, "projection_used", {"_id": 1}, id="selected-id"),
             pytest.param({"columns": ()}, "projection_used", None, id="all-columns"),
             pytest.param({"batch_size": 50}, "batch_size_used", 50, id="batch-size"),
         ],

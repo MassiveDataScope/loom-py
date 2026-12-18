@@ -82,6 +82,9 @@ class FromDynamoDB:
         """Select DynamoDB attributes to read on the server.
 
         Each name is aliased as a single attribute, including names with dots.
+        The step receives only these attributes, in the given order. Without a
+        declaration, attributes missing from the inference sample are registered
+        as String. This selection makes ``on_extra_fields()`` inert.
 
         Raises:
             InvalidValue: If no names are given or any name is blank.
@@ -115,7 +118,10 @@ class FromDynamoDB:
         return self._clone(_schema=resolve_schema(schema))
 
     def on_extra_fields(self, mode: ExtraFieldsMode | str) -> FromDynamoDB:
-        """Control how item attributes absent from the schema are handled."""
+        """Control how item attributes absent from the schema are handled.
+
+        This policy applies only to reads without ``columns()``.
+        """
         return self._clone(_extra_fields_mode=ExtraFieldsMode(mode))
 
     def batch_size(self, n: int) -> FromDynamoDB:
