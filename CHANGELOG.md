@@ -4,6 +4,17 @@
 
 ## 💥 Breaking
 
+- **ETL:** `SparkStepRunner` now applies read declarations to table and file seeds.
+  Supply raw rows as stored before filtering, selection, casting and decoding.
+  Seed JSON text for `parse_json()` columns and every column of the model or
+  declared schema (or the `columns()` selection), plus any filter-only columns.
+  Only rows matching `where()` reach the step. ClickHouse and Mongo seeds bypass
+  these transformations.
+
+- **ETL:** `loom.etl.engines.spark` no longer re-exports `SparkSourceReader`,
+  `SparkTargetWriter` or `apply_schema_spark`. The Spark engine is loaded through
+  its entry point; import a class from its own module if you need it directly.
+
 - **ETL:** MongoDB and DynamoDB sources with `.columns()` now deliver exactly
   the named columns in selection order. A declared schema supplies their types.
   Previously, unselected declared fields appeared as null columns, and

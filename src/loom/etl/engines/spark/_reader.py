@@ -7,24 +7,18 @@ from collections.abc import Callable
 from typing import Any
 
 from pyspark.sql import DataFrame, SparkSession
-from pyspark.sql import functions as F
 
 from loom.core.errors import InvalidType, InvalidValue
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._read_options import CsvReadOptions, JsonReadOptions
-from loom.etl.declarative.source import (
-    FileSourceSpec,
-    SourceSpec,
-    TableSourceSpec,
-)
+from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceSpec
 from loom.etl.engines._format_registry import resolve_format_handler
 from loom.etl.engines._path_template import resolve_file_uri
-from loom.etl.engines._predicate import SqlPredicateDialect
-from loom.etl.engines.spark._dtype import frame_type_to_spark
-from loom.etl.engines.spark._from_json import is_json_decode_failure, json_decoded
+from loom.etl.engines.spark._declared_read import SparkDeclaredRead
+from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._schema import SparkPhysicalTable
+from loom.etl.engines.spark._sql import execute_sql
 from loom.etl.ports.contracts import SourceReader
-from loom.etl.schema._schema import ColumnSchema
 from loom.etl.storage._file_locator import FileLocator
 from loom.etl.storage._locator import StorageLocator
 
@@ -70,17 +64,13 @@ class SparkSourceReader(SourceReader):
         """Read Delta table."""
         ref = spec.table_ref
         df = SparkPhysicalTable(self._spark, ref, self._locator.locate_table(ref)).scan()
-        dialect = SqlPredicateDialect(params)
-        for pred in spec.predicates:
-            df = df.filter(dialect.render(pred))
-
-        return self._finalize_source_frame(df, spec)
+        return SparkDeclaredRead.of(spec, params).apply(df)
 
     def _read_file(self, spec: FileSourceSpec, params_instance: Any) -> DataFrame:
         """Read file (CSV, JSON, Parquet), resolving alias if needed."""
         path = self._resolve_file_path(spec, params_instance)
         df = self._read_file_by_format(path, spec.format, spec.read_options)
-        return self._finalize_source_frame(df, spec)
+        return SparkDeclaredRead.of(spec, params_instance).apply(df)
 
     def _resolve_file_path(self, spec: FileSourceSpec, params_instance: Any) -> str:
         """Return the physical URI for *spec*, resolving alias and template."""
@@ -91,20 +81,6 @@ class SparkSourceReader(SourceReader):
             params_instance=params_instance,
             role="FromFile.from_alias",
         )
-
-    def _finalize_source_frame(
-        self,
-        df: DataFrame,
-        spec: TableSourceSpec | FileSourceSpec,
-    ) -> DataFrame:
-        """Apply post-read transformations: columns, schema, json decode."""
-        if spec.columns:
-            df = df.select(list(spec.columns))
-        if spec.read_schema:
-            df = self._apply_source_schema(df, spec.read_schema)
-        if spec.json_columns:
-            df = self._apply_json_decode(df, spec.json_columns)
-        return df
 
     def _read_file_by_format(self, path: str, format: Any, options: Any) -> DataFrame:
         """Dispatch to format-specific reader."""
@@ -146,36 +122,5 @@ class SparkSourceReader(SourceReader):
     def _read_parquet_file(self, path: str, _options: Any) -> DataFrame:
         return self._spark.read.parquet(path)
 
-    def _apply_source_schema(self, df: DataFrame, schema: tuple[ColumnSchema, ...]) -> DataFrame:
-        """Cast declared columns to their LoomDtype equivalents."""
-        if not schema:
-            return df
 
-        for col in schema:
-            df = df.withColumn(col.name, F.col(col.name).cast(frame_type_to_spark(col.dtype)))
-        return df
-
-    def _apply_json_decode(self, df: DataFrame, json_columns: tuple[Any, ...]) -> DataFrame:
-        """Decode JSON string columns."""
-        if not json_columns:
-            return df
-
-        for jc in json_columns:
-            decoded = json_decoded(jc.column, frame_type_to_spark(jc.frame_type), jc.on_mismatch)
-            df = df.withColumn(jc.column, decoded)
-        return df
-
-
-def execute_sql(frames: dict[str, DataFrame], query: str) -> DataFrame:
-    """Execute SQL query against temporary views created from Spark frames."""
-    first = next(iter(frames.values()), None)
-    if first is None:
-        raise InvalidValue("StepSQL requires at least one source frame.")
-
-    isolated = first.sparkSession.newSession()
-    for name, frame in frames.items():
-        isolated.createDataFrame(frame.rdd, frame.schema).createOrReplaceTempView(name)
-    return isolated.sql(query)
-
-
-__all__ = ["SparkSourceReader", "execute_sql"]
+__all__ = ["SparkSourceReader"]

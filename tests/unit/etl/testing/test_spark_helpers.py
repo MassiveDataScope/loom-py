@@ -9,11 +9,12 @@ from typing import Any, cast
 import pytest
 
 from loom.core.errors.base import InternalError, InvalidUse
-from loom.etl import ETLParams, ETLStep, FromConfig, FromTable, IntoTable
+from loom.etl import ETLParams, ETLStep, FromConfig, IntoTable
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.target._table import ReplaceSpec
 from loom.etl.schema._schema import LoomDtype
 from loom.etl.testing import spark as spark_testing
+from loom.testing import make
 from tests.unit.etl.testing.doubles import CollectedFrame, StubSparkSession, plain_schema
 
 
@@ -56,24 +57,14 @@ class TestSparkDeltaJarResolution:
         assert all(path.exists() for path in jars)
 
 
-class TestSparkFrameConversionsAndStubs:
-    def test_an_empty_frame_converts_to_polars_keeping_its_columns(self) -> None:
-        empty = spark_testing._spark_frame_to_polars(CollectedFrame(plain_schema(["id"]), []))
-
-        assert (empty.columns, empty.height) == (["id"], 0)
-
-    def test_spark_stub_reader_and_writer_store_and_return_values(self) -> None:
-        frame = object()
-        reader = spark_testing._SparkStubReader({"raw.orders": frame})
+class TestSparkCapturingWriter:
+    def test_empty_output_keeps_its_columns(self) -> None:
+        frame = make(CollectedFrame, schema=plain_schema(["id"]), rows=[])
         writer = spark_testing._SparkCapturingWriter()
+        writer.write(frame, make(ReplaceSpec, table_ref=TableRef("staging.out")), None)
 
-        spec = type("Spec", (), {"table_ref": TableRef("raw.orders"), "alias": "orders"})()
-        assert reader.read(spec, None) is frame
-
-        target = ReplaceSpec(table_ref=TableRef("staging.out"))
-        writer.write(frame, target, None)
-        assert writer.frame is frame
-        assert writer.spec is target
+        assert writer.result is not None
+        assert writer.result.to_polars().to_dict(as_series=False) == {"id": []}
 
 
 class _Params(ETLParams):  # type: ignore[misc]
@@ -85,14 +76,6 @@ class _OrdersStep(ETLStep[_Params]):
 
     def execute(self, params: _Params) -> Any:  # type: ignore[override]
         return StubSparkSession().createDataFrame([(1, 20.0)], ["id", "amount"])
-
-
-class _PassThroughStep(ETLStep[_Params]):
-    orders = FromTable("raw.orders")
-    target = IntoTable("staging.out").replace()
-
-    def execute(self, params: _Params, *, orders: Any) -> Any:  # type: ignore[override]
-        return orders
 
 
 class _SilentStep(ETLStep[_Params]):
@@ -131,13 +114,6 @@ class TestSparkStepRunner:
         runner.run(_OrdersStep, _Params())
 
         assert runner.target_spec == ReplaceSpec(table_ref=TableRef("staging.out"))
-
-    def test_a_step_reads_what_was_seeded(self, runner: spark_testing.SparkStepRunner) -> None:
-        runner.seed("raw.orders", [(1, 10.0)], ["id", "amount"])
-
-        result = runner.run(_PassThroughStep, _Params())
-
-        assert result.to_polars().to_dicts() == [{"id": 1, "amount": 10.0}]
 
     def test_a_step_that_writes_nothing_is_refused(
         self, runner: spark_testing.SparkStepRunner

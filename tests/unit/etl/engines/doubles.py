@@ -269,7 +269,8 @@ class SparkEngine:
     """A Spark reader and writer on one Delta root, with the helpers a model test reads it by."""
 
     def __init__(self, spark: Any, root: Path) -> None:
-        from loom.etl.engines.spark import SparkSourceReader, SparkTargetWriter
+        from loom.etl.engines.spark._reader import SparkSourceReader
+        from loom.etl.engines.spark._writer import SparkTargetWriter
 
         self._spark = spark
         self._root = root

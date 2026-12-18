@@ -154,7 +154,8 @@ class TestEtlEngineBackends:
     ) -> None:
         from unittest.mock import MagicMock
 
-        from loom.etl.engines.spark import SparkSourceReader, SparkTargetWriter
+        from loom.etl.engines.spark._reader import SparkSourceReader
+        from loom.etl.engines.spark._writer import SparkTargetWriter
 
         spark = MagicMock()
         config = StorageConfig(

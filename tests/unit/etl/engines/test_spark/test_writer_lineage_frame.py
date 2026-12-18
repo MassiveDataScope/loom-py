@@ -11,7 +11,7 @@ from pyspark.sql import SparkSession
 from pyspark.sql import types as T
 
 from loom.core.model.redaction import Dsn
-from loom.etl.engines.spark import SparkTargetWriter
+from loom.etl.engines.spark._writer import SparkTargetWriter
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage._records import (
     EventName,

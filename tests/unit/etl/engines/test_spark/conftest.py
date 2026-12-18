@@ -22,7 +22,8 @@ from pyspark.sql import DataFrame, SparkSession  # noqa: E402
 
 from loom.core.plugins.entrypoints import InstalledEntryPoints  # noqa: E402
 from loom.etl.declarative.expr._refs import TableRef  # noqa: E402
-from loom.etl.engines.spark import SparkSourceReader, SparkTargetWriter  # noqa: E402
+from loom.etl.engines.spark._reader import SparkSourceReader  # noqa: E402
+from loom.etl.engines.spark._writer import SparkTargetWriter  # noqa: E402
 from loom.etl.testing.spark import SparkStepRunner  # noqa: E402
 from tests.unit.etl.engine_doubles import COUNTING_REAL_SPARK_ENGINE  # noqa: E402
 from tests.unit.etl.engines.doubles import table_path

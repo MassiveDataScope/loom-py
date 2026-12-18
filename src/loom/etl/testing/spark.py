@@ -37,7 +37,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
-from loom.core.errors import InternalError, InvalidUse, InvalidValue
+from loom.core.errors import InternalError, InvalidUse
 
 try:
     import pytest
@@ -50,7 +50,7 @@ from loom.core.config import ConfigContext
 from loom.core.environment import process_variables
 from loom.core.environment_variables import SPARK_IVY_DIR_VARIABLE, SPARK_OFFLINE_VARIABLE
 from loom.etl.compiler import ETLCompiler
-from loom.etl.declarative.source import SourceSpec
+from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceSpec
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.executor import ETLExecutor
 from loom.etl.testing._model_rows import ModelRows
@@ -58,7 +58,6 @@ from loom.etl.testing._result import StepResult
 from loom.etl.testing._runners import SeedSchema, TempData
 
 if TYPE_CHECKING:
-    import polars as pl
     from pyspark.sql import SparkSession
 
 
@@ -155,7 +154,7 @@ class SparkTestSession:
 
 class _SparkCapturingWriter:
     def __init__(self) -> None:
-        self.frame: Any = None
+        self.result: StepResult | None = None
         self.spec: TargetSpec | None = None
 
     def write(
@@ -167,9 +166,15 @@ class _SparkCapturingWriter:
         streaming: bool = False,
         write_ctx: Any = None,
     ) -> None:
+        import polars as pl
+
         _ = (streaming, write_ctx)
-        self.frame = frame
         self.spec = spec
+        if frame is not None:
+            records = _UtcInstants.rows_of(frame)
+            self.result = StepResult(
+                pl.DataFrame(records or {column: [] for column in frame.columns})
+            )
 
 
 class _SparkStubReader:
@@ -179,21 +184,28 @@ class _SparkStubReader:
     def read(
         self,
         spec: SourceSpec,
-        _params_instance: Any,
+        params_instance: Any,
         /,
     ) -> Any:
         table_ref = getattr(spec, "table_ref", None)
         key = table_ref.ref if table_ref is not None else spec.alias
-        return self._frames[key]
+        frame = self._frames[key]
+        if isinstance(spec, (TableSourceSpec, FileSourceSpec)):
+            from loom.etl.engines.spark._declared_read import SparkDeclaredRead
+
+            return SparkDeclaredRead.of(spec, params_instance).apply(frame)
+        return frame
 
     def execute_sql(self, frames: dict[str, Any], query: str, /) -> Any:
-        first = next(iter(frames.values()), None)
-        if first is None:
-            raise InvalidValue("StepSQL requires at least one source frame.")
-        isolated = first.sparkSession.newSession()
-        for name, frame in frames.items():
-            isolated.createDataFrame(frame.rdd, frame.schema).createOrReplaceTempView(name)
-        return isolated.sql(query)
+        from loom.etl.engines.spark._sql import execute_sql
+
+        return execute_sql(frames, query)
+
+    def is_json_decode_failure(self, error: Exception) -> bool:
+        """Whether Spark rejected a document during FAILFAST JSON decoding."""
+        from loom.etl.engines.spark._from_json import is_json_decode_failure
+
+        return is_json_decode_failure(error)
 
 
 class SparkStepRunner:
@@ -201,7 +213,8 @@ class SparkStepRunner:
 
     Seeds are plain Python tuples — no Spark dependency at definition time.
     Internally, each seed is converted to a ``pyspark.sql.DataFrame`` so
-    ``execute()`` receives the same type as in production.
+    ``execute()`` receives the same type as in production. Table and file
+    seeds are read with their declared filters, columns, casts and JSON decodes.
 
     No Delta I/O — reads and writes are captured in memory.
 
@@ -228,10 +241,15 @@ class SparkStepRunner:
         *,
         schema: SeedSchema | None = None,
     ) -> SparkStepRunner:
-        """Register raw data under the logical table reference *ref*.
+        """Register raw rows as stored before filtering, selection, casting and decoding.
+
+        For table and file seeds, include every model or schema column (or the
+        ``columns()`` selection), plus any columns used by ``where()``. Provide
+        JSON text for ``parse_json()`` columns. Only rows matching ``where()``
+        reach the step.
 
         Args:
-            ref:     Logical table reference, e.g. ``"raw.orders"``.
+            ref:     Logical table reference or the step's source alias for a file.
             data:    Row data as a list of tuples.
             columns: Column names aligned with the tuple positions.
             schema:  Typed seeds are not supported on Spark yet; must be ``None``.
@@ -332,10 +350,10 @@ class SparkStepRunner:
         ETLExecutor(
             _SparkStubReader(frames), self._writer, config_context=self._config_context
         ).run_step(plan, params)
-        raw = self._writer.frame
-        if raw is None:
+        result = self._writer.result
+        if result is None:
             raise InternalError("Step produced no output — check that target is declared.")
-        return StepResult(_spark_frame_to_polars(raw))
+        return result
 
     @property
     def target_spec(self) -> TargetSpec:
@@ -486,12 +504,3 @@ class _UtcInstants:
         return lambda value: (
             None if value is None else {key: entry(item) for key, item in value.items()}
         )
-
-
-def _spark_frame_to_polars(frame: Any) -> pl.DataFrame:
-    import polars as pl
-
-    records = _UtcInstants.rows_of(frame)
-    if not records:
-        return pl.DataFrame({column: [] for column in frame.columns})
-    return pl.DataFrame(records)

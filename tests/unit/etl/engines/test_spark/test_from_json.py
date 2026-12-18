@@ -13,8 +13,8 @@ from pyspark.sql import SparkSession  # noqa: E402
 from pyspark.sql import types as T  # noqa: E402
 
 from loom.core.errors import InvalidType  # noqa: E402
-from loom.etl.engines.spark import SparkSourceReader  # noqa: E402
 from loom.etl.engines.spark._from_json import json_decoded  # noqa: E402
+from loom.etl.engines.spark._reader import SparkSourceReader  # noqa: E402
 from loom.etl.schema import JsonMismatch  # noqa: E402
 
 _ANSI = "spark.sql.ansi.enabled"
