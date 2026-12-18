@@ -49,7 +49,7 @@ def normalize_dynamo_item(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _decimal_to_number(value: Decimal) -> int | float:
-    if value % 1 == 0:
+    if value == value.to_integral_value():
         integral = int(value)
         if _INT64_MIN <= integral <= _INT64_MAX:
             return integral

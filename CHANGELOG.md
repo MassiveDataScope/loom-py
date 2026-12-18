@@ -27,6 +27,7 @@
   | Number or datetime away from midnight UTC | Date | Refused |
   | `"20260102"` | Date | Refused |
   | `"12:00"` | Time | Refused |
+  | `"14:00:00+02:00"` | Time | `14:00`: the clock time as written, offset dropped, like PostgreSQL `timetz::time` (unchanged) |
   | Date-only text such as `"2026-01-02"` | Datetime | Refused |
   | Datetime outside the column's time-unit range (year 2500 in a `ns` column) | Datetime | Refused; declare a `us` column for far dates |
   | Datetime finer than the column's time unit | Datetime | Cut to the unit, toward the past: `23:59:59.999999` reads `23:59:59.999` in a `ms` column |
@@ -2001,6 +2002,11 @@
   also given in `unserved`.
 
 ## 🐛 Fixes
+
+- A DynamoDB number with more than 28 significant digits, up to DynamoDB's
+  38, no longer aborts the read with `decimal.InvalidOperation`. It is read
+  like any other number: a value outside an integer column's range is
+  refused for that cell, as PostgreSQL refuses it with `bigint out of range`.
 
 - Declared and sample-inferred integer, float, boolean, date,
   datetime and time columns from MongoDB and DynamoDB convert each normalized

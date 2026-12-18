@@ -33,6 +33,8 @@ from tests.helpers.loggers import CapturedLog
 from tests.unit.etl.io.sources._doubles import FakeDynamoDBClient
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from tests.unit.etl.io.sources._doubles import DocumentRead
 
 _VALUE = "value"
@@ -427,33 +429,44 @@ class TestTypedDocumentColumns:
         assert f"$.value: {value_type}" in fallback[EtlKey.SHAPE]
         self._assert_refusals(log, refused, refused)
 
-    def test_segmented_read_counts_each_refused_cell_once(
-        self, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize(
+        ("scan", "segments"),
+        [
+            pytest.param(lambda source: source, {None}, id="sequential"),
+            pytest.param(lambda source: source.parallel_scan(2), {0, 1}, id="segmented"),
+        ],
+    )
+    def test_scan_counts_each_refused_cell_once(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        scan: Callable[[FromDynamoDB], FromDynamoDB],
+        segments: set[int | None],
     ) -> None:
         items = [
             {"id": {"N": "0"}, "a": {"S": "x"}, "b": {"S": "x"}},
             {"id": {"N": "1"}, "a": {"S": "5"}, "b": {"S": "x"}},
             {"id": {"N": "2"}, "a": {"N": "7"}, "b": {"N": "8"}},
             {"id": {"N": "3"}, "a": {"N": "2.5"}, "b": {"N": "9"}},
+            {"id": {"N": "4"}, "a": {"N": "1" + "0" * 37}, "b": {"N": "-1E+125"}},
         ]
         client = FakeDynamoDBClient(items)
         schema = tuple(
             make(ColumnSchema, name=name, dtype=LoomDtype.INT64) for name in ("id", "a", "b")
         )
-        spec = (
-            FromDynamoDB("orders")
-            .with_schema(schema)
-            .batch_size(1)
-            .parallel_scan(2)
-            ._to_spec("orders")
-        )
+        spec = scan(FromDynamoDB("orders").with_schema(schema).batch_size(1))._to_spec("orders")
 
         with caplog.at_level(logging.INFO):
             frame = DynamoDBSourceReader(client).read(spec, None).collect()
 
-        assert {call["Segment"] for call in client.scan_calls} == {0, 1}
-        assert frame.sort("id").rows() == [(0, None, None), (1, 5, None), (2, 7, 8), (3, None, 9)]
-        self._assert_refusals(CapturedLog(caplog), 4, 3)
+        assert {call.get("Segment") for call in client.scan_calls} == segments
+        assert frame.sort("id").rows() == [
+            (0, None, None),
+            (1, 5, None),
+            (2, 7, 8),
+            (3, None, 9),
+            (4, None, None),
+        ]
+        self._assert_refusals(CapturedLog(caplog), 6, 4)
 
     @pytest.mark.parametrize("document_read", ["mongo"], indirect=True, ids=["mongo-bson"])
     @pytest.mark.parametrize("batch_size", [1, 2, 6], ids=["single", "paired", "whole"])

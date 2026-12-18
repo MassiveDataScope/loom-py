@@ -97,8 +97,13 @@ class FromDynamoDB:
 
         Fields declared as :attr:`~loom.etl.schema.LoomDtype.UTF8` are
         pre-serialized to a JSON string when the DynamoDB value is a complex
-        type (map / list).  All other declared types are enforced via
-        ``schema_overrides`` before Polars builds the DataFrame.
+        type (map / list). Every other declared scalar converts value by value: a
+        value that does not convert reads as null, flags its row and counts in
+        ``refused_values``, whatever the batch size. A datetime without an
+        offset is UTC and is cut to the column's time unit; one outside the
+        unit's range is refused. A ``Time`` column keeps the clock time as
+        written and drops any UTC offset, like PostgreSQL ``timetz::time``;
+        declare a ``Datetime`` to keep the instant.
 
         Args:
             schema: Either a ``tuple[ColumnSchema, ...]`` or an annotated class
