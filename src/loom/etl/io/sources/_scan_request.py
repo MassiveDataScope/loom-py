@@ -27,5 +27,5 @@ class ScanRequest:
             frame = frame.filter(self.predicate)
         if self.with_columns:
             present = [column for column in self.with_columns if column in frame.columns]
-            return frame.select(present) if present else frame.clear()
+            return frame[present] if present else frame.clear()
         return frame

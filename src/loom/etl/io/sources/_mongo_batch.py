@@ -517,10 +517,11 @@ def _build_frame_fallback(
     return pl.DataFrame(series_list)
 
 
-def normalize_null_dtypes(schema: dict[str, pl.DataType]) -> dict[str, pl.DataType]:
-    """Promote Null → String and List(Null) → List(String) in schemaless inference."""
+def normalize_null_dtypes(schema: pl.Schema, columns: tuple[str, ...]) -> dict[str, pl.DataType]:
+    """Normalize inferred types in selection order, treating absent fields as Null."""
     result: dict[str, pl.DataType] = {}
-    for name, dtype in schema.items():
+    for name in columns or schema:
+        dtype = schema.get(name, pl.Null())
         if dtype == pl.Null:
             result[name] = pl.String()
         elif dtype == pl.List(pl.Null):
@@ -555,7 +556,7 @@ def align_to_schema(
         if target_dtype == pl.String and isinstance(col_dtype, (pl.Struct, pl.List, pl.Array)):
             exprs.append(_series_to_json_string(df[col_name]).alias(col_name))
         elif col_dtype != pl.String:
-            exprs.append(pl.col(col_name).cast(target_dtype, strict=False).alias(col_name))
+            exprs.append(df[col_name].cast(target_dtype, strict=False).alias(col_name))
     if exprs:
         df = df.with_columns(exprs)
     new_cols = [c for c in df.columns if c not in schema]
@@ -568,8 +569,7 @@ def align_to_schema(
                 EtlKey.DRIFT: SchemaDrift.FIELDS_DROPPED,
             },
         )
-        df = df.drop(new_cols)
-    return df.select(list(schema.keys()))
+    return df[list(schema.keys())]
 
 
 @dataclass(frozen=True, slots=True)
@@ -586,12 +586,14 @@ class DocumentReadSchema:
         cls, spec: MongoSourceSpec | DynamoDBSourceSpec, *, table: str
     ) -> DocumentReadSchema | None:
         """Resolve the source declaration, returning None for a schemaless read."""
-        if not spec.schema:
+        schema = spec.read_schema
+        if not schema:
             return None
+        dtypes = {col.name: frame_type_to_polars(col.dtype) for col in schema}
         return cls(
-            dtypes={col.name: frame_type_to_polars(col.dtype) for col in spec.schema},
-            string_fields=frozenset(col.name for col in spec.schema if col.dtype == LoomDtype.UTF8),
-            mode=spec.extra_fields_mode,
+            dtypes={name: dtypes[name] for name in spec.columns} if spec.columns else dtypes,
+            string_fields=frozenset(col.name for col in schema if col.dtype == LoomDtype.UTF8),
+            mode=ExtraFieldsMode.IGNORE if spec.columns else spec.extra_fields_mode,
             table=table,
         )
 
@@ -604,7 +606,7 @@ class DocumentReadSchema:
         return schema
 
     def apply(self, df: pl.DataFrame) -> pl.DataFrame:
-        """Pad missing declared fields, handle extras, and restore column order."""
+        """Pad missing registered fields, handle extras, and restore registered order."""
         missing = [
             pl.lit(None, dtype=dtype).alias(name)
             for name, dtype in self.dtypes.items()
@@ -634,9 +636,9 @@ class DocumentReadSchema:
                 extra_series = extra_struct.map_elements(_safe_dumps, return_dtype=pl.String).alias(
                     "_extra"
                 )
-                df = df.drop(extra_cols).with_columns(extra_series)
+                df = df[[c for c in df.columns if c not in extra_cols]].with_columns(extra_series)
             else:
-                df = df.drop(extra_cols)
+                df = df[[c for c in df.columns if c not in extra_cols]]
 
         if self.mode == ExtraFieldsMode.CAPTURE and "_extra" not in df.columns:
             df = df.with_columns(pl.lit(None, pl.String()).alias("_extra"))
@@ -644,7 +646,7 @@ class DocumentReadSchema:
         output_cols = list(self.dtypes.keys()) + (
             ["_extra"] if self.mode == ExtraFieldsMode.CAPTURE else []
         )
-        return df if df.columns == output_cols else df.select(output_cols)
+        return df if df.columns == output_cols else df[output_cols]
 
 
 class _FieldDrift:

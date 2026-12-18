@@ -192,13 +192,7 @@ class DynamoDBSourceReader:
                     break
         finally:
             source.close()
-        if not items:
-            _log.info(
-                EtlEvent.SOURCE_SCHEMA_INFERRED, extra={EtlKey.TABLE: spec.table, EtlKey.ROWS: 0}
-            )
-            return {}
-        frame = batch_processor.build_frame(items)
-        schema = normalize_null_dtypes(dict(zip(frame.columns, frame.dtypes, strict=True)))
+        schema = normalize_null_dtypes(batch_processor.build_frame(items).schema, spec.columns)
         _log.info(
             EtlEvent.SOURCE_SCHEMA_INFERRED,
             extra={EtlKey.TABLE: spec.table, EtlKey.ROWS: len(items)},
