@@ -23,12 +23,13 @@
   | `"+5"`, `"005"`, `"1_000"` | Integer | Refused |
   | Boolean aliases such as `"yes"`, `"no"` and `"t"`, or unsupported numeric values | Boolean | Refused |
   | Boolean or datetime | Integer or float | Refused |
-  | Number or numeric text | Datetime | Epoch seconds, subject to the column's range and tick precision |
+  | Number or numeric text | Datetime | Epoch seconds, subject to the column's range |
   | Number or datetime away from midnight UTC | Date | Refused |
   | `"20260102"` | Date | Refused |
   | `"12:00"` | Time | Refused |
   | Date-only text such as `"2026-01-02"` | Datetime | Refused |
-  | Datetime outside the column's tick range or with a sub-tick remainder | Datetime | Refused |
+  | Datetime outside the column's time-unit range (year 2500 in a `ns` column) | Datetime | Refused; declare a `us` column for far dates |
+  | Datetime finer than the column's time unit | Datetime | Cut to the unit, toward the past: `23:59:59.999999` reads `23:59:59.999` in a `ms` column |
   | Empty string, object, list or bytes | Covered scalar | Refused |
 
   For Decimal, Duration, Binary, Categorical and Enum, the old scalar

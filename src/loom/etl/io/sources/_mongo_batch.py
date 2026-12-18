@@ -331,8 +331,8 @@ class _CanonicalValuePlan:
         dtype = self.dtype
         unit = dtype.time_unit if isinstance(dtype, pl.Datetime) else "us"
         microseconds = (utc - _EPOCH_UTC) // _MICROSECOND
-        ticks, remainder = divmod(microseconds * 1_000, _NANOSECONDS_PER_TICK[unit])
-        return ticks if not remainder and -(2**63) <= ticks < 2**63 else None
+        ticks = microseconds * 1_000 // _NANOSECONDS_PER_TICK[unit]
+        return ticks if -(2**63) <= ticks < 2**63 else None
 
     def _coerce_list_items(self, value: Any, path: str, refusals: _BatchRefusals) -> Any:
         if not isinstance(value, list):

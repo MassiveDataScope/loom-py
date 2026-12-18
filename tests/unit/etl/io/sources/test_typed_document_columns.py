@@ -367,9 +367,9 @@ class TestTypedDocumentColumns:
             pytest.param(
                 "ms",
                 ["1969-12-31T23:59:59.999999Z", "2000-01-01T00:00:00Z"],
-                [None, 946684800000],
-                1,
-                id="ms-subtick",
+                [-1, 946684800000],
+                0,
+                id="ms-subtick-cut-to-unit",
             ),
             pytest.param(
                 "ms",
