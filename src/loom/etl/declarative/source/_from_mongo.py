@@ -47,7 +47,7 @@ class FromMongo:
     __slots__ = (
         "_collection",
         "_filter",
-        "_projection",
+        "_columns",
         "_schema",
         "_extra_fields_mode",
         "_normalize_extended_json",
@@ -63,7 +63,7 @@ class FromMongo:
             )
         self._collection: str = collection
         self._filter: ExprNode | None = None
-        self._projection: tuple[str, ...] | None = None
+        self._columns: tuple[str, ...] = ()
         self._schema: tuple[ColumnSchema, ...] = ()
         self._extra_fields_mode = ExtraFieldsMode.IGNORE
         self._normalize_extended_json: bool = False
@@ -79,19 +79,20 @@ class FromMongo:
         combined = AndExpr(left=self._filter, right=filter) if self._filter is not None else filter
         return self._clone(_filter=combined)
 
-    def project(self, *fields: str) -> FromMongo:
-        """Server-side projection — include only these fields.
+    def columns(self, *names: str) -> FromMongo:
+        """Select top-level MongoDB fields to read on the server.
 
-        Args:
-            fields: Field names to include.  ``$`` operator expressions are not allowed.
+        Raises:
+            InvalidValue: If no names are given or a name contains ``.`` or ``$``.
         """
-        for f in fields:
-            if "$" in f:
-                raise InvalidValue(
-                    "Projection fields must not contain '$' — operator expressions "
-                    "are not allowed in projection."
-                )
-        return self._clone(_projection=fields)
+        if not names:
+            raise InvalidValue("FromMongo.columns() requires at least one column name.")
+        if any("." in name or "$" in name for name in names):
+            raise InvalidValue(
+                "MongoDB column names cannot contain '.' or '$'. "
+                "Name the top-level field and pick sub-fields in the step."
+            )
+        return self._clone(_columns=names)
 
     def with_schema(self, schema: SchemaContract) -> FromMongo:
         """Attach a Loom schema contract — same form as ``FromTable.with_schema()``.
@@ -147,7 +148,7 @@ class FromMongo:
             alias=alias,
             collection=self._collection,
             filter=self._filter,
-            projection=self._projection,
+            columns=self._columns,
             schema=self._schema,
             extra_fields_mode=self._extra_fields_mode,
             normalize_extended_json=self._normalize_extended_json,

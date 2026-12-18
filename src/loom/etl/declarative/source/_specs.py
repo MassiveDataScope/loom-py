@@ -85,7 +85,8 @@ class ProjectedSourceSpec:
 
     Args:
         columns: Column names the step receives; empty means every column.
-        schema: User-declared schema cast at read time; extra source columns pass through.
+        schema: User-declared schema cast at read time. Table, file and
+            ClickHouse sources pass through extra columns.
     """
 
     columns: tuple[str, ...] = field(default=(), kw_only=True)
@@ -95,6 +96,25 @@ class ProjectedSourceSpec:
     def full_schema(self) -> tuple[ColumnSchema, ...]:
         """The schema of the source before the column selection."""
         return self.schema
+
+    @property
+    def undeclared_columns(self) -> tuple[str, ...]:
+        """Selected names absent from the declared schema, in selection order."""
+        if not self.schema or not self.columns:
+            return ()
+        declared = {column.name for column in self.schema}
+        return tuple(name for name in self.columns if name not in declared)
+
+    def require_declared_columns(self, source: str) -> None:
+        """Refuse a selected column that the declared schema lacks.
+
+        Raises:
+            InvalidValue: When a selected column is absent from the declared schema.
+        """
+        if undeclared := self.undeclared_columns:
+            raise InvalidValue(
+                f"{source}: columns {undeclared} are absent from the declared schema."
+            )
 
     @property
     def read_schema(self) -> tuple[ColumnSchema, ...]:
@@ -266,8 +286,8 @@ def validate_source_limit(limit: object) -> None:
         raise InvalidValue("limit must be >= 1")
 
 
-@dataclass(frozen=True)
-class MongoSourceSpec:
+@dataclass(frozen=True, kw_only=True)
+class MongoSourceSpec(ProjectedSourceSpec):
     """Normalized internal representation of a MongoDB ETL source.
 
     Produced by :meth:`~loom.etl.io.sources.FromMongo._to_spec`.
@@ -277,7 +297,7 @@ class MongoSourceSpec:
         alias:             Name matching the ``execute()`` parameter.
         collection:        MongoDB collection name.
         filter:            Optional predicate built with the col()/params DSL.
-        projection:        Tuple of field names to include (server-side projection).
+        columns:           Top-level fields to read. Empty reads all fields.
         schema:            Optional column schema — same contract as
                            :class:`~loom.etl.declarative.source.FromTable`.
                            Fields declared as :attr:`~loom.etl.schema.LoomDtype.UTF8`
@@ -293,8 +313,6 @@ class MongoSourceSpec:
     alias: str
     collection: str
     filter: ExprNode | None = None
-    projection: tuple[str, ...] | None = None
-    schema: tuple[ColumnSchema, ...] = field(default_factory=tuple)
     extra_fields_mode: ExtraFieldsMode = ExtraFieldsMode.IGNORE
     normalize_extended_json: bool = False
     batch_size: int = 2_000
@@ -305,6 +323,7 @@ class MongoSourceSpec:
             raise InvalidValue("MongoSourceSpec.batch_size must be between 1 and 50000")
         if self.limit is not None:
             validate_source_limit(self.limit)
+        self.require_declared_columns(self.collection)
 
     @property
     def kind(self) -> SourceKind:
@@ -317,8 +336,8 @@ class MongoSourceSpec:
         return () if self.filter is None else PredicateRefs((self.filter,)).params
 
 
-@dataclass(frozen=True)
-class DynamoDBSourceSpec:
+@dataclass(frozen=True, kw_only=True)
+class DynamoDBSourceSpec(ProjectedSourceSpec):
     """Normalized internal representation of a DynamoDB ETL source.
 
     Produced by :meth:`~loom.etl.declarative.source.FromDynamoDB._to_spec`.
@@ -330,8 +349,8 @@ class DynamoDBSourceSpec:
         table:             DynamoDB table name.
         filter:            Optional predicate built with the col()/params DSL,
                            pushed down as a ``FilterExpression``.
-        projection:        Tuple of attribute names to include (server-side
-                           ``ProjectionExpression``).
+        columns:           Attribute names sent as a ``ProjectionExpression``.
+                           Empty reads all attributes.
         schema:            Optional column schema — same contract as
                            :class:`~loom.etl.declarative.source.FromTable`.
                            Fields declared as :attr:`~loom.etl.schema.LoomDtype.UTF8`
@@ -347,14 +366,13 @@ class DynamoDBSourceSpec:
 
     Raises:
         InvalidValue: When ``batch_size`` is outside 1..10 000 or
-            ``total_segments`` is set outside 2..64.
+            ``total_segments`` is set outside 2..64, or a selected column is
+            missing from the declared schema.
     """
 
     alias: str
     table: str
     filter: ExprNode | None = None
-    projection: tuple[str, ...] | None = None
-    schema: tuple[ColumnSchema, ...] = field(default_factory=tuple)
     extra_fields_mode: ExtraFieldsMode = ExtraFieldsMode.IGNORE
     batch_size: int = 1_000
     limit: int | None = None
@@ -368,6 +386,7 @@ class DynamoDBSourceSpec:
             raise InvalidValue("DynamoDBSourceSpec.total_segments must be between 2 and 64")
         if self.limit is not None:
             validate_source_limit(self.limit)
+        self.require_declared_columns(self.table)
 
     @property
     def kind(self) -> SourceKind:

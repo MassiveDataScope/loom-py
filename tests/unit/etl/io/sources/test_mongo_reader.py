@@ -111,8 +111,13 @@ class TestHappyPath:
         assert df.shape == (2, 2)
         assert set(df.columns) == {"order_id", "status"}
 
-    def test_values_preserved(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
-        df = read_mongo(_ORDERS).collect()
+    @pytest.mark.parametrize(
+        "columns", [(), ("order_id", "status")], ids=["all-fields", "selected"]
+    )
+    def test_values_preserved(
+        self, read_mongo: Callable[..., pl.LazyFrame], columns: tuple[str, ...]
+    ) -> None:
+        df = read_mongo(_ORDERS, columns=columns).collect()
         assert df["order_id"].to_list() == ["o1", "o2"]
         assert df["status"].to_list() == ["active", "pending"]
 
@@ -151,12 +156,12 @@ class TestCallArgs:
                 id="filter",
             ),
             pytest.param(
-                {"projection": ("order_id", "status")},
+                {"columns": ("order_id", "status")},
                 "projection_used",
                 {"order_id": 1, "status": 1},
-                id="projection",
+                id="selected-columns",
             ),
-            pytest.param({"projection": None}, "projection_used", None, id="no-projection"),
+            pytest.param({"columns": ()}, "projection_used", None, id="all-columns"),
             pytest.param({"batch_size": 50}, "batch_size_used", 50, id="batch-size"),
         ],
     )
