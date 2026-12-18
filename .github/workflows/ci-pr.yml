@@ -84,10 +84,9 @@ jobs:
       - name: No new ty diagnostics
         run: uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src
 
-      # The accepted wrong-direction imports may shrink, never grow: a change that
-      # adds an import against the layers must fix it, not list it.
-      # In a merge queue the first parent may already hold earlier queued changes,
-      # so a queued group is compared with the base it lands on.
+      # The accepted wrong-direction imports may shrink, never grow. In a merge
+      # queue the first parent may already hold earlier queued changes, so a
+      # queued group is compared with the base it lands on.
       - name: The import debt does not grow
         if: ${{ github.event_name != 'push' }}
         env:
@@ -95,35 +94,13 @@ jobs:
         run: |
           set -euo pipefail
           base="${QUEUE_BASE:-HEAD^1}"
-          if [ -n "$QUEUE_BASE" ]; then
-            git fetch --quiet --depth=1 origin "$QUEUE_BASE"
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --quiet --depth=1 origin "$base"
           fi
           git show "$base:pyproject.toml" > "$RUNNER_TEMP/base-pyproject.toml"
-          uv run --no-project python - "$RUNNER_TEMP/base-pyproject.toml" pyproject.toml <<'EOF'
-          import sys
-          import tomllib
+          uv run --no-project python -m scripts.import_debt "$RUNNER_TEMP/base-pyproject.toml" pyproject.toml
 
-          def debt(path):
-              with open(path, "rb") as file:
-                  linter = tomllib.load(file).get("tool", {}).get("importlinter")
-              if linter is None:
-                  return None
-              return {
-                  (contract["name"], line)
-                  for contract in linter["contracts"]
-                  for line in contract.get("ignored_imports", [])
-              }
-
-          before, after = debt(sys.argv[1]), debt(sys.argv[2])
-          if before is None:
-              print("the base branch has no import contracts yet: this change records the first debt")
-              sys.exit(0)
-          for name, line in sorted(after - before):
-              print(f"::error file=pyproject.toml::new ignored import in '{name}': {line}")
-          sys.exit(1 if after - before else 0)
-          EOF
-
-      - name: ETL import direction
+      - name: loom.etl imports keep their contracts
         run: uv run --frozen poe arch
 
   # Static security analysis of the workflows themselves: template injection,
