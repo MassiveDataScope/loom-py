@@ -95,7 +95,7 @@ class DeltaRsMaintainer:
         """
         table = self._open(location)
         version = table.version()
-        if not _keeps_expired_log_cleanup(table):
+        if not _allows_expired_log_cleanup(table):
             _log.info(
                 EtlEvent.TABLE_LOG_CLEANUP_DISABLED,
                 extra={EtlKey.URI: location.uri, EtlKey.VERSION: version},
@@ -109,7 +109,7 @@ class DeltaRsMaintainer:
         return LogResult(version=version)
 
 
-def _keeps_expired_log_cleanup(table: DeltaTable) -> bool:
+def _allows_expired_log_cleanup(table: DeltaTable) -> bool:
     """Whether *table* lets expired log entries be deleted (the Delta default)."""
     setting = table.metadata().configuration.get("delta.enableExpiredLogCleanup", "true")
     return setting.strip().lower() != "false"

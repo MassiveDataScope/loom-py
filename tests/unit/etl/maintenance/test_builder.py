@@ -11,6 +11,7 @@ from loom.etl.maintenance._ops import (
     CheckpointSpec,
     CleanLogSpec,
     CompactSpec,
+    MaintenanceSpec,
     VacuumSpec,
     ZOrderSpec,
 )
@@ -198,3 +199,13 @@ class TestMaintainSchema:
 
     def test_repr(self) -> None:
         assert repr(MaintainSchema("raw")) == "MaintainSchema('raw')"
+
+
+class TestMaintenanceSpec:
+    def test_clean_log_before_checkpoint_raises_on_a_spec_built_directly(self) -> None:
+        with pytest.raises(InvalidValue, match=r"MaintenanceSpec\('raw.events'\): clean_log\(\)"):
+            MaintenanceSpec("raw.events", (CleanLogSpec(), CheckpointSpec()))
+
+    def test_compact_and_z_order_raise_on_a_spec_built_directly(self) -> None:
+        with pytest.raises(InvalidValue, match="mutually exclusive"):
+            MaintenanceSpec("raw.events", (CompactSpec(), ZOrderSpec(columns=["day"])))

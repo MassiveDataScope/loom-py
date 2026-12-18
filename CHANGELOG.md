@@ -1725,7 +1725,8 @@
   delta-rs checkpoints on its own only every `delta.checkpointInterval`
   commits, and deletes expired entries only when a commit lands, so a table
   nobody writes to any more kept its old log. `clean_log()` before
-  `checkpoint()` raises `InvalidValue`, and a table with
+  `checkpoint()` raises `InvalidValue`, and so does a `MaintenanceSpec` built
+  directly with that order or with both compact and Z-Order; a table with
   `delta.enableExpiredLogCleanup = false` keeps its log. The config-driven
   block takes `maintenance.checkpoint` and `maintenance.clean_log` and runs
   them last, in that order. Each logs `loom.etl.table_checkpointed`,

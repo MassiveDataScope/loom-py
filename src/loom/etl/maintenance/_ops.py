@@ -135,21 +135,29 @@ class MaintenanceSpec:
     Args:
         table_ref: Logical table reference (e.g. ``"raw.events"``).
         ops: Operations to execute against the table, in order.
+
+    Raises:
+        InvalidValue: The built-in ops among *ops* contradict each other; see
+            :meth:`DeclaredOps.check`.
     """
 
     table_ref: str
     ops: tuple[OpSpec, ...] = ()
 
+    def __post_init__(self) -> None:
+        DeclaredOps(self.ops).check(f"MaintenanceSpec({self.table_ref!r})")
+
 
 @dataclass(frozen=True)
 class DeclaredOps:
-    """The built-in ops a builder declared, in order, and the rules between them.
+    """The ops declared for a table, in order, and the rules between the built-in ones.
 
     Args:
-        ops: The declared ops, in the order they run.
+        ops: The declared ops, in the order they run; custom ops are allowed
+            and no rule applies to them.
     """
 
-    ops: tuple[BuiltInOp, ...]
+    ops: tuple[OpSpec, ...]
 
     def check(self, owner: str) -> None:
         """Reject a declaration whose ops contradict each other.
@@ -184,7 +192,7 @@ class DeclaredOps:
             if not prefixes or route.name.startswith(prefixes)
         ]
 
-    def _has(self, kind: type[BuiltInOp]) -> bool:
+    def _has(self, kind: type[OpSpec]) -> bool:
         return any(isinstance(op, kind) for op in self.ops)
 
     def _is_cleaned_before_checkpoint(self) -> bool:

@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.core.config import ConfigError
-from loom.core.errors import InvalidUse
+from loom.core.errors import InvalidUse, InvalidValue
 
 if TYPE_CHECKING:
     from loom.etl.maintenance._protocol import DeltaTableMaintainer, OpResult
@@ -165,11 +165,6 @@ class MaintenanceRunner:
             ZOrderSpec(columns=list(mc.z_order_by)) if mc.z_order_by else None
         )
 
-        if compact_spec is not None and z_order_spec is not None:
-            raise ConfigError(
-                "StorageConfig.maintenance: compact and z_order_by are mutually exclusive"
-            )
-
         checkpoint_spec = CheckpointSpec() if mc.checkpoint else None
         clean_log_spec = CleanLogSpec() if mc.clean_log else None
         declared: list[BuiltInOp | None] = [
@@ -179,8 +174,12 @@ class MaintenanceRunner:
             checkpoint_spec,
             clean_log_spec,
         ]
-        ops = tuple(op for op in declared if op is not None)
-        specs = DeclaredOps(ops).specs_for(self._config.tables, mc.schemas)
+        ops = DeclaredOps(tuple(op for op in declared if op is not None))
+        try:
+            ops.check("StorageConfig.maintenance")
+        except InvalidValue as exc:
+            raise ConfigError(str(exc)) from exc
+        specs = ops.specs_for(self._config.tables, mc.schemas)
         return MaintenanceReport(results=[self._run_one(spec) for spec in specs])
 
     def _resolve_specs(
