@@ -111,10 +111,15 @@ with SparkTestSession.start() as spark:
     result.assert_count(1)
 ```
 
-The runner applies each source's `where()`, `columns()`, declared schema and
-`parse_json()` in the same order as the production Spark reader. Seed raw rows
-with the columns used by those declarations. Use the logical table reference
-for a table seed and the step's source name for a file seed.
+The runner applies read declarations to table and file seeds in production
+order. Supply raw rows as stored before filtering, selection, casting and
+decoding. Seed JSON text for `parse_json()` columns and every column of the
+model or declared schema (or the `columns()` selection), plus any columns used
+only by `where()`. Only rows matching `where()` reach the step. ClickHouse and
+Mongo seeds bypass these transformations.
+
+Use the logical table reference for a table seed and the step's source name
+for a file seed.
 
 ## Compile-time stubs
 

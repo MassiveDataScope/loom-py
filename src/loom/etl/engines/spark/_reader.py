@@ -17,6 +17,7 @@ from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines.spark._declared_read import SparkDeclaredRead
 from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._schema import SparkPhysicalTable
+from loom.etl.engines.spark._sql import execute_sql
 from loom.etl.ports.contracts import SourceReader
 from loom.etl.storage._file_locator import FileLocator
 from loom.etl.storage._locator import StorageLocator
@@ -122,16 +123,4 @@ class SparkSourceReader(SourceReader):
         return self._spark.read.parquet(path)
 
 
-def execute_sql(frames: dict[str, DataFrame], query: str) -> DataFrame:
-    """Execute SQL query against temporary views created from Spark frames."""
-    first = next(iter(frames.values()), None)
-    if first is None:
-        raise InvalidValue("StepSQL requires at least one source frame.")
-
-    isolated = first.sparkSession.newSession()
-    for name, frame in frames.items():
-        isolated.createDataFrame(frame.rdd, frame.schema).createOrReplaceTempView(name)
-    return isolated.sql(query)
-
-
-__all__ = ["SparkSourceReader", "execute_sql"]
+__all__ = ["SparkSourceReader"]
