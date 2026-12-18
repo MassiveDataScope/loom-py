@@ -98,7 +98,9 @@ class TestRunnerBasicRun:
         assert list(result.op_results) == ["vacuum", "checkpoint", "clean_log"]
         assert result.checkpoint == LogResult(version=7)
         assert result.clean_log == LogResult(version=7)
-        assert stub_maintainer.checkpoint_calls == stub_maintainer.clean_log_calls
+        (location,) = stub_maintainer.checkpoint_calls
+        assert location.uri.endswith("/raw/events")
+        assert stub_maintainer.clean_log_calls == [location]
 
     def test_schema_expand(
         self, stub_maintainer: StubMaintainer, routed_config: StorageConfig
@@ -140,6 +142,21 @@ class TestRunnerErrorIsolation:
             ("raw.events", False),
             ("raw.snapshots", True),
         ]
+
+    def test_a_failed_checkpoint_is_the_table_error_and_skips_clean_log(
+        self, stub_maintainer: StubMaintainer, routed_config: StorageConfig, tmp_path: object
+    ) -> None:
+        stub_maintainer.raise_on = {str(tmp_path) + "/raw/events"}
+
+        class Step(MaintenanceStep[None]):
+            operations = [MaintainTable("raw.events").checkpoint().clean_log()]
+
+        (result,) = MaintenanceRunner(stub_maintainer, routed_config).run(Step).results
+
+        assert isinstance(result.error, RuntimeError)
+        assert "stub error on checkpoint" in str(result.error)
+        assert len(stub_maintainer.checkpoint_calls) == 1
+        assert stub_maintainer.clean_log_calls == []
 
     def test_raise_if_errors_raises_maintenance_error(
         self, stub_maintainer: StubMaintainer, routed_config: StorageConfig, tmp_path: object

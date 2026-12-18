@@ -668,16 +668,21 @@ vacuum would delete.
 
 Every commit adds a JSON entry to the table's `_delta_log`, and vacuum,
 compaction and Z-Order commit too. delta-rs writes a checkpoint on its own only
-every 100 commits, and readers replay every JSON entry since the last one.
-`checkpoint()` writes one at the current version, so a table maintained every
-night starts the day with no entries to replay.
+every `delta.checkpointInterval` commits (100 by default), and readers replay
+every JSON entry since the last one. `checkpoint()` writes one at the current
+version, so a table maintained every night starts the day with no entries to
+replay.
 
-The log is never pruned by a checkpoint alone. `clean_log()` deletes the
-entries, JSON commits and older checkpoints, older than the table's
-`delta.logRetentionDuration` (30 days by default), and only those a checkpoint
-covers. Declare it after `checkpoint()`; on its own it deletes nothing newer
-than the last checkpoint. Time travel to a version whose entries were deleted
-is no longer possible.
+After each commit, delta-rs also deletes the entries older than the table's
+`delta.logRetentionDuration` (30 days by default) that the last checkpoint
+covers, JSON commits and older checkpoints alike. A table nobody writes to any
+more never gets that commit, so its log stays as it is. `clean_log()` deletes
+those entries during maintenance, without waiting for a write. Declaring it
+before `checkpoint()` raises `InvalidValue`; on its own it deletes nothing newer
+than the last checkpoint. A table with `delta.enableExpiredLogCleanup = false`
+keeps its log: `clean_log()` skips it and logs
+`loom.etl.table_log_cleanup_disabled`. Time travel to a version whose entries
+were deleted is no longer possible.
 
 The config-driven block runs them last, in that order:
 
@@ -696,9 +701,11 @@ maintenance:
 An operation is any class implementing `OpSpec`: a `name` class variable, which
 keys its result in `TableMaintenanceResult.op_results`, and
 `execute(maintainer, location)`, which receives the table's `PathLocation` and returns a `VacuumResult`, an
-`OptimizeResult` or a `LogResult` (or a subclass). Each `OperationDeclaration` resolves to one
+`OptimizeResult` or a `LogResult`, or a subclass of one that carries what the op
+reports (`OpResult`). Each `OperationDeclaration` resolves to one
 `MaintenanceSpec(table_ref, ops)` per table, so a declaration that wraps
-another and appends the op to every spec runs it after the declared ones:
+another and appends the op to every spec runs it after the declared ones,
+`clean_log()` included: a new log retention applies from the next run.
 
 ```python
 from dataclasses import dataclass, replace
@@ -717,15 +724,21 @@ from loom.etl.maintenance import (
 from loom.etl.storage import PathLocation, StorageConfig
 
 
+@dataclass
+class RetentionResult(LogResult):
+    retention: str = ""
+
+
 @dataclass(frozen=True)
 class LogRetentionSpec:
     name: ClassVar[str] = "log_retention"
+    retention: str = "interval 7 days"
 
-    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> LogResult:
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> RetentionResult:
         options = location.driver_storage_options()
         table = DeltaTable(location.uri, storage_options=options)
-        table.alter.set_table_properties({"delta.logRetentionDuration": "interval 7 days"})
-        return LogResult(version=table.version())
+        table.alter.set_table_properties({"delta.logRetentionDuration": self.retention})
+        return RetentionResult(version=table.version(), retention=self.retention)
 
 
 class WithLogRetention:

@@ -87,12 +87,29 @@ class DeltaRsMaintainer:
         return LogResult(version=version)
 
     def clean_log(self, location: PathLocation) -> LogResult:
-        """Delete the expired log entries of the Delta table at *location*."""
+        """Delete the expired log entries of the Delta table at *location*.
+
+        A table with ``delta.enableExpiredLogCleanup = false`` is left alone:
+        delta-rs honours that property when it cleans after a commit, but not
+        in ``cleanup_metadata``.
+        """
         table = self._open(location)
-        table.cleanup_metadata()
         version = table.version()
+        if not _keeps_expired_log_cleanup(table):
+            _log.info(
+                EtlEvent.TABLE_LOG_CLEANUP_DISABLED,
+                extra={EtlKey.URI: location.uri, EtlKey.VERSION: version},
+            )
+            return LogResult(version=version)
+        table.cleanup_metadata()
         _log.info(
             EtlEvent.TABLE_LOG_CLEANED,
             extra={EtlKey.URI: location.uri, EtlKey.VERSION: version},
         )
         return LogResult(version=version)
+
+
+def _keeps_expired_log_cleanup(table: DeltaTable) -> bool:
+    """Whether *table* lets expired log entries be deleted (the Delta default)."""
+    setting = table.metadata().configuration.get("delta.enableExpiredLogCleanup", "true")
+    return setting.strip().lower() != "false"

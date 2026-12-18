@@ -56,10 +56,14 @@ class StubMaintainer:
 
     def checkpoint(self, location: PathLocation) -> LogResult:
         self.checkpoint_calls.append(location)
+        if location.uri in self.raise_on:
+            raise RuntimeError(f"stub error on checkpoint uri={location.uri}")
         return LogResult(version=7)
 
     def clean_log(self, location: PathLocation) -> LogResult:
         self.clean_log_calls.append(location)
+        if location.uri in self.raise_on:
+            raise RuntimeError(f"stub error on clean_log uri={location.uri}")
         return LogResult(version=7)
 
 

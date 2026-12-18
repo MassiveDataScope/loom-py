@@ -1722,14 +1722,17 @@
   `checkpoint()`, which writes a checkpoint of the table's log at its current
   version, and `clean_log()`, which deletes the log entries older than
   `delta.logRetentionDuration` (30 days by default) that a checkpoint covers.
-  delta-rs checkpoints on its own only every 100 commits and a checkpoint
-  never prunes the log, so a table maintained every night kept every JSON
-  commit and every checkpoint for good. The config-driven block takes
-  `maintenance.checkpoint` and `maintenance.clean_log` and runs them last, in
-  that order. Each logs `loom.etl.table_checkpointed` or
-  `loom.etl.table_log_cleaned` with the table's URI and version.
-  `CheckpointSpec`, `CleanLogSpec` and `LogResult` are exported from
-  `loom.etl.maintenance`.
+  delta-rs checkpoints on its own only every `delta.checkpointInterval`
+  commits, and deletes expired entries only when a commit lands, so a table
+  nobody writes to any more kept its old log. `clean_log()` before
+  `checkpoint()` raises `InvalidValue`, and a table with
+  `delta.enableExpiredLogCleanup = false` keeps its log. The config-driven
+  block takes `maintenance.checkpoint` and `maintenance.clean_log` and runs
+  them last, in that order. Each logs `loom.etl.table_checkpointed`,
+  `loom.etl.table_log_cleaned` or `loom.etl.table_log_cleanup_disabled` with
+  the table's URI and version. `CheckpointSpec`, `CleanLogSpec`, `LogResult`
+  and `OpResult` are exported from `loom.etl.maintenance`, and `LogResult`
+  from `loom.etl` too.
 
 - **repository:** `create_many(on_conflict=OnConflict.IGNORE_BUSINESS_KEY)`
   inserts each row unless a row with the same `__business_key__` is stored or

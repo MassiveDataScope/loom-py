@@ -51,6 +51,10 @@ class OptimizeResult:
 class LogResult:
     """Result of a transaction-log operation: a checkpoint or a log cleanup.
 
+    Neither operation commits, so ``version`` is the version the table was
+    at, not a new one. A log cleanup does not report how many entries it
+    deleted, nor whether it deleted any.
+
     Args:
         version: Table version the operation ran at.
     """
@@ -158,6 +162,7 @@ class DeltaTableMaintainer(Protocol):
         """Delete the log entries older than ``delta.logRetentionDuration``.
 
         Only entries a checkpoint already covers are deleted, so run it after
-        :meth:`checkpoint`.
+        :meth:`checkpoint`. A table with ``delta.enableExpiredLogCleanup =
+        false`` keeps its log: the call deletes nothing.
         """
         ...

@@ -63,24 +63,31 @@ An operation is any class implementing :class:`OpSpec`: a ``name`` class
 variable, which keys its result in :attr:`TableMaintenanceResult.op_results`,
 and an ``execute(maintainer, location)`` method, which receives the table's
 :class:`~loom.etl.storage.PathLocation` and returns a :class:`VacuumResult`,
-an :class:`OptimizeResult` or a :class:`LogResult` (or a subclass). To run
-it, wrap a declaration in an :class:`OperationDeclaration` whose ``resolve``
-appends the op to each :class:`MaintenanceSpec`::
+an :class:`OptimizeResult` or a :class:`LogResult`, or a subclass of one
+that carries what the op reports (:data:`OpResult`). To run it, wrap a
+declaration in an :class:`OperationDeclaration` whose ``resolve`` appends the
+op to each :class:`MaintenanceSpec`; appended last, it runs after any
+``clean_log()``, so a new log retention applies from the next run::
 
     from dataclasses import dataclass, replace
     from typing import ClassVar
 
     from deltalake import DeltaTable
 
+    @dataclass
+    class RetentionResult(LogResult):
+        retention: str = ""
+
     @dataclass(frozen=True)
     class LogRetentionSpec:
         name: ClassVar[str] = "log_retention"
+        retention: str = "interval 7 days"
 
-        def execute(self, maintainer, location) -> LogResult:
+        def execute(self, maintainer, location) -> RetentionResult:
             options = location.driver_storage_options()
             table = DeltaTable(location.uri, storage_options=options)
-            table.alter.set_table_properties({"delta.logRetentionDuration": "interval 7 days"})
-            return LogResult(version=table.version())
+            table.alter.set_table_properties({"delta.logRetentionDuration": self.retention})
+            return RetentionResult(version=table.version(), retention=self.retention)
 
     class WithLogRetention:
         def __init__(self, inner: OperationDeclaration) -> None:
@@ -110,6 +117,7 @@ from loom.etl.maintenance._protocol import (
     DeltaTableMaintainer,
     LogResult,
     OperationDeclaration,
+    OpResult,
     OpSpec,
     OptimizeResult,
     TableMaintenanceResult,
@@ -128,6 +136,7 @@ __all__ = [
     "VacuumResult",
     "OptimizeResult",
     "LogResult",
+    "OpResult",
     "TableMaintenanceResult",
     "DeltaTableMaintainer",
     "OperationDeclaration",

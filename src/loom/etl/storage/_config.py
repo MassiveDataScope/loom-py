@@ -366,11 +366,13 @@ class MaintenanceConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=Tru
             Mutually exclusive with ``z_order_by``.
         z_order_by: Columns to Z-Order by.  Empty tuple skips Z-Order.
             Mutually exclusive with ``compact``.
-        checkpoint: When ``True``, write a checkpoint of each table's log
-            after the other ops.
+        checkpoint: When ``True``, write a Delta log checkpoint of each table
+            after the other ops; unrelated to :attr:`StorageConfig.checkpoint_root`,
+            where ETL runs keep their intermediate results.
         clean_log: When ``True``, delete the log entries older than the
             table's ``delta.logRetentionDuration`` (30 days by default) last.
-            Only entries a checkpoint covers are deleted.
+            Only entries a checkpoint covers are deleted, and a table with
+            ``delta.enableExpiredLogCleanup = false`` keeps its log.
     """
 
     schemas: tuple[str, ...] = ()

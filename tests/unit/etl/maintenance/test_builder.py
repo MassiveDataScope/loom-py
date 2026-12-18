@@ -77,6 +77,17 @@ class TestMaintainTable:
 
         assert spec.ops == (VacuumSpec(), CompactSpec(), CheckpointSpec(), CleanLogSpec())
 
+    def test_clean_log_before_checkpoint_raises(self) -> None:
+        builder = MaintainTable("raw.events").clean_log().checkpoint()
+
+        with pytest.raises(InvalidValue, match=r"MaintainTable\('raw.events'\): clean_log\(\)"):
+            builder._to_spec()
+
+    def test_clean_log_without_checkpoint_relies_on_an_earlier_one(self) -> None:
+        spec = MaintainTable("raw.events").vacuum().clean_log()._to_spec()
+
+        assert spec.ops == (VacuumSpec(), CleanLogSpec())
+
     def test_table_ref_preserved(self) -> None:
         spec = MaintainTable("staging.events").vacuum()._to_spec()
         assert spec.table_ref == "staging.events"
@@ -174,6 +185,15 @@ class TestMaintainSchema:
         )
         builder = MaintainSchema("raw").compact().z_order_by(["date"])
         with pytest.raises(InvalidValue, match="mutually exclusive"):
+            builder._expand(config)
+
+    def test_clean_log_before_checkpoint_raises_even_with_no_matching_table(self) -> None:
+        config = StorageConfig(
+            defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn("/lake/"))),
+        )
+        builder = MaintainSchema("raw").clean_log().checkpoint()
+
+        with pytest.raises(InvalidValue, match=r"MaintainSchema\('raw'\): clean_log\(\)"):
             builder._expand(config)
 
     def test_repr(self) -> None:

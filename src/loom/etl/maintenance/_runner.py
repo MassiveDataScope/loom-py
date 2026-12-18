@@ -17,13 +17,13 @@ if TYPE_CHECKING:
 
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.maintenance._builder import _expand_for_schemas
 from loom.etl.maintenance._errors import MaintenanceError
 from loom.etl.maintenance._ops import (
     BuiltInOp,
     CheckpointSpec,
     CleanLogSpec,
     CompactSpec,
+    DeclaredOps,
     MaintenanceSpec,
     VacuumSpec,
     ZOrderSpec,
@@ -180,7 +180,7 @@ class MaintenanceRunner:
             clean_log_spec,
         ]
         ops = tuple(op for op in declared if op is not None)
-        specs = _expand_for_schemas(self._config.tables, mc.schemas, ops)
+        specs = DeclaredOps(ops).specs_for(self._config.tables, mc.schemas)
         return MaintenanceReport(results=[self._run_one(spec) for spec in specs])
 
     def _resolve_specs(
