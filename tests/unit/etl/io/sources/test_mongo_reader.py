@@ -24,11 +24,11 @@ from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.io.sources._mongo_batch import (
-    BatchFieldTypes,
     DocumentReadSchema,
     MongoBatchProcessor,
     _pre_serialize_value,
     _safe_dumps,
+    _serialize_fields,
     _SchemaPlan,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
@@ -734,19 +734,25 @@ class TestNestedHeterogeneousTypes:
         assert df["tags"].dtype == pl.List(pl.String)
         assert df["ad"].dtype == pl.String
 
-    def test_warning_emitted_for_nested_conflict(
+    def test_root_conflict_is_reported_before_nested_conflict(
         self,
         caplog: pytest.LogCaptureFixture,
         read_mongo: Callable[..., pl.LazyFrame],
-        drifted_columns: Callable[[SchemaDrift], list[str]],
     ) -> None:
         docs = [
-            {"id": 1, "ad": {"leads": [{"origin": {"channel": "search"}}]}},
-            {"id": 2, "ad": {"leads": [{"origin": "direct"}]}},
+            {"id": 1, "km": 1, "ad": {"leads": [{"origin": {"channel": "search"}}]}},
+            {"id": 2, "km": "x", "ad": {"leads": [{"origin": "direct"}]}},
         ]
         with caplog.at_level(logging.WARNING):
             read_mongo(docs)
-        assert "ad" in drifted_columns(SchemaDrift.NESTED_TYPES_CONFLICTED)
+        drifts = [
+            (fields[EtlKey.DRIFT], fields[EtlKey.COLUMNS])
+            for fields in CapturedLog(caplog).named(EtlEvent.SOURCE_SCHEMA_DRIFTED)
+        ]
+        assert drifts[:2] == [
+            (SchemaDrift.TYPES_CONFLICTED, ["km"]),
+            (SchemaDrift.NESTED_TYPES_CONFLICTED, ["ad"]),
+        ]
 
     def test_non_conflicting_nested_dict_stays_as_struct(
         self, read_mongo: Callable[..., pl.LazyFrame]
@@ -1168,7 +1174,7 @@ class TestSafeDumpsDegradation:
         circular["self"] = circular
         bad = {"payload": circular}
         batch = [good, bad]
-        BatchFieldTypes(batch).serialize({"payload"})
+        _serialize_fields(batch, {"payload"})
         assert batch[0]["payload"] == '{"a": 1}'
         assert batch[1]["payload"] is None
 
