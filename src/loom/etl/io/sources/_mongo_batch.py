@@ -17,10 +17,12 @@ import polars as pl
 from polars.datatypes import DataTypeClass
 
 from loom.core.errors import InvalidValue
-from loom.etl.declarative.source._specs import ExtraFieldsMode
+from loom.etl.declarative.source._specs import DynamoDBSourceSpec, ExtraFieldsMode, MongoSourceSpec
+from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.io.sources._mongo_bson import _is_bson_type, deep_normalize_for_json
 from loom.etl.io.sources._serialization import _record_serialization_failure
+from loom.etl.schema._schema import LoomDtype
 
 _log = logging.getLogger(__name__)
 
@@ -570,62 +572,77 @@ def align_to_schema(
     return df.select(list(schema.keys()))
 
 
-def apply_declared_schema(
-    df: pl.DataFrame,
-    declared: dict[str, pl.DataType],
-    mode: ExtraFieldsMode,
-    schema_name: str,
-) -> pl.DataFrame:
-    """Add missing declared columns and dispatch extra columns per extra_fields_mode.
+@dataclass(frozen=True, slots=True)
+class DocumentReadSchema:
+    """Shape batches and register columns for a declared document read."""
 
-    Args:
-        df:           Batch frame to reshape.
-        declared:     User-declared schema (column → dtype).
-        mode:         How undeclared fields are handled.
-        schema_name:  Collection or table name used in messages.
+    dtypes: dict[str, pl.DataType]
+    string_fields: frozenset[str]
+    mode: ExtraFieldsMode
+    table: str
 
-    Raises:
-        InvalidValue: When *mode* is :attr:`ExtraFieldsMode.ERROR` and undeclared fields
-            are present.
-    """
-    missing = [
-        pl.lit(None, dtype=dtype).alias(name)
-        for name, dtype in declared.items()
-        if name not in df.columns
-    ]
-    if missing:
-        df = df.with_columns(missing)
+    @classmethod
+    def from_spec(cls, spec: MongoSourceSpec | DynamoDBSourceSpec) -> DocumentReadSchema | None:
+        """Resolve the source declaration, returning None for a schemaless read."""
+        if not spec.schema:
+            return None
+        return cls(
+            dtypes={col.name: frame_type_to_polars(col.dtype) for col in spec.schema},
+            string_fields=frozenset(col.name for col in spec.schema if col.dtype == LoomDtype.UTF8),
+            mode=spec.extra_fields_mode,
+            table=spec.collection if isinstance(spec, MongoSourceSpec) else spec.table,
+        )
 
-    extra_cols = [c for c in df.columns if c not in declared]
-    if extra_cols:
-        if mode == ExtraFieldsMode.ERROR:
-            raise InvalidValue(
-                f"{schema_name}: documents contain fields not declared in the schema. "
-                "Use on_extra_fields('ignore'), ('warn'), or ('capture') to suppress."
-            )
-        if mode == ExtraFieldsMode.WARN:
-            _log.warning(
-                EtlEvent.SOURCE_SCHEMA_DRIFTED,
-                extra={
-                    EtlKey.TABLE: schema_name,
-                    EtlKey.COLUMNS: extra_cols,
-                    EtlKey.DRIFT: SchemaDrift.UNDECLARED_FIELDS_DROPPED,
-                },
-            )
-        if mode == ExtraFieldsMode.CAPTURE:
-            extra_struct = pl.struct([df[c] for c in extra_cols])
-            extra_series = extra_struct.map_elements(_safe_dumps, return_dtype=pl.String).alias(
-                "_extra"
-            )
-            df = df.drop(extra_cols).with_columns(extra_series)
-        else:
-            df = df.drop(extra_cols)
+    @property
+    def registered(self) -> dict[str, pl.DataType]:
+        """Return the schema registered with the scan plugin."""
+        schema = dict(self.dtypes)
+        if self.mode == ExtraFieldsMode.CAPTURE:
+            schema["_extra"] = pl.String()
+        return schema
 
-    if mode == ExtraFieldsMode.CAPTURE and "_extra" not in df.columns:
-        df = df.with_columns(pl.lit(None, pl.String()).alias("_extra"))
+    def apply(self, df: pl.DataFrame) -> pl.DataFrame:
+        """Pad missing declared fields, handle extras, and restore column order."""
+        missing = [
+            pl.lit(None, dtype=dtype).alias(name)
+            for name, dtype in self.dtypes.items()
+            if name not in df.columns
+        ]
+        if missing:
+            df = df.with_columns(missing)
 
-    output_cols = list(declared.keys()) + (["_extra"] if mode == ExtraFieldsMode.CAPTURE else [])
-    return df if df.columns == output_cols else df.select(output_cols)
+        extra_cols = [c for c in df.columns if c not in self.dtypes]
+        if extra_cols:
+            if self.mode == ExtraFieldsMode.ERROR:
+                raise InvalidValue(
+                    f"{self.table}: documents contain fields not declared in the schema. "
+                    "Use on_extra_fields('ignore'), ('warn'), or ('capture') to suppress."
+                )
+            if self.mode == ExtraFieldsMode.WARN:
+                _log.warning(
+                    EtlEvent.SOURCE_SCHEMA_DRIFTED,
+                    extra={
+                        EtlKey.TABLE: self.table,
+                        EtlKey.COLUMNS: extra_cols,
+                        EtlKey.DRIFT: SchemaDrift.UNDECLARED_FIELDS_DROPPED,
+                    },
+                )
+            if self.mode == ExtraFieldsMode.CAPTURE:
+                extra_struct = pl.struct([df[c] for c in extra_cols])
+                extra_series = extra_struct.map_elements(_safe_dumps, return_dtype=pl.String).alias(
+                    "_extra"
+                )
+                df = df.drop(extra_cols).with_columns(extra_series)
+            else:
+                df = df.drop(extra_cols)
+
+        if self.mode == ExtraFieldsMode.CAPTURE and "_extra" not in df.columns:
+            df = df.with_columns(pl.lit(None, pl.String()).alias("_extra"))
+
+        output_cols = list(self.dtypes.keys()) + (
+            ["_extra"] if self.mode == ExtraFieldsMode.CAPTURE else []
+        )
+        return df if df.columns == output_cols else df.select(output_cols)
 
 
 class _FieldDrift:
@@ -844,7 +861,7 @@ class MongoBatchProcessor:
 
 
 __all__ = [
+    "DocumentReadSchema",
     "MongoBatchProcessor",
     "align_to_schema",
-    "apply_declared_schema",
 ]

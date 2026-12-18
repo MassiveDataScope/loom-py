@@ -19,11 +19,12 @@ from bson import ObjectId
 from bson.decimal128 import Decimal128
 
 from loom.etl.declarative.expr import col
-from loom.etl.declarative.source._specs import MongoSourceSpec
+from loom.etl.declarative.source._specs import ExtraFieldsMode, MongoSourceSpec
 from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.io.sources._mongo_batch import (
+    DocumentReadSchema,
     MongoBatchProcessor,
     _SchemaPlan,
 )
@@ -1448,6 +1449,10 @@ class TestStableBatchSchema:
     the fix is applied.
     """
 
+    def test_capture_registers_extra_as_string(self) -> None:
+        schema = make(DocumentReadSchema, dtypes={"id": pl.Int64()}, mode=ExtraFieldsMode.CAPTURE)
+        assert schema.registered == {"id": pl.Int64(), "_extra": pl.String()}
+
     # ------------------------------------------------------------------
     # T1 — apply_declared_schema: different field presence → stable order
     # ------------------------------------------------------------------
@@ -1455,8 +1460,6 @@ class TestStableBatchSchema:
     def test_apply_declared_schema_different_field_presence_stable_column_order(self) -> None:
         """Two sparse batches with the same declared schema must produce identical
         column order so pl.concat (vstack) succeeds."""
-        from loom.etl.io.sources._mongo_batch import apply_declared_schema
-
         declared: dict[str, pl.DataType] = {
             "brand": pl.String(),
             "name": pl.String(),
@@ -1466,8 +1469,9 @@ class TestStableBatchSchema:
         batch1 = pl.DataFrame([{"brand": "X", "name": "Y"}])
         batch2 = pl.DataFrame([{"info": "Z", "name": "B"}])
 
-        f1 = apply_declared_schema(batch1, declared, "ignore", "test_schema")
-        f2 = apply_declared_schema(batch2, declared, "ignore", "test_schema")
+        schema = make(DocumentReadSchema, dtypes=declared, mode=ExtraFieldsMode.IGNORE)
+        f1 = schema.apply(batch1)
+        f2 = schema.apply(batch2)
 
         expected_columns = ["brand", "name", "info"]
         assert f1.columns == expected_columns, (
@@ -1494,8 +1498,6 @@ class TestStableBatchSchema:
         empty so the function returns early *without* a final select reorder.
         Result is ['name', 'info', 'brand'] instead of ['brand', 'name', 'info'].
         """
-        from loom.etl.io.sources._mongo_batch import apply_declared_schema
-
         # Declared order: brand, name, info
         declared: dict[str, pl.DataType] = {
             "brand": pl.String(),
@@ -1508,7 +1510,8 @@ class TestStableBatchSchema:
         # No extra_cols → early return → WRONG ORDER (bug)
         df = pl.DataFrame([{"name": "Y", "info": "Z"}])
 
-        result = apply_declared_schema(df, declared, "ignore", "test_schema")
+        schema = make(DocumentReadSchema, dtypes=declared, mode=ExtraFieldsMode.IGNORE)
+        result = schema.apply(df)
 
         expected_columns = ["brand", "name", "info"]
         assert result.columns == expected_columns, (
@@ -1523,8 +1526,6 @@ class TestStableBatchSchema:
     def test_apply_declared_schema_capture_mode_always_has_extra_column(self) -> None:
         """In capture mode both batches (one with extras, one without) must have
         an _extra column so pl.concat does not raise a ShapeError."""
-        from loom.etl.io.sources._mongo_batch import apply_declared_schema
-
         declared: dict[str, pl.DataType] = {"name": pl.String()}
 
         # batch1 has an undeclared field
@@ -1532,8 +1533,9 @@ class TestStableBatchSchema:
         # batch2 has no undeclared field
         batch2 = pl.DataFrame([{"name": "B"}])
 
-        f1 = apply_declared_schema(batch1, declared, "capture", "test_schema")
-        f2 = apply_declared_schema(batch2, declared, "capture", "test_schema")
+        schema = make(DocumentReadSchema, dtypes=declared, mode=ExtraFieldsMode.CAPTURE)
+        f1 = schema.apply(batch1)
+        f2 = schema.apply(batch2)
 
         assert "_extra" in f1.columns, "f1 (with extra fields) must contain _extra"
         assert "_extra" in f2.columns, "f2 (no extra fields) must also contain _extra"
@@ -1552,8 +1554,6 @@ class TestStableBatchSchema:
         Buggy path: df.drop(extra_cols) does not reorder; columns remain in the
         original batch order rather than the declared schema order.
         """
-        from loom.etl.io.sources._mongo_batch import apply_declared_schema
-
         # Declared order: brand, name, info
         declared: dict[str, pl.DataType] = {
             "brand": pl.String(),
@@ -1565,7 +1565,8 @@ class TestStableBatchSchema:
         # After drop('extra'), order would be ['info', 'name', 'brand'] — wrong
         batch = pl.DataFrame([{"info": "Z", "name": "B", "brand": "X", "extra": "drop_me"}])
 
-        result = apply_declared_schema(batch, declared, "warn", "test_schema")
+        schema = make(DocumentReadSchema, dtypes=declared, mode=ExtraFieldsMode.WARN)
+        result = schema.apply(batch)
 
         expected_columns = ["brand", "name", "info"]
         assert result.columns == expected_columns, (
@@ -1591,8 +1592,6 @@ class TestStableBatchSchema:
         batch's original column order for declared cols rather than reordering to
         the declared schema key order.
         """
-        from loom.etl.io.sources._mongo_batch import apply_declared_schema
-
         # Declared order: brand, name, info
         declared: dict[str, pl.DataType] = {
             "brand": pl.String(),
@@ -1606,7 +1605,8 @@ class TestStableBatchSchema:
         # declared cols are ['info', 'name', 'brand'] — wrong order
         batch = pl.DataFrame([{"info": "Z", "name": "B", "extra": "x"}])
 
-        result = apply_declared_schema(batch, declared, "capture", "test_schema")
+        schema = make(DocumentReadSchema, dtypes=declared, mode=ExtraFieldsMode.CAPTURE)
+        result = schema.apply(batch)
 
         # _extra must be present
         assert "_extra" in result.columns, f"_extra missing from {result.columns!r}"
