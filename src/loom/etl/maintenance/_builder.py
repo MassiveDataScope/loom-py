@@ -11,15 +11,21 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from loom.core.errors import InvalidValue
-from loom.etl.maintenance._ops import CompactSpec, MaintenanceSpec, VacuumSpec, ZOrderSpec
+from loom.etl.maintenance._ops import (
+    BuiltInOp,
+    CheckpointSpec,
+    CleanLogSpec,
+    CompactSpec,
+    MaintenanceSpec,
+    VacuumSpec,
+    ZOrderSpec,
+)
 
 if TYPE_CHECKING:
     from loom.etl.storage._config import StorageConfig, TableRoute
 
 
-def _assert_no_conflicting_ops(
-    ops: list[VacuumSpec | CompactSpec | ZOrderSpec], owner: str
-) -> None:
+def _assert_no_conflicting_ops(ops: list[BuiltInOp], owner: str) -> None:
     """Raise TypeError when both compact and z_order ops are declared."""
     has_compact = any(isinstance(op, CompactSpec) for op in ops)
     has_z_order = any(isinstance(op, ZOrderSpec) for op in ops)
@@ -30,7 +36,7 @@ def _assert_no_conflicting_ops(
 def _expand_for_schemas(
     routes: Iterable[TableRoute],
     schemas: Iterable[str],
-    ops: tuple[VacuumSpec | CompactSpec | ZOrderSpec, ...],
+    ops: tuple[BuiltInOp, ...],
 ) -> list[MaintenanceSpec]:
     """Build one MaintenanceSpec per route whose name matches any schema prefix.
 
@@ -54,6 +60,8 @@ class MaintainTable:
         MaintainTable("raw.events")
             .vacuum(retention_hours=168, dry_run=False)
             .compact()
+            .checkpoint()
+            .clean_log()
 
     Args:
         table_ref: Logical table reference (e.g. ``"raw.events"``).
@@ -63,7 +71,7 @@ class MaintainTable:
         if not table_ref.strip():
             raise InvalidValue("MaintainTable: table_ref must be a non-empty string")
         self._table_ref = table_ref
-        self._ops: list[VacuumSpec | CompactSpec | ZOrderSpec] = []
+        self._ops: list[BuiltInOp] = []
 
     def vacuum(
         self,
@@ -115,6 +123,24 @@ class MaintainTable:
         self._ops.append(ZOrderSpec(columns=list(columns), target_size=target_size))
         return self
 
+    def checkpoint(self) -> MaintainTable:
+        """Schedule a checkpoint of the table's log.
+
+        Declare it after the ops that commit (vacuum, compact, Z-Order), so
+        the checkpoint covers them.
+        """
+        self._ops.append(CheckpointSpec())
+        return self
+
+    def clean_log(self) -> MaintainTable:
+        """Schedule deleting the log entries older than ``delta.logRetentionDuration``.
+
+        Declare it after :meth:`checkpoint`: only entries a checkpoint covers
+        are deleted.
+        """
+        self._ops.append(CleanLogSpec())
+        return self
+
     def _to_spec(self) -> MaintenanceSpec:
         """Compile to an immutable :class:`MaintenanceSpec`."""
         _assert_no_conflicting_ops(self._ops, f"MaintainTable({self._table_ref!r})")
@@ -138,7 +164,7 @@ class MaintainSchema:
 
     Example::
 
-        MaintainSchema("raw").vacuum(retention_hours=168, dry_run=False).compact()
+        MaintainSchema("raw").vacuum(retention_hours=168, dry_run=False).compact().checkpoint()
 
     Args:
         schema_prefix: Schema prefix to match (e.g. ``"raw"`` matches
@@ -149,7 +175,7 @@ class MaintainSchema:
         if not schema_prefix.strip():
             raise InvalidValue("MaintainSchema: schema_prefix must be a non-empty string")
         self._schema_prefix = schema_prefix.strip()
-        self._ops: list[VacuumSpec | CompactSpec | ZOrderSpec] = []
+        self._ops: list[BuiltInOp] = []
 
     def vacuum(
         self,
@@ -187,6 +213,25 @@ class MaintainSchema:
                 f"MaintainSchema({self._schema_prefix!r}): z_order_by requires at least one column"
             )
         self._ops.append(ZOrderSpec(columns=list(columns), target_size=target_size))
+        return self
+
+    def checkpoint(self) -> MaintainSchema:
+        """Schedule a checkpoint of the table's log for all discovered tables.
+
+        Declare it after the ops that commit (vacuum, compact, Z-Order), so
+        the checkpoint covers them.
+        """
+        self._ops.append(CheckpointSpec())
+        return self
+
+    def clean_log(self) -> MaintainSchema:
+        """Schedule deleting old log entries for all discovered tables.
+
+        An entry is old when it is older than ``delta.logRetentionDuration``.
+        Declare it after :meth:`checkpoint`: only entries a checkpoint covers
+        are deleted.
+        """
+        self._ops.append(CleanLogSpec())
         return self
 
     def _expand(self, config: StorageConfig) -> list[MaintenanceSpec]:

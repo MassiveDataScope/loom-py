@@ -85,6 +85,8 @@ class EtlEvent(LogEvent):
     TABLE_VACUUMED = "loom.etl.table_vacuumed"
     TABLE_COMPACTED = "loom.etl.table_compacted"
     TABLE_Z_ORDERED = "loom.etl.table_z_ordered"
+    TABLE_CHECKPOINTED = "loom.etl.table_checkpointed"
+    TABLE_LOG_CLEANED = "loom.etl.table_log_cleaned"
 
 
 class EtlKey(LogKey):

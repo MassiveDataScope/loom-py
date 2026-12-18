@@ -9,11 +9,12 @@ Internal module — import them from :mod:`loom.etl.maintenance`.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, TypeAlias
 
 if TYPE_CHECKING:
     from loom.etl.maintenance._protocol import (
         DeltaTableMaintainer,
+        LogResult,
         OpSpec,
         OptimizeResult,
         VacuumResult,
@@ -82,6 +83,42 @@ class ZOrderSpec:
     def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> OptimizeResult:
         """Run this operation through *maintainer* on the table at *location*."""
         return maintainer.z_order(location, self)
+
+
+@dataclass(frozen=True)
+class CheckpointSpec:
+    """A checkpoint of the table's log at its current version.
+
+    Readers then replay only the commits after it instead of every JSON
+    commit since the last automatic checkpoint, which delta-rs writes every
+    100 commits.
+    """
+
+    name: ClassVar[str] = "checkpoint"
+
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> LogResult:
+        """Run this operation through *maintainer* on the table at *location*."""
+        return maintainer.checkpoint(location)
+
+
+@dataclass(frozen=True)
+class CleanLogSpec:
+    """Deletion of the log entries older than ``delta.logRetentionDuration``.
+
+    The retention is the table's property (30 days by default). Only entries
+    a checkpoint covers are deleted, so declare it after
+    :class:`CheckpointSpec`.
+    """
+
+    name: ClassVar[str] = "clean_log"
+
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> LogResult:
+        """Run this operation through *maintainer* on the table at *location*."""
+        return maintainer.clean_log(location)
+
+
+BuiltInOp: TypeAlias = VacuumSpec | CompactSpec | ZOrderSpec | CheckpointSpec | CleanLogSpec
+"""The op specs the builders and the config-driven block declare."""
 
 
 @dataclass(frozen=True)

@@ -107,6 +107,54 @@ class TestDeltaRsMaintainerCompact:
         assert result.num_files_removed >= 0
 
 
+def _table_with_expiring_log(uri: str, *, commits: int) -> PathLocation:
+    """A Delta table of *commits* appends whose log entries expire at once."""
+    for index in range(commits):
+        configuration = {"delta.logRetentionDuration": "interval 0 seconds"} if index == 0 else None
+        frame = pl.DataFrame({"id": [index]})
+        write_deltalake(uri, frame.to_arrow(), mode="append", configuration=configuration)
+    return PathLocation(uri=uri)
+
+
+def _log_entries(uri: str) -> list[str]:
+    return sorted(os.listdir(Path(uri) / "_delta_log"))
+
+
+class TestDeltaRsMaintainerLog:
+    def test_checkpoint_writes_one_at_the_current_version(self, tmp_path: Path) -> None:
+        location = _table_with_expiring_log(str(tmp_path / "t"), commits=3)
+
+        result = DeltaRsMaintainer().checkpoint(location)
+
+        assert result.version == 2
+        assert "00000000000000000002.checkpoint.parquet" in _log_entries(location.uri)
+
+    def test_clean_log_deletes_the_expired_entries_a_checkpoint_covers(
+        self, tmp_path: Path
+    ) -> None:
+        location = _table_with_expiring_log(str(tmp_path / "t"), commits=4)
+        maintainer = DeltaRsMaintainer()
+        maintainer.checkpoint(location)
+
+        result = maintainer.clean_log(location)
+
+        assert result.version == 3
+        assert _log_entries(location.uri) == [
+            "00000000000000000003.checkpoint.parquet",
+            "00000000000000000003.json",
+            "_last_checkpoint",
+        ]
+        assert pl.read_delta(location.uri).height == 4
+
+    def test_clean_log_keeps_the_entries_no_checkpoint_covers(self, tmp_path: Path) -> None:
+        location = _table_with_expiring_log(str(tmp_path / "t"), commits=3)
+        before = _log_entries(location.uri)
+
+        DeltaRsMaintainer().clean_log(location)
+
+        assert _log_entries(location.uri) == before
+
+
 class TestDeltaRsMaintainerZOrder:
     def test_z_order_returns_optimize_result(
         self, delta_table_uri: str, delta_location: PathLocation

@@ -353,6 +353,8 @@ class MaintenanceConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=Tru
             retention_hours: 168
             dry_run: false
           compact: true
+          checkpoint: true
+          clean_log: true
 
     Args:
         schemas: Schema prefixes to discover tables from (e.g. ``["raw", "staging"]``).
@@ -364,12 +366,19 @@ class MaintenanceConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=Tru
             Mutually exclusive with ``z_order_by``.
         z_order_by: Columns to Z-Order by.  Empty tuple skips Z-Order.
             Mutually exclusive with ``compact``.
+        checkpoint: When ``True``, write a checkpoint of each table's log
+            after the other ops.
+        clean_log: When ``True``, delete the log entries older than the
+            table's ``delta.logRetentionDuration`` (30 days by default) last.
+            Only entries a checkpoint covers are deleted.
     """
 
     schemas: tuple[str, ...] = ()
     vacuum: MaintenanceVacuumConfig | None = None
     compact: bool = False
     z_order_by: tuple[str, ...] = ()
+    checkpoint: bool = False
+    clean_log: bool = False
 
 
 class StorageConfig(LoomFrozenStruct, frozen=True, forbid_unknown_fields=True):

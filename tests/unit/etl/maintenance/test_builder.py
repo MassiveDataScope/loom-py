@@ -7,7 +7,13 @@ import pytest
 from loom.core.errors import InvalidValue
 from loom.core.model.redaction import Dsn
 from loom.etl.maintenance._builder import MaintainSchema, MaintainTable
-from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
+from loom.etl.maintenance._ops import (
+    CheckpointSpec,
+    CleanLogSpec,
+    CompactSpec,
+    VacuumSpec,
+    ZOrderSpec,
+)
 from loom.etl.storage._config import StorageConfig, StorageDefaults, TablePathConfig, TableRoute
 
 # ---------------------------------------------------------------------------
@@ -65,6 +71,11 @@ class TestMaintainTable:
             VacuumSpec(retention_hours=168, dry_run=False),
             CompactSpec(),
         )
+
+    def test_checkpoint_and_clean_log_run_in_declared_order_after_the_commits(self) -> None:
+        spec = MaintainTable("raw.events").vacuum().compact().checkpoint().clean_log()._to_spec()
+
+        assert spec.ops == (VacuumSpec(), CompactSpec(), CheckpointSpec(), CleanLogSpec())
 
     def test_table_ref_preserved(self) -> None:
         spec = MaintainTable("staging.events").vacuum()._to_spec()
@@ -131,6 +142,18 @@ class TestMaintainSchema:
             VacuumSpec(retention_hours=72, dry_run=False),
             CompactSpec(),
         )
+
+    def test_expand_propagates_checkpoint_and_clean_log(self) -> None:
+        config = StorageConfig(
+            defaults=StorageDefaults(table_path=TablePathConfig(uri=Dsn("/lake/"))),
+            tables=(
+                TableRoute(name="raw.events", path=TablePathConfig(uri=Dsn("/lake/raw/events"))),
+            ),
+        )
+
+        (spec,) = MaintainSchema("raw").vacuum().checkpoint().clean_log()._expand(config)
+
+        assert spec.ops == (VacuumSpec(), CheckpointSpec(), CleanLogSpec())
 
     def test_expand_propagates_full_vacuum(self) -> None:
         config = StorageConfig(

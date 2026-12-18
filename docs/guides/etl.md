@@ -614,15 +614,22 @@ This wires Spark reader/writer/catalog automatically.
 
 ## Table maintenance
 
-A `MaintenanceStep` declares vacuum, compaction and Z-Order per table or per
-schema, and `MaintenanceRunner` runs them through delta-rs:
+A `MaintenanceStep` declares vacuum, compaction, Z-Order and log upkeep per
+table or per schema, and `MaintenanceRunner` runs them through delta-rs, in the
+order declared:
 
 ```python
 from loom.etl.maintenance import MaintainSchema, MaintenanceRunner, MaintenanceStep
 
 
 class NightlyMaintenance(MaintenanceStep[None]):
-    operations = [MaintainSchema("raw").vacuum(retention_hours=168, dry_run=False).compact()]
+    operations = [
+        MaintainSchema("raw")
+        .vacuum(retention_hours=168, dry_run=False)
+        .compact()
+        .checkpoint()
+        .clean_log()
+    ]
 
 
 report = MaintenanceRunner.from_config(config).run(NightlyMaintenance)
@@ -657,12 +664,39 @@ maintenance:
 Run it once with `dry_run: true` first: the result lists the files a full
 vacuum would delete.
 
+### Checkpoints and log cleanup
+
+Every commit adds a JSON entry to the table's `_delta_log`, and vacuum,
+compaction and Z-Order commit too. delta-rs writes a checkpoint on its own only
+every 100 commits, and readers replay every JSON entry since the last one.
+`checkpoint()` writes one at the current version, so a table maintained every
+night starts the day with no entries to replay.
+
+The log is never pruned by a checkpoint alone. `clean_log()` deletes the
+entries, JSON commits and older checkpoints, older than the table's
+`delta.logRetentionDuration` (30 days by default), and only those a checkpoint
+covers. Declare it after `checkpoint()`; on its own it deletes nothing newer
+than the last checkpoint. Time travel to a version whose entries were deleted
+is no longer possible.
+
+The config-driven block runs them last, in that order:
+
+```yaml
+maintenance:
+  schemas: [raw]
+  vacuum:
+    dry_run: false
+  compact: true
+  checkpoint: true
+  clean_log: true
+```
+
 ### Custom operations
 
 An operation is any class implementing `OpSpec`: a `name` class variable, which
 keys its result in `TableMaintenanceResult.op_results`, and
-`execute(maintainer, location)`, which receives the table's `PathLocation` and returns a `VacuumResult` or an
-`OptimizeResult` (or a subclass). Each `OperationDeclaration` resolves to one
+`execute(maintainer, location)`, which receives the table's `PathLocation` and returns a `VacuumResult`, an
+`OptimizeResult` or a `LogResult` (or a subclass). Each `OperationDeclaration` resolves to one
 `MaintenanceSpec(table_ref, ops)` per table, so a declaration that wraps
 another and appends the op to every spec runs it after the declared ones:
 
@@ -674,42 +708,44 @@ from deltalake import DeltaTable
 
 from loom.etl.maintenance import (
     DeltaTableMaintainer,
+    LogResult,
     MaintainSchema,
     MaintenanceSpec,
     MaintenanceStep,
     OperationDeclaration,
-    OptimizeResult,
 )
 from loom.etl.storage import PathLocation, StorageConfig
 
 
 @dataclass(frozen=True)
-class CheckpointSpec:
-    name: ClassVar[str] = "checkpoint"
+class LogRetentionSpec:
+    name: ClassVar[str] = "log_retention"
 
-    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> OptimizeResult:
+    def execute(self, maintainer: DeltaTableMaintainer, location: PathLocation) -> LogResult:
         options = location.driver_storage_options()
-        DeltaTable(location.uri, storage_options=options).create_checkpoint()
-        return OptimizeResult()
+        table = DeltaTable(location.uri, storage_options=options)
+        table.alter.set_table_properties({"delta.logRetentionDuration": "interval 7 days"})
+        return LogResult(version=table.version())
 
 
-class Checkpointed:
+class WithLogRetention:
     def __init__(self, inner: OperationDeclaration) -> None:
         self._inner = inner
 
     def resolve(self, config: StorageConfig) -> list[MaintenanceSpec]:
         return [
-            replace(spec, ops=(*spec.ops, CheckpointSpec())) for spec in self._inner.resolve(config)
+            replace(spec, ops=(*spec.ops, LogRetentionSpec()))
+            for spec in self._inner.resolve(config)
         ]
 
 
 class NightlyMaintenance(MaintenanceStep[None]):
-    operations = [Checkpointed(MaintainSchema("raw").vacuum(dry_run=False).compact())]
+    operations = [WithLogRetention(MaintainSchema("raw").vacuum(dry_run=False).compact())]
 ```
 
 An op that fails is recorded as the table's `error`, like a built-in one, and
-the remaining ops of that table are skipped. `VacuumSpec`, `CompactSpec` and
-`ZOrderSpec`, the specs of the built-in ops, are exported too, for a custom
+the remaining ops of that table are skipped. `VacuumSpec`, `CompactSpec`,
+`ZOrderSpec`, `CheckpointSpec` and `CleanLogSpec`, the specs of the built-in ops, are exported too, for a custom
 `DeltaTableMaintainer` backend.
 
 ## Testing ETL steps

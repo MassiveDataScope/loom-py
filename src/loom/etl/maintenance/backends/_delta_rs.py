@@ -13,7 +13,7 @@ from deltalake import DeltaTable
 
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.maintenance._ops import CompactSpec, VacuumSpec, ZOrderSpec
-from loom.etl.maintenance._protocol import OptimizeResult, VacuumResult
+from loom.etl.maintenance._protocol import LogResult, OptimizeResult, VacuumResult
 from loom.etl.storage._location import PathLocation
 
 _log = logging.getLogger(__name__)
@@ -74,3 +74,25 @@ class DeltaRsMaintainer:
             num_files_added=result["numFilesAdded"],
             num_files_removed=result["numFilesRemoved"],
         )
+
+    def checkpoint(self, location: PathLocation) -> LogResult:
+        """Write a checkpoint of the log of the Delta table at *location*."""
+        table = self._open(location)
+        table.create_checkpoint()
+        version = table.version()
+        _log.info(
+            EtlEvent.TABLE_CHECKPOINTED,
+            extra={EtlKey.URI: location.uri, EtlKey.VERSION: version},
+        )
+        return LogResult(version=version)
+
+    def clean_log(self, location: PathLocation) -> LogResult:
+        """Delete the expired log entries of the Delta table at *location*."""
+        table = self._open(location)
+        table.cleanup_metadata()
+        version = table.version()
+        _log.info(
+            EtlEvent.TABLE_LOG_CLEANED,
+            extra={EtlKey.URI: location.uri, EtlKey.VERSION: version},
+        )
+        return LogResult(version=version)

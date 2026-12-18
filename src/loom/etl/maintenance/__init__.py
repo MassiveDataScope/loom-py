@@ -1,4 +1,4 @@
-"""Delta table maintenance — backend-agnostic vacuum, compact, and Z-Order.
+"""Delta table maintenance — backend-agnostic vacuum, compact, Z-Order and log upkeep.
 
 Public API
 ----------
@@ -16,6 +16,7 @@ Result types::
     from loom.etl.maintenance import (
         VacuumResult,
         OptimizeResult,
+        LogResult,
         TableMaintenanceResult,
         MaintenanceError,
     )
@@ -33,13 +34,19 @@ Operation specs (for custom operations and backends)::
         VacuumSpec,
         CompactSpec,
         ZOrderSpec,
+        CheckpointSpec,
+        CleanLogSpec,
     )
 
 Example::
 
     class NightlyMaintenance(MaintenanceStep[None]):
         operations = [
-            MaintainSchema("raw").vacuum(retention_hours=168, dry_run=False).compact(),
+            MaintainSchema("raw")
+                .vacuum(retention_hours=168, dry_run=False)
+                .compact()
+                .checkpoint()
+                .clean_log(),
             MaintainTable("staging.orders")
                 .vacuum(dry_run=False)
                 .z_order_by(["run_date", "_id"]),
@@ -55,8 +62,8 @@ Custom operations
 An operation is any class implementing :class:`OpSpec`: a ``name`` class
 variable, which keys its result in :attr:`TableMaintenanceResult.op_results`,
 and an ``execute(maintainer, location)`` method, which receives the table's
-:class:`~loom.etl.storage.PathLocation` and returns a
-:class:`VacuumResult` or an :class:`OptimizeResult` (or a subclass). To run
+:class:`~loom.etl.storage.PathLocation` and returns a :class:`VacuumResult`,
+an :class:`OptimizeResult` or a :class:`LogResult` (or a subclass). To run
 it, wrap a declaration in an :class:`OperationDeclaration` whose ``resolve``
 appends the op to each :class:`MaintenanceSpec`::
 
@@ -66,33 +73,42 @@ appends the op to each :class:`MaintenanceSpec`::
     from deltalake import DeltaTable
 
     @dataclass(frozen=True)
-    class CheckpointSpec:
-        name: ClassVar[str] = "checkpoint"
+    class LogRetentionSpec:
+        name: ClassVar[str] = "log_retention"
 
-        def execute(self, maintainer, location) -> OptimizeResult:
+        def execute(self, maintainer, location) -> LogResult:
             options = location.driver_storage_options()
-            DeltaTable(location.uri, storage_options=options).create_checkpoint()
-            return OptimizeResult()
+            table = DeltaTable(location.uri, storage_options=options)
+            table.alter.set_table_properties({"delta.logRetentionDuration": "interval 7 days"})
+            return LogResult(version=table.version())
 
-    class Checkpointed:
+    class WithLogRetention:
         def __init__(self, inner: OperationDeclaration) -> None:
             self._inner = inner
 
         def resolve(self, config: StorageConfig) -> list[MaintenanceSpec]:
             return [
-                replace(spec, ops=(*spec.ops, CheckpointSpec()))
+                replace(spec, ops=(*spec.ops, LogRetentionSpec()))
                 for spec in self._inner.resolve(config)
             ]
 
     class NightlyMaintenance(MaintenanceStep[None]):
-        operations = [Checkpointed(MaintainSchema("raw").vacuum(dry_run=False))]
+        operations = [WithLogRetention(MaintainSchema("raw").vacuum(dry_run=False))]
 """
 
 from loom.etl.maintenance._builder import MaintainSchema, MaintainTable
 from loom.etl.maintenance._errors import MaintenanceError
-from loom.etl.maintenance._ops import CompactSpec, MaintenanceSpec, VacuumSpec, ZOrderSpec
+from loom.etl.maintenance._ops import (
+    CheckpointSpec,
+    CleanLogSpec,
+    CompactSpec,
+    MaintenanceSpec,
+    VacuumSpec,
+    ZOrderSpec,
+)
 from loom.etl.maintenance._protocol import (
     DeltaTableMaintainer,
+    LogResult,
     OperationDeclaration,
     OpSpec,
     OptimizeResult,
@@ -111,6 +127,7 @@ __all__ = [
     "MaintenanceError",
     "VacuumResult",
     "OptimizeResult",
+    "LogResult",
     "TableMaintenanceResult",
     "DeltaTableMaintainer",
     "OperationDeclaration",
@@ -119,4 +136,6 @@ __all__ = [
     "VacuumSpec",
     "CompactSpec",
     "ZOrderSpec",
+    "CheckpointSpec",
+    "CleanLogSpec",
 ]

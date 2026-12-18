@@ -8,6 +8,12 @@
   keyword arguments only; a positional call raises `TypeError`. Name every
   argument (`TableSourceSpec(alias="orders", table_ref=ref, columns=("id",))`).
 
+- **ETL maintenance:** `DeltaTableMaintainer` has two new members,
+  `checkpoint(location)` and `clean_log(location)`, both returning a
+  `LogResult`. A custom backend implements them to keep satisfying the
+  protocol. `OpSpec.execute` and `TableMaintenanceResult.op_results` may now
+  hold a `LogResult` besides a `VacuumResult` or an `OptimizeResult`.
+
 - **ETL:** A `where()` or `replace_where` predicate that the store cannot
   render now raises `InvalidType` with a `predicate:` prefix during
   compilation: an unsupported node, a non-column on the left, or a column or
@@ -1711,6 +1717,19 @@
 - **core (model):** the repr of every Loom struct masks secret-named entries of mapping fields as `***`. `LoomStruct`, `LoomFrozenStruct` and `StrictStruct` share one display, used by `repr` and by rich's `__rich_repr__`: each field goes through `mask_structure`, so a plain `dict` field such as a job payload no longer prints a password, token or API key, at any depth of mappings, lists, tuples and nested Loom structs; a struct outside the Loom family shows its own repr. A container that holds itself shows the cycle as builtins do (`{...}`, `[...]`, `(...)`), and a struct met again inside its own fields as `...`, as msgspec does. A struct with nothing to mask shows exactly as msgspec shows it, and a `Secret`, `Dsn` or `RedactedMap` field as before. What changes for a test that pins a repr: a `Secret` or `Dsn` inside a mapping, list or tuple field shows as the quoted string `'***'` or the quoted masked address. `mask_structure` keeps keys as written and returns a value with nothing to mask as it is, so `repr`, `str` and `format` of a `RedactedMap` and `dump_config` keep a non-string key such as `{1: 'http'}`, where they showed `{'1': 'http'}`.
 
 ## ✨ Features
+
+- **ETL maintenance:** `MaintainTable` and `MaintainSchema` declare
+  `checkpoint()`, which writes a checkpoint of the table's log at its current
+  version, and `clean_log()`, which deletes the log entries older than
+  `delta.logRetentionDuration` (30 days by default) that a checkpoint covers.
+  delta-rs checkpoints on its own only every 100 commits and a checkpoint
+  never prunes the log, so a table maintained every night kept every JSON
+  commit and every checkpoint for good. The config-driven block takes
+  `maintenance.checkpoint` and `maintenance.clean_log` and runs them last, in
+  that order. Each logs `loom.etl.table_checkpointed` or
+  `loom.etl.table_log_cleaned` with the table's URI and version.
+  `CheckpointSpec`, `CleanLogSpec` and `LogResult` are exported from
+  `loom.etl.maintenance`.
 
 - **repository:** `create_many(on_conflict=OnConflict.IGNORE_BUSINESS_KEY)`
   inserts each row unless a row with the same `__business_key__` is stored or
