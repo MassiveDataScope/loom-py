@@ -103,13 +103,13 @@ class TestConcreteWriterHooks:
         ("module", "writer"),
         [
             ("loom.etl.engines.polars", "PolarsTargetWriter"),
-            ("loom.etl.engines.spark", "SparkTargetWriter"),
+            ("loom.etl.engines.spark._writer", "SparkTargetWriter"),
         ],
     )
     def test_every_concrete_writer_implements_the_abstract_hooks(
         self, module: str, writer: str
     ) -> None:
-        if module.endswith("spark"):
+        if ".spark" in module:
             require_pyspark()
         writer_type = getattr(importlib.import_module(module), writer)
 
