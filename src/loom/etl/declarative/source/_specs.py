@@ -80,7 +80,32 @@ class JsonColumnSpec:
 
 
 @dataclass(frozen=True)
-class TableSourceSpec(ModelBoundSpec):
+class ProjectedSourceSpec:
+    """What every source that selects columns and casts a schema shares.
+
+    Args:
+        columns: Column names the step receives; empty means every column.
+        schema: User-declared schema cast at read time; extra source columns pass through.
+    """
+
+    columns: tuple[str, ...] = field(default=(), kw_only=True)
+    schema: tuple[ColumnSchema, ...] = field(default=(), kw_only=True)
+
+    @property
+    def full_schema(self) -> tuple[ColumnSchema, ...]:
+        """The schema of the source before the column selection."""
+        return self.schema
+
+    @property
+    def read_schema(self) -> tuple[ColumnSchema, ...]:
+        """The schema cast at read time: the full one, limited to the selected columns."""
+        if not self.columns:
+            return self.full_schema
+        return tuple(column for column in self.full_schema if column.name in self.columns)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TableSourceSpec(ModelBoundSpec, ProjectedSourceSpec):
     """Normalized internal representation of a Delta table ETL source.
 
     Produced by :meth:`~loom.etl.declarative.source.FromTable._to_spec`.
@@ -107,19 +132,13 @@ class TableSourceSpec(ModelBoundSpec):
 
     alias: str
     predicates: tuple[ExprNode, ...] = field(default_factory=tuple)
-    columns: tuple[str, ...] = field(default_factory=tuple)
-    schema: tuple[ColumnSchema, ...] = field(default_factory=tuple)
     json_columns: tuple[JsonColumnSpec, ...] = field(default_factory=tuple)
 
     @property
-    def read_schema(self) -> tuple[ColumnSchema, ...]:
-        """The schema applied at read time: the model's lake schema, else the declared one.
-
-        Only the columns left after the ``columns`` projection are cast.
-        """
+    def full_schema(self) -> tuple[ColumnSchema, ...]:
+        """The model's lake schema, else the declared one."""
         table = self.model_table
-        schema = self.schema if table is None else table.schema
-        return _projected(schema, self.columns)
+        return self.schema if table is None else table.schema
 
     @property
     def declared_columns(self) -> Mapping[str, tuple[str, ...]]:
@@ -146,16 +165,8 @@ class TableSourceSpec(ModelBoundSpec):
         return Format.DELTA
 
 
-def _projected(
-    schema: tuple[ColumnSchema, ...], columns: tuple[str, ...]
-) -> tuple[ColumnSchema, ...]:
-    if not columns:
-        return schema
-    return tuple(column for column in schema if column.name in columns)
-
-
-@dataclass(frozen=True)
-class FileSourceSpec:
+@dataclass(frozen=True, kw_only=True)
+class FileSourceSpec(ProjectedSourceSpec):
     """Normalized internal representation of a file-based ETL source.
 
     Produced by :meth:`~loom.etl.declarative.source.FromFile._to_spec`.
@@ -170,8 +181,9 @@ class FileSourceSpec:
                       :class:`~loom.etl.storage.FileLocator` at runtime.
                       Set automatically by :meth:`~loom.etl.FromFile.from_alias`.
         read_options: Format-specific read options set via ``.with_options()``.
-        columns:      Column names to project at scan time.  When non-empty,
-                      only these columns are loaded from the file.
+        columns:      Column names the step receives.  Lazy formats (CSV,
+                      JSON, Parquet) push the selection to the scan; XLSX
+                      is read whole and then selected.
         schema:       Optional user-declared schema applied at read time via
                       column-level casts.
         json_columns: JSON decode specs applied at read time.
@@ -182,14 +194,7 @@ class FileSourceSpec:
     format: Format
     is_alias: bool = False
     read_options: ReadOptions | None = None
-    columns: tuple[str, ...] = field(default_factory=tuple)
-    schema: tuple[ColumnSchema, ...] = field(default_factory=tuple)
     json_columns: tuple[JsonColumnSpec, ...] = field(default_factory=tuple)
-
-    @property
-    def read_schema(self) -> tuple[ColumnSchema, ...]:
-        """The schema applied at read time: the declared one, limited to the projected columns."""
-        return _projected(self.schema, self.columns)
 
     @property
     def kind(self) -> SourceKind:
@@ -229,8 +234,8 @@ class TempSourceSpec:
         return ()
 
 
-@dataclass(frozen=True)
-class ClickHouseSourceSpec:
+@dataclass(frozen=True, kw_only=True)
+class ClickHouseSourceSpec(ProjectedSourceSpec):
     """Normalized internal representation of a ClickHouse ETL source.
 
     Produced by :meth:`~loom.etl.declarative.source.FromClickHouse._to_spec`.
@@ -240,15 +245,8 @@ class ClickHouseSourceSpec:
     alias: str
     table_ref: TableRef
     predicates: tuple[ExprNode, ...] = field(default_factory=tuple)
-    columns: tuple[str, ...] = field(default_factory=tuple)
-    schema: tuple[ColumnSchema, ...] = field(default_factory=tuple)
     distinct: bool = False
     allow_full_scan: bool = False
-
-    @property
-    def read_schema(self) -> tuple[ColumnSchema, ...]:
-        """The schema applied at read time: the declared one, limited to the projected columns."""
-        return _projected(self.schema, self.columns)
 
     @property
     def kind(self) -> SourceKind:

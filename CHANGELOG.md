@@ -4,6 +4,10 @@
 
 ## 💥 Breaking
 
+- **ETL:** `TableSourceSpec`, `FileSourceSpec` and `ClickHouseSourceSpec` take
+  keyword arguments only; a positional call raises `TypeError`. Name every
+  argument (`TableSourceSpec(alias="orders", table_ref=ref, columns=("id",))`).
+
 - **ETL:** A `where()` or `replace_where` predicate that the store cannot
   render now raises `InvalidType` with a `predicate:` prefix during
   compilation: an unsupported node, a non-column on the left, or a column or

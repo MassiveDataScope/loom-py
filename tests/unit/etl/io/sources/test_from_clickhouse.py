@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source._from_clickhouse import FromClickHouse
 from loom.etl.declarative.source._specs import ClickHouseSourceSpec, SourceKind
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
@@ -79,6 +80,13 @@ class TestDistinctFlag:
         """Without .distinct(), spec.distinct is False."""
         spec = FromClickHouse("cdc_events").where(_PRED)._to_spec("cdc")
         assert spec.distinct is False
+
+
+class TestSpecConstruction:
+    def test_positional_arguments_are_refused(self) -> None:
+        """A positional call cannot silently bind columns to another field."""
+        with pytest.raises(TypeError):
+            ClickHouseSourceSpec("events", TableRef("raw.events"), (), ("id",))  # type: ignore[misc]
 
 
 class TestSpecKind:
