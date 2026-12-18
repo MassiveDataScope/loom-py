@@ -304,6 +304,7 @@ class MongoSourceSpec(ProjectedSourceSpec):
                            are pre-serialized to JSON string when the MongoDB value
                            is a complex type (dict / list).
         extra_fields_mode: How to handle fields not covered by the schema.
+            Inert when ``columns`` is set: the read is closed to the named columns.
         normalize_extended_json: Flatten literal Extended JSON wrappers stored
                            as data into plain values during normalization.
         batch_size:        Pymongo cursor batch size.
@@ -357,6 +358,7 @@ class DynamoDBSourceSpec(ProjectedSourceSpec):
                            are pre-serialized to JSON string when the DynamoDB
                            value is a complex type (map / list).
         extra_fields_mode: How to handle attributes not covered by the schema.
+            Inert when ``columns`` is set: the read is closed to the named columns.
         batch_size:        Scan page size (DynamoDB ``Limit`` per page).
         limit:             Hard limit on items returned (dev/CI only),
                            enforced globally across scan segments.

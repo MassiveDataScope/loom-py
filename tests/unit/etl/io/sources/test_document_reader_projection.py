@@ -16,27 +16,26 @@ class TestDocumentReaderProjection:
             make(ColumnSchema, name="amount", dtype=LoomDtype.INT32),
             make(ColumnSchema, name="status", dtype=LoomDtype.UTF8),
             make(ColumnSchema, name="order_id", dtype=LoomDtype.UTF8),
+            make(ColumnSchema, name="*", dtype=LoomDtype.UTF8),
         )
         frame = projected_document_read(
-            [{"amount": "7", "order_id": "o1"}], ("order_id", "amount"), schema
+            [{"amount": "7", "order_id": "o1", "*": "x"}], ("*", "order_id", "amount"), schema
         ).collect()
 
         assert_frame_equal(
             frame,
             pl.DataFrame(
-                {"order_id": ["o1"], "amount": [7]}, schema_overrides={"amount": pl.Int32}
+                {"*": ["x"], "order_id": ["o1"], "amount": [7]},
+                schema_overrides={"amount": pl.Int32},
             ),
         )
 
     def test_inferred_schema_uses_selection_order(self, projected_document_read) -> None:
-        read = projected_document_read(
-            [{"amount": 7, "bonus": "x", "order_id": "o1"}], ("order_id", "amount")
-        )
+        frame = projected_document_read(
+            [{"amount": 7, "bonus": "x", "*": "y", "order_id": "o1"}], ("order_id", "*", "amount")
+        ).collect()
 
-        assert list(read.collect_schema().items()) == [
-            ("order_id", pl.String),
-            ("amount", pl.Int64),
-        ]
+        assert_frame_equal(frame, pl.DataFrame({"order_id": ["o1"], "*": ["y"], "amount": [7]}))
 
     @pytest.mark.parametrize(
         ("rows", "values"),
@@ -54,7 +53,7 @@ class TestDocumentReaderProjection:
             frame, pl.DataFrame({"order_id": values}, schema={"order_id": pl.String})
         )
 
-    @pytest.mark.parametrize("mode", ["capture", "error"], ids=["capture", "error"])
+    @pytest.mark.parametrize("mode", ["capture", "error", "warn"], ids=["capture", "error", "warn"])
     def test_extra_field_policy_is_inert(self, projected_document_read, mode: str) -> None:
         schema = (make(ColumnSchema, name="order_id", dtype=LoomDtype.UTF8),)
         frame = projected_document_read(

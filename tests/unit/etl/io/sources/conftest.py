@@ -243,8 +243,8 @@ def non_utc_process_timezone(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         time.tzset()
 
 
-@pytest.fixture(params=["mongo", "dynamodb", "dynamodb-parallel"])
-def projected_document_read(request: pytest.FixtureRequest):
+@pytest.fixture(params=["mongo", "dynamo", "dynamo-parallel"])
+def projected_document_read(request: pytest.FixtureRequest) -> Callable[..., pl.LazyFrame]:
     def read(
         rows: list[dict[str, Any]],
         names: tuple[str, ...],
@@ -257,7 +257,7 @@ def projected_document_read(request: pytest.FixtureRequest):
             return MongoSourceReader(client, "app").read(source._to_spec(_TABLE), None)
 
         source = FromDynamoDB(_TABLE).columns(*names).with_schema(schema).on_extra_fields(mode)
-        if request.param == "dynamodb-parallel":
+        if request.param == "dynamo-parallel":
             source = source.parallel_scan(2)
         serializer = TypeSerializer()
         items = [{name: serializer.serialize(value) for name, value in row.items()} for row in rows]
