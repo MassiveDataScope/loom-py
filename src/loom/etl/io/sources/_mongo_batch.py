@@ -779,7 +779,9 @@ class MongoBatchProcessor:
             )
             self._str_coercion_warned = True
 
-    def _report_conflicts(self, field_types: BatchFieldTypes, protected: frozenset[str]) -> set[str]:
+    def _report_conflicts(
+        self, field_types: BatchFieldTypes, protected: frozenset[str]
+    ) -> set[str]:
         root = field_types.root_conflicts
         nested = field_types.nested_conflicts
         undeclared = field_types.undeclared_complex_fields

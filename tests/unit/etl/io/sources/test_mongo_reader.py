@@ -28,8 +28,8 @@ from loom.etl.io.sources._mongo_batch import (
     MongoBatchProcessor,
     _pre_serialize_value,
     _safe_dumps,
-    _serialize_fields,
     _SchemaPlan,
+    _serialize_fields,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
 from loom.etl.io.sources._serialization import _serialization_stats
