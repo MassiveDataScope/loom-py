@@ -102,7 +102,7 @@ register it explicitly in Spark-enabled suites to use `loom_spark_runner`.
 Use `SparkTestSession` for a real PySpark + Delta session:
 
 ```python
-from loom.etl.testing.spark import SparkTestSession
+from loom.etl.testing.spark import SparkStepRunner, SparkTestSession
 
 with SparkTestSession.start() as spark:
     runner = SparkStepRunner(spark)
@@ -110,6 +110,11 @@ with SparkTestSession.start() as spark:
     result = runner.run(CleanOrdersStep, NoParams())
     result.assert_count(1)
 ```
+
+The runner applies each source's `where()`, `columns()`, declared schema and
+`parse_json()` in the same order as the production Spark reader. Seed raw rows
+with the columns used by those declarations. Use the logical table reference
+for a table seed and the step's source name for a file seed.
 
 ## Compile-time stubs
 

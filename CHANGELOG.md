@@ -4,6 +4,10 @@
 
 ## 💥 Breaking
 
+- SparkStepRunner now applies where(), columns(), the declared schema and parse_json to
+  seeded sources, as the Spark reader does in production. Tests that relied on unfiltered
+  or raw seeds must seed the data a real read would return.
+
 - **ETL:** MongoDB and DynamoDB sources with `.columns()` now deliver exactly
   the named columns in selection order. A declared schema supplies their types.
   Previously, unselected declared fields appeared as null columns, and

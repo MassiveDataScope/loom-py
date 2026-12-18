@@ -37,7 +37,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any
 
-from loom.core.errors import InternalError, InvalidUse, InvalidValue
+from loom.core.errors import InternalError, InvalidUse
 
 try:
     import pytest
@@ -50,7 +50,7 @@ from loom.core.config import ConfigContext
 from loom.core.environment import process_variables
 from loom.core.environment_variables import SPARK_IVY_DIR_VARIABLE, SPARK_OFFLINE_VARIABLE
 from loom.etl.compiler import ETLCompiler
-from loom.etl.declarative.source import SourceSpec
+from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceSpec
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.executor import ETLExecutor
 from loom.etl.testing._model_rows import ModelRows
@@ -179,21 +179,22 @@ class _SparkStubReader:
     def read(
         self,
         spec: SourceSpec,
-        _params_instance: Any,
+        params_instance: Any,
         /,
     ) -> Any:
         table_ref = getattr(spec, "table_ref", None)
         key = table_ref.ref if table_ref is not None else spec.alias
-        return self._frames[key]
+        frame = self._frames[key]
+        if isinstance(spec, (TableSourceSpec, FileSourceSpec)):
+            from loom.etl.engines.spark._declared_read import SparkDeclaredRead
+
+            return SparkDeclaredRead.of(spec, params_instance).apply(frame)
+        return frame
 
     def execute_sql(self, frames: dict[str, Any], query: str, /) -> Any:
-        first = next(iter(frames.values()), None)
-        if first is None:
-            raise InvalidValue("StepSQL requires at least one source frame.")
-        isolated = first.sparkSession.newSession()
-        for name, frame in frames.items():
-            isolated.createDataFrame(frame.rdd, frame.schema).createOrReplaceTempView(name)
-        return isolated.sql(query)
+        from loom.etl.engines.spark._reader import execute_sql
+
+        return execute_sql(frames, query)
 
 
 class SparkStepRunner:
@@ -201,7 +202,8 @@ class SparkStepRunner:
 
     Seeds are plain Python tuples — no Spark dependency at definition time.
     Internally, each seed is converted to a ``pyspark.sql.DataFrame`` so
-    ``execute()`` receives the same type as in production.
+    ``execute()`` receives the same type as in production. Table and file
+    seeds are read with their declared filters, columns, casts and JSON decodes.
 
     No Delta I/O — reads and writes are captured in memory.
 
