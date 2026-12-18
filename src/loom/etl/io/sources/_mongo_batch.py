@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import islice
@@ -229,6 +230,7 @@ _UINT64_MAX = 2**64 - 1
 _EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
 _MICROSECOND = datetime.timedelta(microseconds=1)
 _NANOSECONDS_PER_TICK = {"ms": 1_000_000, "us": 1_000, "ns": 1}
+_SUB_MICROSECOND_DIGITS = re.compile(r"(?<=[T ]\d{2}:\d{2}:\d{2}\.\d{6})\d+")
 _SCALAR_TYPES: dict[DataTypeClass, Any] = {
     pl.Int8: Annotated[int, msgspec.Meta(ge=-(2**7), le=2**7 - 1)],
     pl.Int16: Annotated[int, msgspec.Meta(ge=-(2**15), le=2**15 - 1)],
@@ -245,6 +247,23 @@ _SCALAR_TYPES: dict[DataTypeClass, Any] = {
     pl.Datetime: datetime.datetime,
     pl.Time: datetime.time,
 }
+
+
+def _split_sub_microsecond(text: str) -> tuple[str, int]:
+    """Split ISO datetime text at the microsecond.
+
+    Python datetimes stop at microseconds, so digits below them are cut off
+    here and returned as whole nanoseconds; digits below the nanosecond are
+    dropped, which keeps the reading toward the past.
+
+    Returns:
+        The text with at most six fractional digits, and the nanoseconds the
+        removed digits held.
+    """
+    match = _SUB_MICROSECOND_DIGITS.search(text)
+    if match is None:
+        return text, 0
+    return text[: match.start()] + text[match.end() :], int(match.group()[:3].ljust(3, "0"))
 
 
 @dataclass(slots=True)
@@ -307,6 +326,9 @@ class _CanonicalValuePlan:
         return converted
 
     def _convert_scalar(self, value: Any) -> Any:
+        sub_microsecond = 0
+        if self.python_type is datetime.datetime and isinstance(value, str):
+            value, sub_microsecond = _split_sub_microsecond(value)
         try:
             if self.python_type is datetime.date and isinstance(value, datetime.datetime):
                 converted = value
@@ -320,18 +342,18 @@ class _CanonicalValuePlan:
                 )
                 if self.python_type is datetime.date:
                     return utc.date() if utc.time() == datetime.time() else None
-                return self._datetime_ticks(utc)
+                return self._datetime_ticks(utc, sub_microsecond)
         except (msgspec.ValidationError, OverflowError):
             return None
         if self.dtype == pl.UInt64 and cast(int, converted) > _UINT64_MAX:
             return None
         return converted
 
-    def _datetime_ticks(self, utc: datetime.datetime) -> int | None:
+    def _datetime_ticks(self, utc: datetime.datetime, sub_microsecond: int) -> int | None:
         dtype = self.dtype
         unit = dtype.time_unit if isinstance(dtype, pl.Datetime) else "us"
         microseconds = (utc - _EPOCH_UTC) // _MICROSECOND
-        ticks = microseconds * 1_000 // _NANOSECONDS_PER_TICK[unit]
+        ticks = (microseconds * 1_000 + sub_microsecond) // _NANOSECONDS_PER_TICK[unit]
         return ticks if -(2**63) <= ticks < 2**63 else None
 
     def _coerce_list_items(self, value: Any, path: str, refusals: _BatchRefusals) -> Any:
