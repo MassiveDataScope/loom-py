@@ -639,7 +639,7 @@ test-logs = "pytest -n 0 -p no:cacheprovider -o log_cli=true -o log_cli_level=DE
 golden-update = "pytest -q -p no:cacheprovider --update-golden"
 log-contract = "python -m scripts.log_contract"
 gate = ["lint", "arch", "types", "test-fast", "test-int"]
-arch = { cmd = "lint-imports", help = "import-linter: loom.etl packages import only the layers below them" }
+arch = { cmd = "lint-imports", help = "import-linter: loom.etl imports keep their contracts" }
 
 [tool.poe.tasks.types]
 help = "mypy and pyright over src, as CI's quality gate runs both; any error fails"

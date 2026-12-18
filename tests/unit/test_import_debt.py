@@ -43,7 +43,7 @@ class TestImportDebt:
             pytest.param(None, {_LAYERS: [_OLD, _NEW]}, id="first-record"),
             pytest.param({_LAYERS: [_OLD, _NEW]}, {_LAYERS: [_OLD]}, id="shrinks"),
             pytest.param({_LAYERS: [_OLD]}, {_LAYERS: [_OLD]}, id="unchanged"),
-            pytest.param({_LAYERS: [_OLD]}, None, id="contracts-removed"),
+            pytest.param(None, None, id="no-contracts-yet"),
         ],
     )
     def test_debt_that_does_not_grow_passes(
@@ -59,10 +59,11 @@ class TestImportDebt:
         [
             pytest.param({_LAYERS: [_OLD, _NEW]}, f"{_LAYERS}: {_NEW}", id="new-import"),
             pytest.param({_LAYERS: [_OLD], _FACADE: [_OLD]}, f"{_FACADE}: {_OLD}", id="copied"),
+            pytest.param(None, "contracts were removed", id="contracts-removed"),
         ],
     )
-    def test_growing_debt_fails_naming_each_new_entry(
-        self, files: PyprojectFiles, candidate: dict[str, list[str]], named: str
+    def test_growing_or_dropped_debt_fails_naming_the_cause(
+        self, files: PyprojectFiles, candidate: dict[str, list[str]] | None, named: str
     ) -> None:
         base = files.write("base", {_LAYERS: [_OLD]})
 

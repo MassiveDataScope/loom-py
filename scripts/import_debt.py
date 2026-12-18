@@ -46,10 +46,11 @@ class ImportDebt:
 
 
 def main(argv: Sequence[str] = sys.argv[1:]) -> None:
-    """Exit with the new entries when the candidate file accepts more than the base file."""
-    base, candidate = (Path(arg) for arg in argv)
-    current = ImportDebt.from_pyproject(candidate) or ImportDebt(frozenset())
-    added = current.added_since(ImportDebt.from_pyproject(base))
+    """Exit when the candidate file accepts more than the base file or drops its contracts."""
+    base, candidate = (ImportDebt.from_pyproject(Path(arg)) for arg in argv)
+    if base is not None and candidate is None:
+        raise SystemExit("the import contracts were removed; restore [tool.importlinter]")
+    added = candidate.added_since(base) if candidate is not None else frozenset()
     if added:
         raise SystemExit(
             "fix these imports instead of accepting them:\n"
