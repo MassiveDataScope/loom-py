@@ -4,7 +4,7 @@
 
 ## 💥 Breaking
 
-- SparkStepRunner now applies where(), columns(), the declared schema and parse_json to
+- **ETL:** `SparkStepRunner` now applies `where()`, `columns()`, the declared schema and `parse_json` to
   seeded sources, as the Spark reader does in production. Tests that relied on unfiltered
   or raw seeds must seed the data a real read would return.
 
