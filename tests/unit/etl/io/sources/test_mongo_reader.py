@@ -26,9 +26,13 @@ from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.io.sources._mongo_batch import (
     DocumentReadSchema,
     MongoBatchProcessor,
+    _pre_serialize_value,
+    _safe_dumps,
     _SchemaPlan,
+    _serialize_fields,
 )
 from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+from loom.etl.io.sources._serialization import _serialization_stats
 from loom.etl.schema import resolve_schema
 from loom.etl.schema._schema import ColumnSchema, ListType, LoomDtype, StructField, StructType
 from loom.testing import make
@@ -640,7 +644,7 @@ class TestSchemaGuidedCoercion:
         assert "metadata" not in df["bundle"][0]
 
     def test_extra_complex_fields_are_serialized_before_inference(
-        self, read_mongo: Callable[..., pl.LazyFrame]
+        self, read_mongo: Callable[..., pl.LazyFrame], caplog, logged_columns
     ) -> None:
         docs = [
             {
@@ -670,10 +674,12 @@ class TestSchemaGuidedCoercion:
                 ],
             },
         ]
+        caplog.set_level(logging.DEBUG, logger="loom.etl.io.sources._mongo_batch")
         df = read_mongo(
             docs, collection="archives", schema=resolve_schema(ArchiveEnvelope)
         ).collect()
         assert "attachments" not in df.columns
+        assert logged_columns(EtlEvent.SOURCE_UNDECLARED_FIELDS_SERIALISED) == ["attachments"]
 
 
 # ---------------------------------------------------------------------------
@@ -728,19 +734,25 @@ class TestNestedHeterogeneousTypes:
         assert df["tags"].dtype == pl.List(pl.String)
         assert df["ad"].dtype == pl.String
 
-    def test_warning_emitted_for_nested_conflict(
+    def test_root_conflict_is_reported_before_nested_conflict(
         self,
         caplog: pytest.LogCaptureFixture,
         read_mongo: Callable[..., pl.LazyFrame],
-        drifted_columns: Callable[[SchemaDrift], list[str]],
     ) -> None:
         docs = [
-            {"id": 1, "ad": {"leads": [{"origin": {"channel": "search"}}]}},
-            {"id": 2, "ad": {"leads": [{"origin": "direct"}]}},
+            {"id": 1, "km": 1, "ad": {"leads": [{"origin": {"channel": "search"}}]}},
+            {"id": 2, "km": "x", "ad": {"leads": [{"origin": "direct"}]}},
         ]
         with caplog.at_level(logging.WARNING):
             read_mongo(docs)
-        assert "ad" in drifted_columns(SchemaDrift.NESTED_TYPES_CONFLICTED)
+        drifts = [
+            (fields[EtlKey.DRIFT], fields[EtlKey.COLUMNS])
+            for fields in CapturedLog(caplog).named(EtlEvent.SOURCE_SCHEMA_DRIFTED)
+        ]
+        assert drifts[:2] == [
+            (SchemaDrift.TYPES_CONFLICTED, ["km"]),
+            (SchemaDrift.NESTED_TYPES_CONFLICTED, ["ad"]),
+        ]
 
     def test_non_conflicting_nested_dict_stays_as_struct(
         self, read_mongo: Callable[..., pl.LazyFrame]
@@ -1124,9 +1136,6 @@ _DEEPER_THAN_ANY_RECURSION_LIMIT = 200_000
 
 class TestSafeDumpsDegradation:
     def test_circular_reference_returns_null_and_counts(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _safe_dumps
-        from loom.etl.io.sources._serialization import _serialization_stats
-
         mark = _serialization_stats.failures
         circular: dict = {}
         circular["self"] = circular
@@ -1134,17 +1143,11 @@ class TestSafeDumpsDegradation:
         assert _serialization_stats.failures == mark + 1
 
     def test_non_str_key_returns_null_instead_of_raising(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _safe_dumps
-        from loom.etl.io.sources._serialization import _serialization_stats
-
         mark = _serialization_stats.failures
         assert _safe_dumps({("a", "b"): 1}) is None
         assert _serialization_stats.failures == mark + 1
 
     def test_raising_str_returns_null_instead_of_raising(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _safe_dumps
-        from loom.etl.io.sources._serialization import _serialization_stats
-
         class Evil:
             def __str__(self) -> str:
                 raise ZeroDivisionError
@@ -1154,8 +1157,6 @@ class TestSafeDumpsDegradation:
         assert _serialization_stats.failures == mark + 1
 
     def test_recursion_error_returns_null(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _safe_dumps
-
         # sys.setrecursionlimit cannot force this: from Python 3.12 the C json
         # encoder is guarded by a C-level limit that ignores it, and 3.14 measures
         # the machine stack instead. 20 000 levels raised up to 3.13 but not on
@@ -1168,21 +1169,16 @@ class TestSafeDumpsDegradation:
         assert _safe_dumps(deep) is None
 
     def test_serialize_conflicted_degrades_per_doc(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _serialize_conflicted
-
         good = {"payload": {"a": 1}}
         circular: dict = {}
         circular["self"] = circular
         bad = {"payload": circular}
         batch = [good, bad]
-        _serialize_conflicted(batch, {"payload"})
+        _serialize_fields(batch, {"payload"})
         assert batch[0]["payload"] == '{"a": 1}'
         assert batch[1]["payload"] is None
 
     def test_pre_serialize_value_degrades_to_null_and_counts_once(self) -> None:
-        from loom.etl.io.sources._mongo_batch import _pre_serialize_value
-        from loom.etl.io.sources._serialization import _serialization_stats
-
         circular: dict = {}
         circular["self"] = circular
         mark = _serialization_stats.failures
@@ -1192,10 +1188,6 @@ class TestSafeDumpsDegradation:
     def test_scan_counts_and_warns_on_serialization_failures(
         self, caplog, read_mongo: Callable[..., pl.LazyFrame]
     ) -> None:
-        import logging
-
-        from loom.etl.io.sources._serialization import _serialization_stats
-
         class Evil:
             def __str__(self) -> str:
                 raise ZeroDivisionError

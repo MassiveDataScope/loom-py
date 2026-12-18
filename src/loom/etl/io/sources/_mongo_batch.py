@@ -6,7 +6,7 @@ import datetime
 import json
 import logging
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from itertools import islice
 from threading import Lock
@@ -101,36 +101,6 @@ def _effective_type_set(ts: set[str]) -> set[str]:
     return base | ({"numeric"} if ts & {"int", "float"} else set())
 
 
-def _record_value_tags(
-    tags: dict[str, set[str]],
-    is_complex: dict[str, bool],
-    root_key: str,
-    sub_path: str,
-    value: Any,
-    depth: int,
-) -> None:
-    if depth >= _MAX_NESTED_DEPTH:
-        tags.setdefault(sub_path, set()).add("depth_cap")
-        return
-    if value is None:
-        return
-    if isinstance(value, dict):
-        is_complex[root_key] = True
-        tags.setdefault(sub_path, set()).add("dict")
-        for sk, sv in value.items():
-            _record_value_tags(tags, is_complex, root_key, f"{sub_path}.{sk}", sv, depth + 1)
-        return
-    if isinstance(value, list):
-        is_complex[root_key] = is_complex.get(root_key, False) or any(
-            isinstance(item, dict) for item in value
-        )
-        tags.setdefault(sub_path, set()).add("list")
-        for item in value:
-            _record_value_tags(tags, is_complex, root_key, f"{sub_path}[]", item, depth + 1)
-        return
-    tags.setdefault(sub_path, set()).add(_classify_value(value))
-
-
 def _pre_serialize_value(v: Any) -> Any:
     if v is None:
         return None
@@ -141,47 +111,6 @@ def _pre_serialize_value(v: Any) -> Any:
     except Exception as exc:  # noqa: BLE001
         _record_serialization_failure(exc, v)
         return None
-
-
-def _preserialize_str_fields(
-    doc: dict[str, Any],
-    str_fields: frozenset[str] | set[str],
-    str_complex: set[str],
-) -> None:
-    for k in str_fields:
-        if k not in doc:
-            continue
-        v = doc[k]
-        if isinstance(v, (dict, list)):
-            str_complex.add(k)
-        doc[k] = _pre_serialize_value(v)
-
-
-def _classify_doc_fields(
-    doc: dict[str, Any],
-    declared: set[str],
-    root_types: dict[str, set[str]],
-    sub_tags: dict[str, dict[str, set[str]]],
-    is_complex: dict[str, bool],
-    undeclared_complex: set[str],
-) -> None:
-    for k, v in doc.items():
-        t = _classify_value(v)
-        if t != "null":
-            root_types.setdefault(k, set()).add(t)
-        if isinstance(v, (dict, list)):
-            if declared and k not in declared:
-                undeclared_complex.add(k)
-            _record_value_tags(sub_tags.setdefault(k, {}), is_complex, k, "$", v, 0)
-
-
-def _serialize_conflicted(batch: list[dict[str, Any]], conflicted: set[str]) -> None:
-    if not conflicted:
-        return
-    for doc in batch:
-        for k in conflicted:
-            if k in doc and doc[k] is not None:
-                doc[k] = _safe_dumps(doc[k])
 
 
 def _series_to_json_string(s: pl.Series) -> pl.Series:
@@ -687,6 +616,86 @@ class _FieldDrift:
             )
 
 
+def _serialize_fields(batch: list[dict[str, Any]], fields: set[str]) -> None:
+    for doc in batch:
+        for name in fields:
+            if name in doc and doc[name] is not None:
+                doc[name] = _safe_dumps(doc[name])
+
+
+class BatchFieldTypes:
+    """The types each field of one batch holds, read without changing the batch."""
+
+    def __init__(
+        self,
+        batch: list[dict[str, Any]],
+        *,
+        declared: Collection[str],
+        typed_scalars: frozenset[str],
+    ) -> None:
+        self._declared = declared
+        self._typed_scalars = typed_scalars
+        self.undeclared_complex_fields: set[str] = set()
+        self._root_types: dict[str, set[str]] = {}
+        self._sub_tags: dict[str, dict[str, set[str]]] = {}
+        self._complex_roots: set[str] = set()
+        for doc in batch:
+            self._classify(doc)
+
+    def _classify(self, doc: dict[str, Any]) -> None:
+        for name, value in doc.items():
+            if name in self._typed_scalars:
+                continue
+            tag = _classify_value(value)
+            if tag != "null":
+                self._root_types.setdefault(name, set()).add(tag)
+            if not isinstance(value, (dict, list)):
+                continue
+            if self._declared and name not in self._declared:
+                self.undeclared_complex_fields.add(name)
+            self._record_tags(self._sub_tags.setdefault(name, {}), name, "$", value, 0)
+
+    def _record_tags(
+        self, tags: dict[str, set[str]], root: str, path: str, value: Any, depth: int
+    ) -> None:
+        if depth >= _MAX_NESTED_DEPTH:
+            tags.setdefault(path, set()).add("depth_cap")
+            return
+        if value is None:
+            return
+        if isinstance(value, dict):
+            self._complex_roots.add(root)
+            tags.setdefault(path, set()).add("dict")
+            for key, item in value.items():
+                self._record_tags(tags, root, f"{path}.{key}", item, depth + 1)
+            return
+        if isinstance(value, list):
+            if any(isinstance(item, dict) for item in value):
+                self._complex_roots.add(root)
+            tags.setdefault(path, set()).add("list")
+            for item in value:
+                self._record_tags(tags, root, f"{path}[]", item, depth + 1)
+            return
+        tags.setdefault(path, set()).add(_classify_value(value))
+
+    @property
+    def root_conflicts(self) -> set[str]:
+        """Return fields with incompatible types at the root."""
+        return {
+            name for name, tags in self._root_types.items() if len(_effective_type_set(tags)) > 1
+        }
+
+    @property
+    def nested_conflicts(self) -> set[str]:
+        """Return complex fields whose only incompatible types sit along a nested path."""
+        return {
+            name
+            for name, paths in self._sub_tags.items()
+            if name in self._complex_roots
+            and any(len(_effective_type_set(tags)) > 1 for tags in paths.values())
+        } - self.root_conflicts
+
+
 class MongoBatchProcessor:
     """Transform a list[dict] batch into a pl.DataFrame.
 
@@ -731,121 +740,82 @@ class MongoBatchProcessor:
             self._plan = _SchemaPlan.from_dtypes(dtypes)
             self._planned_dtypes = dict(dtypes)
         self._field_drift.observe(batch, self._table)
-        typed_scalars = self._plan.typed_scalars
-        str_complex, root_types, sub_tags, is_complex, undeclared_complex = self._scan_batch(
-            batch, typed_scalars
+        self._serialize_string_fields(batch)
+        field_types = BatchFieldTypes(
+            batch, declared=self._plan.columns, typed_scalars=self._plan.typed_scalars
         )
-        self._warn_str_coercion_once(str_complex)
-        to_serialize = self._resolve_conflict_fields(
-            root_types, sub_tags, is_complex, undeclared_complex, self._plan.dtype_decided
-        )
+        to_serialize = self._report_conflicts(field_types, self._plan.dtype_decided)
         if to_serialize:
-            _serialize_conflicted(batch, to_serialize)
+            _serialize_fields(batch, to_serialize)
         self._refused_values += self._plan.canonicalize(
             batch,
             self._table,
             declared_schema=declared_dtypes,
             serialized_fields=to_serialize,
         )
-        return self._to_dataframe(batch, self._planned_dtypes)
+        return self._to_dataframe(batch)
 
     @property
     def refused_values(self) -> int:
         """Count values refused by this processor."""
         return self._refused_values
 
-    def _scan_batch(
-        self,
-        batch: list[dict[str, Any]],
-        typed_scalars: frozenset[str],
-    ) -> tuple[
-        set[str], dict[str, set[str]], dict[str, dict[str, set[str]]], dict[str, bool], set[str]
-    ]:
-        declared = set(self._plan.columns)
-        str_fields = self._schema_str_fields
-        str_complex: set[str] = set()
-        root_types: dict[str, set[str]] = {}
-        sub_tags: dict[str, dict[str, set[str]]] = {}
-        is_complex: dict[str, bool] = {}
-        undeclared_complex: set[str] = set()
-        for doc in batch:
-            _preserialize_str_fields(doc, str_fields, str_complex)
-            classifiable = (
-                {key: value for key, value in doc.items() if key not in typed_scalars}
-                if typed_scalars
-                else doc
-            )
-            _classify_doc_fields(
-                classifiable, declared, root_types, sub_tags, is_complex, undeclared_complex
-            )
-        return str_complex, root_types, sub_tags, is_complex, undeclared_complex
-
-    def _warn_str_coercion_once(self, str_complex: set[str]) -> None:
-        if self._str_coercion_warned or not str_complex:
+    def _serialize_string_fields(self, batch: list[dict[str, Any]]) -> None:
+        if not self._schema_str_fields:
             return
-        _log.debug(
-            EtlEvent.SOURCE_STRING_FIELDS_SERIALISED,
-            extra={EtlKey.TABLE: self._table, EtlKey.COLUMNS: sorted(str_complex)},
-        )
-        self._str_coercion_warned = True
+        complex_fields: set[str] = set()
+        for doc in batch:
+            for name in self._schema_str_fields:
+                if name not in doc:
+                    continue
+                value = doc[name]
+                if isinstance(value, (dict, list)):
+                    complex_fields.add(name)
+                doc[name] = _pre_serialize_value(value)
+        if complex_fields and not self._str_coercion_warned:
+            _log.debug(
+                EtlEvent.SOURCE_STRING_FIELDS_SERIALISED,
+                extra={EtlKey.TABLE: self._table, EtlKey.COLUMNS: sorted(complex_fields)},
+            )
+            self._str_coercion_warned = True
 
-    def _resolve_conflict_fields(
-        self,
-        root_types: dict[str, set[str]],
-        sub_tags: dict[str, dict[str, set[str]]],
-        is_complex: dict[str, bool],
-        undeclared_complex: set[str],
-        protected: frozenset[str],
+    def _report_conflicts(
+        self, field_types: BatchFieldTypes, protected: frozenset[str]
     ) -> set[str]:
-        all_conflicted = {k for k, ts in root_types.items() if len(_effective_type_set(ts)) > 1}
-        all_nested = {
-            k
-            for k, paths in sub_tags.items()
-            if is_complex.get(k, False)
-            and any(len(_effective_type_set(ts)) > 1 for ts in paths.values())
-        } - all_conflicted
-
-        to_serialize = (all_conflicted | all_nested | undeclared_complex) - protected
-        skipped = (all_conflicted | all_nested) & protected
-
-        if to_serialize & all_conflicted:
-            _log.warning(
-                EtlEvent.SOURCE_SCHEMA_DRIFTED,
-                extra={
-                    EtlKey.TABLE: self._table,
-                    EtlKey.COLUMNS: sorted(to_serialize & all_conflicted),
-                    EtlKey.DRIFT: SchemaDrift.TYPES_CONFLICTED,
-                },
-            )
-        if to_serialize & all_nested:
-            _log.warning(
-                EtlEvent.SOURCE_SCHEMA_DRIFTED,
-                extra={
-                    EtlKey.TABLE: self._table,
-                    EtlKey.COLUMNS: sorted(to_serialize & all_nested),
-                    EtlKey.DRIFT: SchemaDrift.NESTED_TYPES_CONFLICTED,
-                },
-            )
-        extras_only = (to_serialize & undeclared_complex) - all_conflicted - all_nested
-        if extras_only:
+        root = field_types.root_conflicts
+        nested = field_types.nested_conflicts
+        undeclared = field_types.undeclared_complex_fields
+        to_serialize = (root | nested | undeclared) - protected
+        for fields, drift in (
+            (root, SchemaDrift.TYPES_CONFLICTED),
+            (nested, SchemaDrift.NESTED_TYPES_CONFLICTED),
+        ):
+            if drifted := to_serialize & fields:
+                _log.warning(
+                    EtlEvent.SOURCE_SCHEMA_DRIFTED,
+                    extra={
+                        EtlKey.TABLE: self._table,
+                        EtlKey.COLUMNS: sorted(drifted),
+                        EtlKey.DRIFT: drift,
+                    },
+                )
+        if extras_only := (to_serialize & undeclared) - root - nested:
             _log.debug(
                 EtlEvent.SOURCE_UNDECLARED_FIELDS_SERIALISED,
                 extra={EtlKey.TABLE: self._table, EtlKey.COLUMNS: sorted(extras_only)},
             )
-        if skipped:
+        if skipped := (root | nested) & protected:
             _log.warning(
                 EtlEvent.SOURCE_CONFLICT_DEFERRED,
                 extra={EtlKey.TABLE: self._table, EtlKey.COLUMNS: sorted(skipped)},
             )
         return to_serialize
 
-    def _to_dataframe(
-        self, batch: list[dict[str, Any]], schema_overrides: dict[str, pl.DataType] | None
-    ) -> pl.DataFrame:
+    def _to_dataframe(self, batch: list[dict[str, Any]]) -> pl.DataFrame:
         try:
             return pl.from_dicts(
                 batch,
-                schema_overrides=schema_overrides or None,
+                schema_overrides=self._planned_dtypes or None,
                 strict=False,
                 infer_schema_length=None,
             )
@@ -858,7 +828,7 @@ class MongoBatchProcessor:
                         EtlKey.SHAPE: _summarize_nested_shapes(batch[0]),
                     },
                 )
-            return _build_frame_fallback(batch, schema_overrides)
+            return _build_frame_fallback(batch, self._planned_dtypes)
 
 
 __all__ = [
