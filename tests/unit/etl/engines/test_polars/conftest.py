@@ -20,11 +20,14 @@ import polars as pl  # noqa: E402 — import after importorskip guard
 from deltalake import write_deltalake  # noqa: E402
 
 from loom.etl.declarative.expr._refs import TableRef  # noqa: E402
-from loom.etl.declarative.source import SourceSpec  # noqa: E402
+from loom.etl.declarative.source import JsonColumnSpec, SourceSpec  # noqa: E402
 from loom.etl.declarative.target import TargetSpec  # noqa: E402
 from loom.etl.declarative.target._table import ReplaceSpec  # noqa: E402
+from loom.etl.engines.polars._declared_read import PolarsDeclaredRead  # noqa: E402
+from loom.etl.schema import FrameType, JsonMismatch  # noqa: E402
 from loom.etl.schema._schema import ColumnSchema, LoomDtype  # noqa: E402
 from loom.etl.testing import InMemoryCatalog  # noqa: E402
+from loom.testing import make  # noqa: E402
 from tests.unit.etl.engines.doubles import table_path  # noqa: E402
 
 _POLARS_TO_LOOM: dict[type, LoomDtype] = {
@@ -170,3 +173,22 @@ def polars_reader(delta_root: Path) -> MinimalPolarsSourceReader:
 def polars_writer(delta_root: Path) -> MinimalPolarsTargetWriter:
     """Pre-sprint-5 Polars + Delta target writer for integration tests."""
     return MinimalPolarsTargetWriter(delta_root)
+
+
+DecodeJson = Callable[..., pl.Series]
+
+
+@pytest.fixture
+def decode_json() -> DecodeJson:
+    """Decode a series of JSON texts as one declared column, as a read applies it."""
+
+    def decode(
+        frame_type: FrameType, texts: pl.Series, on_mismatch: JsonMismatch = JsonMismatch.FAIL
+    ) -> pl.Series:
+        column = make(
+            JsonColumnSpec, column="payload", frame_type=frame_type, on_mismatch=on_mismatch
+        )
+        read = make(PolarsDeclaredRead, json_columns=(column,))
+        return read.apply(texts.alias("payload").to_frame())["payload"]
+
+    return decode

@@ -4,6 +4,11 @@
 
 ## 💥 Breaking
 
+- **ETL:** `loom.etl.engines.polars.decode_json_columns` is removed. Test a
+  step whose source declares `parse_json` through `PolarsStepRunner`: seed
+  the column as JSON text and the step receives it decoded, as the reader
+  delivers it.
+
 - **ETL:** a DynamoDB number with more than 28 significant digits, up to
   DynamoDB's 38, no longer aborts the read with `decimal.InvalidOperation`.
   An integral number keeps every digit: a `Decimal(38, 0)` column reads it

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from loom.core.errors import InvalidType, InvalidUse
@@ -21,7 +21,6 @@ from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceS
 from loom.etl.declarative.source._specs import (
     ClickHouseSourceSpec,
     DynamoDBSourceSpec,
-    JsonColumnSpec,
     MongoSourceSpec,
 )
 from loom.etl.engines._format_registry import resolve_format_handler
@@ -31,43 +30,8 @@ from loom.etl.storage._file_locator import FileLocator
 from loom.etl.storage._locator import StorageLocator
 
 from ._declared_read import PolarsDeclaredRead
-from ._frame import FrameT
 
 _log = logging.getLogger(__name__)
-
-
-def decode_json_columns(frame: FrameT, json_columns: Iterable[JsonColumnSpec]) -> FrameT:
-    """Decode JSON string columns the way :class:`PolarsSourceReader` does at read time.
-
-    Each column named in *json_columns* holds JSON text and is replaced by the
-    value decoded into its declared :class:`~loom.etl.schema.FrameType`. A null or
-    JSON ``null`` value decodes to null.
-
-    With :attr:`~loom.etl.schema.JsonMismatch.FAIL` a value that does
-    not fit its declared type raises :class:`~loom.etl.schema.JsonRefusal` when the
-    frame is consumed. With ``NULL`` it becomes null and its siblings are kept.
-    Other columns pass through unchanged.
-
-    Use it to reproduce in a test what a step receives from a source declared
-    with ``parse_json``.
-
-    Args:
-        frame: Eager or lazy frame holding the JSON text columns.
-        json_columns: Column declarations, e.g. ``FromTable(...).json_columns``
-            or ``FromFile(...).json_columns``.
-
-    Returns:
-        A frame of the same kind as *frame*, or *frame* itself when
-        *json_columns* is empty.
-
-    Example::
-
-        from loom.etl.engines.polars import decode_json_columns
-
-        events = FromTable("raw.events").parse_json("payload", Payload)
-        decoded = decode_json_columns(raw_frame, events.json_columns)
-    """
-    return PolarsDeclaredRead(json_columns=tuple(json_columns)).apply(frame)
 
 
 class PolarsSourceReader(SourceReader):
@@ -264,6 +228,5 @@ def execute_sql(frames: dict[str, pl.LazyFrame], query: str) -> pl.LazyFrame:
 
 __all__ = [
     "PolarsSourceReader",
-    "decode_json_columns",
     "execute_sql",
 ]
