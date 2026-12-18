@@ -79,15 +79,12 @@ class TestColumns:
         spec = FromDynamoDB("orders").columns("pk", "status", "total")._to_spec("orders")
         assert spec.columns == ("pk", "status", "total")
 
-    def test_columns_rejects_empty_field(self) -> None:
-        source = FromDynamoDB("orders")
-        with pytest.raises(ValueError, match="non-empty"):
-            source.columns("pk", "")
-
-    def test_columns_rejects_blank_field(self) -> None:
-        source = FromDynamoDB("orders")
-        with pytest.raises(ValueError, match="non-empty"):
-            source.columns("   ")
+    @pytest.mark.parametrize("names", [("pk", ""), ("   ",)], ids=["empty", "blank"])
+    def test_columns_rejects_blank_names(self, names: tuple[str, ...]) -> None:
+        with pytest.raises(
+            InvalidValue, match=r"FromDynamoDB\.columns\(\) names must be non-empty"
+        ):
+            FromDynamoDB("orders").columns(*names)
 
     def test_columns_requires_at_least_one_name(self) -> None:
         with pytest.raises(InvalidValue, match="requires at least one column name"):

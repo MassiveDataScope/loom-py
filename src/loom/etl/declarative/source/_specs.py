@@ -105,6 +105,17 @@ class ProjectedSourceSpec:
         declared = {column.name for column in self.schema}
         return tuple(name for name in self.columns if name not in declared)
 
+    def require_declared_columns(self, source: str) -> None:
+        """Refuse a selected column that the declared schema lacks.
+
+        Raises:
+            InvalidValue: When a selected column is absent from the declared schema.
+        """
+        if undeclared := self.undeclared_columns:
+            raise InvalidValue(
+                f"{source}: columns {undeclared} are absent from the declared schema."
+            )
+
     @property
     def read_schema(self) -> tuple[ColumnSchema, ...]:
         """The schema cast at read time: the full one, limited to the selected columns."""
@@ -312,10 +323,7 @@ class MongoSourceSpec(ProjectedSourceSpec):
             raise InvalidValue("MongoSourceSpec.batch_size must be between 1 and 50000")
         if self.limit is not None:
             validate_source_limit(self.limit)
-        if undeclared := self.undeclared_columns:
-            raise InvalidValue(
-                f"{self.collection}: columns {undeclared} are absent from the declared schema."
-            )
+        self.require_declared_columns(self.collection)
 
     @property
     def kind(self) -> SourceKind:
@@ -378,10 +386,7 @@ class DynamoDBSourceSpec(ProjectedSourceSpec):
             raise InvalidValue("DynamoDBSourceSpec.total_segments must be between 2 and 64")
         if self.limit is not None:
             validate_source_limit(self.limit)
-        if undeclared := self.undeclared_columns:
-            raise InvalidValue(
-                f"{self.table}: columns {undeclared} are absent from the declared schema."
-            )
+        self.require_declared_columns(self.table)
 
     @property
     def kind(self) -> SourceKind:

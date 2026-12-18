@@ -66,7 +66,9 @@ class TestColumns:
         spec = FromMongo("orders").columns("_id", "status", "total")._to_spec("orders")
         assert spec.columns == ("_id", "status", "total")
 
-    @pytest.mark.parametrize("name", ["address.city", "$elemMatch"], ids=["dot", "dollar"])
+    @pytest.mark.parametrize(
+        "name", ["address.city", "$elemMatch", "price$usd"], ids=["dot", "dollar", "inner-dollar"]
+    )
     def test_columns_rejects_paths_and_operators(self, name: str) -> None:
         with pytest.raises(InvalidValue, match=r"\$.*top-level field.*sub-fields in the step"):
             FromMongo("orders").columns(name)

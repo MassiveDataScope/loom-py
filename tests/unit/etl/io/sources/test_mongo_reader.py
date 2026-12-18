@@ -111,8 +111,13 @@ class TestHappyPath:
         assert df.shape == (2, 2)
         assert set(df.columns) == {"order_id", "status"}
 
-    def test_values_preserved(self, read_mongo: Callable[..., pl.LazyFrame]) -> None:
-        df = read_mongo(_ORDERS, columns=("order_id", "status")).collect()
+    @pytest.mark.parametrize(
+        "columns", [(), ("order_id", "status")], ids=["all-fields", "selected"]
+    )
+    def test_values_preserved(
+        self, read_mongo: Callable[..., pl.LazyFrame], columns: tuple[str, ...]
+    ) -> None:
+        df = read_mongo(_ORDERS, columns=columns).collect()
         assert df["order_id"].to_list() == ["o1", "o2"]
         assert df["status"].to_list() == ["active", "pending"]
 

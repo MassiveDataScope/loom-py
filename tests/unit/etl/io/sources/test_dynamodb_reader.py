@@ -73,9 +73,12 @@ class TestHappyPath:
         assert df.shape == (2, 2)
         assert set(df.columns) == {"order_id", "status"}
 
-    def test_values_preserved(self, dynamodb_reader) -> None:
+    @pytest.mark.parametrize(
+        "columns", [(), ("order_id", "status")], ids=["all-fields", "selected"]
+    )
+    def test_values_preserved(self, dynamodb_reader, dynamodb_spec, columns) -> None:
         reader, _ = dynamodb_reader(_ORDERS)
-        spec = FromDynamoDB("orders").columns("order_id", "status")._to_spec("orders")
+        spec = dynamodb_spec(columns=columns)
         df = reader.read(spec, None).collect()
         assert df["order_id"].to_list() == ["o1", "o2"]
         assert df["status"].to_list() == ["active", "pending"]
