@@ -5,9 +5,11 @@ from __future__ import annotations
 import datetime
 import json
 import logging
-from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Annotated, Any, Literal, Protocol, cast, runtime_checkable
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from itertools import islice
+from threading import Lock
+from typing import Annotated, Any, Literal, cast
 
 import msgspec
 import polars as pl
@@ -17,7 +19,7 @@ from loom.core.errors import InvalidValue
 from loom.etl.declarative.source._specs import ExtraFieldsMode
 from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.io.sources._mongo_bson import _is_bson_type, deep_normalize_for_json
-from loom.etl.io.sources._serialization import SerializationStats, _record_serialization_failure
+from loom.etl.io.sources._serialization import _record_serialization_failure
 
 _log = logging.getLogger(__name__)
 
@@ -224,6 +226,9 @@ class _CanonicalFieldPlan:
 
 
 _UINT64_MAX = 2**64 - 1
+_EPOCH_UTC = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
+_MICROSECOND = datetime.timedelta(microseconds=1)
+_NANOSECONDS_PER_TICK = {"ms": 1_000_000, "us": 1_000, "ns": 1}
 _SCALAR_TYPES: dict[DataTypeClass, Any] = {
     pl.Int8: Annotated[int, msgspec.Meta(ge=-(2**7), le=2**7 - 1)],
     pl.Int16: Annotated[int, msgspec.Meta(ge=-(2**15), le=2**15 - 1)],
@@ -240,6 +245,28 @@ _SCALAR_TYPES: dict[DataTypeClass, Any] = {
     pl.Datetime: datetime.datetime,
     pl.Time: datetime.time,
 }
+
+
+@dataclass(slots=True)
+class _BatchRefusals:
+    count: int = 0
+    rows: dict[int, list[str]] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+
+    @property
+    def can_note(self) -> bool:
+        return (
+            len(self.rows) < _MAX_RISKY_ROWS_REPORTED and len(self.notes) < _MAX_RISKY_NOTES_PER_ROW
+        )
+
+    def record(self, path: str, value: Any) -> None:
+        self.count += 1
+        if self.can_note:
+            self.notes.append(f"{path}: refused {type(value).__name__}")
+
+    def finish_row(self, index: int) -> None:
+        if self.notes:
+            self.rows[index], self.notes = self.notes, []
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,7 +291,7 @@ class _CanonicalValuePlan:
             return cls(kind="list", inner=cls.of_dtype(dtype.inner))
         return cls(kind="scalar", dtype=dtype, python_type=_SCALAR_TYPES.get(dtype.base_type()))
 
-    def canonical(self, value: Any, path: str, refusals: list[str]) -> Any:
+    def canonical(self, value: Any, path: str, refusals: _BatchRefusals) -> Any:
         if value is None:
             return None
         if self.kind == "list":
@@ -276,7 +303,7 @@ class _CanonicalValuePlan:
 
         converted = self._convert_scalar(value)
         if converted is None:
-            refusals.append(f"{path}: refused {type(value).__name__}")
+            refusals.record(path, value)
         return converted
 
     def _convert_scalar(self, value: Any) -> Any:
@@ -293,25 +320,31 @@ class _CanonicalValuePlan:
                 )
                 if self.python_type is datetime.date:
                     return utc.date() if utc.time() == datetime.time() else None
-                if isinstance(self.dtype, pl.Datetime) and self.dtype.time_zone is not None:
-                    return utc
-                return utc.replace(tzinfo=None)
+                return self._datetime_ticks(utc)
         except (msgspec.ValidationError, OverflowError):
             return None
         if self.dtype == pl.UInt64 and cast(int, converted) > _UINT64_MAX:
             return None
         return converted
 
-    def _coerce_list_items(self, value: Any, path: str, refusals: list[str]) -> Any:
+    def _datetime_ticks(self, utc: datetime.datetime) -> int | None:
+        dtype = self.dtype
+        unit = dtype.time_unit if isinstance(dtype, pl.Datetime) else "us"
+        microseconds = (utc - _EPOCH_UTC) // _MICROSECOND
+        ticks, remainder = divmod(microseconds * 1_000, _NANOSECONDS_PER_TICK[unit])
+        return ticks if not remainder and -(2**63) <= ticks < 2**63 else None
+
+    def _coerce_list_items(self, value: Any, path: str, refusals: _BatchRefusals) -> Any:
         if not isinstance(value, list):
             return None
         if self.inner is None:
             return value
         return [
-            self.inner.canonical(item, f"{path}[{idx}]", refusals) for idx, item in enumerate(value)
+            self.inner.canonical(item, f"{path}[{idx}]" if refusals.can_note else "", refusals)
+            for idx, item in enumerate(value)
         ]
 
-    def _coerce_struct_fields(self, value: Any, path: str, refusals: list[str]) -> Any:
+    def _coerce_struct_fields(self, value: Any, path: str, refusals: _BatchRefusals) -> Any:
         if not isinstance(value, dict):
             return None
         declared = {field.name for field in self.fields}
@@ -320,32 +353,30 @@ class _CanonicalValuePlan:
             _log.warning(EtlEvent.SOURCE_SUBFIELDS_DROPPED, extra={EtlKey.COLUMNS: extra})
         return {
             field.name: field.plan.canonical(
-                value.get(field.name), f"{path}.{field.name}", refusals
+                value.get(field.name), f"{path}.{field.name}" if refusals.can_note else "", refusals
             )
             for field in self.fields
         }
 
-    def shape_notes(self, value: Any, path: str) -> list[str]:
+    def shape_notes(self, value: Any, path: str) -> Iterator[str]:
         if value is None or self.kind == "scalar":
-            return []
+            return
         if self.kind == "list":
             if not isinstance(value, list):
-                return [f"{path}: expected list got {type(value).__name__}"]
-            if self.inner is None:
-                return []
-            return [
-                note
-                for idx, item in enumerate(value[:5])
-                for note in self.inner.shape_notes(item, f"{path}[{idx}]")
-            ]
+                yield f"{path}: expected list got {type(value).__name__}"
+            elif self.inner is not None:
+                for idx, item in enumerate(value[:5]):
+                    yield from self.inner.shape_notes(item, f"{path}[{idx}]")
+            return
         if not isinstance(value, dict):
-            return [f"{path}: expected struct got {type(value).__name__}"]
+            yield f"{path}: expected struct got {type(value).__name__}"
+            return
         extra = sorted(value.keys() - {field.name for field in self.fields})
-        notes = [f"{path}: extra key(s) {extra!r}"] if extra else []
-        for field in self.fields:
-            if field.name in value:
-                notes.extend(field.plan.shape_notes(value[field.name], f"{path}.{field.name}"))
-        return notes
+        if extra:
+            yield f"{path}: extra key(s) {extra!r}"
+        for child in self.fields:
+            if child.name in value:
+                yield from child.plan.shape_notes(value[child.name], f"{path}.{child.name}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,9 +397,7 @@ class _SchemaPlan:
 
     @property
     def dtype_decided(self) -> frozenset[str]:
-        return self.typed_scalars | frozenset(
-            name for name, plan in self.columns.items() if plan.kind != "scalar"
-        )
+        return frozenset(name for name, plan in self.columns.items() if plan.kind != "scalar")
 
     def canonicalize(
         self,
@@ -386,35 +415,43 @@ class _SchemaPlan:
             for name, plan in self.columns.items()
             if name not in serialized_fields
         ]
-        refused = 0
-        flagged: list[list[str]] = []
-        for doc in batch:
-            refusals: list[str] = []
-            shapes: list[str] = []
-            if declared_schema and len(flagged) < _MAX_RISKY_ROWS_REPORTED:
-                shapes = [
-                    f"$.{name}: undeclared complex {type(value).__name__}"
-                    for name, value in doc.items()
-                    if name not in declared_schema and isinstance(value, (dict, list))
-                ]
-                for name, path, plan in columns:
-                    if plan.kind != "scalar" and name in declared_schema:
-                        shapes.extend(plan.shape_notes(doc.get(name), path))
+        refusals = _BatchRefusals()
+        for index, doc in enumerate(batch):
             for name, path, plan in columns:
                 if name in doc:
                     doc[name] = plan.canonical(doc[name], path, refusals)
-            refused += len(refusals)
-            if (refusals or shapes) and len(flagged) < _MAX_RISKY_ROWS_REPORTED:
-                flagged.append((refusals + shapes)[:_MAX_RISKY_NOTES_PER_ROW])
-        self.flag_rows(flagged, table)
-        return refused
+            refusals.finish_row(index)
 
-    def flag_rows(self, rows: list[list[str]], table: str | None) -> None:
-        for notes in rows:
+        flagged = refusals.rows
+        if declared_schema:
+            for index, doc in enumerate(batch):
+                if len(flagged) >= _MAX_RISKY_ROWS_REPORTED:
+                    break
+                if index in flagged:
+                    continue
+                notes = list(
+                    islice(self._shape_notes(doc, declared_schema), _MAX_RISKY_NOTES_PER_ROW)
+                )
+                if notes:
+                    flagged[index] = notes
+
+        for notes in flagged.values():
             _log.warning(
                 EtlEvent.SOURCE_ROW_FLAGGED,
                 extra={EtlKey.TABLE: table, EtlKey.ISSUES: notes},
             )
+        return refusals.count
+
+    def _shape_notes(
+        self, doc: dict[str, Any], declared_schema: Mapping[str, pl.DataType]
+    ) -> Iterator[str]:
+        for name, value in doc.items():
+            if name in declared_schema:
+                plan = self.columns.get(name)
+                if plan is not None and plan.kind != "scalar":
+                    yield from plan.shape_notes(value, f"$.{name}")
+            elif isinstance(value, (dict, list)):
+                yield f"$.{name}: undeclared complex {type(value).__name__}"
 
 
 def _apply_series_override(
@@ -569,6 +606,44 @@ def apply_declared_schema(
     return df if df.columns == output_cols else df.select(output_cols)
 
 
+class _FieldDrift:
+    """Track fields observed across batches and collections of the same lazy read."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._observed_fields: frozenset[str] | None = None
+
+    def observe(self, batch: list[dict[str, Any]], table: str | None) -> None:
+        """Warn when fields appear or disappear relative to the first batch seen."""
+        current_fields = frozenset(k for doc in batch for k in doc)
+        with self._lock:
+            if self._observed_fields is None:
+                self._observed_fields = current_fields
+                return
+            new_fields = current_fields - self._observed_fields
+            dropped_fields = self._observed_fields - current_fields
+            if new_fields:
+                self._observed_fields |= new_fields
+        if new_fields:
+            _log.warning(
+                EtlEvent.SOURCE_SCHEMA_DRIFTED,
+                extra={
+                    EtlKey.TABLE: table,
+                    EtlKey.COLUMNS: sorted(new_fields),
+                    EtlKey.DRIFT: SchemaDrift.FIELDS_APPEARED,
+                },
+            )
+        if dropped_fields:
+            _log.warning(
+                EtlEvent.SOURCE_SCHEMA_DRIFTED,
+                extra={
+                    EtlKey.TABLE: table,
+                    EtlKey.COLUMNS: sorted(dropped_fields),
+                    EtlKey.DRIFT: SchemaDrift.FIELDS_ABSENT,
+                },
+            )
+
+
 class MongoBatchProcessor:
     """Transform a list[dict] batch into a pl.DataFrame.
 
@@ -584,6 +659,7 @@ class MongoBatchProcessor:
         declared_schema: The schema explicitly declared by the user (not inferred).
             Used only for risky-row logging to avoid false positives on inferred types.
         table: Table or collection named in the records the processor logs.
+        field_drift: Baseline shared across processors for the same lazy read.
     """
 
     def __init__(
@@ -592,6 +668,7 @@ class MongoBatchProcessor:
         schema_str_fields: frozenset[str],
         declared_schema: dict[str, pl.DataType] | None = None,
         table: str | None = None,
+        field_drift: _FieldDrift | None = None,
     ) -> None:
         self._schema_str_fields = schema_str_fields
         self._declared_schema = declared_schema
@@ -599,36 +676,8 @@ class MongoBatchProcessor:
         self._str_coercion_warned = False
         self._plan = _SchemaPlan.from_dtypes({})
         self._planned_dtypes: dict[str, pl.DataType] = {}
-        self._stats = SerializationStats()
-        self._observed_fields: frozenset[str] | None = None
-
-    def _check_schema_drift(self, batch: list[dict[str, Any]]) -> None:
-        """Warn when fields appear or disappear relative to the first batch seen."""
-        current_fields = frozenset(k for doc in batch for k in doc)
-        if self._observed_fields is None:
-            self._observed_fields = current_fields
-            return
-        new_fields = current_fields - self._observed_fields
-        dropped_fields = self._observed_fields - current_fields
-        if new_fields:
-            _log.warning(
-                EtlEvent.SOURCE_SCHEMA_DRIFTED,
-                extra={
-                    EtlKey.TABLE: self._table,
-                    EtlKey.COLUMNS: sorted(new_fields),
-                    EtlKey.DRIFT: SchemaDrift.FIELDS_APPEARED,
-                },
-            )
-            self._observed_fields = self._observed_fields | new_fields
-        if dropped_fields:
-            _log.warning(
-                EtlEvent.SOURCE_SCHEMA_DRIFTED,
-                extra={
-                    EtlKey.TABLE: self._table,
-                    EtlKey.COLUMNS: sorted(dropped_fields),
-                    EtlKey.DRIFT: SchemaDrift.FIELDS_ABSENT,
-                },
-            )
+        self._refused_values = 0
+        self._field_drift = field_drift if field_drift is not None else _FieldDrift()
 
     def build_frame(
         self,
@@ -641,7 +690,7 @@ class MongoBatchProcessor:
         if dtypes != self._planned_dtypes:
             self._plan = _SchemaPlan.from_dtypes(dtypes)
             self._planned_dtypes = dict(dtypes)
-        self._check_schema_drift(batch)
+        self._field_drift.observe(batch, self._table)
         typed_scalars = self._plan.typed_scalars
         str_complex, root_types, sub_tags, is_complex, undeclared_complex = self._scan_batch(
             batch, typed_scalars
@@ -650,22 +699,20 @@ class MongoBatchProcessor:
         to_serialize = self._resolve_conflict_fields(
             root_types, sub_tags, is_complex, undeclared_complex, self._plan.dtype_decided
         )
-        refused = self._plan.canonicalize(
+        if to_serialize:
+            _serialize_conflicted(batch, to_serialize)
+        self._refused_values += self._plan.canonicalize(
             batch,
             self._table,
             declared_schema=self._declared_schema,
             serialized_fields=to_serialize,
         )
-        if refused:
-            self._stats.record_refused(refused)
-        if to_serialize:
-            _serialize_conflicted(batch, to_serialize)
         return self._to_dataframe(batch, self._planned_dtypes)
 
     @property
     def refused_values(self) -> int:
         """Count values refused by this processor."""
-        return self._stats.refused_values
+        return self._refused_values
 
     def _scan_batch(
         self,
@@ -774,30 +821,7 @@ class MongoBatchProcessor:
             return _build_frame_fallback(batch, schema_overrides)
 
 
-@runtime_checkable
-class BatchProcessorProtocol(Protocol):
-    """Structural interface for batch processors used by MongoSourceReader.
-
-    Any object implementing ``build_frame`` is compatible, enabling injection of
-    alternative processors (e.g., mocks, instrumented versions) without subclassing.
-
-    Args:
-        batch: Raw normalised documents (output of ``normalize_bson_doc``).
-        schema_overrides: Polars dtype hints, either declared or inferred.
-
-    Returns:
-        A ``pl.DataFrame`` with one row per document.
-    """
-
-    def build_frame(
-        self,
-        batch: list[dict[str, Any]],
-        schema_overrides: dict[str, pl.DataType] | None = None,
-    ) -> pl.DataFrame: ...
-
-
 __all__ = [
-    "BatchProcessorProtocol",
     "MongoBatchProcessor",
     "align_to_schema",
     "apply_declared_schema",

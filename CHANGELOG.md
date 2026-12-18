@@ -14,6 +14,29 @@
   protocol. `OpSpec.execute` and `TableMaintenanceResult.op_results` may now
   hold a `LogResult` besides a `VacuumResult` or an `OptimizeResult`.
 
+- Typed MongoDB and DynamoDB column reads change for these stored values.
+
+  | Stored value | Target column | New reading |
+  | --- | --- | --- |
+  | Fractional number | Integer | Refused |
+  | Padded number text | Integer or float | Refused |
+  | `"+5"`, `"005"`, `"1_000"` | Integer | Refused |
+  | Boolean aliases such as `"yes"`, `"no"` and `"t"`, or unsupported numeric values | Boolean | Refused |
+  | Boolean or datetime | Integer or float | Refused |
+  | Number or numeric text | Datetime | Epoch seconds, subject to the column's range and tick precision |
+  | Number or datetime away from midnight UTC | Date | Refused |
+  | `"20260102"` | Date | Refused |
+  | `"12:00"` | Time | Refused |
+  | Date-only text such as `"2026-01-02"` | Datetime | Refused |
+  | Datetime outside the column's tick range or with a sub-tick remainder | Datetime | Refused |
+  | Empty string, object, list or bytes | Covered scalar | Refused |
+
+  For Decimal, Duration, Binary, Categorical and Enum, the old scalar
+  `unconvertible str` and `expected scalar` notes are dropped. Declared reads
+  keep the base shape diagnostics for undeclared complex fields, wrong
+  containers and extra struct keys. Refusals take the per-batch flag cap first.
+  Fallback shape records show converted datetimes as integer ticks.
+
 - **ETL:** A `where()` or `replace_where` predicate that the store cannot
   render now raises `InvalidType` with a `predicate:` prefix during
   compilation: an unsupported node, a non-column on the left, or a column or
@@ -1978,24 +2001,13 @@
 
 ## 🐛 Fixes
 
-- **ETL:** A typed Mongo or DynamoDB column converts each value on its own,
-  losslessly. Declared and sample-inferred integer, float, boolean, date,
-  datetime and time columns use msgspec's lax conversion at every batch
-  size. Invalid values become null, flag their rows, and increment
-  `loom.etl.refused_values` on degraded and completed read records.
-  Refusal diagnostics include the column path and Python type.
-  The following single-value readings change:
-
-  | Stored value | Target column | New reading |
-  | --- | --- | --- |
-  | Fractional number | Integer | Null instead of truncation |
-  | Padded number string | Integer or float | Null instead of stripping whitespace |
-  | Boolean aliases such as `"yes"`, `"no"` and `"t"`, or unsupported numeric values | Boolean | Null |
-  | Boolean or datetime | Integer or float | Null instead of a numeric representation |
-  | Number or numeric string | Datetime | Epoch seconds, with out-of-range values such as epoch milliseconds refused |
-  | Number or datetime away from midnight UTC | Date | Null instead of epoch days or a truncated date |
-  | Empty string | Covered scalar | Null, flagged and counted |
-  | Object, list or bytes | Covered scalar | Null in the declared or inferred dtype |
+- Declared and sample-inferred integer, float, boolean, date,
+  datetime and time columns from MongoDB and DynamoDB convert each normalized
+  value independently with msgspec's lax conversion. Refusals become null.
+  Both read summaries report the refusal count in `loom.etl.refused_values`.
+  Each flagged row reports the refused column paths and Python types, up to
+  the existing row and note caps. Driver normalization and msgspec can round
+  numeric inputs before the column conversion checks their representation.
 
 - **ETL:** A typo in a `params.x` reference in a MongoDB or DynamoDB
   `where()` filter or inside an `isin([...])` list now fails during compilation.

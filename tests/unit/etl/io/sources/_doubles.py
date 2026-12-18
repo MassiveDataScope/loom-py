@@ -196,5 +196,8 @@ class DocumentRead(Protocol):
     """Read documents through either source with an optional scalar or nested dtype."""
 
     def __call__(
-        self, rows: list[dict[str, Any]], batch_size: int, *, dtype: FrameType | None = None
-    ) -> pl.DataFrame: ...
+        self,
+        rows: list[dict[str, Any]],
+        batch_size: int,
+        schema: dict[str, FrameType] | None = None,
+    ) -> pl.LazyFrame: ...

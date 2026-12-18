@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Iterator
+from functools import partial
 from itertools import islice
 from typing import Any
 
@@ -18,8 +19,8 @@ from loom.etl.declarative.source._specs import ExtraFieldsMode, MongoSourceSpec
 from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.io.sources._mongo_batch import (
-    BatchProcessorProtocol,
     MongoBatchProcessor,
+    _FieldDrift,
     align_to_schema,
     apply_declared_schema,
     normalize_null_dtypes,
@@ -72,12 +73,13 @@ class MongoSourceReader:
 
         declared_schema, schema_str_fields = self._resolve_declared_schema(spec)
 
-        def batch_processor() -> MongoBatchProcessor:
-            return MongoBatchProcessor(
-                schema_str_fields=schema_str_fields,
-                declared_schema=declared_schema or None,
-                table=spec.collection,
-            )
+        batch_processor = partial(
+            MongoBatchProcessor,
+            schema_str_fields=schema_str_fields,
+            declared_schema=declared_schema or None,
+            table=spec.collection,
+            field_drift=_FieldDrift(),
+        )
 
         registered_schema = self._prepare_scan(
             spec,
@@ -126,7 +128,7 @@ class MongoSourceReader:
         filter_dict: dict[str, Any],
         projection: dict[str, Any] | None,
         declared_schema: dict[str, pl.DataType],
-        batch_processor: BatchProcessorProtocol,
+        batch_processor: MongoBatchProcessor,
     ) -> dict[str, pl.DataType]:
         if declared_schema:
             schema = dict(declared_schema)
@@ -143,7 +145,7 @@ class MongoSourceReader:
         filter_dict: dict[str, Any],
         projection: dict[str, Any] | None,
         spec: Any,
-        batch_processor: BatchProcessorProtocol,
+        batch_processor: MongoBatchProcessor,
     ) -> dict[str, pl.DataType]:
         cursor = self._open_cursor(collection, filter_dict, projection, spec.batch_size, spec.limit)
         inference_size = min(spec.batch_size, 1024)
@@ -211,7 +213,6 @@ class MongoSourceReader:
         total_rows = 0
         started = time.perf_counter()
         serialization_failures_mark = _serialization_stats.failures
-        refused_mark = batch_processor.refused_values
         try:
             documents = iter(() if cursor is None else cursor)
             while True:
@@ -246,7 +247,7 @@ class MongoSourceReader:
             if cursor is not None:
                 cursor.close()
             serialization_failures = _serialization_stats.failures - serialization_failures_mark
-            refused_values = batch_processor.refused_values - refused_mark
+            refused_values = batch_processor.refused_values
             if serialization_failures or refused_values:
                 _log.warning(
                     EtlEvent.SOURCE_READ_DEGRADED,

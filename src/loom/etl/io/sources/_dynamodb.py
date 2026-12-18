@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import Generator, Iterator, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
+from functools import partial
 from typing import Any
 
 import polars as pl
@@ -23,8 +24,8 @@ from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.io.sources._dynamodb_items import normalize_dynamo_item
 from loom.etl.io.sources._dynamodb_predicate import DynamoFilterExpression
 from loom.etl.io.sources._mongo_batch import (
-    BatchProcessorProtocol,
     MongoBatchProcessor,
+    _FieldDrift,
     align_to_schema,
     apply_declared_schema,
     normalize_null_dtypes,
@@ -70,12 +71,13 @@ class DynamoDBSourceReader:
         scan_kwargs = self._build_scan_kwargs(spec, params_instance)
         declared_schema, schema_str_fields = self._resolve_declared_schema(spec)
 
-        def batch_processor() -> MongoBatchProcessor:
-            return MongoBatchProcessor(
-                schema_str_fields=schema_str_fields,
-                declared_schema=declared_schema or None,
-                table=spec.table,
-            )
+        batch_processor = partial(
+            MongoBatchProcessor,
+            schema_str_fields=schema_str_fields,
+            declared_schema=declared_schema or None,
+            table=spec.table,
+            field_drift=_FieldDrift(),
+        )
 
         registered_schema = self._prepare_scan(
             spec, scan_kwargs, declared_schema, batch_processor()
@@ -117,7 +119,7 @@ class DynamoDBSourceReader:
         spec: DynamoDBSourceSpec,
         scan_kwargs: dict[str, Any],
         declared_schema: dict[str, pl.DataType],
-        batch_processor: BatchProcessorProtocol,
+        batch_processor: MongoBatchProcessor,
     ) -> dict[str, pl.DataType]:
         if declared_schema:
             schema = dict(declared_schema)
@@ -192,7 +194,7 @@ class DynamoDBSourceReader:
         self,
         scan_kwargs: dict[str, Any],
         spec: DynamoDBSourceSpec,
-        batch_processor: BatchProcessorProtocol,
+        batch_processor: MongoBatchProcessor,
     ) -> dict[str, pl.DataType]:
         inference_size = min(spec.batch_size, 1024)
         items: list[dict[str, Any]] = []
@@ -222,7 +224,7 @@ class DynamoDBSourceReader:
         self,
         items: Generator[dict[str, Any], None, None] | _ParallelSegmentScanner,
         spec: DynamoDBSourceSpec,
-        batch_processor: BatchProcessorProtocol,
+        batch_processor: MongoBatchProcessor,
         declared_schema: dict[str, pl.DataType],
         registered_schema: dict[str, pl.DataType],
         request: ScanRequest,
@@ -455,7 +457,6 @@ class _ScanTracker:
     def __init__(self, table: str, batch_processor: MongoBatchProcessor) -> None:
         self._table = table
         self._batch_processor = batch_processor
-        self._refused_mark = batch_processor.refused_values
         self._batches = 0
         self._rows = 0
         self._started = time.perf_counter()
@@ -477,7 +478,7 @@ class _ScanTracker:
 
     def log_complete(self) -> None:
         serialization_failures = _serialization_stats.failures - self._failures_mark
-        refused_values = self._batch_processor.refused_values - self._refused_mark
+        refused_values = self._batch_processor.refused_values
         if serialization_failures or refused_values:
             _log.warning(
                 EtlEvent.SOURCE_READ_DEGRADED,
