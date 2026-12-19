@@ -383,8 +383,7 @@ class ConfigValueError(ConfigError):
     """A declared config value is missing, unresolvable or of the wrong type.
 
     The message names the key and the expected type only; neither the value
-    nor the underlying exception is attached (``__cause__`` and
-    ``__context__`` are ``None``).
+    nor the exception that rejected it is attached.
 
     Attributes:
         key: Dot-separated config path.

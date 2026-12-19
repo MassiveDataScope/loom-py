@@ -215,12 +215,6 @@ class TestCompileAgainstConfig:
         assert "'respondio.api_token'" in str(error)
         assert "is not set" in str(error)
 
-    def test_type_mismatch_is_reported(self) -> None:
-        error = _compile_error(FetchStep, {"respondio": {"api_token": "t", "page_size": "many"}})
-
-        assert error.code is ETLErrorCode.UNRESOLVED_CONFIG_VALUE
-        assert "does not validate as 'RespondioSettings'" in str(error)
-
     @pytest.mark.parametrize(
         "section",
         [
@@ -230,7 +224,11 @@ class TestCompileAgainstConfig:
         ],
         ids=["key", "child-of-section", "path-crosses-a-list"],
     )
-    def test_unresolvable_key_is_reported(self, section: Any) -> None:
+    def test_unresolvable_key_is_reported(
+        self, section: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("LOOM_TEST_UNSET_VAR", raising=False)
+
         error = _compile_error(FetchStep, {"respondio": section})
 
         assert error.code is ETLErrorCode.UNRESOLVED_CONFIG_VALUE
@@ -246,10 +244,13 @@ class TestCompileAgainstConfig:
         config = {"respondio": {"api_token": "valid", "page_size": "many"}}
         compiler = ETLCompiler(config_context=ConfigContext.from_dict(config))
 
-        with pytest.raises(ETLCompilationError, match="RespondioSettings"):
+        mismatch = "does not validate as 'RespondioSettings'"
+        with pytest.raises(ETLCompilationError, match=mismatch) as exc:
             compiler.compile(_Pipeline)
-        with pytest.raises(ETLCompilationError, match="RespondioSettings"):
+        with pytest.raises(ETLCompilationError, match=mismatch):
             compiler.compile_process(_Proc)
+
+        assert exc.value.code is ETLErrorCode.UNRESOLVED_CONFIG_VALUE
 
 
 class TestExecutorInjection:

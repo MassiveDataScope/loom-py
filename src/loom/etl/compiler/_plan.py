@@ -80,8 +80,8 @@ class ConfigValueBinding:
         """Return ``(value, None)``, or ``(None, failure)`` without the exception.
 
         Any error of a resolver, of the config library or of the declared type may
-        hold the value, so none leaves this method: the caller raises outside any
-        ``except`` block and no exception becomes ``__context__``.
+        hold the value, so none leaves this method or becomes the ``__context__``
+        of the error its caller raises.
         """
         try:
             if not context.has(self.key):
