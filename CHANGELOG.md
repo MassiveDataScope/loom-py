@@ -10,6 +10,7 @@
   `plan.steps`; they are tuples, not iterators. `flatten_step_names(plan)` is gone: use
   `tuple(step.name for step in plan.steps)`, and to keep only some processes read
   `process.steps` of each `plan.processes` whose `process.name` you want.
+  `plan.stage_names` is new: every process and step name `include=` accepts.
 
   A target whose class extends `TempSpec` or `TempFanInSpec` now counts as a temp the
   step writes, as it already did when the step ran; reading it no longer fails to compile.

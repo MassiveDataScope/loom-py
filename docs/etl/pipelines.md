@@ -559,6 +559,7 @@ A compiled plan nests processes, steps and parallel groups. `processes` and
 | `process.steps` | every `StepPlan` of a `ProcessPlan` |
 | `plan.steps` | every `StepPlan` of a `PipelinePlan` |
 | `process.name`, `step.name` | the class name, as `include` takes it |
+| `plan.stage_names` | every name `include` takes for a `PipelinePlan` |
 
 ## Spark runtime
 

@@ -88,7 +88,7 @@ class _WrittenTemps:
     still must not clash.
     """
 
-    fan_in: Mapping[str, bool] = field(default_factory=dict)
+    fan_in_by_name: Mapping[str, bool] = field(default_factory=dict)
 
     def after_pipeline(self, plan: PipelinePlan) -> _WrittenTemps:
         temps = self
@@ -111,7 +111,7 @@ class _WrittenTemps:
     def after_step(self, step: StepPlan) -> _WrittenTemps:
         for binding in step.source_bindings:
             source = binding.spec
-            if isinstance(source, TempSourceSpec) and source.temp_name not in self.fan_in:
+            if isinstance(source, TempSourceSpec) and source.temp_name not in self.fan_in_by_name:
                 raise ETLCompilationError.from_issue(
                     ETLErrorCode.TEMP_NOT_PRODUCED.issue(
                         component=step.step_type, alias=binding.alias, temp_name=source.temp_name
@@ -126,15 +126,15 @@ class _WrittenTemps:
         self, before: _WrittenTemps, branch: _WrittenTemps, component: type[Any]
     ) -> _WrittenTemps:
         temps = self
-        for name, fan_in in branch.fan_in.items():
-            if name not in before.fan_in:
+        for name, fan_in in branch.fan_in_by_name.items():
+            if name not in before.fan_in_by_name:
                 temps = temps._with(name, fan_in, component)
         return temps
 
     def _with(self, name: str, fan_in: bool, component: type[Any]) -> _WrittenTemps:
-        written = self.fan_in.get(name)
+        written = self.fan_in_by_name.get(name)
         if written is None:
-            return _WrittenTemps({**self.fan_in, name: fan_in})
+            return _WrittenTemps({**self.fan_in_by_name, name: fan_in})
         if written and fan_in:
             return self
         if written != fan_in:
