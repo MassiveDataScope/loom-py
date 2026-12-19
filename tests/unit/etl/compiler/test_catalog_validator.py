@@ -110,7 +110,7 @@ class TestValidatePlanCatalogValid:
         validate_plan_catalog(plan, InMemoryCatalog({"raw.orders": (), "mart.summary": ()}))
 
     def test_a_target_without_a_table_is_not_checked(self) -> None:
-        target = cast(Any, SimpleNamespace(table_ref=None, schema_mode=SchemaMode.OVERWRITE))
+        target = cast(Any, SimpleNamespace(table_ref=None, schema_mode=SchemaMode.STRICT))
         step = replace(
             ETLCompiler().compile(ReplacePipeline).steps[0], target_binding=TargetBinding(target)
         )
