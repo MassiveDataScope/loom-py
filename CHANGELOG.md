@@ -14,8 +14,8 @@
   So are `plan.temp_names`, every temp a step writes or reads, and `plan.run_key_temp_names`,
   the ones written with `CheckpointScope.RUN_KEY`.
   `validate_step_catalog`, `validate_process_catalog`, `validate_plan_catalog` and
-  `validate_plan_temps` are gone: `ETLCompiler(catalog)` runs those checks in `compile_step`,
-  `compile_process` and `compile`.
+  `validate_plan_temps` are gone: `ETLCompiler(catalog)` checks the tables in `compile_step`,
+  `compile_process` and `compile`. Only `compile` checks the temps, with or without a catalog.
 
   A target whose class extends `TempSpec` or `TempFanInSpec` now counts as a temp the
   step writes, as it already did when the step ran; reading it no longer fails to compile.
