@@ -95,11 +95,12 @@ class TestCheckpointPolarsWriter:
         frame.sink_ipc.assert_called_once()
         assert frame.sink_ipc.call_args.kwargs["storage_options"] == declared
         assert seen_fsspec == {
+            "use_listings_cache": False,
             "s3_additional_kwargs": {
                 "ServerSideEncryption": "aws:kms",
                 "SSEKMSKeyId": "alias/loom-temp",
                 "BucketKeyEnabled": True,
-            }
+            },
         }
         mock_fs.rename.assert_called_once()
 

@@ -581,6 +581,10 @@ class IntoTemp:
                    column with different types is an error.  A step that runs
                    again replaces its own rows.
 
+    Raises:
+        InvalidValue: When *name* has a ``/``: it would be stored inside the folder
+            of another intermediate.
+
     Example::
 
         # strict — only one step may write "normalized_orders"
@@ -599,6 +603,8 @@ class IntoTemp:
         scope: CheckpointScope = CheckpointScope.ATTEMPT,
         is_fan_in: bool = False,
     ) -> None:
+        if "/" in name:
+            raise InvalidValue(f"IntoTemp({name!r}): the name cannot have a '/'.")
         self._name = name
         self._scope = scope
         self._is_fan_in = is_fan_in

@@ -8,6 +8,7 @@ import pytest
 
 from loom.core.errors import InvalidType
 from loom.etl.engines.spark._checkpoint import SparkCheckpointIO
+from tests.unit.etl.checkpoint.doubles import StoreBackend
 
 
 class AnalysisException(Exception):
@@ -87,3 +88,12 @@ class TestSparkCheckpointIO:
 
         with pytest.raises(InvalidType, match="Spark backend expects pyspark"):
             backend.write("orders", "/var/lib/loom/tmp", object(), writer=None)
+
+    @pytest.mark.spark
+    def test_union_refuses_two_columns_that_spark_reads_as_one(
+        self, spark_backend: StoreBackend
+    ) -> None:
+        parts = [spark_backend.frame([{"ID": 1}]), spark_backend.frame([{"id": 2}])]
+
+        with pytest.raises(InvalidType, match="'sales'.*'ID'.*'id'"):
+            spark_backend.open_io().union("sales", parts)

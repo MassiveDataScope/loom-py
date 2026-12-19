@@ -7,7 +7,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-import fsspec.core
 import polars as pl
 
 from loom.core.errors import InvalidType
@@ -48,7 +47,7 @@ class PolarsCheckpointIO:
     def probe(self, name: str, base: str, *, writer: str | None) -> pl.LazyFrame | None:
         """Return a LazyFrame scanning the file of *writer*, or None if absent."""
         uri = CheckpointAddress(name, base).file(writer)
-        fs, path = fsspec.core.url_to_fs(uri, **self._options.fsspec)
+        fs, path = self._options.open(uri)
         found = fs.exists(path)
         event = EtlEvent.CHECKPOINT_HIT if found else EtlEvent.CHECKPOINT_MISSED
         _log.info(event, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: uri})
@@ -73,7 +72,7 @@ class PolarsCheckpointIO:
             {column: dtype for column, dtype in part.collect_schema().items() if dtype != pl.Null}
             for part in parts
         ]
-        FanInColumns(name, schemas).require_one_type_each()
+        FanInColumns(name, schemas).require_agreement()
         return pl.concat(parts, how="diagonal_relaxed")
 
     def write(self, name: str, base: str, data: Any, *, writer: str | None) -> None:
@@ -105,7 +104,7 @@ class PolarsCheckpointIO:
         both: otherwise the surviving object lands with the bucket default key.
         """
         tmp = f"{final}{_WRITING}"
-        fs, p = fsspec.core.url_to_fs(tmp, **self._options.fsspec)
+        fs, p = self._options.open(tmp)
         fs.makedirs(fs._parent(p), exist_ok=True)
         object_store = self._options.object_store
         kwargs: dict[str, Any] = {"storage_options": object_store} if object_store else {}

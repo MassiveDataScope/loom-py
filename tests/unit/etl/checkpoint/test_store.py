@@ -142,6 +142,10 @@ class TestTempSpecConstruction:
         assert spec.temp_name == "orders"
         assert spec.temp_scope is scope
 
+    def test_into_temp_refuses_a_name_inside_the_folder_of_another(self) -> None:
+        with pytest.raises(InvalidValue, match="'sales/StoreStep'"):
+            IntoTemp("sales/StoreStep")
+
     def test_from_temp_to_spec_kind_is_temp(self) -> None:
         spec = FromTemp("orders")._to_spec("data")
         assert spec.kind is SourceKind.TEMP
@@ -219,6 +223,17 @@ class TestCheckpointStore:
 
         with pytest.raises(FileNotFoundError):
             store.get("shared", attempt=retry)
+
+    def test_a_reader_bound_to_the_attempt_does_not_find_a_run_key_temp(
+        self, tmp_path: Path
+    ) -> None:
+        store = CheckpointStore(str(tmp_path), backend=PolarsCheckpointIO({}))
+        attempt = RunAttempt.first(run_key="sales-2026")
+        data = pl.LazyFrame({"id": [1]})
+        store.put("sales", attempt=attempt, scope=CheckpointScope.RUN_KEY, data=data)
+
+        with pytest.raises(FileNotFoundError, match="'sales' not found"):
+            store.get("sales", attempt=attempt, scope=CheckpointScope.ATTEMPT)
 
     def test_cleanup_run_key_deletes_an_abandoned_run(self, tmp_path: Path) -> None:
         store = CheckpointStore(str(tmp_path), backend=PolarsCheckpointIO({}))

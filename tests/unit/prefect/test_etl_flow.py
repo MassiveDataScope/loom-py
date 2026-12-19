@@ -37,7 +37,7 @@ from loom.prefect.flow._run_name import correlation_value
 from loom.prefect.flow._signature import (
     normalize_datetime_fields as _normalize_datetime_fields,
 )
-from loom.prefect.manifest import RunManifest, StepEntry, mark_step
+from loom.prefect.manifest import RunManifest, StepEntry
 from tests.unit.prefect.doubles import AcmeSampleParams, AcmeSharedTempPipeline
 
 _BOTH = ["AcmeCollectStep", "AcmePublishStep"]
@@ -125,6 +125,9 @@ class TestProcessesOfOneRun:
             pytest.param("attempt", (), ["AcmePublishProcess"], _BOTH[1:], 1, id="one-process"),
             pytest.param("run_key", _BOTH[:1], None, _BOTH[1:], 2, id="resumed"),
             pytest.param("attempt", _BOTH[:1], None, _BOTH, 2, id="resumed-without-its-temp"),
+            pytest.param(
+                "attempt", _BOTH[:1], ["AcmePublishProcess"], _BOTH, 2, id="resumed-one-process"
+            ),
         ],
     )
     def test_runs_the_steps_still_pending_in_the_selected_processes(
@@ -161,14 +164,24 @@ class TestProcessesOfOneRun:
         run = from_yaml.return_value.run.call_args.kwargs
         assert (run["include"], run["attempt"].number) == (expected, number)
 
-    def test_selecting_only_finished_processes_keeps_the_manifest_of_the_rest(
+    @pytest.mark.parametrize(
+        ("done", "deleted"),
+        [(_BOTH[:1], []), (_BOTH, ["sample-etl-20240101t000000"])],
+        ids=["some-left", "all-done"],
+    )
+    def test_a_run_with_nothing_to_do_deletes_only_a_finished_manifest(
         self,
         sample_config: Path,
         from_yaml: MagicMock,
         recording_manifest: Any,
         empty_manifest: RunManifest,
+        done: list[str],
+        deleted: list[str],
     ) -> None:
-        recording_manifest.stored = mark_step(empty_manifest, "AcmeCollectStep", RunStatus.SUCCESS)
+        recording_manifest.stored = msgspec.structs.replace(
+            empty_manifest,
+            steps=tuple(StepEntry(step=name, status=RunStatus.SUCCESS) for name in done),
+        )
         flow_obj = etl_flow(
             name="sample-etl",
             pipeline=AcmeSharedTempPipeline.over(CheckpointScope.RUN_KEY),
@@ -184,7 +197,7 @@ class TestProcessesOfOneRun:
             processes=["AcmeCollectProcess"],
         )
 
-        assert recording_manifest.deleted == []
+        assert recording_manifest.deleted == deleted
 
 
 class TestEtlFlow:

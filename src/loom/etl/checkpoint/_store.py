@@ -147,27 +147,34 @@ class CheckpointStore:
         """
         self._backend.write(name, self._root.folder(scope, attempt), data, writer=writer)
 
-    def get(self, name: str, *, attempt: RunAttempt, writers: tuple[str, ...] = ()) -> Any:
+    def get(
+        self,
+        name: str,
+        *,
+        attempt: RunAttempt,
+        writers: tuple[str, ...] = (),
+        scope: CheckpointScope | None = None,
+    ) -> Any:
         """Load a previously materialised intermediate.
-
-        Looks in the folder of the attempt first, then in the one of its run
-        key, so a :class:`~loom.etl.FromTemp` consumer only declares the name.
 
         Args:
             name: Logical name matching :class:`~loom.etl.IntoTemp`.
             attempt: The attempt that reads it.
             writers: The fan-in steps whose parts make the intermediate. Empty when
                 one step writes it whole.
+            scope: The scope it was written with. Without one, it is looked for in
+                the folder of the attempt and then in the one of its run key.
 
         Returns:
             A :class:`polars.LazyFrame` or a ``pyspark.sql.DataFrame``.
 
         Raises:
-            FileNotFoundError: When no intermediate exists in either folder, or the
+            FileNotFoundError: When the intermediate does not exist, or the
                 part of one of *writers* is missing.
             InvalidType: When two *writers* give one column different types.
         """
-        for folder in self._root.folders(attempt).values():
+        folders = self._root.folders(attempt)
+        for folder in folders.values() if scope is None else [self._root.folder(scope, attempt)]:
             parts = {
                 writer: self._backend.probe(name, folder, writer=writer)
                 for writer in writers or (None,)

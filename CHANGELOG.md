@@ -22,6 +22,7 @@
   `tuple(step.name for step in plan.steps)`, and to keep only some processes read
   `process.steps` of each `plan.processes` whose `process.name` you want.
   `plan.stage_names` is new: every process and step name `include=` accepts.
+  So is `plan.steps_left(done)`, the steps a later attempt has to run.
   So are `plan.temp_names`, every temp a step writes or reads, and `plan.run_key_temp_names`,
   the ones written with `CheckpointScope.RUN_KEY`.
   `validate_step_catalog`, `validate_process_catalog`, `validate_plan_catalog` and
@@ -49,6 +50,7 @@
 
 - **ETL:** `FromTemp` reads a fan-in temp from the writers that run before it in the
   pipeline, and fails if the part of one is missing; before, it read whatever was there.
+  It looks only in the folder of the scope the temp is written with.
   Selecting with `include` the reader and only some writers of a new run is now an error.
   Parts written by an earlier version are not read: start a run that failed before the
   upgrade again with `RunAttempt.first`, and in Prefect delete its manifest.
@@ -56,12 +58,19 @@
 - **ETL:** a fan-in temp has every column of every writer, null where a writer lacks it.
   Before, the first writer fixed the columns: the others lost their extra ones, and values
   that did not convert became null. A column with different types is now an error
-  (`InvalidType`); cast it in one of the steps. On Spark this includes `int` and `bigint`.
+  (`InvalidType`); cast it in one of the steps. On Spark this includes `int` and `bigint`,
+  and two names that differ only in upper case, which Spark reads as one column.
   Two writers of one temp need step names that differ in more than upper case
   (`DUPLICATE_FAN_IN_WRITER`), so one step cannot be listed twice as a writer.
   `CheckpointIO.write` and `CheckpointStore.put` take `writer=` in place of `append=`.
   `CheckpointIO.probe` takes `writer=` and returns one part, `CheckpointIO.union` is new and
-  joins them, and `CheckpointStore.get` takes the `writers` to join.
+  joins them, and `CheckpointStore.get` takes the `writers` to join and the `scope`.
+  The events `CHECKPOINT_HIT` and `CHECKPOINT_MISSED` are now logged once for each part,
+  with its own URI.
+
+- **ETL:** `IntoTemp` refuses a name with a `/` (`InvalidValue`): it was stored inside the
+  folder of another temp, and one could replace the rows of the other. Rename it, for
+  example `sales/daily` to `sales_daily`, also in its `FromTemp`.
 
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with

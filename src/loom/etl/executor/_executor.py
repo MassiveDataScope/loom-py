@@ -403,7 +403,9 @@ class ETLExecutor:
         if isinstance(spec, TempSourceSpec):
             _log.info(EtlEvent.TEMP_SOURCE_READ_STARTED, extra={EtlKey.CHECKPOINT: spec.temp_name})
             store = self._require_checkpoint_store(spec.temp_name)
-            return store.get(spec.temp_name, attempt=attempt, writers=spec.writers)
+            return store.get(
+                spec.temp_name, attempt=attempt, writers=spec.writers, scope=spec.scope
+            )
         _log.info(
             EtlEvent.SOURCE_READ_STARTED,
             extra={EtlKey.KIND: spec.kind, **spec.location_fields},

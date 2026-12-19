@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import ExprNode
+from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._located import LocatedSpec
@@ -250,11 +251,13 @@ class TempSourceSpec:
         temp_name: Logical intermediate name matching :class:`~loom.etl.IntoTemp`.
         writers:   Names of the fan-in steps that run before the reader, set when the
                    pipeline is compiled. Empty for an intermediate of one step.
+        scope:     How long the intermediate lives, set when the pipeline is compiled.
     """
 
     alias: str
     temp_name: str
     writers: tuple[str, ...] = ()
+    scope: CheckpointScope | None = None
 
     @property
     def kind(self) -> SourceKind:

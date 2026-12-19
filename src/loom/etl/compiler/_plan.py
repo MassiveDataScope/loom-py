@@ -6,6 +6,7 @@ zero reflection at execution time.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
@@ -14,6 +15,7 @@ import msgspec
 
 from loom.core.config import ConfigContext
 from loom.etl.compiler._errors import ConfigValueError, ConfigValueFailure
+from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.source import (
     FileSourceSpec,
@@ -195,21 +197,28 @@ class StepPlan:
         return self.step_type.__name__
 
     @property
-    def temps_read(self) -> frozenset[str]:
-        """Names of the temporaries the step reads."""
+    def attempt_inputs(self) -> frozenset[tuple[str, str | None]]:
+        """The parts the step reads that are deleted with the attempt: temporary and writer.
+
+        The writer is ``None`` for a temporary that one step writes whole.
+        """
         return frozenset(
-            binding.spec.temp_name
-            for binding in self.source_bindings
-            if isinstance(binding.spec, TempSourceSpec)
+            (source.temp_name, writer)
+            for source in (binding.spec for binding in self.source_bindings)
+            if isinstance(source, TempSourceSpec) and source.scope is CheckpointScope.ATTEMPT
+            for writer in source.writers or (None,)
         )
 
     @property
-    def attempt_temp(self) -> str | None:
-        """The temporary the step writes, when it is deleted with the attempt."""
-        spec = self.target_binding.spec
-        if isinstance(spec, TempSpec | TempFanInSpec) and not spec.temp_scope.outlives_failure:
-            return spec.temp_name
-        return None
+    def temp_part(self) -> tuple[str, str | None] | None:
+        """The part of a temporary the step writes, named as in :attr:`attempt_inputs`."""
+        match self.target_binding.spec:
+            case TempFanInSpec(temp_name=name):
+                return name, self.name
+            case TempSpec(temp_name=name):
+                return name, None
+            case _:
+                return None
 
     @property
     def fallible_json_columns(self) -> tuple[str, ...]:
@@ -305,6 +314,29 @@ class PipelinePlan:
     def steps(self) -> tuple[StepPlan, ...]:
         """Every step in declaration order; one listed by two processes appears twice."""
         return tuple(step for process in self.processes for step in process.steps)
+
+    def steps_left(
+        self, done: Collection[str], processes: Collection[str] | None = None
+    ) -> tuple[str, ...]:
+        """Names of the steps a later attempt has to run, in declaration order.
+
+        They are the steps of *processes* not in *done*, and each finished step, of any
+        process, that wrote an ``ATTEMPT`` temporary one of them reads: it was deleted
+        with the attempt that wrote it.
+
+        Args:
+            done: Names of the steps that finished in earlier attempts.
+            processes: Names of the processes to run; ``None`` for all.
+        """
+        left: list[str] = []
+        lost: set[tuple[str, str | None]] = set()
+        for process in reversed(self.processes):
+            selected = processes is None or process.name in processes
+            for step in reversed(process.steps):
+                if step.temp_part in lost if step.name in done else selected:
+                    left.append(step.name)
+                    lost |= step.attempt_inputs
+        return tuple(reversed(left))
 
     @property
     def stage_names(self) -> frozenset[str]:

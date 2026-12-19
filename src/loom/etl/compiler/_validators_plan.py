@@ -157,14 +157,16 @@ class WrittenTemps:
         source = binding.spec
         if not isinstance(source, TempSourceSpec):
             return binding
-        if source.temp_name not in self.targets:
+        written = self.targets.get(source.temp_name)
+        if written is None:
             raise ETLCompilationError.from_issue(
                 ETLErrorCode.TEMP_NOT_PRODUCED.issue(
                     component=component, alias=binding.alias, temp_name=source.temp_name
                 )
             )
         writers = sorted(step for temp, step in self.writers if temp == source.temp_name)
-        return replace(binding, spec=replace(source, writers=tuple(writers)))
+        bound = replace(source, writers=tuple(writers), scope=written.temp_scope)
+        return replace(binding, spec=bound)
 
     def _join(
         self,

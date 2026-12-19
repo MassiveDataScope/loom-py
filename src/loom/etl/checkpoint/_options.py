@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Self
 
+import fsspec.core
+
 from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
@@ -132,3 +134,12 @@ class CheckpointOptions(NamedTuple):
         if dropped:
             _log.debug(EtlEvent.CHECKPOINT_OPTIONS_IGNORED, extra={EtlKey.OPTION_KEYS: dropped})
         return cls(fsspec_opts, object_store_opts, read_opts)
+
+    def open(self, uri: str) -> tuple[Any, str]:
+        """The ``fsspec`` filesystem of *uri* and the path of *uri* in it.
+
+        It keeps no listings: another process writes and deletes the same folders,
+        and a listing kept from before hides a part or leaves one undeleted.
+        """
+        fs, path = fsspec.core.url_to_fs(uri, use_listings_cache=False, **self.fsspec)
+        return fs, path

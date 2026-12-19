@@ -460,8 +460,7 @@ class ETLRunner:
                 f"Temporaries {sorted(needed)} have CheckpointScope.RUN_KEY and need a run key. "
                 "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
             )
-        keeps_temps = plan.steps and compiled.run_key_temp_names
-        if keeps_temps and self._checkpoint_store is not None:
+        if self._checkpoint_store is not None and plan.steps and compiled.run_key_temp_names:
             self._checkpoint_store.discard_earlier_runs(attempt)
         succeeded = False
         try:

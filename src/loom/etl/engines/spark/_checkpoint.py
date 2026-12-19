@@ -77,10 +77,10 @@ class SparkCheckpointIO:
 
         Raises:
             InvalidType: When two parts give one column different types, also ``int``
-                and ``bigint``.
+                and ``bigint``, or names that differ only in upper case.
         """
         schemas = [{field.name: field.dataType for field in part.schema} for part in parts]
-        FanInColumns(name, schemas).require_one_type_each()
+        FanInColumns(name, schemas, ignore_case=True).require_agreement()
         return functools.reduce(
             lambda rows, part: rows.unionByName(part, allowMissingColumns=True), parts
         )
