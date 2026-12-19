@@ -28,3 +28,8 @@ class CheckpointScope(StrEnum):
 
     ATTEMPT = "attempt"
     RUN_KEY = "run_key"
+
+    @property
+    def outlives_failure(self) -> bool:
+        """Whether the next attempt still finds the result, which takes a run key."""
+        return self is CheckpointScope.RUN_KEY

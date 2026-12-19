@@ -25,7 +25,6 @@ from loom.etl import (
     UnsupportedUpsertDeleteFlagError,
     UpsertDeleteFlagError,
 )
-from loom.etl.checkpoint import CheckpointCleanupError
 from loom.etl.compiler import (
     ConfigValueError,
     ConfigValueFailure,
@@ -68,10 +67,6 @@ _CLASSIFIED = {
     ),
     "SchemaNotFoundError": (SchemaNotFoundError("orders"), (False, None, True)),
     "MaintenanceError": (MaintenanceError([]), (False, ErrorCode.SYSTEM_ERROR, True)),
-    "CheckpointCleanupError": (
-        CheckpointCleanupError("orders"),
-        (False, ErrorCode.SYSTEM_ERROR, True),
-    ),
     "ETLCompilationError": (
         ETLCompilationError(ETLErrorCode.MISSING_TARGET, "LoadOrders", "no target"),
         (False, ETLErrorCode.MISSING_TARGET, True),

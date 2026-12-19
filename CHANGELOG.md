@@ -17,11 +17,17 @@
   `runner.cleanup_correlation(id)` with `runner.cleanup_run_key(run_key)`. Temps are
   stored under `attempts/` and `run-keys/`; delete the old `runs/` and
   `correlations/` folders after the upgrade. `run()` refuses a `RUN_KEY` temp without
-  a run key before any step runs. `CheckpointStore.put` and `get` take `attempt=`, and
-  `close_attempt` replaces `cleanup_run`. The log event
+  a run key before any step runs, also when the selected steps only read it; the error
+  is `InvalidUse`, it was `InvalidValue` at the first write. A run key that is `.` or
+  `..` or has a `/` is refused too: it could delete the temps of other runs. `CheckpointStore.put` and `get` take `attempt=`,
+  `close_attempt` replaces `cleanup_run`, and `cleanup_run_key` replaces
+  `cleanup_correlation`. The log event
   `loom.etl.checkpoint_cleanup_failed` replaces `checkpoint_run_cleanup_failed` and
-  `checkpoint_correlation_cleanup_failed`. Only `ETLRunner.run` deletes temps;
-  `ETLExecutor.run_pipeline` no longer does.
+  `checkpoint_correlation_cleanup_failed`, and also `checkpoint_cleanup_skipped`:
+  `FsspecTempCleaner.delete_tree` raises, and `CheckpointStore` logs it,
+  always as a warning.
+  `CheckpointCleanupError`, which nothing raised, is removed. Only `ETLRunner.run`
+  deletes temps; `ETLExecutor.run_pipeline` no longer does.
 
 - **ETL:** the lineage tables and records have `run_key` in place of
   `correlation_id`, and a new `attempt_id`. A table that exists takes both columns on

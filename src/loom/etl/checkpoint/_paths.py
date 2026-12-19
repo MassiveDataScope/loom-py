@@ -20,28 +20,43 @@ class CheckpointRoot:
 
     uri: str
 
+    def folders(self, attempt: RunAttempt) -> dict[CheckpointScope, str]:
+        """The folder of each scope *attempt* can use, its own first.
+
+        Raises:
+            InvalidValue: When an id of *attempt* cannot name a folder.
+        """
+        folders = {CheckpointScope.ATTEMPT: self._child("attempts", attempt.attempt_id)}
+        if attempt.run_key:
+            folders[CheckpointScope.RUN_KEY] = self.run_key(attempt.run_key)
+        return folders
+
     def folder(self, scope: CheckpointScope, attempt: RunAttempt) -> str:
         """The folder *attempt* keeps its checkpoints of *scope* in.
 
         Raises:
             InvalidValue: When *scope* is ``RUN_KEY`` and *attempt* has no run key.
         """
-        match scope:
-            case CheckpointScope.ATTEMPT:
-                return join_uri(self.uri, "attempts", attempt.attempt_id)
-            case CheckpointScope.RUN_KEY:
-                if not attempt.run_key:
-                    raise InvalidValue(
-                        "CheckpointScope.RUN_KEY requires a run key. "
-                        "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
-                    )
-                return self.run_key(attempt.run_key)
+        folder = self.folders(attempt).get(scope)
+        if folder is None:
+            raise InvalidValue(
+                "CheckpointScope.RUN_KEY requires a run key. "
+                "Pass attempt=RunAttempt.first(run_key=...) to ETLRunner.run()."
+            )
+        return folder
 
     def run_key(self, run_key: str) -> str:
-        """The folder shared by every attempt of *run_key*."""
-        return join_uri(self.uri, "run-keys", run_key)
+        """The folder shared by every attempt of *run_key*.
 
-    def readable(self, attempt: RunAttempt) -> tuple[str, ...]:
-        """The folders *attempt* reads from, its own first."""
-        own = self.folder(CheckpointScope.ATTEMPT, attempt)
-        return (own, self.run_key(attempt.run_key)) if attempt.run_key else (own,)
+        Raises:
+            InvalidValue: When *run_key* cannot name a folder.
+        """
+        return self._child("run-keys", run_key)
+
+    def _child(self, parent: str, name: str) -> str:
+        if name in {"", ".", ".."} or "/" in name:
+            raise InvalidValue(
+                f"{name!r} cannot name a checkpoint folder: use a value that is not empty, "
+                "'.' or '..' and has no '/'."
+            )
+        return join_uri(self.uri, parent, name)

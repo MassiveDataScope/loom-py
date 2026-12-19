@@ -7,9 +7,11 @@ from typing import Any
 
 import pytest
 
+from loom.etl.checkpoint import CheckpointStore
 from loom.etl.checkpoint._cleaners import FsspecTempCleaner
 from loom.etl.checkpoint._options import CheckpointOptions
 from loom.etl.event import EtlEvent, EtlKey
+from loom.etl.testing._checkpoint import InMemoryCheckpointIO
 from tests.helpers.loggers import CapturedLog
 
 
@@ -33,15 +35,15 @@ class TestCheckpointCleaner:
 
         assert memfs.find("bucket") == ["/bucket/keep.arrow"]
 
-    def test_delete_tree_logs_a_warning_instead_of_raising_when_cleanup_fails(
+    def test_a_failed_deletion_is_logged_once_by_the_store(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        caplog.set_level(logging.WARNING, logger="loom.etl.checkpoint._cleaners")
+        store = CheckpointStore("nosuchproto://bucket", InMemoryCheckpointIO())
 
-        FsspecTempCleaner().delete_tree("nosuchproto://bucket/tmp")
+        store.cleanup_run_key("sales-2026")
 
-        assert CapturedLog(caplog, "loom.etl.checkpoint._cleaners").exception_types(
-            EtlEvent.CHECKPOINT_CLEANUP_SKIPPED
+        assert CapturedLog(caplog, "loom.etl.checkpoint._store").exception_types(
+            EtlEvent.CHECKPOINT_CLEANUP_FAILED
         ) == [ValueError]
 
 

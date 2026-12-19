@@ -14,7 +14,6 @@ class EtlEvent(LogEvent):
     CHECKPOINT_HIT = "loom.etl.checkpoint_hit"
     CHECKPOINT_WRITTEN = "loom.etl.checkpoint_written"
     CHECKPOINT_CLEANED = "loom.etl.checkpoint_cleaned"
-    CHECKPOINT_CLEANUP_SKIPPED = "loom.etl.checkpoint_cleanup_skipped"
     CHECKPOINT_OPTIONS_IGNORED = "loom.etl.checkpoint_options_ignored"
     CHECKPOINT_ENCRYPTION_IGNORED = "loom.etl.checkpoint_encryption_ignored"
     CHECKPOINT_CLEANUP_FAILED = "loom.etl.checkpoint_cleanup_failed"

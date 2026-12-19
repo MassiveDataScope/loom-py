@@ -15,7 +15,6 @@ import msgspec
 
 from loom.core.config import ConfigContext
 from loom.etl.compiler._errors import ConfigValueError, ConfigValueFailure
-from loom.etl.declarative._checkpoint_scope import CheckpointScope
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.source import (
     FileSourceSpec,
@@ -23,7 +22,6 @@ from loom.etl.declarative.source import (
     TableSourceSpec,
 )
 from loom.etl.declarative.target import TargetSpec
-from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from loom.etl.schema import FrameType, JsonMismatch
 
 
@@ -256,17 +254,6 @@ class PipelinePlan:
     pipeline_type: type[Any]
     params_type: type[Any]
     nodes: tuple[PipelineProcessNode, ...]
-
-    @property
-    def run_key_temps(self) -> tuple[str, ...]:
-        """Names of the temporaries that outlive a failed attempt, so need a run key."""
-        specs = (step.target_binding.spec for step in iter_all_steps(self))
-        return tuple(
-            spec.temp_name
-            for spec in specs
-            if isinstance(spec, (TempSpec, TempFanInSpec))
-            and spec.temp_scope is CheckpointScope.RUN_KEY
-        )
 
 
 def iter_processes(plan: PipelinePlan) -> Iterator[ProcessPlan]:

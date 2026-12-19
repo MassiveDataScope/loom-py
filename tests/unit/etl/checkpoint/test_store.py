@@ -12,7 +12,7 @@ from typing import Any
 import polars as pl
 import pytest
 
-from loom.core.errors import InvalidType, InvalidUse
+from loom.core.errors import InvalidType, InvalidUse, InvalidValue
 from loom.etl import (
     CheckpointScope,
     ETLPipeline,
@@ -26,7 +26,7 @@ from loom.etl import (
     RunAttempt,
     Sources,
 )
-from loom.etl.checkpoint import CheckpointCleanupError, CheckpointStore
+from loom.etl.checkpoint import CheckpointStore
 from loom.etl.compiler import ETLCompilationError, ETLCompiler
 from loom.etl.declarative.source import SourceKind
 from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
@@ -37,6 +37,7 @@ from loom.etl.testing import (
     InMemoryTargetWriter,
 )
 from loom.etl.testing._checkpoint import InMemoryCheckpointIO
+from tests.unit.etl.checkpoint.conftest import StoreBackend
 from tests.unit.etl.doubles import RunDateIgnoredParams
 
 
@@ -74,9 +75,12 @@ class RecordingCleaner:
         self.deleted.append(path)
 
 
-class FailingCleaner:
+class FailingCleaner(RecordingCleaner):
+    """Records the tree, then refuses to delete it."""
+
     def delete_tree(self, path: str) -> None:
-        raise CheckpointCleanupError("access denied")
+        super().delete_tree(path)
+        raise PermissionError("access denied")
 
 
 class RunKeyProduceStep(NormalizedProduceStep):
@@ -183,12 +187,12 @@ class TestCheckpointStore:
             CheckpointStore(str(tmp_path))  # type: ignore[call-arg]
 
     def test_a_run_key_temp_outlives_a_failed_attempt_and_ends_with_a_success(
-        self, tmp_path: Path
+        self, tmp_path: Path, backend: StoreBackend
     ) -> None:
-        store = CheckpointStore(str(tmp_path), backend=PolarsCheckpointIO({}))
+        store = CheckpointStore(str(tmp_path), backend=backend.io)
         failed = RunAttempt.first(run_key="sales-2026")
         retry = failed.next_attempt()
-        frame = pl.LazyFrame({"id": [1]})
+        frame = backend.frame
         store.put("own", attempt=failed, scope=CheckpointScope.ATTEMPT, data=frame)
         store.put("shared", attempt=failed, scope=CheckpointScope.RUN_KEY, data=frame)
 
@@ -196,7 +200,7 @@ class TestCheckpointStore:
 
         with pytest.raises(FileNotFoundError):
             store.get("own", attempt=failed)
-        assert store.get("shared", attempt=retry).collect().to_dicts() == [{"id": 1}]
+        assert backend.ids(store.get("shared", attempt=retry)) == [1]
 
         store.close_attempt(retry, succeeded=True)
 
@@ -246,18 +250,22 @@ class TestCheckpointStore:
 
 class TestRunnerTempCleanup:
     @pytest.mark.parametrize(
-        ("frames", "deleted"),
+        ("frames", "run_key", "deleted"),
         [
             pytest.param(
                 {"raw": pl.LazyFrame({"id": [1]})},
+                "sales-2026",
                 ["attempts/a-1", "run-keys/sales-2026"],
                 id="success",
             ),
-            pytest.param({}, ["attempts/a-1"], id="failure"),
+            pytest.param(
+                {"raw": pl.LazyFrame({"id": [1]})}, None, ["attempts/a-1"], id="success-no-key"
+            ),
+            pytest.param({}, "sales-2026", ["attempts/a-1"], id="failure"),
         ],
     )
     def test_each_folder_is_deleted_once_when_the_attempt_ends(
-        self, frames: dict[str, Any], deleted: list[str]
+        self, frames: dict[str, Any], run_key: str | None, deleted: list[str]
     ) -> None:
         cleaner = RecordingCleaner()
         runner = ETLRunner(
@@ -265,7 +273,7 @@ class TestRunnerTempCleanup:
             InMemoryTargetWriter(),
             checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner),
         )
-        attempt = RunAttempt(run_id="r-1", attempt_id="a-1", run_key="sales-2026")
+        attempt = RunAttempt(run_id="r-1", attempt_id="a-1", run_key=run_key)
 
         with contextlib.suppress(InvalidType):
             runner.run(
@@ -274,21 +282,55 @@ class TestRunnerTempCleanup:
 
         assert cleaner.deleted == [f"mem://t/{folder}" for folder in deleted]
 
-    def test_a_cleanup_that_fails_is_logged_and_does_not_fail_the_run(
+    def test_a_cleanup_that_fails_is_logged_and_does_not_stop_the_next(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
+        cleaner = FailingCleaner()
         runner = ETLRunner(
             InMemorySourceReader({"raw": pl.LazyFrame({"id": [1]})}),
             InMemoryTargetWriter(),
-            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), FailingCleaner()),
+            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner),
         )
 
-        runner.run(TempPipeline, RunDateIgnoredParams(run_date=date(2026, 1, 1)))
+        runner.run(
+            TempPipeline,
+            RunDateIgnoredParams(run_date=date(2026, 1, 1)),
+            attempt=RunAttempt(run_id="r-1", attempt_id="a-1", run_key="sales-2026"),
+        )
 
-        assert EtlEvent.CHECKPOINT_CLEANUP_FAILED in caplog.messages
+        assert cleaner.deleted == ["mem://t/attempts/a-1", "mem://t/run-keys/sales-2026"]
+        assert caplog.messages.count(EtlEvent.CHECKPOINT_CLEANUP_FAILED) == 2
 
+    @pytest.mark.parametrize("run_key", [None, "sales-2026"], ids=["no-run-key", "run-key"])
+    def test_a_selection_that_keeps_no_step_leaves_the_run_key_temps(
+        self, run_key: str | None
+    ) -> None:
+        cleaner = RecordingCleaner()
+        runner = ETLRunner(
+            InMemorySourceReader({}),
+            InMemoryTargetWriter(),
+            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner),
+        )
+
+        runner.run(
+            RunKeyPipeline,
+            RunDateIgnoredParams(run_date=date(2026, 1, 1)),
+            include=[],
+            attempt=RunAttempt(run_id="r-1", attempt_id="a-1", run_key=run_key),
+        )
+
+        assert cleaner.deleted == ["mem://t/attempts/a-1"]
+
+    @pytest.mark.parametrize(
+        "include",
+        [
+            pytest.param(None, id="whole-pipeline"),
+            pytest.param(["RunKeyProduceStep"], id="writer"),
+            pytest.param(["NormalizedConsumeStep"], id="reader"),
+        ],
+    )
     def test_a_run_key_temp_without_a_run_key_is_refused_before_any_step(
-        self, caplog: pytest.LogCaptureFixture
+        self, include: list[str] | None, caplog: pytest.LogCaptureFixture
     ) -> None:
         caplog.set_level(logging.INFO)
         runner = ETLRunner(
@@ -297,9 +339,29 @@ class TestRunnerTempCleanup:
         )
 
         with pytest.raises(InvalidUse, match="normalized.*run_key"):
-            runner.run(RunKeyPipeline, RunDateIgnoredParams(run_date=date(2026, 1, 1)))
+            runner.run(
+                RunKeyPipeline, RunDateIgnoredParams(run_date=date(2026, 1, 1)), include=include
+            )
 
         assert EtlEvent.PIPELINE_STARTED not in caplog.messages
+
+    def test_a_run_key_that_is_no_folder_name_is_refused_before_any_step(self) -> None:
+        cleaner = RecordingCleaner()
+        writer = InMemoryTargetWriter()
+        runner = ETLRunner(
+            InMemorySourceReader({"raw": pl.LazyFrame({"id": [1]})}),
+            writer,
+            checkpoint_store=CheckpointStore("mem://t", InMemoryCheckpointIO(), cleaner),
+        )
+
+        with pytest.raises(InvalidValue, match="checkpoint folder"):
+            runner.run(
+                TempPipeline,
+                RunDateIgnoredParams(run_date=date(2026, 1, 1)),
+                attempt=RunAttempt.first(run_key=".."),
+            )
+
+        assert (writer.written, cleaner.deleted) == ([], [])
 
     def test_cleanup_run_key_needs_a_temp_store(self) -> None:
         runner = ETLRunner(InMemorySourceReader({}), InMemoryTargetWriter())

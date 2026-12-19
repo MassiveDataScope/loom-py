@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from loom.core.errors import InvalidValue
 from loom.etl import CheckpointScope, RunAttempt
 from loom.etl.checkpoint._paths import CheckpointRoot
 
@@ -22,3 +23,8 @@ class TestCheckpointRoot:
         assert (
             CheckpointRoot("s3://bucket/tmp/").folder(scope, attempt) == f"s3://bucket/tmp/{folder}"
         )
+
+    @pytest.mark.parametrize("run_key", ["", ".", "..", "sales/2026"])
+    def test_a_run_key_that_could_reach_other_runs_is_refused(self, run_key: str) -> None:
+        with pytest.raises(InvalidValue, match="checkpoint folder"):
+            CheckpointRoot("s3://bucket/tmp").run_key(run_key)

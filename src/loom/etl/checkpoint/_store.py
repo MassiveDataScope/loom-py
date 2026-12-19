@@ -141,7 +141,7 @@ class CheckpointStore:
         Raises:
             FileNotFoundError: When no intermediate exists in either folder.
         """
-        for folder in self._root.readable(attempt):
+        for folder in self._root.folders(attempt).values():
             frame = self._backend.probe(name, folder)
             if frame is not None:
                 return frame
@@ -149,6 +149,14 @@ class CheckpointStore:
             f"Intermediate {name!r} not found. "
             f"Check that IntoTemp({name!r}) ran before FromTemp({name!r})."
         )
+
+    def open_attempt(self, attempt: RunAttempt) -> None:
+        """Refuse an attempt this store could not keep results for, before it runs.
+
+        Raises:
+            InvalidValue: When its run key or its id cannot name a folder.
+        """
+        self._root.folders(attempt)
 
     def close_attempt(self, attempt: RunAttempt, *, succeeded: bool) -> None:
         """Delete what *attempt* no longer needs, now that it has ended.
@@ -159,17 +167,24 @@ class CheckpointStore:
         A folder that cannot be deleted is logged and never raised, so cleanup
         does not hide the outcome of the attempt.
         """
-        own, *shared = self._root.readable(attempt)
-        for folder in (own, *shared) if succeeded else (own,):
-            try:
-                self._cleaner.delete_tree(folder)
-            except Exception:
-                _log.warning(
-                    EtlEvent.CHECKPOINT_CLEANUP_FAILED,
-                    extra={EtlKey.URI: folder, EtlKey.RUN_ID: attempt.run_id},
-                    exc_info=True,
-                )
+        for scope, folder in self._root.folders(attempt).items():
+            if succeeded or not scope.outlives_failure:
+                self._delete(folder)
 
     def cleanup_run_key(self, run_key: str) -> None:
-        """Delete the results kept for *run_key*, for a run abandoned after a failure."""
-        self._cleaner.delete_tree(self._root.run_key(run_key))
+        """Delete the results kept for *run_key*, for a run abandoned after a failure.
+
+        As in :meth:`close_attempt`, a failed deletion is logged and never raised.
+
+        Raises:
+            InvalidValue: When *run_key* cannot name a folder.
+        """
+        self._delete(self._root.run_key(run_key))
+
+    def _delete(self, folder: str) -> None:
+        try:
+            self._cleaner.delete_tree(folder)
+        except Exception:
+            _log.warning(
+                EtlEvent.CHECKPOINT_CLEANUP_FAILED, extra={EtlKey.URI: folder}, exc_info=True
+            )
