@@ -276,6 +276,7 @@ dev = [
     "fastapi>=0.115,<1.0",
     "greenlet>=3.0.0",
     "hypothesis>=6.168,<7",
+    "import-linter>=2.18,<3",
     "moto[dynamodb,secretsmanager,sns,sqs,ssm]>=5.2.5,<6.0",
     "mypy>=1.11.0,<2.0",
     "omegaconf>=2.3,<2.5",
@@ -637,13 +638,62 @@ test-cov = "pytest -n 4 --dist worksteal -q -p no:cacheprovider --cov --cov-repo
 test-logs = "pytest -n 0 -p no:cacheprovider -o log_cli=true -o log_cli_level=DEBUG"
 golden-update = "pytest -q -p no:cacheprovider --update-golden"
 log-contract = "python -m scripts.log_contract"
-gate = ["lint", "types", "test-fast", "test-int"]
+gate = ["lint", "arch", "types", "test-fast", "test-int"]
+arch = { cmd = "lint-imports", help = "import-linter: loom.etl imports keep their contracts" }
 
 [tool.poe.tasks.types]
 help = "mypy and pyright over src, as CI's quality gate runs both; any error fails"
 sequence = [
     { cmd = "mypy --no-color-output src" },
     { cmd = "pyright src" },
+]
+
+[tool.importlinter]
+root_package = "loom"
+
+[[tool.importlinter.contracts]]
+name = "ETL packages import only the layers below them"
+type = "layers"
+containers = ["loom.etl"]
+exhaustive = true
+layers = [
+    "testing",
+    "runner",
+    "engines : io",
+    "executor | maintenance",
+    "compiler",
+    "ports",
+    "checkpoint | lineage",
+    "pipeline",
+    "storage",
+    "declarative",
+    "schema | event | _uri",
+]
+unmatched_ignored_imports_alerting = "error"
+ignored_imports = [
+    "loom.etl.compiler._validators_step -> loom.etl.engines._path_template",  # V4, PR 3
+    "loom.etl.pipeline._sql -> loom.etl.engines._predicate",  # V5, PR 3
+    "loom.etl.engines._format_registry -> loom.etl.runner.errors",  # V6, PR 3
+    "loom.etl.declarative.target._into -> loom.etl.checkpoint",  # V7, PR 2
+    "loom.etl.declarative.target._temp -> loom.etl.checkpoint",  # V7, PR 2
+    "loom.etl.storage._config -> loom.etl.lineage._records",  # V10, spec 028
+]
+
+[[tool.importlinter.contracts]]
+name = "The Polars and Spark engines do not import each other"
+type = "independence"
+modules = ["loom.etl.engines.polars", "loom.etl.engines.spark"]
+
+[[tool.importlinter.contracts]]
+name = "The loom.etl facade imports no adapter"
+type = "forbidden"
+source_modules = ["loom.etl"]
+forbidden_modules = ["loom.etl.engines", "loom.etl.engines.**", "loom.etl.io", "loom.etl.io.**"]
+as_packages = false
+allow_indirect_imports = true
+unmatched_ignored_imports_alerting = "error"
+ignored_imports = [
+    "loom.etl -> loom.etl.io",  # V2, PR 4
 ]
 
 [tool.commitizen]

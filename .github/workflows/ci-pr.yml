@@ -84,6 +84,25 @@ jobs:
       - name: No new ty diagnostics
         run: uv run --frozen --group mcp-tests --with ty==1.0.0 ty check src
 
+      # The accepted wrong-direction imports may shrink, never grow. In a merge
+      # queue the first parent may already hold earlier queued changes, so a
+      # queued group is compared with the base it lands on.
+      - name: The import debt does not grow
+        if: ${{ github.event_name != 'push' }}
+        env:
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          base="${QUEUE_BASE:-HEAD^1}"
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git fetch --quiet --depth=1 origin "$base"
+          fi
+          git show "$base:pyproject.toml" > "$RUNNER_TEMP/base-pyproject.toml"
+          uv run --no-project python -m scripts.import_debt "$RUNNER_TEMP/base-pyproject.toml" pyproject.toml
+
+      - name: loom.etl imports keep their contracts
+        run: uv run --frozen poe arch
+
   # Static security analysis of the workflows themselves: template injection,
   # token scope, credential persistence, unpinned actions, risky triggers.
   zizmor:
