@@ -310,8 +310,8 @@ class TestDeclarationYamlAndTrigger:
     def test_a_negative_retry_delay_is_a_config_error_naming_the_file(
         self, write_yaml: Callable[[str, str], Path]
     ) -> None:
-        path = _single(write_yaml, "orders", retry="{flow_retry_delay_seconds: -1}")
-        with pytest.raises(ConfigError, match=rf"{path}.*'orders'.*negative"):
+        path = _single(write_yaml, "orders", retry="{delay_seconds: -1}")
+        with pytest.raises(ConfigError, match=rf"{path}.*'orders'.*at `\$\.delay_seconds`"):
             read_declarations(str(path))
 
     def test_trigger_inheriting_a_declared_parameter_is_accepted(

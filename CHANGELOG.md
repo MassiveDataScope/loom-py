@@ -4,6 +4,17 @@
 
 ## 💥 Breaking
 
+- **Prefect:** the `retry` block of a deployment counts attempts, the first one
+  included. Replace `flow_retries: 2` with `max_attempts: 3`, and
+  `flow_retry_delay_seconds` with `delay_seconds`. The defaults keep their meaning:
+  three attempts, 60 seconds apart. An unknown key in the block is now a
+  `ConfigError`; it used to be ignored. A list of delays or a fractional delay is
+  also a `ConfigError`: `delay_seconds` is one whole number.
+
+- **Prefect:** `etl_flow` no longer takes `flow_config_path`, and `FlowConfig` and
+  `load_flow_config` are removed. Declare the policy in the `retry` block of the
+  file passed as `config_path`.
+
 - **ETL:** the package `loom.etl.io` is removed. Import `FromMongo`, `FromDynamoDB`,
   `FromClickHouse` and `IntoClickHouse` from `loom.etl`. The document readers and the
   ClickHouse writer are now part of the Polars engine and are not public.
