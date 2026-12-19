@@ -35,11 +35,14 @@ from loom.etl.compiler import (
 _POLICY = RetryPolicy(Backoff(first_s=1, factor=2, max_s=10, jitter=False), max_attempts=3)
 
 
-async def _never_invoked(delivery: object) -> None:
-    raise AssertionError("decide_unrunnable does not invoke the job")
+class _NeverInvoked:
+    """A job that decide_unrunnable must not call."""
+
+    async def __call__(self, delivery: object) -> None:
+        raise AssertionError("decide_unrunnable does not invoke the job")
 
 
-_RUNNER = JobRunner(_never_invoked, redelivery=Redelivery.DELAYED)
+_RUNNER = JobRunner(_NeverInvoked(), redelivery=Redelivery.DELAYED)
 
 
 _CLASSIFIED = {

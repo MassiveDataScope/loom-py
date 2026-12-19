@@ -358,9 +358,13 @@ class TestRunnerTempCleanup:
 
         assert EtlEvent.PIPELINE_STARTED not in caplog.messages
 
+    @pytest.mark.parametrize("pipeline", [TempPipeline, RunKeyPipeline])
     @pytest.mark.parametrize("run_key", ["", ".."], ids=["empty", "parent"])
     def test_a_run_key_that_is_no_folder_name_is_refused_before_any_step(
-        self, run_key: str, caplog: pytest.LogCaptureFixture
+        self,
+        run_key: str,
+        pipeline: type[ETLPipeline[RunDateIgnoredParams]],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
         caplog.set_level(logging.INFO)
         cleaner = RecordingCleaner()
@@ -373,7 +377,7 @@ class TestRunnerTempCleanup:
 
         with pytest.raises(InvalidValue, match="checkpoint folder"):
             runner.run(
-                TempPipeline,
+                pipeline,
                 RunDateIgnoredParams(run_date=date(2026, 1, 1)),
                 attempt=RunAttempt.first(run_key=run_key),
             )

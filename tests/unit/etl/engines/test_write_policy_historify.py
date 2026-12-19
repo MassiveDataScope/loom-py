@@ -14,6 +14,7 @@ Verifies that:
 from __future__ import annotations
 
 import weakref
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -51,64 +52,48 @@ from tests.unit.etl.engines.doubles import NoParams, PassthroughSchema, Recordin
 
 
 class _FakeHistorifyOps:
-    """Engine stand-in: the patched transform records its calls here."""
+    """Engine stand-in whose :meth:`transform` replaces the SCD2 one and records its calls."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[Any, ...]] = []
         self.report: HistorifyRepairReport | None = None
 
+    def transform(
+        self, frame: list[int], existing: Any, spec: HistorifySpec, params_instance: Any
+    ) -> tuple[list[int], HistorifyRepairReport | None]:
+        self.calls.append((frame, spec, params_instance))
+        return [*frame, -1], self.report
 
-def _fake_scd2_transform(
-    ops: _FakeHistorifyOps,
-    frame: list[int],
-    existing: Any,
-    spec: HistorifySpec,
-    params_instance: Any,
-) -> tuple[list[int], HistorifyRepairReport | None]:
-    ops.calls.append((frame, spec, params_instance))
-    return [*frame, -1], ops.report
+
+class _HistorifyWriter(RecordingWritePolicy):
+    """A recording write policy whose historify transform is the fake one."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(historify_ops=_FakeHistorifyOps(), **kwargs)
+
+
+_DIM_PLAYERS = HistorifySpec(
+    table_ref=TableRef("wh.dim_players"),
+    keys=("player_id",),
+    effective_date=params.run_date,
+    mode=HistorifyInputMode.SNAPSHOT,
+    track=("team_id",),
+    delete_policy=DeletePolicy.CLOSE,
+    schema_mode=SchemaMode.STRICT,
+)
 
 
 @pytest.fixture
 def fake_scd2_transform(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_write_policy, "scd2_transform", _fake_scd2_transform)
-
-
-def _writer(
-    *,
-    exists: bool = True,
-    policy: MissingTablePolicy = MissingTablePolicy.SCHEMA_MODE,
-    schema: PassthroughSchema | None = None,
-) -> RecordingWritePolicy:
-    """A recording write policy whose historify transform is the fake one."""
-    return RecordingWritePolicy(
-        exists=exists, schema=schema, missing_table_policy=policy, historify_ops=_FakeHistorifyOps()
-    )
-
-
-def _spec(
-    effective_date: Any = params.run_date,
-    schema_mode: SchemaMode = SchemaMode.STRICT,
-    partition_scope: tuple[str, ...] | None = None,
-) -> HistorifySpec:
-    return HistorifySpec(
-        table_ref=TableRef("wh.dim_players"),
-        keys=("player_id",),
-        effective_date=effective_date,
-        mode=HistorifyInputMode.SNAPSHOT,
-        track=("team_id",),
-        delete_policy=DeletePolicy.CLOSE,
-        partition_scope=partition_scope,
-        schema_mode=schema_mode,
-    )
+    monkeypatch.setattr(_write_policy, "scd2_transform", _FakeHistorifyOps.transform)
 
 
 class TestHistorifyDispatch:
     def test_historify_runs_the_transform_once_on_the_materialized_frame(
         self, fake_scd2_transform: None
     ) -> None:
-        spec, params_obj = _spec(), object()
-        writer = _writer(exists=True)
+        spec, params_obj = _DIM_PLAYERS, object()
+        writer = _HistorifyWriter(exists=True)
 
         writer.write([10, 20], spec, params_obj)
 
@@ -119,21 +104,21 @@ class TestHistorifyMissingTablePolicy:
     def test_missing_table_with_overwrite_schema_allows_creation(
         self, fake_scd2_transform: None
     ) -> None:
-        writer = _writer(exists=False, policy=MissingTablePolicy.SCHEMA_MODE)
-        spec = _spec(schema_mode=SchemaMode.OVERWRITE)
+        writer = _HistorifyWriter(exists=False, missing_table_policy=MissingTablePolicy.SCHEMA_MODE)
+        spec = replace(_DIM_PLAYERS, schema_mode=SchemaMode.OVERWRITE)
         writer.write([1], spec, None)
         assert len(writer.historify_ops.calls) == 1
 
     def test_missing_table_with_create_policy_allows_creation(
         self, fake_scd2_transform: None
     ) -> None:
-        writer = _writer(exists=False, policy=MissingTablePolicy.CREATE)
-        writer.write([1], _spec(), None)
+        writer = _HistorifyWriter(exists=False, missing_table_policy=MissingTablePolicy.CREATE)
+        writer.write([1], _DIM_PLAYERS, None)
         assert len(writer.historify_ops.calls) == 1
 
     def test_missing_table_with_schema_mode_strict_raises(self) -> None:
-        writer = _writer(exists=False, policy=MissingTablePolicy.SCHEMA_MODE)
-        spec = _spec(schema_mode=SchemaMode.STRICT)
+        writer = _HistorifyWriter(exists=False, missing_table_policy=MissingTablePolicy.SCHEMA_MODE)
+        spec = replace(_DIM_PLAYERS, schema_mode=SchemaMode.STRICT)
         with pytest.raises(SchemaNotFoundError):
             writer.write([1], spec, None)
 
@@ -143,17 +128,17 @@ class TestHistorifyMissingTablePolicy:
     def test_missing_table_with_error_policy_raises_regardless_of_schema_mode(
         self, schema_mode: SchemaMode
     ) -> None:
-        writer = _writer(exists=False, policy=MissingTablePolicy.ERROR)
+        writer = _HistorifyWriter(exists=False, missing_table_policy=MissingTablePolicy.ERROR)
 
         with pytest.raises(SchemaNotFoundError):
-            writer.write([1], _spec(schema_mode=schema_mode), None)
+            writer.write([1], replace(_DIM_PLAYERS, schema_mode=schema_mode), None)
 
 
 class TestHistorifyDoesNotAffectTempDispatch:
     def test_a_temp_spec_raises_internal_error(self) -> None:
         from loom.etl.checkpoint import CheckpointScope
 
-        writer = _writer()
+        writer = _HistorifyWriter()
         temp = TempSpec(temp_name="x", temp_scope=CheckpointScope.ATTEMPT)
         with pytest.raises(InternalError, match="temp targets"):
             writer.write([1], temp, None)  # type: ignore[arg-type]
@@ -161,8 +146,8 @@ class TestHistorifyDoesNotAffectTempDispatch:
 
 class TestHistorifyRepairReportPassthrough:
     def test_none_returned_when_historify_returns_none(self, fake_scd2_transform: None) -> None:
-        writer = _writer(exists=True)
-        spec = _spec()
+        writer = _HistorifyWriter(exists=True)
+        spec = _DIM_PLAYERS
         result = writer._do_historify([1], writer.table_of(spec.table_ref), spec, None)
         assert result is None
 
@@ -170,9 +155,9 @@ class TestHistorifyRepairReportPassthrough:
         self, fake_scd2_transform: None, caplog: pytest.LogCaptureFixture
     ) -> None:
         report = make(HistorifyRepairReport, dates_requiring_rerun=("2025-01-01",))
-        writer = _writer(exists=True)
+        writer = _HistorifyWriter(exists=True)
         writer.historify_ops.report = report
-        spec = _spec()
+        spec = _DIM_PLAYERS
 
         result = writer._do_historify([1], writer.table_of(spec.table_ref), spec, None)
 
@@ -198,35 +183,35 @@ class _MarkingSchema(PassthroughSchema):
 
 class TestHistorifyResultWrite:
     def test_first_run_creates_table_with_partition_scope(self, fake_scd2_transform: None) -> None:
-        writer = _writer(exists=False, policy=MissingTablePolicy.CREATE)
-        writer.write([1], _spec(partition_scope=("season",)), None)
+        writer = _HistorifyWriter(exists=False, missing_table_policy=MissingTablePolicy.CREATE)
+        writer.write([1], replace(_DIM_PLAYERS, partition_scope=("season",)), None)
         assert writer.writes == [("create", [1, -1], ("season",))]
 
     def test_existing_table_is_replaced(self, fake_scd2_transform: None) -> None:
-        writer = _writer(exists=True)
-        writer.write([1], _spec(), None)
+        writer = _HistorifyWriter(exists=True)
+        writer.write([1], _DIM_PLAYERS, None)
         assert writer.writes == [("replace", [1, -1], SchemaMode.STRICT)]
 
     def test_the_result_is_aligned_to_the_physical_schema_of_the_existing_table(
         self, fake_scd2_transform: None
     ) -> None:
-        writer = _writer(schema=_MarkingSchema())
+        writer = _HistorifyWriter(schema=_MarkingSchema())
 
-        writer.write([1], _spec(), None)
+        writer.write([1], _DIM_PLAYERS, None)
 
         assert writer.writes == [("replace", [1, -1, _ALIGNED], SchemaMode.STRICT)]
 
     def test_existing_table_with_partition_scope_replaces_by_the_scope(
         self, fake_scd2_transform: None
     ) -> None:
-        writer = _writer(exists=True)
-        writer.write([1], _spec(partition_scope=("season",)), None)
+        writer = _HistorifyWriter(exists=True)
+        writer.write([1], replace(_DIM_PLAYERS, partition_scope=("season",)), None)
         assert writer.writes == [
             ("replace_where", [1, -1], "(season = 1) OR (season = -1)", "historify")
         ]
 
     def test_existing_frame_is_released_before_the_write(self, fake_scd2_transform: None) -> None:
-        class _TrackingWriter(RecordingWritePolicy):
+        class _TrackingWriter(_HistorifyWriter):
             existing_ref: weakref.ref[_Existing]
             alive_at_write: bool | None = None
 
@@ -238,8 +223,8 @@ class TestHistorifyResultWrite:
             def _replace(self, prepared: Any) -> None:
                 self.alive_at_write = self.existing_ref() is not None
 
-        writer = _TrackingWriter(historify_ops=_FakeHistorifyOps())
-        writer.write([1], _spec(), None)
+        writer = _TrackingWriter()
+        writer.write([1], _DIM_PLAYERS, None)
         assert writer.alive_at_write is False
 
 
@@ -267,7 +252,7 @@ _WRITE_MODES: tuple[tuple[Any, str], ...] = (
     ),
     (UpsertSpec(table_ref=_TABLE_REF, declared_keys=("player_id",)), "merge"),
     (UpdateSpec(table_ref=_TABLE_REF, declared_keys=("player_id",)), "merge"),
-    (_spec(), "replace"),
+    (_DIM_PLAYERS, "replace"),
 )
 
 
@@ -278,14 +263,14 @@ class TestWriteModeRouting:
     def test_a_write_mode_reaches_only_its_own_hook(
         self, spec: Any, hook: str, fake_scd2_transform: None
     ) -> None:
-        writer = _writer(exists=True)
+        writer = _HistorifyWriter(exists=True)
 
         writer.write([1], spec, RUN_2024)
 
         assert [write[0] for write in writer.writes] == [hook]
 
     def test_a_spec_that_is_not_a_table_write_mode_raises(self) -> None:
-        writer = _writer(exists=True)
+        writer = _HistorifyWriter(exists=True)
         spec = ModelBoundSpec(table_ref=TableRef("t"))
         with pytest.raises(InternalError, match="Unsupported target spec"):
             writer.write([1], spec, None)

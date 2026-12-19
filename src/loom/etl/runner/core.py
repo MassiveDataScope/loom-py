@@ -450,10 +450,10 @@ class ETLRunner:
             _log.debug(EtlEvent.PLAN_FILTERED, extra={EtlKey.PIPELINE: pipeline.__name__})
             plan = filter_plan(compiled, include)
         attempt = attempt or RunAttempt.first()
-        if not attempt.run_key:
-            self._refuse_run_key_temps(compiled, plan)
         if self._checkpoint_store is not None:
             self._checkpoint_store.open_attempt(attempt)
+        if not attempt.run_key:
+            self._refuse_run_key_temps(compiled, plan)
         succeeded = False
         try:
             self._executor.run_pipeline(plan, params, attempt)
