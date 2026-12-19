@@ -11,7 +11,7 @@ from loom.core.environment import Environment, process_variables
 from loom.core.environment_variables import STORAGE_CONFIG_VARIABLE
 from loom.core.plugins.entrypoints import InstalledEntryPoints
 from loom.etl._run_attempt import RunAttempt
-from loom.etl.compiler._plan import PipelinePlan
+from loom.etl.compiler import PipelinePlan
 from loom.etl.pipeline import ETLPipeline
 from loom.etl.runner import ETLRunner
 from loom.prefect._meta import FlowIdentity
@@ -25,7 +25,7 @@ from loom.prefect.flow._runtime import (
     maybe_delete_manifest,
 )
 from loom.prefect.flow._signature import ENV_SOURCE
-from loom.prefect.flow._stages import known_process_names, validate_stage_names
+from loom.prefect.flow._stages import validate_stage_names
 from loom.prefect.manifest import ManifestStore, RunManifest, completed_steps
 
 
@@ -47,7 +47,8 @@ class EtlFlowBody:
         environment = Environment.confirm(kwargs.pop("env", None), source=ENV_SOURCE)
         explicit_correlation = kwargs.pop("correlation_id", None)
         processes = validate_stage_names(
-            kwargs.pop("processes", None), known_process_names(self.plan)
+            kwargs.pop("processes", None),
+            frozenset(process.name for process in self.plan.processes),
         )
         params_obj = resolve_run_params(kwargs, self.params_type, anchor=prefect_run_anchor())
         decoded = msgspec.structs.asdict(params_obj)

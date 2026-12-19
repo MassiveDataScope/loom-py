@@ -184,3 +184,62 @@ class TestMixedFanInModes:
         with pytest.raises(ETLCompilationError) as exc_info:
             compiler.compile(MixedModePipeline)
         assert exc_info.value.code == ETLErrorCode.INVALID_TEMP_FAN_IN_MIX
+
+
+class ConsumeProc(ETLProcess[RunDateETLParams]):
+    steps = [OrdersTempConsumeStep]
+
+
+class ProduceProc(ETLProcess[RunDateETLParams]):
+    steps = [OrdersTempProduceStep]
+
+
+class ProduceAgainProc(ETLProcess[RunDateETLParams]):
+    steps = [ProduceStep2]
+
+
+class MixedProc(ETLProcess[RunDateETLParams]):
+    steps = [MixedFanInStep]
+
+
+class ParallelStepsProc(ETLProcess[RunDateETLParams]):
+    steps = [[OrdersTempProduceStep, OrdersTempConsumeStep]]
+
+
+class ParallelStepsPipeline(ETLPipeline[RunDateETLParams]):
+    processes = [ParallelStepsProc]
+
+
+class TestParallelSteps:
+    def test_a_step_cannot_read_what_a_parallel_sibling_writes(self) -> None:
+        with pytest.raises(ETLCompilationError) as exc_info:
+            ETLCompiler().compile(ParallelStepsPipeline)
+
+        assert exc_info.value.code is ETLErrorCode.TEMP_NOT_PRODUCED
+
+
+class TestParallelProcesses:
+    @pytest.mark.parametrize(
+        ("sibling", "code"),
+        [
+            pytest.param(ConsumeProc, ETLErrorCode.TEMP_NOT_PRODUCED, id="reads-sibling"),
+            pytest.param(ProduceAgainProc, ETLErrorCode.DUPLICATE_TEMP_NAME, id="same-name"),
+            pytest.param(MixedProc, ETLErrorCode.INVALID_TEMP_FAN_IN_MIX, id="mixed-modes"),
+        ],
+    )
+    def test_siblings_neither_share_nor_clash(
+        self, sibling: type[ETLProcess[RunDateETLParams]], code: ETLErrorCode
+    ) -> None:
+        class SiblingsPipeline(ETLPipeline[RunDateETLParams]):
+            processes = [[ProduceProc, sibling]]
+
+        with pytest.raises(ETLCompilationError) as exc_info:
+            ETLCompiler().compile(SiblingsPipeline)
+
+        assert exc_info.value.code is code
+
+    def test_a_later_process_reads_what_the_group_wrote(self) -> None:
+        class GroupThenRead(ETLPipeline[RunDateETLParams]):
+            processes = [[ProduceProc, FanInProc], ConsumeProc]
+
+        assert len(ETLCompiler().compile(GroupThenRead).processes) == 3

@@ -8,7 +8,8 @@
   `loom.etl.compiler`, `iter_processes(plan)` is `plan.processes`,
   `iter_steps_in_process(process)` is `process.steps` and `iter_all_steps(plan)` is
   `plan.steps`; they are tuples, not iterators. `flatten_step_names(plan)` is gone: use
-  `[step.name for step in plan.steps]`.
+  `tuple(step.name for step in plan.steps)`, and to keep only some processes read
+  `process.steps` of each `plan.processes` whose `process.name` you want.
 
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with

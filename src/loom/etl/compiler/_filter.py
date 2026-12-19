@@ -78,7 +78,7 @@ def filter_plan(plan: PipelinePlan, include: Iterable[str]) -> PipelinePlan:
             "wrap it in a collection, e.g. include={'name'}."
         )
     names = frozenset(include)
-    unknown = names - _collect_all_names(plan)
+    unknown = names - plan.stage_names
     if unknown:
         raise InvalidStageError(unknown)
     nodes = _map_pipeline_nodes(plan.nodes, lambda proc: _filter_process(proc, names))
@@ -103,13 +103,6 @@ def _filter_process(plan: ProcessPlan, include: frozenset[str]) -> ProcessPlan |
         params_type=plan.params_type,
         nodes=nodes,
     )
-
-
-def _collect_all_names(plan: PipelinePlan) -> frozenset[str]:
-    """Collect every step and process class name reachable from *plan*."""
-    names = {process.name for process in plan.processes}
-    names.update(step.name for step in plan.steps)
-    return frozenset(names)
 
 
 def _map_pipeline_nodes(

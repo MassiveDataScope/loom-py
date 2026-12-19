@@ -550,9 +550,8 @@ A process name keeps the whole process and a step name keeps that step; the
 result is the plan `runner.run(..., include=...)` executes, in the same order,
 and unknown names raise the same `InvalidStageError`.
 
-A compiled plan nests processes, steps and parallel groups. Its properties
-flatten it in execution order, members of a parallel group in declaration
-order:
+A compiled plan nests processes, steps and parallel groups. `processes` and
+`steps` flatten it in declaration order:
 
 | Property | Value |
 |---|---|

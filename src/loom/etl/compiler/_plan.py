@@ -237,7 +237,7 @@ class ProcessPlan:
 
     @property
     def steps(self) -> tuple[StepPlan, ...]:
-        """Every step in execution order, parallel groups flattened as declared."""
+        """Every step in declaration order, parallel groups flattened."""
         return tuple(
             step
             for node in self.nodes
@@ -275,7 +275,7 @@ class PipelinePlan:
 
     @property
     def processes(self) -> tuple[ProcessPlan, ...]:
-        """Every process in execution order, parallel groups flattened as declared."""
+        """Every process in declaration order, parallel groups flattened."""
         return tuple(
             process
             for node in self.nodes
@@ -284,5 +284,11 @@ class PipelinePlan:
 
     @property
     def steps(self) -> tuple[StepPlan, ...]:
-        """Every step in execution order; one listed by two processes appears twice."""
+        """Every step in declaration order; one listed by two processes appears twice."""
         return tuple(step for process in self.processes for step in process.steps)
+
+    @property
+    def stage_names(self) -> frozenset[str]:
+        """Names of every process and step, the ones ``include=`` takes."""
+        processes = frozenset(process.name for process in self.processes)
+        return processes.union(step.name for step in self.steps)

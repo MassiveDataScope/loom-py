@@ -46,6 +46,18 @@ class OverwriteProcess(ETLProcess[RunDateIgnoredParams]):
     steps = [OverwriteStepA, StagingSummaryStep]
 
 
+class OverwriteOnlyProcess(ETLProcess[RunDateIgnoredParams]):
+    steps = [OverwriteStepA]
+
+
+class SummaryProcess(ETLProcess[RunDateIgnoredParams]):
+    steps = [StagingSummaryStep]
+
+
+class ParallelCreateConsumePipeline(ETLPipeline[RunDateIgnoredParams]):
+    processes = [[OverwriteOnlyProcess, SummaryProcess]]
+
+
 class ReplacePipeline(ETLPipeline[RunDateIgnoredParams]):
     processes = [ReplaceProcess]
 
@@ -84,6 +96,14 @@ class TestValidatePlanCatalogErrors:
             validate_plan_catalog(plan, catalog)
 
         assert exc_info.value.code is ETLErrorCode.UNKNOWN_TARGET_TABLE
+
+    def test_a_process_cannot_read_what_a_parallel_sibling_creates(self) -> None:
+        catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
+        plan = _plan(ParallelCreateConsumePipeline)
+        with pytest.raises(ETLCompilationError, match="staging.out") as exc_info:
+            validate_plan_catalog(plan, catalog)
+
+        assert exc_info.value.code is ETLErrorCode.UNKNOWN_SOURCE_TABLE
 
     def test_error_message_includes_table_name(self) -> None:
         catalog = InMemoryCatalog({"staging.out": (), "mart.summary": ()})

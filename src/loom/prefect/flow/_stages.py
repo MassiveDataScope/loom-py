@@ -5,19 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from loom.core.errors import InvalidType, InvalidValue
-from loom.etl.compiler._plan import PipelinePlan
-
-
-def known_process_names(plan: PipelinePlan) -> frozenset[str]:
-    """Process class names in *plan* — the vocabulary of the ``processes`` kwarg."""
-    return frozenset(process.name for process in plan.processes)
-
-
-def known_stage_names(plan: PipelinePlan) -> frozenset[str]:
-    """Process AND step class names — what ``ETLRunner.run(include=...)`` accepts."""
-    names = {process.name for process in plan.processes}
-    names.update(step.name for step in plan.steps)
-    return frozenset(names)
 
 
 def validate_stage_names(
@@ -30,8 +17,7 @@ def validate_stage_names(
 
     Args:
         raw: The untrusted value (flow kwarg or factory argument).
-        known: Accepted names, from :func:`known_process_names` or
-            :func:`known_stage_names`.
+        known: Accepted names, taken from the compiled plan.
         field: Parameter name used in error messages.
 
     Returns:
@@ -54,4 +40,4 @@ def validate_stage_names(
     return requested
 
 
-__all__ = ["known_process_names", "known_stage_names", "validate_stage_names"]
+__all__ = ["validate_stage_names"]

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import Any, Protocol, TypeGuard
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
 
 from loom.core.schema import SchemaMode
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
@@ -16,255 +17,156 @@ from loom.etl.compiler._plan import (
 )
 from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source._specs import TableSourceSpec, TempSourceSpec
+from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from loom.etl.ports.contracts import TableDiscovery
 
 
-class _TableTargetSpecLike(Protocol):
+@runtime_checkable
+class _TableTarget(Protocol):
     table_ref: TableRef
     schema_mode: SchemaMode
 
 
-class _TempTargetSpecLike(Protocol):
-    temp_name: str
-    temp_scope: object
+@dataclass(frozen=True)
+class _CatalogTables:
+    """Tables a point of the plan can use: the catalog's and those created before it.
+
+    Members of a parallel group all start from the same tables, so none sees what a
+    sibling creates; the nodes after the group see what every member created.
+    """
+
+    catalog: TableDiscovery
+    created: frozenset[str] = frozenset()
+
+    def after_pipeline(self, plan: PipelinePlan) -> _CatalogTables:
+        tables = self
+        for node in plan.nodes:
+            processes = node.plans if isinstance(node, ParallelProcessGroup) else (node,)
+            tables = tables._joined([tables.after_process(process) for process in processes])
+        return tables
+
+    def after_process(self, plan: ProcessPlan) -> _CatalogTables:
+        tables = self
+        for node in plan.nodes:
+            steps = node.plans if isinstance(node, ParallelStepGroup) else (node,)
+            tables = tables._joined([tables.after_step(step) for step in steps])
+        return tables
+
+    def after_step(self, step: StepPlan) -> _CatalogTables:
+        for binding in step.source_bindings:
+            source = binding.spec
+            if isinstance(source, TableSourceSpec) and not self._has(source.table_ref):
+                raise ETLCompilationError.from_issue(
+                    ETLErrorCode.UNKNOWN_SOURCE_TABLE.issue(
+                        component=step.step_type,
+                        alias=binding.alias,
+                        table_ref=source.table_ref.ref,
+                    )
+                )
+        target = step.target_binding.spec
+        if not isinstance(target, _TableTarget):
+            return self
+        if target.schema_mode == SchemaMode.OVERWRITE:
+            return _CatalogTables(self.catalog, self.created | {target.table_ref.ref})
+        if not self._has(target.table_ref):
+            raise ETLCompilationError.from_issue(
+                ETLErrorCode.UNKNOWN_TARGET_TABLE.issue(
+                    component=step.step_type, table_ref=target.table_ref.ref
+                )
+            )
+        return self
+
+    def _has(self, table: TableRef) -> bool:
+        return table.ref in self.created or self.catalog.exists(table)
+
+    def _joined(self, branches: Iterable[_CatalogTables]) -> _CatalogTables:
+        created = self.created.union(*(branch.created for branch in branches))
+        return _CatalogTables(self.catalog, created)
+
+
+@dataclass(frozen=True)
+class _WrittenTemps:
+    """Temporaries written before a point of the plan, each with whether it is fan-in.
+
+    Members of a parallel group cannot read each other's temporaries, but their names
+    still must not clash.
+    """
+
+    fan_in: Mapping[str, bool] = field(default_factory=dict)
+
+    def after_pipeline(self, plan: PipelinePlan) -> _WrittenTemps:
+        temps = self
+        for node in plan.nodes:
+            processes = node.plans if isinstance(node, ParallelProcessGroup) else (node,)
+            before = temps
+            for process in processes:
+                temps = temps._joined(before, before.after_process(process), process.process_type)
+        return temps
+
+    def after_process(self, plan: ProcessPlan) -> _WrittenTemps:
+        temps = self
+        for node in plan.nodes:
+            steps = node.plans if isinstance(node, ParallelStepGroup) else (node,)
+            before = temps
+            for step in steps:
+                temps = temps._joined(before, before.after_step(step), step.step_type)
+        return temps
+
+    def after_step(self, step: StepPlan) -> _WrittenTemps:
+        for binding in step.source_bindings:
+            source = binding.spec
+            if isinstance(source, TempSourceSpec) and source.temp_name not in self.fan_in:
+                raise ETLCompilationError.from_issue(
+                    ETLErrorCode.TEMP_NOT_PRODUCED.issue(
+                        component=step.step_type, alias=binding.alias, temp_name=source.temp_name
+                    )
+                )
+        target = step.target_binding.spec
+        if not isinstance(target, TempSpec | TempFanInSpec):
+            return self
+        return self._with(target.temp_name, isinstance(target, TempFanInSpec), step.step_type)
+
+    def _joined(
+        self, before: _WrittenTemps, branch: _WrittenTemps, component: type[Any]
+    ) -> _WrittenTemps:
+        temps = self
+        for name, fan_in in branch.fan_in.items():
+            if name not in before.fan_in:
+                temps = temps._with(name, fan_in, component)
+        return temps
+
+    def _with(self, name: str, fan_in: bool, component: type[Any]) -> _WrittenTemps:
+        written = self.fan_in.get(name)
+        if written is None:
+            return _WrittenTemps({**self.fan_in, name: fan_in})
+        if written and fan_in:
+            return self
+        code = (
+            ETLErrorCode.DUPLICATE_TEMP_NAME
+            if written == fan_in
+            else ETLErrorCode.INVALID_TEMP_FAN_IN_MIX
+        )
+        raise ETLCompilationError.from_issue(code.issue(component=component, name=name))
 
 
 def validate_step_catalog(plan: StepPlan, catalog: TableDiscovery) -> None:
     """Validate a single step's sources and target against the catalog."""
-    _validate_step_catalog(plan, catalog, set())
+    _CatalogTables(catalog).after_step(plan)
 
 
 def validate_process_catalog(plan: ProcessPlan, catalog: TableDiscovery) -> None:
     """Validate all steps in a process against the catalog."""
-    _walk_process_catalog(plan, catalog, set())
+    _CatalogTables(catalog).after_process(plan)
 
 
 def validate_plan_catalog(plan: PipelinePlan, catalog: TableDiscovery) -> None:
-    """Walk the plan validating all table references against the catalog."""
-    will_create: set[str] = set()
-    for node in plan.nodes:
-        match node:
-            case ProcessPlan():
-                _walk_process_catalog(node, catalog, will_create)
-            case ParallelProcessGroup(plans=plans):
-                _walk_parallel_process_group(plans, catalog, will_create)
-
-
-def _walk_process_catalog(
-    plan: ProcessPlan,
-    catalog: TableDiscovery,
-    will_create: set[str],
-) -> None:
-    for node in plan.nodes:
-        match node:
-            case StepPlan():
-                _validate_step_catalog(node, catalog, will_create)
-            case ParallelStepGroup(plans=plans):
-                _walk_parallel_step_group(plans, catalog, will_create)
-
-
-def _walk_parallel_process_group(
-    plans: tuple[ProcessPlan, ...],
-    catalog: TableDiscovery,
-    will_create: set[str],
-) -> None:
-    snapshot = frozenset(will_create)
-    group_creates: set[str] = set()
-    for proc in plans:
-        proc_creates = set(snapshot)
-        _walk_process_catalog(proc, catalog, proc_creates)
-        group_creates |= proc_creates - snapshot
-    will_create |= group_creates
-
-
-def _walk_parallel_step_group(
-    plans: tuple[StepPlan, ...],
-    catalog: TableDiscovery,
-    will_create: set[str],
-) -> None:
-    snapshot = frozenset(will_create)
-    group_creates: set[str] = set()
-    for step in plans:
-        _validate_step_catalog(step, catalog, set(snapshot))
-        _track_overwrite(step, group_creates)
-    will_create |= group_creates
-
-
-def _validate_step_catalog(
-    step: StepPlan,
-    catalog: TableDiscovery,
-    will_create: set[str],
-) -> None:
-    _check_sources(step, catalog, will_create)
-    _check_target(step, catalog, will_create)
-    _track_overwrite(step, will_create)
-
-
-def _check_sources(step: StepPlan, catalog: TableDiscovery, will_create: set[str]) -> None:
-    for binding in step.source_bindings:
-        spec = binding.spec
-        if (
-            isinstance(spec, TableSourceSpec)
-            and spec.table_ref.ref not in will_create
-            and not catalog.exists(spec.table_ref)
-        ):
-            raise ETLCompilationError.from_issue(
-                ETLErrorCode.UNKNOWN_SOURCE_TABLE.issue(
-                    component=step.step_type, alias=binding.alias, table_ref=spec.table_ref.ref
-                )
-            )
-
-
-def _check_target(step: StepPlan, catalog: TableDiscovery, will_create: set[str]) -> None:
-    raw_spec = step.target_binding.spec
-    if not _is_table_target_spec(raw_spec):
-        return
-    spec = raw_spec
-    table_ref = spec.table_ref
-    if (
-        spec.schema_mode != SchemaMode.OVERWRITE
-        and table_ref.ref not in will_create
-        and not catalog.exists(table_ref)
-    ):
-        raise ETLCompilationError.from_issue(
-            ETLErrorCode.UNKNOWN_TARGET_TABLE.issue(
-                component=step.step_type, table_ref=table_ref.ref
-            )
-        )
-
-
-def _track_overwrite(step: StepPlan, will_create: set[str]) -> None:
-    raw_spec = step.target_binding.spec
-    if not _is_table_target_spec(raw_spec):
-        return
-    spec = raw_spec
-    if spec.schema_mode == SchemaMode.OVERWRITE:
-        will_create.add(spec.table_ref.ref)
-
-
-def _is_table_target_spec(spec: object) -> TypeGuard[_TableTargetSpecLike]:
-    table_ref = getattr(spec, "table_ref", None)
-    schema_mode = getattr(spec, "schema_mode", None)
-    if table_ref is None or schema_mode is None:
-        return False
-    return isinstance(getattr(table_ref, "ref", None), str)
-
-
-def _allow(*_: Any) -> None:
-    return None
-
-
-def _raise_duplicate(step: type, name: str) -> None:
-    raise ETLCompilationError.from_issue(
-        ETLErrorCode.DUPLICATE_TEMP_NAME.issue(component=step, name=name)
-    )
-
-
-def _raise_mix(step: type, name: str) -> None:
-    raise ETLCompilationError.from_issue(
-        ETLErrorCode.INVALID_TEMP_FAN_IN_MIX.issue(component=step, name=name)
-    )
-
-
-_CONFLICT: dict[tuple[bool, bool], Callable[[type, str], None]] = {
-    (True, True): _allow,
-    (False, False): _raise_duplicate,
-    (True, False): _raise_mix,
-    (False, True): _raise_mix,
-}
+    """Validate every table reference of the plan against the catalog."""
+    _CatalogTables(catalog).after_pipeline(plan)
 
 
 def validate_plan_temps(plan: PipelinePlan) -> None:
-    """Walk the plan validating temp forward-references and name uniqueness."""
-    seen: dict[str, bool] = {}
-    for node in plan.nodes:
-        match node:
-            case ProcessPlan():
-                _walk_process_temps(node, seen)
-            case ParallelProcessGroup(plans=plans):
-                _walk_parallel_process_group_temps(plans, seen)
-
-
-def _walk_process_temps(plan: ProcessPlan, seen: dict[str, bool]) -> None:
-    for node in plan.nodes:
-        match node:
-            case StepPlan():
-                _validate_step_temps(node, seen)
-            case ParallelStepGroup(plans=plans):
-                _walk_parallel_step_group_temps(plans, seen)
-
-
-def _walk_parallel_process_group_temps(
-    plans: tuple[ProcessPlan, ...], seen: dict[str, bool]
-) -> None:
-    snapshot = dict(seen)
-    group_seen: dict[str, bool] = {}
-    for proc in plans:
-        proc_seen = dict(snapshot)
-        _walk_process_temps(proc, proc_seen)
-        new_temps = {k: v for k, v in proc_seen.items() if k not in snapshot}
-        for name, is_fan_in in new_temps.items():
-            if name in group_seen:
-                _CONFLICT[(group_seen[name], is_fan_in)](proc.process_type, name)
-        group_seen.update(new_temps)
-    seen.update(group_seen)
-
-
-def _walk_parallel_step_group_temps(plans: tuple[StepPlan, ...], seen: dict[str, bool]) -> None:
-    snapshot = dict(seen)
-    group_seen = dict(snapshot)
-    for step in plans:
-        _check_temp_sources(step, snapshot)
-        _register_step_target(step, group_seen)
-    seen.update(group_seen)
-
-
-def _validate_step_temps(step: StepPlan, seen: dict[str, bool]) -> None:
-    _check_temp_sources(step, seen)
-    _register_step_target(step, seen)
-
-
-def _check_temp_sources(step: StepPlan, seen: dict[str, bool]) -> None:
-    for binding in step.source_bindings:
-        spec = binding.spec
-        if isinstance(spec, TempSourceSpec) and spec.temp_name not in seen:
-            raise ETLCompilationError.from_issue(
-                ETLErrorCode.TEMP_NOT_PRODUCED.issue(
-                    component=step.step_type, alias=binding.alias, temp_name=spec.temp_name
-                )
-            )
-
-
-def _register_step_target(step: StepPlan, seen: dict[str, bool]) -> None:
-    raw_spec = step.target_binding.spec
-    if not _is_temp_target_spec(raw_spec):
-        return
-    spec = raw_spec
-    target_kind = _temp_target_kind(spec)
-    if target_kind is None:
-        return
-    name = spec.temp_name
-    is_fan_in = target_kind == "fan_in"
-    existing = seen.get(name)
-    if existing is None:
-        seen[name] = is_fan_in
-        return
-    _CONFLICT[(existing, is_fan_in)](step.step_type, name)
-
-
-def _temp_target_kind(spec: object) -> str | None:
-    if not _is_temp_target_spec(spec):
-        return None
-    kind = type(spec).__name__
-    if kind == "TempSpec":
-        return "strict"
-    if kind == "TempFanInSpec":
-        return "fan_in"
-    return None
-
-
-def _is_temp_target_spec(spec: object) -> TypeGuard[_TempTargetSpecLike]:
-    return isinstance(getattr(spec, "temp_name", None), str) and hasattr(spec, "temp_scope")
+    """Validate that each temporary is written before it is read, under a name of its own."""
+    _WrittenTemps().after_pipeline(plan)
 
 
 __all__ = [
