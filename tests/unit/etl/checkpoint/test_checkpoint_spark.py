@@ -51,8 +51,16 @@ class RecordedFrame:
 
 
 class TestSparkCheckpointIO:
-    @pytest.mark.parametrize("module", ["pyspark.sql.dataframe", "pyspark.sql.connect.dataframe"])
-    @pytest.mark.parametrize(("append", "mode"), [(False, "overwrite"), (True, "append")])
+    @pytest.mark.parametrize(
+        "module",
+        ["pyspark.sql.dataframe", "pyspark.sql.connect.dataframe"],
+        ids=["classic", "connect"],
+    )
+    @pytest.mark.parametrize(
+        ("append", "mode"),
+        [(False, "overwrite"), (True, "append")],
+        ids=["overwrite", "append"],
+    )
     def test_write_stores_a_spark_frame_under_its_name(
         self, module: str, append: bool, mode: str
     ) -> None:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import threading
 import uuid
 from dataclasses import dataclass
 from typing import Any
@@ -55,7 +54,7 @@ class CheckpointAddress:
 class FanInFrames:
     """The frames a Polars backend accepts, aligned per intermediate to its first write.
 
-    Not thread-safe: a backend shared between threads guards it with a lock.
+    Safe to share between threads: one first write per intermediate fixes the schema.
     """
 
     def __init__(self) -> None:
@@ -75,10 +74,12 @@ class FanInFrames:
                 f"Polars backend expects polars.LazyFrame, got {type(data).__qualname__!r}. "
                 "Verify that CheckpointStore was constructed without a SparkSession."
             )
-        existing = self._schemas.get(key)
-        if existing is None:
-            self._schemas[key] = data.collect_schema()
-            return data
+        first = self._schemas.get(key)
+        if first is None:
+            schema = data.collect_schema()
+            first = self._schemas.setdefault(key, schema)
+            if first is schema:
+                return data
         if not append:
             return data
         columns = data.collect_schema().names()
@@ -86,7 +87,7 @@ class FanInFrames:
             pl.col(name).cast(dtype, strict=False).alias(name)
             if name in columns
             else pl.lit(None).cast(dtype).alias(name)
-            for name, dtype in existing.items()
+            for name, dtype in first.items()
         )
 
 
@@ -96,7 +97,6 @@ class PolarsCheckpointIO:
     def __init__(self, storage_options: dict[str, str]) -> None:
         self._options = CheckpointOptions.from_storage(storage_options)
         self._frames = FanInFrames()
-        self._lock = threading.Lock()
 
     def probe(self, name: str, base: str) -> Any | None:
         """Return LazyFrame scanning *name* under *base*, or None if absent."""
@@ -114,8 +114,7 @@ class PolarsCheckpointIO:
     def write(self, name: str, base: str, data: Any, *, append: bool) -> None:
         """Sink *data* as Arrow IPC atomically (write-then-rename)."""
         address = CheckpointAddress(name, base)
-        with self._lock:
-            frame = self._frames.admit(address.key, data, append=append)
+        frame = self._frames.admit(address.key, data, append=append)
         final = address.new_part() if append else address.single
         self._write_atomic(frame, final)
         _log.info(EtlEvent.CHECKPOINT_WRITTEN, extra={EtlKey.CHECKPOINT: name, EtlKey.URI: final})

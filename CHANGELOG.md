@@ -4,6 +4,18 @@
 
 ## 💥 Breaking
 
+- **ETL:** `CheckpointStore` requires `backend`. It no longer falls back to the
+  Polars checkpoint I/O, and passing `None` is not supported. `ETLRunner` already
+  passes the backend of its engine; pass your own `CheckpointIO` if you build a
+  store yourself.
+
+- **ETL:** a `CheckpointScope` pickled with an earlier version no longer loads,
+  because the enum is defined in another module. Store its value (`"run"` or
+  `"correlation"`) and rebuild it with `CheckpointScope(value)`. Importing it from
+  `loom.etl` or `loom.etl.checkpoint` does not change. The checkpoint backends now
+  log as `loom.etl.engines.polars._checkpoint` and
+  `loom.etl.engines.spark._checkpoint`.
+
 - **ETL:** `SparkStepRunner` now applies read declarations to table and file seeds.
   Supply raw rows as stored before filtering, selection, casting and decoding.
   Seed JSON text for `parse_json()` columns and every column of the model or

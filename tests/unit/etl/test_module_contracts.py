@@ -99,9 +99,6 @@ class TestModuleReloadContracts:
         module = reload_module(module_name)
         assert getattr(module, attribute_name) is not None
 
-        temp_scope = reload_module("loom.etl.declarative._checkpoint_scope")
-        assert temp_scope.CheckpointScope.RUN.value == "run"
-
     def test_reload_sql_and_compiler_definition_modules_with_basic_usage(
         self, reload_module: Callable[[str], ModuleType]
     ) -> None:

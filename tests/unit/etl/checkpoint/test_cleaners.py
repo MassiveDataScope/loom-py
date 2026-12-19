@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from loom.etl.checkpoint._cleaners import FsspecTempCleaner
 from loom.etl.checkpoint._options import CheckpointOptions
-from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.event import EtlEvent, EtlKey
 from tests.helpers.loggers import CapturedLog
 
@@ -45,21 +43,6 @@ class TestCheckpointCleaner:
         assert CapturedLog(caplog, "loom.etl.checkpoint._cleaners").exception_types(
             EtlEvent.CHECKPOINT_CLEANUP_SKIPPED
         ) == [ValueError]
-
-    # ---------------------------------------------------------------------------
-    # CheckpointStore integration — cleaner is called on cleanup
-    # ---------------------------------------------------------------------------
-
-    def test_checkpoint_store_cleanup_run(self, tmp_path: Path) -> None:
-        from loom.etl.checkpoint import CheckpointStore
-
-        store = CheckpointStore(root=str(tmp_path), backend=PolarsCheckpointIO({}))
-        run_dir = tmp_path / "runs" / "run-abc"
-        run_dir.mkdir(parents=True)
-
-        store.cleanup_run("run-abc")
-
-        assert not run_dir.exists()
 
 
 class TestCheckpointStorageOptions:

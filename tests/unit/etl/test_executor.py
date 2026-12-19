@@ -30,12 +30,6 @@ from tests.unit.etl.doubles import OrdersStagingAStep, RunDateIgnoredParams
 ExecutorFactory = Callable[..., tuple[ETLExecutor, InMemoryTargetWriter, RecordingRunObserver]]
 
 
-def _table_ref(spec: Any) -> Any:
-    table_ref = getattr(spec, "table_ref", None)
-    assert table_ref is not None
-    return table_ref
-
-
 SENTINEL_A = object()
 SENTINEL_B = object()
 
@@ -150,8 +144,7 @@ class TestRunStep:
         assert len(writer.written) == 1
         frame, spec = writer.written[0]
         assert frame == expected_frame
-        table_ref = _table_ref(spec)
-        assert table_ref.ref == expected_target
+        assert spec.table_ref.ref == expected_target
 
     def test_run_step_observer_success_and_metadata(
         self,
