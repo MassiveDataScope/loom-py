@@ -9,7 +9,7 @@ import pytest
 
 from loom.core.errors import InvalidType
 from loom.etl.declarative.expr import col
-from loom.etl.io.sources._mongo_predicate import MongoPredicateDialect
+from loom.etl.engines.polars.sources._mongo_predicate import MongoPredicateDialect
 from loom.testing import make
 
 

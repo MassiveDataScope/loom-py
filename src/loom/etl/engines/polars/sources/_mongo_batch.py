@@ -19,9 +19,9 @@ from polars.datatypes import DataTypeClass
 from loom.core.errors import InvalidValue
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, ExtraFieldsMode, MongoSourceSpec
 from loom.etl.engines.polars._dtype import frame_type_to_polars
+from loom.etl.engines.polars.sources._mongo_bson import _is_bson_type, deep_normalize_for_json
+from loom.etl.engines.polars.sources._serialization import _serialization_stats
 from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
-from loom.etl.io.sources._mongo_bson import _is_bson_type, deep_normalize_for_json
-from loom.etl.io.sources._serialization import _record_serialization_failure
 from loom.etl.schema._schema import LoomDtype
 
 _log = logging.getLogger(__name__)
@@ -55,7 +55,7 @@ def _safe_dumps(v: Any) -> str | None:
     try:
         return _json_dumps(v)
     except Exception as exc:  # noqa: BLE001
-        _record_serialization_failure(exc, v)
+        _serialization_stats.record(exc, v)
         return None
 
 
@@ -109,7 +109,7 @@ def _pre_serialize_value(v: Any) -> Any:
     try:
         return _json_dumps(deep_normalize_for_json(v))
     except Exception as exc:  # noqa: BLE001
-        _record_serialization_failure(exc, v)
+        _serialization_stats.record(exc, v)
         return None
 
 

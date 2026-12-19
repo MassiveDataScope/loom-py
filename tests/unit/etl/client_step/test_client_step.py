@@ -13,8 +13,8 @@ from loom.core.model.redaction import Dsn
 from loom.etl import ETLParams, ETLPipeline, ETLProcess
 from loom.etl.compiler import ETLCompiler
 from loom.etl.declarative.target._client import ClientSpec, IntoClient
+from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 from loom.etl.executor import ETLExecutor
-from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor
 from loom.etl.pipeline._step_client import ClientStep
 from loom.etl.ports.contracts import ClientCommandExecutor
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
@@ -330,7 +330,7 @@ class TestClientSpecWriteGuards:
         assert "does not support client targets" in src
 
     def test_clickhouse_writer_rejects_client_spec(self) -> None:
-        from loom.etl.io.targets._clickhouse import ClickHouseTargetWriter
+        from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
 
         writer = ClickHouseTargetWriter.__new__(ClickHouseTargetWriter)
         writer._client = MagicMock()  # type: ignore[attr-defined]

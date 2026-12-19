@@ -1,88 +1,22 @@
-"""ClickHouse target — IntoClickHouse builder, ClickHouseTableSpec, and ClickHouseClientExecutor."""
+"""ClickHouse target writer and the client executor of the ClickHouse client steps."""
 
 from __future__ import annotations
 
 import logging
-import threading
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, Literal
 
 import polars as pl
 
 from loom.core.connections import ClickHouseConnection
-from loom.core.errors import InternalError, InvalidUse, InvalidValue
+from loom.core.errors import InternalError
 from loom.etl.declarative.target import TargetSpec
+from loom.etl.declarative.target._clickhouse import ClickHouseTableSpec
 from loom.etl.declarative.target._client import ClientSpec
+from loom.etl.engines.polars._clickhouse_connection import ClickHouseAccess
 from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.io._clickhouse_connection import open_client, resolve_connection
 
 _log = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class ClickHouseTableSpec:
-    """Compiled spec for a ClickHouse write target.
-
-    Produced by :meth:`IntoClickHouse._to_spec`. Consumed by the executor
-    and :class:`ClickHouseTargetWriter` — never constructed directly in user code.
-    """
-
-    table: str
-    write_mode: Literal["replace", "append"] = "append"
-    database: str | None = None
-
-    @property
-    def kind(self) -> str:
-        """Target kind identifier."""
-        return "clickhouse"
-
-
-class IntoClickHouse:
-    """Declare a ClickHouse table as the write target for an ETL step.
-
-    Args:
-        table:    Target table name.
-        database: Optional database override.  When omitted, the executor
-                  uses the database configured in the storage section.
-
-    Example::
-
-        target = IntoClickHouse("motos").replace()
-        target = IntoClickHouse("moto_features", database="analytics").append()
-    """
-
-    __slots__ = ("_table", "_database", "_write_mode")
-
-    def __init__(self, table: str, *, database: str | None = None) -> None:
-        self._table: str = table
-        self._database: str | None = database
-        self._write_mode: Literal["replace", "append"] = "append"
-
-    def replace(self) -> IntoClickHouse:
-        """Set write mode to TRUNCATE + INSERT (idempotent full overwrite)."""
-        return self._clone(_write_mode="replace")
-
-    def append(self) -> IntoClickHouse:
-        """Set write mode to INSERT without truncate."""
-        return self._clone(_write_mode="append")
-
-    def _to_spec(self) -> ClickHouseTableSpec:
-        """Compile to a frozen spec for the executor."""
-        return ClickHouseTableSpec(
-            table=self._table,
-            write_mode=self._write_mode,
-            database=self._database,
-        )
-
-    def _clone(self, **overrides: Any) -> IntoClickHouse:
-        new = object.__new__(IntoClickHouse)
-        for slot in self.__slots__:
-            object.__setattr__(new, slot, overrides.get(slot, getattr(self, slot)))
-        return new
-
-    def __repr__(self) -> str:
-        return f"IntoClickHouse({self._table!r}, mode={self._write_mode!r})"
 
 
 class ClickHouseTargetWriter:
@@ -98,16 +32,14 @@ class ClickHouseTargetWriter:
 
     Raises:
         ImportError: If ``clickhouse-connect`` is not installed.
-        InvalidValue: When neither or both of *url* and *connection* are given.
+        InvalidValue: When both *url* and *connection* are given.
+        InvalidUse: When neither is given.
     """
 
     def __init__(
         self, url: str | None = None, *, connection: ClickHouseConnection | None = None
     ) -> None:
-        resolved = resolve_connection(url, connection, owner="ClickHouseTargetWriter")
-        if resolved is None:
-            raise InvalidValue("ClickHouseTargetWriter requires 'url' or 'connection'")
-        self._client = open_client(resolved)
+        self._client = ClickHouseAccess(url, connection, owner="ClickHouseTargetWriter").open()
 
     def write(
         self,
@@ -183,9 +115,7 @@ class ClickHouseClientExecutor:
     """Provides a ClickHouse client to :class:`~loom.etl.ClientStep` instances.
 
     Implements :class:`~loom.etl.ports.contracts.ClientCommandExecutor`.
-    Inject into :class:`~loom.etl.executor.ETLExecutor` (or
-    :class:`~loom.etl.ETLRunner`) to enable ``ClientStep`` execution against
-    ClickHouse.
+    The Polars engine builds it when ``storage.clickhouse`` is configured.
 
     Args:
         url:        ClickHouse DSN, e.g. ``clickhouse://host:8123/db``; a shortcut
@@ -202,17 +132,6 @@ class ClickHouseClientExecutor:
         InvalidValue: When both *url* and *connection* are given.
         InvalidUse: When none
             of the three is provided and :meth:`command` is called.
-
-    Example::
-
-        from loom.etl import ETLRunner
-        from loom.etl.io import ClickHouseClientExecutor
-
-        runner = ETLRunner(
-            reader=ch_reader,
-            writer=ch_writer,
-            client_executor=ClickHouseClientExecutor(url="clickhouse://user:pass@host:8123/db"),
-        )
     """
 
     def __init__(
@@ -222,9 +141,7 @@ class ClickHouseClientExecutor:
         connection: ClickHouseConnection | None = None,
         client: Any | None = None,
     ) -> None:
-        self._connection = resolve_connection(url, connection, owner="ClickHouseClientExecutor")
-        self._client = client
-        self._client_lock = threading.Lock()
+        self._access = ClickHouseAccess(url, connection, client, owner="ClickHouseClientExecutor")
 
     def command(self, fn: Callable[[Any], None]) -> None:
         """Resolve the ClickHouse client and invoke *fn* with it.
@@ -237,24 +154,7 @@ class ClickHouseClientExecutor:
             InvalidUse: If neither a connection nor a pre-built client was provided.
             ImportError: If ``clickhouse-connect`` is not installed.
         """
-        fn(self._client or self._get_client())
-
-    def _get_client(self) -> Any:
-        with self._client_lock:
-            if self._client is not None:
-                return self._client
-            if self._connection is None:
-                raise InvalidUse(
-                    "ClickHouseClientExecutor requires 'url', 'connection' or 'client' "
-                    "at construction time."
-                )
-            self._client = open_client(self._connection)
-            return self._client
+        fn(self._access.open())
 
 
-__all__ = [
-    "ClickHouseTableSpec",
-    "ClickHouseTargetWriter",
-    "IntoClickHouse",
-    "ClickHouseClientExecutor",
-]
+__all__ = ["ClickHouseClientExecutor", "ClickHouseTargetWriter"]

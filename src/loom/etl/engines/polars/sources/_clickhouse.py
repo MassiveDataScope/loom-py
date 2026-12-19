@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import tempfile
-import threading
 import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -12,7 +11,7 @@ from typing import Any
 
 import polars as pl
 
-from loom.core.errors import InternalError, InvalidType, InvalidUse, InvalidValue
+from loom.core.errors import InternalError, InvalidType, InvalidValue
 from loom.core.log_names import LogField
 from loom.core.observability.span import elapsed_ms
 
@@ -24,9 +23,9 @@ except ImportError:
 from loom.core.connections import ClickHouseConnection
 from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source._specs import ClickHouseSourceSpec
+from loom.etl.engines.polars._clickhouse_connection import ClickHouseAccess
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.io._clickhouse_connection import open_client, resolve_connection
 from loom.etl.ports.contracts import ClientCommandExecutor, SourceReader
 
 _log = logging.getLogger(__name__)
@@ -75,9 +74,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
         connection: ClickHouseConnection | None = None,
         client: Any | None = None,
     ) -> None:
-        self._connection = resolve_connection(url, connection, owner="ClickHouseSourceReader")
-        self._client = client
-        self._client_lock = threading.Lock()
+        self._access = ClickHouseAccess(url, connection, client, owner="ClickHouseSourceReader")
 
     def read(self, spec: Any, params_instance: Any, /) -> pl.LazyFrame:
         """Execute the ClickHouse source query and return a lazy Polars frame.
@@ -93,7 +90,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
         Returns:
             Lazy Polars frame with the query result.
         """
-        client = self._client or self._get_client()
+        client = self._access.open()
         query = self._build_query(spec, params_instance)
         self._log_query_start(spec)
         started = time.perf_counter()
@@ -130,7 +127,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
             InvalidType: When the underlying client does not expose
                 ``query_arrow_stream()``.
         """
-        client = self._client or self._get_client()
+        client = self._access.open()
         query = self._build_query(spec, params_instance)
         self._log_query_start(spec)
         started = time.perf_counter()
@@ -160,19 +157,7 @@ class ClickHouseSourceReader(SourceReader, ClientCommandExecutor):
             InvalidUse: If neither a connection nor a pre-built client was provided.
             ImportError: If ``clickhouse-connect`` is not installed.
         """
-        fn(self._client or self._get_client())
-
-    def _get_client(self) -> Any:
-        with self._client_lock:
-            if self._client is not None:
-                return self._client
-            if self._connection is None:
-                raise InvalidUse(
-                    "ClickHouseSourceReader requires storage.clickhouse to be configured "
-                    "or an explicit client injected at construction time."
-                )
-            self._client = open_client(self._connection)
-            return self._client
+        fn(self._access.open())
 
     def _build_query(self, spec: ClickHouseSourceSpec, params_instance: Any) -> str:
         columns = (

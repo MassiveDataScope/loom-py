@@ -21,9 +21,8 @@ from bson.decimal128 import Decimal128
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.source._specs import ExtraFieldsMode, MongoSourceSpec
 from loom.etl.engines.polars._dtype import frame_type_to_polars
-from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
-from loom.etl.io.sources._mongo import MongoSourceReader
-from loom.etl.io.sources._mongo_batch import (
+from loom.etl.engines.polars.sources._mongo import MongoSourceReader
+from loom.etl.engines.polars.sources._mongo_batch import (
     DocumentReadSchema,
     MongoBatchProcessor,
     _pre_serialize_value,
@@ -31,13 +30,14 @@ from loom.etl.io.sources._mongo_batch import (
     _SchemaPlan,
     _serialize_fields,
 )
-from loom.etl.io.sources._mongo_bson import normalize_bson_doc
-from loom.etl.io.sources._serialization import _serialization_stats
+from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
+from loom.etl.engines.polars.sources._serialization import _serialization_stats
+from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
 from loom.etl.schema import resolve_schema
 from loom.etl.schema._schema import ColumnSchema, ListType, LoomDtype, StructField, StructType
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.io.sources._doubles import FakeMongoClient, ObservedSchema
+from tests.unit.etl.engines.test_polars.sources._doubles import FakeMongoClient, ObservedSchema
 
 # ---------------------------------------------------------------------------
 # Schema classes — plain Python, no msgspec
@@ -674,7 +674,7 @@ class TestSchemaGuidedCoercion:
                 ],
             },
         ]
-        caplog.set_level(logging.DEBUG, logger="loom.etl.io.sources._mongo_batch")
+        caplog.set_level(logging.DEBUG, logger="loom.etl.engines.polars.sources._mongo_batch")
         df = read_mongo(
             docs, collection="archives", schema=resolve_schema(ArchiveEnvelope)
         ).collect()
@@ -962,7 +962,7 @@ class TestJsonDefaultFallback:
         its 24-char hex string in the JSON output, not as '<ObjectId>'."""
         import json
 
-        from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
+        from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
 
         oid = ObjectId("507f1f77bcf86cd799439011")
         batch = [
@@ -981,7 +981,7 @@ class TestJsonDefaultFallback:
         """_safe_dumps must not produce '<ClassName>' placeholders for BSON types."""
         import json
 
-        from loom.etl.io.sources._mongo_batch import _safe_dumps
+        from loom.etl.engines.polars.sources._mongo_batch import _safe_dumps
 
         oid = ObjectId("507f1f77bcf86cd799439011")
         result = _safe_dumps({"_id": oid})
@@ -997,19 +997,19 @@ class TestJsonDefaultFallback:
 
 class TestExtendedJsonLiterals:
     def test_off_by_default_keeps_wrapper_dict(self) -> None:
-        from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+        from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 
         doc = normalize_bson_doc({"d": {"$date": "2026-06-19T02:00:00Z"}})
         assert doc["d"] == {"$date": "2026-06-19T02:00:00Z"}
 
     def test_date_string_wrapper_becomes_utc_datetime(self) -> None:
-        from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+        from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 
         doc = normalize_bson_doc({"d": {"$date": "2026-06-19T02:00:00Z"}}, extended_json=True)
         assert doc["d"] == datetime(2026, 6, 19, 2, tzinfo=UTC)
 
     def test_date_numberlong_wrapper(self) -> None:
-        from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+        from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 
         doc = normalize_bson_doc(
             {"d": {"$date": {"$numberLong": "1750291200000"}}}, extended_json=True
@@ -1017,7 +1017,7 @@ class TestExtendedJsonLiterals:
         assert doc["d"] == datetime.fromtimestamp(1750291200, tz=UTC)
 
     def test_oid_and_number_wrappers(self) -> None:
-        from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+        from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 
         doc = normalize_bson_doc(
             {
@@ -1032,7 +1032,7 @@ class TestExtendedJsonLiterals:
         assert doc["n"] == 42
 
     def test_wrapper_nested_in_subdoc_and_list(self) -> None:
-        from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+        from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 
         doc = normalize_bson_doc(
             {"delete_data": {"txs": [{"at": {"$date": "2026-04-10T10:07:47.010Z"}}]}},
@@ -1043,7 +1043,7 @@ class TestExtendedJsonLiterals:
         )
 
     def test_malformed_wrapper_left_as_dict(self) -> None:
-        from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+        from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 
         doc = normalize_bson_doc(
             {"d": {"$date": "not-a-date"}, "n": {"$numberInt": "abc"}}, extended_json=True
@@ -1052,7 +1052,7 @@ class TestExtendedJsonLiterals:
         assert doc["n"] == {"$numberInt": "abc"}
 
     def test_multikey_and_unknown_dollar_dicts_untouched(self) -> None:
-        from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+        from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 
         doc = normalize_bson_doc(
             {"a": {"$set": 1, "$inc": 2}, "b": {"$unknown": 1}}, extended_json=True
@@ -1061,7 +1061,7 @@ class TestExtendedJsonLiterals:
         assert doc["b"] == {"$unknown": 1}
 
     def test_out_of_range_epochs_degrade_per_value(self) -> None:
-        from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+        from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 
         doc = normalize_bson_doc(
             {
@@ -1080,7 +1080,7 @@ class TestExtendedJsonLiterals:
         assert doc["e"] == {"$date": 99999999999999999999}
 
     def test_nonfinite_and_oversized_values_degrade(self) -> None:
-        from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+        from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 
         doc = normalize_bson_doc(
             {
@@ -1095,7 +1095,7 @@ class TestExtendedJsonLiterals:
         assert doc["h"] == {"$date": "x" * 10_000}
 
     def test_oid_requires_canonical_hex(self) -> None:
-        from loom.etl.io.sources._mongo_bson import normalize_bson_doc
+        from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
 
         doc = normalize_bson_doc(
             {"ok": {"$oid": "507f1f77bcf86cd799439011"}, "bad": {"$oid": "'; DROP TABLE--"}},
@@ -1194,7 +1194,9 @@ class TestSafeDumpsDegradation:
 
         docs = [{"order_id": "o1", "ref": {"at": Evil()}}, {"order_id": "o2", "ref": "plain"}]
         mark = _serialization_stats.failures
-        with caplog.at_level(logging.WARNING, logger="loom.etl.io.sources._serialization"):
+        with caplog.at_level(
+            logging.WARNING, logger="loom.etl.engines.polars.sources._serialization"
+        ):
             df = read_mongo(docs).collect()
         assert df.height == 2
         assert df["ref"][0] == '{"at": null}'
@@ -1233,7 +1235,7 @@ class TestNullTypeSafeguard:
         _resolve_conflicts serialises 'ad' to string → pl.from_dicts fails with
         schema mismatch → fallback used → without fix, task.user ends up Null.
         """
-        from loom.etl.io.sources._mongo_batch import _build_frame_fallback
+        from loom.etl.engines.polars.sources._mongo_batch import _build_frame_fallback
 
         task_dtype = pl.List(
             pl.Struct({"name": pl.String, "status": pl.Boolean, "user": pl.String})
@@ -1291,7 +1293,7 @@ class TestSchemaDrift:
     def test_new_field_in_second_batch_emits_warning(
         self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
-        from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
+        from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
 
         processor = MongoBatchProcessor()
         batch1 = [{"id": 1, "name": "a"}]
@@ -1306,7 +1308,7 @@ class TestSchemaDrift:
     def test_dropped_field_in_second_batch_emits_warning(
         self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
-        from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
+        from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
 
         processor = MongoBatchProcessor()
         batch1 = [{"id": 1, "name": "a", "score": 10}]
@@ -1321,7 +1323,7 @@ class TestSchemaDrift:
     def test_dropped_field_warning_persists_in_subsequent_batches(
         self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
-        from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
+        from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
 
         processor = MongoBatchProcessor()
         processor.build_frame([{"id": 1, "score": 10}])
@@ -1335,7 +1337,7 @@ class TestSchemaDrift:
     def test_a_column_outside_the_inferred_schema_is_dropped_and_logged(
         self, caplog: pytest.LogCaptureFixture, drifted_columns: Callable[[SchemaDrift], list[str]]
     ) -> None:
-        from loom.etl.io.sources._mongo_batch import align_to_schema
+        from loom.etl.engines.polars.sources._mongo_batch import align_to_schema
 
         with caplog.at_level(logging.WARNING):
             align_to_schema(pl.DataFrame([{"id": 1, "late": "x"}]), {"id": pl.Int64()}, "orders")
@@ -1343,7 +1345,7 @@ class TestSchemaDrift:
         assert drifted_columns(SchemaDrift.FIELDS_DROPPED) == ["late"]
 
     def test_stable_schema_emits_no_drift_warning(self, caplog: pytest.LogCaptureFixture) -> None:
-        from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
+        from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
 
         processor = MongoBatchProcessor()
         with caplog.at_level(logging.WARNING):
@@ -1382,7 +1384,7 @@ class TestPhase2Improvements:
     ) -> None:
         from unittest.mock import patch
 
-        from loom.etl.io.sources._mongo_batch import _build_frame_fallback
+        from loom.etl.engines.polars.sources._mongo_batch import _build_frame_fallback
 
         original_cast = pl.Series.cast
 
@@ -1394,7 +1396,7 @@ class TestPhase2Improvements:
         batch = [{"score": 3.14}]
         with (
             patch.object(pl.Series, "cast", _failing_cast),
-            caplog.at_level(logging.DEBUG, logger="loom.etl.io.sources._mongo_batch"),
+            caplog.at_level(logging.DEBUG, logger="loom.etl.engines.polars.sources._mongo_batch"),
         ):
             _build_frame_fallback(batch, {"score": pl.Int64})
 
@@ -1531,7 +1533,7 @@ class TestBsonNormalizationFallback:
         Current bug: ``_normalize`` falls through to ``return str(value)`` which
         produces ``"Object({...})"`` — a string, not a dict.
         """
-        from loom.etl.io.sources._mongo_bson import _normalize
+        from loom.etl.engines.polars.sources._mongo_bson import _normalize
 
         fake_bson = self._make_bson_type(
             "FakeBsonDoc",
@@ -1557,7 +1559,7 @@ class TestBsonNormalizationFallback:
 
         Current bug: ``_normalize`` returns ``"MaxKey()"`` (the string).
         """
-        from loom.etl.io.sources._mongo_bson import _normalize
+        from loom.etl.engines.polars.sources._mongo_bson import _normalize
 
         fake_bson_scalar = self._make_bson_type(
             "MaxKey",
@@ -1583,7 +1585,7 @@ class TestBsonNormalizationFallback:
         Current bug: the outer ``str()`` fallback prevents any recursion — the
         result is a flat string rather than a nested dict.
         """
-        from loom.etl.io.sources._mongo_bson import _normalize
+        from loom.etl.engines.polars.sources._mongo_bson import _normalize
 
         inner_bson = self._make_bson_type(
             "FakeBsonInner",
@@ -1615,7 +1617,7 @@ class TestBsonNormalizationFallback:
         """
         import json
 
-        from loom.etl.io.sources._mongo_bson import _normalize
+        from loom.etl.engines.polars.sources._mongo_bson import _normalize
 
         fake_bson = self._make_bson_type(
             "FakeBsonDoc",
@@ -1649,7 +1651,7 @@ class TestBsonNormalizationFallback:
         """
         import json
 
-        from loom.etl.io.sources._mongo_batch import _json_dumps
+        from loom.etl.engines.polars.sources._mongo_batch import _json_dumps
 
         fake_bson = self._make_bson_type(
             "FakeBsonDoc",

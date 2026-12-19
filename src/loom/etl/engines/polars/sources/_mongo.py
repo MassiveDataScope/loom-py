@@ -16,18 +16,18 @@ from loom.core.log_names import LogField
 from loom.core.observability.span import elapsed_ms
 from loom.etl.declarative.source._from_mongo import FromMongo
 from loom.etl.declarative.source._specs import MongoSourceSpec
-from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.io.sources._mongo_batch import (
+from loom.etl.engines.polars.sources._mongo_batch import (
     DocumentReadSchema,
     MongoBatchProcessor,
     _FieldDrift,
     align_to_schema,
     normalize_null_dtypes,
 )
-from loom.etl.io.sources._mongo_bson import normalize_bson_doc
-from loom.etl.io.sources._mongo_predicate import MongoPredicateDialect
-from loom.etl.io.sources._scan_request import ScanRequest
-from loom.etl.io.sources._serialization import _serialization_stats
+from loom.etl.engines.polars.sources._mongo_bson import normalize_bson_doc
+from loom.etl.engines.polars.sources._mongo_predicate import MongoPredicateDialect
+from loom.etl.engines.polars.sources._scan_request import ScanRequest
+from loom.etl.engines.polars.sources._serialization import _serialization_stats
+from loom.etl.event import EtlEvent, EtlKey
 
 _log = logging.getLogger(__name__)
 

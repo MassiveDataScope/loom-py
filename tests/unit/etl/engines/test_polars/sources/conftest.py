@@ -21,13 +21,13 @@ from polars.io import plugins
 from loom.etl.declarative.source._from_dynamodb import FromDynamoDB
 from loom.etl.declarative.source._from_mongo import FromMongo
 from loom.etl.declarative.source._specs import DynamoDBSourceSpec, MongoSourceSpec
+from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader, _ParallelSegmentScanner
+from loom.etl.engines.polars.sources._mongo import MongoSourceReader
 from loom.etl.event import EtlEvent, EtlKey, SchemaDrift
-from loom.etl.io.sources._dynamodb import DynamoDBSourceReader, _ParallelSegmentScanner
-from loom.etl.io.sources._mongo import MongoSourceReader
 from loom.etl.schema._schema import ColumnSchema, FrameType, LoomDtype
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.io.sources._doubles import (
+from tests.unit.etl.engines.test_polars.sources._doubles import (
     CONTENTION_TIMEOUT,
     BlockingDynamoDBClient,
     DocumentRead,

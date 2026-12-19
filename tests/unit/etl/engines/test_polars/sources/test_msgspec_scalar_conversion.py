@@ -8,7 +8,7 @@ import msgspec
 import polars as pl
 import pytest
 
-from loom.etl.io.sources._mongo_batch import MongoBatchProcessor
+from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor
 
 _INT64 = Annotated[int, msgspec.Meta(ge=-(2**63), le=2**63 - 1)]
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)

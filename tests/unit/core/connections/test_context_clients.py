@@ -36,7 +36,7 @@ class TestEtlContextClients:
     def test_the_etl_target_hands_credentials_and_bounds_to_the_driver(
         self, get_client: MagicMock
     ) -> None:
-        from loom.etl.io.targets._clickhouse import ClickHouseTargetWriter
+        from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
 
         ClickHouseTargetWriter(connection=_CONNECTION)
 
@@ -51,25 +51,28 @@ class TestEtlContextClients:
         self,
         get_client: MagicMock,
     ) -> None:
-        from loom.etl.io.sources._clickhouse import ClickHouseSourceReader
-        from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor
+        from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
+        from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 
         ClickHouseSourceReader(connection=_CONNECTION).command(lambda _client: None)
         source = _driver_options(get_client)
-        ClickHouseClientExecutor(connection=_CONNECTION).command(lambda _client: None)
+        executor = ClickHouseClientExecutor(connection=_CONNECTION)
+        executor.command(lambda _client: None)
+        executor.command(lambda _client: None)
 
+        assert get_client.call_count == 2, "each component opens one client and keeps it"
         assert source == _driver_options(get_client)
         assert (source["username"], source["password"]) == ("etl", "pw")
 
     def test_a_bare_dsn_is_a_connection_holding_only_that_dsn(self, get_client: MagicMock) -> None:
-        from loom.etl.io.targets._clickhouse import ClickHouseTargetWriter
+        from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
 
         ClickHouseTargetWriter("clickhouse://h:8123/db")
 
         assert _driver_options(get_client) == {"dsn": "clickhouse://h:8123/db"}
 
     def test_a_component_refuses_a_dsn_and_a_connection_together(self) -> None:
-        from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor
+        from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 
         with pytest.raises(ValueError, match="'url' or 'connection', not both"):
             ClickHouseClientExecutor("clickhouse://h/db", connection=_CONNECTION)

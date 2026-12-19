@@ -82,8 +82,8 @@ _ISLANDS: dict[str, frozenset[str]] = {
         {
             "connections/aws/client.py",
             "stores/dynamodb/repository.py",  # item serializers, conditions
-            "etl/io/sources/_dynamodb_items.py",  # item deserializers
-            "etl/io/sources/_dynamodb_predicate.py",  # condition builders
+            "etl/engines/polars/sources/_dynamodb_items.py",  # item deserializers
+            "etl/engines/polars/sources/_dynamodb_predicate.py",  # condition builders
         }
     ),
     "botocore": frozenset(

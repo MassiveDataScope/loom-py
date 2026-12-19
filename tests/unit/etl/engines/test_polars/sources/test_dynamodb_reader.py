@@ -18,9 +18,9 @@ import pytest
 from loom.core.log_names import LogField
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.source import FromDynamoDB
+from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader, _ParallelSegmentScanner
+from loom.etl.engines.polars.sources._dynamodb_items import normalize_dynamo_item
 from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.io.sources._dynamodb import DynamoDBSourceReader, _ParallelSegmentScanner
-from loom.etl.io.sources._dynamodb_items import normalize_dynamo_item
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog

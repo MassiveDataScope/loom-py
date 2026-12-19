@@ -9,7 +9,8 @@ import pytest
 
 from loom.core.errors import InternalError
 from loom.core.plugins.optional import MissingExtraError
-from loom.etl.io.targets._clickhouse import ClickHouseTableSpec, ClickHouseTargetWriter
+from loom.etl.declarative.target._clickhouse import ClickHouseTableSpec
+from loom.etl.engines.polars.targets._clickhouse import ClickHouseTargetWriter
 from tests.helpers.extras import CLICKHOUSE_ISLAND, without_extra
 
 _URL = "clickhouse://default@localhost:8123/default"

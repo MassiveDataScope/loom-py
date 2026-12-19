@@ -10,11 +10,14 @@ from loom.connections.mongo import mongo_island
 from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
 from loom.etl.engines.polars._reader import PolarsSourceReader
 from loom.etl.engines.polars._writer import PolarsTargetWriter
-from loom.etl.io._registry import WriterRegistry
-from loom.etl.io.sources._clickhouse import ClickHouseSourceReader
-from loom.etl.io.sources._dynamodb import DynamoDBSourceReader
-from loom.etl.io.sources._mongo import MongoSourceReader
-from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor, ClickHouseTargetWriter
+from loom.etl.engines.polars._writer_registry import WriterRegistry
+from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
+from loom.etl.engines.polars.sources._dynamodb import DynamoDBSourceReader
+from loom.etl.engines.polars.sources._mongo import MongoSourceReader
+from loom.etl.engines.polars.targets._clickhouse import (
+    ClickHouseClientExecutor,
+    ClickHouseTargetWriter,
+)
 from loom.etl.lineage._config import LineageConfig
 from loom.etl.lineage.sinks import RecordFrameTargetWriter, TargetLineageWriter
 from loom.etl.ports.contracts import (

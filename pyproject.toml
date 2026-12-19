@@ -436,9 +436,9 @@ extend-immutable-calls = [
 "tests/unit/etl/engines/test_write_policy_historify.py" = ["TID251"]
 "tests/unit/etl/engines/test_polars/test_checkpoint_polars.py" = ["TID251"]
 "tests/unit/etl/client_step/test_client_step.py" = ["TID251"]
-"tests/unit/etl/io/sources/test_mongo_reader.py" = ["TID251"]
-"tests/unit/etl/io/targets/test_clickhouse_writer.py" = ["TID251"]
-"tests/unit/etl/io/test_writer_registry.py" = ["TID251"]
+"tests/unit/etl/engines/test_polars/sources/test_mongo_reader.py" = ["TID251"]
+"tests/unit/etl/engines/test_polars/test_clickhouse_writer.py" = ["TID251"]
+"tests/unit/etl/engines/test_polars/test_writer_registry.py" = ["TID251"]
 "tests/unit/etl/storage/doubles.py" = ["TID251"]
 "tests/unit/etl/storage/test_engine_factory.py" = ["TID251"]
 "tests/unit/etl/test_config_loader.py" = ["TID251"]
@@ -659,7 +659,7 @@ exhaustive = true
 layers = [
     "testing",
     "runner",
-    "engines : io",
+    "engines",
     "executor | maintenance",
     "compiler",
     "ports",
@@ -683,13 +683,9 @@ modules = ["loom.etl.engines.polars", "loom.etl.engines.spark"]
 name = "The loom.etl facade imports no adapter"
 type = "forbidden"
 source_modules = ["loom.etl"]
-forbidden_modules = ["loom.etl.engines", "loom.etl.engines.**", "loom.etl.io", "loom.etl.io.**"]
+forbidden_modules = ["loom.etl.engines", "loom.etl.engines.**"]
 as_packages = false
 allow_indirect_imports = true
-unmatched_ignored_imports_alerting = "error"
-ignored_imports = [
-    "loom.etl -> loom.etl.io",  # V2, PR 4
-]
 
 [tool.commitizen]
 name = "cz_conventional_commits"

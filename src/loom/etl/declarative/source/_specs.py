@@ -292,8 +292,8 @@ def validate_source_limit(limit: object) -> None:
 class MongoSourceSpec(ProjectedSourceSpec):
     """Normalized internal representation of a MongoDB ETL source.
 
-    Produced by :meth:`~loom.etl.io.sources.FromMongo._to_spec`.
-    Consumed by the executor and :class:`~loom.etl.io.sources.MongoSourceReader`.
+    Produced by :meth:`~loom.etl.FromMongo._to_spec`.
+    Consumed by the executor and the MongoDB reader of the engine.
 
     Args:
         alias:             Name matching the ``execute()`` parameter.
@@ -345,7 +345,7 @@ class DynamoDBSourceSpec(ProjectedSourceSpec):
 
     Produced by :meth:`~loom.etl.declarative.source.FromDynamoDB._to_spec`.
     Consumed by the executor and
-    :class:`~loom.etl.io.sources.DynamoDBSourceReader`.
+    the DynamoDB reader of the engine.
 
     Args:
         alias:             Name matching the ``execute()`` parameter.

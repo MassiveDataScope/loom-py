@@ -12,7 +12,7 @@ import pytest
 from loom.core.errors import InvalidUse
 from loom.etl.declarative.expr import col
 from loom.etl.declarative.source import FromClickHouse
-from loom.etl.io.sources._clickhouse import ClickHouseSourceReader
+from loom.etl.engines.polars.sources._clickhouse import ClickHouseSourceReader
 from loom.etl.schema._schema import ColumnSchema, LoomDtype
 from loom.testing import make
 from tests.helpers.loggers import CapturedLog

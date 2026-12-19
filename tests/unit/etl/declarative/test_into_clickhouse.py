@@ -1,12 +1,8 @@
-"""TDD Red — tests for IntoClickHouse builder and ClickHouseTableSpec.
-
-All tests in this file MUST FAIL with ImportError / ModuleNotFoundError until
-loom/etl/io/targets/_clickhouse.py is implemented.
-"""
+"""Tests for the IntoClickHouse builder and ClickHouseTableSpec."""
 
 from __future__ import annotations
 
-from loom.etl.io.targets._clickhouse import ClickHouseTableSpec, IntoClickHouse  # noqa: F401
+from loom.etl.declarative.target._clickhouse import ClickHouseTableSpec, IntoClickHouse
 
 
 class TestReplaceModeStoredInSpec:

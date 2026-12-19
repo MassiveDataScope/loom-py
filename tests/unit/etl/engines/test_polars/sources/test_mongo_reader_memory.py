@@ -13,7 +13,7 @@ from typing import Any
 import polars as pl
 import pytest
 
-from loom.etl.io.sources._mongo_batch import MongoBatchProcessor, _SchemaPlan
+from loom.etl.engines.polars.sources._mongo_batch import MongoBatchProcessor, _SchemaPlan
 
 
 class TestMongoBatchMemory:

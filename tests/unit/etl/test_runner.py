@@ -370,7 +370,7 @@ class TestRunnerFromConfig:
         from unittest.mock import MagicMock
 
         from loom.core.connections import ClickHouseConnection
-        from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor
+        from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 
         monkeypatch.setattr("clickhouse_connect.get_client", MagicMock())
 

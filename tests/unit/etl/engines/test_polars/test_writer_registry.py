@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from loom.etl.io._registry import WriterRegistry
+from loom.etl.engines.polars._writer_registry import WriterRegistry
 
 
 class _FakeSpec:

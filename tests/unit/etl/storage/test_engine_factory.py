@@ -228,7 +228,7 @@ class TestEtlEngineClientExecutor:
     def test_engine_creates_client_executor_polars_with_clickhouse_url_returns_executor(
         self, etl_engines: EtlEngines
     ) -> None:
-        from loom.etl.io.targets._clickhouse import ClickHouseClientExecutor
+        from loom.etl.engines.polars.targets._clickhouse import ClickHouseClientExecutor
 
         config = StorageConfig(
             engine="polars",

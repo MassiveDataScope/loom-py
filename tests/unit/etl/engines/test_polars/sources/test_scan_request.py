@@ -11,20 +11,20 @@ import pytest
 from polars.testing import assert_frame_equal
 from polyfactory import Use
 
+from loom.etl.engines.polars.sources._dynamodb import _ParallelSegmentScanner
+from loom.etl.engines.polars.sources._scan_request import ScanRequest
 from loom.etl.event import EtlEvent, EtlKey
-from loom.etl.io.sources._dynamodb import _ParallelSegmentScanner
-from loom.etl.io.sources._scan_request import ScanRequest
 from loom.testing import SampleFactory, make
 from tests.helpers.loggers import CapturedLog
-from tests.unit.etl.io.sources._doubles import CONTENTION_TIMEOUT
+from tests.unit.etl.engines.test_polars.sources._doubles import CONTENTION_TIMEOUT
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from polars._typing import EngineType
 
-    from tests.unit.etl.io.sources._doubles import FailedSegmentStart
-    from tests.unit.etl.io.sources.conftest import SegmentContention, SourceScan
+    from tests.unit.etl.engines.test_polars.sources._doubles import FailedSegmentStart
+    from tests.unit.etl.engines.test_polars.sources.conftest import SegmentContention, SourceScan
 
 _OPEN = pl.col("status") == "open"
 _PARAMS = SimpleNamespace(status="open")
