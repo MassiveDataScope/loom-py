@@ -9,7 +9,7 @@ import pytest
 from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import ExprNode
 from loom.etl import col
-from loom.etl.engines._predicate import SqlPredicateDialect, partition_predicate
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 
 
 class TestSqlLiteral:
@@ -61,19 +61,19 @@ class TestPartitionFiltering:
             ),
         ],
     )
-    def test_a_partition_predicate_matches_every_partition_column(
+    def test_matching_rows_matches_every_partition_column(
         self,
         rows: list[dict[str, object]],
         partitions: tuple[str, ...],
         alias: str,
         expected: str,
     ) -> None:
-        assert partition_predicate(rows, partitions, alias=alias) == expected
+        assert SqlPredicateDialect.matching_rows(rows, partitions, alias=alias) == expected
 
-    def test_a_partition_predicate_matches_any_written_partition(self) -> None:
+    def test_matching_rows_matches_any_written_partition(self) -> None:
         rows: list[dict[str, object]] = [{"year": 2023, "month": 1}, {"year": 2024, "month": 3}]
 
-        predicate = partition_predicate(rows, ("year", "month"), alias="t")
+        predicate = SqlPredicateDialect.matching_rows(rows, ("year", "month"), alias="t")
 
         assert predicate == "(t.year = 2023 AND t.month = 1) OR (t.year = 2024 AND t.month = 3)"
 
@@ -84,11 +84,11 @@ class TestPartitionFiltering:
             pytest.param([{"year": 2024}], (), id="no-partition"),
         ],
     )
-    def test_a_partition_predicate_refuses_to_match_nothing(
+    def test_matching_rows_refuses_to_match_nothing(
         self, rows: list[dict[str, object]], partitions: tuple[str, ...]
     ) -> None:
-        with pytest.raises(InvalidValue, match="at least one row and one partition column"):
-            partition_predicate(rows, partitions)
+        with pytest.raises(InvalidValue, match="at least one row and one column"):
+            SqlPredicateDialect.matching_rows(rows, partitions)
 
 
 class TestSqlInPredicate:

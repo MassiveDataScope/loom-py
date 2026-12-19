@@ -13,13 +13,12 @@ from loom.etl.declarative._format import Format
 from loom.etl.declarative._read_options import CsvReadOptions, JsonReadOptions
 from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceSpec
 from loom.etl.engines._format_registry import resolve_format_handler
-from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.engines.spark._declared_read import SparkDeclaredRead
 from loom.etl.engines.spark._from_json import is_json_decode_failure
 from loom.etl.engines.spark._schema import SparkPhysicalTable
 from loom.etl.engines.spark._sql import execute_sql
 from loom.etl.ports.contracts import SourceReader
-from loom.etl.storage._file_locator import FileLocator
+from loom.etl.storage._file_locator import FileLocator, FileRoutes
 from loom.etl.storage._locator import StorageLocator
 
 _log = logging.getLogger(__name__)
@@ -37,7 +36,7 @@ class SparkSourceReader(SourceReader):
     ) -> None:
         self._spark = spark
         self._locator = locator
-        self._file_locator = file_locator
+        self._files = FileRoutes(file_locator)
 
     def is_json_decode_failure(self, error: Exception) -> bool:
         """Whether *error* is a FAILFAST ``from_json`` rejecting a document."""
@@ -68,19 +67,9 @@ class SparkSourceReader(SourceReader):
 
     def _read_file(self, spec: FileSourceSpec, params_instance: Any) -> DataFrame:
         """Read file (CSV, JSON, Parquet), resolving alias if needed."""
-        path = self._resolve_file_path(spec, params_instance)
+        path = self._files.uri(spec, params_instance)
         df = self._read_file_by_format(path, spec.format, spec.read_options)
         return SparkDeclaredRead.of(spec, params_instance).apply(df)
-
-    def _resolve_file_path(self, spec: FileSourceSpec, params_instance: Any) -> str:
-        """Return the physical URI for *spec*, resolving alias and template."""
-        return resolve_file_uri(
-            spec.path,
-            is_alias=spec.is_alias,
-            locator=self._file_locator,
-            params_instance=params_instance,
-            role="FromFile.from_alias",
-        )
 
     def _read_file_by_format(self, path: str, format: Any, options: Any) -> DataFrame:
         """Dispatch to format-specific reader."""

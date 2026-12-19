@@ -24,9 +24,8 @@ from loom.etl.declarative.source._specs import (
     MongoSourceSpec,
 )
 from loom.etl.engines._format_registry import resolve_format_handler
-from loom.etl.engines._path_template import resolve_file_uri
 from loom.etl.ports.contracts import SourceReader
-from loom.etl.storage._file_locator import FileLocator
+from loom.etl.storage._file_locator import FileLocator, FileRoutes
 from loom.etl.storage._locator import StorageLocator
 
 from ._declared_read import PolarsDeclaredRead
@@ -47,7 +46,7 @@ class PolarsSourceReader(SourceReader):
         dynamodb_reader: DynamoDBSourceReader | None = None,
     ) -> None:
         self._locator = locator
-        self._file_locator = file_locator
+        self._files = FileRoutes(file_locator)
         self._mongo_reader: MongoSourceReader | None = mongo_reader
         self._clickhouse_reader: ClickHouseSourceReader | None = clickhouse_reader
         self._dynamodb_reader: DynamoDBSourceReader | None = dynamodb_reader
@@ -155,19 +154,9 @@ class PolarsSourceReader(SourceReader):
 
     def _read_file(self, spec: FileSourceSpec, params_instance: Any) -> pl.LazyFrame:
         """Read file (CSV, JSON, XLSX, Parquet), resolving alias if needed."""
-        path = self._resolve_file_path(spec, params_instance)
+        path = self._files.uri(spec, params_instance)
         frame = self._read_file_by_format(path, spec.format, spec.read_options)
         return PolarsDeclaredRead.of(spec, params_instance).apply(frame)
-
-    def _resolve_file_path(self, spec: FileSourceSpec, params_instance: Any) -> str:
-        """Return the physical URI for *spec*, resolving alias and template."""
-        return resolve_file_uri(
-            spec.path,
-            is_alias=spec.is_alias,
-            locator=self._file_locator,
-            params_instance=params_instance,
-            role="FromFile.from_alias",
-        )
 
     @staticmethod
     def _read_file_by_format(path: str, format: Any, options: Any) -> pl.LazyFrame:

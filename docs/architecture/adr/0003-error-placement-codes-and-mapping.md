@@ -200,7 +200,7 @@ the catalogue and `__init__` re-exports every class.
 | `SQSDispatchError` | `jobs/aws/sqs.py` | `jobs/aws/errors.py` | Raised by the SQS job service only; core keeps no AWS vocabulary |
 | `AuthenticationUnavailable` | `http/auth/abc.py` | `http/auth/errors.py` | Raised by authenticators, which stay free of FastAPI; `http/auth/abc.py` and `loom.http.auth` re-export it |
 | `BodyTooLarge` (becomes a `DomainError` owning `PAYLOAD_TOO_LARGE`) | `rest/_body.py` | `http/errors.py` | REST only |
-| `UnsupportedFormatError` | `etl/backends/_format_registry.py` | `etl/runner/errors.py` | ETL only; the ETL run-time errors module, new with this move. `_format_registry` and `loom.etl` keep re-exporting it |
+| `UnsupportedFormatError` | `etl/backends/_format_registry.py` | `etl/declarative/_format.py` | ETL only; next to `Format`, which every engine already imports. `loom.etl` exports it |
 
 The `core/stores/sql/abc/errors.py` module stays, for SQL subsystem errors.
 Compile and startup errors do not move.

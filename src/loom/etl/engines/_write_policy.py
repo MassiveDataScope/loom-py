@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, Generic, Protocol, Self, TypeVar, cast
 
 from loom.core.errors import InternalError, InvalidType, InvalidValue
 from loom.etl.declarative.expr._refs import TableRef
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.target import (
     AppendSpec,
     ClientSpec,
@@ -40,17 +41,12 @@ from loom.etl.declarative.target import (
 from loom.etl.declarative.target._history import HistorifyRepairReport, HistorifySpec
 from loom.etl.engines._historify import HistorifyOps, scd2_transform
 from loom.etl.engines._merge import MergePlan
-from loom.etl.engines._path_template import resolve_file_uri
-from loom.etl.engines._predicate import (
-    SqlPredicateDialect,
-    partition_predicate,
-)
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.lineage._records import LineageRecord, get_lineage_schema
 from loom.etl.ports.contracts import TargetWriter
 from loom.etl.schema._schema import ColumnSchema, SchemaNotFoundError, StructType
 from loom.etl.storage._config import AuditConfig, MissingTablePolicy
-from loom.etl.storage._file_locator import FileLocator
+from loom.etl.storage._file_locator import FileLocator, FileRoutes
 from loom.etl.storage._locator import StorageLocator
 
 if TYPE_CHECKING:
@@ -149,7 +145,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         self._locator = locator
         self._missing_table_policy = missing_table_policy
         self._audit_config: AuditConfig = audit_config or AuditConfig()
-        self._file_locator = file_locator
+        self._files = FileRoutes(file_locator)
 
     def build_lineage_frame(self, records: Sequence[LineageRecord], /) -> InputFrameT:
         """Convert a batch of lineage records of one type into a frame of their schema.
@@ -434,7 +430,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
     ) -> None:
         """Partition-value policy: resolve the row → check exists → create OR align → write."""
         row = spec.partition_row(params_instance)
-        predicate = partition_predicate([row], tuple(row))
+        predicate = SqlPredicateDialect.matching_rows([row], tuple(row))
         self._replace_matching(
             frame, table, spec, predicate, streaming, partitions=spec.physical_partitions
         )
@@ -471,7 +467,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
         if not rows:
             _log.warning(EtlEvent.REPLACE_PARTITIONS_EMPTY, extra={EtlKey.TABLE: ref.ref})
             return None
-        return partition_predicate(rows, columns)
+        return SqlPredicateDialect.matching_rows(rows, columns)
 
     def _check_physical_partitions(
         self, table: PhysicalTableT, partitions: tuple[str, ...]
@@ -797,18 +793,7 @@ class _WritePolicy(TargetWriter, Generic[InputFrameT, WriteFrameT, PhysicalTable
 
     def _resolve_file_spec(self, spec: FileSpec, params_instance: Any) -> FileSpec:
         """Return a FileSpec with a physical URI, resolving alias and template."""
-        return FileSpec(
-            path=resolve_file_uri(
-                spec.path,
-                is_alias=spec.is_alias,
-                locator=self._file_locator,
-                params_instance=params_instance,
-                role="IntoFile.from_alias",
-            ),
-            format=spec.format,
-            is_alias=False,
-            write_options=spec.write_options,
-        )
+        return replace(spec, path=self._files.uri(spec, params_instance), is_alias=False)
 
     @abstractmethod
     def _distinct_rows(self, frame: WriteFrameT, columns: tuple[str, ...]) -> list[dict[str, Any]]:

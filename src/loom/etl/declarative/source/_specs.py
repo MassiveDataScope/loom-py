@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 from loom.core.errors import InvalidValue
 from loom.core.expr.nodes import ExprNode
@@ -208,6 +208,8 @@ class FileSourceSpec(ProjectedSourceSpec):
                       column-level casts.
         json_columns: JSON decode specs applied at read time.
     """
+
+    ALIAS_CONSTRUCTOR: ClassVar[str] = "FromFile.from_alias"
 
     alias: str
     path: str
