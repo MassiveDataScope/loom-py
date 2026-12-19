@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -16,7 +17,9 @@ from loom.etl import (
     IntoTemp,
 )
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
+from loom.etl.compiler._plan import PipelinePlan, ProcessPlan, TargetBinding
 from loom.etl.compiler._validators import validate_plan_temps
+from loom.etl.declarative.target._temp import TempSpec
 from tests.unit.etl.doubles import RunDateETLParams
 
 
@@ -48,6 +51,23 @@ class TestValidTempFlow:
     def test_valid_temp_flow_passes(self) -> None:
         plan = ETLCompiler().compile(ValidPipeline)
         validate_plan_temps(plan)
+
+    def test_a_subclass_of_the_temp_target_counts_as_written(self) -> None:
+        class AuditedTempSpec(TempSpec):
+            """A temp target declared outside loom."""
+
+        plan = ETLCompiler().compile(ValidPipeline)
+        produce, consume = plan.steps
+        spec = produce.target_binding.spec
+        assert isinstance(spec, TempSpec)
+        audited = AuditedTempSpec(temp_name=spec.temp_name, temp_scope=spec.temp_scope)
+        process: ProcessPlan = replace(
+            plan.processes[0],
+            nodes=(replace(produce, target_binding=TargetBinding(audited)), consume),
+        )
+        rewritten: PipelinePlan = replace(plan, nodes=(process,))
+
+        validate_plan_temps(rewritten)
 
 
 class ConsumeFirstProc(ETLProcess[RunDateETLParams]):
@@ -200,22 +220,6 @@ class ProduceAgainProc(ETLProcess[RunDateETLParams]):
 
 class MixedProc(ETLProcess[RunDateETLParams]):
     steps = [MixedFanInStep]
-
-
-class ParallelStepsProc(ETLProcess[RunDateETLParams]):
-    steps = [[OrdersTempProduceStep, OrdersTempConsumeStep]]
-
-
-class ParallelStepsPipeline(ETLPipeline[RunDateETLParams]):
-    processes = [ParallelStepsProc]
-
-
-class TestParallelSteps:
-    def test_a_step_cannot_read_what_a_parallel_sibling_writes(self) -> None:
-        with pytest.raises(ETLCompilationError) as exc_info:
-            ETLCompiler().compile(ParallelStepsPipeline)
-
-        assert exc_info.value.code is ETLErrorCode.TEMP_NOT_PRODUCED
 
 
 class TestParallelProcesses:

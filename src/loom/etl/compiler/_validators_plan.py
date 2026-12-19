@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 from loom.core.schema import SchemaMode
 from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
@@ -19,12 +19,6 @@ from loom.etl.declarative.expr._refs import TableRef
 from loom.etl.declarative.source._specs import TableSourceSpec, TempSourceSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
 from loom.etl.ports.contracts import TableDiscovery
-
-
-@runtime_checkable
-class _TableTarget(Protocol):
-    table_ref: TableRef
-    schema_mode: SchemaMode
 
 
 @dataclass(frozen=True)
@@ -64,14 +58,16 @@ class _CatalogTables:
                     )
                 )
         target = step.target_binding.spec
-        if not isinstance(target, _TableTarget):
+        table = getattr(target, "table_ref", None)
+        schema_mode = getattr(target, "schema_mode", None)
+        if not isinstance(table, TableRef) or schema_mode is None:
             return self
-        if target.schema_mode == SchemaMode.OVERWRITE:
-            return _CatalogTables(self.catalog, self.created | {target.table_ref.ref})
-        if not self._has(target.table_ref):
+        if schema_mode == SchemaMode.OVERWRITE:
+            return _CatalogTables(self.catalog, self.created | {table.ref})
+        if not self._has(table):
             raise ETLCompilationError.from_issue(
                 ETLErrorCode.UNKNOWN_TARGET_TABLE.issue(
-                    component=step.step_type, table_ref=target.table_ref.ref
+                    component=step.step_type, table_ref=table.ref
                 )
             )
         return self
@@ -141,12 +137,13 @@ class _WrittenTemps:
             return _WrittenTemps({**self.fan_in, name: fan_in})
         if written and fan_in:
             return self
-        code = (
-            ETLErrorCode.DUPLICATE_TEMP_NAME
-            if written == fan_in
-            else ETLErrorCode.INVALID_TEMP_FAN_IN_MIX
+        if written != fan_in:
+            raise ETLCompilationError.from_issue(
+                ETLErrorCode.INVALID_TEMP_FAN_IN_MIX.issue(component=component, name=name)
+            )
+        raise ETLCompilationError.from_issue(
+            ETLErrorCode.DUPLICATE_TEMP_NAME.issue(component=component, name=name)
         )
-        raise ETLCompilationError.from_issue(code.issue(component=component, name=name))
 
 
 def validate_step_catalog(plan: StepPlan, catalog: TableDiscovery) -> None:

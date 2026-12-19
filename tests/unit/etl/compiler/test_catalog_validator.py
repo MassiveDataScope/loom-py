@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
 from loom.etl import ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
-from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode, validate_plan_catalog
-from loom.etl.compiler._plan import PipelinePlan
+from loom.etl.compiler import (
+    ETLCompilationError,
+    ETLCompiler,
+    ETLErrorCode,
+    validate_plan_catalog,
+    validate_step_catalog,
+)
+from loom.etl.compiler._plan import PipelinePlan, TargetBinding
 from loom.etl.declarative.target import SchemaMode
 from loom.etl.testing import InMemoryCatalog
 from tests.unit.etl.doubles import RunDateIgnoredParams
@@ -78,6 +86,12 @@ class TestValidatePlanCatalogValid:
     def test_overwrite_target_creates_for_next_step(self) -> None:
         catalog = InMemoryCatalog({"raw.orders": (), "mart.summary": ()})
         validate_plan_catalog(_plan(OverwritePipeline), catalog)
+
+    def test_a_target_without_a_table_is_not_checked(self) -> None:
+        target = cast(Any, SimpleNamespace(table_ref=None, schema_mode=SchemaMode.OVERWRITE))
+        step = replace(_plan(ReplacePipeline).steps[0], target_binding=TargetBinding(target))
+
+        validate_step_catalog(step, InMemoryCatalog({"raw.orders": ()}))
 
 
 class TestValidatePlanCatalogErrors:

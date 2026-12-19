@@ -11,6 +11,9 @@
   `tuple(step.name for step in plan.steps)`, and to keep only some processes read
   `process.steps` of each `plan.processes` whose `process.name` you want.
 
+  A target whose class extends `TempSpec` or `TempFanInSpec` now counts as a temp the
+  step writes, as it already did when the step ran; reading it no longer fails to compile.
+
 - **ETL:** `ETLRunner.run` takes the attempt as one object. Replace `run_id`,
   `correlation_id`, `attempt` and `last_attempt` with
   `attempt=RunAttempt.first(run_key="...")`, and pass `failed.next_attempt()` to retry.
