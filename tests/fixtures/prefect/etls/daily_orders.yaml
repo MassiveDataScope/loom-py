@@ -16,5 +16,5 @@ environments:
     job_variables:
       cpu: 1024
 retry:
-  flow_retries: 3
-  flow_retry_delay_seconds: 30
+  max_attempts: 4
+  delay_seconds: 30

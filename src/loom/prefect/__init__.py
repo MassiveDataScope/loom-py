@@ -39,8 +39,6 @@ Architecture contract
 to loom.
 """
 
-from loom.prefect._config import FlowConfig
-from loom.prefect._config import _load_flow_config as load_flow_config
 from loom.prefect._ctx import FlowCtx
 from loom.prefect._meta import FlowIdentity, FlowTrigger
 from loom.prefect._placeholders import resolve_placeholder
@@ -56,7 +54,6 @@ from loom.prefect.observer import PrefectObserver, PrefectTaskRunObserver
 
 __all__ = [
     "BackfillChunk",
-    "FlowConfig",
     "FlowCtx",
     "FlowIdentity",
     "FlowTrigger",
@@ -71,6 +68,5 @@ __all__ = [
     "discover_and_deploy_etls",
     "etl_flow",
     "maintenance_flow",
-    "load_flow_config",
     "resolve_placeholder",
 ]
