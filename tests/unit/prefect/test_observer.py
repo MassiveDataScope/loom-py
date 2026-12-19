@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from datetime import UTC, datetime
 from typing import Any
 
 import prefect.artifacts
@@ -141,11 +140,6 @@ class _BusyLock:
         self.held = False
 
 
-@pytest.fixture
-def manifest() -> RunManifest:
-    return RunManifest(correlation_id="corr-1", steps=(), updated_at=datetime.now(tz=UTC))
-
-
 class TestManifestObserver:
     def test_a_failed_save_is_logged_and_does_not_stop_the_run(
         self, recording_manifest: Any, manifest: RunManifest, caplog: pytest.LogCaptureFixture
@@ -178,4 +172,7 @@ class TestManifestObserver:
         observer.on_event(first)
 
         assert held == [True, True]
-        assert completed_steps(recording_manifest.saved[-1]) == {"Orders", "Published"}
+        assert [completed_steps(saved) for saved in recording_manifest.saved] == [
+            {"Published"},
+            {"Published", "Orders"},
+        ]
