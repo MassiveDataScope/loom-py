@@ -149,7 +149,7 @@ class BackfillBody:
             )
 
         finalize_params = msgspec.structs.replace(
-            params, **{self.window_end_field: _floor_chunk(_now_utc(), self.chunk)}
+            params, **{self.window_end_field: _floor_chunk(datetime.now(tz=UTC), self.chunk)}
         )
         _log.info(
             PrefectEvent.BACKFILL_FINALIZE_STARTED,
@@ -268,10 +268,6 @@ def _floor_chunk(value: datetime, chunk: BackfillChunk) -> datetime:
 def _as_utc(value: datetime) -> datetime:
     """Naive datetimes are assumed to already be UTC."""
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-
-
-def _now_utc() -> datetime:
-    return datetime.now(tz=UTC)
 
 
 def _backfill_summary(
