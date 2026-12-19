@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import logging
-import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
+from typing import Any
 
 import prefect.artifacts
 import pytest
 
 from loom.core.observability.diagnostic import ObservabilityEvent
 from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
+from loom.prefect.event import PrefectEvent
 from loom.prefect.manifest import RunManifest, completed_steps
 from loom.prefect.observer import ManifestObserver, PrefectObserver
 
@@ -123,46 +125,57 @@ class TestPrefectObserver:
         assert published == [{"key": "pipeline-summary", "markdown": summary}]
 
 
-class _OverlappingStore:
-    """Manifest store whose first save gives another step time to finish."""
+class _BusyLock:
+    """Lock that another step takes first, while the caller waits for it."""
 
     def __init__(self) -> None:
-        self.overlap: threading.Thread | None = None
-        self.saved: RunManifest | None = None
+        self.held = False
+        self.ahead: list[Callable[[], None]] = []
 
-    def load(self, correlation_id: str) -> RunManifest | None:
-        del correlation_id
-        return self.saved
+    def __enter__(self) -> None:
+        while self.ahead:
+            self.ahead.pop()()
+        self.held = True
 
-    def save(self, manifest: RunManifest) -> None:
-        overlap, self.overlap = self.overlap, None
-        if overlap is not None:
-            overlap.start()
-            overlap.join(timeout=0.2)
-        self.saved = manifest
+    def __exit__(self, *_: object) -> None:
+        self.held = False
 
-    def delete(self, correlation_id: str) -> None:
-        del correlation_id
+
+@pytest.fixture
+def manifest() -> RunManifest:
+    return RunManifest(correlation_id="corr-1", steps=(), updated_at=datetime.now(tz=UTC))
 
 
 class TestManifestObserver:
-    def test_a_slow_save_does_not_drop_a_step_that_finished_meanwhile(self) -> None:
+    def test_a_failed_save_is_logged_and_does_not_stop_the_run(
+        self, recording_manifest: Any, manifest: RunManifest, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def refuse() -> None:
+            raise OSError("bucket unavailable")
+
+        recording_manifest.before_save = refuse
+
+        ManifestObserver(recording_manifest, manifest).on_event(_error_event())
+
+        assert PrefectEvent.MANIFEST_SAVE_FAILED in caplog.messages
+
+    def test_steps_that_finish_together_are_all_saved_one_at_a_time(
+        self, recording_manifest: Any, manifest: RunManifest
+    ) -> None:
         """A step of a parallel process stays recorded, so a retry does not repeat it."""
-        store = _OverlappingStore()
-        observer = ManifestObserver(
-            store, RunManifest(correlation_id="corr-1", steps=(), updated_at=datetime.now(tz=UTC))
-        )
+        lock = _BusyLock()
+        held: list[bool] = []
+        recording_manifest.before_save = lambda: held.append(lock.held)
+        observer = ManifestObserver(recording_manifest, manifest, lock)
         first, second = (
             LifecycleEvent.end(
                 scope=Scope.STEP, name=name, duration_ms=1.0, status=LifecycleStatus.SUCCESS
             )
             for name in ("Orders", "Published")
         )
-        overlap = threading.Thread(target=observer.on_event, args=(second,))
-        store.overlap = overlap
+        lock.ahead.append(lambda: observer.on_event(second))
 
         observer.on_event(first)
-        overlap.join(timeout=5)
 
-        assert store.saved is not None
-        assert completed_steps(store.saved) == {"Orders", "Published"}
+        assert held == [True, True]
+        assert completed_steps(recording_manifest.saved[-1]) == {"Orders", "Published"}
