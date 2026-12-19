@@ -95,8 +95,15 @@ class TestFlowIdentity:
         with pytest.raises(ValueError, match="not a Python identifier"):
             FlowIdentity.named("2024-close", "daily")
 
-    def test_a_plain_flow_name_and_value_are_the_run_key_as_written(self) -> None:
-        assert FlowIdentity.named("orders-ledger").run_key("20240101") == "orders-ledger-20240101"
+    @pytest.mark.parametrize(
+        ("flow", "run_key"),
+        [
+            pytest.param("orders-ledger", "orders-ledger-20240101t000000", id="plain"),
+            pytest.param("café", "caf_-20240101t000000-c0b7bd6ba205", id="digest"),
+        ],
+    )
+    def test_the_run_key_is_the_same_in_every_release(self, flow: str, run_key: str) -> None:
+        assert FlowIdentity.named(flow).run_key("20240101t000000") == run_key
 
     @pytest.mark.parametrize(
         ("one", "other"),
@@ -106,18 +113,18 @@ class TestFlowIdentity:
             pytest.param(("orders ledger", "1"), ("orders:ledger", "1"), id="symbol"),
             pytest.param(("orders", "a b"), ("orders", "a_b"), id="value"),
             pytest.param(("orders", "eu-north"), ("orders-eu", "north"), id="boundary"),
+            pytest.param(("Sales", "1"), ("sales-1", "28024002fa4a"), id="digest"),
+            pytest.param(("a" * 300, "1"), ("a" * 300, "2"), id="long"),
         ],
     )
     def test_two_units_of_work_never_share_a_checkpoint_folder(
         self, one: tuple[str, str], other: tuple[str, str]
     ) -> None:
         root = CheckpointRoot("s3://bucket/tmp")
+        keys = [FlowIdentity.named(flow).run_key(value) for flow, value in (one, other)]
 
-        folders = {
-            root.run_key(FlowIdentity.named(flow).run_key(value)) for flow, value in (one, other)
-        }
-
-        assert len(folders) == 2
+        assert len({root.run_key(key) for key in keys}) == 2
+        assert max(map(len, keys)) <= 255
 
     def test_it_is_exported_from_loom_prefect(self) -> None:
         assert RootFlowIdentity is FlowIdentity

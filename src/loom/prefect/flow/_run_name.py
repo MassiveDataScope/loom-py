@@ -15,9 +15,11 @@ _COMPACT_TIMESTAMP_FMT = "%Y%m%dT%H%M%S"
 
 
 def _render_value(value: Any) -> str:
-    if isinstance(value, datetime) and value.tzinfo is not None:
-        return value.astimezone(UTC).strftime(_COMPACT_TIMESTAMP_FMT)
-    if isinstance(value, datetime | date):
+    if isinstance(value, datetime):
+        instant = value.astimezone(UTC) if value.tzinfo is not None else value
+        fraction = "_%f" if instant.microsecond else ""
+        return instant.strftime(_COMPACT_TIMESTAMP_FMT + fraction)
+    if isinstance(value, date):
         return value.strftime(_COMPACT_TIMESTAMP_FMT)
     return str(value)
 

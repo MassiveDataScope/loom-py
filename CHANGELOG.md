@@ -56,12 +56,15 @@
   `CheckpointCleanupError`, which nothing raised, is removed. Only `ETLRunner.run`
   deletes temps; `ETLExecutor.run_pipeline` no longer does.
 
-- **Prefect:** some run keys that loom computes change. The `T` of a date or datetime is now
-  lower case (`orders-20240101t000000`). When the flow name or the value has upper case, spaces,
-  accents or other symbols, or the value has a `-`, the key is written in plain characters and
-  ends in a digest (`caf_-20240101t000000-<12 hex>`), so two units of work never share one.
+- **Prefect:** the run keys that loom computes from a date or datetime change, and some others.
+  The `T` is now lower case (`orders-20240101t000000`), and a fraction of a second is kept
+  (`orders-20240101t000000_100000`). When the flow name or the value has upper case, spaces,
+  accents or other symbols, the value has a `-` or is 12 hexadecimal digits, or the key
+  passes 255 characters, the key is written in plain characters and ends in a digest
+  (`caf_-20240101t000000-<12 hex>`), so two units of work do not share one.
   Finish or clear unfinished retries before upgrading: a retry that looks for the new key does
-  not find the old manifest and starts from the first step.
+  not find the old manifest and starts from the first step. Old manifests stay in the bucket
+  until you delete them, and old lineage rows keep the old form.
 
 - **ETL:** the lineage tables and records have `run_key` in place of
   `correlation_id`, and a new `attempt_id`. A table that exists takes both columns on
