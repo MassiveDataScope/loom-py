@@ -22,8 +22,8 @@ except ImportError:
     _pa = None  # type: ignore[assignment]
 
 from loom.core.connections import ClickHouseConnection
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source._specs import ClickHouseSourceSpec
-from loom.etl.engines._predicate import SqlPredicateDialect
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.io._clickhouse_connection import open_client, resolve_connection

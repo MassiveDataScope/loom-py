@@ -1,4 +1,4 @@
-"""Errors the ETL pillar raises at run time."""
+"""Errors about what a source or target declares."""
 
 from __future__ import annotations
 

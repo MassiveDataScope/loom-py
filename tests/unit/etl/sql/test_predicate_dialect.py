@@ -11,7 +11,7 @@ from loom.core.expr.nodes import ExprNode, LtExpr
 from loom.etl.declarative.expr._params import params
 from loom.etl.declarative.expr._predicate_dialect import ComparisonKind, PredicateDialect
 from loom.etl.declarative.expr._refs import col
-from loom.etl.engines._predicate import SqlPredicateDialect
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.engines.polars._predicate import PolarsPredicateDialect
 from loom.etl.io.sources._clickhouse import ClickHousePredicateDialect
 from loom.etl.io.sources._dynamodb_predicate import DynamoFilterExpression

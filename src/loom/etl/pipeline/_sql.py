@@ -17,7 +17,7 @@ from typing import Any
 
 from loom.core.errors import InvalidValue
 from loom.etl.declarative.expr._params import ParamExpr
-from loom.etl.engines._predicate import SqlPredicateDialect
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 
 _PLACEHOLDER = re.compile(r"\{\{([^{}]+)\}\}")
 

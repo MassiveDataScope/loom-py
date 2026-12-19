@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TypeVar
 
+from loom.etl.declarative._errors import UnsupportedFormatError
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._write_options import WriteOptions
-from loom.etl.runner.errors import UnsupportedFormatError
 
 _HandlerT = TypeVar("_HandlerT")
 _OptionsT = TypeVar("_OptionsT")
@@ -55,4 +55,4 @@ def write_options_or_default(options: WriteOptions | None, expected: type[_Optio
     return expected()
 
 
-__all__ = ["UnsupportedFormatError", "resolve_format_handler", "write_options_or_default"]
+__all__ = ["resolve_format_handler", "write_options_or_default"]

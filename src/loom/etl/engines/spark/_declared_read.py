@@ -8,8 +8,8 @@ from typing import Self
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source import FileSourceSpec, TableSourceSpec
-from loom.etl.engines._predicate import SqlPredicateDialect
 
 from ._dtype import frame_type_to_spark
 from ._from_json import json_decoded

@@ -54,39 +54,37 @@ class SqlPredicateDialect(PredicateDialect[str]):
     def not_(self, operand: str) -> str:
         return f"NOT ({operand})"
 
+    @classmethod
+    def matching_rows(
+        cls, rows: Iterable[Mapping[str, Any]], columns: tuple[str, ...], *, alias: str = ""
+    ) -> str:
+        """The predicate matching exactly the values of *columns* in *rows*, nulls included.
 
-def partition_predicate(
-    rows: Iterable[Mapping[str, Any]],
-    partitions: tuple[str, ...],
-    *,
-    alias: str = "",
-) -> str:
-    """The SQL predicate matching exactly the distinct partition *rows*, nulls included.
+        Args:
+            rows:    Distinct rows, each a mapping of column name to value.
+            columns: Ordered names of the columns compared.
+            alias:   Table alias prefixed to every column (``"t"`` gives
+                     ``t.year = 2024``); empty for none.
 
-    Args:
-        rows:       Distinct partition rows, each a mapping of column name to value.
-        partitions: Ordered partition column names.
-        alias:      Table alias prefixed to every column (``"t"`` gives
-                    ``t.year = 2024``); empty for none.
+        Returns:
+            An ``OR`` of ``AND`` matches, one per row, where a null value matches
+            with ``IS NULL``, e.g.
+            ``(year = 2024 AND month IS NULL) OR (year = 2024 AND month = 2)``.
 
-    Returns:
-        An ``OR`` of ``AND`` matches, one per row, where a null value matches
-        with ``IS NULL``, e.g. ``(year = 2024 AND month IS NULL) OR (year = 2024 AND month = 2)``.
-
-    Raises:
-        InvalidValue: If *rows* or *partitions* is empty, which matches no partition.
-    """
-    rows = list(rows)
-    if not rows or not partitions:
-        raise InvalidValue("partition_predicate: needs at least one row and one partition column.")
-    prefix = f"{alias}." if alias else ""
-    clauses = [
-        " AND ".join(
-            f"{prefix}{column} IS NULL"
-            if row[column] is None
-            else f"{prefix}{column} = {SqlPredicateDialect.literal(row[column])}"
-            for column in partitions
-        )
-        for row in rows
-    ]
-    return " OR ".join(f"({clause})" for clause in clauses)
+        Raises:
+            InvalidValue: If *rows* or *columns* is empty, which matches no row.
+        """
+        rows = list(rows)
+        if not rows or not columns:
+            raise InvalidValue("matching_rows: needs at least one row and one column.")
+        prefix = f"{alias}." if alias else ""
+        clauses = [
+            " AND ".join(
+                f"{prefix}{column} IS NULL"
+                if row[column] is None
+                else f"{prefix}{column} = {cls.literal(row[column])}"
+                for column in columns
+            )
+            for row in rows
+        ]
+        return " OR ".join(f"({clause})" for clause in clauses)

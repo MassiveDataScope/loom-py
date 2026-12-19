@@ -6,6 +6,7 @@ import pytest
 
 from loom.core.errors.codes import ErrorCode
 from loom.etl import UnsupportedFormatError as public_unsupported_format
+from loom.etl.declarative._errors import UnsupportedFormatError
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._write_options import (
     CsvWriteOptions,
@@ -13,7 +14,6 @@ from loom.etl.declarative._write_options import (
     ParquetWriteOptions,
 )
 from loom.etl.engines._format_registry import (
-    UnsupportedFormatError,
     resolve_format_handler,
     write_options_or_default,
 )
@@ -28,21 +28,10 @@ class TestFormatRegistry:
         handlers = {Format.JSON: "json-handler"}
         assert resolve_format_handler("json", handlers) == "json-handler"
 
-    def test_resolve_format_handler_raises_for_unregistered_format(self) -> None:
-        handlers = {Format.CSV: "csv-handler"}
-        with pytest.raises(ValueError, match="Unsupported format: json"):
-            resolve_format_handler(Format.JSON, handlers)
-
     def test_resolve_format_handler_raises_for_unknown_string(self) -> None:
         handlers = {Format.CSV: "csv-handler"}
         with pytest.raises(ValueError, match="'xml' is not a valid Format"):
             resolve_format_handler("xml", handlers)
-
-    def test_an_unsupported_format_carries_a_machine_readable_code(self) -> None:
-        handlers = {Format.CSV: "csv-handler"}
-        with pytest.raises(UnsupportedFormatError) as excinfo:
-            resolve_format_handler(Format.XLSX, handlers)
-        assert excinfo.value.code == "unsupported_format"
 
     def test_an_unsupported_format_names_the_formats_that_are_supported(self) -> None:
         handlers = {Format.CSV: "csv-handler", Format.PARQUET: "parquet-handler"}
@@ -68,7 +57,7 @@ class TestFormatRegistry:
         handlers = {Format.CSV: "csv-handler"}
         with pytest.raises(UnsupportedFormatError) as excinfo:
             resolve_format_handler(Format.XLSX, handlers)
-        assert excinfo.value.code == ErrorCode.UNSUPPORTED_FORMAT
+        assert excinfo.value.code == ErrorCode.UNSUPPORTED_FORMAT == "unsupported_format"
 
     def test_an_unsupported_format_exposes_the_formats_as_data(self) -> None:
         handlers = {Format.PARQUET: "parquet-handler", Format.CSV: "csv-handler"}

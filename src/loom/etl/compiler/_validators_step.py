@@ -19,11 +19,11 @@ from loom.etl.compiler._plan import (
 from loom.etl.compiler._validators_json import validate_json_shapes
 from loom.etl.compiler._validators_model import validate_model_sources, validate_model_target
 from loom.etl.declarative._declared_table import ModelBoundSpec
+from loom.etl.declarative._path_template import PathTemplate
 from loom.etl.declarative.expr._params import ParamExpr
 from loom.etl.declarative.source import FileSourceSpec
 from loom.etl.declarative.target import MergeSpec, TargetSpec
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.engines._path_template import extract_template_fields
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.pipeline._step_client import ClientStep
 from loom.etl.pipeline._step_sql import StepSQL
@@ -297,7 +297,7 @@ def validate_file_path_templates(
         paths.append(target_spec.path)
 
     for path in paths:
-        for field_name in extract_template_fields(path):
+        for field_name in PathTemplate(path).fields:
             if field_name not in known:
                 raise ETLCompilationError.from_issue(
                     ETLErrorCode.UNKNOWN_TEMPLATE_FIELD.issue(

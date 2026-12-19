@@ -671,9 +671,6 @@ layers = [
 ]
 unmatched_ignored_imports_alerting = "error"
 ignored_imports = [
-    "loom.etl.compiler._validators_step -> loom.etl.engines._path_template",  # V4, PR 3
-    "loom.etl.pipeline._sql -> loom.etl.engines._predicate",  # V5, PR 3
-    "loom.etl.engines._format_registry -> loom.etl.runner.errors",  # V6, PR 3
     "loom.etl.storage._config -> loom.etl.lineage._records",  # V10, spec 028
 ]
 

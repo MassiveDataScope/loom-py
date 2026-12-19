@@ -13,11 +13,11 @@ from loom.core.config import ConfigContext
 from loom.core.errors import InvalidUse, InvalidValue
 from loom.etl.checkpoint import CheckpointScope, CheckpointStore
 from loom.etl.compiler import ETLCompiler
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.source import FileSourceSpec, SourceSpec, TableSourceSpec
 from loom.etl.declarative.target import TargetSpec
 from loom.etl.declarative.target._table import ReplacePartitionValuesSpec, ReplaceWhereSpec
 from loom.etl.declarative.target._temp import TempFanInSpec, TempSpec
-from loom.etl.engines._predicate import SqlPredicateDialect, partition_predicate
 from loom.etl.engines.polars._declared_read import PolarsDeclaredRead
 from loom.etl.engines.polars._dtype import frame_type_to_polars
 from loom.etl.engines.polars._reader import execute_sql
@@ -409,7 +409,7 @@ class PolarsStepRunner:
                 return SqlPredicateDialect(params_instance).render(spec.replace_predicate)
             case ReplacePartitionValuesSpec() as spec:
                 row = spec.partition_row(params_instance)
-                return partition_predicate([row], tuple(row))
+                return SqlPredicateDialect.matching_rows([row], tuple(row))
             case _:
                 return None
 

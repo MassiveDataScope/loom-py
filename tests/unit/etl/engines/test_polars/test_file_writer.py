@@ -7,10 +7,10 @@ from pathlib import Path
 import polars as pl
 import pytest
 
+from loom.etl.declarative._errors import UnsupportedFormatError
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._write_options import CsvWriteOptions
 from loom.etl.declarative.target._file import FileSpec
-from loom.etl.engines._format_registry import UnsupportedFormatError
 from loom.etl.engines.polars import _file_writer as file_mod
 from loom.etl.engines.polars._file_writer import PolarsFileWriter
 

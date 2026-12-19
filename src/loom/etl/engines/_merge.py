@@ -13,8 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
 from loom.etl.declarative.target import MergeSpec
-from loom.etl.engines._predicate import partition_predicate
 
 TARGET_ALIAS = "t"
 SOURCE_ALIAS = "s"
@@ -70,4 +70,5 @@ class MergePlan:
         join = " AND ".join((*keys, *partitions))
         if not combos or not spec.partitions:
             return join
-        return f"({partition_predicate(combos, spec.partitions, alias=TARGET_ALIAS)}) AND ({join})"
+        written = SqlPredicateDialect.matching_rows(combos, spec.partitions, alias=TARGET_ALIAS)
+        return f"({written}) AND ({join})"

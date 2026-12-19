@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import importlib
 import tomllib
 from collections.abc import Callable
 from datetime import UTC, datetime
+from importlib.util import find_spec
 from pathlib import Path
 from types import ModuleType
 
@@ -107,12 +107,12 @@ class TestModuleReloadContracts:
             "loom.etl.compiler._errors",
             "loom.etl.declarative.target",
             "loom.etl.declarative.expr._predicate_dialect",
-            "loom.etl.engines._predicate",
+            "loom.etl.declarative.expr._sql_dialect",
         )
 
         compiler_errors = modules["loom.etl.compiler._errors"]
         target_variants = modules["loom.etl.declarative.target"]
-        predicate_utils = modules["loom.etl.engines._predicate"]
+        predicate_utils = modules["loom.etl.declarative.expr._sql_dialect"]
 
         class _Step:
             __qualname__ = "ReloadStep"
@@ -138,8 +138,7 @@ class TestModuleReloadContracts:
         import loom.etl.runner
 
         assert loom.etl.runner.__all__ == ["ETLRunner"]
-        # The retired shim re-exported InvalidStageError from here; now the module holds ETL errors.
-        assert not hasattr(importlib.import_module("loom.etl.runner.errors"), "InvalidStageError")
+        assert find_spec("loom.etl.runner.errors") is None
         assert loom.etl.InvalidStageError is loom.etl.compiler.InvalidStageError
 
     def test_reload_source_and_target_modules_with_real_builder_calls(
@@ -221,7 +220,7 @@ class TestStableRuntimeContracts:
         assert ETLProcess is not None
 
     def test_lazy_sql_exports_resolve(self) -> None:
-        from loom.etl.engines._predicate import SqlPredicateDialect
+        from loom.etl.declarative.expr._sql_dialect import SqlPredicateDialect
         from loom.etl.pipeline import StepSQL
         from loom.etl.pipeline._sql import resolve_sql
 

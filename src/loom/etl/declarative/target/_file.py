@@ -6,6 +6,7 @@ Internal module — import from :mod:`loom.etl.declarative.target`.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import ClassVar
 
 from loom.etl.declarative._format import Format
 from loom.etl.declarative._write_options import WriteOptions
@@ -27,6 +28,8 @@ class FileSpec:
         write_options: Format-specific options (e.g.
                        :class:`~loom.etl.CsvWriteOptions`).
     """
+
+    ALIAS_CONSTRUCTOR: ClassVar[str] = "IntoFile.from_alias"
 
     path: str
     format: Format

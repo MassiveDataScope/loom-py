@@ -4,6 +4,9 @@
 
 ## 💥 Breaking
 
+- **ETL:** the module `loom.etl.runner.errors` is removed. Import
+  `UnsupportedFormatError` from `loom.etl`.
+
 - **ETL:** `CheckpointStore` requires `backend`. It no longer falls back to the
   Polars checkpoint I/O, and passing `None` is not supported. `ETLRunner` already
   passes the backend of its engine; pass your own `CheckpointIO` if you build a
@@ -2988,7 +2991,7 @@
   | `loom.core.repository.abc.errors.UnsupportedQuery` (also `loom.core.repository.abc.*`; the module is removed) | `loom.core.errors` |
   | `loom.jobs.aws.sqs.SQSDispatchError` | `loom.jobs.aws.errors` |
   | `loom.rest.auth.abc.AuthenticationUnavailable` | `loom.rest.auth.errors` (also `loom.rest.auth`) |
-  | `loom.etl.backends._format_registry.UnsupportedFormatError` | `loom.etl.runner.errors` (also `loom.etl`) |
+  | `loom.etl.backends._format_registry.UnsupportedFormatError` | `loom.etl` |
 
 - **errors:** a `CodedError` code is a catalogue member, never a literal
   string: `CodedError(message, code=)` is typed `StrEnum`, `ErrorCode` gains

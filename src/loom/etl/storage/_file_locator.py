@@ -38,9 +38,15 @@ the pipeline never hard-codes storage paths.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from loom.core.config import ConfigError
 from loom.core.errors import UnknownKey
+from loom.etl.declarative._path_template import PathTemplate
+
+if TYPE_CHECKING:
+    from loom.etl.declarative.source import FileSourceSpec
+    from loom.etl.declarative.target import FileSpec
 
 
 @dataclass(frozen=True)
@@ -145,4 +151,42 @@ class MappingFileLocator:
         return location
 
 
-__all__ = ["FileLocation", "FileLocator", "MappingFileLocator"]
+class FileRoutes:
+    """The physical URI of every file a step declares, literal or by alias.
+
+    Args:
+        locator: Resolves the aliases of ``storage.files``; ``None`` when no
+            file route is configured.
+    """
+
+    def __init__(self, locator: FileLocator | None) -> None:
+        self._locator = locator
+
+    def uri(self, spec: FileSourceSpec | FileSpec, params_instance: Any) -> str:
+        """The URI *spec* reads or writes in this run.
+
+        An alias is looked up first and placeholders are resolved after, so a
+        URI template in the config can name params of the run too.
+
+        Args:
+            spec:            File source or target a step declares.
+            params_instance: Concrete params for the current run.
+
+        Raises:
+            ConfigError: When *spec* names an alias and no file route is configured.
+            UnknownKey: When the alias is not registered.
+            InvalidValue: When a placeholder cannot be resolved (see
+                :meth:`~loom.etl.declarative._path_template.PathTemplate.resolve`).
+        """
+        path = spec.path
+        if spec.is_alias:
+            if self._locator is None:
+                raise ConfigError(
+                    f"{spec.ALIAS_CONSTRUCTOR}() requires storage.files to be configured. "
+                    "Set storage.files in your config YAML."
+                )
+            path = self._locator.locate(path).uri_template
+        return PathTemplate(path).resolve(params_instance)
+
+
+__all__ = ["FileLocation", "FileLocator", "FileRoutes", "MappingFileLocator"]
