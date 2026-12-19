@@ -43,6 +43,9 @@ class TestCheckpointRoot:
             "[s]ales",
             "sales\\2026",
             "sales\n",
+            ".hidden",
+            "año",
+            "Sales",
         ],
     )
     def test_a_run_key_that_could_reach_other_runs_is_refused(self, run_key: str) -> None:

@@ -41,10 +41,11 @@
   `correlations/` folders after the upgrade. `run()` refuses a `RUN_KEY` temp without
   a run key before any step runs, also when the selected steps only read it; the error
   is `InvalidUse`, it was `InvalidValue` at the first write. With temps
-  configured, a run key may only have ASCII letters, digits, `-`, `_` and `.`, and may
-  not start with `.`; any other is refused too, because keys such as `..`, `sales::file`
-  or `*` could delete the temps of other runs. In Prefect this applies to a `correlation_id`
-  set by hand; the ones loom computes do not change. `CheckpointStore.put` and `get`
+  configured, a run key may only have lower-case ASCII letters, digits, `-`, `_` and `.`,
+  and may not start with `.`; any other is refused too, because keys such as `..`,
+  `sales::file` or `*` could delete the temps of other runs, and some disks keep `Sales`
+  and `sales` in one folder. In Prefect this applies to a `correlation_id` set by hand;
+  the next entry covers the ones loom computes. `CheckpointStore.put` and `get`
   take `attempt=`,
   `close_attempt` replaces `cleanup_run`, and `cleanup_run_key` replaces
   `cleanup_correlation`. The log event
@@ -54,6 +55,13 @@
   always as a warning.
   `CheckpointCleanupError`, which nothing raised, is removed. Only `ETLRunner.run`
   deletes temps; `ETLExecutor.run_pipeline` no longer does.
+
+- **Prefect:** some run keys that loom computes change. The `T` of a date or datetime is now
+  lower case (`orders-20240101t000000`). When the flow name or the value has upper case, spaces,
+  accents or other symbols, or the value has a `-`, the key is written in plain characters and
+  ends in a digest (`caf_-20240101t000000-<12 hex>`), so two units of work never share one.
+  Finish or clear unfinished retries before upgrading: a retry that looks for the new key does
+  not find the old manifest and starts from the first step.
 
 - **ETL:** the lineage tables and records have `run_key` in place of
   `correlation_id`, and a new `attempt_id`. A table that exists takes both columns on

@@ -16,6 +16,7 @@ import polars as pl
 import pytest
 from prefect.events import DeploymentEventTrigger
 
+from loom.etl.checkpoint._paths import CheckpointRoot
 from loom.prefect import FlowIdentity as RootFlowIdentity
 from loom.prefect import deploy_flow, maintenance_flow
 from loom.prefect._meta import LOOM_ETL_META_ATTR, ETLFlowMeta, FlowIdentity
@@ -94,6 +95,30 @@ class TestFlowIdentity:
         with pytest.raises(ValueError, match="not a Python identifier"):
             FlowIdentity.named("2024-close", "daily")
 
+    def test_a_plain_flow_name_and_value_are_the_run_key_as_written(self) -> None:
+        assert FlowIdentity.named("orders-ledger").run_key("20240101") == "orders-ledger-20240101"
+
+    @pytest.mark.parametrize(
+        ("one", "other"),
+        [
+            pytest.param(("Sales", "1"), ("sales", "1"), id="case"),
+            pytest.param(("café", "1"), ("cafè", "1"), id="accent"),
+            pytest.param(("orders ledger", "1"), ("orders:ledger", "1"), id="symbol"),
+            pytest.param(("orders", "a b"), ("orders", "a_b"), id="value"),
+            pytest.param(("orders", "eu-north"), ("orders-eu", "north"), id="boundary"),
+        ],
+    )
+    def test_two_units_of_work_never_share_a_checkpoint_folder(
+        self, one: tuple[str, str], other: tuple[str, str]
+    ) -> None:
+        root = CheckpointRoot("s3://bucket/tmp")
+
+        folders = {
+            root.run_key(FlowIdentity.named(flow).run_key(value)) for flow, value in (one, other)
+        }
+
+        assert len(folders) == 2
+
     def test_it_is_exported_from_loom_prefect(self) -> None:
         assert RootFlowIdentity is FlowIdentity
 
@@ -134,8 +159,8 @@ class TestEtlFlow:
         deployment_flows(manifest_store=recording_manifest).fn(**_WINDOW)
 
         runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
-        assert runs["run_key"].to_list() == ["orders-ledger-20240101T000000"]
-        assert recording_manifest.loaded == ["orders-ledger-20240101T000000"]
+        assert runs["run_key"].to_list() == ["orders-ledger-20240101t000000"]
+        assert recording_manifest.loaded == ["orders-ledger-20240101t000000"]
 
     def test_two_deployments_of_one_flow_and_day_load_different_manifests(
         self, tmp_path: Path, deployment_flows, recording_manifest
@@ -145,8 +170,8 @@ class TestEtlFlow:
 
         runs = pl.read_delta(tmp_path / "lineage" / "pipeline_runs")
         assert recording_manifest.loaded == [
-            "orders-ledger__daily-20240101T000000",
-            "orders-ledger__replay-model-by-day-20240101T000000",
+            "orders-ledger__daily-20240101t000000",
+            "orders-ledger__replay-model-by-day-20240101t000000",
         ]
         assert sorted(runs["run_key"].to_list()) == sorted(recording_manifest.loaded)
         assert runs["run_id"].n_unique() == 2

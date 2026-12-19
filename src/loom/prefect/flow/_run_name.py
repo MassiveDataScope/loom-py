@@ -41,31 +41,22 @@ def _has_explicit_correlation(params: dict[str, Any], correlation_field: str | N
     return bool(correlation_field and params.get(correlation_field) is not None)
 
 
-def compute_correlation_id(
-    flow_name: str,
-    correlation_field: str | None,
-    resolved: dict[str, Any],
-) -> str:
-    """Return a stable correlation id for a flow run.
+def correlation_value(correlation_field: str | None, resolved: dict[str, Any]) -> str:
+    """Return what tells this unit of work from the others of its deployment.
 
-    Falls back to ``"<flow_name>-<random>"`` when no ``correlation_field``
-    is configured. A datetime is rendered compactly, by its UTC instant, so
-    the value remains safe to use in S3 keys, filesystem paths and the
-    manifest store's correlation_id validator, and so two different instants
-    never share an id.
+    A date or datetime is rendered compactly and in lower case, as a run key needs
+    it, by its UTC instant, so two different instants never share a value.
 
     Args:
-        flow_name: Logical ETL name.
-        correlation_field: Name of the parameter whose value drives the
-            correlation id, or ``None`` to use a random suffix.
+        correlation_field: Name of the parameter that gives the value, or
+            ``None`` to use a random one.
         resolved: Parameter mapping with placeholders already resolved.
-
-    Returns:
-        Sanitised correlation id of the form ``"<flow_name>-<value>"``.
     """
     if correlation_field is None:
-        return f"{flow_name}-{uuid4().hex}"
-    return f"{flow_name}-{_sanitize(resolved[correlation_field])}"
+        return uuid4().hex
+    value = resolved[correlation_field]
+    rendered = _render_value(value)
+    return rendered.lower() if isinstance(value, date) else rendered
 
 
 def make_run_name_callback(correlation_field: str | None) -> Any:
@@ -108,4 +99,4 @@ def make_run_name_callback(correlation_field: str | None) -> Any:
     return _run_name
 
 
-__all__ = ["compute_correlation_id", "make_run_name_callback"]
+__all__ = ["correlation_value", "make_run_name_callback"]

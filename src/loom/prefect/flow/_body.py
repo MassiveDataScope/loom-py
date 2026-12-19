@@ -18,7 +18,7 @@ from loom.prefect._meta import FlowIdentity
 from loom.prefect._summary import set_run_summary
 from loom.prefect.flow._common import prefect_flow_run_id, prefect_run_anchor
 from loom.prefect.flow._params import record_run_params, resolve_run_params
-from loom.prefect.flow._run_name import compute_correlation_id
+from loom.prefect.flow._run_name import correlation_value
 from loom.prefect.flow._runtime import (
     build_observers,
     load_or_init_manifest,
@@ -53,8 +53,8 @@ class EtlFlowBody:
         params_obj = resolve_run_params(kwargs, self.params_type, anchor=prefect_run_anchor())
         decoded = msgspec.structs.asdict(params_obj)
         record_run_params(decoded)
-        run_key = explicit_correlation or compute_correlation_id(
-            self.identity.key, self.correlation_field, decoded
+        run_key = explicit_correlation or self.identity.run_key(
+            correlation_value(self.correlation_field, decoded)
         )
 
         actual_config_path = (

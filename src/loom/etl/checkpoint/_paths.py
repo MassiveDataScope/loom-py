@@ -10,7 +10,7 @@ from loom.etl._run_attempt import RunAttempt
 from loom.etl._uri import join_uri
 from loom.etl.declarative._checkpoint_scope import CheckpointScope
 
-_FOLDER_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
+_FOLDER_NAME = re.compile(r"[a-z0-9_-][a-z0-9._-]*")
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,11 +61,12 @@ class CheckpointRoot:
         """The folder *name* of *parent*, refusing a name that could open another folder.
 
         Only plain characters are accepted: a store may read others as a path, a
-        chain of URLs or a pattern, and delete the folders of other runs.
+        chain of URLs or a pattern, and delete the folders of other runs. Upper case
+        is refused because some disks keep ``Sales`` and ``sales`` in one folder.
         """
         if not _FOLDER_NAME.fullmatch(name):
             raise InvalidValue(
-                f"{name!r} cannot name a checkpoint folder: use ASCII letters, digits, "
-                "'-', '_' and '.', and do not start with '.'."
+                f"{name!r} cannot name a checkpoint folder: use lower-case ASCII letters, "
+                "digits, '-', '_' and '.', and do not start with '.'."
             )
         return join_uri(self.uri, parent, name)
