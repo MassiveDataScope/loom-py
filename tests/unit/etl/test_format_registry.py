@@ -6,7 +6,8 @@ import pytest
 
 from loom.core.errors.codes import ErrorCode
 from loom.etl import UnsupportedFormatError as public_unsupported_format
-from loom.etl.declarative._format import Format, UnsupportedFormatError
+from loom.etl.declarative._errors import UnsupportedFormatError
+from loom.etl.declarative._format import Format
 from loom.etl.declarative._write_options import (
     CsvWriteOptions,
     JsonWriteOptions,

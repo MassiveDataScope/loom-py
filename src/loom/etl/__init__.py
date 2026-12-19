@@ -87,7 +87,7 @@ from loom.etl.declarative import (
     WithAgent,
     WriteOptions,
 )
-from loom.etl.declarative._format import UnsupportedFormatError
+from loom.etl.declarative._errors import UnsupportedFormatError
 from loom.etl.declarative.expr import TableRef, col
 from loom.etl.declarative.target._client import IntoClient
 from loom.etl.executor import AgentMapper
