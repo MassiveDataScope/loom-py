@@ -50,7 +50,7 @@ from loom.etl.checkpoint import (
     CheckpointStore,
     FsspecTempCleaner,
 )
-from loom.etl.compiler import InvalidStageError
+from loom.etl.compiler import ConfigValueError, InvalidStageError
 from loom.etl.declarative import (
     CsvReadOptions,
     CsvWriteOptions,
@@ -171,6 +171,7 @@ __all__ = [
     "ETLPipeline",
     "ETLRunner",
     "InvalidStageError",
+    "ConfigValueError",
     "Sources",
     "SourceSet",
     "FromTable",

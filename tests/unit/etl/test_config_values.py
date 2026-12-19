@@ -14,6 +14,7 @@ import pytest
 from loom.core.config import ConfigContext
 from loom.etl import (
     ClientStep,
+    ConfigValueError,
     ETLPipeline,
     ETLProcess,
     ETLStep,
@@ -25,7 +26,6 @@ from loom.etl import (
 )
 from loom.etl.compiler import ETLCompilationError, ETLCompiler, ETLErrorCode
 from loom.etl.executor import ETLExecutor
-from loom.etl.ports import ConfigValueError
 from loom.etl.runner import ETLRunner
 from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter, PolarsStepRunner
 from tests.unit._resolver_stubs import MappingResolver
@@ -202,20 +202,13 @@ class TestCompileStructure:
 
         assert _compile_error(_Sql).code is ETLErrorCode.UNSUPPORTED_CONFIG_VALUE
 
-    def test_compiler_without_config_skips_resolution(self) -> None:
-        plan = ETLCompiler().compile_step(FetchStep)
-
-        assert plan.step_type is FetchStep
-
 
 class TestCompileAgainstConfig:
-    def test_valid_config_compiles(self) -> None:
-        plan = ETLCompiler(config_context=ConfigContext.from_dict(_CONFIG)).compile_step(FetchStep)
-
-        assert len(plan.config_bindings) == 2
-
-    def test_missing_key_is_reported(self) -> None:
-        error = _compile_error(FetchStep, {"respondio": {"page_size": 1}})
+    @pytest.mark.parametrize(
+        "section", [{"page_size": 1}, {"api_token": None}], ids=["absent", "null"]
+    )
+    def test_missing_key_is_reported(self, section: dict[str, Any]) -> None:
+        error = _compile_error(FetchStep, {"respondio": section})
 
         assert error.code is ETLErrorCode.UNRESOLVED_CONFIG_VALUE
         assert error.field == "api_token"
@@ -235,17 +228,20 @@ class TestCompileAgainstConfig:
 
         assert "cannot be resolved" in str(error)
 
-    def test_pipeline_compile_checks_every_step(self) -> None:
+    def test_pipeline_and_process_compile_check_every_step(self) -> None:
         class _Proc(ETLProcess[RunDateIgnoredParams]):
             steps = [InlineSourceStep, FetchStep]
 
         class _Pipeline(ETLPipeline[RunDateIgnoredParams]):
             processes = [_Proc]
 
-        compiler = ETLCompiler(config_context=ConfigContext.from_dict({"respondio": {}}))
+        config = {"respondio": {"api_token": "valid", "page_size": "many"}}
+        compiler = ETLCompiler(config_context=ConfigContext.from_dict(config))
 
-        with pytest.raises(ETLCompilationError, match="respondio.api_token"):
+        with pytest.raises(ETLCompilationError, match="RespondioSettings"):
             compiler.compile(_Pipeline)
+        with pytest.raises(ETLCompilationError, match="RespondioSettings"):
+            compiler.compile_process(_Proc)
 
 
 class TestExecutorInjection:

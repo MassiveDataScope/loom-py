@@ -1,7 +1,12 @@
 """ETL compiler public API."""
 
 from loom.etl.compiler._compiler import ETLCompiler
-from loom.etl.compiler._errors import ETLCompilationError, ETLErrorCode
+from loom.etl.compiler._errors import (
+    ConfigValueError,
+    ConfigValueFailure,
+    ETLCompilationError,
+    ETLErrorCode,
+)
 from loom.etl.compiler._filter import InvalidStageError, filter_plan
 from loom.etl.compiler._plan import (
     AgentBinding,
@@ -35,6 +40,8 @@ __all__ = [
     "ETLCompiler",
     "ETLCompilationError",
     "ETLErrorCode",
+    "ConfigValueError",
+    "ConfigValueFailure",
     "InvalidStageError",
     "StepPlan",
     "ProcessPlan",
