@@ -2107,6 +2107,15 @@
 
 ## 🐛 Fixes
 
+- **Prefect:** an `etl_flow` runs its pending steps in one `ETLRunner.run` call
+  instead of one per process. A process can now read an `IntoTemp` written by an
+  earlier process; it used to fail with "Intermediate not found". Processes declared
+  in parallel now run in parallel, `pipeline_runs` gets one row per attempt, and the
+  Prefect UI shows a task run per step but no longer one per process. Prefect's
+  default task retries no longer apply to a process: a failure goes straight to the
+  retries of the flow. Pipeline observers get one span per attempt, and buffered
+  observers flush when the attempt ends instead of after each process.
+
 - Declared and sample-inferred integer, float, boolean, date,
   datetime and time columns from MongoDB and DynamoDB convert each normalized
   value independently with msgspec's lax conversion. Refusals become null.

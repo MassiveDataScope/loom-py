@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from typing import Any
 
 import prefect.artifacts
 import pytest
 
 from loom.core.observability.diagnostic import ObservabilityEvent
 from loom.core.observability.event import LifecycleEvent, LifecycleStatus, Scope
-from loom.prefect.observer import PrefectObserver
+from loom.prefect.event import PrefectEvent
+from loom.prefect.manifest import RunManifest, completed_steps
+from loom.prefect.observer import ManifestObserver, PrefectObserver
 
 _STDLIB_LOGGER = "loom.core.observability.observer.log"
 _RUN_LOGGER = "prefect.flow_runs"
@@ -118,3 +122,57 @@ class TestPrefectObserver:
 
         summary = "## Nightly\n\n- Status: success\n- Duration: 123.0ms\n"
         assert published == [{"key": "pipeline-summary", "markdown": summary}]
+
+
+class _BusyLock:
+    """Lock that another step takes first, while the caller waits for it."""
+
+    def __init__(self) -> None:
+        self.held = False
+        self.ahead: list[Callable[[], None]] = []
+
+    def __enter__(self) -> None:
+        while self.ahead:
+            self.ahead.pop()()
+        self.held = True
+
+    def __exit__(self, *_: object) -> None:
+        self.held = False
+
+
+class TestManifestObserver:
+    def test_a_failed_save_is_logged_and_does_not_stop_the_run(
+        self, recording_manifest: Any, empty_manifest: RunManifest, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def refuse() -> None:
+            raise OSError("bucket unavailable")
+
+        recording_manifest.before_save = refuse
+
+        ManifestObserver(recording_manifest, empty_manifest).on_event(_error_event())
+
+        assert PrefectEvent.MANIFEST_SAVE_FAILED in caplog.messages
+
+    def test_steps_that_finish_together_are_all_saved_one_at_a_time(
+        self, recording_manifest: Any, empty_manifest: RunManifest
+    ) -> None:
+        """A step of a parallel process stays recorded, so a retry does not repeat it."""
+        lock = _BusyLock()
+        held: list[bool] = []
+        recording_manifest.before_save = lambda: held.append(lock.held)
+        observer = ManifestObserver(recording_manifest, empty_manifest, lock)
+        first, second = (
+            LifecycleEvent.end(
+                scope=Scope.STEP, name=name, duration_ms=1.0, status=LifecycleStatus.SUCCESS
+            )
+            for name in ("Orders", "Published")
+        )
+        lock.ahead.append(lambda: observer.on_event(second))
+
+        observer.on_event(first)
+
+        assert held == [True, True]
+        assert [completed_steps(saved) for saved in recording_manifest.saved] == [
+            {"Published"},
+            {"Published", "Orders"},
+        ]
