@@ -1843,6 +1843,9 @@
 
 ## ✨ Features
 
+- **core:** `loom.core.uuid7.uuid7()` returns a UUIDv7, whose values sort by the
+  millisecond they were created. Python has its own only from 3.14.
+
 - **ETL maintenance:** `MaintainTable` and `MaintainSchema` declare
   `checkpoint()`, which writes a checkpoint of the table's log at its current
   version, and `clean_log()`, which deletes the log entries older than

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from itertools import count
 from uuid import RFC_4122
 
 import pytest
@@ -23,7 +24,7 @@ class TestUuid7:
 
     def test_the_text_sorts_by_creation_time(self, monkeypatch: pytest.MonkeyPatch) -> None:
         start = 1_766_102_400_000
-        clock = iter(milliseconds * 1_000_000 for milliseconds in range(start, start + 1_000))
+        clock = count(start * 1_000_000, 1_000_000)
         monkeypatch.setattr(time, "time_ns", lambda: next(clock))
         made = [str(uuid7()) for _ in range(1_000)]
 
