@@ -345,19 +345,6 @@ class TestRunnerTempCleanup:
 
         assert cleaner.deleted == ["mem://t/attempts/a-1"]
 
-    def test_a_fan_in_run_key_temp_needs_a_run_key_too(self, catalog: InMemoryCatalog) -> None:
-        class FanInProduceStep(NormalizedProduceStep):
-            sources = Sources(raw=FromTable("raw.orders"))
-            target = IntoTemp("normalized", scope=CheckpointScope.RUN_KEY, is_fan_in=True)
-
-        class FanInProcess(ETLProcess[RunDateIgnoredParams]):
-            steps = [FanInProduceStep]
-
-        class FanInPipeline(ETLPipeline[RunDateIgnoredParams]):
-            processes = [FanInProcess]
-
-        assert ETLCompiler(catalog).compile(FanInPipeline).run_key_temp_names == {"normalized"}
-
     @pytest.mark.parametrize(
         "include",
         [

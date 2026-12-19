@@ -55,9 +55,14 @@ class CheckpointRoot:
         return self._child("run-keys", run_key)
 
     def _child(self, parent: str, name: str) -> str:
-        if name in {"", ".", ".."} or "/" in name:
+        """The folder *name* of *parent*, refusing a name that opens another folder.
+
+        ``::`` is refused because fsspec reads it as a chain of URLs and keeps
+        only what comes before it.
+        """
+        if name in {"", ".", ".."} or "/" in name or "::" in name:
             raise InvalidValue(
                 f"{name!r} cannot name a checkpoint folder: use a value that is not empty, "
-                "'.' or '..' and has no '/'."
+                "'.' or '..' and has no '/' or '::'."
             )
         return join_uri(self.uri, parent, name)

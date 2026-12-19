@@ -30,7 +30,7 @@
   `attempt=RunAttempt.first(run_key="...")`, and pass `failed.next_attempt()` to retry.
   `RunAttempt` is imported from `loom.etl`. `last_attempt` has no replacement: temps
   with `CheckpointScope.RUN_KEY` are deleted when an attempt succeeds and kept
-  when it fails, and the warning `loom.etl.correlation_not_cleaned` is gone.
+  when it fails or when `include` selects no step, and the warning `loom.etl.correlation_not_cleaned` is gone.
 
 - **ETL:** a temp is scoped by the identifier it lives with. Replace
   `CheckpointScope.RUN` with `CheckpointScope.ATTEMPT` (still the default),
@@ -41,8 +41,8 @@
   `correlations/` folders after the upgrade. `run()` refuses a `RUN_KEY` temp without
   a run key before any step runs, also when the selected steps only read it; the error
   is `InvalidUse`, it was `InvalidValue` at the first write. With temps
-  configured, a run key that is empty, `.` or `..`, or has a `/`, is refused too: it
-  could delete the temps of other runs. In Prefect this applies to a `correlation_id`
+  configured, a run key that is empty, `.` or `..`, or has a `/` or `::`, is refused
+  too: it could delete the temps of other runs. In Prefect this applies to a `correlation_id`
   set by hand; the ones loom computes do not change. `CheckpointStore.put` and `get`
   take `attempt=`,
   `close_attempt` replaces `cleanup_run`, and `cleanup_run_key` replaces
