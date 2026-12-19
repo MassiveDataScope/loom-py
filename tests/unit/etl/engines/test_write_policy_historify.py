@@ -4,8 +4,8 @@ Verifies that:
 * Every table write mode reaches its own backend hook and no other.
 * HistorifySpec is routed to _do_historify (not any other handler).
 * _do_historify validates missing-table policy before delegating.
-* _do_historify materializes the frame, runs the SCD2 transform with the
-  engine's _historify_ops and writes its result through the create/replace
+* _do_historify materializes the frame, rebuilds the history once and
+  writes its result through the create/replace
   hooks, releasing the existing frame before the write.
 * Rows pinned for a write are released when the write fails.
 * Temp specs and specs that are not a table write mode raise InternalError.
@@ -41,7 +41,6 @@ from loom.etl.declarative.target._table import (
     UpsertSpec,
 )
 from loom.etl.declarative.target._temp import TempSpec
-from loom.etl.engines import _write_policy
 from loom.etl.event import EtlEvent, EtlKey
 from loom.etl.schema._schema import SchemaError, SchemaNotFoundError
 from loom.etl.storage._config import MissingTablePolicy
@@ -51,28 +50,24 @@ from tests.unit.etl.doubles import RUN_2024
 from tests.unit.etl.engines.doubles import NoParams, PassthroughSchema, RecordingWritePolicy
 
 
-class _FakeHistorifyOps:
-    """Engine stand-in whose :meth:`transform` replaces the SCD2 one and records its calls."""
+class _HistorifyWriter(RecordingWritePolicy):
+    """A recording write policy whose rebuilt history is the frame plus ``-1``."""
 
-    def __init__(self) -> None:
-        self.calls: list[tuple[Any, ...]] = []
-        self.report: HistorifyRepairReport | None = None
+    report: HistorifyRepairReport | None = None
 
-    def transform(
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.rebuilds: list[tuple[Any, ...]] = []
+
+    def _rebuild_history(
         self, frame: list[int], existing: Any, spec: HistorifySpec, params_instance: Any
     ) -> tuple[list[int], HistorifyRepairReport | None]:
-        self.calls.append((frame, spec, params_instance))
+        self.rebuilds.append((frame, spec, params_instance))
         return [*frame, -1], self.report
 
 
-class _HistorifyWriter(RecordingWritePolicy):
-    """A recording write policy whose historify transform is the fake one."""
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(historify_ops=_FakeHistorifyOps(), **kwargs)
-
-
-_DIM_PLAYERS = HistorifySpec(
+_DIM_PLAYERS = make(
+    HistorifySpec,
     table_ref=TableRef("wh.dim_players"),
     keys=("player_id",),
     effective_date=params.run_date,
@@ -83,38 +78,27 @@ _DIM_PLAYERS = HistorifySpec(
 )
 
 
-@pytest.fixture
-def fake_scd2_transform(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_write_policy, "scd2_transform", _FakeHistorifyOps.transform)
-
-
 class TestHistorifyDispatch:
-    def test_historify_runs_the_transform_once_on_the_materialized_frame(
-        self, fake_scd2_transform: None
-    ) -> None:
+    def test_historify_runs_the_transform_once_on_the_materialized_frame(self) -> None:
         spec, params_obj = _DIM_PLAYERS, object()
         writer = _HistorifyWriter(exists=True)
 
         writer.write([10, 20], spec, params_obj)
 
-        assert writer.historify_ops.calls == [([10, 20], spec, params_obj)]
+        assert writer.rebuilds == [([10, 20], spec, params_obj)]
 
 
 class TestHistorifyMissingTablePolicy:
-    def test_missing_table_with_overwrite_schema_allows_creation(
-        self, fake_scd2_transform: None
-    ) -> None:
+    def test_missing_table_with_overwrite_schema_allows_creation(self) -> None:
         writer = _HistorifyWriter(exists=False, missing_table_policy=MissingTablePolicy.SCHEMA_MODE)
         spec = replace(_DIM_PLAYERS, schema_mode=SchemaMode.OVERWRITE)
         writer.write([1], spec, None)
-        assert len(writer.historify_ops.calls) == 1
+        assert len(writer.rebuilds) == 1
 
-    def test_missing_table_with_create_policy_allows_creation(
-        self, fake_scd2_transform: None
-    ) -> None:
+    def test_missing_table_with_create_policy_allows_creation(self) -> None:
         writer = _HistorifyWriter(exists=False, missing_table_policy=MissingTablePolicy.CREATE)
         writer.write([1], _DIM_PLAYERS, None)
-        assert len(writer.historify_ops.calls) == 1
+        assert len(writer.rebuilds) == 1
 
     def test_missing_table_with_schema_mode_strict_raises(self) -> None:
         writer = _HistorifyWriter(exists=False, missing_table_policy=MissingTablePolicy.SCHEMA_MODE)
@@ -145,18 +129,18 @@ class TestHistorifyDoesNotAffectTempDispatch:
 
 
 class TestHistorifyRepairReportPassthrough:
-    def test_none_returned_when_historify_returns_none(self, fake_scd2_transform: None) -> None:
+    def test_none_returned_when_historify_returns_none(self) -> None:
         writer = _HistorifyWriter(exists=True)
         spec = _DIM_PLAYERS
         result = writer._do_historify([1], writer.table_of(spec.table_ref), spec, None)
         assert result is None
 
     def test_repair_report_returned_and_logged_when_transform_reports(
-        self, fake_scd2_transform: None, caplog: pytest.LogCaptureFixture
+        self, caplog: pytest.LogCaptureFixture
     ) -> None:
         report = make(HistorifyRepairReport, dates_requiring_rerun=("2025-01-01",))
         writer = _HistorifyWriter(exists=True)
-        writer.historify_ops.report = report
+        writer.report = report
         spec = _DIM_PLAYERS
 
         result = writer._do_historify([1], writer.table_of(spec.table_ref), spec, None)
@@ -182,35 +166,31 @@ class _MarkingSchema(PassthroughSchema):
 
 
 class TestHistorifyResultWrite:
-    def test_first_run_creates_table_with_partition_scope(self, fake_scd2_transform: None) -> None:
+    def test_first_run_creates_table_with_partition_scope(self) -> None:
         writer = _HistorifyWriter(exists=False, missing_table_policy=MissingTablePolicy.CREATE)
         writer.write([1], replace(_DIM_PLAYERS, partition_scope=("season",)), None)
         assert writer.writes == [("create", [1, -1], ("season",))]
 
-    def test_existing_table_is_replaced(self, fake_scd2_transform: None) -> None:
+    def test_existing_table_is_replaced(self) -> None:
         writer = _HistorifyWriter(exists=True)
         writer.write([1], _DIM_PLAYERS, None)
         assert writer.writes == [("replace", [1, -1], SchemaMode.STRICT)]
 
-    def test_the_result_is_aligned_to_the_physical_schema_of_the_existing_table(
-        self, fake_scd2_transform: None
-    ) -> None:
+    def test_the_result_is_aligned_to_the_physical_schema_of_the_existing_table(self) -> None:
         writer = _HistorifyWriter(schema=_MarkingSchema())
 
         writer.write([1], _DIM_PLAYERS, None)
 
         assert writer.writes == [("replace", [1, -1, _ALIGNED], SchemaMode.STRICT)]
 
-    def test_existing_table_with_partition_scope_replaces_by_the_scope(
-        self, fake_scd2_transform: None
-    ) -> None:
+    def test_existing_table_with_partition_scope_replaces_by_the_scope(self) -> None:
         writer = _HistorifyWriter(exists=True)
         writer.write([1], replace(_DIM_PLAYERS, partition_scope=("season",)), None)
         assert writer.writes == [
             ("replace_where", [1, -1], "(season = 1) OR (season = -1)", "historify")
         ]
 
-    def test_existing_frame_is_released_before_the_write(self, fake_scd2_transform: None) -> None:
+    def test_existing_frame_is_released_before_the_write(self) -> None:
         class _TrackingWriter(_HistorifyWriter):
             existing_ref: weakref.ref[_Existing]
             alive_at_write: bool | None = None
@@ -260,9 +240,7 @@ class TestWriteModeRouting:
     @pytest.mark.parametrize(
         ("spec", "hook"), _WRITE_MODES, ids=[type(spec).__name__ for spec, _ in _WRITE_MODES]
     )
-    def test_a_write_mode_reaches_only_its_own_hook(
-        self, spec: Any, hook: str, fake_scd2_transform: None
-    ) -> None:
+    def test_a_write_mode_reaches_only_its_own_hook(self, spec: Any, hook: str) -> None:
         writer = _HistorifyWriter(exists=True)
 
         writer.write([1], spec, RUN_2024)

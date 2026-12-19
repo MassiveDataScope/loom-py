@@ -35,16 +35,6 @@ from loom.etl.compiler import (
 _POLICY = RetryPolicy(Backoff(first_s=1, factor=2, max_s=10, jitter=False), max_attempts=3)
 
 
-class _NeverInvoked:
-    """A job that decide_unrunnable must not call."""
-
-    async def __call__(self, delivery: object) -> None:
-        raise AssertionError("decide_unrunnable does not invoke the job")
-
-
-_RUNNER = JobRunner(_NeverInvoked(), redelivery=Redelivery.DELAYED)
-
-
 _CLASSIFIED = {
     "SchemaError": (SchemaError("orders"), (True, None, True)),
     "EmptyReplaceError": (EmptyReplaceError("orders"), (True, None, True)),
@@ -82,11 +72,16 @@ _CLASSIFIED = {
 
 
 class TestEtlErrorClassification:
+    async def _job(self, delivery: object) -> None:
+        raise AssertionError("decide_unrunnable does not invoke the job")
+
     @pytest.mark.parametrize(("error", "expected"), _CLASSIFIED.values(), ids=list(_CLASSIFIED))
     def test_error_keeps_its_value_error_base_code_and_retryability(
         self, error: Exception, expected: tuple[bool, object, bool]
     ) -> None:
-        outcome = _RUNNER.decide_unrunnable(error, 1, _POLICY)
+        runner = JobRunner(self._job, redelivery=Redelivery.DELAYED)
+
+        outcome = runner.decide_unrunnable(error, 1, _POLICY)
 
         assert (
             isinstance(error, ValueError),
