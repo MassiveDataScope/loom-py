@@ -14,7 +14,17 @@ import msgspec
 from prefect.settings import PREFECT_CLIENT_MAX_RETRIES
 from prefect.types import DateTime as PrefectDateTime
 
-from loom.etl import ETLParams, ETLPipeline, ETLProcess, ETLStep, FromTable, IntoTable
+from loom.etl import (
+    CheckpointScope,
+    ETLParams,
+    ETLPipeline,
+    ETLProcess,
+    ETLStep,
+    FromTable,
+    FromTemp,
+    IntoTable,
+    IntoTemp,
+)
 from loom.etl.maintenance import MaintenanceStep
 from tests.helpers.aws import ACCOUNT, OTHER_REGION
 
@@ -48,6 +58,45 @@ class AcmeWindowPipeline(ETLPipeline[AcmeSampleParams]):
     """Pipeline running only the staging process."""
 
     processes = [AcmeWindowStagingProcess]
+
+
+class AcmePublishStep(ETLStep[AcmeSampleParams]):
+    """Publishes the temp another process left."""
+
+    events = FromTemp("events")
+    target = IntoTable("staging.events").replace()
+
+    def execute(self, params: AcmeSampleParams, *, events: Any) -> Any:
+        return events
+
+
+class AcmePublishProcess(ETLProcess[AcmeSampleParams]):
+    """Reads what the process before it wrote."""
+
+    steps = [AcmePublishStep]
+
+
+class AcmeSharedTempPipeline(ETLPipeline[AcmeSampleParams]):
+    """Two processes joined by one temp; :meth:`over` sets how long the temp lives."""
+
+    @classmethod
+    def over(cls, scope: CheckpointScope) -> type[ETLPipeline[AcmeSampleParams]]:
+        """The pipeline with its temp in *scope*."""
+
+        class AcmeCollectStep(ETLStep[AcmeSampleParams]):
+            src = FromTable("raw.events")
+            target = IntoTemp("events", scope=scope)
+
+            def execute(self, params: AcmeSampleParams, *, src: Any) -> Any:
+                return src
+
+        class AcmeCollectProcess(ETLProcess[AcmeSampleParams]):
+            steps = [AcmeCollectStep]
+
+        class AcmeCollectAndPublish(cls):  # type: ignore[misc, valid-type]
+            processes = [AcmeCollectProcess, AcmePublishProcess]
+
+        return AcmeCollectAndPublish
 
 
 class AcmeMaintenanceParams(msgspec.Struct, frozen=True):

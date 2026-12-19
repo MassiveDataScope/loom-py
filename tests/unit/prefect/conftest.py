@@ -13,7 +13,6 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import polars as pl
-import prefect
 import pytest
 from deltalake import write_deltalake
 from prefect import Flow
@@ -22,6 +21,9 @@ from prefect.runtime import flow_run as prefect_flow_run
 from prefect.settings import PREFECT_LOGGING_TO_API_ENABLED, temporary_settings
 
 from loom.core.plugins import entrypoints as entrypoints_module
+from loom.etl import CheckpointStore, ETLRunner
+from loom.etl.engines.polars._checkpoint import PolarsCheckpointIO
+from loom.etl.testing import InMemorySourceReader, InMemoryTargetWriter
 from loom.prefect import backfill_flow, deploy_flow, etl_flow
 from loom.prefect.flow import _backfill_body, _body, _maintenance, _params
 from loom.prefect.manifest import RunManifest
@@ -69,7 +71,6 @@ def deployment_storage(write_yaml, tmp_path, monkeypatch):
     monkeypatch.setenv("LOOM_ENV", "development")
     monkeypatch.delenv("LOOM_STORAGE_CONFIG_PATH", raising=False)
     monkeypatch.delenv("PROMETHEUS_PUSHGATEWAY_URL", raising=False)
-    monkeypatch.setattr(prefect, "task", lambda **kwargs: lambda fn: fn)
     raw = tmp_path / "raw"
     write_deltalake(str(raw), pl.DataFrame({"id": [1]}))
     return write_yaml(
@@ -276,6 +277,18 @@ def deployment_backfills(write_yaml, deployment_storage, recording_manifest):
     return build
 
 
+@pytest.fixture
+def published(tmp_path: Path, from_yaml: MagicMock) -> InMemoryTargetWriter:
+    """The tables a flow run writes through a real runner, with its temps under ``tmp_path``."""
+    writer = InMemoryTargetWriter()
+    from_yaml.return_value = ETLRunner(
+        InMemorySourceReader({"src": pl.LazyFrame({"id": [1]})}),
+        writer,
+        checkpoint_store=CheckpointStore(str(tmp_path / "temps"), backend=PolarsCheckpointIO({})),
+    )
+    return writer
+
+
 class _SnsTopic:
     """SNS topic with a queue subscribed to capture published messages."""
 
@@ -311,9 +324,6 @@ def maintenance_config(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
 @pytest.fixture
 def from_yaml(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     recorder = MagicMock()
-    # Runs each process inline: a real Prefect task outside a flow run
-    # starts a temporary API server.
-    monkeypatch.setattr(prefect, "task", lambda **_kwargs: lambda fn: fn)
     for module in (_body, _backfill_body):
         monkeypatch.setattr(module.ETLRunner, "from_yaml", recorder)
         monkeypatch.setattr(module, "build_observers", lambda *a, **k: [])
