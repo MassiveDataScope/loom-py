@@ -13,7 +13,7 @@ from typing import Any
 
 import msgspec
 
-from loom.core.config import ConfigContext, ConfigError
+from loom.core.config import ConfigContext
 from loom.etl.compiler._errors import ConfigValueError, ConfigValueFailure
 from loom.etl.declarative._declared_table import ModelBoundSpec
 from loom.etl.declarative.source import (
@@ -79,15 +79,15 @@ class ConfigValueBinding:
     def _read(self, context: ConfigContext) -> tuple[Any, ConfigValueFailure | None]:
         """Return ``(value, None)``, or ``(None, failure)`` without the exception.
 
-        A ``msgspec`` message, or any error a ``__post_init__`` of the declared type
-        raises, may quote the value, so the caller raises outside any ``except``
-        block and no exception becomes ``__context__``.
+        Any error of a resolver, of the config library or of the declared type may
+        hold the value, so none leaves this method: the caller raises outside any
+        ``except`` block and no exception becomes ``__context__``.
         """
         try:
             if not context.has(self.key):
                 return None, ConfigValueFailure.MISSING
             raw = context.section(self.key, object)
-        except (ConfigError, ValueError):
+        except Exception:
             return None, ConfigValueFailure.UNRESOLVED
         try:
             return msgspec.convert(raw, self.value_type, strict=False), None

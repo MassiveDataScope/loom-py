@@ -221,11 +221,19 @@ class TestCompileAgainstConfig:
         assert error.code is ETLErrorCode.UNRESOLVED_CONFIG_VALUE
         assert "does not validate as 'RespondioSettings'" in str(error)
 
-    def test_unresolvable_interpolation_is_reported(self) -> None:
-        config = {"respondio": {"api_token": "${oc.env:LOOM_TEST_UNSET_TOKEN_VAR}"}}
+    @pytest.mark.parametrize(
+        "section",
+        [
+            {"api_token": "${oc.env:LOOM_TEST_UNSET_VAR}"},
+            {"api_token": "valid", "page_size": "${oc.env:LOOM_TEST_UNSET_VAR}"},
+            ["valid"],
+        ],
+        ids=["key", "child-of-section", "path-crosses-a-list"],
+    )
+    def test_unresolvable_key_is_reported(self, section: Any) -> None:
+        error = _compile_error(FetchStep, {"respondio": section})
 
-        error = _compile_error(InlineSourceStep, config)
-
+        assert error.code is ETLErrorCode.UNRESOLVED_CONFIG_VALUE
         assert "cannot be resolved" in str(error)
 
     def test_pipeline_and_process_compile_check_every_step(self) -> None:
